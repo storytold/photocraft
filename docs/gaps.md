@@ -259,6 +259,10 @@ what an agent can't finish alone.
 - **Impact:** each is a place where a Photoshop user hits something different from what they
   expect; together they are why ready-for-real-work is ~45% while breadth is ~76%.
 - **Estimate:** 250–400 h (many overlap with other gaps; count each fix once).
+- **Done 2026-11-07 (#7107):** The Content-Aware Scale shortcut explains how to
+  select pixels on the Background or convert it to a regular layer. It gives pending crop
+  and transform steps first, waits for a transform in progress, and preserves engine lock and
+  layer-kind reasons. Evidence in `input/shortcut_dispatch/tests.rs::content_aware_scale_*`.
 
 ### G4. Brush feel
 - **Progress (2026-10-24, stale entries corrected):** an image file can be imported as a brush
@@ -450,8 +454,9 @@ what an agent can't finish alone.
 ## Hardware gaps
 
 ### G12. Pen tablets and display hardware
-- **Missing:** tilt and rotation on Windows (pressure only, via WM_POINTER; no WinTab); native
-  Wayland tablet-v2 (#79; the pen does not click on GNOME 50, #2622, KDE #2297); HDR/EDR output
+- **Missing:** tilt and rotation on Windows (pressure only, via WM_POINTER; no WinTab); the native
+  Wayland pen (tablet-v2, #79) in floating document windows, and its hardware checks on GNOME
+  (#2622) and of tilt, rotation, eraser end and barrel buttons; HDR/EDR output
   (Photoshop has "Precise Color Management for HDR Display"); monitor profile detection off
   macOS and live profile changes; Touch Bar (macOS Intel only, low value); 3D mice.
 - **Detail:** [`hardware-parity.md`](hardware-parity.md).
@@ -636,3 +641,4 @@ what an agent can't finish alone.
 | 2026-10-11 | minor | G14 Sony metadata/crop progress recorded without closing camera colour or tone gaps |
 | 2026-10-10 | minor | Checked against the alpha gate (no alpha blockers); #2374 marked closed |
 | 2026-10-10 | major | First version, from the full re-measure against Photoshop 2026 27.11.0 and the open issues |
+| 2026-11-07 | minor | G3: Content-Aware Scale shortcut gives ordered recovery steps (#7107) |
