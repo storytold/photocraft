@@ -391,8 +391,8 @@ pub(crate) fn free_transform_points(app: &PhotocraftApp) -> bool {
     if app.ui.tool != Tool::DirectSelection || app.ui.direct_selection.anchors.is_empty() {
         return false;
     }
-    let Some((target, path)) = target_path(app) else { return false };
-    path.control_bounds().is_some() && selected_points_span(app, target, &path)
+    let Some((target, path)) = target_path_ref(app) else { return false };
+    path.control_bounds().is_some() && selected_points_span(app, target, path)
 }
 
 /// The anchors Free Transform Points acts on: the tool's own anchor selection of the path the box

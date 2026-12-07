@@ -6,7 +6,7 @@ use craft::ui::dialog::DialogId;
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value, json};
 
 /// The reply of a command that opened a dialog: the id in the form `ui.dialog.open` and `ui.inspect` use.
-fn dialog_reply(id: DialogId) -> Value {
+pub(crate) fn dialog_reply(id: DialogId) -> Value {
     json!({"dialog": id.value().to_string()})
 }
 

@@ -199,9 +199,11 @@ pub(crate) fn points_preset(app: &mut PhotocraftApp, id: &str) -> Option<Result<
     };
     p["matrix"] = json!(m);
     if let Some(layer) = layer_path_target(&p)
-        && crate::dialogs::live_shape_prompt::ask_edit(app, crate::direct_select::PathRef::Layer(layer), "path.transform", &p)
+        && let Some(asked) = crate::dialogs::live_shape_prompt::ask_edit_dialog(app, crate::direct_select::PathRef::Layer(layer), "path.transform", &p)
     {
-        return Some(Ok(serde_json::Value::Null));
+        // The question's id, as the other menu items that open a question reply; another open
+        // question means this one was not asked, and nothing moved.
+        return Some(asked.map(crate::menus::dialog_reply).map_err(|_| tl!("Answer the open question first.").to_owned()));
     }
     Some(app.run("path.transform", p))
 }

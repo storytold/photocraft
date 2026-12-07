@@ -297,10 +297,11 @@ fn the_edit_menu_labels_follow_the_anchor_selection() {
 }
 
 /// Edit › Transform Points › `id` with no box open, as the menu runs it.
-fn transform_points_preset(app: &mut PhotocraftApp, id: &str) {
+fn transform_points_preset(app: &mut PhotocraftApp, id: &str) -> serde_json::Value {
     let ctx = app.ctx().clone();
-    crate::menus::invoke(app, &ctx, id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
+    let reply = crate::menus::invoke(app, &ctx, id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
     assert!(app.ui.transform.is_none(), "a preset opens no box");
+    reply
 }
 
 /// Edit › Transform Points › Rotate 180° turns only the selected anchors, about the centre of the
@@ -325,8 +326,9 @@ fn transform_points_flip_on_a_live_shape_asks_then_flips_only_the_selected_ancho
     let (held, _) = shape(&app, layer);
     select_two_shape_corners(&mut app, layer);
     let before = steps(&app);
-    transform_points_preset(&mut app, "edit.transform.flipHorizontal");
+    let reply = transform_points_preset(&mut app, "edit.transform.flipHorizontal");
     let id = question(&app).expect("the live-shape question");
+    assert_eq!(reply, json!({"dialog": id.value().to_string()}), "the reply names the question for a control caller");
     assert_eq!((shape(&app, layer), steps(&app)), ((held, true), before), "nothing changes before the answer");
     answer(&mut app, id, true);
     assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
@@ -337,4 +339,21 @@ fn transform_points_flip_on_a_live_shape_asks_then_flips_only_the_selected_ancho
         vec![[550.0, 50.0], [550.0, 50.0], [750.0, 200.0], [750.0, 200.0]],
         "(750,50) and (550,200) flipped about x = 650; (550,50) and (750,200) stayed"
     );
+}
+
+/// Another question is open: the preset can't ask its own, so it reports an error (not success) and
+/// moves nothing.
+#[test]
+fn transform_points_preset_errors_while_another_question_is_open() {
+    let (mut app, layer) = shape_app();
+    let (held, _) = shape(&app, layer);
+    select_two_shape_corners(&mut app, layer);
+    let other = alerts::open_prompt(&mut app, craft::ui::dialog::StandardPrompt::custom("Another question?".to_owned())).expect("no question was open");
+    let before = steps(&app);
+    let ctx = app.ctx().clone();
+    let err = crate::menus::invoke(&mut app, &ctx, "edit.transform.flipHorizontal", json!({})).expect_err("the preset did not run");
+    assert_eq!(err, "Answer the open question first.");
+    assert_eq!((shape(&app, layer), steps(&app)), ((held, true), before), "nothing moved");
+    assert!(question(&app).is_none(), "the live-shape question was not asked");
+    assert_eq!(app.framework.dialogs.get::<craft::ui::dialog::StandardPrompt>().map(craft::ui::dialog::StackDialog::id), Some(other));
 }

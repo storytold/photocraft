@@ -6,7 +6,7 @@
 //! and nudges, and Free Transform Points' commit (#16902), ask the same question before their
 //! command, sharing its answer preference (`PREF`).
 
-use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use serde_json::Value;
 
 use super::alerts;
@@ -50,13 +50,25 @@ pub fn ask_edit(app: &mut PhotocraftApp, r: PathRef, command: &'static str, para
     open(app, r, "Direct Selection", command, params)
 }
 
+/// [`ask_edit`] for a caller that has to report the question to its own caller (a menu command, the
+/// control channel): `None` when the edit goes ahead, `Some(Ok(id))` when the question opened, and
+/// `Some(Err(id))` when another question is already open, so this one was not asked.
+pub(crate) fn ask_edit_dialog(app: &mut PhotocraftApp, r: PathRef, command: &'static str, params: &Value) -> Option<Result<DialogId, DialogId>> {
+    open_dialog(app, r, "Direct Selection", command, params)
+}
+
+/// The one question of the family; true when it is open or was already.
+fn open(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str, params: &Value) -> bool {
+    open_dialog(app, r, title, command, params).is_some()
+}
+
 /// The one question of the family. `params` are what `app.run` gets when Yes answers: for a
 /// Direct Selection edit the target is merged at answer time, as `edits::command` does.
-fn open(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str, params: &Value) -> bool {
-    let PathRef::Layer(layer) = r else { return false };
-    let Some((document, revision)) = app.session.active().map(|st| (st.doc.id.0, st.revision)) else { return false };
+fn open_dialog(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str, params: &Value) -> Option<Result<DialogId, DialogId>> {
+    let PathRef::Layer(layer) = r else { return None };
+    let (document, revision) = app.session.active().map(|st| (st.doc.id.0, st.revision))?;
     if !is_live(app, r) || alerts::dismissed(app, PREF) {
-        return false;
+        return None;
     }
     let prompt = StandardPrompt::custom(tl!(QUESTION).to_owned())
         .title(tl!(title).to_owned())
@@ -65,8 +77,7 @@ fn open(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str,
         .dont_show_again()
         .tag(LiveShapeAsk { layer, document, revision, command, params: params.clone() });
     // An `Err` is a question already open (this one or another family's): the click waits for it.
-    let _ = alerts::open_prompt(app, prompt);
-    true
+    Some(alerts::open_prompt(app, prompt))
 }
 
 /// The `PROMPTS` entry: Yes deletes the anchor in one "Delete Anchor Point" step and keeps a ticked
