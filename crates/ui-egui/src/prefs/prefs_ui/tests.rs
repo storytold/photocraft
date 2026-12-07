@@ -659,8 +659,8 @@ fn legacy_floating_panel_ids_allow_preferences_and_workspaces_to_save() {
         let properties = find("properties");
         assert_ne!(properties.id, history.id, "floating windows must keep distinct IDs");
         assert!(i64::try_from(history.id).is_ok() && i64::try_from(properties.id).is_ok());
-        assert_eq!(history.rect, egui::Rect::from_min_max(egui::pos2(40.0, 50.0), egui::pos2(220.0, 350.0)));
-        assert_eq!(properties.rect, egui::Rect::from_min_max(egui::pos2(240.0, 50.0), egui::pos2(420.0, 350.0)));
+        assert_eq!(history.rect, egui::Rect::from_min_size(egui::pos2(40.0, 50.0), egui::vec2(220.0, 350.0)));
+        assert_eq!(properties.rect, egui::Rect::from_min_size(egui::pos2(240.0, 50.0), egui::vec2(420.0, 350.0)));
     }
 }
 
