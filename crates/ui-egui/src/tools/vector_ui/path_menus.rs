@@ -174,9 +174,17 @@ pub(super) fn path_arrangement_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui) 
             o.insert("subpaths".into(), json!(sel));
             o.insert("by".into(), json!(by));
         }
-        if let Err(e) = app.run("path.arrange", params) {
-            app.ui.status = e;
-            app.ui.status_error = true;
+        match app.run("path.arrange", params) {
+            Ok(_) => {
+                // The components changed their place: the selection's indices would address
+                // another component (one with the same geometry looks the same), so it goes,
+                // as after every structural edit of the path.
+                app.ui.direct_selection = Default::default();
+            }
+            Err(e) => {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
         }
     }
 }
