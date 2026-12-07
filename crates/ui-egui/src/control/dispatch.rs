@@ -1563,10 +1563,10 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
             {
                 state.path = save_path;
             }
-            // Read through the automation read authority: reloaded only while its path leads here.
+            // Read through the automation read authority: a later version of its file is too.
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some((doc, path)) = app.session.active().map(|state| (state.doc.id, state.path.clone())) {
-                app.doc_watch.opened_by_automation(doc, path.as_deref());
+            if let Some(doc) = app.session.active().filter(|state| state.path.is_some()).map(|state| state.doc.id) {
+                app.doc_watch.opened_by_automation(doc, path, &bytes);
             }
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))

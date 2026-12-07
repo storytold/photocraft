@@ -168,66 +168,80 @@ fn a_relative_path_is_not_watched() {
     assert!(app.doc_watch.files.is_empty(), "{:?}", app.doc_watch.files);
 }
 
-/// An app in which automation opened the 16×12 `art.png` of a new folder's `in` folder.
-fn automation_app() -> (Box<PhotocraftApp>, tempfile::TempDir, String) {
+/// What the automation read authority of a test answers: bytes, or a refusal.
+type Authority = std::rc::Rc<std::cell::RefCell<Result<Vec<u8>, String>>>;
+
+/// An app in which automation opened a 16×12 `art.png` through a read authority that answers
+/// what the test sets. The document keeps the full path of a real file in a new folder, which
+/// the watcher looks at; nothing but the authority is to read that file's bytes.
+fn automation_app() -> (Box<PhotocraftApp>, tempfile::TempDir, String, Authority) {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("in")).unwrap();
-    let file = dir.path().join("in").join("art.png").to_string_lossy().into_owned();
+    let file = dir.path().join("art.png").to_string_lossy().into_owned();
     std::fs::write(&file, png(16, 12)).unwrap();
-    let on_disk = file.clone();
+    let authority: Authority = std::rc::Rc::new(std::cell::RefCell::new(Ok(png(16, 12))));
+    let (answers, save_path) = (authority.clone(), file.clone());
     let services = Services {
         import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
             photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
         })),
         automation_read: Some(Box::new(move |_: &str| {
-            Ok(crate::AutomationReadResult {
-                name: "art.png".into(),
-                bytes: std::fs::read(&on_disk).map_err(|e| e.to_string())?,
-                save_path: Some(on_disk.clone()),
-            })
+            answers.borrow().clone().map(|bytes| crate::AutomationReadResult { name: "art.png".into(), bytes, save_path: Some(save_path.clone()) })
         })),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.doc_watch.inline();
     let ctx = app.ctx().clone();
-    let (request, _reply) = crate::control::ControlRequest::new("app.open", json!({"path": "in/art.png"}));
+    let (request, _reply) = crate::control::ControlRequest::new("app.open", json!({"path": "art.png"}));
     assert!(matches!(crate::control::handle(&mut app, &ctx, &request), crate::control::Reply::Done(_)), "app.open answers at once");
     assert_eq!(app.session.active().unwrap().path.as_deref(), Some(file.as_str()), "the document keeps its full path");
     frames(&mut app);
-    (app, dir, file)
+    (app, dir, file, authority)
 }
 
-/// Makes `link` lead to the folder `to`: a symbolic link, or a junction on Windows, which needs
-/// no privilege.
-fn redirect(link: &std::path::Path, to: &std::path::Path) {
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(to, link).unwrap();
-    #[cfg(windows)]
-    assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(to).output().unwrap().status.success());
-}
-
-// A document automation opened is watched like any other.
+// A document automation opened follows its file, and what it shows then is what the read
+// authority answers, not what the path holds: here the two differ, as they would once the path
+// led to a file outside the folders the agent was given.
 #[test]
-fn a_document_automation_opened_reloads() {
-    let (mut app, _dir, file) = automation_app();
-    write_elsewhere(&file, &png(40, 12));
-    frames(&mut app);
-    assert_eq!(width(&app), 40);
-}
-
-// It was read through the automation read authority, and a reload reads with the desktop's own
-// access: once its path leads to another file (here its folder became a link to a folder
-// outside), nothing is read, and the status bar says so.
-#[test]
-fn a_document_automation_opened_is_not_reloaded_through_a_link() {
-    let (mut app, dir, file) = automation_app();
-    let outside = tempfile::tempdir().unwrap();
-    std::fs::write(outside.path().join("art.png"), png(64, 12)).unwrap();
-    std::fs::rename(dir.path().join("in"), dir.path().join("was-in")).unwrap();
-    redirect(&dir.path().join("in"), outside.path());
+fn a_document_automation_opened_reloads_through_the_read_authority() {
+    let (mut app, _dir, file, authority) = automation_app();
+    *authority.borrow_mut() = Ok(png(40, 12));
     write_elsewhere(&file, &png(80, 12));
     frames(&mut app);
-    assert_eq!(width(&app), 16, "the file outside is not read");
-    assert!(app.ui.status.contains("link"), "the status bar says why: {}", app.ui.status);
+    assert_eq!(width(&app), 40, "the authority's bytes, not the path's");
+    assert!(!app.session.active().unwrap().is_dirty());
+    // And again, after a reload.
+    *authority.borrow_mut() = Ok(png(64, 12));
+    write_elsewhere(&file, &png(96, 12));
+    frames(&mut app);
+    assert_eq!(width(&app), 64);
+}
+
+// A file the read authority refuses is not read: the document stays, and the status bar says why.
+#[test]
+fn a_file_the_read_authority_refuses_is_not_reloaded() {
+    let (mut app, _dir, file, authority) = automation_app();
+    *authority.borrow_mut() = Err("art.png is outside the read root".into());
+    write_elsewhere(&file, &png(80, 12));
+    frames(&mut app);
+    assert_eq!(width(&app), 16, "nothing is read from the path");
+    assert!(app.ui.status.contains("outside the read root"), "the status bar says why: {}", app.ui.status);
+}
+
+// The same bytes again from the authority are not a change, and unsaved changes ask first.
+#[test]
+fn a_document_automation_opened_asks_and_ignores_the_same_bytes() {
+    let (mut app, _dir, file, authority) = automation_app();
+    let revision = app.session.active().unwrap().revision;
+    write_elsewhere(&file, &png(16, 12));
+    frames(&mut app);
+    assert_eq!(app.session.active().unwrap().revision, revision, "the same bytes: no reload");
+    app.run("image.adjustments.invert", json!({})).unwrap();
+    *authority.borrow_mut() = Ok(png(40, 12));
+    write_elsewhere(&file, &png(80, 12));
+    frames(&mut app);
+    assert_eq!(width(&app), 16, "nothing is replaced before the answer");
+    let id = asking(&app).expect("the question is open");
+    testing::confirm(&mut app, id).unwrap();
+    assert_eq!(width(&app), 40, "Reload reads through the authority");
 }

@@ -17,15 +17,18 @@
 //!   button is down or was let go this frame, a stroke is still being painted, text is being
 //!   edited, or a background job (a save among them) runs; the next frame after looks again.
 //! - **A document automation opened** (`app.open`) was read through the automation read
-//!   authority, and a reload reads its file with the desktop's own access. So it is reloaded
-//!   only while its path still leads to the file it led to when it was opened: if the file, or
-//!   a folder above it, was replaced by a link since, nothing is read and the status bar says so.
+//!   authority, which keeps an agent inside the folders it was given. Its file's contents are
+//!   only ever read through that authority again: the watcher looks at the file's size and
+//!   times alone, takes no digest of it, and a new version is read by asking the authority for
+//!   the path the agent asked for. A file the authority refuses (it now leads outside those
+//!   folders, or the agent link is off) is not read, and the status bar says why.
 //! - **A path that is not a full one** is not watched: relative to an automation root, it
 //!   names no file of the desktop's.
 //!
 //! The web build has no files, so this module is desktop only.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -55,9 +58,24 @@ pub(crate) struct DocWatch {
     checking: HashMap<u64, (Changed<u64>, DiskCheck)>,
     /// Changes waiting for their document, which has unsaved changes, to come to the front.
     ask: HashMap<u64, Changed<u64>>,
-    /// The documents automation opened, each with where its path led on disk then (links
-    /// resolved; `None` when that couldn't be told): reloaded only while it still leads there.
-    automation: HashMap<u64, Option<PathBuf>>,
+    /// The documents automation opened: their files are read only through its read authority.
+    automation: HashMap<u64, Automation>,
+}
+
+/// A document automation opened.
+struct Automation {
+    /// The path the agent asked `app.open` for, which the read authority reads again.
+    asked: String,
+    /// The hash of the bytes the document was last read from; `None` once PhotoCraft saved it.
+    loaded: Option<u64>,
+    /// The version of its file PhotoCraft last wrote: found again, it is not a change.
+    own: Option<FileStamp>,
+}
+
+fn hash(bytes: &[u8]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl Default for DocWatch {
@@ -83,30 +101,26 @@ impl Default for DocWatch {
 }
 
 impl DocWatch {
-    /// Automation opened `doc` through its read authority, and the document keeps `path`, the
-    /// file it was just read from: that version is not a change (the open itself recorded only
-    /// the path automation asked for, which is relative to its root).
-    pub(crate) fn opened_by_automation(&mut self, doc: DocId, path: Option<&str>) {
-        self.automation.insert(doc.0, None);
-        if let Some(path) = path {
-            self.known_now(doc, path);
-        }
+    /// Automation opened `doc` from `bytes`, which its read authority read for the path `asked`.
+    pub(crate) fn opened_by_automation(&mut self, doc: DocId, asked: &str, bytes: &[u8]) {
+        self.automation.insert(doc.0, Automation { asked: asked.to_owned(), loaded: Some(hash(bytes)), own: None });
     }
 
     /// PhotoCraft just read or wrote `doc`'s file at `path`: that version is not a change. A
-    /// path that is not a full one is not looked at.
+    /// path that is not a full one is not looked at. For a document automation opened only the
+    /// file's stamp is kept: the watcher takes no digest of its bytes.
     pub(crate) fn known_now(&mut self, doc: DocId, path: &str) {
+        self.checking.remove(&doc.0);
+        self.ask.remove(&doc.0);
         if !Path::new(path).is_absolute() {
             return;
         }
-        // A file PhotoCraft itself wrote for a document automation opened is where it leads now.
-        if let Some(led) = self.automation.get_mut(&doc.0) {
-            *led = std::fs::canonicalize(path).ok();
+        if let Some(automation) = self.automation.get_mut(&doc.0) {
+            (automation.own, automation.loaded) = (FileStamp::at(Path::new(path)), None);
+            return;
         }
         self.watch.known_now(doc.0, Path::new(path));
         self.untold = true;
-        self.checking.remove(&doc.0);
-        self.ask.remove(&doc.0);
     }
 
     /// Tests: the watcher looks at the files on the caller's thread, once each frame, and its
@@ -131,7 +145,7 @@ pub(crate) struct ReloadAsk {
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(ask) = answer.take_tag::<ReloadAsk>() else { return false };
     if answer.choice == PromptChoice::Proceed {
-        app.reload_changed(ask.doc, &ask.change);
+        app.reload_changed(ask.doc, &ask.change, None);
     }
     true
 }
@@ -184,6 +198,10 @@ impl PhotocraftApp {
         for change in self.doc_watch.watch.take_changes() {
             // An older version still being compared, or waiting to be asked about, is no longer the file's.
             self.doc_watch.ask.remove(&change.key);
+            if self.doc_watch.automation.contains_key(&change.key) {
+                self.automation_file_changed(change);
+                continue;
+            }
             let check = self.doc_watch.watch.check_disk(&change.key, &change.path, None);
             self.doc_watch.checking.insert(change.key, (change, check));
         }
@@ -205,10 +223,47 @@ impl PhotocraftApp {
         uses && FileStamp::at(&change.path) == Some(change.stamp)
     }
 
-    /// Whether `change` is of a document automation opened whose path no longer leads to the
-    /// file it led to then: the file, or a folder above it, was replaced by a link.
-    fn led_elsewhere(&self, change: &Changed<u64>) -> bool {
-        self.doc_watch.automation.get(&change.key).is_some_and(|led| led.is_none() || std::fs::canonicalize(&change.path).ok() != *led)
+    /// The file of a document automation opened has a new version. Its bytes are read through
+    /// the read authority, never from the path: the same bytes again are not a change, and a
+    /// file the authority refuses is not read.
+    fn automation_file_changed(&mut self, change: Changed<u64>) {
+        let Some(automation) = self.doc_watch.automation.get(&change.key) else { return };
+        // PhotoCraft's own save of it.
+        if automation.own == Some(change.stamp) || !self.still_the_files(&change) {
+            return;
+        }
+        let loaded = automation.loaded;
+        let Some(st) = self.session.documents().iter().find(|d| d.doc.id.0 == change.key) else { return };
+        let (doc, dirty) = (st.doc.id, st.is_dirty());
+        let Some(bytes) = self.read_through_automation(&change) else { return };
+        if loaded == Some(hash(&bytes)) {
+            return;
+        }
+        if dirty {
+            self.doc_watch.ask.insert(change.key, change);
+            return;
+        }
+        self.reload_changed(doc, &change, Some(bytes));
+    }
+
+    /// The bytes of the file `change` is about, read through the automation read authority for
+    /// the path the agent opened it by. `None`, with the reason in the status bar, when the
+    /// authority is off or refuses the file.
+    fn read_through_automation(&mut self, change: &Changed<u64>) -> Option<Vec<u8>> {
+        let asked = self.doc_watch.automation.get(&change.key)?.asked.clone();
+        let read = match self.services.automation_read.as_mut() {
+            Some(read) => read(&asked).map(|file| file.bytes),
+            None => Err("automation read authority is not configured".into()),
+        };
+        match read {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                let name = crate::file_open::display_name(&change.path.to_string_lossy());
+                self.ui.status = crate::i18n::fmt(tl!("{name} changed on disk and can't be read: {error}"), &[("name", name.as_str()), ("error", &e)]);
+                self.ui.status_error = true;
+                None
+            }
+        }
     }
 
     /// The comparison of a new version answered: reload its document, or ask first when it has
@@ -218,32 +273,38 @@ impl PhotocraftApp {
         if !differs || !self.still_the_files(&change) {
             return;
         }
-        if self.led_elsewhere(&change) {
-            let name = crate::file_open::display_name(&change.path.to_string_lossy());
-            self.ui.status = crate::i18n::fmt(tl!("{name} was replaced by a link to another file and is not reloaded"), &[("name", name.as_str())]);
-            self.ui.status_error = true;
-            return;
-        }
         let Some(st) = self.session.documents().iter().find(|d| d.doc.id.0 == change.key) else { return };
         if st.is_dirty() {
             self.doc_watch.ask.insert(change.key, change);
             return;
         }
-        self.reload_changed(st.doc.id, &change);
+        self.reload_changed(st.doc.id, &change, None);
     }
 
     /// Reads `doc`'s file again, as File › Revert does: one undoable step, and the document is
-    /// unmodified after it. A file that can't be read leaves the document as it is and says why.
-    fn reload_changed(&mut self, doc: DocId, change: &Changed<u64>) {
-        if !self.still_the_files(change) || self.led_elsewhere(change) {
+    /// unmodified after it. A document automation opened is read through its read authority
+    /// (`bytes`, when the caller already read them that way). A file that can't be read leaves
+    /// the document as it is and says why.
+    fn reload_changed(&mut self, doc: DocId, change: &Changed<u64>, bytes: Option<Vec<u8>>) {
+        if !self.still_the_files(change) {
             return;
         }
         let path = change.path.to_string_lossy().into_owned();
         let name = crate::file_open::display_name(&path);
-        match self.with_document(doc, |app| app.session.execute("file.revert", json!({})).map_err(|e| e.to_string())) {
-            Ok(_) => {
+        let reverted = if self.doc_watch.automation.contains_key(&doc.0) {
+            let Some(bytes) = bytes.or_else(|| self.read_through_automation(change)) else { return };
+            let reverted = self.with_document(doc, |app| photocraft_engine::file_cmds::revert_with(&mut app.session, &bytes).map_err(|e| e.to_string()));
+            reverted.map(|_| Some(hash(&bytes)))
+        } else {
+            self.with_document(doc, |app| app.session.execute("file.revert", json!({})).map_err(|e| e.to_string())).map(|_| None)
+        };
+        match reverted {
+            Ok(loaded) => {
                 // This version is the document's own now (Save no longer asks about it).
                 self.remember_stamp(doc, &path);
+                if let Some(automation) = self.doc_watch.automation.get_mut(&doc.0) {
+                    automation.loaded = loaded;
+                }
                 self.sync_views();
                 self.ui.status = crate::i18n::fmt(tl!("Reloaded {name}: it changed on disk"), &[("name", name.as_str())]);
                 self.ui.status_error = false;
@@ -265,7 +326,7 @@ impl PhotocraftApp {
             return;
         }
         if !dirty {
-            self.reload_changed(doc, &change);
+            self.reload_changed(doc, &change, None);
             return;
         }
         let message = crate::i18n::fmt(tl!("“{name}” changed on disk. Reload it?"), &[("name", name.as_str())]);
