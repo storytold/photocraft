@@ -1855,7 +1855,7 @@ dependencies = [
 [[package]]
 name = "craft-haptics"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=f6015f9a8e193786c43b3476af5532240292e617#f6015f9a8e193786c43b3476af5532240292e617"
+source = "git+https://github.com/storytold/craft-libs?rev=baf2375a9f62724f3091ea79cddb48f241b24400#baf2375a9f62724f3091ea79cddb48f241b24400"
 dependencies = [
  "hidapi",
  "log",
