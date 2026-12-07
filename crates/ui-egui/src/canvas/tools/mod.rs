@@ -33,6 +33,7 @@ use craft::ui::runtime::{keys, pointer};
 
 use super::document_display::{self, CanvasHost};
 use super::scroll_all_windows::{self, Source};
+use super::zoom_all_windows;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -548,6 +549,9 @@ fn with_rig<R>(
     let fam = family(tool);
     let scale_ruler = crate::analysis::canvas::scale_ruler_on(app, host);
     let in_gesture = ToolHost::in_gesture(ctx, host.canvas_id());
+    // The one Zoom tool keeps the press of the canvas it began on, and its pass advances that press; another
+    // canvas (an Arrange tile beside it) runs no Zoom tool until the press ends, or it would take the press's view.
+    let zoom_elsewhere = tools.gesture_on.is_some_and(|(_, on)| on != host && ToolHost::in_gesture(ctx, on.canvas_id()));
     // Tools that own state the app lends nobody are built before the scope takes the app. The Crop tool edits the active
     // document's frame, so only that document's canvas runs it (#18368); a gesture keeps it to its cancel.
     let crops_here = app.session.active_index() == Some(host.idx) || in_gesture;
@@ -642,6 +646,7 @@ fn with_rig<R>(
             }
             match fam {
                 Family::Hand => hand as &mut dyn CanvasTool,
+                Family::Zoom if zoom_elsewhere => dynamic(boxed.insert(Box::new(NoTool))),
                 Family::Zoom => zoom as &mut dyn CanvasTool,
                 Family::RotateView => rotate as &mut dyn CanvasTool,
                 Family::Crop => match crop_pass.as_mut() {
@@ -777,7 +782,11 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     tools.zoom.options = navigation;
     tools.zoom.options.scrubby_zoom = app.ui.tool_options.zoom_scrubby;
     let smart = super::snap_ui::smart_guide_color(app);
-    let mut response = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| tool_host.smart_guide_color(smart).run(ui, out, selected));
+    // A Zoom tool held by its key (spring-loaded) zooms only its own view: Zoom All Windows is the selected tool's.
+    let temporary = crate::spring_tools::holds(app, tool);
+    let mut response = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
+        tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected)
+    });
     // The autoscroll moves the view the pass ended with; the caller copies the response's view into its own.
     if let (Some(scroll), Some(space)) = (response.scroll, out.space.as_ref()) {
         let size = app.session.documents().get(host.idx).map(|state| Size::new(f64::from(state.doc.size.width), f64::from(state.doc.size.height)));
@@ -794,7 +803,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         Some(GesturePhase::Commit | GesturePhase::Cancel) => tools.gesture_on = None,
         _ => {}
     }
-    after_run(app, &mut tools, &response);
+    after_run(app, &mut tools, host, &response);
     #[cfg(test)]
     if primary {
         tools.last_response = Some(response.clone());
@@ -828,9 +837,9 @@ pub(crate) fn end_foreign_gesture(app: &mut PhotocraftApp, ctx: &egui::Context, 
 }
 
 /// What the app does with a finished pass of the host: each family takes its gesture's events (the painting family
-/// first, so a fed stroke shows in the pass's picture), and a pan follows into the other windows when Scroll All
-/// Windows asks.
-pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, response: &ToolHostResponse) {
+/// first, so a fed stroke shows in the pass's picture), and a pan or a Zoom click follows into the other windows when
+/// Scroll All Windows or Zoom All Windows asks.
+pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: CanvasHost, response: &ToolHostResponse) {
     super::paint_tool::drain(app, &mut tools.paint, response);
     selection::drain(app, &mut tools.selection, response);
     super::eyedropper_tool::drain(app, &mut tools.eyedropper, response);
@@ -843,12 +852,13 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, respon
     crate::slice_ui::drain(app, &mut tools.slice, response);
     retouch::drain(app, &mut tools.retouch, response);
     crate::perspective_crop_ui::drain(app, &mut tools.perspective, response);
+    // The other views follow the canvas `host` the pass ran on: the document's own canvas or a New Window for Document.
+    let source = host.window.map_or(Source::Main(host.idx), Source::Window);
     if let Some(pan) = response.pan {
-        let host = app.session.active_index().map(CanvasHost::main);
-        if let Some(host) = host {
-            let source = host.window.map_or(Source::Main(host.idx), Source::Window);
-            scroll_all_windows::follow(app, source, pan);
-        }
+        scroll_all_windows::follow(app, source, pan);
+    }
+    if let Some(step) = response.zoom_step {
+        zoom_all_windows::follow(app, source, step);
     }
     // PLAN: the sheet sends `response.ignored_press` under Blur Gallery to the momentary Zoom (p01 §2.2 dialog row); the
     // framework gives a press no way to start a momentary tool, so the press stays ignored.

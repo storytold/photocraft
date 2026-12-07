@@ -20,7 +20,7 @@ use craft::layers::ui::filter::LayerFilter;
 use craft::layers::ui::options::LayersSettings;
 use craft::ui::canvas::{SplitAt, ViewCommands, ViewRequest};
 use craft::ui::contract::Tracked;
-use craft::ui::patterns::presets::{PresetState, PresetView};
+use craft::ui::patterns::presets::{DefaultOpen, PresetRow, PresetState, PresetView};
 use photocraft_doc::DocId;
 
 use crate::panels::brush_panel::brushes::BrushKey;
@@ -495,7 +495,7 @@ pub struct UiState {
     #[serde(skip)]
     pub brush_curves_open: BTreeSet<&'static str>,
     /// Brushes panel: list or grid, zoom, collapsed groups and the search filter. Starts as a list.
-    #[serde(default = "brushes_list")]
+    #[serde(default = "brushes_list", deserialize_with = "brushes_saved")]
     pub(crate) brushes_panel: Tracked<PresetState<BrushKey>>,
     /// Marquee options-bar mode: 0 new, 1 add, 2 subtract, 3 intersect (modifier keys override).
     #[serde(default)]
@@ -535,11 +535,37 @@ fn default_docking() -> std::sync::Arc<craft::behavior::dock::Workspace<String>>
     std::sync::Arc::new(crate::panels::registry::default_workspace())
 }
 
-/// The Brushes panel's state at start and for a saved state without one: the list view.
+/// The groups the Brushes panel opens when its state names none: the framework's `BrushesPanel` keeps
+/// the browser's default, every group (and the panel's reorder reads `toggled` as the closed groups).
+const BRUSHES_DEFAULT_OPEN: DefaultOpen = DefaultOpen::All;
+
+/// The Brushes panel's state at start and for a saved state without one: the list view, with the
+/// four built-in groups collapsed (#17654). Existing saved settings keep their own toggled set.
 fn brushes_list() -> Tracked<PresetState<BrushKey>> {
     let mut state = PresetState::new();
     state.view = PresetView::List;
+    // `toggled` holds the groups whose state differs from the panel's default, so close each group
+    // through the library rather than by inserting keys.
+    let rows: Vec<PresetRow<BrushKey>> =
+        photocraft_paint::presets::GROUPS.iter().map(|g| PresetRow::group(BrushKey::Folder { group: (*g).to_string(), folder: Vec::new() }, *g, 0)).collect();
+    for at in 0..rows.len() {
+        state.set_open(&rows, at, BRUSHES_DEFAULT_OPEN, false);
+    }
     Tracked::new(state)
+}
+
+/// A saved Brushes panel state: groups opened or closed under a built-in group's old name keep
+/// that state under its new name (#17654).
+fn brushes_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tracked<PresetState<BrushKey>>, D::Error> {
+    let mut state = <PresetState<BrushKey> as serde::Deserialize>::deserialize(d)?;
+    state.toggled = std::mem::take(&mut state.toggled)
+        .into_iter()
+        .map(|key| match key {
+            BrushKey::Folder { group, folder } => BrushKey::Folder { group: photocraft_paint::presets::current_group(&group).to_string(), folder },
+            key => key,
+        })
+        .collect();
+    Ok(Tracked::new(state))
 }
 
 impl Default for UiState {
@@ -669,6 +695,45 @@ impl UiState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn default_group_rows() -> Vec<PresetRow<BrushKey>> {
+        photocraft_paint::presets::GROUPS.iter().map(|g| PresetRow::group(BrushKey::Folder { group: (*g).to_string(), folder: Vec::new() }, *g, 0)).collect()
+    }
+
+    #[test]
+    fn fresh_brushes_panel_starts_with_every_default_group_collapsed() {
+        // #17654: the panel opens every group a state does not name; none may start open.
+        let rows = default_group_rows();
+        let state = brushes_list();
+        for (at, row) in rows.iter().enumerate() {
+            assert!(!state.is_open(&rows, at, BRUSHES_DEFAULT_OPEN), "{} starts collapsed", row.label);
+        }
+    }
+
+    #[test]
+    fn saved_brushes_panel_state_keeps_its_own_toggled_groups() {
+        // A saved state round-trips with the group the user closed still closed.
+        let rows = default_group_rows();
+        let mut saved = PresetState::<BrushKey>::new();
+        saved.view = PresetView::List;
+        saved.set_open(&rows, 1, BRUSHES_DEFAULT_OPEN, false);
+        let json = serde_json::json!({ "brushes_panel": serde_json::to_value(&saved).unwrap() });
+        let back: PresetState<BrushKey> = serde_json::from_value(json["brushes_panel"].clone()).unwrap();
+        assert!(!back.is_open(&rows, 1, BRUSHES_DEFAULT_OPEN), "the user's closed group stays closed");
+        assert!(back.is_open(&rows, 0, BRUSHES_DEFAULT_OPEN), "an untouched group keeps the panel's own default");
+    }
+
+    #[test]
+    fn saved_brushes_panel_state_keeps_groups_toggled_under_an_old_name() {
+        // #17654: a group the user closed as "Dry Media" stays closed as "Dry Media Brushes".
+        let rows = default_group_rows();
+        let mut saved = PresetState::<BrushKey>::new();
+        saved.toggled.insert(BrushKey::Folder { group: "Dry Media".into(), folder: Vec::new() });
+        saved.toggled.insert(BrushKey::Folder { group: "Inks".into(), folder: vec!["Wet".into()] });
+        let back = brushes_saved(serde_json::to_value(&saved).unwrap()).unwrap();
+        assert!(!back.is_open(&rows, 1, BRUSHES_DEFAULT_OPEN), "the renamed group keeps the user's closed state");
+        assert!(back.toggled.contains(&BrushKey::Folder { group: "Inks".into(), folder: vec!["Wet".into()] }), "the user's own groups keep theirs");
+    }
 
     #[test]
     fn sample_all_layers_is_per_tool_and_old_prefs_load() {
