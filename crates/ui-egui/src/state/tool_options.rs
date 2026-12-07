@@ -488,6 +488,10 @@ pub struct ToolOptions {
     /// leaves it, as in Photoshop.
     #[serde(default = "yes")]
     pub zoom_in: bool,
+    /// Zoom tool › Zoom All Windows: a Zoom tool click steps every shown document view one stop,
+    /// not only the one clicked (`zoom_all_windows.rs`). Off by default.
+    #[serde(default)]
+    pub zoom_all_windows: bool,
     /// Hand tool › Scroll All Windows: a Hand drag pans every shown document view, not only the
     /// one dragged in (`scroll_all_windows.rs`). Shift held while dragging does the same.
     #[serde(default)]
@@ -889,6 +893,7 @@ impl Default for ToolOptions {
             cr_tolerance_control: "off".into(),
             zoom_scrubby: true,
             zoom_in: true,
+            zoom_all_windows: false,
             hand_scroll_all: false,
             pencil_auto_erase: false,
             brush_clear: false,
