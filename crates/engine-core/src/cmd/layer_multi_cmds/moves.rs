@@ -258,7 +258,8 @@ type Nest = ((usize, usize), LayerId, Option<LayerId>);
 /// joins that board, on top of its stack, and a layer moved off every board leaves its board for
 /// the top level, above every other top-level layer (#18151). A layer whose centre is on no board but that
 /// still overlaps its own board stays in it, and one off its board joins a board holding more than a tenth of
-/// its area ([`board_after_move`]). Artboards share one canvas, so without this a
+/// its area ([`board_after_move`]). A layer still overlapping its hidden source board stays there,
+/// even if its centre is on a visible board. Artboards share one canvas, so without this a
 /// layer dragged onto another board stayed in its old board and was clipped away by it.
 ///
 /// A clipping group moves as one: a base that changes board takes the layers clipped to it along,
@@ -308,7 +309,12 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
         let Some(bounds) = bounds.filter(|b| !b.is_empty()) else { continue };
         let from = doc.artboard_of(l.id);
         let to = if moved {
-            let overlapping_source = from.filter(|id| doc.layer(*id).and_then(Layer::artboard).is_some_and(|board| !board.rect.intersect(&bounds).is_empty()));
+            let overlapping_source =
+                from.and_then(|id| doc.layer(id)).filter(|source| source.artboard().is_some_and(|board| !board.rect.intersect(&bounds).is_empty()));
+            if overlapping_source.is_some_and(|source| !source.visible) {
+                continue;
+            }
+            let overlapping_source = overlapping_source.map(|source| source.id);
             let to = board_after_move(&boards, overlapping_source, bounds);
             // A board locked against auto-nesting takes nothing in (#18156): the layer stays in its own
             // board while it still overlaps it, else it leaves for the top level.
