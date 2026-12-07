@@ -24,6 +24,10 @@ pub(crate) mod tests;
 #[cfg(test)]
 mod frame_drop_filled_tests;
 
+#[cfg(test)]
+#[path = "layers_opacity_history_merge_tests.rs"]
+mod layers_opacity_history_merge_tests;
+
 fn egui_mods(m: Mods) -> egui::Modifiers {
     egui::Modifiers { alt: m.alt, ctrl: m.ctrl, shift: m.shift, mac_cmd: false, command: m.cmd || m.ctrl }
 }
@@ -527,8 +531,12 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
         },
         LayerPropertyEdit::Opacity(e) | LayerPropertyEdit::Fill(e) => {
             let key = if is_opacity { "opacity" } else { "fill" };
-            // A scrub or slider drag is one undo step: its gesture coalesces its steps.
-            let coalesce = crate::history_keys::coalesce(&format!("layer-{key}-slider"), &e);
+            let coalesce = match (&e, targets) {
+                // Resolve this prefix once earlier panel actions have run.
+                (EditEvent::Set { .. }, [target]) => Some(format!("layer-field:{key}:{}:", target.0)),
+                // Scrubs and slider drags keep their own gesture boundaries.
+                _ => crate::history_keys::coalesce(&format!("layer-{key}-slider"), &e),
+            };
             let value = match e {
                 EditEvent::Update { value, .. } => Some(value),
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after),
@@ -573,7 +581,12 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
         LayersFooterAction::Link => actions.push(("layer.linkLayers".into(), json!({}))),
         LayersFooterAction::NewLayer { ask, below, .. } => {
             let params = if ask {
-                json!({(photocraft_engine::new_layer::FOOTER_ORIGIN): true})
+                // Ctrl+Alt still opens the dialog; the engine keeps that unmeasured case's placement (#20886).
+                let mut p = json!({(photocraft_engine::new_layer::FOOTER_ORIGIN): true});
+                if below {
+                    p[photocraft_engine::new_layer::FOOTER_CTRL] = json!(true);
+                }
+                p
             } else if below {
                 json!({"position": "below"})
             } else {
@@ -718,7 +731,7 @@ fn select_param_ids(p: &Value) -> Vec<u64> {
 /// Runs the actions in order: a type session commits before a select, the mask targets switch,
 /// `Value::Null` params (and the fill layers that open a dialog) run as the menu item does.
 pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions: Vec<Action>) {
-    for (id, p) in actions {
+    for (id, mut p) in actions {
         // A row click commits even when it selects the layer already being edited (#5584); a
         // multi-row selection that leaves the edited layer out is a layer switch (#6483).
         if id == "layer.select" && app.ui.text_edit.is_some() {
@@ -760,6 +773,7 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             continue;
         }
         if p.is_null()
+            || id == "layer.new.frameFromLayers"
             || (id == crate::new_layer_ui::COMMAND && crate::new_layer_ui::from_footer_request(&p))
             || id == "layer.newFillLayer.solidColor"
             || id == photocraft_engine::pattern_fill_cmds::CREATE
@@ -777,6 +791,9 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
                 app.ui.status_error = true;
             }
             continue;
+        }
+        if let Some(key) = p.get("coalesce").and_then(Value::as_str).and_then(|pending| crate::history_keys::layer_field(&app.session, pending)) {
+            p["coalesce"] = json!(key);
         }
         let _ = app.run(&id, p);
     }

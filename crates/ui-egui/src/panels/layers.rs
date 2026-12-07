@@ -150,7 +150,6 @@ impl LayerTree for EmptyLayers {
 /// the layers, the Kind filter, the locks, Fill and the footer greyed. The rows only show: what the user does in the
 /// panel changes nothing until the crop is committed or cancelled.
 fn crop_rows(app: &PhotocraftApp, ui: &mut egui::Ui, st: &craft::ui::contract::Tracked<photocraft_engine::DocState>, rows: crate::layer_row_ui::CropRows) {
-    use craft::layers::ui::filter::LayerFilterBar;
     use craft::layers::ui::panel::LayersPanel;
     use craft::layers::ui::thumbs::LayerThumb;
     use craft::ui::contract::Bind;
@@ -158,21 +157,20 @@ fn crop_rows(app: &PhotocraftApp, ui: &mut egui::Ui, st: &craft::ui::contract::T
 
     let ctx = ui.ctx().clone();
     let settings = &app.ui.layers_settings;
-    // The filter bar is shown greyed above the panel, which draws none of its own.
-    if settings.show_filters {
-        let filter = app.ui.layer_filter.clone();
-        with_env(
-            ui,
-            |set| set.enabled = Some(false),
-            |ui| {
-                let _ = LayerFilterBar::new(Bind::given(filter)).show(ui);
-            },
-        );
-    }
+    // The panel draws its own filter bar greyed, in the place it has over the layers, so a press that commits the crop
+    // lands on the row now in its place (#21144).
+    let keys = rows.keys;
     let tree = Tracked::new(rows);
     let thumbs = Thumbnails::<LayerThumb<photocraft_doc::LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
-    let source = crate::layer_row_ui::CropThumbs::new(&st.doc, st.revision(), app.session.tools.background);
-    let _ = LayersPanel::new(&tree).settings(settings).thumbnails(&thumbs, &source).filter_bar(false).footer(disabled_footer).document(st.doc.id).show(ui);
+    let source = crate::layer_row_ui::CropThumbs::new(&st.doc, keys, st.revision(), app.session.tools.background);
+    let _ = LayersPanel::new(&tree)
+        .settings(settings)
+        .thumbnails(&thumbs, &source)
+        .filter(Bind::given(app.ui.layer_filter.clone()))
+        .filter_enabled(false)
+        .footer(disabled_footer)
+        .document(st.doc.id)
+        .show(ui);
 }
 
 /// The panel's disabled footer has no menu openers or layer drop targets.
