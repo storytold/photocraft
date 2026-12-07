@@ -7,8 +7,8 @@ use photocraft_color::{BlendMode, Color, ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent};
 use photocraft_geom::{Rect, Size};
 use photocraft_io::{
-    BandRenderer, CpuRenderer, ExportOptions, IoError, RenderBand, RenderError, document_to_image_with_renderer, export_flat, export_flat_with_renderer,
-    export_png_streamed_with_renderer, export_preview_png_with_renderer,
+    BandRenderer, CpuRenderer, ExportOptions, IoError, RenderBand, RenderError, document_to_image_with_renderer, export_color_managed_preview_png, export_flat,
+    export_flat_with_renderer, export_png_streamed_with_renderer, export_preview_png_with_renderer,
 };
 use photocraft_raster::{Interrupt, Surface};
 
@@ -329,6 +329,28 @@ fn renderer_preview_is_8bit_rgba_while_saved_export_keeps_depth() {
     let saved = export_flat_with_renderer(&doc, Format::Png, &opts, &Interrupt::NONE, Some(&mut save_renderer)).expect("saved export");
     let saved_img = photocraft_codecs::decode(&saved.bytes).expect("decode saved export");
     assert_eq!(saved_img.sample_type(), photocraft_codecs::SampleType::U16, "saved exports keep the document's depth");
+}
+
+#[test]
+fn tool_preview_round_trips_the_composite_profile_and_pixels() {
+    let mut doc = synthetic_doc();
+    let profile = craft_cms::Builtin::DisplayP3.profile().to_bytes();
+    doc.icc_profile = Some(profile.clone());
+    let plain = export_preview_png_with_renderer(&doc, None).unwrap();
+    let tagged = export_color_managed_preview_png(&doc, &Interrupt::NONE, None).unwrap();
+    let imported = photocraft_io::import_with("output.png", &tagged.bytes, &Interrupt::NONE).unwrap();
+    assert_eq!(imported.document.icc_profile.as_deref(), Some(profile.as_ref()));
+    assert_eq!(photocraft_codecs::decode(&plain.bytes).unwrap().data(), photocraft_codecs::decode(&tagged.bytes).unwrap().data());
+}
+
+#[test]
+fn tool_preview_cancels_between_bands() {
+    let checks = AtomicUsize::new(0);
+    let cancel = || checks.fetch_add(1, Ordering::SeqCst) >= 2;
+    let mut renderer = UnpollingRenderer::default();
+    let result = export_color_managed_preview_png(&synthetic_doc(), &Interrupt::cancel_only(&cancel), Some(&mut renderer));
+    assert!(matches!(result, Err(IoError::Cancelled)));
+    assert_eq!(renderer.bands, 1);
 }
 
 #[test]

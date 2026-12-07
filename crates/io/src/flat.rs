@@ -1552,12 +1552,18 @@ fn document_to_image_for_with_renderer(
 }
 
 /// The document composited as an 8-bit RGBA image, through `renderer` when one is supplied.
-fn document_to_preview_with_renderer(doc: &Document, warnings: &mut Vec<String>, renderer: Option<&mut dyn BandRenderer>) -> Result<Image, IoError> {
+fn document_to_preview_with_renderer(
+    doc: &Document,
+    warnings: &mut Vec<String>,
+    ctl: &Interrupt<'_>,
+    renderer: Option<&mut dyn BandRenderer>,
+) -> Result<Image, IoError> {
+    ctl.check().map_err(|_| IoError::Cancelled)?;
     let src = FlatSource::preview(doc, warnings)?;
     let (w, h) = (doc.size.width, doc.size.height);
     let pixels = (w as usize).checked_mul(h as usize).ok_or_else(|| IoError::Unsupported("image too large".into()))?;
     let mut data = try_buffer(pixels, ChannelLayout::Rgba.channels())?;
-    src.bands(true, &Interrupt::NONE, renderer, |_, band, _| {
+    src.bands(true, ctl, renderer, |_, band, _| {
         data.extend_from_slice(&band);
         Ok(())
     })?;
@@ -1570,13 +1576,29 @@ fn document_to_preview_with_renderer(doc: &Document, warnings: &mut Vec<String>,
 /// exports still keep the document's native depth. Like the CPU preview, it carries no export
 /// metadata (EXIF, XMP or resolution).
 pub fn export_preview_png_with_renderer(doc: &Document, renderer: Option<&mut dyn BandRenderer>) -> Result<ExportResult, IoError> {
+    export_preview_png(doc, &Interrupt::NONE, renderer, false)
+}
+
+/// A cancellable preview PNG tagged with the ICC profile of its composited pixels.
+pub fn export_color_managed_preview_png(doc: &Document, ctl: &Interrupt<'_>, renderer: Option<&mut dyn BandRenderer>) -> Result<ExportResult, IoError> {
+    export_preview_png(doc, ctl, renderer, true)
+}
+
+fn export_preview_png(doc: &Document, ctl: &Interrupt<'_>, renderer: Option<&mut dyn BandRenderer>, embed_icc: bool) -> Result<ExportResult, IoError> {
+    let encode = |img: Image, warnings| {
+        ctl.check().map_err(|_| IoError::Cancelled)?;
+        let img = img.with_icc(embed_icc.then(|| crate::pcraft_full_composite_icc(doc)));
+        let result = encode_image(&img, Format::Png, &ExportOptions::default(), warnings)?;
+        ctl.check().map_err(|_| IoError::Cancelled)?;
+        Ok::<_, IoError>(result)
+    };
     if let Some(r) = renderer {
         let mut warnings = Vec::new();
-        match document_to_preview_with_renderer(doc, &mut warnings, Some(&mut *r)) {
+        match document_to_preview_with_renderer(doc, &mut warnings, ctl, Some(&mut *r)) {
             Ok(img) => {
                 // Leave queued diagnostics in the renderer when encoding fails, as a flat
                 // export does, so the caller can still report the fallback reason.
-                let mut res = encode_image(&img, Format::Png, &ExportOptions::default(), warnings)?;
+                let mut res = encode(img, warnings)?;
                 res.warnings.extend(r.drain_diagnostics());
                 return Ok(res);
             }
@@ -1586,7 +1608,7 @@ pub fn export_preview_png_with_renderer(doc: &Document, renderer: Option<&mut dy
                 // queued diagnostics into its retry result too: leaving either on the renderer
                 // would leak them into a later successful GPU export. If the retry fails, `?`
                 // returns the CPU error and the fallback reason is queued on the renderer for the caller.
-                let mut cpu_result = match export_preview_png_with_renderer(doc, None) {
+                let mut cpu_result = match export_preview_png(doc, ctl, None, embed_icc) {
                     Ok(res) => res,
                     Err(e) => {
                         // Keep the reason the CPU retry happened queued on the renderer, so the caller reports it next to the CPU error.
@@ -1602,8 +1624,8 @@ pub fn export_preview_png_with_renderer(doc: &Document, renderer: Option<&mut dy
         }
     }
     let mut warnings = Vec::new();
-    let img = document_to_preview_with_renderer(doc, &mut warnings, None)?;
-    encode_image(&img, Format::Png, &ExportOptions::default(), warnings)
+    let img = document_to_preview_with_renderer(doc, &mut warnings, ctl, None)?;
+    encode(img, warnings)
 }
 
 /// How a document becomes flat codec pixels, a band of rows at a time: [`document_to_image`]

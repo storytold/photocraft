@@ -145,6 +145,13 @@ fn other(error: impl std::fmt::Display) -> EngineError {
     EngineError::Other(error.to_string())
 }
 
+fn tool_io_error(error: photocraft_io::IoError) -> EngineError {
+    match error {
+        photocraft_io::IoError::Cancelled => EngineError::Cancelled,
+        error => other(error),
+    }
+}
+
 fn plugin_dir(plugin: &Plugin) -> Result<Option<PathBuf>> {
     plugin.source().map(|source| std::path::absolute(source).map(|path| path.parent().unwrap_or(&path).to_owned()).map_err(other)).transpose()
 }
@@ -250,8 +257,9 @@ fn run_tool(doc: &Document, plugin: &Plugin, tool: &ExternalToolSpec, params: &M
     }
     let args = tool_args(tool, &vars)?;
     ctx.progress(0.01, "Exporting a flattened PNG");
-    ctx.check()?;
-    let png = photocraft_io::export_preview_png_with_renderer(doc, None).map_err(other)?;
+    let cancelled = || ctx.cancelled();
+    let ctl = Interrupt::cancel_only(&cancelled);
+    let png = photocraft_io::export_color_managed_preview_png(doc, &ctl, None).map_err(tool_io_error)?;
     std::fs::write(&input, png.bytes).map_err(other)?;
     ctx.check()?;
     ctx.progress(0.08, "Running external tool");
@@ -272,12 +280,7 @@ fn run_tool(doc: &Document, plugin: &Plugin, tool: &ExternalToolSpec, params: &M
     let mut bytes = signature.to_vec();
     file.take(metadata.len().saturating_sub(8)).read_to_end(&mut bytes).map_err(other)?;
     crate::memory_gate::ensure("load the tool output", crate::memory_gate::place_need(&bytes, doc.pixel_format().bytes_per_pixel()))?;
-    let cancelled = || ctx.cancelled();
-    let ctl = Interrupt::cancel_only(&cancelled);
-    let imported = photocraft_io::import_with("output.png", &bytes, &ctl).map_err(|error| match error {
-        photocraft_io::IoError::Cancelled => EngineError::Cancelled,
-        error => other(error),
-    })?;
+    let imported = photocraft_io::import_with("output.png", &bytes, &ctl).map_err(tool_io_error)?;
     Ok(imported.document)
 }
 
