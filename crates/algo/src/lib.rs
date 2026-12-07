@@ -1480,15 +1480,42 @@ fn apply_tiled_with_impl(
         }
         _ => None,
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let preview_grid = match (params, preview_scale, extent) {
+        (FilterParams::SmartSharpen { amount, radius, reduce_noise }, Some(scale), Some(extent)) => {
+            sharpen::preview::shared::Grid::prepare(surface, area, extent, *radius, scale, ctl)
+                .map(|grid| (grid, sharpen::smart_combine(*amount, *reduce_noise)))
+        }
+        _ => None,
+    };
+    // Wide exact sharpening needs the same horizontal row on both sides of a
+    // tile boundary. Taller stripes share that work within the same output budget.
+    #[cfg(not(target_arch = "wasm32"))]
+    let stripe = match (params, extent) {
+        (FilterParams::SmartSharpen { amount, radius, reduce_noise }, Some(extent))
+            if quality == ApplyQuality::Exact && fmt.alpha && fmt.channels() == 4 && tile == auto_tile(params, bounds) =>
+        {
+            sharpen::exact::stripe::Plan::new(*radius, area, extent).map(|plan| (plan, sharpen::smart_combine(*amount, *reduce_noise)))
+        }
+        _ => None,
+    };
+    let (step_x, step_y) = (tile, tile);
+    #[cfg(not(target_arch = "wasm32"))]
+    let (step_x, step_y) = if stripe.is_some() {
+        let width = sharpen::exact::stripe::WIDTH;
+        (width, tile * tile / width)
+    } else {
+        (step_x, step_y)
+    };
     let mut tiles = Vec::new();
     let mut y = area.y0;
     while y < area.y1 {
         let mut x = area.x0;
         while x < area.x1 {
-            tiles.push(Rect::new(x, y, x.saturating_add(tile).min(area.x1), y.saturating_add(tile).min(area.y1)));
-            x = x.saturating_add(tile);
+            tiles.push(Rect::new(x, y, x.saturating_add(step_x).min(area.x1), y.saturating_add(step_y).min(area.y1)));
+            x = x.saturating_add(step_x);
         }
-        y = y.saturating_add(tile);
+        y = y.saturating_add(step_y);
     }
     // Tiles finished so far, for progress reported per tile (from any worker thread).
     let finished = std::sync::atomic::AtomicUsize::new(0);
@@ -1518,12 +1545,27 @@ fn apply_tiled_with_impl(
             // The last few percent are the writes after each group.
             ctl.progress(0.98 * n as f32 / total as f32);
         };
-        let sparse = match *params {
+        let prepared = match *params {
+            #[cfg(not(target_arch = "wasm32"))]
+            FilterParams::SmartSharpen { .. } if stripe.is_some() || preview_grid.is_some() => {
+                let result = if let Some((plan, combine)) = &stripe {
+                    plan.run(surface, *t, ctl, combine)
+                } else {
+                    preview_grid.as_ref().and_then(|(grid, combine)| {
+                        let src = Image::read(surface, *t);
+                        grid.render(&src, *t, fmt.alpha, ctl, combine).map(|data| (src, data))
+                    })
+                };
+                if result.is_none() {
+                    return (*t, TileData::Samples(Vec::new()));
+                }
+                result
+            }
             FilterParams::Crystallize { cell_size, seed } => pixelate::cells::tile(surface, *t, &ctx, cell_size, seed, None, extent),
             FilterParams::Pointillize { cell_size, seed, background } => pixelate::cells::tile(surface, *t, &ctx, cell_size, seed, Some(background), extent),
             _ => None,
         };
-        if let Some((src, mut data)) = sparse {
+        if let Some((src, mut data)) = prepared {
             if let Some(sel) = selection {
                 mix_selection(&mut data, *t, sel, &src, fmt.alpha);
             }

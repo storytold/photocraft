@@ -33,8 +33,9 @@ struct Running {
 #[derive(Default)]
 pub(crate) struct Worker {
     running: Option<Running>,
-    /// The latest request and when it was first seen or its first frame was published (ms).
+    /// The latest request and when it was first seen (ms).
     latest: Option<(FilterPreviewKey, f64)>,
+    first_frame: Option<(egui::ViewportId, u64)>,
 }
 
 impl Worker {
@@ -91,14 +92,12 @@ impl Worker {
 
     /// Let the canvas and the mini-preview display the fast frame before refinement
     /// competes with their compositing for worker threads.
-    pub fn first_frame_published(&mut self, now_ms: f64) {
-        if let Some((_, since)) = &mut self.latest {
-            *since = now_ms;
-        }
+    pub fn first_frame_published(&mut self, ctx: &egui::Context) {
+        self.first_frame = Some((ctx.viewport_id(), ctx.cumulative_frame_nr()));
     }
 
-    pub fn settled(&self, now_ms: f64) -> bool {
-        self.latest.as_ref().is_some_and(|(_, since)| now_ms - since >= SETTLE_MS)
+    pub fn published_in(&self, ctx: &egui::Context) -> bool {
+        self.first_frame == Some((ctx.viewport_id(), ctx.cumulative_frame_nr()))
     }
 
     pub fn poll(&mut self) -> Option<(FilterPreviewKey, Result<Computed, String>)> {
@@ -145,14 +144,14 @@ mod tests {
     #[test]
     fn the_first_frame_can_paint_before_a_settled_request_starts_refinement() {
         let mut worker = Worker::default();
-        let request = key(1, 0, 32);
-        worker.supersede(&request, 0.0);
-        let first_frame = SETTLE_MS * 2.0;
-        assert!(worker.settled(first_frame));
-        worker.first_frame_published(first_frame);
-        worker.supersede(&request, first_frame);
-        assert!(!worker.settled(first_frame));
-        assert!(worker.settled(first_frame + SETTLE_MS));
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            worker.first_frame_published(ui.ctx());
+            assert!(worker.published_in(ui.ctx()));
+        });
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            assert!(!worker.published_in(ui.ctx()));
+        });
     }
 
     #[test]

@@ -217,3 +217,59 @@ fn a_crop_drag_begun_before_the_dialog_still_ends_under_it() {
     assert!(x > 150.0 && y > 110.0, "the moves under the dialog reached the frame: {x}, {y}");
     assert!(near(centre(&h), [200.0, 150.0]), "the drag's moves and release are not locator presses: {:?}", centre(&h));
 }
+
+// Releasing Radius immediately must still show the quick preview and refine
+// the value the user actually selected. Only the native worker has two stages.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn smart_sharpen_refines_both_a_quick_edit_and_a_released_slider() {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+    let mut h = harness(Some(SMART_SHARPEN), 0.0);
+    h.state_mut().preview_test_area_multiplier = 100;
+    h.state_mut().background_jobs = true;
+    let before = edits(&h);
+    let wait = |h: &mut Harness<'static, Box<PhotocraftApp>>, radius: f64, fast: bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(preview) = &h.state().filter_preview
+                && preview.key.params["radius"].as_f64() == Some(radius)
+                && preview.result.is_some()
+            {
+                assert_eq!(preview.fast, fast, "unexpected first result for Radius {radius}");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "no preview for Radius {radius}");
+            h.run_steps(1);
+            std::thread::yield_now();
+        }
+    };
+    crate::canvas::testing::control(h.state_mut(), "ui.dialog.set", json!({"dialog":"top", "field":"radius", "value":16}));
+    wait(&mut h, 16.0, true);
+
+    let slider = h
+        .get_all_by_role(egui::accesskit::Role::Slider)
+        .find(|node| node.accesskit_node().label().is_some_and(|name| name.starts_with("Radius")))
+        .expect("the Radius slider")
+        .rect();
+    let start = slider.center();
+    let at = slider.left_center() + vec2(slider.width() * 0.93, 0.0);
+    move_to(&mut h, start);
+    button(&mut h, start, true);
+    move_to(&mut h, at);
+    let radius = h.state().framework.dialogs.get::<HostedParamDialog>().unwrap().fields().number("radius").unwrap();
+    assert!(radius > 16.0, "dragging the slider moved Radius into its wide range");
+    button(&mut h, at, false);
+    wait(&mut h, radius, true);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h
+        .state()
+        .filter_preview
+        .as_ref()
+        .is_none_or(|preview| preview.fast || preview.result.is_none() || preview.key.params["radius"].as_f64() != Some(radius))
+    {
+        assert!(std::time::Instant::now() < deadline, "the released slider did not get its exact result");
+        h.run_steps(1);
+    }
+    assert_eq!(edits(&h), before);
+}

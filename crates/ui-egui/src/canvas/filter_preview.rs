@@ -157,28 +157,23 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         app.filter_preview_worker.supersede(&request, now);
         if let Some((finished, computed)) = app.filter_preview_worker.poll() {
             match computed {
-                // The dialog still holds these exact parameters. Publish as before, including an
-                // empty result: that is how a filter which no longer applies clears the canvas.
-                Ok(computed) if finished == request => {
-                    publish_filter_preview(app, idx, finished, computed.result, computed.ms, computed.fast);
-                    if computed.fast {
-                        app.filter_preview_worker.first_frame_published(crate::gpu_canvas::now_ms());
+                Ok(computed) => {
+                    // Mid-drag, keep showing completed frames from this target, unless the
+                    // canvas already shows the requested settings (a drag out and back).
+                    let show = finished == request
+                        || (computed.result.is_some() && same_target(app, &finished) && !app.filter_preview.as_ref().is_some_and(|p| p.key == request));
+                    if show {
+                        if computed.fast {
+                            app.filter_preview_worker.first_frame_published(ctx);
+                        }
+                        publish_filter_preview(app, idx, finished, computed.result, computed.ms, computed.fast);
                     }
                 }
-                // Mid-drag, a frame for the value the pointer has just left is what makes the
-                // canvas follow the drag. Three things have to hold for it: it belongs to this
-                // preview (at any proxy factor: it is drawn at its own, and a radius drag can move
-                // the factor, #10474), it has a frame to show (an empty one would blank a good
-                // preview), and it must not displace a frame that already shows the current settings,
-                // which is what a slider dragged out and back would otherwise make the canvas do.
-                Ok(computed) if same_target(app, &finished) && computed.result.is_some() && !app.filter_preview.as_ref().is_some_and(|p| p.key == request) => {
-                    publish_filter_preview(app, idx, finished, computed.result, computed.ms, computed.fast);
-                }
-                Ok(_) => {}
                 // Errors stay on the exact request: a value the pointer has already dragged past
                 // must not raise a notice, and a still one will raise it when it is recomputed.
                 Err(error) if finished == request => {
-                    app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: finished, result: None, fast: false, committing: false });
+                    app.filter_preview =
+                        Some(crate::filter_dialog::FilterPreview { key: finished, result: None, pane_composite: None, fast: false, committing: false });
                     crate::notices::error(app, error);
                 }
                 Err(_) => {}
@@ -186,7 +181,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         }
         let current = app.filter_preview.as_ref().filter(|p| p.key == request);
         let refining = current.is_some_and(|p| p.fast);
-        let wait_to_refine = refining && !app.filter_preview_worker.settled(now);
+        let wait_to_refine = refining && app.filter_preview_worker.published_in(ctx);
         if (current.is_none() || refining) && !wait_to_refine && !app.filter_preview_worker.busy() {
             let fast = !refining && can_preview_fast(app, &request);
             let doc = app.session.documents().get(idx)?.doc.clone();
@@ -220,7 +215,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                 });
                 crate::dialogs::filter_preview_worker::Computed { fast: fast && result.is_some(), result, ms: crate::gpu_canvas::now_ms() - t0 }
             }) {
-                app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request.clone(), result: None, fast: false, committing: false });
+                app.filter_preview =
+                    Some(crate::filter_dialog::FilterPreview { key: request.clone(), result: None, pane_composite: None, fast: false, committing: false });
                 crate::notices::error(app, error);
             }
         }
@@ -325,6 +321,7 @@ pub(crate) fn filter_channel_preview(app: &mut PhotocraftApp, idx: usize, ctx: &
     let doc = preview.result.as_ref()?.clone();
     let mut key = std::collections::hash_map::DefaultHasher::new();
     format!("{:?}", preview.key).hash(&mut key);
+    preview.fast.hash(&mut key);
     Some((doc, key.finish() | (1 << 59)))
 }
 
@@ -336,21 +333,24 @@ fn publish_filter_preview(
     ms: f64,
     fast: bool,
 ) {
-    let result = computed.and_then(|(result, buffer)| {
-        let t0 = crate::gpu_canvas::now_ms();
-        let doc = app.session.documents().get(idx)?.doc.clone();
-        // Shown through the preview's own colour management, as the result will be: Assign and
-        // Convert to Profile change the profile (and Convert the mode), not just the pixels.
-        let (display, _) = canvas_display(app, &result, None);
-        // A GPU texture is an optimisation: headless/CPU tests must still see the preview.
-        if let Some(gpu) = app.gpu.as_ref() {
-            gpu.upload_buffer_full(request.doc.0 ^ (1u64 << 61), &texture_buffer(display.as_deref(), &buffer), doc.depth);
-        }
-        let refresh = if fast { "filter-preview-fast" } else { "filter-preview" };
-        app.perf.record(refresh, result.size.area(), ms, crate::gpu_canvas::now_ms() - t0);
-        Some(result)
-    });
-    app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result, fast, committing: false });
+    let (result, buffer) = computed
+        .and_then(|(result, buffer)| {
+            let t0 = crate::gpu_canvas::now_ms();
+            let doc = app.session.documents().get(idx)?.doc.clone();
+            // Shown through the preview's own colour management, as the result will be: Assign and
+            // Convert to Profile change the profile (and Convert the mode), not just the pixels.
+            let (display, _) = canvas_display(app, &result, None);
+            // A GPU texture is an optimisation: headless/CPU tests must still see the preview.
+            if let Some(gpu) = app.gpu.as_ref() {
+                gpu.upload_buffer_full(request.doc.0 ^ (1u64 << 61), &texture_buffer(display.as_deref(), &buffer), doc.depth);
+            }
+            let refresh = if fast { "filter-preview-fast" } else { "filter-preview" };
+            app.perf.record(refresh, result.size.area(), ms, crate::gpu_canvas::now_ms() - t0);
+            Some((result, buffer))
+        })
+        .unzip();
+    let pane_composite = buffer.filter(|_| crate::filter_preview_ui::shows(&request.command));
+    app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result, pane_composite, fast, committing: false });
 }
 
 /// The document whose colour management the canvas texture under `key` is shown through: a filter

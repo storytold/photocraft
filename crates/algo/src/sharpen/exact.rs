@@ -5,6 +5,9 @@ use crate::{Ctx, Image};
 use photocraft_geom::Rect;
 use photocraft_raster::Interrupt;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod stripe;
+
 const MAX_SAMPLES: usize = 128 * 1024 * 1024;
 // The filter dialog caps radius at 1000. Preserve Details resampling can ask
 // for more; permit that while the unchanged kernel's i32 square is safe.
@@ -26,7 +29,7 @@ pub(crate) fn valid_area(r: Rect) -> bool {
         && [r.x0, r.x1, r.y0, r.y1].iter().all(|v| (-1_000_000..=1_000_000).contains(v))
 }
 
-fn zeros(len: usize) -> Option<Vec<f32>> {
+pub(super) fn zeros(len: usize) -> Option<Vec<f32>> {
     if len > MAX_SAMPLES {
         return None;
     }
@@ -95,6 +98,35 @@ pub(super) fn run_with(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ctl: &Int
     pass.horizontal(&mut row, &mut tmp)?;
     pass.vertical(&tmp, &mut row, &mut result, combine)?;
     Some(result)
+}
+
+/// Consecutive taps for independent output samples. Keep their original f32
+/// order while reusing a loaded accumulator across eight products.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn convolve_row(dst: &mut [f32], mut src: &[f32], stride: usize, kernel: &[f32]) -> Option<()> {
+    let (groups, tail) = kernel.as_chunks::<8>();
+    let len = dst.len();
+    let advance = stride.checked_mul(8)?;
+    let needed = stride.checked_mul(7)?.checked_add(len)?;
+    for weights in groups {
+        let block = src.get(..needed)?;
+        let samples: [&[f32]; 8] = std::array::from_fn(|tap| &block[tap * stride..][..len]);
+        for (i, sum) in dst.iter_mut().enumerate() {
+            let mut acc = *sum;
+            for tap in 0..8 {
+                acc += samples[tap][i] * weights[tap];
+            }
+            *sum = acc;
+        }
+        src = src.get(advance..).unwrap_or_default();
+    }
+    for &weight in tail {
+        for (sum, sample) in dst.iter_mut().zip(src.get(..len)?) {
+            *sum += sample * weight;
+        }
+        src = src.get(stride..).unwrap_or_default();
+    }
+    Some(())
 }
 
 /// The shared inputs of the two separable blur passes.

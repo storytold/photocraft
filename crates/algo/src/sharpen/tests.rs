@@ -541,3 +541,63 @@ fn unsharp_baseline_profile() {
         );
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn wide_sharpening_stripes_reuse_the_same_exact_rows_at_clamped_edges() {
+    // Negative origins, a short last band, and stripes meeting both sides of
+    // the image exercise where halo rows are reused or repeated.
+    let extent = Rect::new(-73, -51, 951, 973);
+    let mut surface = source(extent, PixelFormat::RGBA32F);
+    // Include a fully opaque stripe: its blurred alpha is the sequential
+    // kernel sum in both directions, which is not necessarily exactly one.
+    surface.fill_rect(Rect::new(extent.x0, extent.y0, 200, extent.y1), &[0.43, 0.62, 0.51, 1.0]);
+    surface.fill_rect(Rect::new(-55, 107, -23, 211), &[0.58, 0.39, 0.79, 1.0]);
+    let radius = 57.25;
+    let reach = (3.0_f32 * radius).ceil() as i32;
+    let plan = exact::stripe::Plan::new(radius, extent, extent).unwrap();
+    let ctx = Ctx { bounds: extent, mode: ColorMode::Rgb, alpha: true };
+    for rect in [Rect::new(-73, -51, -54, 271), Rect::new(211, 198, 237, 551), Rect::new(932, 590, 951, 973)] {
+        let src = Image::read_clamped(&surface, rect.inflate(reach), extent);
+        let expected = smart_with(&src, rect, &ctx, 435.0, radius, 67.0, &Interrupt::NONE).unwrap();
+        let (originals, actual) = plan.run(&surface, rect, &Interrupt::NONE, smart_combine(435.0, 67.0)).unwrap();
+        same_bits(&originals.data, &src.crop(rect));
+        same_bits(&actual, &expected);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn preview_tiles_share_the_same_blur_across_partial_cells_and_clamped_image_edges() {
+    let extent = Rect::new(-73, -51, 951, 973);
+    let surface = source(extent, PixelFormat::RGBA16);
+    for radius in [16.25, 64.0] {
+        let scale = preview::scale(radius).unwrap();
+        let plan = preview::shared::Grid::prepare(&surface, extent, extent, radius, scale, &Interrupt::NONE).unwrap();
+        for rect in [Rect::new(-73, -51, -38, -24), Rect::new(77, 195, 108, 247), Rect::new(927, 958, 951, 973)] {
+            let reach = exact::halo(radius) + preview::halo(scale);
+            let src = Image::read_clamped(&surface, rect.inflate(reach), extent);
+            let combine = smart_combine(435.0, 67.0);
+            let expected = preview::run(&src, rect, true, radius, scale, &Interrupt::NONE, &combine).unwrap();
+            let actual = plan.render(&Image::read(&surface, rect), rect, true, &Interrupt::NONE, combine).unwrap();
+            same_bits(&actual, &expected);
+        }
+    }
+}
+
+#[test]
+fn filter_halos_repeat_the_nearest_source_sample_including_corners() {
+    let extent = Rect::new(-3, -2, 7, 5);
+    for format in [PixelFormat::GRAY8, PixelFormat::RGBA32F] {
+        let surface = source(extent, format);
+        let original = Image::read(&surface, extent);
+        for rect in [extent.inflate(4), Rect::new(-6, -7, -2, -1), Rect::new(6, 4, 13, 9)] {
+            let halo = Image::read_clamped(&surface, rect, extent);
+            for y in rect.y0..rect.y1 {
+                for x in rect.x0..rect.x1 {
+                    same_bits(halo.px(x, y), original.px(x.clamp(extent.x0, extent.x1 - 1), y.clamp(extent.y0, extent.y1 - 1)));
+                }
+            }
+        }
+    }
+}

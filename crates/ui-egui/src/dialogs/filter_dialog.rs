@@ -1758,6 +1758,8 @@ pub(crate) fn preview_source_revisions(session: &photocraft_engine::Session, com
 pub struct FilterPreview {
     pub key: FilterPreviewKey,
     pub result: Option<Arc<Document>>,
+    /// The canvas composite, handed to the dialog pane once on its next paint.
+    pub(crate) pane_composite: Option<photocraft_compose::Buffer>,
     /// The first frame has full pixel detail and uses an approximate low-frequency component.
     pub fast: bool,
     /// OK was pressed and the filter runs as a background job: the preview stays on screen until
