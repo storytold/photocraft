@@ -2,7 +2,9 @@
 
 use craft::i18n::Folder;
 use craft::i18n::matcher::Matcher;
-use craft::ui::patterns::preferences::{PreferencesModel, RowKind, SettingsDocument, row_matches};
+use craft::ui::patterns::preferences::{PreferencesModel, SettingsDocument, row_matches};
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::prefs;
 
 use super::{PrefPages, choice_label, rules, spelled};
@@ -28,19 +30,36 @@ fn preferences_search_finds_the_raw_develop_switch() {
     assert!(found.contains(&"rawDefaults.openInCameraRaw"), "{found:?}");
 }
 
-/// The list is reordered for display only: every stored color space is still offered, each under its own id.
+/// The real picker lists the built-in choices in display order and applies the selected stored id.
 #[test]
 fn raw_color_spaces_are_reordered_without_losing_one() {
-    let doc = SettingsDocument::new(PrefPages::default()).expect("the default preferences").rules(rules(&egui::Context::default()));
-    let pages = PreferencesModel::pages(&doc);
-    let row = pages.iter().flat_map(|p| &p.groups).flat_map(|g| &g.rows).find(|r| r.key == "rawDefaults.colorSpace").expect("the row");
-    let RowKind::Choice { options, .. } = &row.kind else { panic!("not a choice row") };
-    let shown: Vec<String> = options.iter().filter_map(|o| o.value().map(|v| v.to_string())).collect();
-    let stored: Vec<String> = prefs::choices("rawDefaults.colorSpace").expect("a choice setting").iter().map(|id| id.to_string()).collect();
-    assert_ne!(shown, stored, "the stored order is shown");
-    let sorted = |mut ids: Vec<String>| {
-        ids.sort();
-        ids
-    };
-    assert_eq!(sorted(shown), sorted(stored));
+    use super::super::tests::{app_with_store, prefs_harness};
+
+    let (_, files) = app_with_store();
+    let mut h = prefs_harness(&files, "rawDefaults", egui::vec2(1280.0, 800.0), |_| {});
+    let choices = [
+        ("Adobe RGB (1998) compatible", prefs::RawColorSpace::AdobeRgb),
+        ("Display P3", prefs::RawColorSpace::DisplayP3),
+        ("ProPhoto RGB", prefs::RawColorSpace::ProPhoto),
+        ("Rec. 2020", prefs::RawColorSpace::Rec2020),
+        ("sRGB IEC61966-2.1", prefs::RawColorSpace::Srgb),
+        ("Lab Color", prefs::RawColorSpace::Lab),
+    ];
+    for (index, (label, expected)) in choices.iter().enumerate() {
+        h.get_by_role_and_label(Role::ComboBox, "Color space").click();
+        h.run_steps(4);
+        let options = choices.each_ref().map(|(name, _)| {
+            // An installed ICC profile can have the same display name. The built-in row always comes first.
+            h.query_all_by_role(Role::ListBoxOption)
+                .filter(|node| node.accesskit_node().label().as_deref() == Some(*name))
+                .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+                .unwrap_or_else(|| panic!("missing built-in color space {name}"))
+        });
+        let positions = options.each_ref().map(|node| node.rect().center().y);
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "built-in choices appear in display order: {positions:?}");
+        options[index].click();
+        h.run_steps(4);
+        super::super::apply_window(h.state_mut()).unwrap();
+        assert_eq!(&h.state().session.prefs().raw_defaults.color_space, expected, "{label}");
+    }
 }

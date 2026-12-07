@@ -10,13 +10,19 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "path.deleteAnchor.liveShape",
     "edit.assignProfile.layers",
     "edit.freeTransform.videoLayer",
+    "edit.freeTransform.smartFilters",
     "notes.delete.confirmation",
     "contentAwareMove.noPixelsSelected",
     "contentAwareFill.customSampling",
     "quickMask.noPixelsSelected",
     "objectSelection.notFound",
+    "adjustmentBrush.notFound",
     "layer.layerMask.replace",
+    "spotHealing.altClick",
     "layer.vectorMask.trash",
+    "layer.vectorMask.replace",
+    "smartObject.editContents.hint",
+    "symmetry.unsupportedTool",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
