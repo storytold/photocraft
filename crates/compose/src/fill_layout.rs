@@ -53,7 +53,8 @@ pub fn gradient_layout(style: GradientStyle, angle: f32, scale: f32, offset: (f3
 /// every Reflected (scaled Reflected is not measured) are [`gradient_layout`] bit for bit.
 pub fn overlay_gradient_layout(style: GradientStyle, angle: f32, scale: f32, offset: (f32, f32), frame: Rect) -> (f32, f32, (f32, f32)) {
     let shared = gradient_layout(style, angle, scale, offset, frame);
-    if style != GradientStyle::Linear || scale == 1.0 || !scale.is_finite() {
+    // Shape Burst outside a stroke is laid out as Linear.
+    if !matches!(style, GradientStyle::Linear | GradientStyle::ShapeBurst) || scale == 1.0 || !scale.is_finite() {
         return shared;
     }
     let Some(g) = Grid::new(style, angle, offset, frame) else { return shared };
@@ -167,6 +168,18 @@ mod tests {
                 gradient_layout(GradientStyle::ShapeBurst, 30.0, 1.0, (0.1, 0.0), frame),
                 gradient_layout(GradientStyle::Linear, 30.0, 1.0, (0.1, 0.0), frame),
                 "{frame:?}"
+            );
+        }
+    }
+
+    /// A scaled Shape Burst overlay is laid out as a scaled Linear one, too.
+    #[test]
+    fn a_scaled_shape_burst_overlay_is_laid_out_as_linear() {
+        for (frame, scale) in [(Rect::new(0, 0, 10, 10), 0.2), (Rect::new(0, 0, 40, 20), 0.5), (Rect::new(3, -2, 99, 61), 1.5)] {
+            assert_eq!(
+                overlay_gradient_layout(GradientStyle::ShapeBurst, 30.0, scale, (0.0, 0.0), frame),
+                overlay_gradient_layout(GradientStyle::Linear, 30.0, scale, (0.0, 0.0), frame),
+                "{frame:?} at {scale}"
             );
         }
     }
