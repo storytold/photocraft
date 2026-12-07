@@ -89,9 +89,15 @@ pub(super) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 }
 
 pub(super) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let outcome = selected_row(app, &result)
-        .map_err(|e| e.as_str().to_owned())
-        .and_then(|row| photocraft_engine::history_cmds::copy_row(&mut app.session, row, None).map_err(|e| e.to_string()));
+    let outcome = selected_row(app, &result).map_err(|e| e.as_str().to_owned()).and_then(|row| {
+        if app.session.active().is_some_and(|st| row == st.history.past_len()) {
+            // Dispatch settles any floating pixels before it resolves the current state.
+            app.run("history.newDocument", json!({}))
+        } else {
+            // Settling would change the source history and could discard the chosen redo row.
+            photocraft_engine::history_cmds::copy_row(&mut app.session, row, None).map_err(|e| e.to_string())
+        }
+    });
     if outcome.is_ok() {
         if let Some(copy) = app.session.active_mut() {
             copy.saved_revision = 0;
@@ -170,6 +176,60 @@ mod tests {
         assert_eq!(original.history.generation(), source_generation);
         assert_eq!(original.history.row_ids().collect::<Vec<_>>(), source_row_ids);
         assert_eq!(pixel(original), source_pixel);
+    }
+
+    #[test]
+    fn confirming_the_current_row_copies_the_shown_floating_move() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 80, "height": 60, "background": "transparent"})).unwrap();
+        app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+        app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app.run("select.float", json!({"dx": 30, "dy": 0})).unwrap();
+        let ctx = app.ctx().clone();
+        let source = app.session.active().unwrap();
+        let cursor = source.history.past_len();
+        let sample = |doc: &photocraft_doc::Document| {
+            let image = doc.layers.last().unwrap().surface().unwrap();
+            [image.rgba(12, 12), image.rgba(42, 12)]
+        };
+        let shown = photocraft_engine::float_cmds::displayed(source, (0, 0)).expect("the moved selection is floating");
+        let shown_pixels = sample(&shown);
+        let original_pixels = sample(&source.doc);
+        assert_eq!(shown_pixels, [[0.0; 4], [1.0, 0.0, 0.0, 1.0]]);
+        assert_eq!(original_pixels, [[1.0, 0.0, 0.0, 1.0], [0.0; 4]]);
+
+        let open_current = |app: &mut PhotocraftApp| {
+            crate::panels::history::apply(app, HistoryEvent::NewDocument);
+            app.framework.dialogs.stack().top().unwrap()
+        };
+        let assert_pending = |app: &PhotocraftApp| {
+            assert_eq!(app.session.documents().len(), 1);
+            let source = app.session.active().unwrap();
+            assert_eq!(source.history.past_len(), cursor);
+            assert_eq!(sample(&source.doc), original_pixels);
+            assert_eq!(photocraft_engine::float_cmds::floating(source).unwrap().offset, (30, 0));
+        };
+
+        let id = open_current(&mut app);
+        crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+        assert_pending(&app);
+
+        let id = open_current(&mut app);
+        app.automation_input = true;
+        assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err());
+        app.automation_input = false;
+        assert_pending(&app);
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+
+        assert_eq!(app.session.documents().len(), 2);
+        let copy = app.session.active().unwrap();
+        assert_eq!(sample(&copy.doc), shown_pixels);
+        assert!(copy.path.is_none() && copy.is_dirty());
+        assert_eq!(copy.history.past_len(), 0);
+        let source = &app.session.documents()[0];
+        assert!(photocraft_engine::float_cmds::floating(source).is_none());
+        assert_eq!(source.history.past_len(), cursor + 1);
+        assert_eq!(sample(&source.doc), shown_pixels);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
