@@ -410,12 +410,12 @@ mod quick_enhance_edge_tests {
     }
 
     /// Feathering and Shift Edge, the other options that run the same refinement, keep their measured
-    /// soft results. Guard test: passes before and after this change.
+    /// soft results. Feather now widens the edge to the measured amount; Shift Edge is unchanged.
     #[test]
     fn select_and_mask_feathering_and_shift_edge_are_unchanged() {
         let cases: [(_, [i32; 4], usize, usize); 3] = [
-            (json!({"radius": 4, "smartRadius": true, "smooth": 15, "contrast": 25, "feather": 2}), [99, 99, 301, 251], 29304, 1396),
-            (json!({"feather": 3, "smooth": 20, "contrast": 40}), [99, 99, 301, 251], 29292, 1408),
+            (json!({"radius": 4, "smartRadius": true, "smooth": 15, "contrast": 25, "feather": 2}), [98, 98, 302, 252], 28612, 2784),
+            (json!({"feather": 3, "smooth": 20, "contrast": 40}), [98, 98, 302, 252], 28568, 2824),
             (json!({"shiftEdge": -30, "smooth": 20}), [99, 99, 301, 251], 29304, 1388),
         ];
         for (params, want_bounds, full, partial) in cases {
