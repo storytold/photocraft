@@ -421,6 +421,7 @@ fn a_command_waits_while_the_live_shape_question_is_open() {
     let id = question(&app).expect("the live-shape question");
     let err = app.run("layer.new.layer", json!({})).expect_err("New Layer waits for the answer");
     assert_eq!(err, "Answer the open question first.");
+    assert_eq!((app.ui.status.as_str(), app.ui.status_error), ("Answer the open question first.", true), "the status bar says why");
     assert_eq!((app.session.active().unwrap().doc.layers.len(), steps(&app)), (layers, before), "no new layer, no step");
     app.run("view.zoomIn", json!({})).expect("a view command still runs");
     assert_eq!(question(&app), Some(id), "the question stays open");

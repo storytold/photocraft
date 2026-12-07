@@ -9,6 +9,8 @@ impl PhotocraftApp {
         // A command waits for the open live-shape question, which applies only to the document
         // as it was asked.
         if let Some(why) = crate::dialogs::live_shape_prompt::refusal(self, id) {
+            self.ui.status = why.clone();
+            self.ui.status_error = true;
             return Err(why);
         }
         let params = if id == "select.findLayers" { crate::layer_filter_ui::find::params_for_run(self, params) } else { params };
