@@ -802,8 +802,9 @@ pub struct Preferences {
     #[test]
     fn prefs_audit_rules() {
         let fields = pref_fields(PREFS);
+        let session = session_code(PREFS);
         let files = [
-            accesses(&session_code(PREFS)),
+            accesses(&session),
             // Reads through a section helper.
             accesses("let [a, b] = app.session.prefs().interface.colors();"),
             // Section bound first, field read later in the same file.
