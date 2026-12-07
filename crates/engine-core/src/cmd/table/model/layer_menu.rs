@@ -589,9 +589,17 @@ fn apply_props(l: &mut Layer, p: &Value, opacity: Option<f32>, fill: Option<f32>
 /// script fails as "not currently available", as in the reference application (#17606). Dispatch
 /// asks this with the params checks, before a floating selection drops, so a refusal changes nothing.
 pub(crate) fn refuse_locks_in_indexed(s: &Session, p: &Value) -> Result<()> {
-    let indexed = s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed);
-    if indexed && (p.get("locks").is_some() || p.get("locked").is_some()) {
-        return Err(EngineError::Disabled("layer.setProps".into(), "Layer locks are not currently available in Indexed Color mode".into()));
+    if p.get("locks").is_some() || p.get("locked").is_some() {
+        locks_available(s).map_err(|why| EngineError::Disabled("layer.setProps".into(), why))?;
+    }
+    Ok(())
+}
+
+/// The precondition of the commands that only set locks (`/` and Layer › Lock Layers): greyed in
+/// an Indexed Color document, for the same reason (#21686).
+pub(crate) fn locks_available(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed) {
+        return Err("Layer locks are not currently available in Indexed Color mode".into());
     }
     Ok(())
 }

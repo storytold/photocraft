@@ -26,6 +26,11 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     active_layer(s).map(|_| ())
 }
 
+fn can_lock(s: &Session) -> std::result::Result<(), String> {
+    has_layer(s)?;
+    crate::cmd::table::model::layer_menu::locks_available(s)
+}
+
 fn has_pixels(s: &Session) -> std::result::Result<(), String> {
     match active_layer(s)?.content {
         LayerContent::Raster(_) => Ok(()),
@@ -1363,7 +1368,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &[],
             Some("/"),
             r##"{"layer":id?} (toggles; several layers selected: locks them all unless every one is locked)"##,
-            has_layer,
+            can_lock,
             toggle_lock_transparency
         ),
         spec!(
