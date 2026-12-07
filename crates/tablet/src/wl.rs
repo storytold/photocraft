@@ -208,8 +208,18 @@ impl Tool {
         // Completed contacts without a position have no place to click. Remove all queued
         // changes for that button, keeping just one release if its earlier press was emitted.
         if !pressed && self.pos.is_none() {
+            let held = self.held[button.index()];
+            // That release keeps its place in the queue, so it stays before later buttons' changes.
+            if let Some(first) = self.changes.iter().position(|&(b, p)| b == button && !p).filter(|_| held) {
+                let mut at = 0;
+                self.changes.retain(|&(b, _)| {
+                    at += 1;
+                    b != button || at - 1 == first
+                });
+                return;
+            }
             self.changes.retain(|&(b, _)| b != button);
-            if !self.held[button.index()] {
+            if !held {
                 return;
             }
         }
@@ -491,6 +501,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_held_release_keeps_its_place_before_other_buttons() {
+        let mut tool = pen();
+        let a = run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Down, ToolEvent::Motion { x: 1.0, y: 2.0 }, ToolEvent::Frame]);
+        assert!(matches!(a.as_slice(), [Action::Move { .. }, Action::Button { button: Button::Primary, pressed: true }]), "{a:?}");
+        let reentry = [
+            ToolEvent::ProximityOut,
+            ToolEvent::ProximityIn { on_window: true },
+            ToolEvent::Up,
+            ToolEvent::Button { code: BTN_STYLUS, pressed: true },
+            ToolEvent::Down,
+            ToolEvent::Up,
+            ToolEvent::Motion { x: 3.0, y: 4.0 },
+            ToolEvent::Frame,
+        ];
+        let a = run(&mut tool, &reentry);
+        assert!(
+            matches!(
+                a.as_slice(),
+                [Action::Move { .. }, Action::Button { button: Button::Primary, pressed: false }, Action::Button { button: Button::Secondary, pressed: true }]
+            ),
+            "{a:?}"
+        );
     }
 
     #[test]
