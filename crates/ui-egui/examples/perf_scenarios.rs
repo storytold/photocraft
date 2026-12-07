@@ -18,6 +18,8 @@
 //! what the refreshes did (`refresh_kinds`: `Refresh::kind` counts, also "rect" / "full" without
 //! an adapter; `fallbacks`: `CpuReason::kind` of any refresh the wgpu compositor didn't draw).
 
+use photocraft_engine::brush_cmds::LiveStrokeExt;
+use photocraft_engine::color_cmds::ColorExt;
 use std::time::Instant;
 
 use eframe::egui_wgpu::RenderState;
@@ -410,6 +412,8 @@ struct Sizes {
     huge_doc: (u32, u32),
     /// The new document whose compositor builds in the background.
     first_document: (u32, u32),
+    /// The 36 MP photo whose layer the #9332 rows move and paste.
+    photo_36mp: (u32, u32),
 }
 
 /// The most `--reps` a run takes: each sample is kept, and a mistyped count must not allocate for them all.
@@ -428,6 +432,7 @@ const FULL: Sizes = Sizes {
     huge_new: (78_740, 39_370),
     huge_doc: (30_000, 30_000),
     first_document: (1920, 1080),
+    photo_36mp: (7360, 4912),
 };
 
 const QUICK: Sizes = Sizes {
@@ -443,6 +448,7 @@ const QUICK: Sizes = Sizes {
     huge_new: (20_000, 10_000),
     huge_doc: (8_000, 8_000),
     first_document: (640, 480),
+    photo_36mp: (1600, 1068),
 };
 
 /// The layered document of #209: a background, six pixel layers with a drop shadow and a stroke,
@@ -537,7 +543,7 @@ fn main() {
     // A panic in one group (a crash the scenario found) is reported against the row that was
     // running, and the other groups still run.
     type Group = fn(&mut Bench, &Sizes);
-    let groups: [(&str, Group); 9] = [
+    let groups: [(&str, Group); 10] = [
         ("layered", layered_scenarios),
         ("many layers", many_layer_scenarios),
         ("full-canvas layers", full_canvas_layer_scenarios),
@@ -547,6 +553,7 @@ fn main() {
         ("huge document", huge_document_scenarios),
         ("first document", first_document_scenarios),
         ("redraw area", redraw_area_scenarios),
+        ("photo layer", photo_layer_scenarios),
     ];
     let use_gpu = b.gpu.is_some();
     if let Some(wanted) = arg(&args, "--group")
@@ -756,6 +763,32 @@ fn layered_scenarios(b: &mut Bench, sz: &Sizes) {
         None => b.errors.push(("toggle adjustment layer visibility + refresh".into(), "no adjustment layer".into())),
     }
 
+    // A brush dab on a layer with layer styles (#9330): small damage, but the layer's effect maps
+    // depend on its pixels. Each dab is undone untimed, so every rep paints the same tiles.
+    let _ = exec(&mut s, "layer.select", json!({"layer": target}));
+    // The canvas shows the setup, so the warm-up dab's refresh is its own damage, not a full one.
+    let _ = b.refresh(&s, true);
+    let canvas = u64::from(w) * u64::from(h);
+    b.time("brush dab 60 px on a styled layer + refresh", &mut s, reps, true, |b, s, i| {
+        let styled = s.active().and_then(|st| st.doc.layer(photocraft_doc::LayerId(target))).is_some_and(photocraft_compose::effects::has_effects);
+        if !styled {
+            return Err("the target has no effects".into());
+        }
+        // Inside panel 1 (the target), around its centre (`layered_doc`).
+        let (cx, cy) = ((w / 3 + w / 24 + w / 8) as i64, (h / 16 + h / 6) as i64);
+        let (x, y) = (cx + (i as i64 * 13) % 80 - 40, cy + (i as i64 * 29) % 80 - 40);
+        let t = Instant::now();
+        exec(s, "paint.stroke", json!({"points": [[x, y]], "size": 60, "hardness": 0.8, "color": "#c03020"}))?;
+        let v = b.after_cmd(s, t, false)?;
+        let px = b.last_px.get();
+        if px == 0 || px.saturating_mul(100) >= canvas.saturating_mul(5) {
+            return Err(format!("refreshed {px} px, not a small part of the canvas ({canvas} px)"));
+        }
+        exec(s, "edit.undo", json!({}))?;
+        b.refresh(s, false)?;
+        Ok(v)
+    });
+
     // A layer filling the canvas, with a drop shadow (#761) and without (#128): dragged, it
     // overhangs the canvas edge.
     let full = (|| -> Res<u64> {
@@ -942,7 +975,7 @@ fn full_canvas_layer_scenarios(b: &mut Bench, sz: &Sizes) {
 }
 
 /// #1015, #9330: a huge document with one painted layer, zoomed out: times only the reduced CPU
-/// composite `canvas::ensure_texture` draws when the document is too large for GPU textures.
+/// composite the canvas draws when the document is too large for GPU textures.
 fn huge_document_scenarios(b: &mut Bench, sz: &Sizes) {
     let name = "zoomed-out reduced composite of the huge document with one painted layer";
     if !b.wanted(name) {
@@ -1178,7 +1211,7 @@ fn background_job_scenarios(b: &mut Bench, sz: &Sizes) {
     }
     let brushes = "import 500 brushes: longest UI-thread step";
     if b.wanted(brushes) {
-        use photocraft_psd::abr::{AbrSample, LegacyBrush, LegacyTip, write_v12};
+        use craft_psd::abr::{AbrSample, LegacyBrush, LegacyTip, write_v12};
         let list: Vec<LegacyBrush> = (0..500)
             .map(|i| {
                 let side = 40 + (i % 60) as u32;
@@ -1228,6 +1261,148 @@ fn background_job_scenarios(b: &mut Bench, sz: &Sizes) {
     if b.wanted(full) {
         full_refresh_frame_scenario(b, full, w, h);
     }
+    distort_commit_scenarios(b, sz);
+    let styled = "app frame after moving a styled layer (CPU canvas)";
+    if b.wanted(styled) {
+        styled_move_frame_scenario(b, styled, sz.layered);
+    }
+}
+
+/// The UI thread's part of running `id` as the app does (`Session::start`): the start itself
+/// and, when it became a background job, each frame's `poll_jobs` until the job ends (the last
+/// one applies the result), polled every 4 ms as the brush import row does. Returns the longest
+/// of those steps, the time until the result was applied, and whether it ran as a job. Inline,
+/// the start is the whole command, so both times are its time. The command must change the
+/// document as one undo step, which is undone afterwards.
+fn ui_thread_step(s: &mut Session, id: &str, p: Value) -> Res<(f64, f64, bool)> {
+    use photocraft_engine::jobs::{JobOutcome, Started};
+    let steps = s.active().map(|d| d.history.past_len()).ok_or("no document")?;
+    let t0 = Instant::now();
+    let started = s.start(id, p).map_err(|e| format!("{id}: {e}"))?;
+    let mut worst = ms(t0);
+    let (result, job) = match started {
+        Started::Done(v) => (v, false),
+        Started::Job(job) => loop {
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            let t = Instant::now();
+            let ended = s.poll_jobs().into_iter().find(|e| e.id == job);
+            worst = worst.max(ms(t));
+            match ended.map(|e| e.outcome) {
+                Some(JobOutcome::Done(v)) => break (v, true),
+                Some(other) => return Err(format!("{id}: the job ended with {other:?}")),
+                None if t0.elapsed().as_secs() > 120 => return Err(format!("{id}: the job did not finish in 120 s")),
+                None => {}
+            }
+        },
+    };
+    let total = ms(t0);
+    if result.get("changed").and_then(Value::as_bool) != Some(true) {
+        return Err(format!("{id} did not change the layer: {result}"));
+    }
+    if s.active().map(|d| d.history.past_len()) != Some(steps + 1) {
+        return Err(format!("{id} did not add one undo step"));
+    }
+    exec(s, "edit.undo", json!({}))?;
+    Ok((worst, total, job))
+}
+
+/// #210: committing Liquify, Puppet Warp and Perspective Warp on 24 MP, as the UI does (through
+/// `Session::start`): the UI thread's longest step, with the time until the result was applied
+/// (`total_samples_ms`) and whether the command ran as a background job (`ran_as_job`).
+fn distort_commit_scenarios(b: &mut Bench, sz: &Sizes) {
+    let (w, h) = sz.big_photo;
+    let (fw, fh) = (f64::from(w), f64::from(h));
+    let plane = json!([{
+        "src": [[fw * 0.1, fh * 0.1], [fw * 0.9, fh * 0.1], [fw * 0.9, fh * 0.9], [fw * 0.1, fh * 0.9]],
+        "dst": [[fw * 0.15, fh * 0.1], [fw * 0.85, fh * 0.1], [fw * 0.9, fh * 0.9], [fw * 0.1, fh * 0.9]],
+    }]);
+    // Each row's name, command and params for sample `i`.
+    type Commit = (&'static str, &'static str, Box<dyn Fn(usize) -> Value>);
+    let commits: [Commit; 3] = [
+        (
+            "Liquify commit 24 MP: longest UI-thread step",
+            "filter.liquify",
+            // One Forward Warp stroke with an 800 px brush, as the Liquify preview row draws.
+            Box::new(move |i| {
+                let x = fw * 0.45 + (i % 4) as f64 * 10.0;
+                json!({"strokes": [{"tool": "forwardWarp", "size": 800, "density": 100, "points": [[x, fh / 2.0], [x + 60.0, fh / 2.0]]}]})
+            }),
+        ),
+        (
+            "Puppet Warp commit 24 MP: longest UI-thread step",
+            "edit.puppetWarp",
+            // Hold the left of the picture and lift the right: two pins.
+            Box::new(move |i| {
+                let lift = fh * 0.1 + (i % 4) as f64 * 5.0;
+                json!({"pins": [{"src": [fw * 0.2, fh / 2.0], "dst": [fw * 0.2, fh / 2.0]}, {"src": [fw * 0.8, fh / 2.0], "dst": [fw * 0.8, fh / 2.0 - lift]}]})
+            }),
+        ),
+        ("Perspective Warp commit 24 MP: longest UI-thread step", "edit.perspectiveWarp", Box::new(move |_| json!({"planes": plane}))),
+    ];
+    if !commits.iter().any(|(name, ..)| b.wanted(name)) {
+        return;
+    }
+    let mut s = match open_photo(w, h) {
+        Ok(s) => s,
+        Err(e) => return b.errors.push((commits[0].0.into(), e)),
+    };
+    let reps = b.reps.min(8);
+    for (name, cmd, params) in &commits {
+        let mut totals = Vec::new();
+        let mut as_job = Vec::new();
+        b.time(name, &mut s, reps, true, |_, s, i| {
+            let (worst, total, job) = ui_thread_step(s, cmd, params(i))?;
+            if i > 0 {
+                totals.push(total);
+                as_job.push(job);
+            }
+            Ok(worst)
+        });
+        if let Some(r) = b.rows.iter_mut().rev().find(|r| r["name"] == *name)
+            && let Some(o) = r.as_object_mut()
+        {
+            println!("{name:<52} until applied p50 {:.2} ms, ran as a job: {}", median(&totals), as_job.iter().all(|j| *j));
+            o.insert("total_samples_ms".into(), json!(totals));
+            o.insert("ran_as_job".into(), json!(as_job.iter().all(|j| *j)));
+        }
+    }
+}
+
+/// #9330: the whole app (kittest harness, CPU canvas) with the layered 20 MP document; each sample
+/// moves the styled layer 10 px and back and steps one frame. The GPU-less CPU canvas redraws only
+/// the move's damage (`render_reduced_damage`), the app's path after a lost device (#6564). Each
+/// frame checks that it was a CPU damage refresh covering a part of the canvas. Always 10 samples.
+fn styled_move_frame_scenario(b: &mut Bench, name: &str, (w, h): (u32, u32)) {
+    let (s, target) = match layered_doc(w, h) {
+        Ok(v) => v,
+        Err(e) => return b.errors.push((name.into(), e)),
+    };
+    let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(4).build_eframe(move |cc| {
+        photocraft_ui_egui::PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        photocraft_ui_egui::PhotocraftApp::new(s, photocraft_ui_egui::Services::default())
+    });
+    harness.run_steps(6);
+    b.current = Some(name.to_string());
+    b.sampler.reset();
+    let mut samples = Vec::new();
+    let pixels = u64::from(w) * u64::from(h);
+    let run = (|| -> Res<()> {
+        // Each frame moves on to a new place, as a drag does: none is a position cached before.
+        for i in 0..10 {
+            harness.state_mut().run("layer.translate", json!({"layer": target, "dx": 6, "dy": 3}))?;
+            harness.state_mut().perf.last_refresh_px = 0;
+            let t = Instant::now();
+            harness.step();
+            samples.push(ms(t));
+            let perf = &harness.state().perf;
+            if perf.last_refresh != "rect" || perf.last_refresh_px == 0 || perf.last_refresh_px >= pixels / 4 {
+                return Err(format!("frame {i} refreshed {} px ({}), not a damage refresh < 1/4 of {pixels}", perf.last_refresh_px, perf.last_refresh));
+            }
+        }
+        Ok(())
+    })();
+    let st = std::mem::take(&mut harness.state_mut().session);
+    b.record(name, &st, &samples, &[], run);
 }
 
 /// #9328: the whole app (kittest harness, CPU canvas) with a 24 MP document; each sample toggles
@@ -1263,7 +1438,7 @@ fn full_refresh_frame_scenario(b: &mut Bench, name: &str, w: u32, h: u32) {
     };
     let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(4).build_eframe(move |cc| {
         photocraft_ui_egui::PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        photocraft_ui_egui::PhotocraftApp::new(s, photocraft_ui_egui::Services::default())
+        photocraft_ui_egui::PhotocraftApp::with_context(cc.egui_ctx.clone(), s, photocraft_ui_egui::Services::default())
     });
     harness.run_steps(6);
     b.current = Some(name.to_string());
@@ -1300,7 +1475,7 @@ fn frame_scenario(b: &mut Bench, name: &str, w: u32, h: u32) {
     let doc = std::mem::take(&mut s);
     let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(4).build_eframe(move |cc| {
         photocraft_ui_egui::PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = photocraft_ui_egui::PhotocraftApp::new(doc, photocraft_ui_egui::Services::default());
+        let mut app = photocraft_ui_egui::PhotocraftApp::with_context(cc.egui_ctx.clone(), doc, photocraft_ui_egui::Services::default());
         app.background_jobs = true;
         app
     });
@@ -1442,7 +1617,7 @@ fn algorithm_scenarios(b: &mut Bench, sz: &Sizes) {
 }
 
 /// #4017: File > New at 10 × 5 m, 200 ppi (3.1 GP), and the first refresh of the canvas that
-/// draws a document too large for GPU textures (the reduced CPU canvas, `canvas::ensure_texture`).
+/// draws a document too large for GPU textures (the reduced CPU canvas).
 fn huge_new_scenario(b: &mut Bench, sz: &Sizes) {
     let name = "new 3 GP document + first reduced canvas refresh";
     if !b.wanted(name) {
@@ -1562,8 +1737,77 @@ fn full_layer_doc(w: u32, h: u32, depth: u32) -> Res<(Session, u64)> {
     Ok((s, layer))
 }
 
-/// #9329 PR A: the redraw area of edits on a full-canvas layer, where redrawing the whole
-/// document is the expensive cliff. Each row checks it hits that path and prints `refresh px`.
+/// The index of `layer` among the document's top-level layers (bottom first).
+fn top_index(s: &Session, layer: u64) -> Res<usize> {
+    let doc = &s.active().ok_or("no document")?.doc;
+    doc.layers.iter().position(|l| l.id.0 == layer).ok_or_else(|| "layer is not top-level".to_string())
+}
+
+/// The composite pixel at (`x`, `y`).
+fn composite_px(s: &Session, x: i32, y: i32) -> Res<Vec<f32>> {
+    let doc = &s.active().ok_or("no document")?.doc;
+    Ok(photocraft_compose::render(doc, Rect::new(x, y, x + 1, y + 1)).px.first().ok_or("empty render")?.to_vec())
+}
+
+/// #9329 PR B: the layered document with a Curves above panel 2, masked to a small rect inside
+/// the panel. Returns the session, the Curves and a probe point inside the mask.
+fn masked_curves_doc(w: u32, h: u32) -> Res<(Session, u64, (i32, i32))> {
+    let (mut s, _) = layered_doc(w, h)?;
+    let panel = s.active().ok_or("no document")?.doc.layers.iter().find(|l| l.name == "panel 2").map(|l| l.id.0).ok_or("no panel 2")?;
+    exec(&mut s, "layer.select", json!({"layer": panel}))?;
+    let (x, y, mw, mh) = (2 * w / 3 + w / 12, h / 8, w / 10, h / 10);
+    exec(&mut s, "select.rect", json!({"x": x, "y": y, "width": mw, "height": mh}))?;
+    let curves =
+        exec(&mut s, "layer.newAdjustmentLayer.curves", json!({"points": [[0, 0], [90, 170], [255, 255]]}))?["layer"].as_u64().ok_or("no curves id")?;
+    let doc = s.active().ok_or("no document")?.doc.clone();
+    let above = doc.layers.len() - 1 - top_index(&s, curves)?;
+    if above < 4 {
+        return Err(format!("path check: {above} layers above the Curves, not >= 4 (the prefix cache would cover it)"));
+    }
+    let mask = doc.layer(photocraft_doc::LayerId(curves)).and_then(|l| l.mask.as_ref()).ok_or("path check: the Curves has no mask")?;
+    let share = coverage(&doc, mask.surface.content_bounds());
+    if mask.value(0, 0) != 0.0 || share > 0.05 {
+        return Err(format!("path check: the mask reveals {:.2} % of the canvas, not <= 5 %", share * 100.0));
+    }
+    let probe = ((x + mw / 2) as i32, (y + mh / 2) as i32);
+    let shown = composite_px(&s, probe.0, probe.1)?;
+    exec(&mut s, "layer.setProps", json!({"layer": curves, "visible": false}))?;
+    let hidden = composite_px(&s, probe.0, probe.1)?;
+    exec(&mut s, "layer.setProps", json!({"layer": curves, "visible": true}))?;
+    if shown == hidden {
+        return Err("path check: toggling the Curves changes no pixel inside its mask".into());
+    }
+    Ok((s, curves, probe))
+}
+
+/// #9329 PR B: the many-layer document with a small layer added directly above `mid`,
+/// overlapping it. Returns the session, `mid` and the neighbour.
+fn reorder_doc(w: u32, h: u32, n: usize) -> Res<(Session, u64, u64)> {
+    let (mut s, mid) = many_layers_doc(w, h, n)?;
+    let mb = layer_bounds(&s, mid)?;
+    exec(&mut s, "layer.select", json!({"layer": mid}))?;
+    exec(&mut s, "layer.new.layer", json!({"name": "neighbour"}))?;
+    let next = active_layer(&s)?;
+    exec(&mut s, "select.rect", json!({"x": mb.x0 + mb.size().width as i32 / 3, "y": mb.y0 + mb.size().height as i32 / 3, "width": w / 10, "height": h / 10}))?;
+    exec(&mut s, "edit.fill", json!({"color": "#3050d0"}))?;
+    exec(&mut s, "select.deselect", json!({}))?;
+    exec(&mut s, "layer.select", json!({"layer": mid}))?;
+    let doc = s.active().ok_or("no document")?.doc.clone();
+    let share = coverage(&doc, mb);
+    if share > 0.02 {
+        return Err(format!("path check: the layer covers {:.2} % of the canvas, not <= 2 %", share * 100.0));
+    }
+    if top_index(&s, next)? != top_index(&s, mid)? + 1 {
+        return Err("path check: the neighbour is not directly above the layer".into());
+    }
+    if layer_bounds(&s, next)?.intersect(&mb).is_empty() {
+        return Err("path check: the layer does not overlap the neighbour it passes".into());
+    }
+    Ok((s, mid, next))
+}
+
+/// #9329: the redraw area of edits where redrawing the whole document is the expensive cliff
+/// (PR A: full-canvas layers; PR B: a masked adjustment mid-stack and a reorder). Each row checks it hits that path and prints `refresh px`.
 fn redraw_area_scenarios(b: &mut Bench, sz: &Sizes) {
     let undo = "undo a brush dab on a full-canvas 16-bit 15000x10000 layer + refresh";
     if b.wanted(undo) {
@@ -1630,4 +1874,260 @@ fn redraw_area_scenarios(b: &mut Bench, sz: &Sizes) {
             }
         }
     }
+
+    let toggle = "toggle a masked adjustment mid-stack in the layered document + refresh";
+    if b.wanted(toggle) {
+        b.current = Some(toggle.to_string());
+        let (w, h) = sz.layered;
+        match masked_curves_doc(w, h) {
+            Err(e) => b.errors.push((toggle.to_string(), e)),
+            Ok((mut s, curves, _)) => {
+                let _ = b.refresh(&s, true);
+                let reps = b.reps;
+                b.time(toggle, &mut s, reps, true, |b, s, i| {
+                    let t = Instant::now();
+                    exec(s, "layer.setProps", json!({"layer": curves, "visible": i % 2 == 1}))?;
+                    let took = ms(t) + b.refresh(s, false)?;
+                    b.px.borrow_mut().push(b.last_px.get());
+                    Ok(took)
+                });
+            }
+        }
+    }
+
+    let reorder = "bring forward / send backward a small layer in the many-layer document + refresh";
+    if b.wanted(reorder) {
+        b.current = Some(reorder.to_string());
+        let (w, h) = sz.layered;
+        match reorder_doc(w, h, sz.many_layers) {
+            Err(e) => b.errors.push((reorder.to_string(), e)),
+            Ok((mut s, mid, _)) => {
+                let _ = b.refresh(&s, true);
+                let reps = b.reps;
+                b.time(reorder, &mut s, reps, true, |b, s, i| {
+                    let before = top_index(s, mid)?;
+                    let cmd = if i % 2 == 0 { "layer.arrange.bringForward" } else { "layer.arrange.sendBackward" };
+                    let t = Instant::now();
+                    exec(s, cmd, json!({"layer": mid}))?;
+                    let took = ms(t) + b.refresh(s, false)?;
+                    b.px.borrow_mut().push(b.last_px.get());
+                    if top_index(s, mid)? == before {
+                        return Err("path check: the layer's index did not change".into());
+                    }
+                    Ok(took)
+                });
+            }
+        }
+    }
+
+    let paste = "app frame after Paste Into on 24 MP (CPU canvas)";
+    if b.wanted(paste) {
+        let (w, h) = sz.big_photo;
+        paste_into_frame_scenario(b, paste, w, h);
+    }
+}
+
+/// #9329 PR C: the whole app (kittest harness, CPU canvas) with a 24 MP photo. Each sample runs
+/// Paste Into a 5 % selection (untimed, after a frame that shows the selection), then times the
+/// next frame, then undoes the paste and the selection (untimed). Paste Into is a compound command (several
+/// revisions), so the frame's refresh goes through the real `damage_since` path.
+fn paste_into_frame_scenario(b: &mut Bench, name: &str, w: u32, h: u32) {
+    // 0.224² ≈ 5 % of the canvas.
+    let sel = json!({"x": w / 2, "y": h / 2, "width": w * 224 / 1000, "height": h * 224 / 1000});
+    let built = open_photo(w, h).and_then(|mut s| {
+        exec(&mut s, "select.rect", json!({"x": w / 10, "y": h / 10, "width": w / 5, "height": h / 5}))?;
+        exec(&mut s, "edit.copy", json!({}))?;
+        Ok(s)
+    });
+    let mut s = match built {
+        Ok(s) => s,
+        Err(e) => return b.errors.push((name.into(), e)),
+    };
+    let doc = std::mem::take(&mut s);
+    let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(4).build_eframe(move |cc| {
+        photocraft_ui_egui::PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        photocraft_ui_egui::PhotocraftApp::with_context(cc.egui_ctx.clone(), doc, photocraft_ui_egui::Services::default())
+    });
+    // Warm up: first frames build the canvas cache of the 24 MP document.
+    harness.run_steps(6);
+    b.current = Some(name.to_string());
+    b.sampler.reset();
+    b.px.borrow_mut().clear();
+    let mut samples = Vec::new();
+    let run = (|| -> Res<()> {
+        let layers = |h: &egui_kittest::Harness<'_, Box<photocraft_ui_egui::PhotocraftApp>>| h.state().session.active().map(|d| d.doc.layers.len());
+        let base_layers = layers(&harness);
+        let past = |h: &egui_kittest::Harness<'_, Box<photocraft_ui_egui::PhotocraftApp>>| h.state().session.active().map(|d| d.history.past_len());
+        let base_past = past(&harness);
+        for i in 0..=b.reps.max(1) {
+            let rev = |h: &egui_kittest::Harness<'_, Box<photocraft_ui_egui::PhotocraftApp>>| h.state().session.active().map(|d| d.revision);
+            // Untimed: Paste Into turns the selection into the pasted layer's
+            // mask, so each sample re-creates the same ~5 % selection (the
+            // clipboard is not consumed), and shows it for a frame, as the app
+            // does between a selection and the next command. Without that frame
+            // the canvas would last have shown the revision before `select.rect`,
+            // two commands back, and redraw everything whatever Paste Into reports.
+            harness.state_mut().run("select.rect", sel.clone())?;
+            harness.step();
+            let before = rev(&harness).ok_or("no document")?;
+            harness.state_mut().run("edit.pasteSpecial.pasteInto", json!({}))?;
+            let after = rev(&harness).ok_or("no document")?;
+            // The path claim: a multi-revision command.
+            if after < before + 2 {
+                return Err(format!("path check: Paste Into moved revision by {}, not >= 2", after - before));
+            }
+            harness.state_mut().perf.last_refresh_px = 0;
+            let t = Instant::now();
+            harness.step();
+            let took = ms(t);
+            let px = harness.state().perf.last_refresh_px;
+            if px == 0 {
+                return Err("path check: the frame after Paste Into recorded no refresh".into());
+            }
+            // Untimed: undo the paste and then the selection (one history step each), so every
+            // sample pastes onto the same document rather than onto the layers earlier samples
+            // pasted, and starts from the same history rather than one more selection state per
+            // sample. The next sample's selection frame shows the undone document before its timer.
+            harness.state_mut().run("edit.undo", json!({}))?;
+            if layers(&harness) != base_layers {
+                return Err("path check: undoing Paste Into did not restore the layer stack".into());
+            }
+            harness.state_mut().run("edit.undo", json!({}))?;
+            if past(&harness) != base_past {
+                return Err("path check: undoing Paste Into and the selection did not restore the history".into());
+            }
+            // Sample 0 is the warm-up.
+            if i > 0 {
+                samples.push(took);
+                b.px.borrow_mut().push(px);
+            }
+        }
+        Ok(())
+    })();
+    // The rows' document handle: the harness's session.
+    let st = std::mem::take(&mut harness.state_mut().session);
+    b.record(name, &st, &samples, &[], run);
+}
+
+/// The share of a surface's stored tiles that are its own (not one shared tile standing for
+/// many, as a solid fill or `Surface::share_uniform_tiles` leaves them).
+fn distinct_tile_share(surf: &Surface) -> f64 {
+    let distinct: std::collections::HashSet<_> = surf.tiles().map(|(_, t)| std::sync::Arc::as_ptr(t)).collect();
+    distinct.len() as f64 / surf.tile_count().max(1) as f64
+}
+
+/// `move_ui::LIVE_LIMIT`: a Move drag of layers storing more than this shows a snapshot instead
+/// of copying them for every frame.
+const MOVE_LIVE_LIMIT: u64 = 512 << 20;
+
+/// #9332: a layer of photo pixels (every tile its own, unlike the solid fills P14 and the
+/// full-canvas drag rows move, which `Surface::translated` shares as one tile), copied from the
+/// Background of a 36 MP photo (Layer via Copy) in a two-layer document: moved by a command,
+/// a simulated live-move copy of it plus canvas refresh (the engine move and refresh `drag_frame`
+/// calls directly, not the Move tool's input routing or a full UI frame), and the photo pasted
+/// into its layer mask.
+fn photo_layer_scenarios(b: &mut Bench, sz: &Sizes) {
+    let mv = "move photo layer 36 MP + refresh";
+    let drag = "simulated live-move copy + canvas refresh, 36 MP photo layer";
+    let paste = "paste 36 MP into a layer mask + refresh";
+    if !b.wanted(mv) && !b.wanted(drag) && !b.wanted(paste) {
+        return;
+    }
+    let first = [mv, drag, paste].into_iter().find(|n| b.wanted(n)).unwrap_or(mv);
+    b.current = Some(first.to_string());
+    let (w, h) = sz.photo_36mp;
+    let built = open_photo(w, h).and_then(|mut s| {
+        exec(&mut s, "layer.new.layerViaCopy", json!({}))?;
+        let layer = active_layer(&s)?;
+        let doc = &s.active().ok_or("no document")?.doc;
+        let surf = doc.layer(photocraft_doc::LayerId(layer)).and_then(photocraft_doc::Layer::surface).ok_or("the copy has no pixels")?;
+        let share = distinct_tile_share(surf);
+        if share < 0.9 {
+            return Err(format!("path check: only {:.0} % of the photo layer's tiles are its own, not >= 90 %", share * 100.0));
+        }
+        if doc.layers.len() != 2 {
+            return Err(format!("path check: the document has {} layers, not 2", doc.layers.len()));
+        }
+        Ok((s, layer))
+    });
+    let (mut s, layer) = match built {
+        Ok(v) => v,
+        Err(e) => return b.errors.push((first.to_string(), e)),
+    };
+    let _ = b.refresh(&s, true);
+    let reps = b.reps;
+
+    // Each sample moves from the same place: the move is undone (untimed), so History doesn't
+    // grow with the reps and later rows start from the same document.
+    b.time(mv, &mut s, reps, true, |b, s, _| {
+        let before = s.active().ok_or("no document")?.doc.clone();
+        let t = Instant::now();
+        exec(s, "layer.translate", json!({"layer": layer, "dx": 7, "dy": 3}))?;
+        let took = b.after_cmd(s, t, false)?;
+        let after = s.active().ok_or("no document")?.doc.clone();
+        if photocraft_engine::layer_multi_cmds::step_damage(&before, &after).is_some_and(|r| r.is_empty()) {
+            return Err("path check: the move changed no pixels".into());
+        }
+        exec(s, "edit.undo", json!({}))?;
+        b.refresh(s, false)?;
+        Ok(took)
+    });
+
+    if b.wanted(drag) {
+        // The live path: each frame copies the layer (`move_ui::display_doc`), not a snapshot.
+        let stored = s
+            .active()
+            .and_then(|st| st.doc.layer(photocraft_doc::LayerId(layer)))
+            .and_then(photocraft_doc::Layer::surface)
+            .map(|surf| photocraft_raster::stored_tiles_bytes(surf.tile_count() as u64, &surf.format()));
+        match stored {
+            Some(bytes) if bytes < MOVE_LIVE_LIMIT => {
+                let _ = b.refresh(&s, true);
+                b.time(drag, &mut s, reps, true, |b, s, i| b.drag_frame(s, layer, i));
+            }
+            Some(bytes) => b.errors.push((drag.to_string(), format!("path check: the layer stores {} MB, past the live drag limit", bytes >> 20))),
+            None => b.errors.push((drag.to_string(), "the photo layer has no pixels".into())),
+        }
+    }
+
+    if !b.wanted(paste) {
+        return;
+    }
+    // The clipboard holds the whole photo; the copy layer gets a hide-all mask, which each
+    // sample's paste fills with the photo's luminosity (`fill_cmds::composite_over`) and then
+    // undoes, untimed.
+    b.current = Some(paste.to_string());
+    let ready = (|| -> Res<()> {
+        exec(&mut s, "layer.select", json!({"layer": layer}))?;
+        exec(&mut s, "select.all", json!({}))?;
+        exec(&mut s, "edit.copy", json!({}))?;
+        exec(&mut s, "select.deselect", json!({}))?;
+        exec(&mut s, "layer.layerMask.hideAll", json!({}))?;
+        Ok(())
+    })();
+    if let Err(e) = ready {
+        return b.errors.push((paste.to_string(), e));
+    }
+    let _ = b.refresh(&s, true);
+    let mask_at = |s: &Session, x: i32, y: i32| -> Res<f32> {
+        let doc = &s.active().ok_or("no document")?.doc;
+        let l = doc.layer(photocraft_doc::LayerId(layer)).ok_or("no photo layer")?;
+        Ok(l.mask.as_ref().ok_or("the photo layer has no mask")?.value(x, y))
+    };
+    let (cx, cy) = (w as i32 / 2, h as i32 / 2);
+    b.time(paste, &mut s, reps.min(5), true, |b, s, _| {
+        let layers = s.active().ok_or("no document")?.doc.layers.len();
+        let t = Instant::now();
+        let r = exec(s, "edit.paste", json!({"target": "mask"}))?;
+        let took = b.after_cmd(s, t, false)?;
+        if r.get("target").and_then(Value::as_str) != Some("mask") || s.active().ok_or("no document")?.doc.layers.len() != layers {
+            return Err("path check: the paste did not go into the mask".into());
+        }
+        if mask_at(s, cx, cy)? <= 0.0 {
+            return Err("path check: the paste left the hide-all mask unchanged".into());
+        }
+        exec(s, "edit.undo", json!({}))?;
+        b.refresh(s, false)?;
+        Ok(took)
+    });
 }

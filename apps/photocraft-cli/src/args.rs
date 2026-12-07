@@ -17,7 +17,7 @@ use clap::parser::ValueSource;
 use clap::{ArgAction, ArgGroup, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use photocraft_automation::args::{AutomationArgs, ControlArgs, blank_env_is_unset, conflict, control_port, name_env_vars};
 use photocraft_codecs::{JpegFormat, TiffCompression};
-use photocraft_io::{DdsCompression, DpxBits, TgaBits, XmpEmbed};
+use photocraft_io::{DdsCompression, DpxBits, TgaBits};
 use serde_json::Value;
 
 /// photocraft-cli: headless PhotoCraft
@@ -93,12 +93,11 @@ pub(crate) struct ExportArgs {
     /// real image
     #[arg(long)]
     pub(crate) no_maximize_compatibility: bool,
-    /// The document metadata a flat export embeds: all (the default) keeps the document's XMP
-    /// packet and free-form text where the format holds them, as Save As does; none leaves them
-    /// out, as Export As's Metadata: None. Nothing else changes: the ICC profile, EXIF and
-    /// resolution are written as they are without it. PSD, PSB and .pcraft always keep the XMP
-    #[arg(long, value_name = "none|all", value_parser = metadata)]
-    pub(crate) metadata: Option<XmpEmbed>,
+    /// Flat export metadata: all (default) keeps XMP, text and EXIF; none omits XMP and text;
+    /// scrub also omits EXIF and any resolution stored in EXIF. ICC profiles follow the usual rules.
+    /// Scrub requires a flat raster output; PSD, PSB and .pcraft otherwise keep their XMP.
+    #[arg(long, value_name = "all|none|scrub", value_parser = metadata)]
+    pub(crate) metadata: Option<ExportMetadata>,
 }
 
 /// Convert between formats (.pcraft, .psd, .png, .jpg, .tif, .webp, .exr, …)
@@ -167,7 +166,7 @@ pub(crate) struct RunArgs {
     /// An engine command to run; repeat for several, run in order
     #[arg(long, value_name = "ID", action = ArgAction::Append)]
     pub(crate) cmd: Vec<String>,
-    /// JSON parameters for the --cmd before it (default {})
+    /// JSON parameters for the preceding --cmd, once per command (default {})
     #[arg(long, value_name = "JSON", action = ArgAction::Append, value_parser = json)]
     pub(crate) params: Vec<Value>,
     /// Save the result to this file
@@ -192,6 +191,14 @@ pub(crate) struct RunArgs {
 pub(crate) enum Step {
     Cmd(String),
     Params(Value),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum RunOptionError {
+    #[error("--params must follow a --cmd")]
+    ParamsBeforeCommand,
+    #[error("--params can be used only once per --cmd")]
+    RepeatedParams,
 }
 
 /// Apply an action list to every image in a directory
@@ -259,10 +266,13 @@ pub(crate) struct DropletArgs {
     pub(crate) out: Option<String>,
 }
 
-/// List the engine command registry
+/// List engine commands or show the parameters for one command ID
 #[derive(Args)]
 pub(crate) struct CommandsArgs {
-    /// Print the entries as JSON
+    /// Exact command ID to describe
+    #[arg(value_name = "ID", conflicts_with = "filter")]
+    pub(crate) id: Option<String>,
+    /// Print the list or the selected command as JSON
     #[arg(long)]
     pub(crate) json: bool,
     /// Only the commands matching this text
@@ -270,13 +280,24 @@ pub(crate) struct CommandsArgs {
     pub(crate) filter: Option<String>,
 }
 
-/// Run the MCP server on stdio (headless engine, or bridge to a running `photocraft --control <port>`)
+/// Run the MCP server on stdio: in the open PhotoCraft window when the person lets agents use it
+/// (ArtCraft Launcher › Settings › AI agents), otherwise headless
 ///
-/// Headless: each automation root grants that direction of file access; an omitted root denies it.
-/// Prefer absolute root paths in MCP client configurations. Bridge: set the roots on the desktop
-/// app; root flags are refused. The token flags require --bridge (or PHOTOCRAFT_CONTROL_PORT).
+/// The open window is found again on every call, with no port or token to configure. Without
+/// the person's consent, or with --headless, it runs headless: each automation root grants that
+/// direction of file access; an omitted root denies it. Prefer absolute root paths in MCP client
+/// configurations. Bridge (--bridge or PHOTOCRAFT_CONTROL_PORT): a running `photocraft --control
+/// <port>`; set the roots on the desktop app, root flags are refused, and the token flags require
+/// it.
 #[derive(Args)]
 pub(crate) struct McpArgs {
+    /// Always work headless, without the open window
+    #[arg(long, conflicts_with = "when_closed")]
+    pub(crate) headless: bool,
+    /// While agents may use PhotoCraft but it is closed: start it, serve a headless session, or
+    /// fail (default: the app's When PhotoCraft Is Closed setting)
+    #[arg(long, value_name = "launch|headless|error", value_parser = when_closed)]
+    pub(crate) when_closed: Option<photocraft_engine::prefs::WhenAppClosed>,
     /// Bridge to the PhotoCraft app listening here instead of a headless engine; a bare port means
     /// 127.0.0.1:<PORT>
     #[arg(long, value_name = "127.0.0.1:PORT", env = "PHOTOCRAFT_CONTROL_PORT", value_parser = bridge)]
@@ -297,6 +318,7 @@ pub(crate) struct McpArgs {
 /// Each request is a JSON line {"id", "method", "params"}. Methods: engine.execute,
 /// jobs.list/cancel, engine.commands,
 /// doc.open/new/place/save/exportLayers/exportDataSets/importDataSets/inspect/render/select/close,
+/// doc.replaceSmartObject,
 /// session.list, batch, methods (docs/control-protocol.md#headless-server). The token flags require
 /// --port (or PHOTOCRAFT_CONTROL_PORT); stdio needs no control token.
 #[derive(Args)]
@@ -328,7 +350,7 @@ enum ValueError {
     TiffCompression,
     #[error("expected baseline, optimized or progressive")]
     JpegFormat,
-    #[error("expected none or all")]
+    #[error("expected all, none or scrub")]
     Metadata,
     #[error("expected on or off")]
     OnOff,
@@ -337,6 +359,8 @@ enum ValueError {
     /// Why a `--bridge` value, or a PHOTOCRAFT_CONTROL_PORT value for `mcp`, is refused.
     #[error("expected a port, 0-65535 (--bridge also takes 127.0.0.1:<PORT>)")]
     Bridge,
+    #[error("expected launch, headless or error")]
+    WhenClosed,
 }
 
 /// Why `parse` refuses `mcp` or `serve` options clap accepted: clap prints it as a usage error
@@ -360,13 +384,19 @@ enum ServerOptionError {
     /// A token flag without the bridge or port that reads it would be ignored (#8035).
     #[error("{flag} requires {transport}")]
     NeedsTransport { flag: &'static str, transport: &'static str },
+    /// `--headless` never reaches an app.
+    #[error("--headless works without the app; {0} is for --bridge")]
+    HeadlessBridge(&'static str),
+    /// `--when-closed` is about the open app, which a bridge names itself.
+    #[error("--when-closed is for the open window; --bridge names the app itself")]
+    BridgeWhenClosed,
 }
 
 impl ServerOptionError {
     fn into_clap(self, cmd: &mut clap::Command) -> clap::Error {
         let kind = match self {
             Self::BridgeVar(_) | Self::GpuVar(_) => ErrorKind::ValueValidation,
-            Self::BridgeRoots | Self::BridgeGpu => ErrorKind::ArgumentConflict,
+            Self::BridgeRoots | Self::BridgeGpu | Self::HeadlessBridge(_) | Self::BridgeWhenClosed => ErrorKind::ArgumentConflict,
             Self::NeedsTransport { .. } => ErrorKind::MissingRequiredArgument,
         };
         cmd.error(kind, self)
@@ -382,7 +412,7 @@ fn dpx_bits(s: &str) -> Result<DpxBits, ValueError> {
 }
 
 fn dds_compression(s: &str) -> Result<DdsCompression, ValueError> {
-    DdsCompression::from_name(s).ok_or(ValueError::DdsCompression)
+    photocraft_io::dds_compression(s).ok_or(ValueError::DdsCompression)
 }
 
 fn tiff_compression(s: &str) -> Result<TiffCompression, ValueError> {
@@ -392,6 +422,10 @@ fn tiff_compression(s: &str) -> Result<TiffCompression, ValueError> {
         "zip" => Ok(TiffCompression::Deflate),
         _ => Err(ValueError::TiffCompression),
     }
+}
+
+fn when_closed(s: &str) -> Result<photocraft_engine::prefs::WhenAppClosed, ValueError> {
+    photocraft_engine::prefs::WhenAppClosed::parse(s).ok_or(ValueError::WhenClosed)
 }
 
 fn on_off(s: &str) -> Result<bool, ValueError> {
@@ -412,10 +446,18 @@ fn jpeg_format(s: &str) -> Result<JpegFormat, ValueError> {
     JpegFormat::parse(s).ok_or(ValueError::JpegFormat)
 }
 
-fn metadata(s: &str) -> Result<XmpEmbed, ValueError> {
+#[derive(Clone, Copy)]
+pub(crate) enum ExportMetadata {
+    All,
+    None,
+    Scrub,
+}
+
+fn metadata(s: &str) -> Result<ExportMetadata, ValueError> {
     match s {
-        "none" => Ok(XmpEmbed::None),
-        "all" => Ok(XmpEmbed::All),
+        "all" => Ok(ExportMetadata::All),
+        "none" => Ok(ExportMetadata::None),
+        "scrub" => Ok(ExportMetadata::Scrub),
         _ => Err(ValueError::Metadata),
     }
 }
@@ -455,7 +497,7 @@ fn json(s: &str) -> Result<Value, serde_json::Error> {
 
 /// `--cmd` and `--params` values back in command-line order: clap keeps each flag's values apart,
 /// their indices say how they interleave.
-fn steps(m: &ArgMatches) -> Vec<Step> {
+fn steps(m: &ArgMatches, sub: &mut clap::Command) -> Result<Vec<Step>, clap::Error> {
     let mut steps: Vec<(usize, Step)> = Vec::new();
     if let (Some(at), Ok(Some(ids))) = (m.indices_of("cmd"), m.try_get_many::<String>("cmd")) {
         steps.extend(at.zip(ids).map(|(i, id)| (i, Step::Cmd(id.clone()))));
@@ -464,7 +506,13 @@ fn steps(m: &ArgMatches) -> Vec<Step> {
         steps.extend(at.zip(params).map(|(i, p)| (i, Step::Params(p.clone()))));
     }
     steps.sort_by_key(|s| s.0);
-    steps.into_iter().map(|(_, s)| s).collect()
+    if matches!(steps.first(), Some((_, Step::Params(_)))) {
+        return Err(sub.error(ErrorKind::MissingRequiredArgument, RunOptionError::ParamsBeforeCommand));
+    }
+    if steps.windows(2).any(|pair| matches!(pair, [(_, Step::Params(_)), (_, Step::Params(_))])) {
+        return Err(sub.error(ErrorKind::ArgumentConflict, RunOptionError::RepeatedParams));
+    }
+    Ok(steps.into_iter().map(|(_, step)| step).collect())
 }
 
 /// Parse the arguments (without the binary name). clap reads them as `OsString`s: a path need not
@@ -474,6 +522,11 @@ fn steps(m: &ArgMatches) -> Vec<Step> {
 /// stray.psd --help`): clap reports the mistake first.
 pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     let mut cmd = Cli::command().mut_subcommands(|sub| sub.mut_args(blank_env_is_unset));
+    // `mcp --headless` reaches no app: a PHOTOCRAFT_CONTROL_PORT exported for another tool is not
+    // read, so a value it couldn't use anyway doesn't stop it.
+    if args.first().is_some_and(|a| a == "mcp") && args.iter().take_while(|a| *a != "--").any(|a| a == "--headless") {
+        cmd = cmd.mut_subcommand("mcp", |sub| sub.mut_arg("bridge", |arg| arg.env(None::<&str>)));
+    }
     let argv = std::iter::once(OsString::from("photocraft-cli")).chain(args.iter().cloned());
     let matches = match cmd.try_get_matches_from_mut(argv) {
         Err(e) if args.iter().take_while(|a| *a != "--").any(|a| *a == "--help" || *a == "-h") => {
@@ -485,11 +538,26 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     let mut cli = Cli::from_arg_matches(&matches)?;
     let from_env = |m: &ArgMatches, id: &str| m.value_source(id) == Some(ValueSource::EnvVariable);
     match (&mut cli.command, matches.subcommand()) {
-        (Command::Run(r), Some((_, m))) => {
-            r.steps = steps(m);
+        (Command::Run(r), Some((name, m))) => {
+            r.steps = if let Some(sub) = cmd.find_subcommand_mut(name) { steps(m, sub)? } else { steps(m, &mut cmd)? };
             check_gpu_env(&mut cmd, m)?;
         }
         (Command::Mcp(a), Some((name, m))) => {
+            if a.headless {
+                // `--headless` reaches no app. Given on the command line, the bridge's flags
+                // conflict; exported for another tool, they are left alone.
+                for (id, flag) in [("bridge", "--bridge"), ("control_token", "--control-token"), ("control_token_file", "--control-token-file")] {
+                    if m.value_source(id) == Some(ValueSource::CommandLine) {
+                        if let Some(sub) = cmd.find_subcommand_mut(name) {
+                            return Err(ServerOptionError::HeadlessBridge(flag).into_clap(sub));
+                        }
+                        return Err(ServerOptionError::HeadlessBridge(flag).into_clap(&mut cmd));
+                    }
+                }
+                a.bridge = None;
+                check_gpu_env(&mut cmd, m)?;
+                return Ok(cli);
+            }
             a.bridge_from_env = from_env(m, "bridge");
             if a.bridge_from_env
                 && let Some(Bridge::Addr(v)) = &a.bridge
@@ -508,7 +576,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
                     conflict(sub, m, "automation_read_root", "bridge")?;
                     conflict(sub, m, "automation_write_root", "bridge")?;
                 }
-                if a.bridge.is_some() && (a.automation.automation_read_root.is_some() || a.automation.automation_write_root.is_some()) {
+                if a.bridge.is_some() && (!a.automation.automation_read_root.is_empty() || a.automation.automation_write_root.is_some()) {
                     return Err(ServerOptionError::BridgeRoots.into_clap(sub));
                 }
                 if a.bridge.is_some() && (m.value_source("gpu") == Some(ValueSource::CommandLine) || m.value_source("no_gpu") == Some(ValueSource::CommandLine))
@@ -516,6 +584,9 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
                     return Err(ServerOptionError::BridgeGpu.into_clap(sub));
                 }
                 check_server(sub, m, a.bridge.is_some(), "--bridge")?;
+                if a.bridge.is_some() && a.when_closed.is_some() {
+                    return Err(ServerOptionError::BridgeWhenClosed.into_clap(sub));
+                }
             }
             if a.bridge.is_none() {
                 check_gpu_env(&mut cmd, m)?;

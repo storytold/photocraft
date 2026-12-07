@@ -1,15 +1,14 @@
 //! UI for the retouching tools (healing, patch, clone, history brush, art history brush,
 //! blur/sharpen/smudge, dodge/burn/sponge, Mixer Brush, Color Replacement) and the smart
 //! selection tools (Quick Selection, Object Selection): gesture → engine command, options bars,
-//! and the clone-source marker.
+//! and the clone-source marker point. The options bars are in [`bar`].
 
-use egui::{Color32, Stroke, vec2};
+use craft::keymap::Mods;
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::canvas::ViewXform;
 use crate::state::Tool;
-use crate::theme::Tokens;
 
 /// The tool a stroke uses with ⌥ held: Dodge and Burn swap, as do Blur and Sharpen.
 pub(crate) fn alt_flipped(tool: Tool, alt: bool) -> Tool {
@@ -22,39 +21,112 @@ pub(crate) fn alt_flipped(tool: Tool, alt: bool) -> Tool {
     }
 }
 
+/// A Smudge stroke with ⌥ held at the press turns Finger Painting the other way for that one stroke, as in Photoshop
+/// (#12957): `p` is the stroke's `paint.smudge` params. The options bar keeps its value. Only measured at Strength
+/// 100 %, so a lower Strength keeps today's behaviour (the issue's "not measured" case).
+pub(crate) fn alt_finger_painting(tool: Tool, alt: bool, p: &mut Value) {
+    if tool == Tool::Smudge
+        && alt
+        && p.get("strength").and_then(Value::as_f64).is_some_and(|s| s >= 100.0)
+        && let Some(on) = p.get("fingerPainting").and_then(Value::as_bool)
+    {
+        p["fingerPainting"] = json!(!on);
+    }
+}
+
 /// Clone Stamp / Healing Brush params for the options bar and the clone source (without
 /// `points` and `target`): shared by the live preview and the commit. `None` when no source
 /// point is set yet.
 pub(crate) fn clone_params(app: &PhotocraftApp) -> Option<Value> {
+    clone_params_for(app, app.ui.tool)
+}
+
+// A release can arrive after a tool switch; only Aligned follows the stroke's press tool (#12100).
+fn clone_params_for(app: &PhotocraftApp, aligned_tool: Tool) -> Option<Value> {
+    // Refused there (`healing_refused`): no live preview either.
+    if healing_in_indexed(app, app.ui.tool) {
+        return None;
+    }
     let o = &app.ui.tool_options;
     // The options bar's Mode is the tool's own brush's.
     let mode = crate::blend_keys::brush_tool_mode(app.ui.tool, app.session.tools.brush.mode);
     // View › Pattern Preview: both tools carry a stroke on across the canvas edges (#8883).
-    let mut p = json!({"aligned": o.clone_aligned, "sampleLayer": o.clone_sample, "mode": mode.label(), "wrap": app.ui.view.pattern_preview});
+    let sample = if clone_stamp_indexed(app) { "current" } else { o.clone_sample.as_str() };
+    let aligned = if aligned_tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
+    let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode.label(), "wrap": app.ui.view.pattern_preview});
+    // The Healing Brush's Replace row (#12101): the stroke copies the source; the word rides the
+    // params in place of the brush's blend mode. The Clone Stamp never sends it.
+    if app.ui.tool == Tool::Healing && o.healing_replace {
+        p["mode"] = json!("replace");
+    }
     if app.ui.tool == Tool::CloneStamp {
         p["opacity"] = json!(app.session.tools.brush.opacity * 100.0);
         p["flow"] = json!(app.session.tools.brush.flow * 100.0);
     }
     // The Clone Source panel's active slot (set by ⌥-click) drives the stroke: the engine keeps
-    // the aligned pairing and applies the slot's scale/rotation/flip.
-    let slot = app.session.presets.clone.active().source.is_some();
-    match (app.ui.clone_offset.filter(|_| o.clone_aligned && !slot), app.ui.clone_source.filter(|_| !slot)) {
-        _ if slot => {}
-        (Some(off), _) => p["offset"] = json!(off),
-        (None, Some(src)) => p["source"] = json!(src),
-        (None, None) => return None,
-    }
+    // the aligned pairing and applies the slot's scale/rotation/flip. An empty slot refuses to
+    // paint, as with no source at all: `ui.clone_source` / `ui.clone_offset` carry no document,
+    // so falling back to them would read another document's coordinates from this one's pixels.
+    app.session.presets().clone.active().source?;
     Some(p)
 }
 
+/// The Clone Stamp in an Indexed Color document, where the reference greys Sample at Current Layer
+/// and names the Normal Mode "Threshold" (#12613).
+pub(crate) fn clone_stamp_indexed(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::CloneStamp && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
+}
+
 /// History Brush params for the live preview and the commit (without `points` and `target`): the
-/// options bar's Mode, which is the tool's own brush's.
+/// options bar's Mode and the tool's own brush. For an Eraser with Erase to History they also
+/// carry `eraseToHistory` and the Eraser's Pencil or Block tip.
 pub(crate) fn history_brush_params(app: &PhotocraftApp) -> Value {
-    json!({
-        "mode": app.session.tools.brush.mode.label(),
-        "opacity": app.session.tools.brush.opacity * 100.0,
-        "flow": app.session.tools.brush.flow * 100.0,
-    })
+    history_brush_params_with(app, app.ui.tool_options.erase_to_history)
+}
+
+/// [`history_brush_params`], with Erase to History on whatever the option says: ⌥ reverses the
+/// option for one stroke.
+fn history_brush_params_with(app: &PhotocraftApp, erase_to_history: bool) -> Value {
+    // The tool's tip goes in the params: the session's brush changes with the tool, if a tool key
+    // is pressed mid-stroke.
+    let brush = &*app.session.tools.brush;
+    let mut p = json!({
+        "mode": brush.mode.label(),
+        "opacity": brush.opacity * 100.0,
+        "flow": brush.flow * 100.0,
+        "size": brush.size,
+        "hardness": brush.hardness * 100.0,
+        "spacing": brush.spacing * 100.0,
+    });
+    // The whole brush too (tip shape, sampled tip, dynamics, smoothing), so the commit and any
+    // replay paint with the brush the stroke was pressed with. Stored tips go as references
+    // (`remembered_settings`, as each tool's remembered brush); only with a sampled tip or pattern
+    // too big for that, not yet in the preset store, does the brush go in full. `square` is
+    // written out even when off.
+    let mut whole = photocraft_engine::brush_cmds::remembered_settings(brush).or_else(|| serde_json::to_value(brush).ok()).unwrap_or(Value::Null);
+    if let Some(o) = whole.as_object_mut() {
+        o.insert("square".into(), json!(brush.square));
+        p["brush"] = whole;
+    }
+    if app.ui.tool == Tool::Eraser && erase_to_history {
+        p["eraseToHistory"] = json!(true);
+        // The Eraser's Pencil and Block tips (as `strokes::stroke_params`).
+        if crate::eraser_ui::pencil_mode(app, Tool::Eraser) {
+            p["pencil"] = json!(true);
+            // Pencil mode has no Flow control: the Brush mode's setting must not carry over.
+            p["flow"] = json!(100.0);
+        }
+        if crate::eraser_ui::block_mode(app, Tool::Eraser) {
+            p["block"] = json!(true);
+            p["zoom"] = json!(app.point_zoom());
+        }
+    }
+    p
+}
+
+/// The options a stroke of `tool` keeps from its press (`canvas::Drag::history_params`).
+pub(crate) fn history_params_at_press(app: &PhotocraftApp, tool: Tool, alt: bool) -> Option<Value> {
+    (tool == Tool::HistoryBrush).then(|| history_brush_params_with(app, alt != app.ui.tool_options.erase_to_history))
 }
 
 /// The command and options-bar params (without `points` and `target`) of a sequential-dab tool:
@@ -64,12 +136,16 @@ pub(crate) fn dab_params(app: &PhotocraftApp, tool: Tool) -> Option<(&'static st
     Some(match tool {
         Tool::Blur => ("paint.blur", json!({"strength": o.strength, "sampleAllLayers": o.sample_all.blur})),
         Tool::Sharpen => ("paint.sharpen", json!({"strength": o.strength, "protectDetail": o.protect_detail, "sampleAllLayers": o.sample_all.sharpen})),
-        Tool::Smudge => ("paint.smudge", json!({"strength": o.strength, "fingerPainting": o.finger_painting, "sampleAllLayers": o.sample_all.smudge})),
+        Tool::Smudge => (
+            "paint.smudge",
+            json!({"strength": o.strength, "fingerPainting": o.finger_painting, "sampleAllLayers": o.sample_all.smudge, "mode": o.smudge_mode.label()}),
+        ),
         Tool::Dodge | Tool::Burn => (
             if tool == Tool::Dodge { "paint.dodge" } else { "paint.burn" },
             json!({"range": o.tone_range, "exposure": o.exposure, "protectTones": o.protect_tones}),
         ),
-        Tool::Sponge => ("paint.sponge", json!({"mode": o.sponge_mode, "vibrance": o.vibrance})),
+        // Flow as the bar's field stores it (#12976), so a restored fraction paints what the bar shows.
+        Tool::Sponge => ("paint.sponge", json!({"mode": o.sponge_mode, "flow": crate::eraser_ui::stored_tolerance(o.sponge_flow), "vibrance": o.vibrance})),
         _ => return None,
     })
 }
@@ -84,7 +160,11 @@ pub(crate) fn color_replacement_params(app: &PhotocraftApp) -> Value {
         "mode": o.cr_mode,
         "sampling": o.cr_sampling,
         "limits": o.cr_limits,
-        "tolerance": o.cr_tolerance,
+        // As the field stores it (#11930), so a restored fraction replaces the same pixels before
+        // and after the options bar shows it.
+        "tolerance": crate::eraser_ui::stored_tolerance(o.cr_tolerance),
+        // The popup's "Tolerance:" control (#17786): on Pen Pressure each dab's tolerance follows the pen.
+        "toleranceControl": o.cr_tolerance_control,
         "antiAlias": o.cr_anti_alias,
         // A mask or channel target is refused: the tool recolours layer pixels only.
         "target": crate::canvas::paint_target(app),
@@ -102,8 +182,10 @@ pub(crate) fn pattern_stamp_params(app: &PhotocraftApp, points: &[[f64; 3]]) -> 
         "scale": o.pattern_stamp_scale,
         "angle": o.pattern_stamp_angle,
         "seed": stroke_seed(points),
-        // The options bar's Mode is the tool's own brush's.
-        "mode": app.session.tools.brush.mode.label(),
+        // The options bar's Mode is the tool's own brush's; Behind is a mode of that list.
+        "mode": if app.session.tools.brush.behind { "Behind" } else { app.session.tools.brush.mode.label() },
+        "opacity": app.session.tools.brush.opacity * 100.0,
+        "flow": app.session.tools.brush.flow * 100.0,
     });
     if o.pattern_stamp_aligned
         && let Some(ph) = app.ui.pattern_stamp_phase
@@ -125,24 +207,61 @@ pub(crate) fn stroke_seed(points: &[[f64; 3]]) -> u64 {
     photocraft_engine::paint::rng::seed_from_bytes(first.as_bytes())
 }
 
+/// A Clone Stamp press with no source point yet: the reference application's alert, opened at
+/// the press (#12609) and once while it is up. Returns whether it refused the stroke.
+pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) -> bool {
+    if tool != Tool::CloneStamp || clone_params(app).is_some() {
+        return false;
+    }
+    let message = if cfg!(target_os = "macos") {
+        tl!("Could not use the clone stamp tool because the area to clone has not been defined (Option-click to define a source point).")
+    } else {
+        tl!("Could not use the clone stamp tool because the area to clone has not been defined (Alt-click to define a source point).")
+    };
+    let _ = crate::dialogs::alerts::alert(app, message);
+    true
+}
+
 /// Finish a stroke with a retouching tool. Returns false if `tool` isn't one.
-pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], mods: egui::Modifiers) -> bool {
+pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], mods: Mods, line: bool) -> bool {
+    finish_stroke_with(app, tool, points, mods, line, None)
+}
+
+/// [`finish_stroke`], with a History Brush stroke's options as they were at the press.
+pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], mods: Mods, line: bool, history: Option<Value>) -> bool {
     let o = app.ui.tool_options.clone();
     let pts = json!(points);
+    // Which Remove stroke writes its fill to a new layer above a Smart Object (#12555), settled
+    // before the run: the new layer is the active one afterwards.
+    let remove_edits = tool == Tool::Remove && remove_on_smart_object(app);
     let (cmd, mut p): (&str, Value) = match tool {
         Tool::SpotHealing => ("paint.spotHealing", json!({"type": o.spot_type, "sampleAllLayers": o.sample_all.spot_healing})),
         Tool::Remove => {
-            if !o.remove_after_each_stroke {
-                remove_pending_add(app, points);
+            // The bar's Subtract from brushed area, or Alt held during the drag (#12543), takes the
+            // stroke's footprint out of the pending area instead of adding to it. That holds with
+            // Remove after each stroke on too: such a stroke never removes pixels itself.
+            let subtract = o.remove_subtract || mods.alt;
+            if !o.remove_after_each_stroke || subtract {
+                remove_pending_stroke(app, points, subtract);
+                if subtract && o.remove_after_each_stroke && app.remove_pending.is_empty() {
+                    app.ui.status = tl!("No brushed area to subtract from. Turn off Remove after each stroke to brush one first.").into();
+                    app.ui.status_error = false;
+                }
                 return true;
             }
-            ("paint.remove", remove_params(&o, crate::canvas::paint_target(app).as_str() == Some("pixels")))
+            ("paint.remove", remove_params(&o, crate::canvas::paint_target(app).as_str() == Some("pixels"), remove_edits))
         }
         Tool::MixerBrush => ("paint.mixerBrush", json!({})),
         Tool::ColorReplacement => ("paint.colorReplacement", color_replacement_params(app)),
         Tool::PatternStamp => ("paint.patternStamp", pattern_stamp_params(app, points)),
         Tool::Healing | Tool::CloneStamp => {
-            let Some(p) = clone_params(app) else {
+            if healing_refused(app, tool) {
+                return true;
+            }
+            let Some(p) = clone_params_for(app, tool) else {
+                if clone_stamp_without_source(app, tool) {
+                    return true;
+                }
                 // Option-click on the Mac, Alt-click on Windows.
                 app.ui.status = if cfg!(target_os = "macos") {
                     tl!("Option-click to define a source point to clone from")
@@ -155,7 +274,7 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], m
             };
             (if tool == Tool::Healing { "paint.healingBrush" } else { "paint.cloneStamp" }, p)
         }
-        Tool::HistoryBrush => ("paint.historyBrush", history_brush_params(app)),
+        Tool::HistoryBrush => ("paint.historyBrush", history.unwrap_or_else(|| history_brush_params(app))),
         Tool::ArtHistoryBrush => (
             "paint.artHistoryBrush",
             json!({
@@ -169,7 +288,16 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], m
             Some(cp) => cp,
             None => return false,
         },
+        Tool::SelectionBrush => {
+            selection_brush_stroke(app, points, mods.alt);
+            return true;
+        }
         Tool::QuickSelection => {
+            // Indexed Color and Bitmap: the reference application's alert with OK (#12934), and nothing runs.
+            if let Some(why) = app.session.active().and_then(|st| photocraft_engine::smartselect_cmds::quick_mode_refusal(st.doc.mode)) {
+                let _ = crate::dialogs::alerts::alert(app, tl!(why));
+                return true;
+            }
             let size = app.session.tools.brush.size;
             let mode = if mods.alt { "subtract" } else { "add" };
             let xy: Vec<[f64; 2]> = points.iter().map(|q| [q[0], q[1]]).collect();
@@ -180,31 +308,151 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], m
         }
         _ => return false,
     };
+    alt_finger_painting(tool, mods.alt, &mut p);
     p["points"] = pts;
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
     p["target"] = crate::canvas::paint_target(app);
+    crate::canvas::unsmoothed_line(&mut p, line);
+    let pixels = crate::brush_refusal::pixels_target(&p["target"]);
     let result = app.run(cmd, p);
     app.retouch_from_live = matches!(&result, Ok(r) if r.get("fromLive").and_then(Value::as_bool) == Some(true));
     match result {
         Ok(r) if matches!(tool, Tool::Healing | Tool::CloneStamp) => {
             // Aligned: keep the offset for later strokes; non-aligned: every stroke restarts at the source.
-            app.ui.clone_offset = r.get("offset").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| o.clone_aligned);
+            let aligned = if tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
+            app.ui.clone_offset = r.get("offset").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| aligned);
         }
         Ok(r) if tool == Tool::PatternStamp => {
             app.ui.pattern_stamp_phase = r.get("phase").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| o.pattern_stamp_aligned);
         }
+        // A removal that wrote to a new layer above a Smart Object says so in its result: the inline
+        // one lands here, the job one in [`crate::jobs_ui`]'s end (#12555).
+        Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
         Ok(_) => {}
+        // Art History reports source refusals on pixel targets as alerts. Erase to History
+        // reports a source in the wrong colour mode the same way.
+        Err(e)
+            if (tool == Tool::ArtHistoryBrush && pixels && e.starts_with("Could not use the art history brush because"))
+                || (tool == Tool::HistoryBrush && e == photocraft_engine::history_source::ERASER_MODE_MISMATCH) =>
+        {
+            app.ui.status.clear();
+            app.ui.status_error = false;
+            let _ = crate::dialogs::alerts::alert(app, tl!(&e).to_owned());
+        }
         Err(e) => {
-            app.ui.status = e;
-            app.ui.status_error = true;
+            use photocraft_engine::retouch_cmds::{HISTORY_BRUSH_MISSING_CHANNEL, HISTORY_BRUSH_MISSING_LAYER};
+            if tool == Tool::HistoryBrush && matches!(e.as_str(), HISTORY_BRUSH_MISSING_LAYER | HISTORY_BRUSH_MISSING_CHANNEL) {
+                app.ui.status.clear();
+                app.ui.status_error = false;
+                let _ = crate::dialogs::alerts::alert(app, tl!(&e).to_owned());
+            } else {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
         }
     }
     true
 }
 
-/// `paint.remove` params from the options bar (without the strokes).
-fn remove_params(o: &crate::state::ToolOptions, composite: bool) -> Value {
-    json!({"sampleAllLayers": o.sample_all.remove, "newLayer": o.remove_new_layer && composite})
+/// A Selection Brush stroke (#20339): the drag's points painted into the selection with the tool's
+/// own brush (Size, Hardness and the options bar's Opacity, #16848). Alt held at the press does the
+/// other of Add and Subtract than the bar shows, as measured. A Bitmap document answers with an
+/// alert and nothing is selected.
+fn selection_brush_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: bool) {
+    use photocraft_engine::selection_brush_cmds::BITMAP_REFUSAL;
+    if app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap) {
+        let _ = crate::dialogs::alerts::alert(app, tl!(BITMAP_REFUSAL));
+        return;
+    }
+    let s = selection_brush_settings(app, alt);
+    let xy: Vec<[f64; 2]> = points.iter().map(|q| [q[0], q[1]]).collect();
+    let p = json!({
+        "points": xy,
+        "size": s.size,
+        "hardness": s.hardness,
+        "opacity": s.opacity,
+        "mode": if s.subtract { "subtract" } else { "add" },
+    });
+    if let Err(e) = app.run("select.brush", p) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+    // A Subtract stroke that removed everything puts the bar back on Add.
+    settle_selection_brush_mode(app);
+}
+
+/// What a Selection Brush stroke sends to `select.brush`, in its units (size px, hardness and opacity
+/// in per cent). The live preview (#20340) paints with the same values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SelectionBrushSettings {
+    pub(crate) size: f32,
+    pub(crate) hardness: f32,
+    pub(crate) opacity: f32,
+    pub(crate) subtract: bool,
+}
+
+/// The settings of a Selection Brush stroke now; `alt`: Alt held at the press, which flips the mode.
+pub(crate) fn selection_brush_settings(app: &PhotocraftApp, alt: bool) -> SelectionBrushSettings {
+    let brush = &app.session.tools.brush;
+    SelectionBrushSettings {
+        size: brush.size.round().clamp(1.0, 5000.0),
+        hardness: (brush.hardness * 100.0).round().clamp(0.0, 100.0),
+        opacity: (brush.opacity * 100.0).round().clamp(1.0, 100.0),
+        subtract: selection_brush_subtracts(app) != alt,
+    }
+}
+
+/// Whether the Selection Brush's options bar is on Subtract (#16848): chosen, and the document has
+/// a selection. Without one Subtract is greyed and the bar shows Add.
+pub(crate) fn selection_brush_subtracts(app: &PhotocraftApp) -> bool {
+    app.ui.tool_options.selection_brush_subtract && crate::tool_feedback::has_selection(app)
+}
+
+/// Puts the Selection Brush's bar back on Add once the selection is gone (Deselect, or a Subtract
+/// stroke that removed everything), as the reference application does: a later selection does not
+/// bring Subtract back.
+pub(crate) fn settle_selection_brush_mode(app: &mut PhotocraftApp) {
+    if app.ui.tool_options.selection_brush_subtract && !crate::tool_feedback::has_selection(app) {
+        app.ui.tool_options.selection_brush_subtract = false;
+    }
+}
+
+/// `paint.remove` params from the options bar (without the strokes). A Smart Object is never
+/// painted into: its fill always goes to a new layer above it (#12555).
+fn remove_params(o: &crate::state::ToolOptions, composite: bool, smart_object: bool) -> Value {
+    json!({"sampleAllLayers": o.sample_all.remove, "newLayer": (o.remove_new_layer || smart_object) && composite})
+}
+
+/// Whether the Remove tool's stroke lands on a Smart Object layer, which keeps its own pixels while
+/// the fill goes to a new layer above it (#12555).
+fn remove_on_smart_object(app: &PhotocraftApp) -> bool {
+    app.session
+        .active()
+        .is_some_and(|st| st.active_layer.is_some_and(|id| st.doc.layer(id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Smart(_)))))
+}
+
+/// What the reference says the first time the Remove tool keeps a Smart Object intact (#12555).
+pub(crate) const EDITS_NOTICE: &str = "We created a new layer with your edits to help you make changes without affecting the original content.";
+
+/// The notice's dismiss key: the card's Do not show again stores it, and the notice center then
+/// keeps the notice out of later removals.
+pub(crate) const EDITS_NOTICE_PREF: &str = "removeTool.newLayerNotice";
+
+/// Whether a finished `paint.remove` wrote its fill to a new layer above a Smart Object, which kept
+/// its own pixels (#12555). The result says so itself, which is how the job path learns it too.
+pub(crate) fn removal_edits_a_smart_object(result: &Value) -> bool {
+    result.get("smartObject").and_then(Value::as_bool) == Some(true)
+}
+
+/// Post [`EDITS_NOTICE`]: it stays until closed, and one card at a time.
+pub(crate) fn notice_edits_layer(app: &mut PhotocraftApp) {
+    if crate::notices::shown_titled(app, EDITS_NOTICE) {
+        return;
+    }
+    let id = crate::notices::post(app, EDITS_NOTICE, Vec::new(), craft::theme::variant::Tone::Neutral, Some(EDITS_NOTICE_PREF));
+    if let Some(notice) = app.ui.notices.iter_mut().find(|notice| notice.id == id) {
+        notice.sticky = true;
+    }
 }
 
 /// The selection a queued Remove stroke was drawn against. A later selection must not
@@ -222,9 +470,19 @@ fn remove_target(app: &PhotocraftApp) -> Option<RemoveTarget> {
     Some(RemoveTarget { doc: st.doc.id, layer: st.active_layer, channel: st.channel_view.target, paint: crate::canvas::paint_target(app) })
 }
 
+/// [`remove_pending_stroke`] with the stroke adding its footprint: the bar's Add to brushed area.
+pub fn remove_pending_add(app: &mut PhotocraftApp, points: &[[f64; 3]]) {
+    remove_pending_stroke(app, points, false);
+}
+
 /// Remove after each stroke off: a finished stroke waits with the others, tinted on the canvas,
 /// until ↩ or the options bar's ✓ applies them all as one removal (Esc or ⊘ drops them).
-pub fn remove_pending_add(app: &mut PhotocraftApp, points: &[[f64; 3]]) {
+///
+/// `subtract` is the bar's Subtract from brushed area, or an Alt held through the drag (#12543):
+/// the stroke waits as a `paint.remove` subtract entry, so ↩ leaves its pixels as they were. Its
+/// own footprint is no part of what the tint shows; with nothing waiting the stroke changes nothing
+/// and adds no History state.
+pub fn remove_pending_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], subtract: bool) {
     let Some(target) = remove_target(app) else { return };
     let Some(st) = app.session.active() else { return };
     let size = [st.doc.size.width, st.doc.size.height];
@@ -233,15 +491,67 @@ pub fn remove_pending_add(app: &mut PhotocraftApp, points: &[[f64; 3]]) {
         app.remove_trail = None;
         app.remove_pending_target = Some(target);
     }
+    if subtract && app.remove_pending.is_empty() {
+        // Nothing waiting to take a footprint out of: the stroke is dropped as the no-op the issue
+        // pins, and no subtract-only removal ever reaches the command.
+        return;
+    }
     // The brush it was drawn with goes with it: the tint shows it, the removal uses it, however
     // the brush changes before ↩.
     let b = &app.session.tools.brush;
-    let entry = json!({"points": points, "size": b.size, "hardness": b.hardness * 100.0, "spacing": b.spacing * 100.0});
-    let brush = || photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, &entry);
-    app.remove_trail.get_or_insert_with(|| crate::stroke_trail::Trail::new(size)).feed_stroke_reach(points, brush);
-    app.remove_pending.push(entry);
+    let mut entry = json!({"points": points, "size": b.size, "hardness": b.hardness * 100.0, "spacing": b.spacing * 100.0});
+    if subtract {
+        entry["subtract"] = json!(true);
+    }
+    // While every waiting stroke adds, the new one is stamped into the tint as it stands; the first
+    // Subtract stroke, and every stroke after it, rebuilds the tint from the whole set.
+    let adds_only = !subtract && !app.remove_pending.iter().any(pending_subtracts);
+    if adds_only && let Some(trail) = app.remove_trail.as_mut() {
+        let brush = photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, &entry);
+        trail.feed_stroke_reach(points, || brush);
+        app.remove_pending.push(entry);
+    } else {
+        app.remove_pending.push(entry);
+        retint_remove_pending(app, size);
+    }
     app.ui.status = crate::i18n::fmt(tl!("Strokes to remove: {n} (Enter applies, Esc cancels)"), &[("n", &app.remove_pending.len().to_string())]);
     app.ui.status_error = false;
+}
+
+/// Rebuild the tint from every waiting stroke. What the canvas tints is what Enter removes, so the
+/// tint is rebuilt from everything that waits instead of only growing. A coverage mask cannot forget
+/// what an Add stroke stamped into it, so an Add stroke's tint would otherwise still stand where a
+/// Subtract stroke has taken the pixels out of the removal, and an Add drawn after a Subtract would
+/// show as if it removed again (#16613 review). Each waiting stroke brings the brush it was drawn
+/// with, as the removal uses them.
+fn retint_remove_pending(app: &mut PhotocraftApp, size: [u32; 2]) {
+    let waiting: Vec<_> = app
+        .remove_pending
+        .iter()
+        .map(|e| (pending_points(e), photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, e), pending_subtracts(e)))
+        .collect();
+    let mut trail = crate::stroke_trail::Trail::new(&mut app.texture_serials, size);
+    trail.restamp_waiting(&waiting);
+    app.remove_trail = Some(trail);
+}
+
+/// Whether a waiting stroke takes its footprint out of the removal (#12543).
+fn pending_subtracts(entry: &Value) -> bool {
+    entry["subtract"].as_bool().unwrap_or(false)
+}
+
+/// The points a waiting stroke was drawn with, as its footprint needs them.
+fn pending_points(entry: &Value) -> Vec<[f64; 3]> {
+    entry["points"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|p| {
+                    p.as_array().filter(|v| v.len() == 3).map(|v| [v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0), v[2].as_f64().unwrap_or(1.0)])
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Apply the waiting strokes as one removal (one job, one undo step). False when none wait.
@@ -251,15 +561,26 @@ pub fn remove_pending_commit(app: &mut PhotocraftApp) -> bool {
         return false;
     }
     let strokes = std::mem::take(&mut app.remove_pending);
-    app.remove_trail = None;
-    app.remove_pending_target = None;
-    let mut p = remove_params(&app.ui.tool_options, crate::canvas::paint_target(app).as_str() == Some("pixels"));
+    let (trail, target) = (app.remove_trail.take(), app.remove_pending_target.take());
+    // Taken before the run: a removal that writes to a new layer above a Smart Object makes that
+    // layer the active one (#12555).
+    let smart_object = remove_on_smart_object(app);
+    let mut p = remove_params(&app.ui.tool_options, crate::canvas::paint_target(app).as_str() == Some("pixels"), smart_object);
     p["strokes"] = json!(strokes);
     p["target"] = crate::canvas::paint_target(app);
     app.ui.status.clear();
-    if let Err(e) = app.run("paint.remove", p) {
-        app.ui.status = e;
-        app.ui.status_error = true;
+    match app.run("paint.remove", p) {
+        // Inline (the web build, and the tests): the notice. With background jobs on, the run ends
+        // in [`crate::jobs_ui`]'s end, which posts the same notice from the job's result.
+        Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
+        Ok(_) => {}
+        Err(e) => {
+            // A refused removal changed nothing: the strokes keep waiting, to be changed or applied again.
+            app.remove_pending = strokes;
+            (app.remove_trail, app.remove_pending_target) = (trail, target);
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
     }
     true
 }
@@ -277,6 +598,26 @@ pub fn remove_pending_cancel(app: &mut PhotocraftApp) -> bool {
     true
 }
 
+/// Undo while strokes wait takes back the last one, as the Pen takes back its last point (#12544): the document and
+/// its history stay as they are, and the tint is redrawn from the strokes left. The last one taken back leaves nothing
+/// waiting. False when none wait, so Undo goes on to the document.
+pub fn remove_pending_undo_last(app: &mut PhotocraftApp) -> bool {
+    if !remove_pending_live(app) {
+        return false;
+    }
+    if app.remove_pending.len() == 1 {
+        return remove_pending_cancel(app);
+    }
+    app.remove_pending.pop();
+    if let Some(st) = app.session.active() {
+        let size = [st.doc.size.width, st.doc.size.height];
+        retint_remove_pending(app, size);
+    }
+    app.ui.status = crate::i18n::fmt(tl!("Strokes to remove: {n} (Enter applies, Esc cancels)"), &[("n", &app.remove_pending.len().to_string())]);
+    app.ui.status_error = false;
+    true
+}
+
 /// Whether Remove strokes are still waiting: they are dropped when the tool or the document
 /// changed under them (checked every frame).
 pub fn remove_pending_live(app: &mut PhotocraftApp) -> bool {
@@ -290,22 +631,9 @@ pub fn remove_pending_live(app: &mut PhotocraftApp) -> bool {
     false
 }
 
-/// The tint of the waiting Remove strokes, drawn every frame.
-pub fn draw_remove_pending(app: &mut PhotocraftApp, painter: &egui::Painter, xf: &ViewXform) {
-    if !remove_pending_live(app) {
-        return;
-    }
-    let Some(bounds) = app.session.active().map(|st| st.doc.bounds()) else { return };
-    let doc_rect = xf.doc_rect(bounds);
-    let col = Tokens::get(painter.ctx()).danger.gamma_multiply(0.45);
-    if let Some(trail) = app.remove_trail.as_mut() {
-        trail.draw(painter, doc_rect, xf.flip, col);
-    }
-}
-
 /// Patch Tool and Content-Aware Move Tool: a drag that starts inside the selection (without ⇧ or
 /// ⌥) drags the selection; any other drag draws a lasso selection.
-pub fn patch_drags_selection(app: &PhotocraftApp, at: [f64; 2], mods: egui::Modifiers) -> bool {
+pub fn patch_drags_selection(app: &PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
     if mods.shift || mods.alt {
         return false;
     }
@@ -313,53 +641,73 @@ pub fn patch_drags_selection(app: &PhotocraftApp, at: [f64; 2], mods: egui::Modi
     sel.sample_channel(at[0].floor() as i32, at[1].floor() as i32, 0) > 0.0
 }
 
-/// A Patch or Content-Aware Move lasso that makes a new selection is being drawn: the selection it
-/// replaces is hidden from the press on, as in Photoshop, rather than shown beside the new outline
-/// until the release (#11024). Adding, subtracting and intersecting keep it visible. A drag pressed
-/// on another document hides nothing, even before `cancel_stale` drops it (the active document can
-/// change between `sync_views` and the canvas paint).
-pub fn patch_replaces_selection(app: &PhotocraftApp) -> bool {
-    app.drag.as_ref().is_some_and(|d| {
-        matches!(d.tool, Tool::Patch | Tool::ContentAwareMove)
-            && d.document.as_ref().is_none_or(|doc| doc.is_active(app))
-            && !patch_drags_selection(app, d.start, d.modifiers)
-            && crate::canvas::selection_mode(app, d.modifiers) == "replace"
-    })
+/// The Patch or Content-Aware Move press.
+#[derive(Clone, Debug)]
+pub(crate) struct PatchPress {
+    /// The tool pressed.
+    pub tool: Tool,
+    /// The press point, in document pixels.
+    pub start: [f64; 2],
+    /// The modifiers held at the press.
+    pub modifiers: Mods,
 }
 
-/// A Patch or Content-Aware Move drag belongs to the document it was pressed on: once another one
-/// is active it is dropped, so it neither hides that document's selection nor lassos or patches it
-/// on release, and its own document shows its selection again (#11024). A document reopened with
-/// the same ID is another one too.
-pub fn cancel_stale(app: &mut PhotocraftApp) {
-    if app.drag.as_ref().is_some_and(|d| matches!(d.tool, Tool::Patch | Tool::ContentAwareMove) && d.document.as_ref().is_some_and(|doc| !doc.is_active(app))) {
-        app.drag = None;
+impl PatchPress {
+    /// The press of `tool` at `start` with `modifiers` held.
+    pub(crate) fn new(tool: Tool, start: [f64; 2], modifiers: Mods) -> Self {
+        Self { tool, start, modifiers }
     }
 }
 
 /// Where a Patch drag ends: with ⇧ pressed after the press (⇧ at the press adds to the selection
 /// instead, so this never sees it) the end is held to the dominant axis from the start, 0 or 90
-/// degrees only (#12129). Other tools, and a drag without ⇧, end at `end`.
-pub fn patch_end(d: &crate::canvas::Drag, end: [f64; 2]) -> [f64; 2] {
-    if d.tool != Tool::Patch || !d.live.shift {
+/// degrees only (#12129). Other tools, and a drag without ⇧, end at `end`; so does a drag that
+/// never moved.
+pub(crate) fn patch_end(press: &PatchPress, end: [f64; 2], shift: bool) -> [f64; 2] {
+    if press.tool != Tool::Patch || !shift {
         return end;
     }
-    let (dx, dy) = (end[0] - d.start[0], end[1] - d.start[1]);
-    if dx.abs() >= dy.abs() { [end[0], d.start[1]] } else { [d.start[0], end[1]] }
+    let (dx, dy) = (end[0] - press.start[0], end[1] - press.start[1]);
+    if dx.abs() >= dy.abs() { [end[0], press.start[1]] } else { [press.start[0], end[1]] }
 }
 
-/// Whole-pixel offset for a drag from `start` to `end`, limited so the dragged outline stays on the
-/// canvas (the engine rejects a patch or move that leaves it).
+/// Whole-pixel offset for a drag from `start` to `end`. The Patch Tool keeps the whole dragged
+/// outline on the canvas (the engine rejects a patch that leaves it); the Content-Aware Move Tool
+/// only needs one pixel of the selection's bounding box there (what goes past the edge is dropped); the
+/// engine also refuses a drop where no selected pixel lands, so the user gets an error and nothing changes.
 pub fn patch_offset(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) -> [i32; 2] {
+    // The drag in progress names its own tool; the toolbar may have changed since it started.
+    let tool = app.canvas_tools.retouch.press().map_or(app.ui.tool, |press| press.tool);
+    patch_offset_for(app, tool, start, end)
+}
+
+/// The area a Content-Aware Move plans over: the canvas for an inverted selection (its default pixel
+/// selected), else the selection's bounds on the canvas. Mirrors the engine's `patch::selection_area` rule.
+pub(crate) fn cam_area(app: &mut PhotocraftApp, sel: &photocraft_raster::Surface, canvas: photocraft_geom::Rect, key: u64) -> photocraft_geom::Rect {
+    if sel.default_pixel().first().is_some_and(|v| *v > 0.0) { canvas } else { app.cached_bounds(key, sel).intersect(&canvas) }
+}
+
+/// [`patch_offset`] for a drag made with `tool` (the finishers know theirs; the recorded press is gone by then).
+fn patch_offset_for(app: &mut PhotocraftApp, tool: Tool, start: [f64; 2], end: [f64; 2]) -> [i32; 2] {
     let (dx, dy) = ((end[0] - start[0]).round(), (end[1] - start[1]).round());
     let (dx, dy) = if dx.is_finite() && dy.is_finite() { (dx.clamp(-1e7, 1e7) as i32, dy.clamp(-1e7, 1e7) as i32) } else { (0, 0) };
     let Some((canvas, sel)) = app.session.active().and_then(|st| Some((st.doc.bounds(), st.doc.selection.clone()?))) else { return [dx, dy] };
     let key = u64::MAX - app.session.active().map_or(0, |st| st.doc.id.0);
-    let b = app.cached_bounds(key, &sel).intersect(&canvas);
+    // Only the Content-Aware Move plans over the canvas for an inverted selection; the engine's
+    // `patch::selection_area` rule is mirrored by `cam_area`.
+    let b = if tool == Tool::ContentAwareMove { cam_area(app, &sel, canvas, key) } else { app.cached_bounds(key, &sel).intersect(&canvas) };
     if b.is_empty() {
         return [dx, dy];
     }
     let clamp = |d: i32, lo: i32, hi: i32| if lo > hi { 0 } else { d.clamp(lo, hi) };
+    if tool == Tool::ContentAwareMove {
+        // The clamp keeps one pixel of the selection's bounding box on the canvas; the rest may go past the
+        // edge. The engine also refuses a drop where no selected pixel lands (an error, nothing changes).
+        let span = |lo: i32, hi: i32, c0: i32, c1: i32| (c0.saturating_sub(hi).saturating_add(1), c1.saturating_sub(lo).saturating_sub(1));
+        let (xl, xh) = span(b.x0, b.x1, canvas.x0, canvas.x1);
+        let (yl, yh) = span(b.y0, b.y1, canvas.y0, canvas.y1);
+        return [clamp(dx, xl, xh), clamp(dy, yl, yh)];
+    }
     [clamp(dx, canvas.x0 - b.x0, canvas.x1 - b.x1), clamp(dy, canvas.y0 - b.y0, canvas.y1 - b.y1)]
 }
 
@@ -373,7 +721,7 @@ pub fn patch_hint(app: &mut PhotocraftApp) {
 
 /// Patch Tool: the patch was dragged from `start` to `end`.
 pub fn finish_patch(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
-    let off = patch_offset(app, start, end);
+    let off = patch_offset_for(app, Tool::Patch, start, end);
     if off == [0, 0] {
         patch_hint(app);
         return;
@@ -396,7 +744,27 @@ pub fn finish_patch(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
         }
         return;
     }
-    let p = json!({"offset": off, "mode": app.ui.tool_options.patch_mode, "target": crate::canvas::paint_target(app)});
+    let mut p = json!({"offset": off, "mode": o.patch_mode, "target": crate::canvas::paint_target(app)});
+    if o.patch_transparent {
+        p["transparent"] = json!(true);
+    }
+    let diffusion = o.patch_diffusion.round().clamp(1.0, 7.0) as u8;
+    // The engine defaults to 5, so the default leaves older recorded steps unchanged.
+    if diffusion != 5 {
+        p["diffusion"] = json!(diffusion);
+    }
+    // #12121: on a Type layer the reference asks its rasterize question instead of refusing, and OK
+    // applies this very patch on the layer it just rasterized. Only the measured case asks: the
+    // layer's own pixels in plain mode, and only on a layer that is actually shown: the engine never
+    // writes to a hidden one, so a prompt there would let OK destroy the text for no patch. Every
+    // other target, hidden layer and layer kind keeps the engine's refusal.
+    if let Some((kind, layer)) = crate::rasterize_prompt::needed(app)
+        && kind == crate::rasterize_prompt::Kind::Type
+        && photocraft_engine::hidden_target::refusal(&app.session, "paint.patch", &p).is_none()
+    {
+        crate::rasterize_prompt::open_patch(app, kind, layer, p);
+        return;
+    }
     match app.run("paint.patch", p) {
         Ok(_) => crate::patch_preview::committed(app, preview, off),
         Err(e) => {
@@ -410,7 +778,7 @@ pub fn finish_patch(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
 /// a background job (progress dialog, Esc cancels); the selection follows the content. With
 /// Transform On Drop a transform box comes up on the dropped patch first ([`crate::cam_transform`]).
 pub fn finish_content_aware_move(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
-    let off = patch_offset(app, start, end);
+    let off = patch_offset_for(app, Tool::ContentAwareMove, start, end);
     if off == [0, 0] {
         patch_hint(app);
         return;
@@ -426,7 +794,7 @@ pub fn finish_content_aware_move(app: &mut PhotocraftApp, start: [f64; 2], end: 
 }
 
 /// The Content-Aware Move tool's "Don't show again" for [`content_aware_move_no_pixels`].
-const CAM_NO_PIXELS_PREF: &str = "contentAwareMove.noPixelsSelected";
+pub(crate) const CAM_NO_PIXELS_PREF: &str = "contentAwareMove.noPixelsSelected";
 
 /// Content-Aware Move Tool with no selection: a drag whose lasso would select no pixel (a click,
 /// a straight line) selects nothing and adds no History state, and says so in the alert "No pixels
@@ -437,7 +805,25 @@ pub fn content_aware_move_no_pixels(app: &mut PhotocraftApp, points: &[[f64; 2]]
     if lasso_selects_pixels(points, canvas, app.ui.tool_options.anti_alias) {
         return false;
     }
-    crate::dialogs::dont_show_again::alert(app, tl!("No pixels are selected."), CAM_NO_PIXELS_PREF);
+    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), CAM_NO_PIXELS_PREF);
+    true
+}
+
+/// The Spot Healing Brush's "Don't show again" for [`spot_healing_alt_click`].
+pub(crate) const SPOT_HEALING_ALT_PREF: &str = "spotHealing.altClick";
+
+/// The Spot Healing Brush samples by itself, so an Alt-click (Option-click) heals nothing and adds
+/// no History state: it says so in the reference's alert, with Continue, Cancel and "Don't show
+/// again", and the tool stays (#12563). Returns whether `mods` make the press such a one; once the
+/// box was ticked the press still heals nothing, with no alert.
+pub(crate) fn spot_healing_alt_click(app: &mut PhotocraftApp, tool: Tool, mods: Mods) -> bool {
+    if tool != Tool::SpotHealing || !mods.alt {
+        return false;
+    }
+    let message = tl!(
+        "The Spot Healing Brush Tool automatically samples pixels to correct a spot with one step. To manually set the source, use the Healing Brush Tool."
+    );
+    let _ = crate::dialogs::alerts::alert_once_continue(app, message, SPOT_HEALING_ALT_PREF);
     true
 }
 
@@ -519,49 +905,65 @@ pub fn content_aware_move_params(app: &PhotocraftApp, offset: [i64; 2]) -> Value
 
 /// Object Selection: the dragged rectangle. A click (or a sub-2 px nudge) cannot be a
 /// rectangle: with Object Finder on it selects the object under the pointer, the one hovering
-/// highlighted (#4087; ⇧ adds, ⌥ subtracts, ⇧⌥ intersects, otherwise replaces). With it off it
-/// falls back to a Quick Selection dab at
-/// the brush size instead of looking dead (⌥ subtracts, otherwise it adds). Larger drags
-/// run the rectangle GrabCut (⌥ subtracts, ⇧ adds, otherwise replaces).
-pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], mods: egui::Modifiers) {
+/// highlighted (#4087), and finding nothing stays silent. With it off a click or a nudge does
+/// nothing at all: no selection, no History state and no message, so the tool is not mistaken
+/// for a Quick Selection brush (#12864). Larger drags run the rectangle GrabCut; one that finds
+/// nothing opens the reference application's alert with "Don't show again" (#12861). Both
+/// combine as the options bar's New / Add / Subtract / Intersect buttons say, with ⇧ adding, ⌥
+/// subtracting and ⇧⌥ intersecting (#12853).
+pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], mods: Mods) {
+    // Indexed Color and Bitmap: the reference application's alert with OK (#12867), and nothing runs.
+    if let Some(why) = app.session.active().and_then(|st| photocraft_engine::smartselect_cmds::object_mode_refusal(st.doc.mode)) {
+        crate::object_finder::clear(app);
+        let _ = crate::dialogs::alerts::alert(app, tl!(why));
+        return;
+    }
     let (x, y) = (start[0].min(end[0]), start[1].min(end[1]));
     let (w, h) = ((end[0] - start[0]).abs(), (end[1] - start[1]).abs());
     let sample_all = app.ui.tool_options.sample_all.object_selection;
+    let hard_edge = app.ui.tool_options.object_hard_edge;
+    let mode = crate::tool_feedback::mode_name(crate::tool_feedback::selection_op(
+        Tool::ObjectSelection,
+        app.ui.selection_mode,
+        mods,
+        crate::tool_feedback::has_selection(app),
+    ));
     if (w < 2.0 || h < 2.0) && app.ui.tool_options.object_finder {
         // Object Finder (#4087): the object under the click, as hovering highlighted it.
-        let mode = match (mods.shift, mods.alt) {
-            (true, true) => "intersect",
-            (true, false) => "add",
-            (false, true) => "subtract",
-            (false, false) => "replace",
-        };
-        let r = app.run("select.object", json!({"point": [end[0], end[1]], "mode": mode, "sampleAllLayers": sample_all}));
+        // A click that finds nothing stays silent, as in the reference application (#12861):
+        // where the sampled layer has no pixels the engine's error is not run into either.
+        let here = photocraft_geom::Rect::from_xywh((end[0] as f32).floor() as i32, (end[1] as f32).floor() as i32, 1, 1);
+        let empty = app
+            .session
+            .active()
+            .is_some_and(|st| photocraft_engine::smartselect_cmds::empty_sampled_area(&st.doc, st.active_layer, sample_all, here).is_some());
+        if !empty {
+            let _ = app.run("select.object", json!({"point": [end[0], end[1]], "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge}));
+        }
         crate::object_finder::clear(app);
-        report_smart_result(app, r, tl!("No object found there — drag a rectangle around it"));
         return;
     }
     if w < 2.0 || h < 2.0 {
-        let size = app.session.tools.brush.size;
-        let mode = if mods.alt { "subtract" } else { "add" };
-        let r = app.run("select.quick", json!({"points": [[end[0], end[1]]], "size": size, "mode": mode, "sampleAllLayers": sample_all}));
-        report_smart_result(app, r, tl!("Quick Selection found nothing there"));
+        // Object Finder off: the click has nothing to select from, so it does nothing (#12864).
         return;
     }
-    let mode = if mods.alt {
-        "subtract"
-    } else if mods.shift {
-        "add"
-    } else {
-        "replace"
-    };
-    let r = app.run("select.object", json!({"rect": [x.round(), y.round(), w.round(), h.round()], "mode": mode, "sampleAllLayers": sample_all}));
-    report_smart_result(app, r, tl!("Object Selection found nothing there — try a tighter rectangle"));
+    let r = app.run(
+        "select.object",
+        json!({"rect": [x.round(), y.round(), w.round(), h.round()], "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge, "recordEmptyArea": true}),
+    );
+    if matches!(r, Ok(ref v) if v.get("changed").and_then(Value::as_bool) == Some(false)) {
+        let why = tl!("Couldn't find an object to select. There might not be enough edge contrast, or the object might be too small.");
+        let _ = crate::dialogs::alerts::alert_once(app, why, OBJECT_NOT_FOUND_PREF);
+    }
 }
+
+/// The "Don't show again" of the alert for an Object Selection rectangle that finds nothing.
+const OBJECT_NOT_FOUND_PREF: &str = "objectSelection.notFound";
 
 /// Reports a smart-selection command result in the status bar. Engine errors are already
 /// reported by [`PhotocraftApp::run`], but an empty result (`changed: false`) is a silent
-/// success that looks like a dead button (Select Subject finding nothing on a busy photo,
-/// Object Selection missing its rectangle). `empty_msg` says what to try next.
+/// success that looks like a dead button (Select Subject finding nothing on a busy photo).
+/// `empty_msg` says what to try next.
 pub fn report_smart_result(app: &mut PhotocraftApp, res: Result<Value, String>, empty_msg: &str) {
     if matches!(res, Ok(ref v) if v.get("changed").and_then(Value::as_bool) == Some(false)) {
         app.ui.status = empty_msg.into();
@@ -569,8 +971,28 @@ pub fn report_smart_result(app: &mut PhotocraftApp, res: Result<Value, String>, 
     }
 }
 
+/// The Healing Brush in an Indexed Color document: the reference's alert with OK at the ⌥-click
+/// and at a stroke, and nothing changes (#12112). The engine refuses the stroke with the same words.
+fn healing_refused(app: &mut PhotocraftApp, tool: Tool) -> bool {
+    if !healing_in_indexed(app, tool) {
+        return false;
+    }
+    let _ = crate::dialogs::alerts::alert(
+        app,
+        tl!("Could not set the clone source because it does not work with Indexed Color images (convert image to RGB Color mode to edit)."),
+    );
+    true
+}
+
+fn healing_in_indexed(app: &PhotocraftApp, tool: Tool) -> bool {
+    tool == Tool::Healing && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
+}
+
 /// ⌥-click with Clone Stamp / Healing Brush sets the source.
 pub fn set_source(app: &mut PhotocraftApp, x: f64, y: f64) {
+    if healing_refused(app, app.ui.tool) {
+        return;
+    }
     app.ui.clone_source = Some([x.round(), y.round()]);
     app.ui.clone_offset = None;
     let _ = app.run("cloneSource.set", json!({"source": [x.round(), y.round()]}));
@@ -581,411 +1003,72 @@ pub fn set_source(app: &mut PhotocraftApp, x: f64, y: f64) {
 
 /// Where the clone source is sampled from, shown only while a Clone Stamp or Healing Brush stroke
 /// is painted, as in Photoshop: setting the source (⌥-click) leaves nothing on the canvas (#668).
-pub fn source_marker_point(app: &PhotocraftApp) -> Option<[f64; 2]> {
-    if !matches!(app.active_tool(), Tool::CloneStamp | Tool::Healing) {
+/// `at` is the last point of the running stroke, `None` while none runs. A source in another open
+/// document has no point on this canvas.
+pub fn source_marker_point(app: &PhotocraftApp, at: Option<[f64; 2]>) -> Option<[f64; 2]> {
+    if !matches!(app.ui.tool, Tool::CloneStamp | Tool::Healing) {
         return None;
     }
-    let at = app.drag.as_ref().filter(|d| matches!(d.tool, Tool::CloneStamp | Tool::Healing)).and_then(|d| d.points.last().map(|p| [p[0], p[1]]))?;
-    match (crate::preset_panels::clone_sample_point(app, Some(at)), app.ui.clone_offset, app.ui.clone_source) {
-        (Some(p), ..) => Some(p),
-        (None, Some(off), _) => Some([at[0] + off[0], at[1] + off[1]]),
-        (None, None, s) => s,
+    let slot = app.session.presets().clone.active();
+    if slot.document_closed || slot.document.is_some_and(|id| app.session.active().is_none_or(|st| st.doc.id != id)) {
+        return None;
     }
+    crate::preset_panels::clone_sample_point(app, Some(at?))
 }
 
-/// Crosshair at [`source_marker_point`].
-pub fn draw_source_marker(app: &PhotocraftApp, painter: &egui::Painter, xf: &ViewXform) {
-    let Some(s) = source_marker_point(app) else { return };
-    let c = xf.to_screen(s[0] as f32, s[1] as f32);
-    for (w, col) in [(3.0, Color32::from_black_alpha(160)), (1.0, Color32::WHITE)] {
-        painter.line_segment([c - vec2(7.0, 0.0), c + vec2(7.0, 0.0)], Stroke::new(w, col));
-        painter.line_segment([c - vec2(0.0, 7.0), c + vec2(0.0, 7.0)], Stroke::new(w, col));
-    }
-}
-
-fn opt(ui: &mut egui::Ui, text: &str) {
-    let t = Tokens::get(ui.ctx());
-    let label = ui.label(egui::RichText::new(tl!(&text)).color(t.text_dim).size(12.0));
-    // The caption scrubs and names the field or dropdown drawn right after it.
-    crate::widgets::scrub_option_label(ui, &label);
-}
-
-fn pct(ui: &mut egui::Ui, label: &str, v: &mut f32) {
-    opt(ui, label);
-    crate::widgets::value_field(ui, v, 1.0..=100.0, "%", 58.0);
-}
-
-const STRUCTURE_RANGE_ALERT: &str = "An integer between 1 and 7 is required. Closest value inserted.";
-const COLOR_RANGE_ALERT: &str = "An integer between 0 and 10 is required. Closest value inserted.";
-const STRUCTURE_TIP: &str = "Adjust how strictly the source structure is preserved";
-const COLOR_TIP: &str = "Adjust how much the source color can be modified";
-
-/// Structure or Color on the Content-Aware Move bar (#12193): a whole-number field and a slider
-/// popup. A typed value outside `lo..=hi` becomes the closest value; returns true once the field
-/// is left, so the caller opens the alert. A scrub stops at the end without an alert.
-fn cam_integer_popup(ui: &mut egui::Ui, id: &str, name: &str, value: &mut f32, lo: f32, hi: f32, tip: &str) -> bool {
-    *value = if value.is_finite() { value.round().clamp(lo, hi) } else { lo };
-    let draft_id = ui.make_persistent_id(egui::IdSalt::new(id)).with("typed");
-    let draft = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(draft_id));
-    let mut typed = draft.filter(|(_, stored)| *stored == *value).map_or(*value, |(typed, _)| typed);
-    // Wide range so a typed 99 reaches here unclamped. The caption just before this names the field.
-    let r = crate::widgets::value_field(ui, &mut typed, -1.0e9..=1.0e9, "", 40.0).on_hover_text(tl!(tip));
-    let out_id = r.id.with("out-of-range");
-    if r.gained_focus() {
-        ui.ctx().data_mut(|d| d.remove_temp::<bool>(out_id));
-    }
-    if r.changed() && typed.is_finite() {
-        *value = typed.round().clamp(lo, hi);
-        let typing = (r.has_focus() || r.lost_focus()) && ui.ctx().dragged_id().is_none();
-        let out = typing && !(lo..=hi).contains(&typed);
-        ui.ctx().data_mut(|d| d.insert_temp(out_id, out));
-        if typing && r.has_focus() {
-            ui.ctx().data_mut(|d| d.insert_temp(draft_id, (typed, *value)));
-        } else {
-            ui.ctx().data_mut(|d| d.remove_temp::<(f32, f32)>(draft_id));
-        }
-    }
-    if !r.has_focus() {
-        ui.ctx().data_mut(|d| d.remove_temp::<(f32, f32)>(draft_id));
-    }
-    cam_amount_slider(ui, name, value, lo, hi, tip);
-    r.lost_focus() && ui.ctx().data_mut(|d| d.remove_temp::<bool>(out_id)).unwrap_or(false)
-}
-
-/// The ▾ beside a Content-Aware Move amount: its pop-up slider snaps to whole numbers in `lo..=hi`.
-fn cam_amount_slider(ui: &mut egui::Ui, name: &str, value: &mut f32, lo: f32, hi: f32, tip: &str) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(14.0, 22.0), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
-    let resp = resp.on_hover_text(tl!(tip));
-    let popup = egui::Popup::from_toggle_button_response(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-    let open = popup.is_open();
-    if resp.hovered() || open {
-        let t = Tokens::get(ui.ctx());
-        ui.painter().rect_filled(rect, t.radius_sm, t.field_border.gamma_multiply(0.6));
-    }
-    crate::widgets::chevron_icon(ui, rect, ui.style().interact(&resp), open);
-    let parent_layer = resp.layer_id;
-    popup.show(|ui| {
-        crate::press_menu::above_parent_ui(parent_layer, ui);
-        ui.set_min_width(160.0);
-        let mut v = *value;
-        let s = crate::widgets::slider(ui, &mut v, lo..=hi, None);
-        if v.is_finite() {
-            let snapped = v.round().clamp(lo, hi);
-            if snapped != *value {
-                *value = snapped;
-            }
-        }
-        s.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), name));
-    });
-}
-
-fn open_cam_range_alert(app: &mut PhotocraftApp, message: &str) {
-    let message = tl!(message).to_owned();
-    let shown =
-        app.ui.dialogs.iter().any(|d| d.kind == crate::state::DialogKind::Error && d.fields.get("message").and_then(|m| m.as_str()) == Some(message.as_str()));
-    if !shown {
-        app.ui.open_dialog(crate::state::DialogKind::Error, json!({ "message": message }).as_object().cloned().unwrap_or_default());
-    }
-}
-
-/// Content-Aware Move's options (#12193). While the Transform On Drop box is up, the controls are
-/// greyed and Cancel then Commit sit at the right end.
-fn content_aware_move_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let live = crate::cam_transform::active(app);
-    ui.add_enabled_ui(!live, |ui| {
-        crate::panels::selection_mode_buttons(&mut app.ui.selection_mode, ui);
-        crate::widgets::vline(ui, 22.0);
-        opt(ui, tl!("Mode:"));
-        let modes = [("move".to_string(), tl!("Move")), ("extend".to_string(), tl!("Extend"))];
-        crate::widgets::dropdown(ui, "cam-mode", tl!("Mode"), &mut app.ui.tool_options.cam_mode, &modes, 90.0);
-        if let Some(mode) = ui.ctx().read_response(ui.make_persistent_id(egui::IdSalt::new("cam-mode"))) {
-            mode.on_hover_text(tl!("Choose a remix mode"));
-        }
-        opt(ui, tl!("Structure:"));
-        if cam_integer_popup(ui, "cam-structure", "Structure", &mut app.ui.tool_options.cam_structure, 1.0, 7.0, STRUCTURE_TIP) {
-            open_cam_range_alert(app, STRUCTURE_RANGE_ALERT);
-        }
-        opt(ui, tl!("Color:"));
-        if cam_integer_popup(ui, "cam-color", "Color", &mut app.ui.tool_options.cam_color, 0.0, 10.0, COLOR_TIP) {
-            open_cam_range_alert(app, COLOR_RANGE_ALERT);
-        }
-        crate::widgets::checkbox(ui, &mut app.ui.tool_options.sample_all.content_aware_move, tl!("Sample All Layers"))
-            .on_hover_text(tl!("Enable to remix all layers"));
-        crate::widgets::checkbox(ui, &mut app.ui.tool_options.cam_transform_on_drop, tl!("Transform On Drop"))
-            .on_hover_text(tl!("Allows rotation and scaling of selection"));
-    });
-    crate::widgets::vline(ui, 22.0);
-    if live {
-        // right_to_left places the first widget at the right, so Commit is the rightmost and
-        // Cancel sits just to its left.
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let tip = crate::i18n::fmt(tl!("Commit transform ({key})"), &[("key", &crate::shortcuts::pretty("Enter"))]);
-            let commit = crate::icons::button(ui, "check", 26.0, false, &tip);
-            commit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Commit transform"));
-            if commit.clicked() {
-                crate::cam_transform::commit(app);
-            }
-            let cancel = crate::icons::button(ui, "ban", 26.0, false, tl!("Cancel transform (Esc)"));
-            cancel.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Cancel transform"));
-            if cancel.clicked() {
-                crate::cam_transform::cancel(app);
-            }
-        });
-    } else {
-        opt(ui, tl!("Lasso around an area, then drag the selection"));
-    }
-}
-
-/// Options bar for the retouching and smart-selection tools. Returns false for other tools.
-pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bool {
-    if !tool.is_brushlike() && !matches!(tool, Tool::QuickSelection | Tool::ObjectSelection | Tool::Patch | Tool::ContentAwareMove | Tool::RedEye)
-        || matches!(tool, Tool::Brush | Tool::Pencil | Tool::MixerBrush | Tool::Eraser)
-    {
-        return false;
-    }
-    if tool == Tool::ContentAwareMove {
-        content_aware_move_bar(app, ui);
-        return true;
-    }
-    let composite = crate::canvas::paint_target(app).as_str() == Some("pixels");
-    let o = &mut app.ui.tool_options;
-    match tool {
-        Tool::SpotHealing => {
-            opt(ui, tl!("Type:"));
-            for (k, l) in [("contentAware", tl!("Content-Aware")), ("createTexture", tl!("Create Texture")), ("proximityMatch", tl!("Proximity Match"))] {
-                let mut on = o.spot_type == k;
-                if crate::widgets::checkbox(ui, &mut on, l).clicked() {
-                    o.spot_type = k.into();
-                }
-            }
-            crate::widgets::vline(ui, 22.0);
-            crate::widgets::checkbox(ui, &mut o.sample_all.spot_healing, tl!("Sample All Layers"));
-        }
-        Tool::Remove => {
-            // Photoshop's options bar: Sample All Layers, Create a new layer, Remove after each
-            // stroke; with strokes waiting, ✓ applies them and ⊘ drops them.
-            crate::widgets::checkbox(ui, &mut o.sample_all.remove, tl!("Sample All Layers"));
-            ui.add_enabled_ui(composite, |ui| crate::widgets::checkbox(ui, &mut o.remove_new_layer, tl!("Create a new layer")));
-            crate::widgets::checkbox(ui, &mut o.remove_after_each_stroke, tl!("Remove after each stroke"));
-            if !app.remove_pending.is_empty() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if crate::widgets::primary_button(ui, "✓", 32.0)
-                        .on_hover_text(crate::i18n::fmt(tl!("Apply the removal ({key})"), &[("key", &crate::shortcuts::pretty("Enter"))]))
-                        .clicked()
-                    {
-                        remove_pending_commit(app);
-                    } else if crate::widgets::secondary_button(ui, "⊘", 32.0).on_hover_text(tl!("Cancel (Esc)")).clicked() {
-                        remove_pending_cancel(app);
-                    }
-                });
-            }
-        }
-        Tool::Patch => {
-            // Photoshop's options bar: the lasso's selection mode, then Patch: Normal (Source /
-            // Destination) or Content-Aware (Structure, Color, Sample All Layers).
-            crate::panels::selection_mode_buttons(&mut app.ui.selection_mode, ui);
-            crate::widgets::vline(ui, 22.0);
-            opt(ui, tl!("Patch:"));
-            let kinds = [("normal".to_string(), tl!("Normal")), ("contentAware".to_string(), tl!("Content-Aware"))];
-            let mut kind = if o.patch_content_aware { "contentAware" } else { "normal" }.to_string();
-            crate::widgets::dropdown(ui, "patch-kind", tl!("Type"), &mut kind, &kinds, 120.0);
-            o.patch_content_aware = kind == "contentAware";
-            if o.patch_content_aware {
-                opt(ui, tl!("Structure:"));
-                crate::widgets::value_field(ui, &mut o.patch_structure, 1.0..=7.0, "", 40.0);
-                opt(ui, tl!("Color:"));
-                crate::widgets::value_field(ui, &mut o.patch_color, 0.0..=10.0, "", 40.0);
-                crate::widgets::checkbox(ui, &mut o.sample_all.patch, tl!("Sample All Layers"));
-            } else {
-                for (k, l) in [("source", tl!("Source")), ("destination", tl!("Destination"))] {
-                    let mut on = o.patch_mode == k;
-                    if crate::widgets::checkbox(ui, &mut on, l).clicked() {
-                        o.patch_mode = k.into();
-                    }
-                }
-            }
-            crate::widgets::vline(ui, 22.0);
-            opt(ui, tl!("Lasso around an area, then drag the selection"));
-        }
-        Tool::PatternStamp => {
-            pattern_stamp_options(app, ui);
-        }
-        Tool::Healing | Tool::CloneStamp => {
-            crate::widgets::checkbox(ui, &mut o.clone_aligned, tl!("Aligned"));
-            opt(ui, tl!("Sample:"));
-            let opts = [
-                ("current".to_string(), tl!("Current Layer")),
-                ("currentAndBelow".to_string(), tl!("Current & Below")),
-                ("all".to_string(), tl!("All Layers")),
-            ];
-            crate::widgets::dropdown(ui, "clone-sample", tl!("Source"), &mut o.clone_sample, &opts, 130.0);
-            if app.ui.clone_source.is_none() {
-                crate::widgets::vline(ui, 22.0);
-                opt(ui, &crate::i18n::fmt(tl!("{key}-click to set the source"), &[("key", &crate::shortcuts::pretty("Alt"))]));
-            }
-        }
-        Tool::Dodge | Tool::Burn => {
-            opt(ui, tl!("Range:"));
-            let opts = [("shadows".to_string(), tl!("Shadows")), ("midtones".to_string(), tl!("Midtones")), ("highlights".to_string(), tl!("Highlights"))];
-            crate::widgets::dropdown(ui, "tone-range", tl!("Range"), &mut o.tone_range, &opts, 100.0);
-            pct(ui, tl!("Exposure:"), &mut o.exposure);
-            crate::widgets::checkbox(ui, &mut o.protect_tones, tl!("Protect Tones"));
-        }
-        Tool::Sponge => {
-            opt(ui, tl!("Mode:"));
-            let opts = [("desaturate".to_string(), tl!("Desaturate")), ("saturate".to_string(), tl!("Saturate"))];
-            crate::widgets::dropdown(ui, "sponge-mode", tl!("Mode"), &mut o.sponge_mode, &opts, 110.0);
-            crate::widgets::checkbox(ui, &mut o.vibrance, tl!("Vibrance"));
-        }
-        Tool::Blur | Tool::Sharpen | Tool::Smudge => {
-            pct(ui, tl!("Strength:"), &mut o.strength);
-            if let Some(all) = o.sample_all.slot(tool) {
-                crate::widgets::checkbox(ui, all, tl!("Sample All Layers"));
-            }
-            if tool == Tool::Sharpen {
-                crate::widgets::checkbox(ui, &mut o.protect_detail, tl!("Protect Detail"));
-            }
-            if tool == Tool::Smudge {
-                crate::widgets::checkbox(ui, &mut o.finger_painting, tl!("Finger Painting"));
-            }
-        }
-        Tool::ColorReplacement => {
-            // Photoshop's options bar: Mode, Sampling (three icon toggles), Limits, Tolerance, Anti-alias.
-            opt(ui, tl!("Mode:"));
-            let modes = [
-                ("hue".to_string(), tl!("Hue")),
-                ("saturation".to_string(), tl!("Saturation")),
-                ("color".to_string(), tl!("Color")),
-                ("luminosity".to_string(), tl!("Luminosity")),
-            ];
-            crate::widgets::dropdown(ui, "color-replacement-mode", tl!("Mode"), &mut o.cr_mode, &modes, 100.0);
-            crate::widgets::vline(ui, 22.0);
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (k, icon, tip) in [
-                ("continuous", "pipette", "Sampling: Continuous"),
-                ("once", "circle-dot", "Sampling: Once"),
-                ("backgroundSwatch", "square", "Sampling: Background Swatch"),
-            ] {
-                if crate::brush_picker::named(crate::icons::button(ui, icon, 24.0, o.cr_sampling == k, tl!(tip)), tip).clicked() {
-                    o.cr_sampling = k.into();
-                }
-            }
-            ui.spacing_mut().item_spacing.x = 8.0;
-            crate::widgets::vline(ui, 22.0);
-            opt(ui, tl!("Limits:"));
-            let limits = [
-                ("discontiguous".to_string(), tl!("Discontiguous")),
-                ("contiguous".to_string(), tl!("Contiguous")),
-                ("findEdges".to_string(), tl!("Find Edges")),
-            ];
-            crate::widgets::dropdown(ui, "color-replacement-limits", tl!("Limits:"), &mut o.cr_limits, &limits, 110.0);
-            opt(ui, tl!("Tolerance:"));
-            crate::widgets::value_field(ui, &mut o.cr_tolerance, 0.0..=100.0, "%", 62.0);
-            crate::widgets::checkbox(ui, &mut o.cr_anti_alias, tl!("Anti-alias"));
-        }
-        Tool::HistoryBrush => {
-            let label = app.session.active().and_then(|st| match photocraft_engine::history_source_cmds::source(st)? {
-                photocraft_engine::history_source_cmds::HistorySource::Snapshot(id) => {
-                    let s = st.snapshots.iter().find(|s| s.id == id)?;
-                    Some(crate::i18n::fmt(tl!("Source: {name}"), &[("name", &s.name)]))
-                }
-                photocraft_engine::history_source_cmds::HistorySource::State(idx) => {
-                    let entries = st.history.entries();
-                    let name =
-                        if idx < entries.len() { entries.get(idx).cloned() } else { st.history.redo_labels().nth(idx - entries.len()).map(str::to_string) }?;
-                    if idx == 0 && name == "Open" {
-                        Some(tl!("Paints from the document's opening state").to_string())
-                    } else {
-                        Some(crate::i18n::fmt(tl!("Source: {name}"), &[("name", &name)]))
-                    }
-                }
-            });
-            match label {
-                Some(text) => opt(ui, &text),
-                None => opt(ui, tl!("The History Brush source was deleted: set a new source in the History panel")),
-            }
-        }
-        Tool::ArtHistoryBrush => {
-            opt(ui, tl!("Style"));
-            let styles = [
-                ("tightShort".to_string(), tl!("Tight Short")),
-                ("tightMedium".to_string(), tl!("Tight Medium")),
-                ("tightLong".to_string(), tl!("Tight Long")),
-                ("looseMedium".to_string(), tl!("Loose Medium")),
-                ("looseLong".to_string(), tl!("Loose Long")),
-                ("dab".to_string(), tl!("Dab")),
-                ("tightCurl".to_string(), tl!("Tight Curl")),
-                ("looseCurl".to_string(), tl!("Loose Curl")),
-            ];
-            crate::widgets::dropdown(ui, "art-history-style", tl!("Style"), &mut o.art_history_style, &styles, 130.0);
-            opt(ui, tl!("Area"));
-            crate::widgets::value_field(ui, &mut o.art_history_area, 0.0..=100.0, "", 50.0);
-            opt(ui, tl!("Tolerance"));
-            crate::widgets::value_field(ui, &mut o.art_history_tolerance, 0.0..=100.0, "", 50.0);
-            crate::widgets::vline(ui, 22.0);
-            opt(ui, tl!("Stylized dabs from a history state"));
-        }
-        Tool::QuickSelection => {
-            crate::widgets::checkbox(ui, &mut o.sample_all.quick_selection, tl!("Sample All Layers"));
-            crate::widgets::checkbox(ui, &mut o.enhance_edge, tl!("Enhance Edge"));
-            opt(ui, &crate::i18n::fmt(tl!("{key} to subtract"), &[("key", &crate::shortcuts::pretty("Alt"))]));
-            crate::widgets::vline(ui, 22.0);
-            if crate::widgets::secondary_button(ui, tl!("Select Subject"), 0.0).clicked() {
-                let r = app.run("select.subject", json!({}));
-                report_smart_result(app, r, tl!("No subject found — try Object Selection or the Lasso"));
-            }
-        }
-        Tool::ObjectSelection => {
-            crate::widgets::checkbox(ui, &mut o.object_finder, tl!("Object Finder"));
-            crate::widgets::checkbox(ui, &mut o.sample_all.object_selection, tl!("Sample All Layers"));
-            opt(ui, tl!("Drag a rectangle around the object"));
-            crate::widgets::vline(ui, 22.0);
-            if crate::widgets::secondary_button(ui, tl!("Select Subject"), 0.0).clicked() {
-                let r = app.run("select.subject", json!({}));
-                report_smart_result(app, r, tl!("No subject found — try a rectangle around the object"));
-            }
-        }
-        Tool::RedEye => {
-            opt(ui, tl!("Pupil Size"));
-            crate::widgets::value_field(ui, &mut o.red_eye_pupil_size, 1.0..=100.0, "", 50.0);
-            opt(ui, tl!("Darken Amount"));
-            crate::widgets::value_field(ui, &mut o.red_eye_darken, 0.0..=100.0, "", 50.0);
-            crate::widgets::vline(ui, 22.0);
-            opt(ui, tl!("Click a red pupil to neutralize it"));
-        }
-        _ => {}
-    }
-    true
-}
-
-fn pattern_stamp_options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let opts: Vec<(String, String)> = app.session.patterns.items.iter().map(|p| (p.id.clone(), p.display_name().to_string())).collect();
-    let mut pat = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first()).map(|p| p.id.clone()).unwrap_or_default();
-    let o = &mut app.ui.tool_options;
-    crate::widgets::checkbox(ui, &mut o.pattern_stamp_aligned, tl!("Aligned"));
-    crate::widgets::checkbox(ui, &mut o.pattern_stamp_impressionist, tl!("Impressionist"));
-    crate::widgets::vline(ui, 22.0);
-    opt(ui, tl!("Pattern"));
-    let opts_ref: Vec<(String, &str)> = opts.iter().map(|(id, n)| (id.clone(), n.as_str())).collect();
-    let picked = if opts_ref.is_empty() {
-        ui.label(egui::RichText::new(tl!("No patterns")).color(Tokens::get(ui.ctx()).text_faint));
-        false
-    } else {
-        crate::widgets::dropdown(ui, "pattern-stamp-pat", tl!("Pattern"), &mut pat, &opts_ref, 140.0)
-    };
-    opt(ui, tl!("Scale"));
-    crate::widgets::value_field(ui, &mut o.pattern_stamp_scale, 1.0..=1000.0, "%", 58.0);
-    opt(ui, tl!("Angle:"));
-    crate::widgets::value_field(ui, &mut o.pattern_stamp_angle, -180.0..=180.0, "°", 58.0);
-    if picked {
-        let _ = app.run("pattern.presets.select", json!({"pattern": pat}));
-    }
-}
+pub(crate) mod bar;
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
-#[path = "../cam_options_bar_tests.rs"]
-mod cam_options_bar_tests;
+#[path = "../healing_indexed_alert_tests.rs"]
+mod healing_indexed_alert_tests;
+
+#[cfg(test)]
+#[path = "../clone_stamp_no_source_alert_tests.rs"]
+mod clone_stamp_no_source_alert_tests;
+
+#[cfg(test)]
+#[path = "../healing_bar_angle_pressure_tests.rs"]
+mod healing_bar_angle_pressure_tests;
+
+#[cfg(test)]
+#[path = "remove_options_bar_labels_tests.rs"]
+mod remove_options_bar_labels_tests;
+
+#[cfg(test)]
+#[path = "remove_pending_undo_tests.rs"]
+mod remove_pending_undo_tests;
+
+#[cfg(test)]
+#[path = "object_selection_finder_off_tests.rs"]
+mod object_selection_finder_off_tests;
+
+#[cfg(test)]
+#[path = "../smudge_bar_angle_tests.rs"]
+mod smudge_bar_angle_tests;
+
+#[cfg(test)]
+#[path = "../healing_aligned_default_tests.rs"]
+mod healing_aligned_default_tests;
+
+#[cfg(test)]
+#[path = "../smudge_bar_pressure_size_tests.rs"]
+mod smudge_bar_pressure_size_tests;
+
+#[cfg(test)]
+#[path = "remove_subtract_mode_tests.rs"]
+mod remove_subtract_mode_tests;
+
+#[cfg(test)]
+#[path = "../spot_healing_alt_click_tests.rs"]
+mod spot_healing_alt_click_tests;
+
+#[cfg(test)]
+#[path = "../selection_brush_tool_tests.rs"]
+mod selection_brush_tool_tests;
+
+#[cfg(test)]
+#[path = "history_brush_mask_channel_alert_tests.rs"]
+mod history_brush_mask_channel_alert_tests;
