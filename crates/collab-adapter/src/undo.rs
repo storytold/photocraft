@@ -2,18 +2,22 @@
 //!
 //! `photocraft-ops` keeps whole-document snapshots so one person can step back through everything
 //! they did. A live session needs the other order: the step that undoes actor A must not undo
-//! actor B (TASK §6, ADR-0010). This log keeps a stack per actor and the before/after image of
-//! every tile a step touched; undo builds the inverse delta, checks that the tiles still hold the
-//! values the step left, and hands the delta back to the session as a new operation. The v1 check
+//! actor B (TASK §6, ADR-0010). This log keeps a stack per actor and, for every tile a step
+//! touched, the indices and packed before/after values of the changed pixels; undo builds the
+//! inverse delta, checks that those pixels still hold the values the step left, and hands the delta
+//! back to the session as a new operation. The v1 check
 //! compares values, not provenance: another actor that changes a pixel and then restores the same
 //! value is not detected (the per-pixel version that would catch it is a follow-up, like the
 //! shared contract's operation provenance).
 
 use std::collections::BTreeMap;
 
+use photocraft_color::PixelFormat;
 use photocraft_doc::Document;
 
-use crate::delta::{ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, apply, changed_indices, image_patch, images, tile_image};
+use crate::delta::{
+    ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, TilePatch, apply, changed_indices, image_patch, images, tile_image,
+};
 use crate::ids::TileAddr;
 use crate::props::{PropertyDelta, PropertyKind, PropertySide};
 use crate::structure::StructuralStep;
@@ -23,14 +27,20 @@ use crate::structure::StructuralStep;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Actor(pub u64);
 
-/// One tile of one step: what it held before, what it held after, and the pixels between the two.
+/// One tile of one step: only the pixel values the step changed, packed in `indices` order, plus
+/// the surface metadata needed to read them. Two full tiles per step would retain megabytes for a
+/// sparse stroke; the changed pixels are what the conflict check and the inverse actually use.
 #[derive(Clone, Debug)]
 pub struct TileStep {
     pub addr: TileAddr,
-    pub before: TileImage,
-    pub after: TileImage,
+    pub format: PixelFormat,
+    pub default: Vec<u8>,
     /// Pixel indices this step changed inside the tile; undo touches only these.
-    pub changed: Vec<u32>,
+    pub indices: Vec<u32>,
+    /// Packed values at `indices` before the step, `indices.len() * bpp` bytes.
+    pub before: Vec<u8>,
+    /// Packed values at `indices` after the step, `indices.len() * bpp` bytes.
+    pub after: Vec<u8>,
 }
 
 /// One undoable step: the operation it came from, every tile it touched, every structural change
@@ -66,6 +76,14 @@ impl ActorHistory {
     }
     pub fn redo_len(&self) -> usize {
         self.redo.len()
+    }
+    /// The undo steps, oldest first (for diagnostics and tests).
+    pub fn undo_steps(&self) -> &[UndoStep] {
+        &self.undo
+    }
+    /// The redo steps, oldest first.
+    pub fn redo_steps(&self) -> &[UndoStep] {
+        &self.redo
     }
 }
 
@@ -159,10 +177,14 @@ impl UndoLog {
             let new = images(after, &addrs)?;
             old.into_iter()
                 .zip(new)
-                .map(|((addr, before), (after_addr, after))| {
+                .map(|((addr, before_image), (after_addr, after_image))| {
                     debug_assert_eq!(addr, after_addr);
-                    let changed = changed_indices(&before, &after);
-                    TileStep { addr, before, after, changed }
+                    // Keep the changed pixels, not two full tiles: a sparse stroke across twenty
+                    // tiles must not retain ten mebibytes of untouched pixels per step.
+                    let indices = changed_indices(&before_image, &after_image);
+                    let before = image_patch(&before_image, &indices).pixels;
+                    let after = image_patch(&after_image, &indices).pixels;
+                    TileStep { addr, format: after_image.format, default: after_image.default, indices, before, after }
                 })
                 .collect()
         };
@@ -257,33 +279,36 @@ fn verify(doc: &Document, step: &UndoStep, side: Side) -> Result<(), UndoRefusal
     // changed, a deleted layer that no longer matches, or a mask/smart object replaced elsewhere
     // refuses the whole step.
     for structural in &step.structure {
-        if structural.matches(doc, property_side) {
+        if structural.matches(doc, property_side)? {
             continue;
         }
         return Err(UndoRefusal::Apply(structural.delta.conflict()));
     }
     for tile in &step.tiles {
-        if tile.changed.is_empty() {
+        if tile.indices.is_empty() {
             continue;
         }
         let current = tile_image_surface(doc, tile.addr)?;
+        // Check the surface metadata in the same pass, before any tile is written: otherwise a
+        // later `ApplyError::Default` would leave earlier tiles reverted and the step consumed.
+        let surface = SurfaceAddr { layer: tile.addr.layer, part: tile.addr.part };
+        if current.format != tile.format {
+            return Err(UndoRefusal::Apply(ApplyError::Format { addr: surface }));
+        }
+        if current.default != tile.default {
+            return Err(UndoRefusal::Apply(ApplyError::Default { addr: surface }));
+        }
+        let bpp = tile.format.bytes_per_pixel();
         let expected = match side {
             Side::Before => &tile.before,
             Side::After => &tile.after,
         };
-        // Check the surface metadata in the same pass, before any tile is written: otherwise a
-        // later `ApplyError::Default` would leave earlier tiles reverted and the step consumed.
-        let surface = SurfaceAddr { layer: tile.addr.layer, part: tile.addr.part };
-        if current.format != expected.format {
-            return Err(UndoRefusal::Apply(ApplyError::Format { addr: surface }));
-        }
-        if current.default != expected.default {
-            return Err(UndoRefusal::Apply(ApplyError::Default { addr: surface }));
-        }
-        let bpp = current.format.bytes_per_pixel();
-        for &index in &tile.changed {
+        for (position, &index) in tile.indices.iter().enumerate() {
             let at = index as usize * bpp;
-            let same = at + bpp <= current.bytes.len() && at + bpp <= expected.bytes.len() && current.bytes[at..at + bpp] == expected.bytes[at..at + bpp];
+            let packed = position * bpp;
+            let same = at + bpp <= current.bytes.len()
+                && packed + bpp <= expected.len()
+                && current.bytes[at..at + bpp] == expected[packed..packed + bpp];
             if !same {
                 return Err(UndoRefusal::Conflict { addr: tile.addr });
             }
@@ -305,9 +330,10 @@ fn tile_image_surface(doc: &Document, addr: TileAddr) -> Result<TileImage, UndoR
 }
 
 /// A delta restoring every tile of the step to one side, touching only the pixels the step
-/// changed: another actor's pixels in the same tile stay. Structure is inverted in the recorded
-/// order, not reversed: a delete's anchor was the sibling below it, and that sibling is restored
-/// first by an earlier delete of the same operation.
+/// changed: another actor's pixels in the same tile stay. Structure is emitted in the recorded
+/// order; `delta::apply` applies the batch in dependency order, so a move whose source or
+/// destination anchor is another inverse move in the same step is not refused for arriving at the
+/// wrong moment, and a restored deleted sibling is created before a move needs it as an anchor.
 fn inverse(step: &UndoStep, side: Side) -> Result<ChangeSet, UndoRefusal> {
     let mut structure = Vec::with_capacity(step.structure.len());
     for structural in &step.structure {
@@ -323,13 +349,21 @@ fn inverse(step: &UndoStep, side: Side) -> Result<ChangeSet, UndoRefusal> {
         tiles: step
             .tiles
             .iter()
-            .filter(|tile| !tile.changed.is_empty())
+            .filter(|tile| !tile.indices.is_empty())
             .map(|tile| {
-                let image = match side {
+                let values = match side {
                     Side::Before => &tile.before,
                     Side::After => &tile.after,
                 };
-                TileDelta::Patch { addr: tile.addr, patch: image_patch(image, &tile.changed) }
+                TileDelta::Patch {
+                    addr: tile.addr,
+                    patch: TilePatch {
+                        format: tile.format,
+                        default: tile.default.clone(),
+                        indices: tile.indices.clone(),
+                        pixels: values.clone(),
+                    },
+                }
             })
             .collect(),
         structure,

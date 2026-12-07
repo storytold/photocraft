@@ -769,3 +769,251 @@ fn a_content_kind_change_is_structural() {
     apply(&mut replica, &set).unwrap();
     assert!(diff(&replica, &after).unwrap().is_empty());
 }
+
+/// A new group can enclose a layer that already existed. The create carries only the new
+/// identities; the existing child moves in, so the replica never holds two layers with one id.
+#[test]
+fn a_group_created_around_an_existing_child_does_not_duplicate_it() {
+    let mut doc = document();
+    let a = layer(&doc, 0);
+    let b = layer(&doc, 1);
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let before = doc.clone();
+    let mut after = doc.clone();
+    let moved = after.remove(a).expect("a is present");
+    let mut group = Layer::group("Group", vec![moved]);
+    group.id = issuer.allocate().unwrap();
+    after.insert_above(Some(b), group);
+
+    let set = diff(&before, &after).unwrap();
+    let create = set
+        .structure
+        .iter()
+        .find_map(|delta| match delta {
+            StructuralDelta::Create { layer, .. } => Some(layer),
+            _ => None,
+        })
+        .expect("the group is created");
+    assert!(create.children().unwrap().iter().all(|child| child.id != a), "the existing child is not cloned into the create");
+    assert!(set.structure.iter().any(|delta| matches!(delta, StructuralDelta::Move { layer, .. } if *layer == a)));
+
+    let mut replica = before.clone();
+    apply(&mut replica, &set).unwrap();
+    assert_eq!(replica, after, "no layer is duplicated");
+    apply(&mut replica, &set).unwrap();
+    assert_eq!(replica, after, "redelivery is a no-op");
+}
+
+/// A create whose anchor is a layer still moving into the same group waits for that move instead
+/// of failing with `Order` and failing again on every retry.
+#[test]
+fn a_create_above_a_layer_that_is_still_moving_in_waits_for_the_move() {
+    let mut doc = document();
+    let a = layer(&doc, 0);
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let mut group = Layer::group("Group", Vec::new());
+    group.id = issuer.allocate().unwrap();
+    let g = group.id;
+    doc.insert_above(None, group);
+    let before = doc.clone();
+    let mut after = doc.clone();
+    let moved = after.remove(a).expect("a is present");
+    let fresh = server_layer(&mut issuer, "Fresh", after.pixel_format());
+    let children = after.layer_mut(g).unwrap().children_mut().unwrap();
+    children.push(moved);
+    children.push(fresh);
+
+    let set = diff(&before, &after).unwrap();
+    let mut replica = before.clone();
+    apply(&mut replica, &set).unwrap();
+    assert_eq!(replica, after);
+}
+
+/// Ungrouping emits a move out of the group and a delete of the group; the delete runs last, so
+/// the surviving child is not removed by it.
+#[test]
+fn deleting_a_group_waits_for_a_child_that_moves_out() {
+    let mut doc = document();
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let child = server_layer(&mut issuer, "Child", doc.pixel_format());
+    let child_id = child.id;
+    let mut group = Layer::group("Group", vec![child]);
+    group.id = issuer.allocate().unwrap();
+    let g = group.id;
+    let above = Some(layer(&doc, 0));
+    doc.insert_above(above, group);
+
+    let before = doc.clone();
+    let mut after = doc.clone();
+    let moved = after.remove(child_id).unwrap();
+    let _ = after.remove(g);
+    let anchor = Some(layer(&after, 0));
+    after.insert_above(anchor, moved);
+
+    let set = diff(&before, &after).unwrap();
+    assert!(set.structure.iter().any(|delta| matches!(delta, StructuralDelta::Delete { layer, .. } if *layer == g)));
+    let mut replica = before.clone();
+    apply(&mut replica, &set).unwrap();
+    assert_eq!(replica, after);
+}
+
+/// Two adjacent siblings move into one group. The lower is placed first, which changes what `below`
+/// reports for the upper; the move must still apply, and the batch must land in the recorded order.
+#[test]
+fn a_batch_of_adjacent_moves_applies_after_a_sibling_leaves() {
+    let mut doc = document();
+    let a = layer(&doc, 0);
+    let b = layer(&doc, 1);
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let mut group = Layer::group("Group", Vec::new());
+    group.id = issuer.allocate().unwrap();
+    let g = group.id;
+    doc.insert_above(None, group);
+    let before = doc.clone();
+    let mut after = doc.clone();
+    let moved_a = after.remove(a).unwrap();
+    let moved_b = after.remove(b).unwrap();
+    after.layer_mut(g).unwrap().children_mut().unwrap().extend([moved_a, moved_b]);
+
+    let set = diff(&before, &after).unwrap();
+    let mut replica = before.clone();
+    apply(&mut replica, &set).unwrap();
+    assert_eq!(replica, after);
+}
+
+/// A create at the bottom of the stack can accompany a reorder of the surviving siblings; the
+/// order delta is computed against the stack the create produced, not the one before it.
+#[test]
+fn a_reorder_that_accompanies_a_create_is_preserved() {
+    let mut doc = document();
+    let a = layer(&doc, 0);
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let before = doc.clone();
+    let mut after = doc.clone();
+    let fresh = server_layer(&mut issuer, "Fresh", after.pixel_format());
+    after.layers.insert(0, fresh);
+    let moved = after.remove(a).unwrap();
+    after.layers.push(moved);
+
+    let set = diff(&before, &after).unwrap();
+    assert!(set.properties.iter().any(|delta| matches!(delta, PropertyDelta::Order { .. })), "the reorder survives a structural create");
+    let mut replica = before.clone();
+    apply(&mut replica, &set).unwrap();
+    assert_eq!(replica, after);
+}
+
+/// A surface reset cannot be expressed by a sparse patch. The set is refused as a whole rather
+/// than reported as applied while the replica keeps the old default.
+#[test]
+fn apply_refuses_a_surface_reset_instead_of_reporting_success() {
+    let doc = document();
+    let a = layer(&doc, 0);
+    let before = doc.clone();
+    let mut after = doc.clone();
+    paint(&mut after, a, 10, 10, [1.0, 0.0, 0.0, 1.0]);
+    let mut set = diff(&before, &after).unwrap();
+    let addr = SurfaceAddr { layer: a, part: Part::Pixels };
+    set.resets.push(addr);
+
+    let mut target = before.clone();
+    assert_eq!(apply(&mut target, &set), Err(ApplyError::Reset { addr }));
+    assert_eq!(target, before, "the valid tile in the same set did not land");
+}
+
+/// Undo of two moves into one group touches the source anchor of the second move before it is
+/// restored; the inverse batch must still apply and put both layers back in their old groups.
+#[test]
+fn undo_restores_moves_whose_inverse_source_anchor_is_gone() {
+    let mut doc = document();
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let a = server_layer(&mut issuer, "A", doc.pixel_format());
+    let b = server_layer(&mut issuer, "B", doc.pixel_format());
+    let mut g1 = Layer::group("G1", vec![a.clone()]);
+    g1.id = issuer.allocate().unwrap();
+    let mut g2 = Layer::group("G2", vec![b.clone()]);
+    g2.id = issuer.allocate().unwrap();
+    let mut g3 = Layer::group("G3", Vec::new());
+    g3.id = issuer.allocate().unwrap();
+    let g3_id = g3.id;
+    doc.insert_above(None, g1);
+    doc.insert_above(None, g2);
+    doc.insert_above(None, g3);
+
+    let before = doc.clone();
+    let mut after = doc.clone();
+    let moved_a = after.remove(a.id).unwrap();
+    let moved_b = after.remove(b.id).unwrap();
+    after.layer_mut(g3_id).unwrap().children_mut().unwrap().extend([moved_a, moved_b]);
+
+    let set = diff(&before, &after).unwrap();
+    let actor = Actor(1);
+    let mut log = UndoLog::default();
+    log.record(actor, 1, &before, &set, &after).unwrap();
+    log.undo(actor, &mut after).unwrap();
+    assert_eq!(after, before);
+}
+
+/// A new group whose child reuses an existing layer id must be refused: inserting it would commit
+/// two layers with one identity.
+#[test]
+fn a_create_refuses_a_child_that_reuses_an_existing_id() {
+    let doc = document();
+    let a = layer(&doc, 0);
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let mut child = Layer::raster("Child", doc.pixel_format());
+    child.id = a;
+    let mut group = Layer::group("Group", vec![child]);
+    group.id = issuer.allocate().unwrap();
+    let set = ChangeSet {
+        structure: vec![StructuralDelta::Create { layer: Box::new(group), parent: None, above: None }],
+        ..Default::default()
+    };
+
+    let mut target = doc.clone();
+    assert_eq!(apply(&mut target, &set), Err(ApplyError::Structure { layer: a }));
+    assert_eq!(target, doc);
+}
+
+/// A layer that another actor moved before a delete arrives is not removed from its new parent:
+/// the delete names the parent it saw.
+#[test]
+fn a_delete_refuses_a_layer_that_moved_before_it_arrived() {
+    let mut doc = document();
+    let a = layer(&doc, 0);
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let mut group = Layer::group("Group", Vec::new());
+    group.id = issuer.allocate().unwrap();
+    let g = group.id;
+    doc.insert_above(None, group);
+    let before = doc.clone();
+    let mut after = doc.clone();
+    let _ = after.remove(a);
+    let set = diff(&before, &after).unwrap();
+
+    let mut replica = before.clone();
+    let moved = replica.remove(a).unwrap();
+    replica.layer_mut(g).unwrap().children_mut().unwrap().push(moved);
+    let snapshot = replica.clone();
+    assert_eq!(apply(&mut replica, &set), Err(ApplyError::Structure { layer: a }));
+    assert_eq!(replica, snapshot);
+}
+
+/// A sparse stroke retains only the changed pixels in history, not two whole tiles per step.
+#[test]
+fn a_sparse_step_keeps_only_the_changed_pixels() {
+    let mut doc = document();
+    let a = layer(&doc, 0);
+    let before = doc.clone();
+    paint(&mut doc, a, 10, 10, [1.0, 0.0, 0.0, 1.0]);
+    let change = diff(&before, &doc).unwrap();
+    let actor = Actor(1);
+    let mut log = UndoLog::default();
+    log.record(actor, 1, &before, &change, &doc).unwrap();
+
+    let step = &log.history(actor).unwrap().undo_steps()[0];
+    let tile = &step.tiles[0];
+    let bpp = tile.format.bytes_per_pixel();
+    assert_eq!(tile.before.len(), tile.indices.len() * bpp);
+    assert_eq!(tile.after.len(), tile.indices.len() * bpp);
+    assert!(tile.before.len() < (TILE_SIZE as usize) * (TILE_SIZE as usize) * bpp, "a sparse stroke does not retain a whole tile");
+}

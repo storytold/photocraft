@@ -24,13 +24,12 @@
 //!
 //! ## The undo log
 //!
-//! [`undo::UndoLog`] holds a stack per actor. A step keeps the before and after images of every
-//! tile it touched plus the pixels it changed; undoing verifies those pixels first, so an edit
-//! another actor made elsewhere in the same tile does not block the undo, while an edit to the
-//! step's own pixels is refused with [`undo::UndoRefusal::Conflict`] instead of being silently
-//! overwritten (ADR-0010 §3). Undo and redo produce a delta that goes back through the session as
-//! a new operation; the document's own snapshot history (`photocraft-ops`) is not used for this
-//! and is not changed.
+//! [`undo::UndoLog`] holds a stack per actor. A step keeps the changed pixels of every tile it
+//! touched; undoing verifies those pixels first, so an edit another actor made elsewhere in the
+//! same tile does not block the undo, while an edit to the step's own pixels is refused with
+//! [`undo::UndoRefusal::Conflict`] instead of being silently overwritten (ADR-0010 §3). Undo and
+//! redo produce a delta that goes back through the session as a new operation; the document's own
+//! snapshot history (`photocraft-ops`) is not used for this and is not changed.
 //!
 //! Layer fields travel as [`props::PropertyDelta`]: a visibility toggle, a rename, an opacity or
 //! blend change, locks and the sibling order of the root or a group. The delta carries the value

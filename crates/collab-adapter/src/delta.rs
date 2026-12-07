@@ -129,6 +129,9 @@ pub enum ApplyError {
     Storage { addr: TileAddr, error: String },
     /// A tile image or patch is the wrong size for the surface.
     Shape { addr: TileAddr },
+    /// The surface's format or default pixel changed. A sparse patch cannot express that, so the
+    /// set is refused instead of returning success while the replica still shows the old surface.
+    Reset { addr: SurfaceAddr },
     /// A patch index lies outside the tile.
     Pixel { addr: TileAddr },
     /// The staged copy could not allocate the tile it needs. The document is unchanged.
@@ -155,6 +158,9 @@ impl std::fmt::Display for ApplyError {
                 write!(f, "tile {}x{} of layer {}: scratch copy unreadable ({error})", addr.coord.tx, addr.coord.ty, addr.layer.0)
             }
             ApplyError::Shape { addr } => write!(f, "tile {}x{} of layer {}: wrong byte length", addr.coord.tx, addr.coord.ty, addr.layer.0),
+            ApplyError::Reset { addr } => {
+                write!(f, "layer {} {:?}: a surface reset needs a structural replacement and cannot be patched", addr.layer.0, addr.part)
+            }
             ApplyError::Pixel { addr } => write!(f, "tile {}x{} of layer {}: pixel index outside the tile", addr.coord.tx, addr.coord.ty, addr.layer.0),
             ApplyError::Allocation { addr, error } => {
                 write!(f, "tile {}x{} of layer {}: cannot allocate the staged tile ({error})", addr.coord.tx, addr.coord.ty, addr.layer.0)
@@ -289,6 +295,12 @@ pub fn diff(before: &Document, after: &Document) -> Result<ChangeSet, DiffError>
     let removed: std::collections::BTreeSet<LayerId> = before_ids.difference(&after_ids).copied().collect();
 
     set.structure = crate::structure::diff(before, after)?;
+    // The structural plan is applied to a scratch copy before the field diff: a create or a move
+    // changes the sibling list, and the order delta that accompanies it has to name the list the
+    // structure actually produced, not the one from before the structural steps.
+    let mut staged = before.clone();
+    crate::structure::apply_set(&mut staged, &set.structure)
+        .map_err(|error| DiffError(format!("the structural plan does not apply: {error}")))?;
     // A mask that appeared or disappeared is carried by its structural delta; its old surface must
     // not also be reset. A layer whose content kind changed is carried whole.
     let mut mask_structural = std::collections::BTreeSet::new();
@@ -331,7 +343,7 @@ pub fn diff(before: &Document, after: &Document) -> Result<ChangeSet, DiffError>
             _ => set.resets.push(addr),
         }
     }
-    crate::props::diff(before, after, &mut set.properties);
+    crate::props::diff(&staged, after, &mut set.properties);
     Ok(set)
 }
 
@@ -411,11 +423,16 @@ pub fn apply(doc: &mut Document, set: &ChangeSet) -> Result<(), ApplyError> {
 }
 
 fn apply_in_place(doc: &mut Document, set: &ChangeSet) -> Result<(), ApplyError> {
-    // Structure first: a creation makes the layer later fields and tiles name exist, and a deletion
-    // removes it before anything else could write into a part that is gone.
-    for delta in &set.structure {
-        crate::structure::apply(doc, delta)?;
+    // A surface reset replaces a whole surface; a tile delta cannot express it. Refuse before any
+    // part of the set lands, rather than returning success while the replica keeps the old default.
+    if let Some(&addr) = set.resets.first() {
+        return Err(ApplyError::Reset { addr });
     }
+    // Structure first: a creation makes the layer later fields and tiles name exist, and a deletion
+    // removes it before anything else could write into a part that is gone. The batch is applied in
+    // dependency order, so a create above a layer that is still moving in waits for that move, and
+    // a group deletion waits for the children that move out of it.
+    crate::structure::apply_set(doc, &set.structure)?;
     // Layer fields next: they are small, and a conflict in one refuses the set before any tile is
     // touched (the staged copy would discard the tiles anyway, but the first write is the one that
     // can be expensive).

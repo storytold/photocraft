@@ -19,8 +19,10 @@
 use std::collections::BTreeSet;
 
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, SmartObject};
+use photocraft_raster::Surface;
 
 use crate::delta::{ApplyError, DiffError};
+use crate::ids::{Part, TileAddr};
 use crate::props::{order_of, PropertyKind, PropertySide};
 
 /// One structural change. Every variant names the state before the operation so the server can
@@ -136,6 +138,32 @@ fn has_added_ancestor(doc: &Document, id: LayerId, added: &BTreeSet<LayerId>) ->
     false
 }
 
+/// Drop every descendant that already exists on the other side: it is placed by its own `Move`,
+/// not cloned into the new parent. New descendants stay, recursively, because they travel with the
+/// create.
+fn keep_only_added(layer: &mut Layer, added: &BTreeSet<LayerId>) {
+    if let Some(children) = layer.children_mut() {
+        children.retain(|child| added.contains(&child.id));
+        for child in children.iter_mut() {
+            keep_only_added(child, added);
+        }
+    }
+}
+
+/// Collect the ids of a created subtree, refusing an id repeated inside the payload. A duplicate
+/// would insert two layers that claim one identity.
+fn collect_subtree_ids(layer: &Layer, seen: &mut BTreeSet<LayerId>) -> Result<(), ApplyError> {
+    if !seen.insert(layer.id) {
+        return Err(ApplyError::Structure { layer: layer.id });
+    }
+    if let Some(children) = layer.children() {
+        for child in children {
+            collect_subtree_ids(child, seen)?;
+        }
+    }
+    Ok(())
+}
+
 /// The structural changes between two documents.
 ///
 /// Only the topmost added and removed layers are emitted: a new group carries its children, and a
@@ -154,8 +182,13 @@ pub(crate) fn diff(before: &Document, after: &Document) -> Result<Vec<Structural
         if !added.contains(&layer.id) || has_added_ancestor(after, layer.id, &added) {
             continue;
         }
+        // A new group can enclose a layer that already existed: that child is not part of this
+        // create, it moves in through its own `Move`. Cloning it here would leave a second copy
+        // that the later move cannot remove.
+        let mut payload: Layer = (*layer).clone();
+        keep_only_added(&mut payload, &added);
         out.push(StructuralDelta::Create {
-            layer: Box::new(layer.clone()),
+            layer: Box::new(payload),
             parent: parent_of(after, layer.id).flatten(),
             above: below(after, layer.id).flatten(),
         });
@@ -196,13 +229,50 @@ pub(crate) fn diff(before: &Document, after: &Document) -> Result<Vec<Structural
     Ok(out)
 }
 
+/// Apply a batch of structural deltas in dependency order. A create or move whose destination
+/// parent or anchor is produced by a later delta is retried after that delta lands, and deletions
+/// run last so a layer moved out of a group survives its removal. Every `apply_*` validates before
+/// it mutates, so a deferred delta leaves the document untouched and a retry is safe.
+pub(crate) fn apply_set(doc: &mut Document, deltas: &[StructuralDelta]) -> Result<(), ApplyError> {
+    let mut deferred: Vec<&StructuralDelta> = Vec::new();
+    let mut deletes: Vec<&StructuralDelta> = Vec::new();
+    for delta in deltas {
+        match delta {
+            StructuralDelta::Delete { .. } => deletes.push(delta),
+            _ => deferred.push(delta),
+        }
+    }
+    while !deferred.is_empty() {
+        let mut progress = false;
+        let mut blocked: Option<ApplyError> = None;
+        let mut still = Vec::with_capacity(deferred.len());
+        for delta in deferred {
+            match apply(doc, delta) {
+                Ok(()) => progress = true,
+                Err(error) => {
+                    blocked.get_or_insert(error);
+                    still.push(delta);
+                }
+            }
+        }
+        if !progress {
+            return Err(blocked.unwrap_or(ApplyError::Order { parent: None }));
+        }
+        deferred = still;
+    }
+    for delta in deletes {
+        apply(doc, delta)?;
+    }
+    Ok(())
+}
+
 /// Apply one structural delta. Idempotent on the side the document already holds; otherwise a
 /// placement or value another actor changed first is refused. The caller stages the document, so a
 /// refusal never leaves a half-applied stack.
 pub(crate) fn apply(doc: &mut Document, delta: &StructuralDelta) -> Result<(), ApplyError> {
     match delta {
         StructuralDelta::Create { layer, parent, above } => apply_create(doc, layer, *parent, *above),
-        StructuralDelta::Delete { layer, .. } => apply_delete(doc, *layer),
+        StructuralDelta::Delete { layer, parent } => apply_delete(doc, *layer, *parent),
         StructuralDelta::Move { layer, from_parent, from_above, to_parent, to_above } => {
             apply_move(doc, *layer, *from_parent, *from_above, *to_parent, *to_above)
         }
@@ -212,10 +282,90 @@ pub(crate) fn apply(doc: &mut Document, delta: &StructuralDelta) -> Result<(), A
     }
 }
 
+/// Force every tile of a surface to load now. A `Tile` whose scratch copy cannot be reloaded
+/// compares equal to a zero placeholder, so a structural comparison must turn that into a refusal
+/// rather than a match or a confirmed difference.
+fn force_surface(surface: &Surface, layer: LayerId, part: Part) -> Result<(), ApplyError> {
+    for (coord, tile) in surface.tiles() {
+        tile.try_bytes().map_err(|error| ApplyError::Storage { addr: TileAddr { layer, part, coord: *coord }, error })?;
+    }
+    Ok(())
+}
+
+fn force_mask(mask: &Option<LayerMask>, layer: LayerId) -> Result<(), ApplyError> {
+    if let Some(mask) = mask {
+        force_surface(&mask.surface, layer, Part::Mask)?;
+    }
+    Ok(())
+}
+
+fn force_smart(smart: &SmartObject, layer: LayerId) -> Result<(), ApplyError> {
+    if let Some(cache) = &smart.cache {
+        force_surface(cache, layer, Part::Pixels)?;
+    }
+    if let Some(mask) = &smart.filter_mask {
+        force_surface(&mask.surface, layer, Part::Mask)?;
+    }
+    Ok(())
+}
+
+fn force_content(content: &LayerContent, layer: LayerId) -> Result<(), ApplyError> {
+    match content {
+        LayerContent::Raster(surface) => force_surface(surface, layer, Part::Pixels),
+        LayerContent::Smart(smart) => force_smart(smart, layer),
+        _ => Ok(()),
+    }
+}
+
+/// Read every pixel-bearing part of a layer (and its subtree) before comparing it.
+fn force_layer(layer: &Layer) -> Result<(), ApplyError> {
+    force_mask(&layer.mask, layer.id)?;
+    if let Some(cache) = &layer.fill_cache {
+        force_surface(&cache.surface, layer.id, Part::Pixels)?;
+    }
+    force_content(&layer.content, layer.id)?;
+    if let Some(children) = layer.children() {
+        for child in children {
+            force_layer(child)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the document already holds `payload` (id, fields and declared descendants). Descendants
+/// that the document has in addition to the payload are the existing layers that keep moving in,
+/// so they are ignored here; the move deltas check those.
+fn subtree_matches(doc: &Document, payload: &Layer) -> bool {
+    let Some(current) = doc.layer(payload.id) else {
+        return false;
+    };
+    let mut current_own: Layer = (*current).clone();
+    let mut payload_own: Layer = (*payload).clone();
+    if let Some(children) = current_own.children_mut() {
+        children.clear();
+    }
+    if let Some(children) = payload_own.children_mut() {
+        children.clear();
+    }
+    if current_own != payload_own {
+        return false;
+    }
+    if let Some(children) = payload.children() {
+        for child in children {
+            if parent_of(doc, child.id) != Some(Some(payload.id)) || !subtree_matches(doc, child) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn apply_create(doc: &mut Document, layer: &Layer, parent: Option<LayerId>, above: Option<LayerId>) -> Result<(), ApplyError> {
     let id = layer.id;
     if let Some(existing) = doc.layer(id) {
-        if existing == layer && parent_of(doc, id) == Some(parent) && below(doc, id) == Some(above) {
+        force_layer(existing)?;
+        force_layer(layer)?;
+        if subtree_matches(doc, layer) && parent_of(doc, id) == Some(parent) && below(doc, id) == Some(above) {
             return Ok(());
         }
         return Err(ApplyError::Structure { layer: id });
@@ -224,6 +374,15 @@ fn apply_create(doc: &mut Document, layer: &Layer, parent: Option<LayerId>, abov
         && doc.layer(parent).is_none()
     {
         return Err(ApplyError::NoLayer(parent));
+    }
+    // Every incoming id must be new: a descendant that already belongs to another layer would
+    // create two layers with one identity. Exact redelivery of a present root was handled above.
+    let mut incoming = BTreeSet::new();
+    collect_subtree_ids(layer, &mut incoming)?;
+    for other in &incoming {
+        if doc.layer(*other).is_some() {
+            return Err(ApplyError::Structure { layer: *other });
+        }
     }
     let siblings = match parent {
         None => &mut *doc.layers,
@@ -237,18 +396,25 @@ fn apply_create(doc: &mut Document, layer: &Layer, parent: Option<LayerId>, abov
     Ok(())
 }
 
-fn apply_delete(doc: &mut Document, layer: LayerId) -> Result<(), ApplyError> {
-    if doc.layer(layer).is_some() {
-        let _ = doc.remove(layer);
+fn apply_delete(doc: &mut Document, layer: LayerId, parent: Option<LayerId>) -> Result<(), ApplyError> {
+    // An absent layer is an idempotent success: a redelivered delete is free. A present layer that
+    // no longer sits under the parent the delta saw was moved by another actor first; removing it
+    // here would take the moved layer (and any newer pixels) with it.
+    match doc.layer(layer) {
+        None => Ok(()),
+        Some(_) if parent_of(doc, layer) != Some(parent) => Err(ApplyError::Structure { layer }),
+        Some(_) => {
+            let _ = doc.remove(layer);
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 fn apply_move(
     doc: &mut Document,
     layer: LayerId,
     from_parent: Option<LayerId>,
-    from_above: Option<LayerId>,
+    _from_above: Option<LayerId>,
     to_parent: Option<LayerId>,
     to_above: Option<LayerId>,
 ) -> Result<(), ApplyError> {
@@ -257,22 +423,37 @@ fn apply_move(
     if current_parent == to_parent && current_below == to_above {
         return Ok(());
     }
-    if current_parent != from_parent || current_below != from_above {
+    // The source anchor can be stale when a batch of adjacent moves is applied in one order: moving
+    // a sibling below this layer changes what `below` reports without moving this layer. The
+    // parent is what the delta actually claims, so that is what is checked; `from_above` stays on
+    // the wire for audit and for the exact idempotence check above.
+    if current_parent != from_parent {
         return Err(ApplyError::Structure { layer });
     }
-    let moved = doc.remove(layer).ok_or(ApplyError::NoLayer(layer))?;
-    if let Some(parent) = to_parent
-        && doc.layer(parent).is_none()
-    {
-        return Err(ApplyError::NoLayer(parent));
+    if let Some(parent) = to_parent {
+        match doc.layer(parent) {
+            None => return Err(ApplyError::NoLayer(parent)),
+            Some(l) if l.children().is_none() => return Err(ApplyError::NoGroup { layer: parent }),
+            Some(_) => {}
+        }
     }
+    // Validate the destination anchor before removing: a deferred delta must not mutate the
+    // document, so a retry starts from the same state.
+    let destination = sibling_ids(doc, to_parent).ok_or(ApplyError::Order { parent: to_parent })?;
+    let mut at = match to_above {
+        Some(anchor) => destination.iter().position(|id| *id == anchor).ok_or(ApplyError::Order { parent: to_parent })? + 1,
+        None => 0,
+    };
+    if current_parent == to_parent
+        && let Some(position) = destination.iter().position(|id| *id == layer)
+        && position < at
+    {
+        at -= 1;
+    }
+    let moved = doc.remove(layer).ok_or(ApplyError::NoLayer(layer))?;
     let siblings = match to_parent {
         None => &mut *doc.layers,
         Some(parent) => doc.layer_mut(parent).and_then(|l| l.children_mut()).ok_or(ApplyError::NoGroup { layer: parent })?,
-    };
-    let at = match to_above {
-        Some(anchor) => siblings.iter().position(|l| l.id == anchor).ok_or(ApplyError::Order { parent: to_parent })? + 1,
-        None => 0,
     };
     siblings.insert(at, moved);
     Ok(())
@@ -280,6 +461,9 @@ fn apply_move(
 
 fn apply_mask(doc: &mut Document, layer: LayerId, before: &Option<LayerMask>, after: &Option<LayerMask>) -> Result<(), ApplyError> {
     let current = doc.layer(layer).ok_or(ApplyError::NoLayer(layer))?.mask.clone();
+    force_mask(&current, layer)?;
+    force_mask(before, layer)?;
+    force_mask(after, layer)?;
     if current == *after {
         return Ok(());
     }
@@ -295,6 +479,9 @@ fn apply_smart(doc: &mut Document, layer: LayerId, before: &SmartObject, after: 
     let LayerContent::Smart(current) = &current.content else {
         return Err(ApplyError::PropertyConflict { layer, property: PropertyKind::Smart });
     };
+    force_smart(current, layer)?;
+    force_smart(before, layer)?;
+    force_smart(after, layer)?;
     if current == after {
         return Ok(());
     }
@@ -307,6 +494,9 @@ fn apply_smart(doc: &mut Document, layer: LayerId, before: &SmartObject, after: 
 
 fn apply_content(doc: &mut Document, layer: LayerId, before: &LayerContent, after: &LayerContent) -> Result<(), ApplyError> {
     let current = &doc.layer(layer).ok_or(ApplyError::NoLayer(layer))?.content;
+    force_content(current, layer)?;
+    force_content(before, layer)?;
+    force_content(after, layer)?;
     if current == after {
         return Ok(());
     }
@@ -340,16 +530,27 @@ impl StructuralStep {
         }
     }
 
-    /// Whether the document holds `side` of the step.
-    pub(crate) fn matches(&self, doc: &Document, side: PropertySide) -> bool {
-        match (&self.delta, side) {
-            (StructuralDelta::Create { layer, parent, above }, PropertySide::After) => {
-                doc.layer(layer.id).is_some_and(|l| l == layer.as_ref() && parent_of(doc, l.id) == Some(*parent) && below(doc, l.id) == Some(*above))
-            }
+    /// Whether the document holds `side` of the step. Pixel-bearing deltas compare only after every
+    /// tile has loaded, so a scratch read failure is a refusal rather than a false match.
+    pub(crate) fn matches(&self, doc: &Document, side: PropertySide) -> Result<bool, ApplyError> {
+        let matched = match (&self.delta, side) {
+            (StructuralDelta::Create { layer, parent, above }, PropertySide::After) => match doc.layer(layer.id) {
+                Some(current) => {
+                    force_layer(current)?;
+                    force_layer(layer)?;
+                    subtree_matches(doc, layer) && parent_of(doc, current.id) == Some(*parent) && below(doc, current.id) == Some(*above)
+                }
+                None => false,
+            },
             (StructuralDelta::Create { layer, .. }, PropertySide::Before) => doc.layer(layer.id).is_none(),
-            (StructuralDelta::Delete { layer, parent }, PropertySide::Before) => {
-                self.removed.as_ref().is_some_and(|removed| doc.layer(*layer).is_some_and(|l| l == removed && parent_of(doc, *layer) == Some(*parent)))
-            }
+            (StructuralDelta::Delete { layer, parent }, PropertySide::Before) => match (self.removed.as_ref(), doc.layer(*layer)) {
+                (Some(removed), Some(current)) => {
+                    force_layer(current)?;
+                    force_layer(removed)?;
+                    current == removed && parent_of(doc, *layer) == Some(*parent)
+                }
+                _ => false,
+            },
             (StructuralDelta::Delete { layer, .. }, PropertySide::After) => doc.layer(*layer).is_none(),
             (StructuralDelta::Move { layer, from_parent, from_above, .. }, PropertySide::Before) => {
                 parent_of(doc, *layer) == Some(*from_parent) && below(doc, *layer) == Some(*from_above)
@@ -359,17 +560,43 @@ impl StructuralStep {
             }
             (StructuralDelta::Mask { layer, before, after }, side) => {
                 let expected = if side == PropertySide::Before { before } else { after };
-                doc.layer(*layer).is_some_and(|l| l.mask == *expected)
+                match doc.layer(*layer) {
+                    Some(current) => {
+                        force_mask(&current.mask, *layer)?;
+                        force_mask(expected, *layer)?;
+                        current.mask == *expected
+                    }
+                    None => false,
+                }
             }
             (StructuralDelta::Smart { layer, before, after }, side) => {
                 let expected = if side == PropertySide::Before { before } else { after };
-                doc.layer(*layer).is_some_and(|l| matches!(&l.content, LayerContent::Smart(current) if current == expected.as_ref()))
+                match doc.layer(*layer) {
+                    Some(current) => {
+                        if let LayerContent::Smart(current) = &current.content {
+                            force_smart(current, *layer)?;
+                            force_smart(&**expected, *layer)?;
+                            current == &**expected
+                        } else {
+                            false
+                        }
+                    }
+                    None => false,
+                }
             }
             (StructuralDelta::Content { layer, before, after }, side) => {
                 let expected = if side == PropertySide::Before { before } else { after };
-                doc.layer(*layer).is_some_and(|l| &l.content == expected.as_ref())
+                match doc.layer(*layer) {
+                    Some(current) => {
+                        force_content(&current.content, *layer)?;
+                        force_content(&**expected, *layer)?;
+                        &current.content == &**expected
+                    }
+                    None => false,
+                }
             }
-        }
+        };
+        Ok(matched)
     }
 
     /// The delta that undoes this step. `None` only if a `Delete` was recorded without its subtree,
