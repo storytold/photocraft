@@ -157,11 +157,13 @@ fn an_operator_before_grouped_digits_acts_on_the_starting_value() {
     }
 }
 
-/// `50 %` with a space reads as 50 px, as `50%` does. The reference application was not measured with the space; the
-/// field drops spaces before it reads units, so this pins that reading.
+/// Not measured in the reference application: `50 %` with a space before the percent sign keeps main's reading. Main
+/// refuses it, so the previous value stays and the alert shows; only `50%` reads as 50 px.
 #[test]
-fn a_percent_sign_after_a_space_reads_as_pixels() {
+fn a_space_before_the_percent_sign_is_refused_as_on_main() {
     for locale in [DOT, COMMA] {
-        check(locale, Tool::RectMarquee, "50 %", 50.0);
+        let (got, alert) = from_ten(locale, Tool::RectMarquee, "50 %");
+        assert_eq!(got, 10.0, "{locale}: `50 %` keeps the previous value");
+        assert!(alert.is_some_and(|message| message.contains("previous value was kept")), "{locale}: `50 %` keeps its alert");
     }
 }

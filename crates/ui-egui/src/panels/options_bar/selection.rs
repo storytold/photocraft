@@ -125,9 +125,7 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .unit("px", 1.0)
         .unit("pixels", 1.0)
         .unit(&units.symbol(UnitKind::Pixels), 1.0)
-        .unit(units.name(UnitKind::Pixels).as_str(), 1.0)
-        // `50%` is 50 px in the reference application (#19768).
-        .unit("%", 1.0);
+        .unit(units.name(UnitKind::Pixels).as_str(), 1.0);
     // The other decimal mark (a comma in a dot region, a dot in a comma region) is read by `other_mark_entry`, not
     // as the reader's grouping. Other locales keep their grouping.
     let other = if decimal == ',' { '.' } else { ',' };
@@ -156,7 +154,7 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 .step(0.1)
                 .commit_decimals(1)
                 .unit_kind(UnitKind::Pixels)
-                .codec(NumberCodec::new(reader.clone(), 1).fixed().or_parse(other_mark_entry(reader.clone(), other, Some(start))))
+                .codec(NumberCodec::new(reader.clone(), 1).fixed().or_parse(feather_fallback(reader.clone(), other, start)))
                 .scrub_by_label()
                 .show(ui)
         })
@@ -192,6 +190,19 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             &[("low", low.as_str()), ("high", high.as_str())],
         );
         crate::dialogs::alerts::alert(app, message);
+    }
+}
+
+/// What Feather reads when `reader` refuses the text: `50%` is 50 px in the reference application (#19768). A space
+/// before the percent sign stays refused as on main (not measured), so the check runs on the raw text, which the
+/// reader would otherwise strip of spaces. Anything else goes to [`other_mark_entry`].
+fn feather_fallback(reader: Reader, other: char, start: f64) -> impl Fn(&str) -> Option<f64> + Send + Sync + 'static {
+    let other_mark = other_mark_entry(reader.clone(), other, Some(start));
+    move |text| {
+        if let Some(number) = text.strip_suffix('%').filter(|number| !number.ends_with(char::is_whitespace)) {
+            return reader.read(number, Some(start)).ok().or_else(|| other_mark(number));
+        }
+        other_mark(text)
     }
 }
 
