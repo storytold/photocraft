@@ -12,18 +12,18 @@ use crate::input::shortcut_dispatch::tests::app_harness;
 use crate::panels::panel_docking;
 use crate::state::Tool;
 
-type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+pub(super) type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
-const ZOOM_IN: &str = if cfg!(target_os = "macos") {
-    "Click to zoom in or drag around an area to enlarge.  Option and Command give more options."
+pub(super) const ZOOM_IN: &str = if cfg!(target_os = "macos") {
+    "Click to zoom in, or drag a marquee to zoom to that area.  Option and Command give more options."
 } else {
-    "Click to zoom in or drag around an area to enlarge.  Alt and Ctrl give more options."
+    "Click to zoom in, or drag a marquee to zoom to that area.  Alt and Ctrl give more options."
 };
-const ZOOM_OUT: &str =
+pub(super) const ZOOM_OUT: &str =
     if cfg!(target_os = "macos") { "Click to zoom out. Option and Command give more options." } else { "Click to zoom out. Alt and Ctrl give more options." };
-const OUTSIDE: &str = "Click or drag over the area to enlarge. Use the options bar to change zoom direction.";
+pub(super) const OUTSIDE: &str = "Click or drag over the image to enlarge it. The options bar sets the zoom direction.";
 
-fn harness() -> AppHarness {
+pub(super) fn harness() -> AppHarness {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     crate::tool_memory::select(&mut app, Tool::Zoom);
@@ -42,21 +42,21 @@ fn harness() -> AppHarness {
     h
 }
 
-fn shown(h: &AppHarness, text: &str) -> bool {
+pub(super) fn shown(h: &AppHarness, text: &str) -> bool {
     h.query_by_role_and_label(Role::Label, text).is_some()
 }
 
-fn move_pointer(h: &mut AppHarness, pos: Pos2) {
+pub(super) fn move_pointer(h: &mut AppHarness, pos: Pos2) {
     h.event(Event::PointerMoved(pos));
     h.run_steps(4);
 }
 
-fn modifiers(h: &mut AppHarness, mods: Modifiers) {
+pub(super) fn modifiers(h: &mut AppHarness, mods: Modifiers) {
     h.event(Event::ModifiersChanged(mods));
     h.run_steps(4);
 }
 
-fn space(h: &mut AppHarness, pressed: bool, mods: Modifiers) {
+pub(super) fn space(h: &mut AppHarness, pressed: bool, mods: Modifiers) {
     h.event(Event::Key { key: Key::Space, physical_key: Some(Key::Space), pressed, repeat: false, modifiers: mods });
     h.run_steps(4);
 }
