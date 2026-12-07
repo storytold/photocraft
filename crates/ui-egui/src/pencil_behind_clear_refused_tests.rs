@@ -1,6 +1,6 @@
 //! Pencil Behind and Clear remain stored while a restricted target displays Normal (#17551).
 
-use craft::ui::patterns::blend_keys::BlendShortcut;
+use craft::ui::patterns::blend_keys::{BlendShortcut, BlendStep};
 use egui::{accesskit::Role, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -81,18 +81,40 @@ fn pencil_keeps_the_mode_in_quick_mask_alpha_and_rgb32() {
     key(&mut a, BlendShortcut::Behind);
     a.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     assert_eq!(brush_mode_menu::current(&a, Tool::Pencil), Some(Item::Blend(BlendMode::Normal)));
+    key(&mut a, BlendShortcut::Clear);
+    assert_eq!(brush_mode_menu::stored(&a, Tool::Pencil), Some(Item::Behind));
     a.run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     assert_eq!(brush_mode_menu::current(&a, Tool::Pencil), Some(Item::Behind));
+
+    key(&mut a, BlendShortcut::Clear);
     a.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
     assert_eq!(brush_mode_menu::current(&a, Tool::Pencil), Some(Item::Blend(BlendMode::Normal)));
+    key(&mut a, BlendShortcut::Behind);
+    assert_eq!(brush_mode_menu::stored(&a, Tool::Pencil), Some(Item::Clear));
     a.run("channel.target", json!({"channel": "composite"})).unwrap();
-    assert_eq!(brush_mode_menu::current(&a, Tool::Pencil), Some(Item::Behind));
+    assert_eq!(brush_mode_menu::current(&a, Tool::Pencil), Some(Item::Clear));
 
     let mut thirty_two = app(32);
     thirty_two.run("tools.setBrush", json!({"brush": {"behind": true}})).unwrap();
     both_unavailable(&thirty_two);
     assert_eq!(brush_mode_menu::current(&thirty_two, Tool::Pencil), Some(Item::Blend(BlendMode::Normal)));
     assert_eq!(brush_mode_menu::stored(&thirty_two, Tool::Pencil), Some(Item::Behind));
+}
+
+#[test]
+fn pencil_mode_stepping_starts_from_displayed_normal() {
+    for shortcut in [BlendShortcut::Behind, BlendShortcut::Clear] {
+        let mut app = app(8);
+        key(&mut app, shortcut);
+        app.run("layer.lockLayers", json!({"transparency": true})).unwrap();
+        assert_eq!(brush_mode_menu::current(&app, Tool::Pencil), Some(Item::Blend(BlendMode::Normal)));
+
+        assert!(fired(&mut app, &test_fired(BlendStep::Next.into())));
+        assert_eq!(brush_mode_menu::current(&app, Tool::Pencil), Some(Item::Blend(BlendMode::Dissolve)));
+
+        app.run("layer.lockLayers", json!({"transparency": false})).unwrap();
+        assert_eq!(brush_mode_menu::current(&app, Tool::Pencil), Some(Item::Blend(BlendMode::Dissolve)));
+    }
 }
 
 #[test]

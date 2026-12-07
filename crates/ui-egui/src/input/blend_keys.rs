@@ -216,8 +216,9 @@ pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
                 crate::paint_mouse::sync_tool_brush(app);
             }
             let entries = tool_entries(app);
-            let current = brush_mode_menu::stored(app, app.ui.tool);
-            let enabled = |item: &Item| brush_mode_menu::enabled(app, *item);
+            let current = brush_mode_menu::current(app, app.ui.tool);
+            let pencil_refuses_special_modes = app.ui.tool == Tool::Pencil && brush_mode_menu::pencil_shows_normal(app);
+            let enabled = |item: &Item| !(pencil_refuses_special_modes && matches!(item, Item::Behind | Item::Clear)) && brush_mode_menu::enabled(app, *item);
             let keys = BlendKeys::new(&entries).enabled(&enabled);
             let pick = match &current {
                 Some(c) => keys.current(c),
