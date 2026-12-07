@@ -39,8 +39,9 @@ fn pointer(app: &mut PhotocraftApp, event: ToolEvent) {
 
 #[test]
 fn a_complete_quad_gates_file_and_window_actions_until_cleared() {
+    // The menu states are compared across builds: a plug-in another test installs in between adds a row to the later one.
+    let _plugins = crate::menus::plugin_ui::registry_guard();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    crate::canvas::testing::not_a_mac(app.ctx());
     for name in ["First", "Second"] {
         app.run("file.new", json!({"name": name, "width": 200, "height": 150})).unwrap();
     }
