@@ -12,6 +12,22 @@ fn cov(path: &Path, rect: Rect) -> Vec<f32> {
     path_coverage(path, rect)
 }
 
+/// Shape Burst only means something in a stroke: a shape fill carrying it is laid out and sampled
+/// as Linear, snapping included.
+#[test]
+fn a_shape_burst_fill_samples_like_a_linear_one() {
+    let fill = |style| Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 30.0, 1.0, style, false);
+    let frame = (0.0, 0.0, 4.0, 4.0);
+    let burst = Paint::from_fill(&fill(photocraft_doc::GradientStyle::ShapeBurst), frame, frame);
+    let linear = Paint::from_fill(&fill(photocraft_doc::GradientStyle::Linear), frame, frame);
+    for y in 0..4 {
+        for x in 0..4 {
+            let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            assert_eq!(burst.at(x, y), linear.at(x, y), "({x},{y})");
+        }
+    }
+}
+
 #[test]
 fn circle_area_matches_analytic() {
     for r in [3.3, 10.0, 47.5, 200.25] {
