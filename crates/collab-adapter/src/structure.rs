@@ -83,7 +83,8 @@ impl StructuralDelta {
     /// The refusal that names this delta when the document holds neither side of it.
     pub(crate) fn conflict(&self) -> ApplyError {
         match self {
-            Self::Create { layer, .. } | Self::Move { layer, .. } => ApplyError::Structure { layer: layer.id },
+            Self::Create { layer, .. } => ApplyError::Structure { layer: layer.id },
+            Self::Move { layer, .. } => ApplyError::Structure { layer: *layer },
             Self::Delete { layer, .. } => ApplyError::NoLayer(*layer),
             Self::Mask { layer, .. } => ApplyError::PropertyConflict { layer: *layer, property: PropertyKind::Mask },
             Self::Smart { layer, .. } => ApplyError::PropertyConflict { layer: *layer, property: PropertyKind::Smart },

@@ -1,12 +1,14 @@
 //! Addresses a delta can name, and the id space a live session mints new layers from.
 //!
-//! `LayerId` is stable inside a document and survives PSD round trips (`psd_id`), but
-//! `LayerId::fresh` is a process counter: two replicas that both create a layer would hand it the
-//! same id, and the first insertion would make the second a collision. RFC-0020 constraint 3 puts
-//! identity in the relay's hands. At join the relay grants each peer a replica number; every layer
-//! the peer creates takes its id from that replica's slice of [`SERVER_ID_BASE`]-anchored space
-//! ([`LayerIdIssuer`]). A layer the document already had keeps the id it was loaded with, so no
-//! replica has to renumber an existing stack.
+//! `LayerId` is stable inside a document and in `.pcraft`, but `LayerId::fresh` is a process
+//! counter: two replicas that both create a layer would hand it the same id, and the first
+//! insertion would make the second a collision. RFC-0020 constraint 3 puts identity in the
+//! relay's hands. At join the relay grants each peer a replica number; every layer the peer
+//! creates takes its id from that replica's slice of [`SERVER_ID_BASE`]-anchored space
+//! ([`LayerIdIssuer`]). A PSD file stores only its 32-bit `psd_id`, not a server id, so a
+//! committed PSD reopens with file ids; the relay-issued identity lives in the live document and
+//! in `.pcraft`. A layer the document already had keeps the id it was loaded with, so no replica
+//! has to renumber an existing stack.
 
 use photocraft_doc::LayerId;
 use photocraft_geom::TileCoord;
@@ -36,7 +38,7 @@ pub fn is_server_id(id: LayerId) -> bool {
 /// hands out the replica number at join (ADR-0008), and the slice guarantee is what makes two
 /// peers' creations disjoint without a round trip per layer. [`Self::note`] advances past an id
 /// that came back through a journal replay, so the next allocation cannot reuse it.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct LayerIdIssuer {
     next: u64,
     limit: u64,

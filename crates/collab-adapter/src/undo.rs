@@ -311,7 +311,13 @@ fn tile_image_surface(doc: &Document, addr: TileAddr) -> Result<TileImage, UndoR
 fn inverse(step: &UndoStep, side: Side) -> Result<ChangeSet, UndoRefusal> {
     let mut structure = Vec::with_capacity(step.structure.len());
     for structural in &step.structure {
-        structure.push(structural.inverse().ok_or_else(|| UndoRefusal::Unreadable("a recorded delete has no subtree to restore".into()))?);
+        // Undo delivers the inverse; redo delivers the original delta again (before -> after),
+        // not the inverse of the inverse: a redone delete must remove the restored subtree, not
+        // re-create it.
+        structure.push(match side {
+            Side::Before => structural.inverse().ok_or_else(|| UndoRefusal::Unreadable("a recorded delete has no subtree to restore".into()))?,
+            Side::After => structural.delta.clone(),
+        });
     }
     Ok(ChangeSet {
         tiles: step

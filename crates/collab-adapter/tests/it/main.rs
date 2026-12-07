@@ -397,7 +397,7 @@ fn diff_names_the_changed_layer_fields_and_applies_them() {
 /// A field another actor changed after the operation is refused instead of overwritten.
 #[test]
 fn apply_refuses_a_field_another_actor_changed() {
-    let mut doc = document();
+    let doc = document();
     let a = layer(&doc, 0);
     let before = doc.clone();
     let mut first_state = doc.clone();
@@ -630,7 +630,7 @@ fn a_deleted_subtree_is_restored_by_undo() {
 /// a field conflict and leaves the document untouched.
 #[test]
 fn a_mask_is_structural_and_conflicts_on_a_different_mask() {
-    let mut doc = document();
+    let doc = document();
     let a = layer(&doc, 0);
     let before = doc.clone();
     let mut after = doc.clone();
@@ -752,7 +752,7 @@ fn undo_of_a_create_refuses_a_layer_another_actor_changed() {
 /// reset of a surface the new layer does not have.
 #[test]
 fn a_content_kind_change_is_structural() {
-    let mut doc = document();
+    let doc = document();
     let a = layer(&doc, 0);
     let before = doc.clone();
     let mut after = doc.clone();
