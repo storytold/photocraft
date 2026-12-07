@@ -236,10 +236,20 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
     }
 }
 
-fn channel_m(c: &AlphaChannel, sink: &mut dyn Sink) -> ChannelM {
+/// `shown_gray`: a saved channel (the gray it shows); the Quick Mask stores selection strength.
+fn channel_m(c: &AlphaChannel, sink: &mut dyn Sink, shown_gray: bool) -> ChannelM {
     // Destructured so a new `AlphaChannel` field fails to compile here until it is saved.
     let AlphaChannel { name, surface, spot, color, opacity, indicates } = c;
-    ChannelM { name: name.clone(), surface: surface_m(surface, sink), spot: *spot, color: *color, opacity: *opacity, indicates: *indicates }
+    ChannelM { name: name.clone(), surface: surface_m(surface, sink), spot: *spot, color: *color, opacity: *opacity, indicates: *indicates, shown_gray }
+}
+
+/// A Selected Areas alpha saved before #17641 holds selection strength; it now stores the gray it
+/// shows, so invert it to keep the selection it loads. Only the default pixel and the stored tiles
+/// change: empty canvas stays unallocated, and tiles past the canvas keep their meaning too.
+fn shown_gray_from_legacy(ch: &mut AlphaChannel) {
+    if ch.spot.is_none() && ch.indicates == photocraft_doc::ColorIndicates::SelectedAreas {
+        ch.surface.map_color(|v| 1.0 - v);
+    }
 }
 
 /// Build native document manifest data, sending durable conversion provenance through the same bounded content sink as
@@ -255,7 +265,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         depth: d.depth,
         icc_profile: opt_blob(&d.icc_profile, sink),
         layers: d.layers.iter().map(|l| layer_m(l, sink)).collect(),
-        channels: d.channels.iter().map(|c| channel_m(c, sink)).collect(),
+        channels: d.channels.iter().map(|c| channel_m(c, sink, true)).collect(),
         guides: d.guides.clone(),
         ruler_origin: d.ruler_origin,
         selection: d.selection.as_ref().map(|s| surface_m(s, sink)),
@@ -271,7 +281,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         paths: d.paths.iter().map(|p| NamedPathM { name: p.name.clone(), path: p.path.clone(), psd_raw: opt_blob(&p.psd_raw, sink) }).collect(),
         work_path: d.work_path.clone(),
         clipping_path: d.clipping_path.clone(),
-        quick_mask: d.quick_mask.as_ref().map(|c| channel_m(c, sink)),
+        quick_mask: d.quick_mask.as_ref().map(|c| channel_m(c, sink, false)),
         quick_mask_unselected: d.quick_mask_unselected,
         patterns: d
             .patterns
@@ -282,6 +292,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
                 width: p.width,
                 height: p.height,
                 source_mode: p.source_mode,
+                source_table: p.source_table.clone(),
                 surface: surface_m(&p.surface, sink),
             })
             .collect(),
@@ -651,7 +662,11 @@ impl Loader<'_> {
         let layers = m.layers.iter().map(|l| self.layer(l, 0)).collect::<Result<Vec<_>>>()?;
         let mut channels = Vec::with_capacity(m.channels.len());
         for c in &m.channels {
-            channels.push(self.channel(c)?);
+            let mut ch = self.channel(c)?;
+            if !c.shown_gray {
+                shown_gray_from_legacy(&mut ch);
+            }
+            channels.push(ch);
         }
         let quick_mask = m.quick_mask.as_ref().map(|c| self.channel(c)).transpose()?;
         let mut md = Metadata {
@@ -689,6 +704,7 @@ impl Loader<'_> {
                 width: p.width,
                 height: p.height,
                 source_mode: p.source_mode,
+                source_table: p.source_table.clone(),
                 surface: self.surface(&p.surface)?,
             });
         }

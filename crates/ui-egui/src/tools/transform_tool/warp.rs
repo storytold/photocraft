@@ -121,6 +121,19 @@ pub fn edit_session_warp(app: &mut PhotocraftApp, id: &str, params: &serde_json:
     Ok(())
 }
 
+/// Whether the open Warp grid's picked point is an inner anchor, where two split lines cross: the
+/// reference enables Remove Warp Split only then (#12942). No pick, a handle, a corner or an edge
+/// anchor of a split leave it greyed.
+pub fn picked_inner_anchor(app: &PhotocraftApp) -> bool {
+    let (Some(pv), Some(warp)) = (&app.transform_preview, app.ui.transform.as_ref().and_then(|t| t.session.warp())) else { return false };
+    let Some(index) = pv.warp_grid.picked(warp) else { return false };
+    // Each patch has three point steps per axis; the points run row by row.
+    let nx = warp.mesh.us.len().saturating_sub(1) * 3 + 1;
+    let ny = warp.mesh.vs.len().saturating_sub(1) * 3 + 1;
+    let (x, y) = (index % nx, index / nx);
+    x.is_multiple_of(3) && y.is_multiple_of(3) && x > 0 && x + 1 < nx && y > 0 && y + 1 < ny
+}
+
 /// Applies a split-warp command to the mesh being edited. Remove can use the grid's picked point
 /// when no explicit `at` is supplied.
 // PLAN: sheet note 8 says a split without `at` arms `pv.split`; the base splits at the box centre and the menu's callers rely on it, and tools-w27 does not name the command-to-`WarpSplit` function arming would need, so this keeps the base rule.

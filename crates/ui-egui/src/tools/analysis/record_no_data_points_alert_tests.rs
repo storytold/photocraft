@@ -59,8 +59,8 @@ fn set_data_points_opens_select_data_points_whose_ok_only_stores_the_set() {
     let dialog = app.framework.dialogs.get::<HostedParamDialog>().map(craft::ui::dialog::StackDialog::id).expect("Select Data Points is open");
     // The current set: Ruler Length is ticked, Selection Area is not.
     let fields = serde_json::to_value(app.framework.dialogs.get_by_id::<HostedParamDialog>(dialog).unwrap().fields()).unwrap();
-    assert_eq!(fields["ruler:length"], json!(true), "{fields}");
-    assert_ne!(fields["selection:area"], json!(true), "{fields}");
+    assert_eq!(fields["length"], json!(true), "{fields}");
+    assert_ne!(fields["area"], json!(true), "{fields}");
 
     crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
     assert_eq!(rows(&mut app), 0, "its OK records nothing");

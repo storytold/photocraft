@@ -89,20 +89,24 @@ fn preferences_dialog_page_names_follow_the_menu() {
 
 #[test]
 fn preferences_sidebar_page_ids_follow_the_menu_order() {
-    use crate::i18n::Lang;
     use crate::prefs::prefs_ui::preference_pages;
 
     let menu_ids: Vec<_> = rows().into_iter().filter_map(|(_, command)| command.strip_prefix("edit.preferences.")).collect();
     let section_ids: Vec<_> = photocraft_engine::prefs::SECTIONS.iter().map(|(id, _)| *id).collect();
-    let pages = preference_pages(Lang::EN);
+    let pages = preference_pages();
     let page_ids: Vec<_> = pages.iter().map(|page| page.id.as_str()).collect();
     assert_eq!(section_ids, menu_ids);
     assert_eq!(page_ids, menu_ids);
     assert_eq!((pages[1].id.as_str(), pages[1].title.as_str()), ("integrations", "AI Integrations"));
+}
 
+#[test]
+fn integrations_page_translation_uses_the_menu_label_without_ellipsis() {
     let (label, id) = rows()[2];
-    for lang in Lang::all() {
-        let pages = preference_pages(lang);
-        assert_eq!(pages[1].title, crate::i18n::tr_id(lang, id, label).trim_end_matches('…'), "{}", lang.code());
+    let catalog = crate::i18n::framework_i18n();
+    for lang in crate::i18n::Lang::all() {
+        let framework_lang = catalog.from_code(lang.code()).unwrap();
+        let expected = crate::i18n::tr_id(lang, id, label).trim_end_matches('…');
+        assert_eq!(catalog.tid(framework_lang, "settingsPage.integrations", "AI Integrations"), expected, "{}", lang.code());
     }
 }

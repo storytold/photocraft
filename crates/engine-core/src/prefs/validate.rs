@@ -1,9 +1,9 @@
 use super::shortcuts::normalize_shortcut;
 use super::{
-    AppearanceMode, Ask, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ExportLocation, ExportMetadata, FontPreview, GpuBackend,
-    Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor, PlaybackPerformance, PointSize, PressureCurve,
-    QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawSharpen, RenderingMode, RightClickPaint, TabletInput, TextEngine, TypeUnit, UiDensity,
-    UiFontSize, UiScale, Unit, Value, WhenAppClosed,
+    AppearanceMode, Ask, BrushTipOutlineWeight, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ExportLocation, ExportMetadata,
+    FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor,
+    PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawSharpen, RawSharpenAmount, RenderingMode,
+    RightClickPaint, TabletInput, TextEngine, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
@@ -55,6 +55,39 @@ pub fn is_hidden(path: &str) -> bool {
 /// still load, save and round-trip on every platform.
 pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance.gpuAdapter"];
 
+pub(super) const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
+pub(super) const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
+
+/// Gridline Every bounds depend on the grid unit, independently of the ruler unit.
+pub fn gridline_range(unit: Unit) -> (f64, f64) {
+    match unit {
+        Unit::Pixels | Unit::Points | Unit::Picas => (1.0, 1000.0),
+        Unit::Inches => (0.0625, 1000.0),
+        Unit::Centimeters => (0.1, 10_000.0),
+        Unit::Millimeters => (10.0, 100_000.0),
+        Unit::Percent => (1.0, 100.0),
+    }
+}
+
+pub(super) fn check_gridline_range(grid: &super::GuidesGridAndSlices) -> std::result::Result<(), String> {
+    let (lo, hi) = gridline_range(grid.grid_unit);
+    let spacing = grid.gridline_every;
+    if !(lo..=hi).contains(&spacing) {
+        return Err(format!("`{GRIDLINE_EVERY}` must be within {lo}..{hi} for {} (got {spacing})", grid.grid_unit.name()));
+    }
+    Ok(())
+}
+
+/// The Preset row tells workflow presets apart by name, so a list may hold each name once (#17777).
+pub(super) fn check_workflow_presets(presets: &[super::RawWorkflowPreset]) -> std::result::Result<(), String> {
+    for (i, preset) in presets.iter().enumerate() {
+        if presets[..i].iter().any(|p| p.name == preset.name) {
+            return Err(format!("`rawDefaults.workflowPresets` names `{}` more than once; give each preset its own name", preset.name));
+        }
+    }
+    Ok(())
+}
+
 /// Whether a graphics adapter called `name` is the one `performance.gpuAdapter` (`wanted`) asks
 /// for: every whitespace-separated word of `wanted` appears in the name, ignoring case ("nvidia",
 /// "arc a370m"). An empty `wanted` matches nothing. Startup and Preferences share this.
@@ -82,6 +115,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "export.quickExportLocation" => ExportLocation::NAMES,
         "export.metadata" => ExportMetadata::NAMES,
         "cursors.painting" => PaintingCursor::NAMES,
+        "cursors.brushTipOutline" => BrushTipOutlineWeight::NAMES,
         "cursors.other" => OtherCursor::NAMES,
         "tools.rightClickWithPaintingTools" => RightClickPaint::NAMES,
         "tools.tabletInput" => TabletInput::NAMES,
@@ -90,12 +124,14 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "unitsAndRulers.rulers" | "guidesGridAndSlices.gridUnit" => Unit::NAMES,
         "unitsAndRulers.typeUnits" => TypeUnit::NAMES,
         "unitsAndRulers.pointSize" => PointSize::NAMES,
+        "guidesGridAndSlices.artboardGuideStyle" | "guidesGridAndSlices.inactiveArtboardGuideStyle" => GuideLineStyle::NAMES,
         "guidesGridAndSlices.guideStyle" | "guidesGridAndSlices.gridStyle" => LineStyle::NAMES,
         "type.textEngine" => TextEngine::NAMES,
         "type.fontPreview" => FontPreview::NAMES,
         "rawDefaults.colorSpace" => RawColorSpace::NAMES,
         "rawDefaults.bitDepth" => RawDepth::NAMES,
         "rawDefaults.sharpenFor" => RawSharpen::NAMES,
+        "rawDefaults.sharpenAmount" => RawSharpenAmount::NAMES,
         "rawDefaults.demosaic" => RawDemosaic::NAMES,
         "performance.gpuBackend" => GpuBackend::NAMES,
         "performance.linuxDisplayServer" => LinuxDisplayServer::NAMES,
@@ -124,11 +160,11 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "performance.effectCacheMb" => (f64::from(super::EFFECT_CACHE_MIN_MB), f64::from(super::effect_cache_max_mb(super::SMALL_ADDRESS_SPACE))),
         "transparencyAndGamut.gamutWarningOpacity" => (1.0, 100.0),
         "unitsAndRulers.columnWidth" | "unitsAndRulers.gutter" => (0.0, 10_000.0),
-        "unitsAndRulers.printResolution" | "unitsAndRulers.screenResolution" | "rawDefaults.resolution" => (1.0, 10_000.0),
-        "guidesGridAndSlices.gridlineEvery" => (0.001, 10_000.0),
+        "unitsAndRulers.printResolution" | "unitsAndRulers.screenResolution" => (1.0, 10_000.0),
+        "rawDefaults.resolution" => (f64::from(*super::RawDefaults::RESOLUTION.start()), f64::from(*super::RawDefaults::RESOLUTION.end())),
         "guidesGridAndSlices.subdivisions" => (1.0, 100.0),
         "layerMaskOverlay.opacity" => (0.0, 100.0),
-        "type.recentFonts" => (0.0, 50.0),
+        "type.recentFonts" => (0.0, 100.0),
         "integrations.controlPort" => (0.0, 65535.0),
         _ => return None,
     })
@@ -146,11 +182,14 @@ pub fn is_color(path: &str) -> bool {
     matches!(
         leaf,
         "guideColor"
+            | "artboardGuideColor"
+            | "inactiveArtboardGuideColor"
             | "smartGuideColor"
             | "gridColor"
             | "sliceColor"
             | "canvasCustomColor"
             | "brushPreviewColor"
+            | "brushLeashColor"
             | "gamutWarningColor"
             | "customLight"
             | "customDark"
@@ -236,6 +275,13 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
     if matches!(path, "performance.renderingMode" | "performance.memoryUsagePercent") && v.is_null() {
         return Ok(()); // Legacy policy, resolved from useGpu and gpuBackend.
     }
+    if path == "rawDefaults.colorSpace" {
+        return v
+            .as_str()
+            .and_then(RawColorSpace::parse)
+            .map(|_| ())
+            .ok_or_else(|| format!("`{path}` must be a built-in space ({}) or installed:<profile path>", RawColorSpace::NAMES.join("|")));
+    }
     if let Some(c) = choices(path) {
         let s = v.as_str().ok_or_else(|| format!("`{path}` must be one of {}", c.join("|")))?;
         if !c.contains(&s) {
@@ -259,6 +305,10 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
         let x = v.as_f64().ok_or_else(|| format!("`{path}` must be a number"))?;
         if !(lo..=hi).contains(&x) {
             return Err(format!("`{path}` must be within {lo}..{hi} (got {x})"));
+        }
+        // Loading rounds a saved fraction, so a fraction has to be refused here (#17773).
+        if path == "rawDefaults.resolution" && x.fract() != 0.0 {
+            return Err(format!("`{path}` must be a whole number (got {x})"));
         }
     }
     if is_color(path) && v.as_str().and_then(parse_hex).is_none() {

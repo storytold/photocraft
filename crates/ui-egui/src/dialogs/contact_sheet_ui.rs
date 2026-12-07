@@ -166,7 +166,7 @@ mod settings_file;
 /// The footer buttons after OK and Cancel, as `(action, label)`.
 pub(crate) fn footer_buttons() -> Vec<(String, FooterButton)> {
     [("load", tl!("Load…")), ("save", tl!("Save…")), ("reset", tl!("Reset…"))]
-        .map(|(id, label)| (id.to_owned(), FooterButton::new(label, DialogRole::Other)))
+        .map(|(id, label)| (id.to_owned(), FooterButton::new(label, DialogRole::Other).stays_open(true)))
         .into()
 }
 
