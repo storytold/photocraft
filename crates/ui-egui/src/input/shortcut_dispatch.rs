@@ -391,7 +391,15 @@ pub(crate) fn bridged_rows() -> Vec<CommandDef> {
 /// The app's command catalog over `rows` ([`command_rows`]). The runtime rebuilds its keymap when `generation`
 /// changes, so the holder (`framework_before_input`) takes a new one only when it rebuilds the rows: when the actions
 /// list's revision moved.
-pub(crate) fn catalog(rows: Vec<CommandDef>, generation: u64) -> Option<AppCatalog> {
+///
+/// Tool rows in the runtime catalog share the `"tools"` group with [`crate::panels::tool_commands::ToolCommand`],
+/// so tools from different default groups that share a letter cycle together and still show the key in tooltips (#21295).
+pub(crate) fn catalog(mut rows: Vec<CommandDef>, generation: u64) -> Option<AppCatalog> {
+    for row in &mut rows {
+        if let CommandKind::Tool { group } = &mut row.kind {
+            *group = Some("tools".into());
+        }
+    }
     // `command_rows` gives each id once and every row the app scope, the two things `new` refuses; a refusal leaves the
     // runtime with no app catalog.
     AppCatalog::new(rows, generation).ok()
@@ -751,14 +759,22 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         // A tool command a key fired: its letter picks within the group; a click or a menu row selects the tool itself.
         let keyed_tool = || (f.source == FireSource::Key).then(|| crate::panels::tool_commands::ToolCommand::from_ref(&f.command)).flatten();
         if let Some(tool) = crate::tool_shortcuts::tool(id).or_else(|| keyed_tool().map(crate::panels::tool_commands::tool_of)) {
+            let group_letter = crate::tool_shortcuts::letter(app, tool)
+                .filter(|&letter| crate::tool_shortcuts::uses_default(app, tool) || crate::tool_shortcuts::tools_for_letter(app, letter).len() > 1);
             match f.phase {
-                // A key the user gave this tool selects exactly it (#4086); its letter belongs to the group.
-                FirePhase::Press if !crate::tool_shortcuts::uses_default(app, tool) => crate::tool_memory::select(app, tool),
-                FirePhase::Press => {
-                    let step = tool_step(app, f);
-                    pick_tool(app, tool.key(), step, true, f.time);
+                // A single-tool override selects that tool directly (#4086); a default or shared letter cycles its group (#21295).
+                FirePhase::Press => match group_letter {
+                    Some(letter) => {
+                        let step = tool_step(app, f);
+                        pick_tool(app, letter, step, true, f.time);
+                    }
+                    None => crate::tool_memory::select(app, tool),
+                },
+                FirePhase::Release => {
+                    if let Some(letter) = group_letter {
+                        crate::spring_tools::released(app, letter, f.time);
+                    }
                 }
-                FirePhase::Release => crate::spring_tools::released(app, tool.key(), f.time),
                 FirePhase::Repeat => {}
             }
             continue;
@@ -799,13 +815,11 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
     crate::tool_shortcuts::tool(id).or(keyed).is_some_and(|tool| crate::tool_shortcuts::uses_default(app, tool))
 }
 
-/// Selects the tool the key `letter` picks. The group is the tools of that letter the user has not remapped, in the
+/// Selects the tool the key `letter` picks. The group is the tools currently bound to that letter, in the
 /// toolbar layout's order across slots (Edit › Toolbar); the rail's last-used memory is `app.ui.group_tools`, with the group's index among the letters as
 /// the slot. `plain` is a letter press with no Shift step: only those spring (#2672). `at` is the press's input time.
 fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool, at: f64) {
-    let mut group: Vec<Tool> = Tool::ALL.iter().copied().filter(|t| t.key() == letter && crate::tool_shortcuts::uses_default(app, *t)).collect();
-    let order = crate::panels::toolbar::layout_order(&app.session.prefs().toolbar);
-    group.sort_by_key(|t| order.iter().position(|x| x == t).unwrap_or(usize::MAX));
+    let group = crate::tool_shortcuts::tools_for_letter(app, letter);
     let tools: Vec<RailTool<Tool>> = group.iter().map(|t| RailTool::new(*t, crate::panels::tool_commands::command_of(*t))).collect();
     let refs: Vec<&RailTool<Tool>> = tools.iter().collect();
     let slot = 0;

@@ -249,3 +249,98 @@ fn shortcuts_dialog_shows_full_keyboard_shortcuts_and_menus_tabs() {
     let session = h.state().prefs_rt.shortcuts.as_ref().unwrap();
     assert_eq!(session.state.snapshot(&session.keymap).unwrap().tab, "shortcuts");
 }
+
+#[test]
+fn assigning_b_to_blur_keeps_brush_tools_and_cycles_all_of_them() {
+    use crate::panels::tool_commands::ToolCommand;
+    use crate::state::Tool;
+
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    let assigned = rebind(h.state_mut(), &CommandRef::new("tools.select.blur"), Binding::parse("B").unwrap(), Policy::Steal).unwrap();
+    assert!(assigned.taken_from.is_empty(), "assigning B to Blur must not steal B from brush tools: {:?}", assigned.taken_from);
+    {
+        let session = h.state().prefs_rt.shortcuts.as_ref().expect("the dialog is open");
+        assert!(session.keymap.conflicts().is_empty(), "no conflict when Blur shares B: {:?}", session.keymap.conflicts());
+    }
+    press_ok(h.state_mut(), &ctx);
+    h.run_steps(2);
+
+    // All five tools keep B after OK.
+    let b_holders = holders(h.state(), "B");
+    for id in ["tools.select.brush", "tools.select.pencil", "tools.select.colorReplacement", "tools.select.mixerBrush", "tools.select.blur"] {
+        assert!(b_holders.iter().any(|h| h == id), "{id} missing from B holders: {b_holders:?}");
+    }
+    // Runtime keymap resolves B as Blur's shown shortcut too (so the toolbar tooltip shows (B)).
+    let resolved = craft::ui::runtime::commands::resolve(&ctx, ToolCommand::Blur);
+    assert_eq!(resolved.chord_text.as_deref(), Some("B"), "Blur tooltip shows B");
+
+    // Shift+B cycles through all brush tools and Blur in toolbar order, then wraps back to Brush.
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(1);
+    let mut visited = Vec::new();
+    for _ in 0..5 {
+        tap(&mut h, Key::B, Modifiers::SHIFT);
+        visited.push(h.state().ui.tool);
+    }
+    assert_eq!(visited, vec![Tool::Pencil, Tool::ColorReplacement, Tool::MixerBrush, Tool::Blur, Tool::Brush]);
+
+    // Switching away from Blur and pressing plain B returns to Blur (remembered in the B group).
+    for _ in 0..4 {
+        tap(&mut h, Key::B, Modifiers::SHIFT);
+    }
+    assert_eq!(h.state().ui.tool, Tool::Blur);
+    tap(&mut h, Key::V, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Move);
+    tap(&mut h, Key::B, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Blur, "plain B returns to the last-used tool in the shared B group");
+
+    // With Use Shift Key for Tool Switch off, plain B cycles all five tools including Blur without springing.
+    h.state_mut().session.edit_prefs(|p| p.tools.use_shift_key_for_tool_switch = false);
+    h.state_mut().ui.tool = Tool::Blur;
+    h.run_steps(1);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.event(Event::Key { key: Key::B, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert!(h.state().ui.spring.is_none(), "pressing the shared group's own key from Blur must not spring");
+    h.event(Event::Key { key: Key::B, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+
+    let mut plain_visited = Vec::new();
+    for _ in 0..5 {
+        tap(&mut h, Key::B, Modifiers::NONE);
+        plain_visited.push(h.state().ui.tool);
+    }
+    assert_eq!(plain_visited, vec![Tool::Pencil, Tool::ColorReplacement, Tool::MixerBrush, Tool::Blur, Tool::Brush]);
+
+    // A non-tool command taking B still removes B from Blur as well as the brush tools.
+    edit_and_ok(&mut h, "edit.search", "B");
+    assert_eq!(holders(h.state(), "B"), ["edit.search"]);
+}
+
+#[test]
+fn sharing_a_non_default_letter_between_two_tools_cycles_with_plain_key() {
+    use crate::state::Tool;
+
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    let first = rebind(h.state_mut(), &CommandRef::new("tools.select.blur"), Binding::parse("N").unwrap(), Policy::Steal).unwrap();
+    let second = rebind(h.state_mut(), &CommandRef::new("tools.select.sharpen"), Binding::parse("N").unwrap(), Policy::Steal).unwrap();
+    assert!(first.taken_from.is_empty() && second.taken_from.is_empty());
+    press_ok(h.state_mut(), &ctx);
+    h.run_steps(2);
+
+    assert_eq!(holders(h.state(), "N"), ["tools.select.blur", "tools.select.sharpen"]);
+    h.state_mut().session.edit_prefs(|p| p.tools.use_shift_key_for_tool_switch = false);
+    h.state_mut().ui.tool = Tool::Move;
+    h.run_steps(1);
+    tap(&mut h, Key::N, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Blur);
+    tap(&mut h, Key::N, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Sharpen);
+    tap(&mut h, Key::N, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Blur);
+}

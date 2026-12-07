@@ -100,7 +100,10 @@ pub(crate) fn draft_keymap(app: &PhotocraftApp) -> Keymap {
     let mut rows: Vec<_> = rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows()).collect();
     // A run started with Use Legacy Undo Shortcuts lists the undo keys it uses as their defaults (#14319).
     crate::shortcut_dispatch::legacy_undo_defaults(&mut rows, app.session.prefs().legacy_undo_keys);
-    Keymap::new(rows, Scopes::new(), platform).with_reserved(reserved::system(platform)).with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
+    Keymap::new(rows, Scopes::new(), platform)
+        .with_shared_tool_keys(true)
+        .with_reserved(reserved::system(platform))
+        .with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
 }
 
 /// How a `.kys` set is read for review and for the offer: rows without a key leave their command
