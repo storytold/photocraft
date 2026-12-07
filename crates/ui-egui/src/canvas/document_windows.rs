@@ -262,6 +262,34 @@ fn size_window_to(ctx: &egui::Context, canvas: Rect, wanted: Vec2) -> bool {
     host.set_outer(viewport, Rect::from_min_size(min, size))
 }
 
+/// A Ctrl+Alt++ / Ctrl+Alt+- press: the zoom the window had drawn and the frame of the press. It
+/// inverts Resize Windows to Fit until the pass that lands its zoom (#18196).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InvertedZoom {
+    pub(crate) from: f32,
+    pub(crate) frame: u64,
+}
+
+impl InvertedZoom {
+    /// Whether a pass at `frame` whose canvas rests at `zoom` ends the press: it landed a new zoom,
+    /// or it comes after the frame the key was dispatched in and still shows the old zoom, as a key
+    /// at the zoom limit leaves it. The pass of the press itself may not have run the key yet.
+    pub(crate) fn ends(self, frame: u64, zoom: f32) -> bool {
+        zoom.to_bits() != self.from.to_bits() || frame > self.frame.saturating_add(1)
+    }
+}
+
+/// Whether this pass's Ctrl+Alt++ / Ctrl+Alt+- should invert Resize Windows to Fit for that zoom
+/// (#18196). Only those zoom keys: Alt+wheel and Ctrl+Alt+wheel stay on the preference as-is.
+pub(crate) fn invert_resize_for_ctrl_alt_zoom(input: &egui::InputState) -> bool {
+    input.events.iter().any(|event| match event {
+        egui::Event::Key { key, pressed: true, modifiers, .. } if modifiers.command && modifiers.alt => {
+            matches!(*key, egui::Key::Equals | egui::Key::Plus | egui::Key::Minus)
+        }
+        _ => false,
+    })
+}
+
 /// Closes the floating window `id`: its own view goes, and its documents return to the docked tabs.
 fn close_window(app: &mut PhotocraftApp, id: u64) {
     app.ui.window_views.remove(&id);
@@ -421,7 +449,6 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // earlier in it may have moved it since the list was taken.
         let own = app.ui.window_views.contains_key(&id);
         let Some(start) = (if own { app.ui.window_views.get(&id) } else { app.ui.views.get(doc) }).cloned() else { continue };
-        let preference = app.session.prefs().general.zoom_resizes_windows;
         // The zoom this window last drew, which a View › Zoom In, Zoom Out or 100 % changed while the
         // main window ran and the floating one had not drawn yet (#18194). Remembered with the
         // document it was drawn for: one the window begins to show starts a fresh baseline.
@@ -430,6 +457,16 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             .ctx()
             .data(|d| d.get_temp::<(DocId, f32)>(zoom_key))
             .map_or(start.zoom, |(seen_doc, seen_zoom)| baseline(seen_doc, document, seen_zoom, start.zoom));
+        // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
+        // The zoom eases in over a few passes, so the press is kept until the pass that lands it.
+        let invert_key = egui::Id::unique(("floating document zoom inverts", id));
+        let frame = ui.ctx().cumulative_frame_nr();
+        let pressed = ui.input(invert_resize_for_ctrl_alt_zoom).then_some(InvertedZoom { from: seen, frame });
+        let inverted = pressed.or_else(|| ui.ctx().data(|d| d.get_temp::<InvertedZoom>(invert_key)));
+        let preference = app.session.prefs().general.zoom_resizes_windows ^ inverted.is_some();
+        if let Some(pressed) = pressed {
+            ui.ctx().data_mut(|d| d.insert_temp(invert_key, pressed));
+        }
         let size = app.session.documents()[doc].doc.size;
         let doc_size = Size::new(f64::from(size.width), f64::from(size.height));
         let focused = app.session.active_index() == Some(doc);
@@ -515,6 +552,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // Fill, whose consumed request no later pass can see.
                 if records_zoom(settled, &start, &after) {
                     ui.ctx().data_mut(|d| d.insert_temp(zoom_key, (document, after.zoom)));
+                }
+                if settled && inverted.is_some_and(|inverted| inverted.ends(frame, after.zoom)) {
+                    ui.ctx().data_mut(|d| d.remove::<InvertedZoom>(invert_key));
                 }
             }
             view = after;
@@ -943,6 +983,10 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
 #[cfg(test)]
 #[path = "../zoom_fit_fill_floating_window_tests.rs"]
 mod zoom_fit_fill_floating_window_tests;
+
+#[cfg(test)]
+#[path = "../zoom_ctrl_alt_inverts_resize_tests.rs"]
+mod zoom_ctrl_alt_inverts_resize_tests;
 
 #[cfg(test)]
 mod tests {
