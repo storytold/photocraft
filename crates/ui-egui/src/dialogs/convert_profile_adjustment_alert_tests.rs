@@ -184,7 +184,7 @@ fn the_warning_shows_three_standard_actions_with_original_wording() {
     h.get_by_role_and_label(Role::Button, "OK");
     h.get_by_role_and_label(Role::Button, "Cancel");
     h.get_by_role_and_label(Role::Button, "Flatten");
-    h.get_by_label_contains("Hue/Saturation adjustment layers");
+    h.get_by_label("Changing modes will discard an adjustment layer; change mode anyway?");
 }
 
 #[test]
