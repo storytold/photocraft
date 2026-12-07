@@ -1002,6 +1002,7 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(crate::theme::Tokens::get(ui.ctx()).canvas)).show(ui, |ui| {
         let rect = ui.available_rect_before_wrap();
         let host = CanvasHost { idx: doc, window: Some(window) };
+        crate::layer_transfer::native_floating::canvas_pass(app, ui.ctx(), host);
         let mods = craft::ui::runtime::pointer::mods(ui.ctx());
         // Only the tool's sampling callbacks use this read target; hover and a gesture owned
         // by another canvas never sample here. Do not depend on raw egui button transitions:

@@ -106,6 +106,9 @@ fn layer_drag(app: &PhotocraftApp) -> Option<MoveLayerDrag> {
 /// point it grabbed.
 fn move_drag(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f64; 2]> {
     let d = layer_drag(app)?;
+    if d.native_only && ctx.viewport_id() == egui::ViewportId::ROOT {
+        return None;
+    }
     let st = app.session.active()?;
     let canvas = CanvasHost::primary(app, app.session.active_index()?).canvas_id();
     let plain = app.ui.transform.is_none()
@@ -309,5 +312,10 @@ fn ghost(ctx: &egui::Context, p: egui::Pos2, label: &str) {
     painter.galley(r.min + egui::vec2(8.0, 4.0), g, t.text);
 }
 
+pub(crate) mod native_floating;
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod native_floating_tests;
