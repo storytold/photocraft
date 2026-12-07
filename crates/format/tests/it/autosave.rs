@@ -109,13 +109,24 @@ fn repeated_autosaves_are_incremental_and_coalesced() {
 #[test]
 fn discard_removes_everything() {
     let dir = temp_dir("discard");
-    let saver = Autosaver::new(&dir, "x y/z");
-    saver.request(Arc::new(rich_doc(ColorMode::Grayscale, SampleType::U8)), 1, None, SaveOptions::default());
-    let path = saver.bundle_path();
-    assert!(path.file_name().unwrap().to_string_lossy().starts_with("x_y_z"));
+    let mut doc = Document::new("Discard", photocraft_geom::Size::new(8, 8), ColorMode::Grayscale, SampleType::U8);
+    let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+    layer.surface_mut().unwrap().write_pixel(2, 2, &[0.5, 1.0]);
+    doc.layers.push(layer);
+    let key = "x y/z";
+    save_once(&dir, key, doc.clone());
+
+    let saver = Autosaver::new(&dir, key);
+    let bundle = saver.bundle_path();
+    assert_eq!(bundle, dir.join("x_y_z.pcraft"));
+    let sidecar = bundle.with_extension("json");
+    assert!(bundle.is_dir() && sidecar.is_file(), "discard starts with a saved recovery entry");
+    doc.layers[0].surface_mut().unwrap().write_pixel(3, 2, &[0.75, 1.0]);
+    saver.request_checked(Arc::new(doc), 2, None, SaveOptions::default()).unwrap();
     saver.discard().unwrap();
     assert!(list_recovery(&dir).is_empty());
-    assert!(!path.exists());
+    assert!(!bundle.exists());
+    assert!(!sidecar.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
