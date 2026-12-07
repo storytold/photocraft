@@ -1413,7 +1413,6 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=2888bb8b5a2cce49f41f592e8cb562aec60070fa#2888bb8b5a2cce49f41f592e8cb562aec60070fa"
 dependencies = [
  "rustix 1.1.6",
- "winapi-util",
 ]
 
 [[package]]
