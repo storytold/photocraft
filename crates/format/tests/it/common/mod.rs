@@ -251,8 +251,8 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
     d.metadata.psd_resources.push((1036, "thumb".into(), blob(16, 20)));
     d.metadata.psd_global_blocks.push((*b"8BIM", *b"Patt", blob(17, 50)));
     d.global_light = GlobalLight { angle: 120.0, altitude: 30.0 };
-    d.paths.push(NamedPath { name: "Path 1".into(), path: vector_path(), psd_raw: Some(blob(18, 52)) });
-    d.paths.push(NamedPath { name: "Empty".into(), path: Path::default(), psd_raw: None });
+    d.paths.push(NamedPath { name: "Path 1".into(), path: vector_path(), psd_raw: Some(blob(18, 52)), symmetry: None });
+    d.paths.push(NamedPath { name: "Empty".into(), path: Path::default(), psd_raw: None, symmetry: None });
     let mut wp = vector_path();
     wp.fill_rule = FillRule::EvenOdd;
     d.work_path = Some(wp);
