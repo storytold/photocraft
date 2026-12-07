@@ -91,6 +91,14 @@ impl Worker {
         let key = self.running.take()?.key;
         Some((key, result))
     }
+
+    /// Cancel an obsolete preview and discard its result once it is ready.
+    pub(crate) fn cancel_and_poll(&mut self) {
+        if let Some(running) = &self.running {
+            running.job.cancel();
+        }
+        let _ = self.poll();
+    }
 }
 
 /// Stop and release previews of closed dialogs even when their canvas is no longer being drawn.
@@ -110,10 +118,7 @@ pub(crate) fn discard_closed(app: &mut crate::PhotocraftApp) {
             dialog.is_previewing() && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
         });
     if !visible {
-        if let Some(r) = &app.filter_preview_worker.running {
-            r.job.cancel();
-        }
-        let _ = app.filter_preview_worker.poll();
+        app.filter_preview_worker.cancel_and_poll();
     }
 }
 

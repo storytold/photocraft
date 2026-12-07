@@ -94,6 +94,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         return None;
     }
     if crate::adjust_preview::on_layer(app, idx) {
+        #[cfg(not(target_arch = "wasm32"))]
+        app.filter_preview_worker.cancel_and_poll();
         return None;
     }
     // The open dialog with its Preview box on, whichever family hosts it; its key is the command.
