@@ -14,37 +14,48 @@ fn read_mips(gpu: &GpuCanvas, key: u64) -> Vec<Vec<[f32; 4]>> {
     let tile = &doc.tiles[0];
     let (device, queue) = (&gpu.rs.device, &gpu.rs.queue);
     let bpp = texel_bytes(doc.format) as usize;
-    (0..tile.levels.len())
+    // Each level starts after a whole number of padded rows, so each copy offset has
+    // room for its own texels and meets the copy alignment for both canvas formats.
+    let mut size = 0;
+    let levels: Vec<_> = (0..tile.levels.len())
         .map(|level| {
             let (w, h) = ((doc.size[0] >> level).max(1), (doc.size[1] >> level).max(1));
             let row = (w as usize * bpp).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("mip_test_readback"),
-                size: (row * h as usize) as u64,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            let mut encoder = device.create_command_encoder(&Default::default());
-            encoder.copy_texture_to_buffer(
-                wgpu::TexelCopyTextureInfo { texture: &tile.texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row as u32), rows_per_image: Some(h) },
-                },
-                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            );
-            queue.submit([encoder.finish()]);
-            buffer.slice(..).map_async(wgpu::MapMode::Read, |result| result.unwrap());
-            assert!(gpu.health.wait(device, None));
-            let data = buffer.slice(..).get_mapped_range().unwrap();
-            let mut pixels = Vec::new();
-            for y in 0..h as usize {
-                for x in 0..w as usize {
-                    let offset = y * row + x * bpp;
-                    pixels.push(texel_to_f32(doc.format, &data[offset..offset + bpp]));
-                }
-            }
-            pixels
+            let offset = size;
+            size += row * h as usize;
+            (w, h, row, offset)
+        })
+        .collect();
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("mip_test_readback"),
+        size: size as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    for (level, &(w, h, row, offset)) in levels.iter().enumerate() {
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &tile.texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: offset as u64, bytes_per_row: Some(row as u32), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+    }
+    let submission = queue.submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |result| result.expect("map mip readback"));
+    assert!(gpu.health.wait_idle(device, Some(submission)));
+    let data = slice.get_mapped_range().expect("read mip snapshot");
+    levels
+        .into_iter()
+        .map(|(w, h, row, offset)| {
+            data[offset..offset + row * h as usize]
+                .chunks_exact(row)
+                .flat_map(|line| line[..w as usize * bpp].chunks_exact(bpp))
+                .map(|texel| texel_to_f32(doc.format, texel))
+                .collect()
         })
         .collect()
 }
@@ -124,40 +135,44 @@ fn canvas_textures_the_gpu_refuses_leave_it_working(gpu: &GpuCanvas) {
 }
 
 fn check_mips(gpu: &GpuCanvas) {
-    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-        // 767 × 431 is a single tile (`DEFAULT_TILE`) with odd sides down the chain (767, 383, 191, 95 and 431,
-        // 215, 107, 53), and its levels 1 and 2 are over `WHOLE_MIP_SIDE` (128), so the patch below redraws two
-        // levels by their damage (`mip_damage`) before the chain is redrawn whole: the paths 1791 × 1083 took, at
-        // a sixth of the pixels. The larger driver case stays in `partial_updates_match_a_full_rebuild_at_every_mip_level`.
-        for (w, h) in [(767, 431), (513, 1), (1, 513)] {
-            let mut full = Buffer::filled(Rect::from_xywh(0, 0, w, h), [0.25, 0.5, 0.75, 1.0]);
-            // Reusing the key also covers replacing textures after a size or depth change.
-            gpu.upload_buffer_full(1, &full, depth);
-            for (level, pixels) in read_mips(gpu, 1).iter().enumerate() {
-                for pixel in pixels {
-                    assert!((pixel[3] - 1.0).abs() < 0.001, "{depth:?} {w}x{h} mip {level}: {pixel:?}");
-                    for (actual, expected) in pixel.iter().zip([0.25, 0.5, 0.75, 1.0]) {
-                        assert!((actual - expected).abs() < 0.005, "{depth:?} {w}x{h} mip {level}: {pixel:?}");
-                    }
+    use SampleType::{F32, U8, U16};
+    // 519 is odd and still gives two damage-redrawn levels above WHOLE_MIP_SIDE
+    // (259 and 129), followed by whole levels. Both stored formats use this path
+    // on each backend, and the thin horizontal and vertical cases reach 1 × 1.
+    // U16 and F32 use the same float texture and mip pipeline for these values.
+    let depths_and_sizes: &[(SampleType, u32, u32)] = if photocraft_testkit::full_sweep() {
+        &[(U8, 767, 431), (U8, 513, 1), (U8, 1, 513), (U16, 767, 431), (U16, 513, 1), (U16, 1, 513), (F32, 767, 431), (F32, 513, 1), (F32, 1, 513)]
+    } else {
+        &[(U8, 519, 267), (U16, 519, 267), (F32, 1, 513), (U8, 513, 1)]
+    };
+    for &(depth, w, h) in depths_and_sizes {
+        let mut full = Buffer::filled(Rect::from_xywh(0, 0, w, h), [0.25, 0.5, 0.75, 1.0]);
+        // Reusing the key also covers replacing textures after a size or depth change.
+        gpu.upload_buffer_full(1, &full, depth);
+        for (level, pixels) in read_mips(gpu, 1).iter().enumerate() {
+            for pixel in pixels {
+                assert!((pixel[3] - 1.0).abs() < 0.001, "{depth:?} {w}x{h} mip {level}: {pixel:?}");
+                for (actual, expected) in pixel.iter().zip([0.25, 0.5, 0.75, 1.0]) {
+                    assert!((actual - expected).abs() < 0.005, "{depth:?} {w}x{h} mip {level}: {pixel:?}");
                 }
             }
-            let patch = Rect::from_xywh((w / 2) as i32, (h / 2) as i32, (w / 3).max(1), (h / 3).max(1));
-            let changed = Buffer::filled(patch, [1.0, 0.0, 0.0, 1.0]);
-            assert!(gpu.upload_buffer_rect(1, &changed));
-            for y in patch.y0..patch.y1 {
-                for x in patch.x0..patch.x1 {
-                    full.px[y as usize * w as usize + x as usize] = [1.0, 0.0, 0.0, 1.0];
-                }
+        }
+        let patch = Rect::from_xywh((w / 2) as i32, (h / 2) as i32, (w / 3).max(1), (h / 3).max(1));
+        let changed = Buffer::filled(patch, [1.0, 0.0, 0.0, 1.0]);
+        assert!(gpu.upload_buffer_rect(1, &changed));
+        for y in patch.y0..patch.y1 {
+            for x in patch.x0..patch.x1 {
+                full.px[y as usize * w as usize + x as usize] = [1.0, 0.0, 0.0, 1.0];
             }
-            gpu.upload_buffer_full(2, &full, depth);
-            let partial = read_mips(gpu, 1);
-            let rebuilt = read_mips(gpu, 2);
-            for (level, (actual, expected)) in partial.iter().zip(&rebuilt).enumerate() {
-                for (a, b) in actual.iter().zip(expected) {
-                    assert!((a[3] - 1.0).abs() < 0.001, "partial {depth:?} mip {level}: {a:?}");
-                    for (a, b) in a.iter().zip(b) {
-                        assert!((a - b).abs() < 0.005, "partial/full mismatch {depth:?} {w}x{h} mip {level}: {a} != {b}");
-                    }
+        }
+        gpu.upload_buffer_full(2, &full, depth);
+        let partial = read_mips(gpu, 1);
+        let rebuilt = read_mips(gpu, 2);
+        for (level, (actual, expected)) in partial.iter().zip(&rebuilt).enumerate() {
+            for (a, b) in actual.iter().zip(expected) {
+                assert!((a[3] - 1.0).abs() < 0.001, "partial {depth:?} mip {level}: {a:?}");
+                for (a, b) in a.iter().zip(b) {
+                    assert!((a - b).abs() < 0.005, "partial/full mismatch {depth:?} {w}x{h} mip {level}: {a} != {b}");
                 }
             }
         }
@@ -177,7 +192,17 @@ fn partial_updates_match_a_full_rebuild_at_every_mip_level() {
         return;
     };
     let gpu = GpuCanvas::new(&rs);
-    for (depth, w, h) in [(SampleType::U8, 255, 255), (SampleType::U8, 1024, 768), (SampleType::F32, 512, 512), (SampleType::F32, 1791, 1083)] {
+    let adapter = rs.adapter.get_info();
+    // Keep the allocation/layout sweep on physical Vulkan devices, where the
+    // scissor regression was observed, and in the full sweep. Software adapters
+    // still exercise both texture formats, whole and partial redraws, and both dabs.
+    let sizes: &[(SampleType, u32, u32)] =
+        if photocraft_testkit::full_sweep() || (adapter.backend == wgpu::Backend::Vulkan && adapter.device_type != wgpu::DeviceType::Cpu) {
+            &[(SampleType::U8, 255, 255), (SampleType::U8, 1024, 768), (SampleType::F32, 512, 512), (SampleType::F32, 1791, 1083)]
+        } else {
+            &[(SampleType::U8, 255, 255), (SampleType::F32, 519, 267)]
+        };
+    for &(depth, w, h) in sizes {
         let mut full = Buffer::filled(Rect::from_xywh(0, 0, w, h), [0.0; 4]);
         for (i, px) in full.px.iter_mut().enumerate() {
             let (x, y) = (i as u32 % w, i as u32 / w);
@@ -232,8 +257,9 @@ fn background_compositor_switch_preserves_pixels(gpu: &GpuCanvas) {
     }
     let second = gpu.refresh(key, &doc, Some(damage), None);
     assert_eq!(second.kind, "gpu-rect", "{:?}", second.fallback);
-    let actual = read_mips(gpu, key).remove(0);
+    let (_, _, actual) = gpu.read_texels(key).expect("read updated canvas");
     let expected = photocraft_compose::render(&doc, doc.bounds());
+    assert_eq!(actual.len(), expected.px.len());
     for (got, want) in actual.iter().zip(expected.px.iter()) {
         for (g, w) in got.iter().zip(want.iter()) {
             assert!((g - w).abs() < 0.02, "{got:?} != {want:?}");

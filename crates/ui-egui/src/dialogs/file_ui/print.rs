@@ -1,7 +1,9 @@
 use craft::behavior::EditEvent;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, NumberUnit, Param, ParamKind};
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
 use craft_print::ui::{Destination, Duplex, HostedPrint, PrintAnswer, PrintFinish, PrintMarks, PrintSection, PrintSheet, Printer, Settings, State};
 use serde_json::{Map, Value, json};
@@ -146,7 +148,17 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
         }
     }
     write_settings(&mut fields, &state.settings);
-    let sections = sections(&fields);
+    let document_profile = app.session.active().map(|state| {
+        let doc = &state.doc;
+        if doc.icc_profile.is_some() {
+            Label::from(crate::panels::chrome_ui::profile_name(doc))
+        } else if doc.mode == photocraft_doc::ColorMode::Lab {
+            Label::from(tl!("Lab Color"))
+        } else {
+            Label::from(tl!(crate::canvas::mode_label(doc)))
+        }
+    });
+    let sections = sections(&fields, document_profile);
     app.framework.dialogs.open(HostedPrint::new(state, fields, sections).json_form(|fields, listing| {
         if fields.text("paper") == Some("custom") {
             listing.insert("paper".into(), print_params(fields)["paper"].clone());
@@ -157,7 +169,7 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
 /// The dialog's sections under the printer panel, as rows over today's `file.print` keys.
 /// Lengths are shown in the unit `file.print` keeps them in: positions in inches, the custom paper
 /// in points.
-pub(super) fn sections(fields: &DialogFields) -> Vec<PrintSection> {
+fn sections(fields: &DialogFields, document_profile: Option<Label>) -> Vec<PrintSection> {
     let choice = |options: &[(&str, &'static str)], default: &str| {
         ParamKind::choice(options.iter().map(|(k, l)| ((*k).to_string(), (*l).into())).collect(), Some(default.to_string()))
     };
@@ -210,43 +222,68 @@ pub(super) fn sections(fields: &DialogFields) -> Vec<PrintSection> {
     let position = |key: &str, label: &'static str| {
         Param::number_in_units(key, label, 0.0, 0.1, 2, "units", lengths(1.0)).bounds(Some(-limit), Some(limit)).enabled_when("center", FieldValue::Bool(false))
     };
-    let on = |key: &str| (key.to_string(), FieldValue::Text("photocraftManages".into()));
-    let (on_key, on_value) = on("colorHandling");
+    let printer_manages = "printerManages";
+    let photocraft_manages = "photocraftManages";
+    let managed = |row: Param| row.visible_when_in("colorHandling", [printer_manages, photocraft_manages]);
+    let warning = |key, text: Label, handling| Param::read_only_text(key, text.clone(), text).full_width().visible_when("colorHandling", handling);
+    let has_document = document_profile.is_some();
     let mark = |key: &str, label: &'static str| Param::new(key, label, ParamKind::bool(false));
 
     vec![
         PrintSection::new(
             tl!("Color Management"),
             vec![
+                warning(
+                    "enablePrinterColorManagement",
+                    tl!("Remember to enable the printer's color management in the print settings dialog box.").into(),
+                    printer_manages,
+                ),
+                warning(
+                    "disablePrinterColorManagement",
+                    tl!("Remember to disable the printer's color management in the print settings dialog box.").into(),
+                    photocraft_manages,
+                ),
+                managed(Param::read_only_text("documentProfile", tl!("Document Profile"), document_profile.unwrap_or_default()).shown(has_document)),
                 Param::new(
                     "colorHandling",
-                    tl!("Color Management"),
+                    tl!("Color Handling"),
                     choice(
                         &[
-                            ("printerManages", tl!("Printer Manages Colors")),
-                            ("photocraftManages", tl!("PhotoCraft Manages Colors")),
+                            (printer_manages, tl!("Printer Manages Colors")),
+                            (photocraft_manages, tl!("PhotoCraft Manages Colors")),
                             ("noColorManagement", tl!("No Color Management")),
                         ],
-                        "printerManages",
+                        printer_manages,
                     ),
                 ),
-                Param::new("printerProfile", tl!("Profile"), ParamKind::choice(profiles, Some("coated-cmyk".into())))
-                    .visible_when(on_key.clone(), on_value.clone()),
-                Param::new(
-                    "intent",
-                    tl!("Mode"),
-                    choice(
-                        &[
-                            ("perceptual", tl!("Perceptual")),
-                            ("relative", tl!("Relative Colorimetric")),
-                            ("saturation", tl!("Saturation")),
-                            ("absolute", tl!("Absolute Colorimetric")),
-                        ],
-                        "relative",
-                    ),
-                )
-                .visible_when(on_key.clone(), on_value.clone()),
-                Param::new("bpc", tl!("Black Point Compensation"), ParamKind::bool(true)).visible_when(on_key, on_value),
+                managed(
+                    Param::new("printerProfile", tl!("Printer Profile"), ParamKind::choice(profiles, Some("coated-cmyk".into())))
+                        .enabled_when("colorHandling", photocraft_manages),
+                ),
+                managed(
+                    Param::new(
+                        "intent",
+                        tl!("Rendering Intent"),
+                        choice(
+                            &[
+                                ("perceptual", tl!("Perceptual")),
+                                ("relative", tl!("Relative Colorimetric")),
+                                ("saturation", tl!("Saturation")),
+                                ("absolute", tl!("Absolute Colorimetric")),
+                            ],
+                            "relative",
+                        ),
+                    )
+                    .enabled_when("colorHandling", photocraft_manages),
+                ),
+                // Printer-managed color always displays an unchecked box without touching the stored setting.
+                Param::custom("printerManagedBpc", Label::Empty, |ui, _, _| {
+                    Checkbox::new(Bind::given(false)).label(tl!("Black Point Compensation")).enabled(false).show(ui).response().clone()
+                })
+                .full_width()
+                .disabled()
+                .visible_when("colorHandling", printer_manages),
+                Param::new("bpc", tl!("Black Point Compensation"), ParamKind::bool(true)).visible_when("colorHandling", photocraft_manages),
             ],
         ),
         PrintSection::new(
@@ -270,7 +307,7 @@ pub(super) fn sections(fields: &DialogFields) -> Vec<PrintSection> {
                 position("top", tl!("Top")),
                 position("left", tl!("Left")),
                 Param::new("scaleToFit", tl!("Scale to Fit Media"), ParamKind::bool(false)),
-                Param::new("scale", tl!("Scale (%)"), ParamKind::number(Some(1.0), Some(1000.0), 100.0, 1.0, 2))
+                Param::new("scale", tl!("Scale (%)"), ParamKind::number(Some(0.01), Some(1500.0), 100.0, 1.0, 2))
                     .enabled_when("scaleToFit", FieldValue::Bool(false)),
             ],
         ),
@@ -291,6 +328,10 @@ pub(super) fn sections(fields: &DialogFields) -> Vec<PrintSection> {
         ),
     ]
 }
+
+#[cfg(test)]
+#[path = "../../../tests/it/print_color_section_layout.rs"]
+mod print_color_section_layout;
 
 /// The system's printers, as the engine lists them without waiting: the driver list where the
 /// driver API answers (Windows), else the spooler's.
@@ -567,10 +608,22 @@ pub(super) fn print_params(f: &DialogFields) -> Value {
     Value::Object(p)
 }
 
+/// The label's text with Labels on: the title of the document being printed (the active one), as its tab shows it at
+/// its view's zoom (#14142). `None` with Labels off or without a view; `file.print` then names the document itself.
+pub(super) fn label_title(app: &PhotocraftApp, f: &DialogFields) -> Option<String> {
+    let i = app.session.active_index().filter(|_| f.bool("labels") == Some(true))?;
+    let view = app.ui.views.get(i)?;
+    Some(crate::canvas::tabs::tab_title_at(app, i, view.zoom * 100.0))
+}
+
 /// Submits the dialog parameters to `file.print`, propagating command errors unchanged.
 /// Updates the status for completed results only; pending jobs report completion later.
 pub(super) fn print_confirm(app: &mut PhotocraftApp, f: &DialogFields) -> Result<Value, String> {
-    let r = app.run("file.print", print_params(f))?;
+    let mut params = print_params(f);
+    if let Some(title) = label_title(app, f) {
+        params["labelText"] = json!(title);
+    }
+    let r = app.run("file.print", params)?;
     if r["pending"] != json!(true) {
         print_status(app, &r);
     }

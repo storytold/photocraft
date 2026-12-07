@@ -146,6 +146,8 @@ fn dissolve_paints_a_share_of_pixels_in_the_full_table_colour() {
 
 #[test]
 fn other_contents_and_blend_modes_stay_inside_the_table() {
+    // The blend modes and contents that would mix towards colours outside the table are refused in Indexed Color
+    // (#17476), so they leave the pixels as they were.
     for params in [
         // Red screened over blue is magenta, which the table lacks.
         json!({"contents": "foreground", "mode": "screen"}),
@@ -155,9 +157,11 @@ fn other_contents_and_blend_modes_stay_inside_the_table() {
     ] {
         let mut s = indexed();
         let palette = table(&s);
-        s.execute(CMD, params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
-        let off: Vec<[u8; 3]> = pixels(&s).into_iter().map(|(_, c)| c).filter(|c| !palette.contains(c)).collect();
-        assert!(off.is_empty(), "{params}: {} pixels outside the table, e.g. {:?}", off.len(), off.first());
+        let before = pixels(&s);
+        assert!(s.execute(CMD, params.clone()).is_err(), "{params}: refused in Indexed Color");
+        let after = pixels(&s);
+        assert!(after.iter().all(|(_, c)| palette.contains(c)), "{params}: every pixel stays in the table");
+        assert_eq!(after, before, "{params}: nothing changed");
     }
 }
 

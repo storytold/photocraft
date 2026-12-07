@@ -2,6 +2,7 @@ use std::io::Write;
 use std::path::Path;
 
 use photocraft_automation::{Headless, files};
+use photocraft_codecs::{FidelityWarning, Format, from_extension};
 use serde_json::{Value, json};
 
 use photocraft_engine::{photo_cmds, type_extra_cmds::missing_font_warnings};
@@ -173,6 +174,13 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
         if let Some(message) = failure {
             return Err(CliError::NestedFailure { id, message });
         }
+        if id == "file.automate.photomerge"
+            && let Some(failed) = r.get("failed").and_then(Value::as_array)
+        {
+            for source in failed.iter().filter_map(Value::as_str) {
+                let _ = writeln!(err, "warning: Photomerge could not align {source:?}");
+            }
+        }
         let new_warnings: Vec<String> =
             h.session.active().map(|st| missing_font_warnings(&st.doc)).unwrap_or_default().into_iter().filter(|w| reported_fonts.insert(w.clone())).collect();
         warn_all(err, &new_warnings);
@@ -192,15 +200,21 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
         h.session.active().map(|st| missing_font_warnings(&st.doc)).unwrap_or_default().into_iter().filter(|w| reported_fonts.insert(w.clone())).collect();
     warn_all(err, &remaining);
     if let Some(o) = a.out.as_deref() {
-        let saved = h.save(None, Some(o), a.export.format.as_deref(), &opts);
+        let format = a.export.format.as_deref();
+        let saved = h.save(None, Some(o), format, &opts);
         // Report GPU diagnostics even when the export fails: the fallback reason is queued
         // during the failed export and would otherwise be lost on the error path.
         let failed_diags: Vec<String> = h.drain_diagnostics().into_iter().filter(|w| reported_fonts.insert(w.clone())).collect();
         warn_all(err, &failed_diags);
         let r = saved?;
-        let ws: Vec<String> = serde_json::from_value(r["warnings"].clone()).unwrap_or_default();
-        let ws: Vec<String> = ws.into_iter().filter(|w| reported_fonts.insert(w.clone())).collect();
-        warn_all(err, &ws);
+        let mut ws: Vec<String> = serde_json::from_value(r["warnings"].clone()).unwrap_or_default();
+        // Choosing JPEG already implies lossy compression. Keep specific export losses.
+        let selected = format.or_else(|| o.extension().and_then(|ext| ext.to_str())).and_then(from_extension);
+        if selected == Some(Format::Jpeg) {
+            let notice = FidelityWarning::LossyCompression.to_string();
+            ws.retain(|w| w != &notice);
+        }
+        warn_dedup(err, &ws, &mut reported_fonts);
     }
     let diags = h.drain_diagnostics();
     let diags: Vec<String> = diags.into_iter().filter(|w| reported_fonts.insert(w.clone())).collect();
