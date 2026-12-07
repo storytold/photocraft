@@ -66,6 +66,7 @@ impl PhotocraftApp {
             committed_stroke: None,
             retouch_from_live: false,
             trail: None,
+            selection_brush_preview: None,
             remove_pending: Vec::new(),
             remove_pending_target: None,
             remove_trail: None,
@@ -285,6 +286,9 @@ impl eframe::App for PhotocraftApp {
         if let Err(err) = tool_memory::save_on_exit(self) {
             log::warn!("Preferences: could not save the final tool state: {err}");
         }
+        // The window placements the frames write on a thread of their own, and the last one the write interval held
+        // back, reach the file before the process ends (#20682).
+        craft::ui::runtime::windows::finish_placement_writes(&self.ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.close_control();
         if let Some(at_exit) = self.services.at_exit.take() {

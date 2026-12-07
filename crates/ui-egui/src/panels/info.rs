@@ -298,6 +298,7 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     } else {
         InfoPanel::new(tl!("Info"), &readings).show(ui);
     }
+    tool_hint(app, ui, readings.document.is_some());
 }
 
 /// A name and its value, or `None` for a dash — same cell shape as craft's Info panel.
@@ -391,6 +392,63 @@ fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout:
         }
     });
 }
+
+fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
+    use craft::ui::contract::{Politeness, Show as _, announce};
+    use craft::ui::display::{Divider, Text};
+    use craft::ui::runtime::pointer;
+
+    let [first, second] = match app.ui.tool {
+        _ if !has_document => [None, None],
+        crate::state::Tool::Brush if pointer::mods(ui.ctx()).is_none() => {
+            let hint = if cfg!(target_os = "macos") {
+                tl!("Drag to paint with the foreground color. Shift, Option and Command change the brush options.")
+            } else {
+                tl!("Drag to paint with the foreground color. Shift, Alt and Ctrl change the brush options.")
+            };
+            [Some(hint), None]
+        }
+        crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
+        crate::state::Tool::MagneticLasso => {
+            let outline_open = app.canvas_tools.selection.magnetic.outline().is_some();
+            crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx()), outline_open)
+        }
+        _ => [None, None],
+    };
+
+    if !ui.is_sizing_pass() {
+        let key = ui.scope_id().with("info-tool-hint");
+        let previous = ui.ctx().data_mut(|data| {
+            let previous = data.get_temp::<Option<&'static str>>(key).flatten();
+            data.insert_temp(key, first);
+            previous
+        });
+        if let Some(first) = first.filter(|hint| Some(*hint) != previous) {
+            let message = second.map_or_else(|| first.to_owned(), |line| format!("{first} {line}"));
+            announce(ui.ctx(), message, Politeness::Polite);
+        }
+    }
+
+    if let Some(first) = first {
+        Divider::horizontal().show(ui);
+        Text::new(first).show(ui);
+        if let Some(second) = second {
+            Text::new(second).show(ui);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../info_tool_hint_tests.rs"]
+mod info_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_brush_tool_hint_tests.rs"]
+mod info_brush_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_panel_magnetic_lasso_hint_tests.rs"]
+mod info_panel_magnetic_lasso_hint_tests;
 
 /// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK) they were
 /// composited for.
