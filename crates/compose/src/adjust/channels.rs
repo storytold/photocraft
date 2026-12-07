@@ -24,10 +24,12 @@ pub(super) fn legacy_brightness_contrast(brightness: f32, contrast: f32) -> impl
 /// the mean luma of the pixels being adjusted. Contrast 100 is a threshold at the pivot, with
 /// brightness added first; below it the curve is [`legacy_brightness_contrast_at`].
 pub(super) fn legacy_brightness_contrast_pivoted(brightness: f32, contrast: f32, pivot: f32) -> impl Fn(f32) -> f32 {
-    let b = brightness / 255.0;
     let threshold = contrast >= 100.0;
     let curve = legacy_brightness_contrast_at(brightness, contrast, pivot);
-    move |v: f32| if threshold { if v + b >= pivot { 1.0 } else { 0.0 } } else { curve(v) }
+    // The threshold compares whole levels: the same level on both sides is white, whatever
+    // rounding the division by 255 left on each.
+    let pivot_level = (pivot * 255.0).round();
+    move |v: f32| if threshold { if (v * 255.0).round() + brightness >= pivot_level { 1.0 } else { 0.0 } } else { curve(v) }
 }
 
 /// [`legacy_brightness_contrast`] with contrast pivoting at `pivot`.

@@ -250,6 +250,15 @@ pub(crate) fn targets_channel(app: &PhotocraftApp, idx: usize, kind: &str, param
         || !app.with_mask_target(&format!("image.adjustments.{kind}"), Value::Null).is_null()
 }
 
+/// Whether the command applies Brightness/Contrast `kind` with `params` about the mean luma of
+/// `target`'s pixels, as Use Legacy does on an 8-bit RGB layer of an RGB document.
+fn pivots_at_mean_luma(doc: &Document, target: LayerId, kind: &str, params: &Value) -> bool {
+    let legacy = params.get("legacy").and_then(Value::as_bool) == Some(true);
+    let Some(LayerContent::Raster(s)) = doc.layer(target).map(|l| &l.content) else { return false };
+    let f = s.format();
+    kind == "brightnessContrast" && legacy && doc.mode == ColorMode::Rgb && f.mode == ColorMode::Rgb && f.sample == photocraft_color::SampleType::U8
+}
+
 /// Whether the layer path can draw `doc` cheaply on this app's canvas.
 fn cheap(app: &PhotocraftApp, doc: &Document) -> bool {
     match &app.gpu {
@@ -276,7 +285,9 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
     let (doc_id, revision, target) = (st.doc.id, st.revision, st.active_layer?);
     // Commands that target a channel (Channels panel / Quick Mask) or a layer mask keep the proxy
     // preview.
-    let channel_target = targets_channel(app, idx, &kind, &params);
+    // Legacy Brightness/Contrast on 8-bit RGB pivots at the mean luma of the pixels (#14346), which
+    // the layer's fixed pivot can't draw: it keeps the proxy too.
+    let channel_target = targets_channel(app, idx, &kind, &params) || pivots_at_mean_luma(&st.doc, target, &kind, &params);
     let session = PreviewSession::new(doc_id.0, revision, target.0).and(u64::from(channel_target));
     let h = settings_hash(&[kind.as_bytes(), params.to_string().as_bytes(), &[u8::from(preview)]]);
     if let Some(p) = &app.adjust_preview

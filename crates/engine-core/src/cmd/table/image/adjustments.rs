@@ -7,7 +7,11 @@ pub fn specs() -> Vec<CommandSpec> {
     // Levels/Curves channel keys follow the document: red/green/blue (RGB), gray (Grayscale),
     // cyan/magenta/yellow/black (CMYK), lightness/a/b (Lab); see `adjust_params`.
     const ADJ: &[(&str, &str, &str)] = &[
-        ("brightnessContrast", "Brightness/Contrast…", r##"{"brightness":-150..150=0,"contrast":-50..100=0,"legacy":bool=false}"##),
+        (
+            "brightnessContrast",
+            "Brightness/Contrast…",
+            r##"{"brightness":-150..150=0,"contrast":-50..100=0,"legacy":bool=false} (Use Legacy widens contrast to -100..100 and pivots it at the mean luma of the adjusted pixels: 100 is a threshold there, -100 a flat fill with it)"##,
+        ),
         (
             "levels",
             "Levels…",

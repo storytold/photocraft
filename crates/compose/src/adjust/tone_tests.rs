@@ -955,3 +955,24 @@ fn other_modes_and_adjustments_keep_the_screen_colour_path() {
     }
     assert!(t.px[0][1] == 2.0);
 }
+
+/// Contrast 100 with Use Legacy is a threshold in whole levels: a pixel that reaches the pivot
+/// after brightness is white, one level short of it is black, for every level and brightness
+/// (the f32 values divided by 255 round differently on the two sides of the comparison).
+#[test]
+fn legacy_contrast_100_threshold_compares_whole_levels() {
+    let white_at = |v: u32, b: i32, p: u32| {
+        let mut buf = Buffer::filled(crate::Rect::new(0, 0, 1, 1), [v as f32 / 255.0, v as f32 / 255.0, v as f32 / 255.0, 1.0]);
+        apply_legacy_brightness_contrast_pivoted(&mut buf, b as f32, 100.0, p as f32 / 255.0);
+        buf.px[0][0] > 0.5
+    };
+    for p in 1..=255u32 {
+        for b in -150..=150i32 {
+            let v = p as i32 - b;
+            if (1..=255).contains(&v) {
+                assert!(white_at(v as u32, b, p), "level {v} + {b} reaches pivot {p}");
+                assert!(!white_at(v as u32 - 1, b, p), "level {} + {b} is short of pivot {p}", v - 1);
+            }
+        }
+    }
+}

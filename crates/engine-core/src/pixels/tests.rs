@@ -543,3 +543,38 @@ fn remap_surface_of_distant_tiles_does_not_densify_the_gap() {
     assert_eq!(out.pixel(499_999, 3), from_rgba(&fmt, a));
     assert_eq!(out.pixel(-500_001, 9), from_rgba(&fmt, b));
 }
+
+fn legacy_bc(contrast: f32) -> Adjustment {
+    Adjustment::BrightnessContrast { brightness: 0.0, contrast, legacy: true }
+}
+
+#[test]
+fn legacy_pivot_weights_each_pixel_by_its_selection_coverage() {
+    // Left half white under a quarter-covered selection, right half black fully covered.
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(0, 0, 10, 10), &[1.0, 1.0, 1.0, 1.0]);
+    s.fill_rect(Rect::new(10, 0, 20, 10), &[0.0, 0.0, 0.0, 1.0]);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(0, 0, 10, 10), &[0.25]);
+    sel.fill_rect(Rect::new(10, 0, 20, 10), &[1.0]);
+    let adj = legacy_bc(-100.0);
+    let weighted = legacy_contrast_pivot(&s, &adj, Some(&sel), ColorMode::Rgb).unwrap() * 255.0;
+    // 255 * 0.25 / 1.25 = 51; counting every covered pixel equally would give 128.
+    assert!((weighted - 51.0).abs() < 1.0, "{weighted}");
+}
+
+#[test]
+fn legacy_pivot_over_budget_uses_the_stored_tiles_it_adjusts() {
+    // Two stored tiles far apart: the grid between them is past the unstored budget, so only
+    // stored tiles are adjusted, and the pivot must come from the same tiles (not fall back).
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.write_pixel(0, 0, &[1.0, 1.0, 1.0, 1.0]);
+    s.write_pixel(1, 0, &[1.0, 1.0, 1.0, 1.0]);
+    s.write_pixel(30000, 30000, &[0.0, 0.0, 0.0, 1.0]);
+    let adj = legacy_bc(-100.0);
+    let pivot = legacy_contrast_pivot(&s, &adj, None, ColorMode::Rgb).expect("pivot over the stored tiles");
+    assert!((pivot * 255.0 - 170.0).abs() < 1.0, "{pivot}");
+    let mut out = s.clone();
+    adjust_surface_pivoted(&mut out, &adj, None, ColorMode::Rgb, Some(pivot)).unwrap();
+    assert!((out.rgba(0, 0)[0] - pivot).abs() < 0.01, "{:?}", out.rgba(0, 0));
+}

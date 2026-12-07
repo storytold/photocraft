@@ -164,3 +164,17 @@ fn contrast_below_minus_50_needs_the_legacy_mode() {
     assert!(s.execute(BC, json!({"contrast": -101, "legacy": true})).is_err());
     assert!(s.execute(BC, json!({"contrast": -100, "legacy": true})).is_ok());
 }
+
+#[test]
+fn smart_filter_pivots_at_the_mean_luma_like_the_raster_command() {
+    // Red and black halves: the pivot is 38, not the fixed 128.
+    let mut s = half_black([1.0, 0.0, 0.0]);
+    let st = s.active().unwrap();
+    let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone();
+    let p = json!({"brightness": 0, "contrast": -100, "legacy": true});
+    let out = crate::adjust_cmds::adjust_as_filter("brightnessContrast", &p, &surf, None).unwrap().unwrap();
+    let got = [0, 1, 2].map(|c| (out.rgba(2, 2)[c] * 255.0).round() as i32);
+    near(got, 38);
+    bc(&mut s, 0, -100);
+    near(level(&s, 2, 2), 38);
+}
