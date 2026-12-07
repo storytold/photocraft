@@ -7,6 +7,9 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
+#[path = "group_warp_menu_greyed_tests.rs"]
+mod group_warp_menu_greyed_tests;
+
 const SPLITS: [&str; 3] = ["edit.transform.splitWarpCrosswise", "edit.transform.splitWarpHorizontally", "edit.transform.splitWarpVertically"];
 const REMOVE: &str = "edit.transform.removeWarpSplit";
 

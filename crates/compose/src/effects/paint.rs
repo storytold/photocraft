@@ -109,9 +109,9 @@ fn softer_edge_floor(size: f32) -> f32 {
 /// rounded down to a table entry for both techniques); the coverage where it reaches 1 is per
 /// technique:
 ///
-/// - Precise: the falloff is linear in distance, so the edge is the distance left to the reach's
-///   end: the last pixel steps down by how far inside the reach its centre is (one soft pixel,
-///   as Photoshop's flat-contour band).
+/// - Precise: a fixed coverage, [`PRECISE_FULL_COVERAGE`]. The falloff is linear in distance, so
+///   at Spread 0 the band fades over its last `0.24 · (size + 1)` px: about one soft pixel at
+///   Size 4, two to three at Size 10, as Photoshop's flat-contour band.
 /// - Softer: coverage is a tent blur, and the same coverage means a different distance for a
 ///   straight edge and a single pixel, so no coverage-only model gives the distance. The edge
 ///   reaches 1 at the coverage one opaque pixel gives one pixel inside its reach along a row
@@ -122,7 +122,7 @@ fn softer_edge_floor(size: f32) -> f32 {
 /// So:
 ///
 /// - coverage 0 always paints 0, for any contour (nothing beyond the reach);
-/// - a high contour is solid up to the last pixel of the reach, which steps down;
+/// - a high contour is solid up to the outer pixels of the reach, which step down;
 /// - it never paints less than the Linear contour would, so a contour that already follows or
 ///   stays under the falloff (Linear, or a custom curve with `contour(0) = 0` rising no faster
 ///   than the reach edge) is unchanged. The reach does not depend on Range: Range stretches the
@@ -151,6 +151,14 @@ pub fn glow_paint_lut(g: &Glow, inner: bool) -> Option<Vec<f32>> {
     )
 }
 
+/// The Precise coverage at which a high contour's reach edge paints in full (#15006), whatever
+/// the Size: with `v = ½·(1 − (d − solid) / soft)`, Photoshop paints `v / 0.12`. Measured at
+/// Range 50 %, Spread 0: Size 4 at 4 px out (a pixel-aligned edge) 213 of 255 and at √18 px (a
+/// corner's diagonal) 161; Size 10, #11361's ellipse row `153, 120, 92` (this gives
+/// `155, 123, 92`). Other Ranges and Spreads are unmeasured. Tying the knee to the distance
+/// instead (`1 / (2·soft)`, the reach's last pixel) left the pixel at Size px out solid.
+const PRECISE_FULL_COVERAGE: f32 = 0.12;
+
 /// Entries in a glow's transfer table: the GPU's `compose.wgsl` `lut` reads 4096, linearly
 /// interpolated, as the CPU's [`lut_at`] does.
 const GLOW_LUT_LEN: usize = 4096;
@@ -170,16 +178,11 @@ fn glow_reach_edge(per_coverage: f32, v: f32) -> f32 {
 /// coverage rounded down to a whole table step (at least one), so the knee lands on a table entry
 /// and the table interpolates the edge exactly (rounding down only widens what paints in full).
 ///
-/// - Precise: `v = ½·(1 − (d − solid) / soft)`, which reaches 0 at `d = size + 1` (centre to
-///   centre), so the distance left to the reach's end is `size + 1 − d = 2·soft·v`: full at
-///   `v = 1 / (2·soft)`.
+/// - Precise: full at [`PRECISE_FULL_COVERAGE`].
 /// - Softer: full at [`softer_full_coverage`].
 fn glow_edge_per_coverage(g: &Glow) -> f32 {
     let full = match g.technique {
-        GlowTechnique::Precise => {
-            let solid = g.size * g.spread;
-            0.5 / (g.size + 1.0 - solid).max(1e-3)
-        }
+        GlowTechnique::Precise => PRECISE_FULL_COVERAGE,
         GlowTechnique::Softer => softer_full_coverage(spread_split(g.size, g.spread).1),
     };
     let steps = (GLOW_LUT_LEN - 1) as f32;
@@ -403,7 +406,8 @@ pub fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, o
     // shape-fx2 2.8 → 1.1/255, gradient-fill.psd 1.9 → 0.5/255).
     let corner = 0.5 * (c - s);
     let mut t = match style {
-        GradientStyle::Linear => (along - corner) / chord + 0.5,
+        // Shape Burst follows a stroke's outline ([`shape_burst_t`]); anywhere else it reads as Linear.
+        GradientStyle::Linear | GradientStyle::ShapeBurst => (along - corner) / chord + 0.5,
         GradientStyle::Reflected => ((along - corner) / (chord / 2.0)).abs(),
         GradientStyle::Radial => (dx * dx + dy * dy).sqrt() / (len / 2.0),
         GradientStyle::Diamond => (along.abs() + across.abs()) / (len / 2.0),
@@ -412,6 +416,78 @@ pub fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, o
     };
     t = t.clamp(0.0, 1.0);
     if reverse { 1.0 - t } else { t }
+}
+
+/// Shape Burst's gradient position against the distance `e` from a stroke's outer border, as
+/// (`e` / stroke width, `t` in 1/255): measured with a black-to-white 20 px stroke on a
+/// 150 px-tall layer, in the flattened image over the 128 grey Background (#14999). Outside and
+/// Inside strokes share the first table (tops 0 6 27 53 79 106 136 168 200 230 outside, 0 6 26 51
+/// 78 105 134 167 199 229 inside, at 2 px steps); the gradient is slower than a straight ramp
+/// near the outer border and a little faster after the middle.
+const BURST_RUN: [(f32, f32); 20] = [
+    (0.5, 0.0),
+    (1.5, 2.0),
+    (2.5, 6.0),
+    (3.5, 16.0),
+    (4.5, 27.0),
+    (5.5, 39.0),
+    (6.5, 53.0),
+    (7.5, 66.0),
+    (8.5, 79.0),
+    (9.5, 93.0),
+    (10.5, 106.0),
+    (11.5, 121.0),
+    (12.5, 136.0),
+    (13.5, 152.0),
+    (14.5, 168.0),
+    (15.5, 184.0),
+    (16.5, 200.0),
+    (17.5, 215.0),
+    (18.5, 230.0),
+    (19.5, 243.0),
+];
+
+/// The Center position's half: each side runs from its own outer border (the stroke's outer
+/// border outside the layer, the inner border inside it) to the layer edge, and ends near a third
+/// of the gradient there (86 at 9.5 px of a 20 px stroke, both sides).
+const BURST_CENTER: [(f32, f32); 10] =
+    [(0.5, 0.0), (1.5, 1.0), (2.5, 5.0), (3.5, 14.0), (4.5, 24.0), (5.5, 36.0), (6.5, 48.0), (7.5, 60.0), (8.5, 74.0), (9.5, 86.0)];
+
+/// Gradient position `t` (`0..=1`) of a Shape Burst stroke `e` px from its outer border (for a
+/// Center stroke, from the nearer of its two borders), in a stroke `width` px wide. The measured
+/// 20 px profile scales with the width; other widths are not measured. A border pixel reads 0.
+pub fn shape_burst_t(e: f32, width: f32, center: bool) -> f32 {
+    let (table, unit): (&[(f32, f32)], f32) = if center { (&BURST_CENTER, 20.0) } else { (&BURST_RUN, 20.0) };
+    let at = (e / width.max(1e-3) * unit).clamp(0.0, f32::MAX);
+    let t = match table.iter().position(|&(x, _)| x >= at) {
+        Some(0) => table[0].1,
+        Some(i) => {
+            let ((x0, y0), (x1, y1)) = (table[i - 1], table[i]);
+            y0 + (y1 - y0) * (at - x0) / (x1 - x0)
+        }
+        // Past the last measured pixel: carry on at the last slope.
+        None => {
+            let ((x0, y0), (x1, y1)) = (table[table.len() - 2], table[table.len() - 1]);
+            y1 + (y1 - y0) * (at - x1) / (x1 - x0)
+        }
+    };
+    (t / 255.0).clamp(0.0, 1.0)
+}
+
+/// Paints gradient `g` through coverage `m` with per-pixel positions `t` (row-major over `m`),
+/// reversed if the gradient is.
+pub(super) fn paint_burst(dst: &mut Buffer, m: &Map, g: &Gradient, t: &[f32], blend: BlendMode, opacity: f32) {
+    let prepared = PreparedGradient::new(g);
+    paint(
+        dst,
+        m,
+        |i| {
+            let t = t.get(i).copied().unwrap_or(0.0);
+            prepared.sample(if g.reverse { 1.0 - t } else { t })
+        },
+        blend,
+        opacity,
+    );
 }
 
 /// Samples colour and opacity stops at `t`.
@@ -574,7 +650,17 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
         GlowTechnique::Softer => {
             let (r, bw) = spread_split(g.size, g.spread);
             let mut m = dilate(&src, r);
-            blur(&mut m, bw);
+            if !inner && g.size == 1.0 && g.spread == 0.0 {
+                // #14950: a Size 1 outer glow with Spread 0. At that width the box blur is the
+                // identity (`box_width` floors it at 1 px), so the glow stays the hard layer alpha
+                // and no coverage ever reaches past the edge. The reference application puts half a
+                // glow on the first pixel outside every edge: `SIZE_ONE_TAPS`, whose ¼ coverage the
+                // Range 50 % LUT doubles to ½. Inner glows (#14924) and a spread or choked Size 1
+                // keep today's map.
+                size_one_blur(&mut m);
+            } else {
+                blur(&mut m, bw);
+            }
             m
         }
     };
@@ -582,7 +668,13 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
     if inner && g.source == GlowSource::Center {
         m = m.map(|v| 1.0 - v);
     }
-    noise(&mut m, g.noise, origin.0, origin.1);
+    // #14926: an Inner Glow scatters harder at mid Noise than the shared law gives (measured
+    // band: Noise 50 leaves 343 of 1620 px without glow, Noise 100 490). The square root keeps
+    // Noise 0 and Noise 100 where they are and lifts Noise 50 to the law's 0.71 (about 340 px).
+    // Only the measured Softer, Edge-sourced case; Centre and Precise keep the shared law.
+    let measured = inner && g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge;
+    let amount = if measured && g.noise > 0.0 { g.noise.sqrt() } else { g.noise };
+    noise(&mut m, amount, origin.0, origin.1);
     if inner {
         for (v, a) in m.v.iter_mut().zip(&shape.v) {
             *v *= a;
