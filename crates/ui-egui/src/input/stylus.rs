@@ -8,8 +8,9 @@
 //!   `egui::Event::Touch { force }` alongside the emulated pointer. The runtime's pen source reads
 //!   it and gives each pointer move its [`PointerSample`]. winit drops the pen's tilt and
 //!   rotation, so those stay 0, and reports pressure 0 (a tap lighter than the pen's first
-//!   pressure level) as no force, which the pen source reads as pressure 0 once it knows a pen is
-//!   in use. The desktop app's pointer message hook
+//!   pressure level, a stroke's last moves as the pen lifts) as no force, which the runtime reads
+//!   as pressure 0 at a pen's press and as the contact's last force after it (#21432), never as a
+//!   mouse's full pressure. The desktop app's pointer message hook
 //!   (`photocraft-tablet`) reports which end of the pen is in use through `Services::pen_end`.
 //! - **Web**: eframe forwards touch force but not pen pointer events, so the web runner listens
 //!   to `pointerdown`/`pointermove` itself and writes `pressure`, `tiltX`, `tiltY`, `twist` and
@@ -19,10 +20,11 @@
 //!   the eraser end into the [`StylusFeed`] before winit handles each event.
 //! - **Linux X11**: the desktop app reads XInput2 raw valuator events on its own X connection
 //!   (`photocraft-tablet`, x11rb) and writes them into the [`StylusFeed`].
-//! - **Linux Wayland**: compositors give a pen only to clients that bind `zwp_tablet_v2`, which
-//!   winit doesn't (it would have to share winit's connection), so with a pen attached the
-//!   desktop app opens its window through Xwayland, which reports tablet valuators to the X11
-//!   reader. `PHOTOCRAFT_NATIVE_WAYLAND=1` keeps native Wayland, where the pen has no input.
+//! - **Linux Wayland**: compositors give a pen only to clients that bind `zwp_tablet_v2`, and
+//!   then as tablet events instead of pointer events. The desktop app binds it on winit's
+//!   connection (`photocraft-tablet`) and, before each frame, adds the pen's moves and presses to
+//!   the window's input and writes each move's pressure, tilt, rotation and eraser end into the
+//!   [`StylusFeed`] (`Services::tablet_poll`).
 //!
 //! Preferences › Tools › Use Tablet Pressure off makes a pen paint like a mouse. Flipping the pen
 //! to its eraser end selects the Eraser tool and flipping back restores the previous tool, as in
@@ -259,6 +261,27 @@ impl Stylus {
         }
     }
 
+    /// A stroke-local tip patch: neither the Eraser nor the source tool's saved brush changes.
+    /// The regular tool swap keeps the outgoing painting brush in `tool_brushes`; before that
+    /// first swap its brush is still the session owner. Explicit tool choices clear the return tool.
+    pub(crate) fn eraser_tip_params(app: &crate::PhotocraftApp) -> Option<serde_json::Value> {
+        use crate::state::Tool;
+        if !app.session.prefs().tools.erase_with_brush_tip_on_stylus_eraser || app.ui.tool != Tool::Eraser {
+            return None;
+        }
+        let source = app.stylus.tool_before_eraser.filter(|tool| tool.is_brushlike())?;
+        let brush = if app.ui.brush_tool == source { &*app.session.tools.brush } else { &app.ui.tool_brushes.iter().find(|(tool, _)| *tool == source)?.1 };
+        let tip = serde_json::to_value(&*brush.tip).ok()?;
+        // Supplying the existing dual size prevents merge_brush's size-coupling resize. The
+        // Eraser retains spacing, dynamics/pressure overrides, transfer, pose and its dual tip.
+        Some(serde_json::json!({
+            "size": brush.size, "hardness": brush.hardness, "tip": tip,
+            "angle": brush.angle, "roundness": brush.roundness,
+            "flipX": brush.flip_x, "flipY": brush.flip_y,
+            "dualBrush": {"size": app.session.tools.brush.dual_brush.size}
+        }))
+    }
+
     /// Pressure for the next tool event (1 for a mouse).
     pub fn pressure(&self) -> f32 {
         self.sample().map_or(1.0, |s| s.pressure)
@@ -421,3 +444,7 @@ pub(crate) fn pen_hold_is_no_right_click(ctx: &egui::Context, pen_down: bool) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../stylus_eraser_brush_tip_tests.rs"]
+mod stylus_eraser_brush_tip_tests;

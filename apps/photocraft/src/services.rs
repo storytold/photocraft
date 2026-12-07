@@ -42,7 +42,7 @@ pub fn config_dir() -> Option<PathBuf> {
 
 /// The preferences store in [`config_dir`] (in memory when there is none), importing the older
 /// `preferences.json` on the first run (`photocraft_engine::prefs::store_options`).
-fn settings_store() -> (craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport) {
+pub fn settings_store() -> (craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport) {
     craft::settings::SettingsStore::open_with(photocraft_engine::prefs::store_options(config_dir().as_deref()))
 }
 
@@ -101,8 +101,8 @@ fn recovery_dir() -> Option<PathBuf> {
 }
 
 /// Write `bytes` crash-safely (temp file beside the target, fsync, rename, directory fsync; see
-/// [`photocraft_format::atomic`]). Every document write (Save, Save As, Export, Save for Web) and
-/// the preferences go through here, so a failed or interrupted save never destroys the old file.
+/// [`photocraft_format::atomic`]). Save, Save As, overwriting exports and preferences use this so
+/// a failed or interrupted write never destroys the old file.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     photocraft_format::atomic_write(path, bytes).map_err(|e| e.to_string())
 }
@@ -582,7 +582,12 @@ pub fn agent_automation(settings: &craft::automation::agents::AgentSettings) -> 
 }
 
 /// Every native service. `wake` requests a repaint from any thread; the file panels answer through it.
-pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>, wake: craft::dialogs::Wake) -> Services {
+/// `settings` is the opened [`settings_store`].
+pub fn native(
+    automation: Option<photocraft_automation::AuthorizedWorkspace>,
+    wake: craft::dialogs::Wake,
+    settings: (craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport),
+) -> Services {
     let (files, file_panels) = craft::dialogs::service::FileService::new(wake);
     let clip: Rc<RefCell<Option<arboard::Clipboard>>> = Rc::default();
     let clip_unreadable: Rc<Cell<bool>> = Rc::default();
@@ -600,8 +605,9 @@ pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>, wa
         save_file: Some(Arc::new(save_file)),
         files: Some(Arc::new(files)),
         file_panels: Some(file_panels),
-        settings: Some(settings_store()),
+        settings: Some(settings),
         write: Some(Box::new(|path: &str, bytes: &[u8]| write_atomic(Path::new(path), bytes))),
+        write_new: Some(Box::new(|path, bytes| photocraft_format::write_export_noreplace(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
         file_stamp: Some(Box::new(|path: &str| {
             // Follows a symlink, as Save writes through it to the file it points at.
             let meta = std::fs::metadata(path).ok()?;

@@ -36,6 +36,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["File", "Export"], "Paths to Illustrator…", None, "file.export.pathsToIllustrator"),
     (&["File", "Export"], "Render Video…", None, "file.export.renderVideo"),
     (&["File", "Generate"], "Image Assets", None, "file.generate.imageAssets"),
+    (&["File"], "Share", None, "file.export.shareJpg"),
     (&["File"], "---", None, "---"),
     (&["File"], "Place Embedded…", None, "file.placeEmbedded"),
     (&["File"], "Place Linked…", None, "file.placeLinked"),
@@ -63,6 +64,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["File", "Scripts"], "Script Events Manager…", None, "file.scripts.scriptEventsManager"),
     (&["File", "Scripts"], "---", None, "---"),
     (&["File", "Scripts"], "Load Files into Stack…", None, "file.scripts.loadFilesIntoStack"),
+    (&["File", "Scripts"], "Load Multiple DICOM Files…", None, "file.scripts.loadMultipleDicomFiles"),
     (&["File", "Scripts"], "Statistics…", None, "file.scripts.statistics"),
     (&["File", "Scripts"], "---", None, "---"),
     (&["File", "Scripts"], "Browse…", None, "file.scripts.browse"),
@@ -173,6 +175,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit", "Preferences"], "Enhanced Controls…", None, "edit.preferences.enhancedControls"),
     (&["Edit", "Preferences"], "---", None, "---"),
     (&["Edit", "Preferences"], "RAW Defaults…", None, "edit.preferences.rawDefaults"),
+    (&["Edit"], "Customize Save Dialog File Formats…", None, photocraft_engine::prefs::save_formats::COMMAND),
     (&["Image", "Mode"], "Bitmap", None, "image.mode.bitmap"),
     (&["Image", "Mode"], "Grayscale", None, "image.mode.grayscale"),
     (&["Image", "Mode"], "Duotone", None, "image.mode.duotone"),
@@ -241,9 +244,9 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Image"], "---", None, "---"),
     (&["Image"], "Trap…", None, "image.trap"),
     (&["Image"], "---", None, "---"),
-    (&["Image", "Analysis"], "Set Measurement Scale…", None, "image.analysis.setMeasurementScale"),
+    (&["Image", "Analysis", "Set Measurement Scale"], "Default", None, crate::analysis::DEFAULT_SCALE),
+    (&["Image", "Analysis", "Set Measurement Scale"], "Custom…", None, crate::analysis::SET_SCALE),
     (&["Image", "Analysis", "Select Data Points"], "Custom…", None, "image.analysis.selectDataPoints"),
-    (&["Image", "Analysis"], "---", None, "---"),
     (&["Image", "Analysis"], "Record Measurements", None, "image.analysis.recordMeasurements"),
     (&["Image", "Analysis"], "---", None, "---"),
     (&["Image", "Analysis"], "Ruler Tool", None, "image.analysis.rulerTool"),
@@ -259,7 +262,8 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "New"], "Artboard…", None, "layer.new.artboard"),
     (&["Layer", "New"], "Artboard from Group", None, "layer.new.artboardFromGroup"),
     (&["Layer", "New"], "Artboard from Layers…", None, "layer.new.artboardFromLayers"),
-    (&["Layer", "New"], "Frame from Layers", None, "layer.new.frameFromLayers"),
+    (&["Layer", "New"], "Frame from Layers…", None, "layer.new.frameFromLayers"),
+    (&["Layer", "New"], "Convert to Frame", None, "layer.frame.convert"),
     (&["Layer", "New"], "---", None, "---"),
     (&["Layer", "New"], "Layer Via Copy", Some("Cmd+J"), "layer.new.layerViaCopy"),
     (&["Layer", "New"], "Layer Via Cut", Some("Cmd+Shift+J"), "layer.new.layerViaCut"),
@@ -273,6 +277,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer"], "---", None, "---"),
     (&["Layer"], "Rename Layer…", None, "layer.renameLayer"),
     (&["Layer", "Layer Style"], "Blending Options…", None, "layer.layerStyle.blendingOptions"),
+    (&["Layer", "Layer Style"], "---", None, "---"),
     (&["Layer", "Layer Style"], "Bevel & Emboss…", None, "layer.layerStyle.bevelEmboss"),
     (&["Layer", "Layer Style"], "Stroke…", None, "layer.layerStyle.stroke"),
     (&["Layer", "Layer Style"], "Inner Shadow…", None, "layer.layerStyle.innerShadow"),
@@ -364,6 +369,8 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "Smart Objects"], "Convert to Linked…", None, "layer.smartObjects.convertToLinked"),
     (&["Layer", "Smart Objects"], "Convert to Layers", None, "layer.smartObjects.convertToLayers"),
     (&["Layer", "Smart Objects"], "---", None, "---"),
+    (&["Layer", "Smart Objects", "Stack Mode"], "None", None, "layer.smartObjects.stackMode.none"),
+    (&["Layer", "Smart Objects", "Stack Mode"], "---", None, "---"),
     (&["Layer", "Smart Objects", "Stack Mode"], "Entropy", None, "layer.smartObjects.stackMode.entropy"),
     (&["Layer", "Smart Objects", "Stack Mode"], "Kurtosis", None, "layer.smartObjects.stackMode.kurtosis"),
     (&["Layer", "Smart Objects", "Stack Mode"], "Maximum", None, "layer.smartObjects.stackMode.maximum"),
@@ -468,6 +475,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Type", "Anti-Alias"], "---", None, "---"),
     (&["Type", "Anti-Alias"], "Windows LCD", None, "type.antiAlias.windowsLcd"),
     (&["Type", "Anti-Alias"], "Windows", None, "type.antiAlias.windows"),
+    (&["Type"], "---", None, "---"),
     (&["Type", "Orientation"], "Horizontal", None, "type.orientation.horizontal"),
     (&["Type", "Orientation"], "Vertical", None, "type.orientation.vertical"),
     (&["Type", "OpenType"], "Standard Ligatures", None, "type.openType.standardLigatures"),
@@ -524,6 +532,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Type", "Font Preview Size"], "Large", None, "type.fontPreviewSize.large"),
     (&["Type", "Font Preview Size"], "Extra Large", None, "type.fontPreviewSize.extraLarge"),
     (&["Type", "Font Preview Size"], "Huge", None, "type.fontPreviewSize.huge"),
+    (&["Type"], "---", None, "---"),
     (&["Type", "Language Options"], "Default Features", None, "type.languageOptions.defaultFeatures"),
     (&["Type", "Language Options"], "East Asian Features", None, "type.languageOptions.eastAsianFeatures"),
     (&["Type", "Language Options"], "Middle Eastern Features", None, "type.languageOptions.middleEasternFeatures"),
@@ -689,6 +698,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View"], "100%", Some("Cmd+1"), "view.actualPixels"),
     (&["View"], "200%", None, "view.twoHundredPercent"),
     (&["View"], "Print Size", None, "view.printSize"),
+    (&["View"], "Actual Size", None, "view.actualSize"),
     (&["View"], "---", None, "---"),
     (&["View"], "Flip Horizontal", None, "view.flipHorizontal"),
     (&["View", "Screen Mode"], "Standard Screen Mode", None, "view.screenMode.standard"),
@@ -703,6 +713,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View", "Show"], "Guides", Some("Cmd+;"), "view.show.guides"),
     (&["View", "Show"], "Canvas Guides", None, "view.show.canvasGuides"),
     (&["View", "Show"], "Artboard Guides", None, "view.show.artboardGuides"),
+    (&["View", "Show"], "Artboard Names", None, "view.show.artboardNames"),
     (&["View", "Show"], "Count", None, "view.show.count"),
     (&["View", "Show"], "Smart Guides", None, "view.show.smartGuides"),
     (&["View", "Show"], "Slices", None, "view.show.slices"),
@@ -725,6 +736,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View", "Snap To"], "Document Bounds", None, "view.snapTo.documentBounds"),
     (&["View", "Snap To"], "---", None, "---"),
     (&["View", "Snap To"], "All", None, "view.snapTo.all"),
+    (&["View", "Snap To"], "None", None, "view.snapTo.none"),
     (&["View"], "---", None, "---"),
     (&["View", "Guides"], "Edit Selected Guides", None, "view.editSelectedGuides"),
     (&["View", "Guides"], "Lock Guides", Some("Cmd+Alt+;"), "view.lockGuides"),
@@ -828,3 +840,15 @@ pub const ARRANGE_ICONS: &[(&str, &str)] = &[
     ("window.arrange.sixUp", "arrange-six-up"),
     ("window.arrange.consolidateAllToTabs", "arrange-consolidate-all-to-tabs"),
 ];
+
+#[cfg(test)]
+#[path = "stack_mode_none_position_tests.rs"]
+mod stack_mode_none_position_tests;
+
+#[cfg(test)]
+#[path = "menus/type_menu_groups_tests.rs"]
+mod type_menu_groups_tests;
+
+#[cfg(test)]
+#[path = "menu_catalog/convert_to_frame_entry_tests.rs"]
+mod convert_to_frame_entry_tests;
