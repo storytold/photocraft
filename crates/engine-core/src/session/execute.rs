@@ -15,6 +15,8 @@ impl Session {
         let before = self.active_layer_stamp();
         let result = self.dispatch(id, params, false);
         self.note_layer_change(before);
+        // Undo, a document switch or a close can enter or leave Quick Mask too.
+        self.sync_tools_quick_mask();
         match result? {
             jobs::Started::Done(v) => Ok(v),
             // Not reached: inline dispatch never starts a job. Waiting is still correct.
@@ -31,7 +33,14 @@ impl Session {
     /// `check_params` hooks.
     pub(crate) fn validate_params(&self, id: &str, spec: &crate::registry::CommandSpec, params: &Value) -> Result<()> {
         crate::param_check::check(spec, params)?;
-        crate::registry::hooks().check_params.iter().try_for_each(|check| check(self, id, params))
+        crate::registry::hooks().check_params.iter().try_for_each(|check| check(self, id, params))?;
+        if id == "layer.new.layer" {
+            crate::new_layer::precheck_mode(self, params)?;
+        }
+        if id == "layer.frame.setContent" {
+            crate::frame_cmds::precheck_set_content(self, params)?;
+        }
+        Ok(())
     }
 
     /// Check a call without running it: the command exists, its params have the shape
@@ -55,6 +64,9 @@ impl Session {
         }
         if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
             crate::group_options::GroupOptions::parse(id, params)?;
+        }
+        if id == "layer.new.layerFromBackground" {
+            crate::extra_cmds::precheck_layer_from_background(self, params)?;
         }
         // A command that takes `"layer"` (an id or a name, as it resolves it) fails on one the
         // document doesn't have.
@@ -87,6 +99,7 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         for admit in &crate::registry::hooks().admit {
             admit(self, id, params)?;
         }
@@ -163,6 +176,11 @@ impl Session {
         if spec.id == "layer.linkLayers" && params.get("linked").and_then(Value::as_bool) == Some(false) {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
+        }
+        // Scale Effects naming its layer (a script or agent) is not refused for a
+        // multi-selection; only the menu entry and a call without `layer` are (#14993).
+        if spec.id == "layer.layerStyle.scaleEffects" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            return crate::layer_menu_cmds::has_effects(self);
         }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
