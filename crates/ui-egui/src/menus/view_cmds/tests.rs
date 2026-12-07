@@ -303,7 +303,10 @@ fn zoom_presets_and_fit_layers() {
     app.run("select.rect", json!({"x": 10, "y": 20, "width": 10, "height": 10})).unwrap();
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
     fire(&mut app, &ctx, ViewCommands::FitLayers);
-    assert_eq!(app.ui.views[0].center, [15.0, 25.0]);
+    // The content is centred in the part of the canvas the scroll bars leave: the canvas's centre shows a point right
+    // of and below the content's centre (15, 25) by the same amount.
+    let [dx, dy] = [app.ui.views[0].center[0] - 15.0, app.ui.views[0].center[1] - 25.0];
+    assert!(dx > 0.0 && (dx - dy).abs() < 1e-3, "centred clear of the scroll bars: {:?}", app.ui.views[0].center);
     assert!(app.ui.views[0].zoom > 10.0);
 }
 
