@@ -2,8 +2,9 @@
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 use photocraft_color::{BlendMode, Color, ColorMode};
-use photocraft_doc::{Document, Frame, Layer, LayerContent, LayerId, Path, VectorMask};
+use photocraft_doc::{Document, Frame, Layer, LayerContent, LayerId, LiveShape, Path, VectorMask};
 use photocraft_geom::Affine;
+use photocraft_vector as vector;
 use serde_json::{Value, json};
 
 fn bad(msg: impl Into<String>) -> EngineError {
@@ -13,8 +14,9 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or("no document open".into())
 }
 /// The Frame tool makes no frame in Bitmap or Indexed Color documents (#13886): the reference
-/// application's drag does nothing there. Only `layer.new.frame` is refused; Frame from Layers,
-/// Convert to Frame and the other `layer.frame.*` commands keep today's behaviour.
+/// application's drag does nothing there. Only `layer.new.frame` uses this predicate; Frame from
+/// Layers has its own mode guard (`frame_from_layers_enabled`, #18163), while Convert to Frame
+/// and the other `layer.frame.*` commands keep today's behaviour.
 fn frames_enabled(s: &Session) -> std::result::Result<(), String> {
     let st = s.active().ok_or("no document open")?;
     match st.doc.mode {
@@ -25,6 +27,35 @@ fn frames_enabled(s: &Session) -> std::result::Result<(), String> {
 }
 fn has_layer(s: &Session) -> std::result::Result<(), String> {
     s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or("select a layer".into())
+}
+/// Frame from Layers, as measured in the reference (#17327): greyed when the one targeted layer
+/// is a type or shape layer (those take Convert to Frame), a group or a frame. Pixel layers,
+/// the Background, smart objects and the kinds not measured (fill and adjustment layers,
+/// artboards, several selected layers) keep it. Bitmap, Indexed Color and Multichannel documents
+/// grey it for every layer.
+fn frame_from_layers_enabled(s: &Session) -> std::result::Result<(), String> {
+    crate::edit_cmds::layer_new_mode_enabled(s)?;
+    has_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() > 1 {
+        return Ok(());
+    }
+    let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("select a layer")?;
+    match &l.content {
+        LayerContent::Text(_) | LayerContent::Shape(_) => Err("type and shape layers take Convert to Frame".into()),
+        LayerContent::Group(_) if l.frame.is_some() => Err("the layer is already a frame".into()),
+        LayerContent::Group(_) if l.artboard().is_none() => Err("a group can't be framed".into()),
+        _ => Ok(()),
+    }
+}
+/// Convert to Frame works on a type or shape layer only (#17327).
+fn convert_enabled(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("select a shape or type layer")?;
+    match l.content {
+        LayerContent::Text(_) | LayerContent::Shape(_) => Ok(()),
+        _ => Err("select a shape or type layer".into()),
+    }
 }
 /// The enclosing frame, including a frame's selected content.
 pub fn frame_of(doc: &Document, id: LayerId) -> Option<LayerId> {
@@ -39,6 +70,26 @@ fn check_lock(doc: &Document, id: LayerId) -> Result<()> {
     let locks = doc.effective_locks(id);
     if locks.all || locks.position { Err(bad("the frame or its containing group is locked")) } else { Ok(()) }
 }
+/// The largest corner radius a frame takes, in pixels (#13875).
+pub const MAX_FRAME_RADIUS: f64 = 150_000.0;
+
+/// A star Polygon frame's unit outline (#13876), as the reference application draws it: `sides`
+/// outer points, the inner ones at `percent` of the polygon's apothem (not of its radius), the
+/// whole star stretched to fill the frame's `w` × `h` box; the outer points rounded by `radius` px.
+///
+/// The star is built from its live shape, not through `shape.create`, which clamps the ratio to
+/// 1 %: 1 % of the apothem is below that (0.8 % of the radius on five sides, 0.5 % on three).
+/// The sharp star is stretched to the box first and rounded there, in document pixels, so the arcs
+/// stay circular and `radius` is the radius drawn on a frame that isn't square.
+pub fn star_path(sides: u64, percent: f64, radius: f64, w: f64, h: f64) -> Result<Path> {
+    let sides = sides.clamp(3, 100);
+    let inner = percent / 100.0 * (std::f64::consts::PI / sides as f64).cos();
+    let sharp = vector::shapes::live_path(&LiveShape::Polygon { rect: [0.0, 0.0, w, h], sides: sides as u32, star_ratio: inner, corner_radius: 0.0 });
+    let sized = normalized(&sharp)?.0.transform(&Affine { m: [w, 0.0, 0.0, h, 0.0, 0.0] });
+    let rounded = vector::shapes::round_corners_where(sized, radius, |i| vector::shapes::polygon_rounds_vertex(inner, i));
+    Ok(rounded.transform(&Affine { m: [1.0 / w, 0.0, 0.0, 1.0 / h, 0.0, 0.0] }))
+}
+
 fn geometry(p: &Value) -> Result<Frame> {
     let get = |key: &str| crate::commands::int_i32("layer.new.frame", p, key)?.ok_or_else(|| bad(format!("missing `{key}`")));
     let (x, y, w, h) = (get("x")?, get("y")?, get("width")?, get("height")?);
@@ -46,14 +97,46 @@ fn geometry(p: &Value) -> Result<Frame> {
         return Err(bad("frame sides must be 1..=300000 pixels, within the coordinate range"));
     }
     let shape = p.get("shape").map_or(Some("rectangle"), Value::as_str).ok_or_else(|| bad("shape must be a string"))?;
+    // The corner radius in document pixels (#13875); Ellipse and Custom frames have no corners.
+    let radius = match p.get("radius") {
+        None | Some(Value::Null) => 0.0,
+        Some(v) => v
+            .as_f64()
+            .filter(|r| r.is_finite() && (0.0..=MAX_FRAME_RADIUS).contains(r))
+            .ok_or_else(|| bad("radius must be a number from 0 to 150000 pixels"))?,
+    };
     let path = match shape {
         "rectangle" | "ellipse" | "triangle" | "polygon" => {
             let sides = p.get("sides").map_or(Some(5), Value::as_u64).ok_or_else(|| bad("sides must be an integer"))?;
             if !(3..=100).contains(&sides) {
                 return Err(bad("sides must be 3..=100"));
             }
-            crate::vector_cmds::shape_path(&json!({"kind": match shape { "rectangle" => "rect", "ellipse" => "ellipse", _ => "polygon" },
-                "rect": [0, 0, 1, 1], "sides": if shape == "triangle" { 3 } else { sides }}))?
+            let kind = match shape {
+                "rectangle" => "rect",
+                "ellipse" => "ellipse",
+                _ => "polygon",
+            };
+            let sides = if shape == "triangle" { 3 } else { sides };
+            // A Polygon frame's star ratio in percent (#13876); 100 is the plain polygon.
+            let star = match p.get("starRatio") {
+                None | Some(Value::Null) => 100.0,
+                Some(v) => {
+                    v.as_f64().filter(|r| r.is_finite() && (1.0..=100.0).contains(r)).ok_or_else(|| bad("starRatio must be a number from 1 to 100 (%)"))?
+                }
+            };
+            if shape == "polygon" && star < 100.0 {
+                star_path(sides, star, radius, f64::from(w), f64::from(h))?
+            } else if radius > 0.0 && shape != "ellipse" {
+                // Rounded at the frame's size, then scaled into its unit outline, so the corners
+                // stay circular on a frame that isn't square.
+                let (fw, fh) = (f64::from(w), f64::from(h));
+                let sized = crate::vector_cmds::shape_path(
+                    &json!({"kind": kind, "rect": [0.0, 0.0, fw, fh], "sides": sides, "radius": radius, "cornerRadius": radius}),
+                )?;
+                sized.transform(&Affine { m: [1.0 / fw, 0.0, 0.0, 1.0 / fh, 0.0, 0.0] })
+            } else {
+                crate::vector_cmds::shape_path(&json!({"kind": kind, "rect": [0, 0, 1, 1], "sides": sides}))?
+            }
         }
         "custom" => {
             let path = crate::vector_cmds::parse_path(p.get("path").ok_or_else(|| bad("a custom frame needs path"))?).map_err(bad)?;
@@ -153,6 +236,44 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let explicit = crate::commands::explicit_layer(s, p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let ids = explicit.map_or_else(|| st.selected_layers().to_vec(), |id| vec![id]);
+    // A single Background or empty pixel layer can be framed even though ordinary grouping or
+    // Smart Object conversion refuses it. Leave mixed selections, clipping chains and the
+    // existing frame's image slot to the ordinary grouping path.
+    if let [id] = ids.as_slice()
+        && let Some(layer) = st.doc.layer(*id)
+        && !layer.clipped
+        && crate::clip_group::clipped_to(&st.doc, *id).is_empty()
+        && frame_of(&st.doc, *id).is_none()
+    {
+        let background = st.doc.is_background(*id);
+        let empty = matches!(&layer.content, LayerContent::Raster(surface) if surface.format().alpha
+            && surface.content_bounds().is_empty() && surface.default_pixel().last() == Some(&0.0))
+            && !(layer.effects.enabled && !layer.effects.items.is_empty());
+        if background || empty {
+            let id = *id;
+            let (width, height) = if background { (st.doc.size.width, st.doc.size.height) } else { (1920, 1080) };
+            let f = geometry(&json!({"x": 0, "y": 0, "width": width, "height": height}))?;
+            let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
+            let name = opts.name.clone().unwrap_or_else(|| st.doc.next_layer_name("Frame"));
+            let gid = s.edit("Add Frame to Layers", |doc, active| {
+                let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+                let mut image = if background { crate::smart_cmds::layer_to_smart(doc, layer)? } else { crate::smart_cmds::empty_layer_to_smart(doc, layer)? };
+                image.visible = true;
+                let mut frame = Layer::group(name, vec![image]);
+                opts.apply(&mut frame, false);
+                frame.blend = BlendMode::Normal;
+                frame.frame = Some(Box::new(f));
+                refresh(&mut frame);
+                let gid = frame.id;
+                *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = frame;
+                crate::layer_multi_cmds::check_group_depth(doc, "Add Frame to Layers")?;
+                *active = Some(gid);
+                Ok(gid)
+            })?;
+            crate::layer_multi_cmds::reselect(s, vec![gid], Some(gid));
+            return Ok(json!({"layer": gid.0, "frame": [0, 0, width, height]}));
+        }
+    }
     let bounds = ids
         .iter()
         .filter_map(|id| st.doc.layer(*id))
@@ -209,18 +330,46 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
 }
+/// The frame stroke widths the reference application takes, in pixels (#19676).
+pub const FRAME_STROKE_WIDTH: std::ops::RangeInclusive<f64> = 0.0..=288.0;
+
+/// The history step of the frame task bar's stroke swatch, width and alignment (#19676).
+pub const SET_FRAME_STROKE: &str = "Set Frame Stroke";
+
+/// `stroke` with its width clamped to [`FRAME_STROKE_WIDTH`], and the warning naming the clamp when it moved. A
+/// width equal to the frame's `current` one is kept as it is, so restoring a wider stroke the frame already had (a
+/// cancelled swatch preview resends the whole stroke) doesn't narrow it.
+fn clamped_stroke(stroke: &Value, current: Option<f32>) -> (Value, Option<String>) {
+    let mut v = stroke.clone();
+    let Some(w) = v.get("width").and_then(Value::as_f64).filter(|w| w.is_finite()) else { return (v, None) };
+    let near = w.clamp(*FRAME_STROKE_WIDTH.start(), *FRAME_STROKE_WIDTH.end());
+    if near == w || current.is_some_and(|c| f64::from(c) == w) {
+        return (v, None);
+    }
+    v["width"] = json!(near);
+    let (lo, hi) = (FRAME_STROKE_WIDTH.start(), FRAME_STROKE_WIDTH.end());
+    (v, Some(format!("the stroke width must be between {lo} and {hi} px; the closest value, {near} px, was used instead of {w} px")))
+}
+
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     if !["transform", "stroke", "name"].iter().any(|key| p.get(key).is_some()) {
         return Err(bad("supply transform, stroke or name"));
     }
-    // The Frame tool moves a frame as a "Move" step (#13880); every other change is "Frame Properties".
+    // The Frame tool moves a frame as a "Move" step (#13880), the frame task bar's stroke cells make a "Set Frame
+    // Stroke" step (#19676); every other change is "Frame Properties".
     let step = match p.get("historyName") {
         None | Some(Value::Null) => "Frame Properties",
         Some(v) if v.as_str() == Some("Move") => "Move",
-        Some(_) => return Err(bad("`historyName` must be \"Move\" or null")),
+        Some(v) if v.as_str() == Some(SET_FRAME_STROKE) => {
+            if p.get("stroke").is_none() || p.get("transform").is_some() || p.get("name").is_some() {
+                return Err(bad("`historyName` \"Set Frame Stroke\" takes a stroke and no transform or name"));
+            }
+            SET_FRAME_STROKE
+        }
+        Some(_) => return Err(bad("`historyName` must be \"Move\", \"Set Frame Stroke\" or null")),
     };
     let id = frame_id(s, p)?;
-    s.edit(step, |doc, _| {
+    let warning = s.edit(step, |doc, _| {
         check_lock(doc, id)?;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         let f = l.frame.as_mut().ok_or_else(|| bad("not a frame"))?;
@@ -228,8 +377,11 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
             let m: [f64; 6] = serde_json::from_value(v.clone()).map_err(|_| bad("transform must be six finite numbers"))?;
             f.transform = Affine { m };
         }
+        let mut warning = None;
         if let Some(v) = p.get("stroke") {
-            f.stroke = crate::vector_cmds::parse_stroke(v, f.stroke.clone(), Color::BLACK).map_err(bad)?;
+            let (v, w) = clamped_stroke(v, f.stroke.as_ref().map(|st| st.width));
+            f.stroke = crate::vector_cmds::parse_stroke(&v, f.stroke.clone(), Color::BLACK).map_err(bad)?;
+            warning = w;
         }
         if let Some(v) = p.get("name") {
             l.name = v.as_str().ok_or_else(|| bad("name must be a string"))?.into();
@@ -238,9 +390,24 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("invalid frame geometry or stroke"));
         }
         refresh(l);
-        Ok(())
+        Ok(warning)
     })?;
-    Ok(info(s.active().and_then(|st| st.doc.layer(id)).ok_or(EngineError::NoLayer(id))?))
+    // A stroke step that ends where it began, such as a swatch preview the user cancelled, is no step (#19676).
+    if step == SET_FRAME_STROKE && s.active().is_some_and(step_unchanged) {
+        s.rollback();
+    }
+    let mut out = info(s.active().and_then(|st| st.doc.layer(id)).ok_or(EngineError::NoLayer(id))?);
+    if let Some(w) = warning {
+        out["warning"] = json!(w);
+    }
+    Ok(out)
+}
+
+/// Whether the latest "Set Frame Stroke" step left the whole document as the step found it. A step that a coalesce
+/// key shares with another frame's change is a step still, so taking it back can't drop that change. The documents
+/// share their unchanged tiles, so the comparison doesn't read their pixels.
+fn step_unchanged(st: &crate::DocState) -> bool {
+    st.history.undo_label() == Some(SET_FRAME_STROKE) && st.history.recorded_before().is_some_and(|before| *before == *st.doc)
 }
 fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     let id = crate::vector_cmds::layer_id(s, p)?;
@@ -298,15 +465,30 @@ pub fn put_content(doc: &mut Document, id: LayerId, layer: Layer) -> Result<()> 
     *children = vec![layer];
     Ok(())
 }
+/// Refuse an occupied frame before command dispatch can settle a floating selection.
+pub(crate) fn precheck_set_content(s: &Session, p: &Value) -> Result<()> {
+    let id = frame_id(s, p)?;
+    let replace = p.get("replace").map_or(Some(false), Value::as_bool).ok_or_else(|| bad("replace must be a boolean"))?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if !replace && doc.layer(id).and_then(Layer::children).is_some_and(|children| !children.is_empty()) {
+        return Err(bad("the frame already has content; pass replace: true to replace it"));
+    }
+    Ok(())
+}
 fn set_content(s: &mut Session, p: &Value) -> Result<Value> {
     let id = frame_id(s, p)?;
     let source = LayerId(p.get("content").and_then(Value::as_u64).ok_or_else(|| bad("content must name an image layer"))?);
     let copy = p.get("copy").map_or(Some(false), Value::as_bool).ok_or_else(|| bad("copy must be a boolean"))?;
+    let replace = p.get("replace").map_or(Some(false), Value::as_bool).ok_or_else(|| bad("replace must be a boolean"))?;
     let child_id = s.edit("Replace Frame Content", |doc, active| {
         check_lock(doc, source)?;
         let src = doc.layer(source).ok_or(EngineError::NoLayer(source))?;
         if !matches!(src.content, LayerContent::Raster(_) | LayerContent::Smart(_)) || frame_of(doc, source) == Some(source) {
             return Err(bad("content must be a pixel or smart object layer"));
+        }
+        // A frame's content is thrown away only when the caller asks (#17321).
+        if !replace && doc.layer(id).and_then(Layer::children).is_some_and(|c| !c.is_empty()) {
+            return Err(bad("the frame already has content; pass replace: true to replace it"));
         }
         let mut child = if matches!(src.content, LayerContent::Smart(_)) { src.clone() } else { crate::smart_cmds::layer_to_smart(doc, src)? };
         if copy {
@@ -396,27 +578,30 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "layer.new.frame",
             "New Frame",
-            r#"{"x":i32,"y":i32,"width":u32,"height":u32,"shape":"rectangle|ellipse|triangle|polygon|custom"="rectangle","sides":3..100=5,"path":object?,"stroke":object|null?,"layer":id?,"name":str?} → {layer,frame:[x,y,w,h],shape}"#,
+            r#"{"x":i32,"y":i32,"width":u32,"height":u32,"shape":"rectangle|ellipse|triangle|polygon|custom"="rectangle","sides":3..100=5,"radius":0..150000=0 (px; rounds Rectangle, Triangle and Polygon corners),"starRatio":1..100=100 (%, Polygon: below 100 a star filling the box),"path":object?,"stroke":object|null?,"layer":id?,"name":str?} → {layer,frame:[x,y,w,h],shape}"#,
             frames_enabled,
             new_frame,
         ),
         CommandSpec {
             menu: &["Layer", "New"],
-            ..spec("layer.new.frameFromLayers", "Frame from Layers", r#"{"layer":id?,"name":str?}"#, has_layer, frame_from_layers)
+            ..spec("layer.new.frameFromLayers", "Frame from Layers", r#"{"layer":id?,"name":str?}"#, frame_from_layers_enabled, frame_from_layers)
         },
         spec(
             "layer.frame.set",
             "Frame Properties",
-            r#"{"layer":id?,"transform":[a,b,c,d,x,y]?,"stroke":object|null?,"name":str?,"historyName":"Move"?}"#,
+            r#"{"layer":id?,"transform":[a,b,c,d,x,y]?,"stroke":object|null?,"name":str?,"historyName":"Move|Set Frame Stroke"?}"#,
             has_doc,
             set,
         ),
         CommandSpec { journal: false, ..spec("layer.frame.info", "Frame Info", r#"{"layer":id?}"#, has_doc, query) },
-        spec("layer.frame.convert", "Convert to Frame", r#"{"layer":id?,"name":str?,"width":px?,"height":px?}"#, has_doc, convert),
+        CommandSpec {
+            menu: &["Layer", "New"],
+            ..spec("layer.frame.convert", "Convert to Frame", r#"{"layer":id?,"name":str?,"width":px?,"height":px?}"#, convert_enabled, convert)
+        },
         spec(
             "layer.frame.setContent",
             "Replace Frame Content",
-            r#"{"layer":id?,"content":id,"copy":bool=false}: a layer dragged into a frame keeps its original size"#,
+            r#"{"layer":id?,"content":id,"copy":bool=false,"replace":bool=false}: a layer dragged into a frame keeps its original size; a frame that has content keeps it unless replace is true"#,
             has_doc,
             set_content,
         ),
@@ -428,10 +613,21 @@ mod content_name_tests;
 #[cfg(test)]
 mod convert_resize_tests;
 #[cfg(test)]
+mod enabled_by_kind_tests;
+#[cfg(test)]
+#[path = "frame_task_bar_stroke_tests.rs"]
+mod frame_task_bar_stroke_tests;
+#[cfg(test)]
+mod from_layers_background_tests;
+#[cfg(test)]
 mod from_layers_hidden_tests;
 #[cfg(test)]
 mod from_layers_names_tests;
 #[cfg(test)]
 mod mode_tests;
+#[cfg(test)]
+mod radius_tests;
+#[cfg(test)]
+mod star_tests;
 #[cfg(test)]
 mod tests;
