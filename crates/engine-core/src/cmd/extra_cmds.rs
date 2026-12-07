@@ -374,6 +374,16 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     };
     params["matrix"] = json!(m);
     params["interpolation"] = json!("nearest");
+    // Layers take the command's name; a mask, channel or Quick Mask target keeps "Free Transform"
+    // (the reference's names there are not measured, #17898).
+    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels {
+        use crate::transform_cmds::{FLIP_HORIZONTAL, FLIP_VERTICAL, ROTATE};
+        params["stepName"] = json!(match kind {
+            "flipHorizontal" => FLIP_HORIZONTAL,
+            "flipVertical" => FLIP_VERTICAL,
+            _ => ROTATE,
+        });
+    }
     s.execute("edit.transform", params)
 }
 

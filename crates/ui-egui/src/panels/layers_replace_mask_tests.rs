@@ -2,8 +2,8 @@
 //! "Replace Layer Mask?" with Yes (the default), No and an unticked "Don't show again", as in the
 //! reference application, instead of refusing the drop. Yes moves (with Alt copies) the mask in one
 //! undo step, No changes nothing, a ticked "Don't show again" replaces at once next time. A drop on
-//! the mask's own layer, a vector mask's drop, and a drop on a group or adjustment layer that has a
-//! mask (not measured) are still refused.
+//! the mask's own layer or on a group or adjustment layer that already has a pixel mask is still
+//! refused.
 
 use craft::layers::ui::tree::LayerPart;
 use craft::ui::dialog::{DialogId, StackDialog as _, StandardPrompt};
@@ -20,7 +20,7 @@ use crate::layers_panel_nodes::{drag, layer_id, name_point, thumb};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-fn harness(s: Session) -> H {
+pub(super) fn harness(s: Session) -> H {
     let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
@@ -185,9 +185,8 @@ fn a_drop_on_a_layer_without_a_mask_still_moves_without_asking() {
 }
 
 #[test]
-fn the_own_layer_a_vector_mask_a_masked_group_and_a_masked_adjustment_still_refuse() {
+fn the_own_layer_a_masked_group_and_a_masked_adjustment_still_refuse() {
     let mut s = masked_pair();
-    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
     s.execute("layer.newAdjustmentLayer.brightnessContrast", json!({"name": "Tone", "brightness": 12})).unwrap();
     s.execute("layer.new.group", json!({"name": "Folder"})).unwrap();
     s.execute("layer.layerMask.hideAll", json!({})).unwrap();
@@ -199,9 +198,5 @@ fn the_own_layer_a_vector_mask_a_masked_group_and_a_masked_adjustment_still_refu
         drag_mask(&mut h, "Source", to, Modifiers::NONE);
         assert!(question(&h).is_none(), "onto {to}: no question");
     }
-    let vector = thumb(&h, "Target", LayerPart::VectorMask).center();
-    let source = name_point(&h, "Source");
-    drag(&mut h, vector, source, Modifiers::NONE);
-    assert!(question(&h).is_none(), "a vector mask: no question");
     assert_eq!((snapshot(&h), steps(&h)), (before, n), "nothing changed");
 }

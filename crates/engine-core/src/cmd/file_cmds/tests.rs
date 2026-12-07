@@ -1806,7 +1806,14 @@ fn save_a_copy_writes_the_dds_options_asked_for() {
     let mut s = session(8, 8, 8);
     let state = |s: &Session| s.active().map(|st| (st.revision, st.path.clone(), st.is_dirty()));
     let before = state(&s);
-    for bad in [json!({"ddsCompression": "bc7"}), json!({"ddsCompression": 1}), json!({"ddsMipmaps": "yes"}), json!({"ddsMipmaps": 1})] {
+    for bad in [
+        json!({"ddsCompression": "bc7"}),
+        json!({"ddsCompression": "bc4"}),
+        json!({"ddsCompression": "ati2"}),
+        json!({"ddsCompression": 1}),
+        json!({"ddsMipmaps": "yes"}),
+        json!({"ddsMipmaps": 1}),
+    ] {
         let out = join(&dir, "bad.dds");
         let mut p = bad.clone();
         p["path"] = json!(out);
@@ -2889,7 +2896,8 @@ fn load_files_into_stack_and_image_processor_and_batch() {
     let r = s.execute("file.scripts.loadFilesIntoStack", json!({"paths": [a, b]})).unwrap();
     assert_eq!(r["layers"], 2);
     assert_eq!((doc(&s).size.width, doc(&s).size.height), (40, 30));
-    assert_eq!(doc(&s).layers[0].name, "a.png");
+    // The first file is the top layer (#13995): b.png, the last, is the bottom one.
+    assert_eq!(doc(&s).layers[0].name, "b.png");
     // Image Processor: fit into 20×20 JPEGs.
     let out = join(&dir, "jpg");
     let r = s.execute("file.scripts.imageProcessor", json!({"input": input, "output": out, "format": "jpg", "width": 20, "height": 20})).unwrap();

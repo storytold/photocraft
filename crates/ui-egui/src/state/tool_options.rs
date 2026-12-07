@@ -18,6 +18,103 @@ pub enum ObjectFinderMode {
     Manual,
 }
 
+/// Selection Brush › gear › Overlay Option › Color (#16849): the colour of the tint the selection
+/// shows in while the tool is active. The names, their order and each colour are measured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, PlainData)]
+#[serde(rename_all = "lowercase")]
+pub enum SelectionOverlayColor {
+    Blue,
+    Green,
+    Chartreuse,
+    Yellow,
+    Orange,
+    Red,
+    #[default]
+    Magenta,
+    Purple,
+    Indigo,
+    Fuchsia,
+    Seafoam,
+    White,
+    Black,
+}
+
+impl SelectionOverlayColor {
+    /// Every colour, in the dropdown's order.
+    pub const ALL: [Self; 13] = [
+        Self::Blue,
+        Self::Green,
+        Self::Chartreuse,
+        Self::Yellow,
+        Self::Orange,
+        Self::Red,
+        Self::Magenta,
+        Self::Purple,
+        Self::Indigo,
+        Self::Fuchsia,
+        Self::Seafoam,
+        Self::White,
+        Self::Black,
+    ];
+
+    /// The English name the dropdown shows (the translation key).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Blue => "Blue",
+            Self::Green => "Green",
+            Self::Chartreuse => "Chartreuse",
+            Self::Yellow => "Yellow",
+            Self::Orange => "Orange",
+            Self::Red => "Red",
+            Self::Magenta => "Magenta",
+            Self::Purple => "Purple",
+            Self::Indigo => "Indigo",
+            Self::Fuchsia => "Fuchsia",
+            Self::Seafoam => "Seafoam",
+            Self::White => "White",
+            Self::Black => "Black",
+        }
+    }
+
+    /// The id automation reads and writes: the name in lower case.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Blue => "blue",
+            Self::Green => "green",
+            Self::Chartreuse => "chartreuse",
+            Self::Yellow => "yellow",
+            Self::Orange => "orange",
+            Self::Red => "red",
+            Self::Magenta => "magenta",
+            Self::Purple => "purple",
+            Self::Indigo => "indigo",
+            Self::Fuchsia => "fuchsia",
+            Self::Seafoam => "seafoam",
+            Self::White => "white",
+            Self::Black => "black",
+        }
+    }
+
+    /// The colour the tint blends in (measured).
+    pub fn rgb(self) -> [u8; 3] {
+        match self {
+            Self::Blue => [86, 142, 240],
+            Self::Green => [56, 186, 144],
+            Self::Chartreuse => [155, 237, 84],
+            Self::Yellow => [250, 217, 0],
+            Self::Orange => [250, 164, 64],
+            Self::Red => [248, 109, 117],
+            Self::Magenta => [237, 89, 169],
+            Self::Purple => [168, 115, 233],
+            Self::Indigo => [129, 129, 246],
+            Self::Fuchsia => [228, 102, 239],
+            Self::Seafoam => [33, 208, 213],
+            Self::White => [244, 244, 244],
+            Self::Black => [0, 0, 0],
+        }
+    }
+}
+
 /// Options-bar state for tools (Photoshop keeps these per tool).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
 #[serde(default)]
@@ -41,12 +138,28 @@ pub struct ToolOptions {
     /// Remove tool: each stroke is filled when released (Photoshop's default). Off, the strokes
     /// collect as a tint on the canvas and ↩ applies them together (Esc drops them).
     pub remove_after_each_stroke: bool,
+    /// Remove tool (#12543): the options bar's Subtract from brushed area is picked instead of Add to
+    /// brushed area. Off (the default, and what Reset Tool restores) a waiting stroke adds its
+    /// footprint to the pending area; on, or with Alt held during the drag, it takes its footprint out.
+    #[serde(default)]
+    pub remove_subtract: bool,
+    /// Selection Brush (#16848): the options bar's Subtract is chosen instead of Add. It only
+    /// counts while the document has a selection, and the bar goes back to Add once the selection
+    /// is gone (`retouch_ui::selection_brush_subtracts`). Its Size, Hardness and Opacity are the
+    /// tool's own brush, kept per tool like every brush.
+    pub selection_brush_subtract: bool,
+    /// Selection Brush › gear › Overlay Option › Color (#16849): the tint the selection shows in
+    /// while the tool is active, Magenta by default.
+    pub selection_brush_overlay: SelectionOverlayColor,
     /// Adjustment Brush: the Adjustment dropdown's entry (`photocraft_engine::adjustment_brush_cmds::ENTRIES`).
     pub adjustment_brush_kind: String,
     /// Adjustment Brush: Subtract (paints black into the mask) instead of Add.
     pub adjustment_brush_subtract: bool,
     /// Adjustment Brush: the Overlay checkbox (its tint over the mask is #12520).
     pub adjustment_brush_overlay: bool,
+    /// Adjustment Brush › "Choose an object": the click applies the adjustment to the object the
+    /// finder shows under the pointer, and the button turns itself off afterwards (#17619).
+    pub adjustment_brush_choose_object: bool,
     /// Adjustment Brush: the active layer the dropdown last followed, so selecting another
     /// adjustment layer sets it once and a pick in the dropdown sticks.
     #[serde(skip)]
@@ -304,6 +417,10 @@ pub struct ToolOptions {
     /// leaves it, as in Photoshop.
     #[serde(default = "yes")]
     pub zoom_in: bool,
+    /// Zoom tool › Zoom All Windows: a Zoom tool click steps every shown document view one stop,
+    /// not only the one clicked (`zoom_all_windows.rs`). Off by default.
+    #[serde(default)]
+    pub zoom_all_windows: bool,
     /// Hand tool › Scroll All Windows: a Hand drag pans every shown document view, not only the
     /// one dragged in (`scroll_all_windows.rs`). Shift held while dragging does the same.
     #[serde(default)]
@@ -500,9 +617,13 @@ impl Default for ToolOptions {
             object_hard_edge: true,
             remove_new_layer: false,
             remove_after_each_stroke: true,
+            remove_subtract: false,
+            selection_brush_subtract: false,
+            selection_brush_overlay: SelectionOverlayColor::Magenta,
             adjustment_brush_kind: photocraft_engine::adjustment_brush_cmds::DEFAULT_KIND.into(),
             adjustment_brush_subtract: false,
             adjustment_brush_overlay: false,
+            adjustment_brush_choose_object: false,
             adjustment_brush_followed: None,
             feather: 0.0,
             gradient_style: "linear".into(),
@@ -614,6 +735,7 @@ impl Default for ToolOptions {
             cr_tolerance_control: "off".into(),
             zoom_scrubby: true,
             zoom_in: true,
+            zoom_all_windows: false,
             hand_scroll_all: false,
             pencil_auto_erase: false,
             brush_clear: false,

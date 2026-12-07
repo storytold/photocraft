@@ -6,8 +6,9 @@ use super::*;
 use crate::color_cmds::ColorExt;
 use photocraft_geom::Rect;
 
-/// 64 x 48, transparent, with two boards: "Clear" (transparent, a red square inside, half the
-/// board left empty) and "White" (white background, empty).
+/// 64 x 48, transparent, with two boards: "Clear" (transparent, 32 wide, centred on a 16 wide
+/// red square, so its left and right quarters are empty, #14568) and "White" (white background,
+/// empty).
 fn session() -> (Session, u64, u64) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 64, "height": 48, "background": "transparent"})).unwrap();
@@ -99,9 +100,9 @@ fn bmp_depth_reaches_the_file() {
     assert_eq!(bits(&b24), 24);
     let img = photocraft_io::import("x.bmp", &b24).unwrap().document;
     let px = photocraft_compose::flatten(&img).px.clone();
-    // The empty right half of the board is white, the square red.
+    // The empty right quarter of the board is white, the square in the middle red.
     assert_eq!(px[(10 * 32 + 28) as usize], [1.0, 1.0, 1.0, 1.0]);
-    assert_eq!(px[(10 * 32 + 4) as usize], [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(px[(10 * 32 + 12) as usize], [1.0, 0.0, 0.0, 1.0]);
 }
 
 #[test]
@@ -127,7 +128,7 @@ fn png_interlace_and_transparency_reach_the_file() {
     let img = photocraft_io::import("x.png", &png).unwrap().document;
     let px = photocraft_compose::flatten(&img).px.clone();
     assert_eq!(px[(10 * 32 + 28) as usize], [1.0, 1.0, 1.0, 1.0], "the empty part is white");
-    assert_eq!(px[(10 * 32 + 4) as usize], [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(px[(10 * 32 + 12) as usize], [1.0, 0.0, 0.0, 1.0]);
     // Transparency is a PNG option: a PSD keeps its transparent board.
     let psd = export(&mut s, dir, clear, "psd", json!({"transparency": false}));
     let doc = photocraft_io::import("x.psd", &psd).unwrap().document;

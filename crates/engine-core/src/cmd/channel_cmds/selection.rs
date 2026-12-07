@@ -168,6 +168,19 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
 // ---------------------------------------------------------------------------------------------
 // Quick Mask
 
+pub const BITMAP_QUICK_MASK_REFUSAL: &str = "Could not complete the command because there are no channels available.";
+
+/// Refuse entry before a floating selection drops. The command stays enabled so it can show the alert.
+pub(crate) fn admit_quick_mask(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "select.editInQuickMaskMode"
+        && p.get("on").and_then(Value::as_bool).unwrap_or(true)
+        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Bitmap && st.doc.quick_mask.is_none())
+    {
+        return Err(EngineError::Other(BITMAP_QUICK_MASK_REFUSAL.into()));
+    }
+    Ok(())
+}
+
 /// Quick Mask channel for the current selection: white where selected. No selection is an empty
 /// mask that shows no colour: white (nothing masked, as in Photoshop) when the colour indicates
 /// masked areas, black (nothing selected) when it indicates selected areas. White and "no
@@ -227,18 +240,28 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let opts = s.quick_mask_options;
     if want {
-        let before = s.active().ok_or(EngineError::NoDocument)?.doc.selection.clone();
+        let before_selection = s.active().ok_or(EngineError::NoDocument)?.doc.selection.clone();
+        let before = super::view_before_step(s);
         s.edit("Enter Quick Mask", |doc, _| {
             doc.quick_mask = Some(quick_mask_from(doc, &opts));
             doc.quick_mask_unselected = doc.selection.is_none();
             doc.selection = None;
             Ok(())
         })?;
+        let mut changed = false;
         if let Some(st) = s.active_mut() {
-            st.channel_view.target = ChannelTarget::Composite;
-            st.channel_view.quick_mask_hidden = false;
             let mask = st.doc.quick_mask.as_ref().map(|q| q.surface.generation());
-            st.quick_mask_entry = mask.map(|mask| QuickMaskEntry { mask, selection: before });
+            st.quick_mask_entry = mask.map(|mask| QuickMaskEntry { mask, selection: before_selection });
+            let multichannel = st.doc.mode == ColorMode::Multichannel;
+            let v = &mut st.channel_view;
+            let ink = multichannel && matches!(v.target, ChannelTarget::Alpha(_));
+            v.before_quick_mask = ink.then_some(v.target);
+            changed = ink;
+            v.target = ChannelTarget::Composite;
+            v.quick_mask_hidden = false;
+        }
+        if changed {
+            super::keep_view_for_undo_and_redo(s, before);
         }
     } else {
         // Kept after leaving: undoing the exit brings back the same mask, and leaving again
@@ -246,7 +269,10 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         let entry = s.active().and_then(|st| st.quick_mask_entry.clone());
         // A channel that selects nothing, after entering with a selection, leaves "no pixels
         // selected"; the reply says so for the UI's warning (#17492).
-        let no_pixels = s.edit("Exit Quick Mask", |doc, _| {
+        let before = super::view_before_step(s);
+        // Taken before the edit: `fix_view` drops it once Quick Mask is off.
+        let ink = s.active_mut().and_then(|st| st.channel_view.before_quick_mask.take());
+        let no_pixels = match s.edit("Exit Quick Mask", |doc, _| {
             let Some(q) = doc.quick_mask.take() else { return Ok(false) };
             doc.selection = match entry {
                 // Entering and leaving with no edit to the mask is an abort: the selection
@@ -255,7 +281,23 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
                 _ => selection_from(doc, &q),
             };
             Ok(!doc.quick_mask_unselected && doc.selection.is_none() && uniform(&read_plane(&q.surface, doc.bounds()), 0.0))
-        })?;
+        }) {
+            Ok(no_pixels) => no_pixels,
+            Err(e) => {
+                if let Some(st) = s.active_mut() {
+                    st.channel_view.before_quick_mask = ink;
+                }
+                return Err(e);
+            }
+        };
+        if let Some(ink) = ink
+            && let Some(st) = s.active_mut()
+            && st.channel_view.target == ChannelTarget::Composite
+        {
+            st.channel_view.target = ink;
+            super::fix_view(st);
+            super::keep_view_for_undo_and_redo(s, before);
+        }
         if no_pixels {
             return Ok(json!({ "quickMask": false, "noPixels": true }));
         }
