@@ -135,6 +135,24 @@ fn the_pages_colour_and_width_reach_the_gear_and_the_preview() {
 }
 
 #[test]
+fn a_typed_width_over_the_gears_range_is_clamped_to_it() {
+    // Today's gear range (craft-libs `PathOptionsSettings::THICKNESS_RANGE` = 0.5..=8.0); the reference's own
+    // width-field range and its Other entry are not measured, so the page clamps to what the gear already uses.
+    let mut h = window();
+    type_width(&mut h, "12");
+    apply_window(h.state_mut()).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_width, 8.0, "the typed 12 stores as 8");
+    assert_eq!(h.state().ui.tool_options.path_options.thickness, Some(8.0));
+    assert_eq!(shown(&h, WIDTH), "8 px");
+    // And the same from below.
+    type_width(&mut h, "0");
+    apply_window(h.state_mut()).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_width, 0.5, "the typed 0 stores as 0.5");
+}
+
+#[test]
 fn the_gears_colour_and_thickness_show_on_the_page() {
     let mut h = window();
     {
