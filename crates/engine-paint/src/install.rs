@@ -17,6 +17,7 @@ const TABLES: &[Table] = &[
     ("eraser_cmds", crate::eraser_cmds::specs),
     ("retouch_cmds", crate::retouch_cmds::specs),
     ("adjustment_brush_cmds", crate::adjustment_brush_cmds::specs),
+    ("selection_brush_cmds", crate::selection_brush_cmds::specs),
     ("redeye_cmds", crate::redeye_cmds::specs),
     ("paint_cmds", crate::paint_cmds::specs),
     ("fill_key_cmds", crate::fill_key_cmds::specs),
