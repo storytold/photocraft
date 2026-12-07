@@ -69,6 +69,29 @@ fn a_panorama_pulls_the_exposures_toward_each_other() {
     assert!(gap1 < gap0, "the gap shrinks: {gap0} -> {gap1}");
 }
 
+/// The standard deviation of the first channel over `x0..x1` of a layer's middle rows.
+fn spread(s: &Session, id: LayerId, x0: i32, x1: i32) -> f32 {
+    let surf = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+    let px: Vec<f32> = (100..140).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| surf.pixel(x, y)[0]).collect();
+    let m = px.iter().sum::<f32>() / px.len() as f32;
+    (px.iter().map(|v| (v - m).powi(2)).sum::<f32>() / px.len() as f32).sqrt()
+}
+
+/// Review of #21151: the correction moves a patch's mean and leaves its noise (standard deviation)
+/// alone. A per-channel gain scaled the spread with the mean; the shift does not.
+#[test]
+fn a_panorama_moves_each_patch_s_mean_and_keeps_its_standard_deviation() {
+    let (mut s, left, right) = panorama_pair();
+    let (l0, r0) = patches(&s, left, right);
+    let (ls0, rs0) = (spread(&s, left, 20, 60), spread(&s, right, 340, 380));
+    s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
+    let (l1, r1) = patches(&s, left, right);
+    assert!((l1 - l0).abs() > 0.02 && (r1 - r0).abs() > 0.02, "both patches moved, so the spread is tested under a real correction");
+    for (name, before, after) in [("left", ls0, spread(&s, left, 20, 60)), ("right", rs0, spread(&s, right, 340, 380))] {
+        assert!((after - before).abs() <= 0.03 * before, "the {name} patch's standard deviation went from {before} to {after}");
+    }
+}
+
 #[test]
 fn seamless_tones_adds_no_layer_and_keeps_the_masks_in_one_history_state() {
     let (mut s, left, right) = panorama_pair();

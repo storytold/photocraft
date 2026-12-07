@@ -262,15 +262,16 @@ fn blend_bytes_per_pixel(layers: u64, channels: u64, fuse: bool) -> u64 {
     layers.saturating_mul(channels.saturating_add(3)).saturating_add(channels.saturating_mul(2)).saturating_add(pyramids).saturating_mul(4)
 }
 
-/// Gives `layer` the tones of the merged picture `blended` (the same work area, `fmt` samples)
-/// (#14210): each colour channel is scaled by `g`, the ratio of the merged picture's channel to the
-/// layer's over the pixels where the layer is the one shown (mask weight over a half). That is
-/// the exposure and colour correction the merged picture already carries, kept on the layer
-/// itself; it is applied in full, as the merged layer showed it before. Pixels the layer does not
-/// cover keep their samples, and so does every alpha. Returns whether anything changed.
+/// (#14210): each colour channel is shifted by the difference between the merged picture's mean
+/// and the layer's mean, over the pixels where the layer is the one shown (mask weight over a
+/// half). That is the exposure and colour correction the merged picture already carries, kept on
+/// the layer itself and applied in full. It is an offset, not a gain: a gain would scale the
+/// layer's noise (its standard deviation) with its mean, while a shift moves the levels and leaves
+/// the spread as it was. Pixels the layer does not cover keep their samples, and so does every
+/// alpha. Returns whether anything changed.
 fn pull_toward_blend(fmt: &photocraft_color::PixelFormat, layer: &mut [f32], alpha: &[f32], weight: &[f32], blended: &[f32]) -> bool {
     let n = fmt.channels();
-    let (mut own, mut merged) = ([0.0f64; 3], [0.0f64; 3]);
+    let (mut own, mut merged, mut shown) = ([0.0f64; 3], [0.0f64; 3], 0u64);
     for (i, (a, w)) in alpha.iter().zip(weight).enumerate() {
         if *a > 0.5 && *w >= 0.5 {
             let (l, b) = (to_rgba(fmt, &layer[i * n..(i + 1) * n]), to_rgba(fmt, &blended[i * n..(i + 1) * n]));
@@ -278,10 +279,12 @@ fn pull_toward_blend(fmt: &photocraft_color::PixelFormat, layer: &mut [f32], alp
                 own[c] += f64::from(l[c]);
                 merged[c] += f64::from(b[c]);
             }
+            shown += 1;
         }
     }
-    let factor: [f32; 3] = std::array::from_fn(|c| if own[c] > 1e-6 { (merged[c] / own[c]).clamp(0.5, 2.0) as f32 } else { 1.0 });
-    if factor.iter().all(|f| (f - 1.0).abs() < 1e-4) {
+    // The shift of each channel's mean, held to half the range so one odd region cannot throw a layer.
+    let shift: [f32; 3] = std::array::from_fn(|c| if shown > 0 { ((merged[c] - own[c]) / shown as f64).clamp(-0.5, 0.5) as f32 } else { 0.0 });
+    if shift.iter().all(|d| d.abs() < 1e-4) {
         return false;
     }
     let top = if fmt.sample == photocraft_color::SampleType::F32 { f32::MAX } else { 1.0 };
@@ -289,9 +292,9 @@ fn pull_toward_blend(fmt: &photocraft_color::PixelFormat, layer: &mut [f32], alp
         if *a > 0.0 {
             let c = to_rgba(fmt, &layer[i * n..(i + 1) * n]);
             // Integer samples end at 1; a 32-bit sample above 1 is a highlight the layer holds and keeps.
-            let scale = |k: usize| (c[k] * factor[k]).clamp(0.0, top);
-            let scaled = [scale(0), scale(1), scale(2), c[3]];
-            photocraft_raster::from_rgba_into(fmt, scaled, &mut layer[i * n..(i + 1) * n]);
+            let moved = |k: usize| (c[k] + shift[k]).clamp(0.0, top);
+            let shifted = [moved(0), moved(1), moved(2), c[3]];
+            photocraft_raster::from_rgba_into(fmt, shifted, &mut layer[i * n..(i + 1) * n]);
         }
     }
     true
