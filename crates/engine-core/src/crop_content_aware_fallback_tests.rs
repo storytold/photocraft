@@ -46,17 +46,17 @@ fn layer(kind: Kind, fmt: photocraft_color::PixelFormat, r: Rect) -> Layer {
     }
 }
 
-/// The 80 x 60 scene: a white Background, a red pixel layer over the whole canvas (active), and
-/// a `kind` layer at `r`; magenta is the background colour. Returns the active layer.
-fn scene(kind: Kind, r: Rect) -> (Session, LayerId) {
+/// A white Background, a red pixel layer over the whole canvas (active), and a `kind` layer at
+/// `r`; magenta is the background colour. Returns the active layer.
+fn scene(kind: Kind, r: Rect, width: i32, height: i32) -> (Session, LayerId) {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
+    s.execute("file.new", json!({"width": width, "height": height, "background": "white"})).unwrap();
     s.execute("tools.setColors", json!({"background": "#ff00ff"})).unwrap();
     let active = s
         .edit("Fixture", |doc, _| {
             let fmt = doc.pixel_format();
             let mut red = Layer::raster("Active", fmt);
-            red.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 80, 60), &photocraft_raster::from_rgba(&fmt, RED));
+            red.surface_mut().unwrap().fill_rect(Rect::new(0, 0, width, height), &photocraft_raster::from_rgba(&fmt, RED));
             let id = red.id;
             doc.layers.push(layer(kind, fmt, r));
             doc.layers.push(red);
@@ -67,9 +67,10 @@ fn scene(kind: Kind, r: Rect) -> (Session, LayerId) {
     (s, active)
 }
 
-/// Grows the frame 20 px to the right (x 80..100 is the added area) with Content-Aware Fill.
+/// Grows the frame by a quarter of its width to the right with Content-Aware Fill.
 fn grow_right(s: &mut Session) -> String {
-    s.execute("image.crop", json!({"x": 0, "y": 0, "width": 100, "height": 60, "contentAware": true})).unwrap();
+    let size = s.active().unwrap().doc.size;
+    s.execute("image.crop", json!({"x": 0, "y": 0, "width": size.width + size.width / 4, "height": size.height, "contentAware": true})).unwrap();
     s.active().unwrap().history.entries().last().unwrap().clone()
 }
 
@@ -81,7 +82,7 @@ fn pixel(s: &Session, id: LayerId, x: i32, y: i32) -> [f32; 4] {
 fn content_hidden_in_the_added_area_makes_a_plain_crop() {
     // 300,200..500,400 at a fifth: past the right and bottom edges, into the new strip.
     for kind in [Kind::Smart, Kind::Pixel, Kind::Shape, Kind::Type] {
-        let (mut s, active) = scene(kind, Rect::new(60, 40, 100, 80));
+        let (mut s, active) = scene(kind, Rect::new(60, 40, 100, 80), 80, 60);
         let background = s.active().unwrap().doc.background().unwrap().id;
         assert_eq!(grow_right(&mut s), "Crop", "{kind:?}");
         assert_eq!(s.active().unwrap().doc.size.width, 100, "{kind:?}: the canvas still grows");
@@ -94,16 +95,20 @@ fn content_hidden_in_the_added_area_makes_a_plain_crop() {
 
 #[test]
 fn overhangs_outside_the_added_area_keep_the_fill() {
+    // The controls keep the same overhangs at half size and still run the real fill.
     let rows = [
-        (Kind::Smart, Rect::new(20, 40, 60, 80), "bottom only"),
-        (Kind::Smart, Rect::new(-20, 10, 20, 50), "left only"),
-        (Kind::Smart, Rect::new(20, 10, 60, 50), "inside"),
-        (Kind::Pixel, Rect::new(20, 40, 60, 80), "bottom only"),
+        (Kind::Smart, Rect::new(10, 20, 30, 40), "bottom only"),
+        (Kind::Smart, Rect::new(-10, 5, 10, 25), "left only"),
+        (Kind::Smart, Rect::new(10, 5, 30, 25), "inside"),
+        (Kind::Pixel, Rect::new(10, 20, 30, 40), "bottom only"),
     ];
     for (kind, r, case) in rows {
-        let (mut s, active) = scene(kind, r);
+        let (mut s, active) = scene(kind, r, 40, 30);
         assert_eq!(grow_right(&mut s), "Content-aware Crop", "{kind:?} {case}");
-        let filled = pixel(&s, active, 90, 30);
-        assert!(filled[3] > 0.99 && filled[0] > 0.9, "{kind:?} {case}: the active layer's strip is synthesised from its red: {filled:?}");
+        let filled = pixel(&s, active, 45, 15);
+        assert!(
+            filled[3] > 0.99 && filled[0] > 0.9 && filled[1] < 0.1 && filled[2] < 0.1,
+            "{kind:?} {case}: the active layer's strip is synthesised from its red: {filled:?}"
+        );
     }
 }
