@@ -49,7 +49,8 @@ pub use slices::{Slice, SliceKind, SliceOrigin, Slices};
 pub use text_styles::TextStyles;
 pub use variables::{DataSet, DataValue, PixelAlign, PixelMethod, VarKind, VariableDef, Variables};
 pub use vector::{
-    ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, ShapeLayer, ShapeStroke, StrokeAlign, Subpath, VectorMask,
+    ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, PathSymmetry, ShapeLayer, ShapeStroke, StrokeAlign, Subpath,
+    VectorMask,
 };
 pub use video::{Timeline, VideoData, VideoSource, VideoTrack, layer_tracks};
 
@@ -931,7 +932,9 @@ pub enum ColorIndicates {
 
 /// An extra (alpha or spot) channel, also used for the temporary Quick Mask channel.
 ///
-/// The surface is grayscale at the document depth; white = selected (1.0), black = masked.
+/// The surface is grayscale at the document depth. A saved alpha channel stores the gray it shows:
+/// white is selected under Masked Areas, black under Selected Areas ([`Self::selection_strength`]).
+/// The Quick Mask always stores selection strength (white = selected).
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct AlphaChannel {
     pub name: String,
@@ -953,10 +956,23 @@ impl AlphaChannel {
         Self { name: name.into(), surface, spot: None, color: Self::DEFAULT_COLOR, opacity: 0.5, indicates: ColorIndicates::MaskedAreas }
     }
 
-    /// Overlay coverage (0..1, before opacity) for channel value `v`: spot channels show ink
-    /// where the channel is white, alpha channels follow [`ColorIndicates`].
+    /// Overlay coverage (0..1, before opacity) of the Quick Mask, which stores selection strength:
+    /// the colour follows [`ColorIndicates`]. Spot channels show ink where the channel is white.
     pub fn overlay_coverage(&self, v: f32) -> f32 {
         if self.spot.is_some() || self.indicates == ColorIndicates::SelectedAreas { v } else { 1.0 - v }
+    }
+
+    /// Overlay coverage (0..1, before opacity) of a saved channel, which stores the gray it shows:
+    /// the colour covers its black, the masked or the selected areas as [`ColorIndicates`] names
+    /// them. Spot channels show ink where the channel is white.
+    pub fn saved_overlay_coverage(&self, v: f32) -> f32 {
+        if self.spot.is_some() { v } else { 1.0 - v }
+    }
+
+    /// Selection strength (1 = selected) of value `v` of a saved alpha channel: black is selected
+    /// under Selected Areas. Its own inverse, so it also turns a strength into the stored gray.
+    pub fn selection_strength(&self, v: f32) -> f32 {
+        if self.spot.is_none() && self.indicates == ColorIndicates::SelectedAreas { 1.0 - v } else { v }
     }
 }
 
@@ -1435,15 +1451,22 @@ impl Document {
         (1..=names.len() + 1).map(|n| format!("{base} {n}")).find(|n| !names.contains(n.as_str())).unwrap_or_else(|| base.to_string())
     }
 
-    /// The "Layer N" a new plain layer is suggested: N is one above the highest number among the
-    /// top-level names that are exactly "Layer <number>", or 1 when no top-level layer has such a
-    /// name (#17365). Only Layer > New > Layer and its dialog use this; other callers keep
-    /// [`Self::next_layer_name`]. Top-level names only, compared exactly, the reading the Layer
-    /// from Background rule chose for its search (#14821): whether numbered layers inside groups
-    /// count is not measured in #17366, so nested names stay out of it. A number too large to hold
-    /// is not counted, like a name that is not "Layer <number>".
+    /// The "Layer N" a new plain layer is suggested: one above the highest parsed number among
+    /// root layer names and direct children of top-level artboards (#17366, #19650), or 1.
+    /// Plain-group contents stay excluded, including groups inside artboards: their numbering
+    /// was not measured. A group node itself still counts at either eligible position.
+    /// Only Layer > New > Layer and its dialog use this; other callers keep
+    /// [`Self::next_layer_name`]. Parsing and saturation retain the top-level rule: names must
+    /// have the exact "Layer " prefix, and a number too large for u64 is not counted.
     pub fn next_layer_suggestion(&self) -> String {
-        let highest = self.layers.iter().filter_map(|l| l.name.strip_prefix("Layer ")).filter_map(|digits| digits.parse::<u64>().ok()).max();
+        let layers = self.layers.iter().flat_map(|layer| {
+            let children = match &layer.content {
+                LayerContent::Group(group) if group.artboard.is_some() => group.children.as_slice(),
+                _ => &[],
+            };
+            std::iter::once(layer).chain(children)
+        });
+        let highest = layers.filter_map(|layer| layer.name.strip_prefix("Layer ")).filter_map(|digits| digits.parse::<u64>().ok()).max();
         format!("Layer {}", highest.unwrap_or(0).saturating_add(1))
     }
 
@@ -1765,6 +1788,9 @@ mod tests {
 
 #[cfg(test)]
 mod multichannel_ink_image_tests;
+
+#[cfg(test)]
+mod next_layer_name_artboard_tests;
 
 #[cfg(test)]
 mod id_tests {

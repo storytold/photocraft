@@ -122,10 +122,12 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
 
 /// An Apply or OK that failed: the error in the panel (the caller answers the workspace) and the status bar.
 fn report(app: &mut PhotocraftApp, e: &str) {
+    // A known refusal (a locked layer, #20560) shows in the interface language.
+    let e = crate::app::refusal_status(e);
     if let Some(c) = app.caf.as_mut() {
-        c.error = Some(e.to_string());
+        c.error = Some(e.clone());
     }
-    app.ui.status = e.to_string();
+    app.ui.status = e;
     app.ui.status_error = true;
 }
 
