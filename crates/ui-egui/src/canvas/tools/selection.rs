@@ -45,6 +45,9 @@ pub(crate) struct SelectionTools {
     pub(crate) wand: WandState,
     /// The refusal message of the running pixel drag has been shown (it shows once per drag, at the first move).
     lock_prompted: bool,
+    /// The host delivered a marquee drag past click distance. Fixed Size begins its shared
+    /// geometry on press, so its Commit alone cannot distinguish a click from a drag.
+    marquee_dragged: bool,
     rectangle: RectangleState,
 }
 
@@ -64,6 +67,7 @@ impl Default for SelectionTools {
             magnetic: MagneticLassoTool::new(PcEdges::default()),
             wand: WandState::default(),
             lock_prompted: false,
+            marquee_dragged: false,
             rectangle: RectangleState::default(),
         }
     }
@@ -568,6 +572,9 @@ impl CanvasTool for SelectionPass<'_> {
     /// A press that does not drag the piece's pixels drops a floating piece where it is first; the probe is then
     /// taken again, so the tool sees the document without the piece.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        if self.which == Which::Marquee {
+            self.state.borrow_mut().marquee_dragged = false;
+        }
         if pointer.button == PointerButton::Primary
             && self.probe.floating()
             && let Some(at) = cx.space().map(|space| space.view.to_doc(pointer.pos))
@@ -582,6 +589,9 @@ impl CanvasTool for SelectionPass<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if self.which == Which::Marquee {
+            self.state.borrow_mut().marquee_dragged = true;
+        }
         self.with(|t| t.drag(pointer, cx));
     }
 
@@ -594,6 +604,9 @@ impl CanvasTool for SelectionPass<'_> {
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        if self.which == Which::Marquee {
+            self.state.borrow_mut().marquee_dragged = false;
+        }
         self.with(|t| t.cancel(reason, cx));
     }
 
@@ -728,6 +741,10 @@ fn piece_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
 /// The engine command of a selection a tool made: the one `SelectEvent::Commit` mapping. `tool` names the History
 /// step (Single Row, Polygonal Lasso, Patch Tool) and picks the options the bar has for it.
 pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionShape, op: SelectionOperation) {
+    run_commit_with_warning(app, tool, shape, op, true);
+}
+
+fn run_commit_with_warning(app: &mut PhotocraftApp, tool: Tool, shape: SelectionShape, op: SelectionOperation, warn_empty: bool) {
     // With no selection to intersect, a single-line marquee starts a new selection (#18176).
     let op = if matches!(tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
         && op == SelectionOperation::Intersect
@@ -751,7 +768,7 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 _ => {}
             }
             match app.run("select.rect", params) {
-                Ok(reply) if ellipse && reply.get("noPixels").and_then(Value::as_bool) == Some(true) => {
+                Ok(reply) if warn_empty && ellipse && reply.get("noPixels").and_then(Value::as_bool) == Some(true) => {
                     // Empty drags keep their committed History state and independent suppression.
                     let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "ellipseMarquee.noPixelsSelected");
                 }
@@ -802,7 +819,13 @@ mod marquee_half_selected_warning_tests;
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _response: &ToolHostResponse) {
     let marquee = marquee_tool(state.marquee.marquee_kind());
     for event in state.marquee.take_events() {
-        apply(app, &mut state.lock_prompted, marquee, event);
+        match event {
+            SelectEvent::Commit { shape, operation, .. } => run_commit_with_warning(app, marquee, shape, operation, state.marquee_dragged),
+            event => apply(app, &mut state.lock_prompted, marquee, event),
+        }
+    }
+    if matches!(state.marquee.phase(), SelectPhase::Idle) {
+        state.marquee_dragged = false;
     }
     for event in state.lasso.take_events() {
         apply(app, &mut state.lock_prompted, Tool::Lasso, event);
