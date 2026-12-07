@@ -192,6 +192,17 @@ pub(crate) fn refits(focused: bool, noted: Option<DocId>, shown: DocId) -> bool 
     focused && noted == Some(shown)
 }
 
+/// Whether the floating window whose note is at `key` refits on this pass ([`refits`]); a note that does not refit
+/// it goes.
+fn take_refit(ctx: &egui::Context, key: egui::Id, focused: bool, shown: DocId) -> bool {
+    let noted = ctx.data(|d| d.get_temp::<DocId>(key));
+    let refit = refits(focused, noted, shown);
+    if noted.is_some() && !refit {
+        ctx.data_mut(|d| d.remove::<DocId>(key));
+    }
+    refit
+}
+
 /// The zoom a floating window last drew, with the document it drew it for.
 fn zoom_key(window: u64) -> egui::Id {
     egui::Id::unique(("floating document zoom", window))
@@ -530,11 +541,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // others keep their size (#18198). The note is the document's: a tab the window shows instead, unzoomed,
         // keeps the window's size.
         let refit_key = refit_key(id);
-        let noted = ui.ctx().data(|d| d.get_temp::<DocId>(refit_key));
-        let refit = refits(focused, noted, document);
-        if noted.is_some() && !refit {
-            ui.ctx().data_mut(|d| d.remove::<DocId>(refit_key));
-        }
+        let refit = take_refit(ui.ctx(), refit_key, focused, document);
         let bar_title = {
             let text = crate::canvas::tabs::tab_title_at(app, doc, start.zoom * 100.0);
             if app.session.documents()[doc].is_dirty() { Title::unsaved(text) } else { Title::new(text) }
