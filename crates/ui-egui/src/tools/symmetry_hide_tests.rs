@@ -37,10 +37,12 @@ fn menu(app: Box<PhotocraftApp>, probe: &str, entry: Option<&str>) -> (Box<Photo
     h.get_by_label(BUTTON).click();
     h.run_steps(4);
     let disabled = h.get_by_label(probe).accesskit_node().is_disabled();
-    if let Some(entry) = entry {
-        h.get_by_label(entry).click();
-        h.run_steps(4);
+    match entry {
+        Some(entry) => h.get_by_label(entry).click(),
+        // The menu stays open in the context's memory; the next call's press would close it.
+        None => h.key_press(egui::Key::Escape),
     }
+    h.run_steps(4);
     (h.into_state(), disabled)
 }
 
