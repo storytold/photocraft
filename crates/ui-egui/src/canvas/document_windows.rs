@@ -171,6 +171,45 @@ pub(crate) fn reported(viewports_available: bool, has_geometry: bool) -> bool {
     !viewports_available || has_geometry
 }
 
+/// Whether a floating window's zoom moved while a full-screen mode hid it: `already`, or a hidden pass whose `zoom`
+/// differs from `seen`, the zoom the window last drew. The zoom may come back to `seen` before Standard Screen Mode
+/// returns (200 % and back to 100 %), so the window's last drawn zoom alone cannot tell (#18198).
+pub(crate) fn zoomed_while_hidden(already: bool, seen: f32, zoom: f32) -> bool {
+    already || zoom.to_bits() != seen.to_bits()
+}
+
+/// The zoom a floating window's wrap compares with: `seen`, unless `refit`, the active window coming back from a
+/// full-screen mode in which its zoom moved. That window fits the zoom it has now whatever zoom it last drew, so the
+/// baseline is NaN, which no zoom equals (#18198).
+pub(crate) fn wrap_baseline(seen: f32, refit: bool) -> f32 {
+    if refit { f32::NAN } else { seen }
+}
+
+/// The zoom a floating window last drew, with the document it drew it for.
+fn zoom_key(window: u64) -> egui::Id {
+    egui::Id::unique(("floating document zoom", window))
+}
+
+/// Whether a floating window's zoom moved while a full-screen mode hid it ([`zoomed_while_hidden`]).
+fn refit_key(window: u64) -> egui::Id {
+    egui::Id::unique(("floating document zoomed in full screen", window))
+}
+
+/// Notes, while a full-screen mode hides the floating windows, each one whose zoom moved since it last drew
+/// ([`zoomed_while_hidden`]): back in Standard Screen Mode the active one fits its zoom (#18198).
+fn note_hidden_zooms(app: &PhotocraftApp, ctx: &egui::Context) {
+    for (group, _) in &app.ui.document_windows.floating {
+        let Some(document) = group.shown.or_else(|| group.documents.first().copied()) else { continue };
+        let Some(doc) = crate::canvas::tabs::document_index(app, document) else { continue };
+        let Some(zoom) = app.ui.window_views.get(&group.id).or_else(|| app.ui.views.get(doc)).map(|view| view.zoom) else { continue };
+        let Some((seen_doc, seen)) = ctx.data(|d| d.get_temp::<(DocId, f32)>(zoom_key(group.id))) else { continue };
+        let already = ctx.data(|d| d.get_temp::<bool>(refit_key(group.id))).unwrap_or(false);
+        if seen_doc == document && zoomed_while_hidden(already, seen, zoom) {
+            ctx.data_mut(|d| d.insert_temp(refit_key(group.id), true));
+        }
+    }
+}
+
 /// Whether the camera the canvas drew this pass is the zoom its view asks for: an animated zoom draws
 /// the eases in between, and a floating window fits the zoom the canvas comes to rest at (#18194).
 pub(crate) fn settled(drawn_zoom: f64, pixels_per_point: f32, view_zoom: f32) -> bool {
@@ -420,6 +459,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let hidden = full_screen_shows_active(app);
     let mut returning = screen_mode_return(app, ui.ctx(), hidden);
     if hidden {
+        note_hidden_zooms(app, ui.ctx());
         return;
     }
     let return_key = egui::Id::unique("screen mode floating document return");
@@ -461,7 +501,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // The zoom this window last drew, which a View › Zoom In, Zoom Out or 100 % changed while the
         // main window ran and the floating one had not drawn yet (#18194). Remembered with the
         // document it was drawn for: one the window begins to show starts a fresh baseline.
-        let zoom_key = egui::Id::unique(("floating document zoom", id));
+        let zoom_key = zoom_key(id);
         let seen = ui
             .ctx()
             .data(|d| d.get_temp::<(DocId, f32)>(zoom_key))
@@ -479,6 +519,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let size = app.session.documents()[doc].doc.size;
         let doc_size = Size::new(f64::from(size.width), f64::from(size.height));
         let focused = app.session.active_index() == Some(doc);
+        // Back from a full-screen mode in which this window's zoom moved, the active window fits its zoom and the
+        // others keep their size (#18198).
+        let refit_key = refit_key(id);
+        let refit = ui.ctx().data(|d| d.get_temp::<bool>(refit_key)).unwrap_or(false);
+        if refit && !focused {
+            ui.ctx().data_mut(|d| d.remove::<bool>(refit_key));
+        }
+        let refit = refit && focused;
         let bar_title = {
             let text = crate::canvas::tabs::tab_title_at(app, doc, start.zoom * 100.0);
             if app.session.documents()[doc].is_dirty() { Title::unsaved(text) } else { Title::new(text) }
@@ -547,12 +595,15 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             {
                 after.set_from(&fitted, ui.ctx().pixels_per_point());
                 // The window now fits this zoom: no later pass wraps it again (#18194).
-                ui.ctx().data_mut(|d| d.insert_temp(zoom_key, (document, after.zoom)));
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(zoom_key, (document, after.zoom));
+                    d.remove::<bool>(refit_key);
+                });
             } else if let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view) {
                 // An animated zoom draws the eases between the old zoom and the asked one: the window fits the
                 // camera the canvas comes to rest at, not the first eased frame.
                 let settled = settled(drawn.zoom, ui.ctx().pixels_per_point(), after.zoom);
-                if settled && wants_wrap(preference, seen, &start, &after) {
+                if settled && wants_wrap(preference, wrap_baseline(seen, refit), &start, &after) {
                     DocumentWindow::wrap_in(cx, canvas, wrapped_canvas(&drawn, doc_size, canvas));
                 }
                 // Only the pass that drew the document records its zoom: one that drew nothing, as a window
@@ -564,7 +615,10 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let has_geometry = os.facts(ui.ctx().viewport_id()).is_some_and(|facts| facts.outer.is_some() && facts.scale.is_some());
                 let settled = settled && reported(os.viewports_available(), has_geometry);
                 if records_zoom(settled, &start, &after) {
-                    ui.ctx().data_mut(|d| d.insert_temp(zoom_key, (document, after.zoom)));
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(zoom_key, (document, after.zoom));
+                        d.remove::<bool>(refit_key);
+                    });
                 }
                 if settled && inverted.is_some_and(|inverted| inverted.ends(frame, after.zoom)) {
                     ui.ctx().data_mut(|d| d.remove::<InvertedZoom>(invert_key));

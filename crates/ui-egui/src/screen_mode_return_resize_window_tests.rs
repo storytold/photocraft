@@ -3,7 +3,7 @@
 //! only a pass or two later; the window cannot wrap before that, so the zoom change stays pending
 //! until the pass that can.
 
-use crate::canvas::document_windows::{records_zoom, reported, wants_wrap};
+use crate::canvas::document_windows::{records_zoom, reported, wants_wrap, wrap_baseline, zoomed_while_hidden};
 use crate::state::View;
 
 /// A view at `zoom` with nothing queued: a default view still waits for its first Fit on Screen.
@@ -50,4 +50,25 @@ fn a_window_whose_zoom_did_not_change_is_not_fitted() {
 fn without_os_windows_the_first_pass_records_the_zoom() {
     // The fallback layer has nothing to size: nothing waits for a report that never comes.
     assert!(records_zoom(reported(false, false), &view(2.0), &view(2.0)));
+}
+
+/// Whether a window that last drew `seen` notes a zoom move over the hidden passes at `zooms`.
+fn moved_while_hidden(seen: f32, zooms: &[f32]) -> bool {
+    zooms.iter().fold(false, |already, &zoom| zoomed_while_hidden(already, seen, zoom))
+}
+
+#[test]
+fn a_zoom_that_comes_back_in_full_screen_still_fits_the_active_window() {
+    // The window drew 100 %; full screen zoomed it to 200 % and back to 100 %.
+    let refit = moved_while_hidden(1.0, &[2.0, 1.0]);
+    assert!(wants_wrap(true, wrap_baseline(1.0, refit), &view(1.0), &view(1.0)), "the active window fits the zoom it returns with");
+    // An inactive window keeps its size, and so does the active one with the preference off.
+    assert!(!wants_wrap(true, wrap_baseline(1.0, false), &view(1.0), &view(1.0)));
+    assert!(!wants_wrap(false, wrap_baseline(1.0, refit), &view(1.0), &view(1.0)));
+}
+
+#[test]
+fn a_full_screen_visit_without_a_zoom_leaves_the_window_alone() {
+    let refit = moved_while_hidden(1.0, &[1.0, 1.0]);
+    assert!(!wants_wrap(true, wrap_baseline(1.0, refit), &view(1.0), &view(1.0)));
 }
