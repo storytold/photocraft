@@ -140,3 +140,7 @@ fn refine_row(ui: &mut egui::Ui, greyed: bool) {
         });
     });
 }
+
+#[cfg(test)]
+#[path = "properties_vector_mask_refine_row_tests.rs"]
+mod properties_vector_mask_refine_row_tests;

@@ -181,9 +181,6 @@ mod clipping_indicator_tests;
 mod mask_properties_tests;
 
 #[cfg(test)]
-mod properties_vector_mask_refine_row_tests;
-
-#[cfg(test)]
 mod color_lookup_layer_props_tests;
 
 #[cfg(test)]

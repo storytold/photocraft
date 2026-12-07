@@ -65,7 +65,7 @@ fn harness(kind: Kind) -> Harness<'static, Box<PhotocraftApp>> {
         .with_context(app.ctx().clone())
         .with_size(vec2(800.0, 1600.0))
         .with_step_dt(1.0 / 60.0)
-        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| super::properties::panel(app, ui), app);
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::properties::panel(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     frames(&mut h, 4);
     h
@@ -126,7 +126,7 @@ fn the_refine_row_is_drawn_below_density_and_feather_for_vector_and_shape() {
 /// Done-when 2: in that row Select and Mask… and Color Range… are greyed and reported
 /// unavailable to assistive technology.
 #[test]
-fn the_vector_refine_row_grees_select_and_mask_and_color_range() {
+fn the_vector_refine_row_greys_select_and_mask_and_color_range() {
     for kind in [Kind::Vector, Kind::Shape] {
         let h = harness(kind);
         for label in [SELECT_AND_MASK, COLOR_RANGE] {
@@ -180,12 +180,54 @@ fn the_pixel_mask_refine_row_stays_live() {
     assert!(open, "the pixel mask's Select and Mask… opened nothing");
 }
 
-/// A shape layer stays a shape: its path's Density drag still runs `layer.vectorMask.edit` (#5846).
+/// A shape layer's own Density, read from its shape content.
+fn shape_density(h: &Harness<'_, Box<PhotocraftApp>>) -> f32 {
+    let s = h.state().session.active().unwrap();
+    match &s.doc.layer(s.active_layer.unwrap()).unwrap().content {
+        LayerContent::Shape(sh) => sh.density,
+        other => panic!("not a shape: {}", other.kind_name()),
+    }
+}
+
+/// Drags the slider named `label` through `fractions` of its track, pressing at the first and releasing at the last.
+fn drag(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str, fractions: &[f32]) {
+    let r = h
+        .query_all_by_role(egui::accesskit::Role::Slider)
+        .find(|n| n.accesskit_node().label().as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("no {label} slider"))
+        .rect();
+    let pos = |f: f32| egui::pos2(r.left() + 7.0 + (r.width() - 14.0) * f, r.center().y);
+    let start = pos(fractions[0]);
+    h.hover_at(start);
+    frames(h, 1);
+    h.event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    frames(h, 1);
+    for &f in &fractions[1..] {
+        h.hover_at(pos(f));
+        frames(h, 1);
+    }
+    h.event(egui::Event::PointerButton {
+        pos: pos(*fractions.last().unwrap()),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    frames(h, 3);
+}
+
+/// The greyed row does not disturb the shape section it sits under: dragging its Density still runs
+/// `layer.vectorMask.edit` on the shape's own path, as one undo step, and leaves no pixel mask.
 #[test]
 fn the_shape_section_keeps_editing_its_path() {
-    let h = harness(Kind::Shape);
+    let mut h = harness(Kind::Shape);
+    let steps = history(&h);
+    assert_eq!(shape_density(&h), 1.0, "a fresh shape starts at Density 100 %");
+    drag(&mut h, "Density", &[1.0, 0.8, 0.5]);
+    assert!((shape_density(&h) - 0.5).abs() < 0.02, "shape density {}", shape_density(&h));
+    assert_eq!(history(&h), steps + 1, "one undo step for the drag");
     let s = h.state().session.active().unwrap();
     let layer = s.doc.layer(s.active_layer.unwrap()).unwrap();
-    assert!(matches!(layer.content, LayerContent::Shape(_)), "the shape section is gone");
-    assert!(layer.vector_mask.is_none(), "a plain shape has no vector mask section");
+    assert!(matches!(layer.content, LayerContent::Shape(_)), "the layer stopped being a shape");
+    assert!(layer.mask.is_none(), "the drag made a pixel mask instead of editing the path");
+    assert!(layer.vector_mask.is_none(), "the drag made a vector mask instead of editing the path");
 }
