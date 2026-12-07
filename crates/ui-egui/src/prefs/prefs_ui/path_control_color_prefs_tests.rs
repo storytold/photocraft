@@ -184,6 +184,22 @@ fn the_stored_custom_colour_round_trips_through_prefs_set() {
 }
 
 #[test]
+fn a_prefs_colour_change_does_not_replace_a_gear_colour_the_page_cannot_name() {
+    let mut h = window();
+    let own = Some([0x12, 0x34, 0x56]);
+    // The gear moves to a colour no Path Options entry names while prefs.set names Cyan on the page.
+    h.state_mut().ui.tool_options.path_options.color = own;
+    h.state_mut().run("prefs.set", json!({"values": {"guidesGridAndSlices.pathOptionsColor": "cyan"}})).unwrap();
+    h.run_steps(6);
+    assert_eq!(h.state().ui.tool_options.path_options.color, own, "the gear keeps the colour no entry names");
+    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_color, PathOptionsColor::Custom, "the page names what the gear holds");
+    // Later frames leave both alone: the link does not fight the gear every frame.
+    h.run_steps(6);
+    let gear = h.state().ui.tool_options.path_options;
+    assert_eq!((gear.color, h.state().session.prefs().guides_grid_and_slices.path_options_color), (own, PathOptionsColor::Custom));
+}
+
+#[test]
 fn prefs_set_takes_the_three_keys_and_refuses_what_the_page_cannot_hold() {
     let mut session = photocraft_engine::Session::new();
     let values = json!({"values": {

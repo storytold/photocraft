@@ -788,7 +788,8 @@ impl ToolOptions {
     /// Keeps Preferences › Guides, Grid & Slices › Path Options and the path tools' gear Path Options one setting
     /// (#18995): whichever side changed since the last frame is written to the other, the page first when both did.
     /// Each side is written only where it differs, so nothing loops. A gear colour no page entry has stays the gear's;
-    /// the page then holds `custom`, which a pick on the page replaces.
+    /// the page then holds `custom`, which a pick on the page replaces. A page change that arrives together with such
+    /// a gear colour does not overwrite it: the page follows it once and later frames leave both sides alone.
     pub(crate) fn sync_path_options(app: &mut crate::PhotocraftApp) {
         use photocraft_engine::prefs::PathOptionsColor;
         let id = egui::Id::unique("photocraft.path-options-link");
@@ -802,28 +803,32 @@ impl ToolOptions {
         }
         let mut next = now;
         if (now.color, now.width) != (last.color, last.width) {
-            if PathOptionsColor::of(now.gear_color) != now.color && now.color != PathOptionsColor::Custom {
+            // The gear moved to a colour no entry names since the link last saw it: the page cannot name it, so it
+            // takes the gear's colour instead of pushing a name onto it (#18995 data loss).
+            if now.gear_color != last.gear_color && PathOptionsColor::of(now.gear_color) == PathOptionsColor::Custom {
+                next.color = PathOptionsColor::Custom;
+            } else if PathOptionsColor::of(now.gear_color) != now.color && now.color != PathOptionsColor::Custom {
                 next.gear_color = now.color.rgb();
             }
             if width_of(now.gear_thickness) as f32 != now.width as f32 {
                 next.gear_thickness = thickness_of(now.width);
-            }
-            if (next.gear_color, next.gear_thickness) != (now.gear_color, now.gear_thickness) {
-                let options = &mut app.ui.tool_options.path_options;
-                options.color = next.gear_color;
-                options.thickness = next.gear_thickness;
             }
         } else {
             next.color = PathOptionsColor::of(now.gear_color);
             if width_of(now.gear_thickness) as f32 != now.width as f32 {
                 next.width = width_of(now.gear_thickness);
             }
-            if (next.color, next.width) != (now.color, now.width) {
-                app.session.prefs.remember(|p| {
-                    p.guides_grid_and_slices.path_options_color = next.color;
-                    p.guides_grid_and_slices.path_options_width = next.width;
-                });
-            }
+        }
+        if (next.gear_color, next.gear_thickness) != (now.gear_color, now.gear_thickness) {
+            let options = &mut app.ui.tool_options.path_options;
+            options.color = next.gear_color;
+            options.thickness = next.gear_thickness;
+        }
+        if (next.color, next.width) != (now.color, now.width) {
+            app.session.prefs.remember(|p| {
+                p.guides_grid_and_slices.path_options_color = next.color;
+                p.guides_grid_and_slices.path_options_width = next.width;
+            });
         }
         ctx.data_mut(|d| d.insert_temp(id, next));
     }
