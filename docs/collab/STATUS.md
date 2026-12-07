@@ -9,20 +9,21 @@
   (`EditObserver` в `engine-core/src/lib.rs`) получает метку и пару
   `&Arc<Document>` до/после; `edit_with` вызывает наблюдателей после
   публикации (`session/execute.rs:359`).
-- `timeline.*`/видео-слои исключены из v1: `with_timeline` заменяет документ
-  напрямую, наблюдатель его не видит; записано в `timeline_cmds.rs` и lib-доке
-  адаптера.
+- Мимо шва в v1: `timeline.*`/видео (`with_timeline`), `image.variables.*`
+  (`set_vars`), `analysis.*`, History Options и восстановление истории. Это
+  записано в `timeline_cmds.rs`/`variables_cmds.rs` и lib-доке адаптера.
 - `crates/collab-adapter/src/props.rs`: `PropertyDelta` для `visible`, `opacity`,
   `blend`, `name`, `locks`, `Order` (список сиблингов родителя, не индекс слоя).
   `diff` кладёт их в `ChangeSet::properties`; `apply` идемпотентен и отказывает
   `PropertyConflict`/`Order`; `UndoLog` хранит инверсии по полям и отказывает
-  `PropertyConflict`/`OrderConflict`, документ не меняя. Добавление/удаление
+  `PropertyConflict`/`OrderConflict`, документ не меняя. Undo сравнивает
+  значения, не provenance: ABA чужой правки в v1 не виден. Добавление/удаление
   слоя и смена родителя — structural, не `Order`.
 - Тесты: крейт 17 сценариев (+4), движок +1 на пару наблюдателя.
 - Гейты не запускались: `agents` отвечает `Permission denied` (нет ключа),
-  `cargo test/clippy/fmt` и `xtask layers` не выполнялись; зелёным не
-  считается. Пункт `photocraft-gates-rebase` в очереди, обход — ключ или
-  другой хост.
+  `cargo test`, `cargo clippy`, `cargo fmt --check` и `cargo xtask layers` не
+  выполнялись; зелёным не считается. Пункт `photocraft-gates-rebase` в очереди,
+  обход — ключ или другой хост.
 - Дрейф `origin/main` `e7bc473d1b`: `git merge-tree --write-tree` rc0 на
   `collab/adapter` и `collab/docs`, конфликтов нет.
 - Дальше: `Structural`-конверт (создание/удаление слоя, маска, смарт-объект,
@@ -171,8 +172,10 @@
 
 ## Next session
 
-0. Как только `agents` снова доступен: `cargo test/clippy/fmt -p
-   photocraft-collab-adapter` и `cargo xtask layers` для #16985 (гейты этого
+0. Как только `agents` снова доступен: `cargo test -p
+   photocraft-collab-adapter`, `cargo clippy -p photocraft-collab-adapter
+   --all-targets -- -D warnings`, `cargo fmt --check -p
+   photocraft-collab-adapter`, `cargo xtask layers` для #16985 (гейты этого
    прохода не запускались).
 1. Structural-конверт: создание/удаление слоя, маска, смарт-объект; выдача
    `LayerId` сервером (ADR-0002). Hook `edit_with` и свойства слоя дельтами

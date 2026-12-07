@@ -159,14 +159,19 @@ PSD-блоки — для round-trip), `psd_id`, `fill_cache`, `link_group`, `ex
   (`param_schema.rs:27`). Коалесинг (`"coalesce": key`) склеивает серию правок в один шаг
   истории (`session/execute.rs:4-12`) — это готовый механизм «один штрих = одна операция».
 - Журнал: `Session.journal: Vec<(String, Value)>` (`crates/engine-core/src/lib.rs:223`) —
-  id+params без секретов, неограниченный по длине; используется записью экшенов
-  (`crates/engine-core/src/actions_record.rs`) и replay'ем. Это **готовая форма журнала
-  команд**, но без лимитов и без инверсий.
+  id+params, неограниченный по длине; используется записью экшенов
+  (`crates/engine-core/src/actions_record.rs`) и replay'ем. Параметры не редактируются
+  (`jobs.rs:2008`), поэтому в журнал попадают произвольный текст и пути, включая
+  конфиденциальные; это **готовая форма журнала команд**, но без лимитов, без
+  редактирования и без инверсий.
 - Пиксельная правка тоже команда: `paint.stroke` принимает
   `points:[[x,y,pressure,tiltX,tiltY,rotation,timeMs,wheel],…]`, `brush`, `seed: u64`,
   `target` (`crates/engine-paint/src/cmd/table/paint/stroke.rs:5-15`). В `crates/paint`
   jitter считается хэшем `seed`+индекса дэба (`crates/paint/src/brush.rs:639-640`,
-  `dynamics.rs:5`), с комментарием «so strokes replay» — штрих воспроизводим по параметрам.
+  `dynamics.rs:5`), с комментарием «so strokes replay». Это верно только при
+  одинаковых входных данных: если `color`/`background`/кисть не переданы явно,
+  `resolve_brush` берёт foreground и палитру принимающей сессии, и те же параметры дают
+  другой штрих. Нормализация конверта — `options.md:208-215`.
 - Прочие каналы: control-протокол (JSON-lines на 127.0.0.1, challenge-HMAC auth,
   `engine.execute {command, params}` — `docs/control-protocol.md:57,93,97`), MCP
   (`docs/mcp.md`), headless JSON-lines сервер `photocraft-cli serve`
@@ -179,8 +184,11 @@ PSD-блоки — для round-trip), `psd_id`, `fill_cache`, `link_group`, `ex
 - `HistoryState` (`:32-44`) хранит `doc: Arc<Document>` — **полный снапшот документа до
   шага**, плюс `label`, `LayerTarget`, `visibility`, `id`. `History::record(label, before,
   layers)` (`:178`) вызывается из `Session::edit_with`
-  (`crates/engine-core/src/session/execute.rs:220,323`) — то есть каждая мутация уже
-  проходит через «клонировать документ, применить, положить прежний Arc в историю».
+  (`crates/engine-core/src/session/execute.rs:220,323`) — то есть **записываемая** правка,
+  прошедшая `edit_with`, уже идёт через «клонировать документ, применить, положить
+  прежний Arc в историю». Не каждая мутация: `timeline.create` заменяет документ через
+  `with_timeline` без шага истории, а visibility-правка не пишется, если History
+  Options выключил её undoable.
 - Стоимость снапшота: `Document::clone` = копия 33 полей + `Vec<Layer>` (23 поля на слой,
   строки/векторы клонируются) + `BTreeMap` тайлов каждой поверхности. Пиксели не
   копируются (COW `Arc`), но **узлы карты и `Layer` клонируются**: для 100 МП RGBA8 это
@@ -265,8 +273,9 @@ round-trip неизменённых файлов» заявлен и покры�
   (P18, over budget).
 - Цели v1 (`docs/architecture.md:498-501`): штрих до пикселя за кадр 120 Гц; pan/zoom на
   100 МП/30 слоёв на частоте дисплея; открыть 100 МП JPEG < 1.5 s; 20k×20k 16-bit на 16 GB.
-- Память: RAM-бюджет тайлов 2 GiB native / 256 MiB wasm (`crates/raster/src/scratch.rs:23`);
-  Memory Usage по умолчанию 8 192 MB, на web потолок 1 536 MB
+- Память: бюджет живых тайлов — половина Memory Usage (`prefs.rs:845-853`), 2 GiB
+  native / 256 MiB wasm в `crates/raster/src/scratch.rs:23` — только пул свободных
+  буферов, не тайлы; Memory Usage по умолчанию 8 192 MB, на web потолок 1 536 MB
   (`crates/engine-core/src/prefs.rs:728-737`); GPU: резиденты 4 GiB, эффекты 1.5 GiB,
   паттерны 256 MiB (`crates/gpu/src/consts.rs:23-35`); при превышении — «full refresh on the
   CPU» (`crates/gpu/src/paging.rs:63`).
@@ -320,15 +329,17 @@ round-trip неизменённых файлов» заявлен и покры�
 
 - `apps/photocraft-web` — eframe web runner, wgpu (WebGPU, fallback WebGL2), trunk,
   профиль `wasm-release` (`apps/photocraft-web/Cargo.toml:1-45`, `Trunk.toml`).
-- Модуль ограничен по размеру: `packaging/web/package.sh` валит сборку выше 24 MiB;
-  после `wasm-opt -Oz` ~71.6 MB raw против 69.7 MB fat-LTO (`Cargo.toml`, комментарий к
-  `[profile.wasm-release]`) — т.е. бюджет байтов жёсткий, и любой сетевой стек надо
-  вписывать в него.
+- Модуль ограничен по размеру: `packaging/web/package.sh` сначала сжимает и режет wasm на
+  части, затем проверяет 24 MiB на **отгружаемый файл**, поэтому модуль больше 24 MiB
+  может пройти; после `wasm-opt -Oz` ~71.6 MB raw против 69.7 MB fat-LTO (`Cargo.toml`,
+  комментарий к `[profile.wasm-release]`) — бюджет отгружаемых байтов жёсткий, и любой
+  сетевой стек надо вписывать в него.
 - Потоки: `rayon` только под `cfg(not(target_arch = "wasm32"))`
   (`crates/algo/Cargo.toml:25-26`, `crates/compose/Cargo.toml:18`); `SharedArrayBuffer`,
   `wasm-bindgen-rayon` в репозитории не используются — **wasm однопоточный**.
 - Память: линейная память wasm ≤ 4 GiB, Memory Usage на web капается 1 536 MB
-  (`prefs.rs:733`), RAM-тайлы 256 MiB (`scratch.rs:23`), любая большая операция сначала
+  (`prefs.rs:733`), пул свободных буферов 256 MiB (`scratch.rs:23`, не живые тайлы;
+  живые ограничены половиной Memory Usage), любая большая операция сначала
   спрашивает `headroom::ensure` (пробный `try_reserve_exact`), потому что неудачный
   infallible-alloc в wasm убивает модуль (`crates/raster/src/headroom.rs:1-20`).
   Для документа 100+ МП (400 MB пикселей на слой) браузер — заведомо не место: даже один
