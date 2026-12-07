@@ -122,3 +122,17 @@ fn new_selected_areas_channel_starts_white_with_nothing_selected() {
     let doc = &s.active().unwrap().doc;
     assert_eq!((doc.channels[1].surface.sample_channel(1, 1, 0), doc.channels[1].surface.sample_channel(8, 8, 0)), (0.0, 1.0), "the selection shows black");
 }
+
+#[test]
+fn targeted_object_form_loads_like_the_string_form() {
+    let mut s = session("selected");
+    s.execute("paint.stroke", dab(12.5, "#000000", &json!({}))).unwrap();
+    let mut loads = Vec::new();
+    for channel in [json!("targeted"), json!({"targeted": true})] {
+        s.execute("select.loadSelection", json!({"channel": channel})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        loads.push(doc.selection.as_ref().unwrap().read_region(doc.bounds()));
+    }
+    assert_eq!(loads[0][12 * 64 + 12], 1.0, "the black dab loads selected");
+    assert_eq!(loads[0], loads[1], "both forms load the same selection");
+}

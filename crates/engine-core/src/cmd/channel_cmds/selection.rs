@@ -155,10 +155,20 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // A Selected Areas alpha stores the gray it shows, black where selected (#17641). The
     // conversion is its own inverse, so it commutes with `invert`.
-    let src = &s.documents()[doc_index(s, p, "document")?].doc;
-    if let Some(ChanRef::Alpha(i)) = p.get("channel").and_then(|v| parse_ref(v, src))
-        && let Some(ch) = src.channels.get(i)
-    {
+    let src = &s.documents()[doc_index(s, p, "document")?];
+    // `{"targeted": true}` reaches `source` unresolved; it reads the source document's target.
+    let alpha = match p.get("channel") {
+        Some(v) if *v == json!({"targeted": true}) => match src.channel_view.target {
+            ChannelTarget::Alpha(i) => Some(i),
+            _ => None,
+        },
+        Some(v) => match parse_ref(v, &src.doc) {
+            Some(ChanRef::Alpha(i)) => Some(i),
+            _ => None,
+        },
+        None => None,
+    };
+    if let Some(ch) = alpha.and_then(|i| src.doc.channels.get(i)) {
         plane.iter_mut().for_each(|v| *v = ch.selection_strength(*v));
     }
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
