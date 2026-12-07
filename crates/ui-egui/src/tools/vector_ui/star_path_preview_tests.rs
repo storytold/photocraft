@@ -17,7 +17,7 @@ fn app() -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::Star;
-    app.ui.context_task_bar = false;
+    app.ui.panels.context_task_bar = false;
     app
 }
 
