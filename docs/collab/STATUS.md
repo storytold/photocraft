@@ -2,6 +2,32 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.5 — 2026-12-07 — house rules: AGENTS.md синхронизирован с каноном bb36ef2
+
+- Shared-блок `craft-agents` в `AGENTS.md` обновлён с источника `5b1a2b19`
+  на канон `bb36ef2` (`standards/app-agents.md`, sha256 `e2fbfb38…`):
+  уточнены §1 (`## This repository` не переопределяет правила), §2 (изменения
+  правил — PR по RFC-0000), §4 (ссылка на релизный стандарт), §20 (запрет
+  script host / encoded command / self-elevation), §26 (лицензия зависимости
+  сначала в список), §33 (проверки «для своего изменения»).
+- `scripts/craft-rules.sh check photocraft` до синка: `agents=stale(src
+  5b1a2b19, канон новее bb36ef2)`. После синка блок проверен отдельно: тело
+  byte-identical канону на `bb36ef2`, sha256 маркера совпадает, blob источника
+  `152bbe6c` = blob на HEAD канона. Локальный `check` читает `origin/main`
+  (ещё старый блок), поэтому `ok` — только после мержа PR.
+- PR #21782 `chore: sync shared AGENTS.md to bb36ef2` — OPEN, MERGEABLE/CLEAN,
+  меняет только маркер и строки правил (7+/7−), `## This repository` не тронут
+  (RFC-0072 §6).
+- Пуш с базой `origin/main` 832ae92d отклонён: новая история main трогает
+  `.github/workflows`, а у `copoka` нет scope `workflow`. Ветка перебазирована
+  на `fork/main` 13520900d (ancestor `origin/main`), пуш проходит — уходит
+  только коммит AGENTS.md; PR всё равно видит diff = AGENTS.md.
+- Гейты: изменений в крейтах нет, `cargo`-проверки не применимы; `agents`
+  недоступен (нет `~/.ssh/id_craft_build`). Зелёным ничего не называется.
+  `.opencode/agents/photocraft-envoy.md` сверен: Phase 1, ссылок на Phase 0 нет.
+- Дальше: следующий инкремент `crates/collab-adapter` — свойства слоя дельтами
+  и structural-конверт (выдача `LayerId` сервером), затем seam Session.
+
 ## 5.4 — 2026-12-07 — ревью CodeRabbit: 8 тредов разобраны, дрейф origin/main 8020e23d проверен
 
 - #16984 (docs) и #16985 (адаптер): дрейф `origin/main` 8020e23d проверен,
