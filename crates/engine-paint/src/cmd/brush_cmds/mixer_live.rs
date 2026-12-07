@@ -6,7 +6,7 @@ use super::{
 };
 use photocraft_color::{PixelFormat, SampleType};
 use photocraft_doc::{Document, LayerContent, LayerId};
-use photocraft_paint::dynamics::{DabGenerator, apply_pose};
+use photocraft_paint::dynamics::{DabGenerator, resolve_no_pen};
 use photocraft_paint::mixer::{MixerState, apply_mixer_dab_region};
 use photocraft_paint::retouch::{Region, mix_back};
 use photocraft_paint::{BrushContext, Dab};
@@ -18,6 +18,23 @@ const MAX_TILES: usize = 256;
 /// The largest tip the live preview renders; larger valid tips render on release.
 const PREVIEW_SIZE: f32 = 1024.0;
 const TILE: i32 = 256;
+
+fn interpolate_preview_point(start: &StrokePoint, point: &StrokePoint, f: f64) -> StrokePoint {
+    let ff = f as f32;
+    StrokePoint {
+        x: start.x + (point.x - start.x) * f,
+        y: start.y + (point.y - start.y) * f,
+        pressure: start.pressure + (point.pressure - start.pressure) * ff,
+        pressure_present: start.pressure_present || point.pressure_present,
+        tilt_x: start.tilt_x + (point.tilt_x - start.tilt_x) * ff,
+        tilt_y: start.tilt_y + (point.tilt_y - start.tilt_y) * ff,
+        rotation: start.rotation + (point.rotation - start.rotation) * ff,
+        // Resolve the original endpoint before subdivision can create a nonzero angle residue.
+        rotation_present: Some(point.rotation_present.unwrap_or(point.rotation != 0.0)),
+        wheel: start.wheel + (point.wheel - start.wheel) * ff,
+        time: start.time + (point.time - start.time) * f,
+    }
+}
 
 /// Let the Mixer Brush report its adjustment-content refusal even if the layer has no mask.
 /// The selected surface and its locks are still checked when the stroke starts.
@@ -274,32 +291,14 @@ impl LiveMixer {
                 // Bound each temporary dab batch without rejecting sparse mouse events or
                 // long Shift-click lines. Live and recorded replay use identical interpolation.
                 let mut point = *point;
-                if !self.core.ctx.brush.pose.override_pressure && !point.pressure_present {
-                    let posed = apply_pose(&self.core.ctx.brush, point);
-                    point.pressure = posed.pressure;
-                    point.pressure_present = posed.pressure_present;
+                if !point.pressure_present {
+                    point = resolve_no_pen(&self.core.ctx.brush, point);
                 }
                 let start = self.core.last.unwrap_or(point);
                 let steps = ((point.x - start.x).hypot(point.y - start.y) / 2048.0).ceil().max(1.0) as usize;
                 for step in 1..=steps {
                     let f = step as f64 / steps as f64;
-                    let ff = f as f32;
-                    let q = if step == steps {
-                        point
-                    } else {
-                        StrokePoint {
-                            x: start.x + (point.x - start.x) * f,
-                            y: start.y + (point.y - start.y) * f,
-                            pressure: start.pressure + (point.pressure - start.pressure) * ff,
-                            pressure_present: start.pressure_present || point.pressure_present,
-                            tilt_x: start.tilt_x + (point.tilt_x - start.tilt_x) * ff,
-                            tilt_y: start.tilt_y + (point.tilt_y - start.tilt_y) * ff,
-                            rotation: start.rotation + (point.rotation - start.rotation) * ff,
-                            rotation_present: point.rotation_present,
-                            wheel: start.wheel + (point.wheel - start.wheel) * ff,
-                            time: start.time + (point.time - start.time) * f,
-                        }
-                    };
+                    let q = if step == steps { point } else { interpolate_preview_point(&start, &point, f) };
                     let (mut dabs, mut dual) = (Vec::new(), Vec::new());
                     self.core.generator.push(&[q], &mut dabs, &mut dual);
                     damage = damage.union(&self.core.apply(&dabs)?);
@@ -491,4 +490,21 @@ pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
     s.tools.mixer.pickup = None;
     s.tools.mixer.color = Some(s.tools.foreground);
     Ok(json!({"width":64,"height":64,"color":average}))
+}
+
+#[cfg(test)]
+mod preview_rotation_tests {
+    use super::*;
+
+    #[test]
+    fn preview_subdivision_resolves_rotation_from_the_incoming_endpoint() {
+        let start = StrokePoint { x: 0.0, rotation: 90.0, rotation_present: Some(true), ..Default::default() };
+        for (rotation, rotation_present, expected) in [(0.0, None, false), (90.0, None, true), (90.0, Some(false), false), (0.0, Some(true), true)] {
+            let point = StrokePoint { x: 4096.0, rotation, rotation_present, ..Default::default() };
+            let midpoint = interpolate_preview_point(&start, &point, 0.5);
+            assert_eq!(midpoint.x, 2048.0);
+            assert_eq!(midpoint.rotation, (90.0 + rotation) * 0.5, "numeric interpolation for other controls stays unchanged");
+            assert_eq!(midpoint.rotation_present.unwrap_or(midpoint.rotation != 0.0), expected, "subdivision must not invent a reading from a residual angle");
+        }
+    }
 }

@@ -41,13 +41,16 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
                 Ok(doc.channels.len() - 1)
             }
             (Some(i), op) => {
-                let old = read_plane(&doc.channels[i].surface, area);
+                // Combine selection strengths; a Selected Areas channel stores them inverted (#17641).
+                let ch = &doc.channels[i];
+                let old: Vec<f32> = read_plane(&ch.surface, area).into_iter().map(|v| ch.selection_strength(v)).collect();
                 let vals: Vec<f32> = match op {
                     "add" => old.iter().zip(&selection).map(|(a, b)| a.max(*b)).collect(),
                     "subtract" => old.iter().zip(&selection).map(|(a, b)| (a - b).max(0.0)).collect(),
                     "intersect" => old.iter().zip(&selection).map(|(a, b)| a.min(*b)).collect(),
                     _ => selection.clone(),
                 };
+                let vals: Vec<f32> = vals.into_iter().map(|v| ch.selection_strength(v)).collect();
                 doc.channels[i].surface = plane_surface(&vals, area, fmt);
                 if let Some(n) = &name {
                     doc.channels[i].name = n.clone();
@@ -146,10 +149,28 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let p = &targeted;
     // An RGB composite loads its luminosity in the working gray; other channels (colour channels, alphas, masks)
     // load their values, as ⌘-clicking them does.
-    let plane = match composite_luminosity(s, p, cmd)? {
+    let mut plane = match composite_luminosity(s, p, cmd)? {
         Some(plane) => plane,
         None => source(s, p, cmd, true)?.into_iter().next().ok_or_else(|| bad(cmd, "the channel has no pixels"))?,
     };
+    // A Selected Areas alpha stores the gray it shows, black where selected (#17641). The
+    // conversion is its own inverse, so it commutes with `invert`.
+    let src = &s.documents()[doc_index(s, p, "document")?];
+    // `{"targeted": true}` reaches `source` unresolved; it reads the source document's target.
+    let alpha = match p.get("channel") {
+        Some(v) if *v == json!({"targeted": true}) => match src.channel_view.target {
+            ChannelTarget::Alpha(i) => Some(i),
+            _ => None,
+        },
+        Some(v) => match parse_ref(v, &src.doc) {
+            Some(ChanRef::Alpha(i)) => Some(i),
+            _ => None,
+        },
+        None => None,
+    };
+    if let Some(ch) = alpha.and_then(|i| src.doc.channels.get(i)) {
+        plane.iter_mut().for_each(|v| *v = ch.selection_strength(*v));
+    }
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let label = load_label(doc, p);
     // A loaded channel meets the selection with channel arithmetic (multiply, screen), as Photoshop combines one:
