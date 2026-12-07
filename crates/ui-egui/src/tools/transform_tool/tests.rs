@@ -318,6 +318,33 @@ fn clicking_another_layer_row_applies_the_transform() {
     assert_eq!(frame_of(h.state(), layer), Some(before.translate(8, 0)), "the move was applied");
 }
 
+#[test]
+fn free_transform_nudges_before_a_drag_when_started_from_layers() {
+    use craft::ui::runtime::focus;
+
+    let app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let doc = app.session.active().unwrap();
+    let layer = doc.active_layer.unwrap();
+    let name = doc.doc.layer(layer).unwrap().name.clone();
+    let idx = app.session.active_index().unwrap();
+    let canvas = crate::canvas::document_display::CanvasHost::primary(&app, idx).canvas_id();
+    let mut h = harness(app, egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let row = crate::layers_panel_nodes::row(&h, &name).center();
+    crate::layers_panel_nodes::click(&mut h, row, egui::Modifiers::NONE);
+    assert!(focus::focused_rec(&h.ctx).is_some() && !focus::has(&h.ctx, canvas), "the Layers click left focus outside the canvas");
+
+    crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::T, egui::Modifiers::COMMAND);
+    let before = quad_of(open(h.state()));
+    assert!(focus::has(&h.ctx, canvas), "opening the transform gives the canvas the keyboard");
+    crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::ArrowDown, egui::Modifiers::NONE);
+    let after = quad_of(open(h.state()));
+    for ([x, y], [moved_x, moved_y]) in before.into_iter().zip(after) {
+        assert!((moved_x - x).abs() < 1e-6 && (moved_y - y - 1.0).abs() < 1e-6, "the arrow nudges the box one pixel down");
+    }
+    assert_eq!(h.state().session.active().unwrap().active_layer, Some(layer));
+}
+
 // ---- Commit and cancel ----
 
 #[test]
