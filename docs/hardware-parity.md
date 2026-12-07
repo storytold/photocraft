@@ -9,8 +9,8 @@ strings, Touch Bar resources, pen pressure/tilt strings) and Adobe's GPU FAQ. Ph
 `engine/src/display_color.rs`, `apps/photocraft/src/monitor_profile.rs`.
 
 **Summary (estimated):** ~50% ready. GPU compositing and colour-managed display are solid; pen
-input is uneven by platform (the default Windows Ink path lacks tilt and rotation, Wayland is
-broken; the opt-in WinTab path on Windows supplies tilt only on devices that report orientation
+input is uneven by platform (the default Windows Ink path lacks tilt and rotation, the native
+Wayland pen is confirmed on hardware only on KDE, for moves, clicks and pressure; the opt-in WinTab path on Windows supplies tilt only on devices that report orientation
 axes, and rotation only when the pen and driver report twist) and there is no HDR
 output. Remaining: 80–150 h (gap G12). Human: tablets (Wacom, XP-Pen, Huion) on each OS and an
 HDR display to verify.
@@ -32,10 +32,10 @@ HDR display to verify.
 
 | Feature | Photoshop | macOS | Windows | Linux X11 | Linux Wayland | Web |
 |---|---|---|---|---|---|---|
-| Pressure | yes | yes (AppKit monitor) | yes (WM_POINTER), jumpy (#2046) | yes (XInput2) | yes (tablet-v2 on winit's connection, #639); not yet confirmed on GNOME and KDE hardware | yes |
-| Tilt | yes | yes | **no** (WinTab: with orientation axes, opt-in) | yes | yes (tablet-v2) | yes |
-| Barrel rotation | yes | yes (not applied to tip angle, #1301) | no (WinTab: with a twist-reporting pen and driver, opt-in) | partial | yes (tablet-v2, when the pen reports it) | yes (twist) |
-| Eraser end | yes | yes | yes with Windows Ink, not yet confirmed on hardware (#2285); WinTab: yes (opt-in) | partial | yes (tablet-v2 tool type) | partial |
+| Pressure | yes | yes (AppKit monitor) | yes (WM_POINTER), jumpy (#2046) | yes (XInput2) | yes (tablet-v2 on winit's connection, #639); confirmed with a pen on KDE Plasma (Flatpak), not yet on GNOME | yes |
+| Tilt | yes | yes | **no** (WinTab: with orientation axes, opt-in) | yes | implemented (tablet-v2), not yet confirmed on hardware | yes |
+| Barrel rotation | yes | yes (not applied to tip angle, #1301) | no (WinTab: with a twist-reporting pen and driver, opt-in) | partial | implemented (tablet-v2, when the pen reports it), not yet confirmed on hardware | yes (twist) |
+| Eraser end | yes | yes | yes with Windows Ink, not yet confirmed on hardware (#2285); WinTab: yes (opt-in) | partial | implemented (tablet-v2 tool type), not yet confirmed on hardware | partial |
 | WinTab driver mode | yes | – | yes (opt-in; Windows Ink off) | – | – | – |
 | Pressure curve | Windows Ink / driver | global curve in Preferences (#2195) | same | same | same | same |
 

@@ -129,16 +129,16 @@ pub fn spawn_x11(feed: &StylusFeed, display: Option<DisplayKind>) {
 /// the compositor has no tablet protocol (logged).
 #[cfg(target_os = "linux")]
 pub fn install_wayland(cc: &eframe::CreationContext<'_>, feed: &StylusFeed, display: Option<DisplayKind>) -> Option<photocraft_ui_egui::TabletPollFn> {
-    use eframe::wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
     if display != Some(DisplayKind::Wayland) {
         return None;
     }
-    let (Ok(display), Ok(window)) = (cc.display_handle(), cc.window_handle()) else {
-        log::warn!("tablet: no window handle, the pen is not read on Wayland");
+    // The reader keeps the window, whose display it reads.
+    let Some(window) = cc.winit_window().cloned() else {
+        log::warn!("tablet: no window, the pen is not read on Wayland");
         return None;
     };
     let ctx = cc.egui_ctx.clone();
-    let reader = match photocraft_tablet::wayland::Reader::start(display, window, Box::new(move || ctx.request_repaint())) {
+    let reader = match photocraft_tablet::wayland::Reader::start(window, Box::new(move || ctx.request_repaint())) {
         Ok(reader) => reader,
         Err(e) => {
             log::warn!("{e}");
@@ -148,19 +148,78 @@ pub fn install_wayland(cc: &eframe::CreationContext<'_>, feed: &StylusFeed, disp
     log::info!("tablet: Wayland tablet-v2 reader started");
     let sink = sink(feed.clone());
     let mut last = None;
+    // Added after the UI runtime's plugin, so it sees the cursor that plugin settles on.
+    let cursor = RootCursor::default();
+    cc.egui_ctx.add_plugin(cursor.clone());
     Some(Box::new(move |ctx, raw_input| {
         // The reader follows the main window's surface only.
         if raw_input.viewport_id != egui::ViewportId::ROOT {
             return;
         }
-        reader.set_cursor(wayland_cursor(ctx.output(|o| o.cursor_icon)));
-        let native = raw_input.viewport().native_pixels_per_point.unwrap_or(1.0);
-        for action in reader.drain() {
-            if let Some(event) = wayland_event(action, &mut last, native, ctx.pixels_per_point(), ctx.input(|i| i.modifiers), &sink) {
-                raw_input.events.push(event);
-            }
-        }
+        reader.set_cursor(wayland_cursor(cursor.icon()));
+        wayland_input(reader.drain(), raw_input, &mut last, ctx.pixels_per_point(), ctx.input(|i| i.modifiers), &sink);
     }))
+}
+
+/// The main window's cursor icon at the end of its last pass. The tablet poll runs between
+/// frames, where egui has already reset its output, so it reads the icon from here.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Default)]
+struct RootCursor(std::sync::Arc<std::sync::Mutex<egui::CursorIcon>>);
+
+#[cfg(any(target_os = "linux", test))]
+impl RootCursor {
+    fn icon(&self) -> egui::CursorIcon {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl egui::Plugin for RootCursor {
+    fn debug_name(&self) -> &'static str {
+        "photocraft.tablet_cursor"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+            let icon = ui.ctx().output(|o| o.cursor_icon);
+            *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = icon;
+        }
+    }
+}
+
+/// Adds the pen's actions to one frame's input. `before` is the modifiers of the last pass; the
+/// input's own events say what they are now.
+#[cfg(any(target_os = "linux", test))]
+fn wayland_input(
+    actions: Vec<photocraft_tablet::wl::Action>,
+    raw_input: &mut egui::RawInput,
+    last: &mut Option<egui::Pos2>,
+    ppp: f32,
+    before: egui::Modifiers,
+    sink: &dyn Fn(Option<Sample>),
+) {
+    // The compositor moves no pointer for the pen, so pointer events already here are a mouse's:
+    // it must not paint with a hovering pen's reading.
+    if raw_input.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. })) {
+        sink(None);
+    }
+    let modifiers = raw_input
+        .events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            egui::Event::ModifiersChanged(modifiers) => Some(*modifiers),
+            egui::Event::WindowFocused(false) => Some(egui::Modifiers::NONE),
+            _ => None,
+        })
+        .unwrap_or(before);
+    let native = raw_input.viewport().native_pixels_per_point.unwrap_or(1.0);
+    for action in actions {
+        if let Some(event) = wayland_event(action, last, native, ppp, modifiers, sink) {
+            raw_input.events.push(event);
+        }
+    }
 }
 
 /// One action of the Wayland reader as the window's egui input, in points (the reader's
@@ -555,6 +614,48 @@ mod tests {
         assert!(pressures.iter().all(|&p| p > 0.2 && p <= 1.0), "pen pressure, not mouse pressure 1 throughout: {pressures:?}");
         assert!(pressures.first() < pressures.last(), "pressure rises along the stroke: {pressures:?}");
         assert_eq!(app.stylus.feed.get(), None, "the pen left");
+    }
+
+    /// A frame's mouse input ends a hovering pen's reading, and the pen's presses take the
+    /// modifiers that changed in this frame.
+    #[test]
+    fn wayland_input_follows_the_frames_mouse_and_modifiers() {
+        use photocraft_tablet::wl::{Action, Button};
+        let feed = StylusFeed::default();
+        let sink = sink(feed.clone());
+        let mut last = Some(egui::pos2(5.0, 5.0));
+        sink(Some(Sample { pressure: 0.0, ..Default::default() }));
+        let mut input = egui::RawInput { events: vec![egui::Event::PointerMoved(egui::pos2(9.0, 9.0))], ..Default::default() };
+        wayland_input(Vec::new(), &mut input, &mut last, 1.0, egui::Modifiers::NONE, &sink);
+        assert_eq!(feed.get(), None, "the mouse is not the pen");
+
+        let mut input = egui::RawInput { events: vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)], ..Default::default() };
+        let press = Action::Button { button: Button::Primary, pressed: true };
+        wayland_input(vec![press], &mut input, &mut last, 1.0, egui::Modifiers::NONE, &sink);
+        assert!(matches!(input.events.last(), Some(egui::Event::PointerButton { modifiers, .. }) if modifiers.shift), "{:?}", input.events);
+    }
+
+    /// The pen's cursor is the one the UI showed in its last frame, read between frames.
+    #[test]
+    fn wayland_cursor_icon_outlasts_the_frame() {
+        use egui_kittest::Harness;
+        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default())
+        });
+        let cursor = RootCursor::default();
+        h.ctx.add_plugin(cursor.clone());
+        let app = h.state_mut();
+        app.session.execute("file.new", json!({"width": 120, "height": 80})).unwrap();
+        app.ui.tool = Tool::Brush;
+        app.sync_views();
+        h.run_steps(4);
+        let over_canvas = h.state().last_canvas_rect.center();
+        h.event(egui::Event::PointerMoved(over_canvas));
+        h.run_steps(4);
+        let shown = h.output().platform_output.cursor_icon;
+        assert_ne!(shown, egui::CursorIcon::Default, "the brush has its own cursor");
+        assert_eq!(cursor.icon(), shown);
     }
 
     #[test]

@@ -28,8 +28,10 @@
 //! The platform glue only reads raw values and hands them to the pure mapping in [`appkit`],
 //! [`wl`] and [`xi`], which normalise, clamp and track pen state and are tested on every platform.
 //!
-//! A sample is reported through a callback: `Some(sample)` while a pen is in use (hovering or
-//! touching), `None` when the pointer is a mouse again.
+//! The macOS, X11 and WinTab readers report a sample through a callback: `Some(sample)` while a
+//! pen is in use (hovering or touching), `None` when the pointer is a mouse again. The Wayland
+//! reader instead queues [`wl::Action`]s, each move with its sample, for the app to take with
+//! `wayland::Reader::drain`; its one callback only wakes the app.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 

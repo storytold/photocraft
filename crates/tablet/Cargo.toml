@@ -3,7 +3,7 @@ name = "photocraft-tablet"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Pen tablet pressure, tilt, rotation and eraser end on macOS (AppKit), Linux X11 (XInput2) and Windows (WinTab), and barrel button and eraser end on Windows (Windows Ink)"
+description = "Pen tablet pressure, tilt, rotation and eraser end on macOS (AppKit), Linux X11 (XInput2) and Wayland (tablet-v2) and Windows (WinTab), and barrel button and eraser end on Windows (Windows Ink)"
 
 # The one isolated `unsafe` helper crate (see AGENTS.md, Never crash): the AppKit event
 # monitor on macOS, the WH_GETMESSAGE and WH_CALLWNDPROC pointer hooks on Windows and sharing
@@ -32,9 +32,9 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "=0.13.2", default-features = false, features = ["xinput"] }
 log = { workspace = true }
-# Wayland tablet-v2 on winit's own connection (`src/wayland.rs`). The versions and features
-# winit 0.30 already uses (Cargo.lock), pinned exactly: libwayland-client is loaded at run time
-# (`dlopen`), as winit loads it.
+# Wayland tablet-v2 on winit's own connection (`src/wayland.rs`). The versions winit 0.30 already
+# uses (Cargo.lock), pinned exactly. The `dlopen` feature loads libwayland-client at run time;
+# winit's own `wayland-dlopen` feature is off in the app's build.
 wayland-backend = { version = "=0.3.17", default-features = false, features = ["client_system", "dlopen"] }
 wayland-client = { version = "=0.31.15", default-features = false }
 wayland-protocols = { version = "=0.32.13", default-features = false, features = ["client", "staging", "unstable"] }

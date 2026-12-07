@@ -14,6 +14,11 @@ pub const BTN_STYLUS: u32 = 0x14b;
 pub const BTN_STYLUS2: u32 = 0x14c;
 pub const BTN_STYLUS3: u32 = 0x149;
 
+/// `BTN_LEFT`, `BTN_RIGHT` and `BTN_MIDDLE`: the buttons of a tablet's mouse or lens tool.
+pub const BTN_LEFT: u32 = 0x110;
+pub const BTN_RIGHT: u32 = 0x111;
+pub const BTN_MIDDLE: u32 = 0x112;
+
 /// The largest pressure the protocol reports (`zwp_tablet_tool_v2.pressure` is 0..65535).
 const PRESSURE_MAX: f32 = 65535.0;
 
@@ -57,14 +62,18 @@ pub enum ToolEvent {
     Frame,
 }
 
-/// The pointer button a tool's tip or barrel button acts as.
+/// The most button changes one frame keeps before a button's earlier ones make way.
+const MOST_CHANGES: usize = 16;
+
+/// The pointer button a tool's tip, barrel button or mouse button acts as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
-    /// The tip touching the tablet.
+    /// The tip touching the tablet, or a mouse tool's left button.
     Primary,
-    /// The first barrel button (`BTN_STYLUS`), a right click as with the pen on X11.
+    /// The first barrel button (`BTN_STYLUS`), a right click as with the pen on X11, or a mouse
+    /// tool's right button.
     Secondary,
-    /// The second barrel button (`BTN_STYLUS2`).
+    /// The second barrel button (`BTN_STYLUS2`), or a mouse tool's middle button.
     Middle,
 }
 
@@ -79,11 +88,12 @@ impl Button {
         }
     }
 
-    /// The button a barrel button code acts as (`None` for buttons this app doesn't use).
+    /// The button a tool button code acts as (`None` for buttons this app doesn't use).
     pub fn of_code(code: u32) -> Option<Self> {
         match code {
-            BTN_STYLUS => Some(Button::Secondary),
-            BTN_STYLUS2 => Some(Button::Middle),
+            BTN_LEFT => Some(Button::Primary),
+            BTN_STYLUS | BTN_RIGHT => Some(Button::Secondary),
+            BTN_STYLUS2 | BTN_MIDDLE => Some(Button::Middle),
             _ => None,
         }
     }
@@ -100,6 +110,25 @@ pub enum Action {
     Leave,
 }
 
+/// Cuts `queued` to `most` actions. The oldest moves that another move follows go first, so every
+/// press, release and leave stays, each with the move that places it; only a queue with too few
+/// such moves loses its oldest actions of any kind.
+pub fn trim(queued: &mut Vec<Action>, most: usize) {
+    let mut over = queued.len().saturating_sub(most);
+    if over == 0 {
+        return;
+    }
+    let mut actions = std::mem::take(queued).into_iter().peekable();
+    while let Some(action) = actions.next() {
+        if over > 0 && matches!(action, Action::Move { .. }) && matches!(actions.peek(), Some(Action::Move { .. })) {
+            over -= 1;
+        } else {
+            queued.push(action);
+        }
+    }
+    queued.drain(..over.min(queued.len()));
+}
+
 /// One tool's state across frames.
 #[derive(Clone, Debug, Default)]
 pub struct Tool {
@@ -113,8 +142,8 @@ pub struct Tool {
     rotation: f32,
     /// Buttons held, by [`Button::index`].
     held: [bool; 3],
-    /// This frame so far: whether a move is due, the button changes in order, and whether the
-    /// tool left.
+    /// This frame so far: whether a move is due, the button changes in order (kept past the frame
+    /// until the tool has a position), and whether the tool left.
     moved: bool,
     changes: Vec<(Button, bool)>,
     left: bool,
@@ -129,6 +158,8 @@ impl Tool {
             ToolEvent::ProximityIn { on_window } => {
                 self.on_window = on_window;
                 self.left = false;
+                // An earlier position, over this surface or another, isn't where the tool is now.
+                self.pos = None;
             }
             ToolEvent::ProximityOut | ToolEvent::Removed => self.left = true,
             ToolEvent::Down => self.change(Button::Primary, true),
@@ -174,24 +205,44 @@ impl Tool {
     }
 
     fn change(&mut self, button: Button, pressed: bool) {
-        // Bounded: a frame holds a handful of button events; a flood from a broken compositor
-        // keeps only its first ones.
-        if self.changes.len() < 16 {
-            self.changes.push((button, pressed));
+        // A press comes with a move, so a tap with no motion still reads the contact's pressure.
+        if button == Button::Primary && pressed {
+            self.moved = true;
         }
+        // Bounded: a frame holds a handful of button events. In a flood from a broken compositor
+        // a button's earlier changes make way, so its latest (a release) is never lost.
+        if self.changes.len() >= MOST_CHANGES {
+            self.changes.retain(|&(b, _)| b != button);
+        }
+        self.changes.push((button, pressed));
     }
 
     fn frame(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
-        let changes = std::mem::take(&mut self.changes);
         let moved = std::mem::take(&mut self.moved);
         if !self.on_window {
             // Over another surface (or a popup this reader doesn't track): nothing for this
             // window, and nothing held for it either.
+            self.changes.clear();
             self.held = [false; 3];
             self.left = false;
             return actions;
         }
+        if self.pos.is_none() {
+            // A tool may come in already touching, with no motion yet: what is down waits for the
+            // first motion, which says where to press. What was let go before then is dropped.
+            if !self.left {
+                for button in Button::ALL {
+                    if self.changes.iter().rev().find(|&&(b, _)| b == button).is_some_and(|&(_, pressed)| !pressed) {
+                        self.changes.retain(|&(b, _)| b != button);
+                    }
+                }
+                return actions;
+            }
+            // Gone again with no motion: nothing was pressed, so there is nothing to release.
+            self.changes.clear();
+        }
+        let changes = std::mem::take(&mut self.changes);
         // The tip's state first, so the move that goes with a press already has its pressure.
         for &(button, pressed) in &changes {
             if button == Button::Primary {
@@ -298,8 +349,15 @@ mod tests {
     fn eraser_and_tools_without_pressure() {
         let mut tool = Tool::default();
         run(&mut tool, &[ToolEvent::Eraser(true), ToolEvent::ProximityIn { on_window: true }, ToolEvent::Motion { x: 1.0, y: 1.0 }, ToolEvent::Frame]);
+        // A tap with no motion still sends the contact's reading, ahead of the press.
         let a = run(&mut tool, &[ToolEvent::Down, ToolEvent::Frame]);
-        assert_eq!(a, vec![Action::Button { button: Button::Primary, pressed: true }]);
+        assert_eq!(
+            a,
+            vec![
+                Action::Move { x: 1.0, y: 1.0, sample: Sample { pressure: 1.0, eraser: true, ..Default::default() } },
+                Action::Button { button: Button::Primary, pressed: true }
+            ]
+        );
         let a = run(&mut tool, &[ToolEvent::Motion { x: 2.0, y: 1.0 }, ToolEvent::Frame]);
         assert_eq!(a, vec![Action::Move { x: 2.0, y: 1.0, sample: Sample { pressure: 1.0, eraser: true, ..Default::default() } }]);
     }
@@ -327,5 +385,63 @@ mod tests {
         // A frame flooded with button events stays bounded.
         let flood: Vec<ToolEvent> = (0..10_000).map(|i| ToolEvent::Button { code: BTN_STYLUS, pressed: i % 2 == 0 }).chain([ToolEvent::Frame]).collect();
         assert!(run(&mut tool, &flood).len() <= 16);
+        // And the release that follows a flood in its frame still arrives.
+        let flood: Vec<ToolEvent> = [ToolEvent::Down]
+            .into_iter()
+            .chain((0..40).map(|i| ToolEvent::Button { code: BTN_STYLUS, pressed: i % 2 == 0 }))
+            .chain([ToolEvent::Up, ToolEvent::Frame])
+            .collect();
+        let a = run(&mut tool, &flood);
+        let last_tip = a.iter().rev().find(|a| matches!(a, Action::Button { button: Button::Primary, .. }));
+        assert_eq!(last_tip, Some(&Action::Button { button: Button::Primary, pressed: false }), "{a:?}");
+    }
+
+    #[test]
+    fn a_tool_coming_in_touching_presses_where_it_first_moves() {
+        let mut tool = pen();
+        // A position left over another surface.
+        run(&mut tool, &[ToolEvent::ProximityIn { on_window: false }, ToolEvent::Motion { x: 500.0, y: 500.0 }, ToolEvent::Frame]);
+        run(&mut tool, &[ToolEvent::ProximityOut, ToolEvent::Frame]);
+        let a = run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Down, ToolEvent::Pressure(65535), ToolEvent::Frame]);
+        assert_eq!(a, vec![]);
+        let a = run(&mut tool, &[ToolEvent::Motion { x: 3.0, y: 4.0 }, ToolEvent::Frame]);
+        assert!(matches!(a.first(), Some(Action::Move { x, sample, .. }) if *x == 3.0 && sample.pressure == 1.0), "{a:?}");
+        assert_eq!(a.get(1), Some(&Action::Button { button: Button::Primary, pressed: true }));
+
+        // Gone again before any motion: no release without its press.
+        run(&mut tool, &[ToolEvent::ProximityOut, ToolEvent::Frame]);
+        run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Down, ToolEvent::Frame]);
+        assert_eq!(run(&mut tool, &[ToolEvent::ProximityOut, ToolEvent::Frame]), vec![Action::Leave]);
+
+        // Let go again before any motion: neither a press nor a release.
+        run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Down, ToolEvent::Frame]);
+        run(&mut tool, &[ToolEvent::Up, ToolEvent::Frame]);
+        let a = run(&mut tool, &[ToolEvent::Motion { x: 3.0, y: 4.0 }, ToolEvent::Frame]);
+        assert!(matches!(a.as_slice(), [Action::Move { .. }]), "{a:?}");
+    }
+
+    #[test]
+    fn a_mouse_tool_clicks() {
+        let mut tool = Tool::default();
+        run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Motion { x: 1.0, y: 1.0 }, ToolEvent::Frame]);
+        for (code, button) in [(BTN_LEFT, Button::Primary), (BTN_RIGHT, Button::Secondary), (BTN_MIDDLE, Button::Middle)] {
+            for pressed in [true, false] {
+                let a = run(&mut tool, &[ToolEvent::Button { code, pressed }, ToolEvent::Frame]);
+                assert_eq!(a.last(), Some(&Action::Button { button, pressed }), "{a:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_queue_gives_up_moves_before_presses_and_releases() {
+        let at = |x: f64| Action::Move { x, y: 0.0, sample: Sample::default() };
+        let press = Action::Button { button: Button::Primary, pressed: true };
+        let release = Action::Button { button: Button::Primary, pressed: false };
+        let mut queued = vec![at(1.0), press, at(2.0), at(3.0), at(4.0), release, Action::Leave];
+        trim(&mut queued, 5);
+        assert_eq!(queued, vec![at(1.0), press, at(4.0), release, Action::Leave]);
+        // With no move left to give up, the oldest actions go and the bound holds.
+        trim(&mut queued, 2);
+        assert_eq!(queued, vec![release, Action::Leave]);
     }
 }

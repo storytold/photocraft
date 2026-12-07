@@ -16,12 +16,13 @@
 
 #![allow(unsafe_code)]
 
+use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
-use raw_window_handle::{DisplayHandle, RawDisplayHandle, RawWindowHandle, WindowHandle};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+use rustix::fd::OwnedFd;
 use wayland_backend::client::Backend;
 use wayland_client::protocol::{wl_registry, wl_seat};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child};
@@ -33,13 +34,10 @@ use wayland_protocols::wp::tablet::zv2::client::{
 };
 
 use crate::Error;
-use crate::wl::{Action, Tool, ToolEvent};
+use crate::wl::{self, Action, Tool, ToolEvent};
 
-/// How long the reader waits on the socket before it looks at its stop flag again.
-const POLL: Duration = Duration::from_millis(50);
-
-/// The most actions kept between two frames of the UI; older ones go first (a UI that stopped
-/// drawing must not grow this without bound).
+/// The most actions kept between two frames of the UI; older moves go first ([`wl::trim`]; a UI
+/// that stopped drawing must not grow this without bound).
 const MOST_QUEUED: usize = 4096;
 
 /// The cursor to show for the pen over the window.
@@ -51,11 +49,13 @@ pub enum Cursor {
     Shape(Shape),
 }
 
-/// The running reader. Dropping it stops the thread (within [`POLL`]); it must be dropped before
-/// winit's event loop and window are (the app's services are).
+/// The running reader. Dropping it wakes and joins the thread.
 pub struct Reader {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    /// The window whose handles lent the display. Declared last: it is dropped after `shared`,
+    /// which holds the connection on that display.
+    _owner: Box<dyn Any>,
 }
 
 /// What the reader thread and the UI thread share.
@@ -64,6 +64,8 @@ struct Shared {
     actions: Mutex<Vec<Action>>,
     cursor: Mutex<Cursors>,
     stop: AtomicBool,
+    /// An eventfd the thread polls beside the socket: written to wake it once `stop` is set.
+    stop_fd: OwnedFd,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -91,10 +93,11 @@ impl Cursors {
                 continue;
             }
             match (wanted, &t.shape) {
-                (Cursor::Hidden, _) => t.tool.set_cursor(serial, None, 0, 0),
+                (Cursor::Hidden, Some(_)) => t.tool.set_cursor(serial, None, 0, 0),
                 (Cursor::Shape(shape), Some(device)) => device.set_shape(serial, shape),
-                // Without the cursor-shape protocol the compositor keeps its default cursor.
-                (Cursor::Shape(_), None) => {}
+                // Without the cursor-shape protocol a hidden cursor could not be shown again, so
+                // none is hidden: the compositor keeps its default cursor.
+                (_, None) => {}
             }
             t.shown = Some(wanted);
         }
@@ -102,30 +105,40 @@ impl Cursors {
 }
 
 impl Reader {
-    /// Binds the tablet protocol on the connection of `display` for the window `window` and
-    /// starts reading. `wake` is called (from the reader thread) when actions are waiting.
+    /// Binds the tablet protocol on the display connection of the window `owner` and starts
+    /// reading. The reader keeps `owner` (a shared window) for as long as it uses the display.
+    /// `wake` is called (from the reader thread) when actions are waiting.
     /// `Err` when the window isn't on Wayland or the compositor has no tablet-v2.
-    pub fn start(display: DisplayHandle<'_>, window: WindowHandle<'_>, wake: Box<dyn Fn() + Send + Sync>) -> Result<Self, Error> {
+    pub fn start<W: HasDisplayHandle + HasWindowHandle + 'static>(owner: W, wake: Box<dyn Fn() + Send + Sync>) -> Result<Self, Error> {
+        // Boxed first, so the handles are borrowed from where `owner` stays.
+        let owner = Box::new(owner);
+        let (Ok(display), Ok(window)) = (owner.display_handle(), owner.window_handle()) else {
+            return Err(Error::Unsupported("the window has no handle".into()));
+        };
         let RawDisplayHandle::Wayland(display) = display.as_raw() else {
             return Err(Error::Unsupported("the window is not on Wayland".into()));
         };
         let RawWindowHandle::Wayland(window) = window.as_raw() else {
             return Err(Error::Unsupported("the window is not on Wayland".into()));
         };
-        // SAFETY: `display` is the live `wl_display` winit connected (from its display handle).
-        // It stays connected while winit's event loop exists, which outlives the app and its
-        // services, where this reader is kept and stopped on drop (the thread is joined then).
-        // A foreign backend never disconnects or destroys the display.
+        // SAFETY: `display` is the live `wl_display` of `owner`'s display handle, which
+        // raw-window-handle keeps valid while `owner` is borrowed. The returned reader owns
+        // `owner`, and drops it only after joining the thread and dropping the connection (on an
+        // error here, the connection's locals are dropped before `owner` too). A foreign backend
+        // never disconnects or destroys the display.
         let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
         let conn = Connection::from_backend(backend);
         let mut queue: EventQueue<State> = conn.new_event_queue();
         let qh = queue.handle();
         let _registry = conn.display().get_registry(&qh, ());
+        let stop_fd = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC)
+            .map_err(|e| Error::Platform(format!("cannot make the tablet thread's wake event: {e}")))?;
         let shared = Arc::new(Shared {
             conn: conn.clone(),
             actions: Mutex::new(Vec::new()),
             cursor: Mutex::new(Cursors { wanted: Cursor::Hidden, tools: Vec::new() }),
             stop: AtomicBool::new(false),
+            stop_fd,
             wake,
         });
         let mut state = State { surface: window.surface.as_ptr() as usize, shared: shared.clone(), manager: None, cursor_shape: None, seats: Vec::new() };
@@ -146,7 +159,7 @@ impl Reader {
                 drop(thread_shared);
             })
             .map_err(|e| Error::Platform(format!("cannot start the tablet thread: {e}")))?;
-        Ok(Self { shared, thread: Some(thread) })
+        Ok(Self { shared, thread: Some(thread), _owner: owner })
     }
 
     /// The actions since the last drain, in order.
@@ -170,6 +183,8 @@ impl Reader {
 impl Drop for Reader {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        // Writing 1 to our own eventfd fails only if its counter is full, when it already wakes.
+        let _ = rustix::io::write(&self.shared.stop_fd, &1u64.to_ne_bytes());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -192,12 +207,15 @@ fn run(conn: &Connection, queue: &mut EventQueue<State>, state: &mut State) {
             }
             continue;
         };
-        let timeout = rustix::event::Timespec { tv_sec: 0, tv_nsec: POLL.as_nanos().try_into().unwrap_or(50_000_000) };
+        // Sleeps until the socket has events or the reader is dropped.
         let readable = {
             let fd = guard.connection_fd();
-            let mut fds = [rustix::event::PollFd::new(&fd, rustix::event::PollFlags::IN)];
-            match rustix::event::poll(&mut fds, Some(&timeout)) {
-                Ok(n) => n > 0,
+            let mut fds = [
+                rustix::event::PollFd::new(&fd, rustix::event::PollFlags::IN),
+                rustix::event::PollFd::new(&state.shared.stop_fd, rustix::event::PollFlags::IN),
+            ];
+            match rustix::event::poll(&mut fds, None) {
+                Ok(_) => fds.first().is_some_and(|socket| !socket.revents().is_empty()),
                 Err(rustix::io::Errno::INTR) => false,
                 Err(e) => {
                     log::warn!("tablet: Wayland reader stopped: {e}");
@@ -238,8 +256,7 @@ impl State {
         {
             let mut queued = self.shared.actions.lock().unwrap_or_else(PoisonError::into_inner);
             queued.extend(actions);
-            let over = queued.len().saturating_sub(MOST_QUEUED);
-            queued.drain(..over);
+            wl::trim(&mut queued, MOST_QUEUED);
         }
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.shared.wake)()));
     }
@@ -273,7 +290,6 @@ delegate_noop!(State: ignore wl_seat::WlSeat);
 delegate_noop!(State: ignore zwp_tablet_manager_v2::ZwpTabletManagerV2);
 delegate_noop!(State: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
 delegate_noop!(State: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
-delegate_noop!(State: ignore zwp_tablet_v2::ZwpTabletV2);
 delegate_noop!(State: ignore zwp_tablet_pad_ring_v2::ZwpTabletPadRingV2);
 delegate_noop!(State: ignore zwp_tablet_pad_strip_v2::ZwpTabletPadStripV2);
 delegate_noop!(State: ignore zwp_tablet_pad_dial_v2::ZwpTabletPadDialV2);
@@ -281,10 +297,10 @@ delegate_noop!(State: ignore zwp_tablet_pad_dial_v2::ZwpTabletPadDialV2);
 impl Dispatch<zwp_tablet_seat_v2::ZwpTabletSeatV2, ()> for State {
     fn event(state: &mut Self, _: &zwp_tablet_seat_v2::ZwpTabletSeatV2, event: zwp_tablet_seat_v2::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         if let zwp_tablet_seat_v2::Event::ToolAdded { id } = event {
-            let shape = state.cursor_shape.as_ref().map(|m| m.get_tablet_tool_v2(&id, qh, ()));
             let mut cursors = state.shared.cursor.lock().unwrap_or_else(PoisonError::into_inner);
             // Bounded: tools are few; a removed tool leaves the list (see `Removed`).
             if cursors.tools.len() < 64 {
+                let shape = state.cursor_shape.as_ref().map(|m| m.get_tablet_tool_v2(&id, qh, ()));
                 cursors.tools.push(ToolCursor { tool: id, shape, serial: None, shown: None });
             }
         }
@@ -293,20 +309,96 @@ impl Dispatch<zwp_tablet_seat_v2::ZwpTabletSeatV2, ()> for State {
     event_created_child!(State, zwp_tablet_seat_v2::ZwpTabletSeatV2, [
         zwp_tablet_seat_v2::EVT_TABLET_ADDED_OPCODE => (zwp_tablet_v2::ZwpTabletV2, ()),
         zwp_tablet_seat_v2::EVT_TOOL_ADDED_OPCODE => (zwp_tablet_tool_v2::ZwpTabletToolV2, Mutex::new(Tool::default())),
-        zwp_tablet_seat_v2::EVT_PAD_ADDED_OPCODE => (zwp_tablet_pad_v2::ZwpTabletPadV2, ()),
+        zwp_tablet_seat_v2::EVT_PAD_ADDED_OPCODE => (zwp_tablet_pad_v2::ZwpTabletPadV2, Mutex::new(Vec::new())),
     ]);
 }
 
-impl Dispatch<zwp_tablet_pad_v2::ZwpTabletPadV2, ()> for State {
-    fn event(_: &mut Self, _: &zwp_tablet_pad_v2::ZwpTabletPadV2, _: zwp_tablet_pad_v2::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+// The client destroys what the compositor reports removed. A pad's groups, rings, strips and
+// dials go with it, so each pad and group keeps what it was offered (bounded; they are few).
+
+impl Dispatch<zwp_tablet_v2::ZwpTabletV2, ()> for State {
+    fn event(_: &mut Self, tablet: &zwp_tablet_v2::ZwpTabletV2, event: zwp_tablet_v2::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let zwp_tablet_v2::Event::Removed = event {
+            tablet.destroy();
+        }
+    }
+}
+
+/// A pad's groups.
+type PadGroups = Mutex<Vec<zwp_tablet_pad_group_v2::ZwpTabletPadGroupV2>>;
+
+/// A pad group's controls.
+type PadParts = Mutex<Vec<PadPart>>;
+
+enum PadPart {
+    Ring(zwp_tablet_pad_ring_v2::ZwpTabletPadRingV2),
+    Strip(zwp_tablet_pad_strip_v2::ZwpTabletPadStripV2),
+    Dial(zwp_tablet_pad_dial_v2::ZwpTabletPadDialV2),
+}
+
+/// The most groups of a pad, and controls of a group, that are remembered.
+const MOST_PAD_PARTS: usize = 64;
+
+fn keep<T>(list: &Mutex<Vec<T>>, item: T) {
+    let mut list = list.lock().unwrap_or_else(PoisonError::into_inner);
+    if list.len() < MOST_PAD_PARTS {
+        list.push(item);
+    }
+}
+
+fn destroy_pad(pad: &zwp_tablet_pad_v2::ZwpTabletPadV2, groups: &PadGroups) {
+    for group in std::mem::take(&mut *groups.lock().unwrap_or_else(PoisonError::into_inner)) {
+        if let Some(parts) = group.data::<PadParts>() {
+            for part in std::mem::take(&mut *parts.lock().unwrap_or_else(PoisonError::into_inner)) {
+                match part {
+                    PadPart::Ring(ring) => ring.destroy(),
+                    PadPart::Strip(strip) => strip.destroy(),
+                    PadPart::Dial(dial) => dial.destroy(),
+                }
+            }
+        }
+        group.destroy();
+    }
+    pad.destroy();
+}
+
+impl Dispatch<zwp_tablet_pad_v2::ZwpTabletPadV2, PadGroups> for State {
+    fn event(
+        _: &mut Self,
+        pad: &zwp_tablet_pad_v2::ZwpTabletPadV2,
+        event: zwp_tablet_pad_v2::Event,
+        groups: &PadGroups,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_tablet_pad_v2::Event::Group { pad_group } => keep(groups, pad_group),
+            zwp_tablet_pad_v2::Event::Removed => destroy_pad(pad, groups),
+            _ => {}
+        }
+    }
 
     event_created_child!(State, zwp_tablet_pad_v2::ZwpTabletPadV2, [
-        zwp_tablet_pad_v2::EVT_GROUP_OPCODE => (zwp_tablet_pad_group_v2::ZwpTabletPadGroupV2, ()),
+        zwp_tablet_pad_v2::EVT_GROUP_OPCODE => (zwp_tablet_pad_group_v2::ZwpTabletPadGroupV2, Mutex::new(Vec::new())),
     ]);
 }
 
-impl Dispatch<zwp_tablet_pad_group_v2::ZwpTabletPadGroupV2, ()> for State {
-    fn event(_: &mut Self, _: &zwp_tablet_pad_group_v2::ZwpTabletPadGroupV2, _: zwp_tablet_pad_group_v2::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+impl Dispatch<zwp_tablet_pad_group_v2::ZwpTabletPadGroupV2, PadParts> for State {
+    fn event(
+        _: &mut Self,
+        _: &zwp_tablet_pad_group_v2::ZwpTabletPadGroupV2,
+        event: zwp_tablet_pad_group_v2::Event,
+        parts: &PadParts,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_tablet_pad_group_v2::Event as E;
+        match event {
+            E::Ring { ring } => keep(parts, PadPart::Ring(ring)),
+            E::Strip { strip } => keep(parts, PadPart::Strip(strip)),
+            E::Dial { dial } => keep(parts, PadPart::Dial(dial)),
+            _ => {}
+        }
     }
 
     event_created_child!(State, zwp_tablet_pad_group_v2::ZwpTabletPadGroupV2, [
@@ -349,7 +441,15 @@ impl Dispatch<zwp_tablet_tool_v2::ZwpTabletToolV2, Mutex<Tool>> for State {
             }
             E::Removed => {
                 let mut cursors = state.shared.cursor.lock().unwrap_or_else(PoisonError::into_inner);
-                cursors.tools.retain(|t| t.tool != *proxy);
+                cursors.tools.retain(|t| {
+                    let removed = t.tool == *proxy;
+                    if removed && let Some(device) = &t.shape {
+                        device.destroy();
+                    }
+                    !removed
+                });
+                // The tool sends nothing more; its state (`tool`) is still ours for the last frame.
+                proxy.destroy();
                 drop(cursors);
                 Some(ToolEvent::Removed)
             }
