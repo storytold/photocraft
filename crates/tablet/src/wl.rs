@@ -30,6 +30,8 @@ pub enum ToolEvent {
     Eraser(bool),
     /// The tool reports pressure.
     HasPressure,
+    /// The tool advertises a Z-rotation axis in its initial protocol capabilities.
+    HasRotation,
     /// The tool came into proximity over a surface: `on_window` when it is this app's window.
     ProximityIn {
         on_window: bool,
@@ -134,6 +136,7 @@ pub fn trim(queued: &mut Vec<Action>, most: usize) {
 pub struct Tool {
     eraser: bool,
     has_pressure: bool,
+    has_rotation: bool,
     /// In proximity over this app's window.
     on_window: bool,
     pos: Option<(f64, f64)>,
@@ -155,6 +158,7 @@ impl Tool {
         match event {
             ToolEvent::Eraser(eraser) => self.eraser = eraser,
             ToolEvent::HasPressure => self.has_pressure = true,
+            ToolEvent::HasRotation => self.has_rotation = true,
             ToolEvent::ProximityIn { on_window } => {
                 self.on_window = on_window;
                 self.left = false;
@@ -201,7 +205,9 @@ impl Tool {
             (true, true) => self.pressure,
             (true, false) => 1.0,
         };
-        Sample { pressure, tilt_x: self.tilt.0, tilt_y: self.tilt.1, rotation: self.rotation, eraser: self.eraser }.sanitized()
+        // Capabilities are sent before the tool is usable; pressure cannot establish this axis.
+        Sample { rotation_available: Some(self.has_rotation), pressure, tilt_x: self.tilt.0, tilt_y: self.tilt.1, rotation: self.rotation, eraser: self.eraser }
+            .sanitized()
     }
 
     fn change(&mut self, button: Button, pressed: bool) {
@@ -312,14 +318,25 @@ mod tests {
     fn a_stroke_moves_presses_and_leaves() {
         let mut tool = pen();
         let a = run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Motion { x: 10.0, y: 20.0 }, ToolEvent::Frame]);
-        assert_eq!(a, vec![Action::Move { x: 10.0, y: 20.0, sample: Sample { pressure: 0.0, ..Default::default() } }], "hovering is pressure 0");
+        assert_eq!(
+            a,
+            vec![Action::Move { x: 10.0, y: 20.0, sample: Sample { rotation_available: Some(false), pressure: 0.0, ..Default::default() } }],
+            "hovering is pressure 0"
+        );
 
         let a = run(&mut tool, &[ToolEvent::Down, ToolEvent::Pressure(32768), ToolEvent::Frame]);
         assert!(matches!(a.first(), Some(Action::Move { sample, .. }) if (sample.pressure - 0.5).abs() < 0.001), "{a:?}");
         assert_eq!(a.get(1), Some(&Action::Button { button: Button::Primary, pressed: true }));
 
         let a = run(&mut tool, &[ToolEvent::Motion { x: 12.0, y: 20.5 }, ToolEvent::Pressure(65535), ToolEvent::Tilt { x: 30.0, y: -10.0 }, ToolEvent::Frame]);
-        assert_eq!(a, vec![Action::Move { x: 12.0, y: 20.5, sample: Sample { pressure: 1.0, tilt_x: 30.0, tilt_y: -10.0, rotation: 0.0, eraser: false } }]);
+        assert_eq!(
+            a,
+            vec![Action::Move {
+                x: 12.0,
+                y: 20.5,
+                sample: Sample { rotation_available: Some(false), pressure: 1.0, tilt_x: 30.0, tilt_y: -10.0, rotation: 0.0, eraser: false }
+            }]
+        );
 
         let a = run(&mut tool, &[ToolEvent::Up, ToolEvent::Pressure(0), ToolEvent::Frame]);
         assert_eq!(a.last(), Some(&Action::Button { button: Button::Primary, pressed: false }));
@@ -372,12 +389,15 @@ mod tests {
         assert_eq!(
             a,
             vec![
-                Action::Move { x: 1.0, y: 1.0, sample: Sample { pressure: 1.0, eraser: true, ..Default::default() } },
+                Action::Move { x: 1.0, y: 1.0, sample: Sample { rotation_available: Some(false), pressure: 1.0, eraser: true, ..Default::default() } },
                 Action::Button { button: Button::Primary, pressed: true }
             ]
         );
         let a = run(&mut tool, &[ToolEvent::Motion { x: 2.0, y: 1.0 }, ToolEvent::Frame]);
-        assert_eq!(a, vec![Action::Move { x: 2.0, y: 1.0, sample: Sample { pressure: 1.0, eraser: true, ..Default::default() } }]);
+        assert_eq!(
+            a,
+            vec![Action::Move { x: 2.0, y: 1.0, sample: Sample { rotation_available: Some(false), pressure: 1.0, eraser: true, ..Default::default() } }]
+        );
     }
 
     #[test]
@@ -398,7 +418,11 @@ mod tests {
         );
         assert_eq!(
             a.first(),
-            Some(&Action::Move { x: 3.0, y: 4.0, sample: Sample { pressure: 1.0, tilt_x: 90.0, tilt_y: 0.0, rotation: 270.0, eraser: false } })
+            Some(&Action::Move {
+                x: 3.0,
+                y: 4.0,
+                sample: Sample { rotation_available: Some(false), pressure: 1.0, tilt_x: 90.0, tilt_y: 0.0, rotation: 270.0, eraser: false }
+            })
         );
         // A frame flooded with button events stays bounded.
         let flood: Vec<ToolEvent> = (0..10_000).map(|i| ToolEvent::Button { code: BTN_STYLUS, pressed: i % 2 == 0 }).chain([ToolEvent::Frame]).collect();
@@ -561,5 +585,24 @@ mod tests {
         // With no move left to give up, the oldest actions go and the bound holds.
         trim(&mut queued, 2);
         assert_eq!(queued, vec![release, Action::Leave]);
+    }
+
+    #[test]
+    fn rotation_capability_distinguishes_a_confirmed_zero_from_pressure_only_input() {
+        let mut pressure_only = pen();
+        run(&mut pressure_only, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Down, ToolEvent::Pressure(32768)]);
+        assert_eq!(pressure_only.sample().rotation_available, Some(false));
+        let mut rotation = pen();
+        run(&mut rotation, &[ToolEvent::HasRotation, ToolEvent::ProximityIn { on_window: true }]);
+        assert_eq!(rotation.sample().rotation, 0.0);
+        assert_eq!(rotation.sample().rotation_available, Some(true), "the protocol capability establishes the zero axis independently of pressure");
+        for degrees in [90.0, 0.0] {
+            run(&mut rotation, &[ToolEvent::Rotation(degrees), ToolEvent::Pressure(32768)]);
+            assert_eq!(rotation.sample().rotation, degrees as f32);
+            assert_eq!(rotation.sample().rotation_available, Some(true));
+        }
+        run(&mut rotation, &[ToolEvent::ProximityOut, ToolEvent::Frame, ToolEvent::ProximityIn { on_window: true }]);
+        assert_eq!(rotation.sample().rotation_available, Some(true), "capabilities describe the same tool across proximity sessions");
+        assert_eq!(Tool::default().sample().rotation_available, Some(false), "a new tool never inherits another tool's capability");
     }
 }

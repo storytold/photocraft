@@ -421,6 +421,7 @@ impl Dispatch<zwp_tablet_tool_v2::ZwpTabletToolV2, Mutex<Tool>> for State {
         let mapped = match event {
             E::Type { tool_type } => Some(ToolEvent::Eraser(matches!(tool_type, WEnum::Value(zwp_tablet_tool_v2::Type::Eraser)))),
             E::Capability { capability: WEnum::Value(zwp_tablet_tool_v2::Capability::Pressure) } => Some(ToolEvent::HasPressure),
+            E::Capability { capability: WEnum::Value(zwp_tablet_tool_v2::Capability::Rotation) } => Some(ToolEvent::HasRotation),
             E::ProximityIn { serial, surface, .. } => {
                 let on_window = surface.id().as_ptr() as usize == state.surface;
                 state.proximity(proxy, on_window.then_some(serial));
