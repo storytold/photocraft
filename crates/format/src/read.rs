@@ -42,6 +42,20 @@ pub fn read_file_limited(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     read_path(path, READ_CHUNK, max.min(MAX_OPEN_BYTES))
 }
 
+/// The first `max` bytes of `path` (all of a shorter file) and the length of the whole file, without
+/// reading the rest. It refuses what [`read_file`] refuses: anything but a regular file, and a file over
+/// [`MAX_OPEN_BYTES`].
+pub fn read_head(path: &Path, max: u64) -> io::Result<(Vec<u8>, u64)> {
+    let (f, metadata) = open_regular_file(path)?;
+    let len = metadata.len();
+    if len > MAX_OPEN_BYTES {
+        return Err(too_large(MAX_OPEN_BYTES));
+    }
+    let head = len.min(max);
+    let bytes = read_all_with(&mut f.take(head), head, READ_CHUNK, head)?;
+    Ok((bytes, len))
+}
+
 /// [`read_file_with`] with a chosen total limit (tests use small ones).
 fn read_path(path: &Path, chunk: usize, max: u64) -> io::Result<Vec<u8>> {
     let (mut f, metadata) = open_regular_file(path)?;

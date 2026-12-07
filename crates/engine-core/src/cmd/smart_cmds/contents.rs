@@ -3,8 +3,8 @@ use super::placing::detach_psd;
 use super::rendering::{refresh, refresh_or_fail, unapplied_filters};
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
-    Arc, DocId, Document, EngineError, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartSource, Value, bad, base_name,
-    decode_source, encode_source, json, layer_param, other,
+    Arc, DocId, Document, EngineError, LayerContent, LayerId, Result, Session, SmartContentsId, SmartLink, SmartSource, Value, bad, base_name, decode_source,
+    encode_source, json, layer_param, other,
 };
 
 pub(super) fn path_param<'a>(cmd: &str, p: &'a Value) -> Result<&'a str> {
@@ -14,28 +14,6 @@ pub(super) fn path_param<'a>(cmd: &str, p: &'a Value) -> Result<&'a str> {
 /// Instances sharing contents in this document, including those inside groups.
 fn instances(doc: &Document, contents_id: SmartContentsId) -> Vec<LayerId> {
     doc.walk().into_iter().filter_map(|(_, _, l)| matches!(&l.content, LayerContent::Smart(sm) if sm.contents_id == contents_id).then_some(l.id)).collect()
-}
-
-/// Swaps shared contents, keeping each instance's transform and filters, and re-renders.
-pub(super) fn set_source(
-    s: &mut Session,
-    p: &Value,
-    label: &str,
-    keep_psd: bool,
-    make: impl FnOnce(&Metadata, &SmartSource) -> Result<SmartSource>,
-) -> Result<Value> {
-    let id = layer_param(s, p)?;
-    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let object = smart(doc, id)?;
-    if !keep_psd && object.historical_xcf_sample_order.is_some() {
-        // Changing storage/source needs its own interpreted snapshot transaction.
-        return Err(other("replace or relink an interpreted historical XCF through an explicit sample-order workflow"));
-    }
-    let new = make(&doc.metadata, &object.source)?;
-    if let SmartSource::Embedded { bytes, .. } = &new {
-        super::rendering::check_historical_link(object, bytes)?;
-    }
-    set_shared_source(s, id, label, keep_psd, new)
 }
 
 // Keep the shared-instance transaction out of the per-command source-builder instantiations.
@@ -66,6 +44,59 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
     s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
     // Every instance changed, not only `layer`: list them, so a caller doesn't repeat the
     // command once per copy (#4075).
+    Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
+}
+
+/// Embed Linked: every linked smart object that shares this layer's file path becomes embedded in
+/// one history step (#18182). Copies that share `contents_id` are included because they share the
+/// path; other spellings of the same file are not measured and stay as they are.
+pub(super) fn convert_to_embedded(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let src = &smart(doc, id)?.source;
+    let path = match src {
+        SmartSource::Linked { path } => path.clone(),
+        SmartSource::Embedded { .. } => return Err(other("the smart object is not linked")),
+    };
+    let (file_name, bytes) = source_bytes(&doc.metadata, src).ok_or_else(|| other("the linked file can't be read"))?;
+    let new = SmartSource::Embedded { file_name, bytes };
+    let changed: Vec<LayerId> = doc
+        .walk()
+        .into_iter()
+        .filter_map(|(_, _, l)| match &l.content {
+            LayerContent::Smart(sm) => match &sm.source {
+                SmartSource::Linked { path: linked } if linked == &path => Some(l.id),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    // All same-path instances change together. Validate every interpretation against the
+    // one captured revision before editing, including independently placed instances.
+    for &instance in &changed {
+        super::rendering::check_historical_link(
+            smart(doc, instance)?,
+            match &new {
+                SmartSource::Embedded { bytes, .. } => bytes,
+                SmartSource::Linked { .. } => return Err(other("the embedded source is unavailable")),
+            },
+        )?;
+    }
+    let contents: Vec<SmartContentsId> = changed.iter().map(|layer| smart(doc, *layer).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
+    let (parent, warnings) = s.edit("Convert to Embedded", |doc, _| {
+        let mut warnings = std::collections::BTreeSet::new();
+        for &instance in &changed {
+            let object = smart_mut(doc, instance)?;
+            object.source = new.clone();
+            object.historical_xcf_link_digest = None;
+            object.linked_source_baseline = None;
+            warnings
+                .extend(unapplied_filters(smart(doc, instance)?).into_iter().map(|n| format!("the {n} smart filter is not supported, so it was not applied")));
+            refresh_or_fail(doc, instance)?;
+        }
+        Ok((doc.id, warnings))
+    })?;
+    s.smart_links.retain(|l| l.parent != parent || !contents.contains(&l.contents_id));
     Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }
 
@@ -124,7 +155,23 @@ pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_param(s, p)?;
+    fn holds_smart(l: &photocraft_doc::Layer) -> bool {
+        l.children().is_some_and(|c| c.iter().any(|l| matches!(l.content, LayerContent::Smart(_)) || holds_smart(l)))
+    }
+    // Without `layer`, the top-most selected smart object is the one opened, whichever layer is active (#18464). A
+    // selected group that holds a smart object was not measured: the active layer still decides there.
+    let top_selected = s.active().filter(|_| p.get("layer").is_none_or(Value::is_null)).and_then(|st| {
+        let selected = st.selected_layers();
+        let layers = st.doc.walk();
+        if layers.iter().any(|(_, _, l)| selected.contains(&l.id) && holds_smart(l)) {
+            return None;
+        }
+        layers.iter().rev().find(|(_, _, l)| selected.contains(&l.id) && matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id)
+    });
+    let id = match top_selected {
+        Some(id) => id,
+        None => layer_param(s, p)?,
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let parent = st.doc.id;
     let contents_id = smart(&st.doc, id)?.contents_id;
@@ -178,7 +225,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
     let prev = s.active;
     s.active = Some(parent);
     s.note_active_change();
-    let r = s.edit("Edit Contents", |doc, _| {
+    let r = s.edit("Update Smart Objects", |doc, _| {
         let ids = instances(doc, link.contents_id);
         if ids.is_empty() {
             return Err(other("the smart object's instances were removed"));
@@ -208,13 +255,12 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
     Ok(true)
 }
 
-/// Called before a document closes: an edited Edit Contents document updates its parent.
+/// Called before a document closes: drops its Edit Contents links. Closing an Edit Contents
+/// document discards its unsaved edits, as `file.close` does for any document (#17250); saving it
+/// ([`commit_child`]) is what updates the smart object.
 pub(crate) fn on_close(s: &mut Session, index: usize) {
     let Some(st) = s.docs.get(index) else { return };
     let id = st.doc.id;
-    if st.is_dirty() && s.smart_links.iter().any(|l| l.child == id) {
-        let _ = commit_child(s, index);
-    }
     s.smart_links.retain(|l| l.child != id && l.parent != id);
     // Decoded sources are shared by content hash across documents, so the closing document's
     // can't be told apart: drop them all. Other documents decode again on their next re-render.
@@ -258,3 +304,9 @@ mod command_validation_tests;
 
 mod historical_link;
 pub(super) use historical_link::{convert_to_linked, relink_to_file};
+#[cfg(test)]
+#[path = "edit_contents_topmost_tests.rs"]
+mod edit_contents_topmost_tests;
+#[cfg(test)]
+#[path = "embed_linked_same_file_tests.rs"]
+mod embed_linked_same_file_tests;

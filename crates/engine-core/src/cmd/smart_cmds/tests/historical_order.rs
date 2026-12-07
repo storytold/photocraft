@@ -106,3 +106,49 @@ fn decoded_embedded_contents_use_order_and_native_edit_clears_obsolete_interpret
     assert_eq!(object.historical_xcf_sample_order, None);
     assert_eq!(object.historical_xcf_link_digest, None);
 }
+
+#[test]
+fn embedding_same_path_validates_all_interpretations_before_changing_any_instance() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("source.xcf");
+    let bytes = fixture();
+    std::fs::write(&path, &bytes).unwrap();
+    let digest = *blake3::hash(&bytes).as_bytes();
+    let path = path.to_string_lossy().into_owned();
+    let mut doc = canvas();
+    let mut ids = Vec::new();
+    for order in [Order::BigEndian, Order::LittleEndian] {
+        let mut object = embedded(bytes.clone(), Some(order));
+        object.source = SmartSource::Linked { path: path.clone() };
+        object.historical_xcf_link_digest = Some(digest);
+        object.linked_source_baseline = Some(photocraft_doc::LinkedSourceBaseline { path: path.clone(), digest });
+        let layer = Layer::new("linked", LayerContent::Smart(object));
+        ids.push(layer.id);
+        doc.layers.push(layer);
+    }
+    let LayerContent::Smart(second) = &mut doc.layers[1].content else { panic!("smart source") };
+    second.historical_xcf_link_digest = Some([0; 32]);
+    let mut session = crate::session();
+    session.add_document(doc, None);
+    session.set_active_layer(Some(ids[0]));
+    let before = session.active().unwrap().doc().clone();
+    let error = session.execute("layer.smartObjects.convertToEmbedded", json!({"layer":ids[0].0})).unwrap_err();
+    assert!(error.to_string().contains("bytes changed"));
+    assert_eq!(session.active().unwrap().doc(), &before);
+    session
+        .edit("restore verified revision", |doc, _| {
+            let LayerContent::Smart(second) = &mut doc.layer_mut(ids[1]).unwrap().content else { panic!("smart source") };
+            second.historical_xcf_link_digest = Some(digest);
+            Ok(())
+        })
+        .unwrap();
+    let result = session.execute("layer.smartObjects.convertToEmbedded", json!({"layer":ids[0].0})).unwrap();
+    assert_eq!(result["instances"].as_array().unwrap().len(), 2);
+    for (id, order) in ids.into_iter().zip([Order::BigEndian, Order::LittleEndian]) {
+        let LayerContent::Smart(object) = &session.active().unwrap().doc().layer(id).unwrap().content else { panic!("smart source") };
+        assert!(matches!(&object.source, SmartSource::Embedded { bytes: actual, .. } if actual.as_slice() == bytes));
+        assert_eq!(object.historical_xcf_sample_order, Some(order));
+        assert!(object.historical_xcf_link_digest.is_none());
+        assert!(object.linked_source_baseline.is_none());
+    }
+}

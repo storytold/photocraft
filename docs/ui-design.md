@@ -39,6 +39,67 @@ The toolbar's foreground and background colour chips follow the `Tokens::round_c
   - Toolbar tool groups carry a corner triangle.
 - **Verify every visual change** with `ui.screenshot`, at several window sizes and in every theme.
 
+## Panel and dialog layout
+
+Every panel and dialog follows these rules (#20806), so rows line up and the space between them is the same
+everywhere. Values are the compact size set; every one is a theme token, never a number written in a panel.
+`crates/ui-egui/src/app/sizes.json` holds PhotoCraft's overrides of the craft-libs values
+(`crates/theme/sizes/*.json` there). The last column says where the framework does not give the rule's value
+by itself yet; those rows are items of #20806.
+
+| Rule | Value (compact) | Token | Component | Today |
+|---|---|---|---|---|
+| Base unit: every gap and pad is a multiple of it | 4 | | | |
+| Panel inset, left and right | 12 | `space.pad.regular` | `PaneFrame` (`Pad::Regular`) | 8: the compact `space.pad.regular` |
+| Control height | 24 | `size.control.md` | `Field`, `Select`, `NumberField`, `LinkedFields` at `ControlSize::Md` | as the rule |
+| Space between rows (row pitch 32) | 8 | `space.gap.item` | `FieldGroup::gap(Gap::Item)` | `FieldGroup` defaults to `Gap::Row` (4); set `Gap::Item` |
+| Label column to its controls | 8 | `space.gap.item` | `FieldGroup` label column (`LabelGap`) | 4: `LabelGap::Inline` (`space.gap.inline`) |
+| Two controls sharing a row | 12 | `space.gap.section` | `Row::fill_width().gap(Gap::Section)` | `Row` defaults to `Gap::Row` (4); set the gap |
+| Icon toggles in a group | 4 | `space.gap.inline` | `Row` of icon toggles | as the rule (`Gap::Row` is also 4) |
+| Icon toggle | 24 x 24 | `size.button` | `ToggleButton::icon(..).icon_only()`, `IconButton` | as the rule |
+| After a section header | 8 | `space.gap.item` | `Section::header_gap` | `Section` defaults to `Gap::Tight` (2) |
+| After a section's last row | 12 | `space.gap.section` | `Section` | no setting yet |
+| Dialog body pad | 16 | `space.pad.dialog` | `DialogFrame` (`Pad::Dialog`) | as the rule |
+| OK and Cancel the same width | widest label, at least 84 | `size.dialog.button` | `FooterBar` | each button is at least 84 wide, not equal (#20855) |
+
+- **Panels use the inspector scheme, dialogs the form scheme.** A dock panel's body runs under
+  `LabelScheme::Inspector` (the `Inspector` pattern sets it, `FieldGroup::labels` sets it for a group): labels
+  without a colon at the row's start, controls that fill the row. Dialogs keep `LabelScheme::Form`: labels end
+  with a colon.
+- **Every control has a visible label** in the label column: a word (Mode, Fill), a short word
+  (`LabelKind::Short`) or a glyph (`LabelKind::Glyph`: W, H, X, Y). The accessible name starts with the visible
+  label. The one exception is a short word that another control in the window already uses as its name: the
+  colour-mode dropdown shows "Mode" but is named "Color Mode", because the options bar's blend dropdown is
+  "Mode". The name must still contain the visible word. A row leaves its label out
+  (`LabelKind::Hidden`, keeping the column) only when it continues the row above, as the bit-depth dropdown
+  under Mode does.
+- **One label column per section:** put the section's rows in a `FieldGroup`, which makes every beside label as
+  wide as the widest. `LinkedFields` captions don't join that column yet (#20808).
+- **Controls fill the row.** A single control runs from the control column to the right inset; two controls
+  (W | X) split it into two equal columns. `Row::fill_width` only sizes the row: its room is shared equally
+  among the children that fill (`Component::fills`), and every other child keeps its measured width. A child
+  fills when it is given `.sizing(Sizing::FillWidth)` (or `Sizing::Fill`), or is a container built to fill such
+  as `Stack::fill_width()`. `Field` fills by default (`Field::new` sets `Sizing::FillWidth`); a `Field` that must
+  keep its measured width needs `.sizing(Sizing::Content)`. `LinkedFields`, `Button` and the other controls do
+  not fill by default: give each one that must take its share, or the whole width of its column,
+  `.sizing(Sizing::FillWidth)`.
+  In a panel no control picks its own width; fixed-size controls (a swatch, an icon toggle) keep theirs.
+- **Toggles are icons:** 24 x 24 icon toggles with a tooltip and a translated accessible name, in groups. A
+  text button is for an action that opens something ("New Guide..."), and only when there is no icon for it.
+  Icon names are the semantic names of craft-libs `crates/ui-contract/icons/icons.toml` (`orientation_portrait`,
+  `grid_small`), not file names.
+- **Sections:** `Section` with its chevron and title, a rule above every section but the first.
+- **Facts are text:** a read-only value is one muted "Label: value" line at the inset
+  (`Text` with `Shade::Muted`: "Resolution: 72 pixels/inch"), not a disabled field.
+- **Disabled controls keep their place**, greyed at the same size, so the layout does not jump when they
+  turn on.
+- **Dialogs:** labels in one right-aligned column (`LabelColumn` with a `Field` per row), the dialog pad
+  around the body, the footer from `FooterBar` at the bottom right, or a button column on the right where the
+  reference application has one; Preview sits under the buttons.
+- **A PR that changes a panel or dialog** shows in its description before and after screenshots and what the
+  accessibility tree of the changed part says (each control's role and name, and that the names start with
+  the visible labels), as a short list or the relevant part of the tree.
+
 ## Adding icons
 
 ```sh
@@ -183,9 +244,9 @@ continue to control the document independently of UI scaling.
 On a Wayland session with a fractional display scale, the interface is sharp only in a native
 Wayland window, where the window is drawn at the display's physical resolution
 (`wp_fractional_scale_v1`). Through Xwayland the compositor enlarges a lower-resolution window, so
-everything is blurred and looks larger than the chosen scale (#1072). The window opens through
-Xwayland when a pen is attached (#639), with Preferences › Performance › Linux display server =
-X11, or with `WAYLAND_DISPLAY=` cleared; those are also the ways to get file drag and drop, which
+everything is blurred and looks larger than the chosen scale (#1072). A pen works in the native
+Wayland window (tablet-v2, #639). The window opens through Xwayland with Preferences › Performance ›
+Linux display server = X11, or with `WAYLAND_DISPLAY=` cleared; those are also the ways to get file drag and drop, which
 native Wayland lacks (#386). Sharp text or drag and drop: on such a desktop it is one or the other
 until winit supports Wayland drops.
 

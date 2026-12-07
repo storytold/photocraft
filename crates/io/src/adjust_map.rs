@@ -508,7 +508,7 @@ fn read_lookup(d: &[u8]) -> Result<Adjustment, String> {
         tetrahedral: false,
         dither: desc_bool(&desc, "Dthr").unwrap_or(false),
         // Kept so a save embeds the file as loaded (Photoshop never converts it).
-        source: Some(LutSource { format, bytes: std::sync::Arc::new(bytes.clone()) }),
+        source: Some(LutSource { format, bytes: std::sync::Arc::new(bytes.clone()), data_order_bgr: false, table_order_rgb: false }),
     })
 }
 

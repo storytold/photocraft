@@ -13,7 +13,8 @@ use craft::imaging::ui::warp::{CylinderValues, CylinderWarp, WarpEdit, WarpGrid,
 use craft::ui::canvas::RasterDisplay;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::primitives::PaintSlot;
-use photocraft_doc::DocId;
+use craft::ui::runtime::env::{Word, WordRows, WordsOverride, with_env};
+use photocraft_doc::{DocId, Document, LayerContent, LayerId};
 use photocraft_geom::warp::WarpStyle;
 
 use super::{OpenPreview, begin, cancel, commit, warp};
@@ -71,11 +72,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     }
     let mut need_warp = false;
     if let Some(t) = app.ui.transform.as_mut() {
-        for edit in edits.iter().cloned() {
-            if matches!(t.session.apply(edit, now), Some(TransformRequest::NeedWarp { .. })) {
-                need_warp = true;
-            }
-        }
+        need_warp = apply_edits(t, &edits, now);
     }
     if need_warp {
         begin::enter_warp(app, ui.ctx());
@@ -105,6 +102,22 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     SessionShown { shown: true, snapped, picture }
 }
 
+/// Applies the edits the box's controls reported, in order, and whether one asked for the warp. The right-click
+/// menu's flips come as presets: they mirror the box as it lies on screen, like the task bar's (#19621).
+pub(super) fn apply_edits(t: &mut FreeTransform, edits: &[TransformEdit<SessionWarp>], now: f64) -> bool {
+    let mut need_warp = false;
+    for edit in edits.iter().cloned() {
+        let edit = match edit {
+            TransformEdit::Preset(preset) => TransformEdit::Preset(commit::on_screen(preset, t.session.state().angle())),
+            other => other,
+        };
+        if matches!(t.session.apply(edit, now), Some(TransformRequest::NeedWarp { .. })) {
+            need_warp = true;
+        }
+    }
+    need_warp
+}
+
 /// The pass's shows, in paint order.
 fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &mut egui::Ui, rect: egui::Rect) -> Shown {
     let mut out = Shown { picture: show_preview(app, t, pv, ui, rect), ..Shown::default() };
@@ -124,14 +137,39 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         Some(w) => show_warp(t, pv, w, ui, rect, &mut out),
         None => {
             let settings = super::settings(app);
-            let shown = TransformOverlay::new("Free Transform", &t.session, &settings).id_salt(super::BOX_ID_SALT).show_at(ui, rect);
-            out.edits = shown.edits;
-            out.snapped = shown.snapped;
-            out.apply = shown.apply;
-            out.discard = shown.discard;
+            // Content-Aware Scale: same box, but every right-click menu entry greyed (#16733).
+            if t.content_aware.is_some() {
+                let shown = crate::cas_transform::show_overlay(&t.session, &settings, ui, rect);
+                out.edits = shown.edits;
+                out.snapped = shown.snapped;
+                out.apply = shown.apply;
+                out.discard = shown.discard;
+            } else {
+                // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.
+                let id = super::box_id(ui);
+                let show = |ui: &mut egui::Ui| TransformOverlay::new("Free Transform", &t.session, &settings).id(id).show_at(ui, rect);
+                let shown = match box_menu_words(t, &pv.doc) {
+                    Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
+                    None => show(ui),
+                };
+                out.edits = shown.edits;
+                out.snapped = shown.snapped;
+                out.apply = shown.apply;
+                out.discard = shown.discard;
+            }
         }
     }
     out
+}
+
+/// The menu names the resolved session target, independently of the current tool or active layer.
+fn box_menu_words(t: &FreeTransform, doc: &Document) -> Option<WordRows> {
+    let shape = t.layers.is_empty()
+        && !t.selection
+        && t.target.is_none()
+        && t.content_aware.is_none()
+        && doc.layer(LayerId(t.layer)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)));
+    (t.path.is_some() || shape).then(|| WordRows::new().row(Word::keyed("transformMenu.freeTransform", "Free Transform"), tl!("Free Transform Path")))
 }
 
 /// What [`show_in_canvas`] showed in one pass.
@@ -227,17 +265,17 @@ fn show_warp(t: &FreeTransform, pv: &OpenPreview, w: &SessionWarp, ui: &mut egui
         }
         return;
     }
+    // No mesh over type (#12499): Warp Text takes only the styles, so nothing is drawn over it.
+    if w.on_type {
+        return;
+    }
     // A preset style fitted as one patch: a split cuts it as it is.
     let one_patch = w.mesh.us.len() == 2 && w.mesh.vs.len() == 2;
     let preset = one_patch && !matches!(w.warp.style, WarpStyle::None | WarpStyle::Custom);
-    // No splits on type (#3004).
-    let split = pv.split.filter(|_| !w.on_type);
+    let split = pv.split;
     let mut grid = WarpGrid::new("Warp grid", Bind::given(w.mesh.clone()), t.session.rect()).id_salt((pv.session, pv.warp_grid.generation));
     if preset {
         grid = grid.preset();
-    }
-    if w.on_type {
-        grid = grid.lines_only();
     }
     if let Some(split) = split {
         grid = grid.split(split);
@@ -259,6 +297,12 @@ fn gesture_open<T>(events: &EditEvents<T>) -> bool {
 /// transform takes the texture's rect.
 pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
     let quad = t.session.quad();
+    // A smart object's box is over its source: the texture is the layer's pixels over the document
+    // rect it opened on, carried by what the box did since.
+    if let (Some(p), Some(m)) = (t.placed, t.doc_map()) {
+        let b = p.frame;
+        return [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)].map(|(x, y)| m.apply(Point::new(x, y)));
+    }
     let Some(sv) = pv.several.as_ref().filter(|sv| sv.rect != sv.frame) else { return quad };
     let Some(h) = t.session.homography() else { return quad };
     let r = sv.rect;
@@ -315,14 +359,43 @@ fn path_outline(t: &FreeTransform, pv: &OpenPreview) -> Option<EditPath> {
             }),
             true,
         ),
-        None => {
-            let h = t.session.homography()?;
-            let rect: Rect = t.session.rect();
-            (Box::new(move |p| h.apply_in_front(p, rect)), false)
-        }
+        None => match t.doc_map() {
+            Some(m) => (Box::new(move |p| m.apply_in_front(p)), false),
+            None => {
+                let h = t.session.homography()?;
+                let rect: Rect = t.session.rect();
+                (Box::new(move |p| h.apply_in_front(p, rect)), false)
+            }
+        },
+    };
+    // Free Transform Points (#13209): the box carries only the anchors it was opened on, so those
+    // points go through its map here and the outline of the whole path is drawn where it then stands.
+    let (source, map, bends) = match pv.path_points.as_deref() {
+        Some(anchors) => (points_through_box(source, anchors, &*map), Box::new(stays_where_it_is) as Box<dyn Fn(Point) -> Option<Point>>, false),
+        None => (source, map, bends),
     };
     let subpaths = source.subpaths.iter().flat_map(|sub| mapped_runs(&flatten(sub, bends), sub.closed, &*map)).collect();
     Some(EditPath::new(source.key, subpaths).colored(source.color))
+}
+
+/// The map of a point transform's outline: the points it leaves alone keep their place.
+fn stays_where_it_is(p: Point) -> Option<Point> {
+    Some(p)
+}
+
+/// Free Transform Points (#13209): `source` with the knots `anchors` names put where the box puts
+/// them — each named knot's anchor and its own handles follow the map, every other point of the path
+/// stays exactly where it is. A point the map sends behind a Distort's horizon keeps its place.
+fn points_through_box(mut source: EditPath, anchors: &[[usize; 2]], map: &dyn Fn(Point) -> Option<Point>) -> EditPath {
+    for &[sub, knot] in anchors {
+        let Some(node) = source.subpaths.get_mut(sub).and_then(|sub| sub.knots.get_mut(knot)) else { continue };
+        for p in [&mut node.anchor, &mut node.in_ctrl, &mut node.out_ctrl] {
+            if let Some(q) = map(*p) {
+                *p = q;
+            }
+        }
+    }
+    source
 }
 
 /// `sub`'s outline as points: each segment's start, and for a curved segment (or any segment when
@@ -414,8 +487,22 @@ pub(crate) fn selection_map(app: &PhotocraftApp, document: DocId) -> Option<Poin
         );
     }
     let rect = t.session.rect();
+    if t.placed.is_some() {
+        return Some(match t.doc_map() {
+            Some(m) => PointMap::new(move |p| m.apply_in_front(p)).bends(),
+            None => PointMap::new(|_| None),
+        });
+    }
     Some(match t.session.homography() {
         Some(h) => PointMap::new(move |p| h.apply_in_front(p, rect)).bends(),
         None => PointMap::new(|_| None),
     })
 }
+
+#[cfg(test)]
+#[path = "warp_grid_type_tests.rs"]
+mod warp_grid_type_tests;
+
+#[cfg(test)]
+#[path = "context_menu_path_label_tests.rs"]
+mod context_menu_path_label_tests;

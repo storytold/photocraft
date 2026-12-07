@@ -720,62 +720,80 @@ fn export_banded(doc: &Document, options: &PsdExportOptions, banded: Option<usiz
 /// #5333: a layer saved band by band (here every layer, in bands of a few rows) writes the bytes
 /// of one gathered whole (ZIP with prediction, 32-bit, the same pixels); RGB, CMYK and Lab; PSD, PSB and a PSD
 /// promoted to PSB; in memory and staged on the scratch disk (then also streamed).
-#[test]
-fn banded_layers_write_the_bytes_of_whole_ones() {
-    let dir = std::env::temp_dir().join(format!("pc-psd-banded-{}", std::process::id()));
-    let cases = [
-        (ColorMode::Rgb, SampleType::U8),
-        (ColorMode::Rgb, SampleType::U16),
-        (ColorMode::Rgb, SampleType::F32),
-        (ColorMode::Cmyk, SampleType::U8),
-        (ColorMode::Lab, SampleType::U16),
-    ];
-    for (mode, depth) in cases {
-        let doc = banding_document(mode, depth, 203, 157);
-        for force_psb in [false, true] {
-            for staged in [false, true] {
-                stage::DIR_FOR_TESTS.with(|d| *d.borrow_mut() = staged.then(|| dir.clone()));
-                let options = PsdExportOptions { force_psb, stage_on_scratch_from: staged.then_some(0), ..Default::default() };
-                let (want, want_warnings) = export_banded(&doc, &options, None);
-                for rows in [1, 7, 1000] {
-                    let what = format!("{mode:?} {depth:?}, psb {force_psb}, staged {staged}, {rows} rows a band");
-                    let (file, warnings) = export_banded(&doc, &options, Some(rows));
-                    assert_eq!(warnings, want_warnings, "{what}");
-                    let layer = &file.layers()[0];
-                    assert_eq!(layer.rect, want.layers()[0].rect, "{what}");
-                    if staged {
-                        assert!(layer.channels.iter().all(|c| c.stored.is_some() && c.data.is_empty()), "{what}: banded channels are staged");
-                    }
-                    if depth == SampleType::F32 {
-                        // One zlib stream fed band by band packs differently from one fed whole
-                        // (the encoder sees a different amount of input ahead), so the ZIP
-                        // channels are compared decoded, here and as the streamed file reads back.
-                        let mut w = std::io::Cursor::new(Vec::new());
-                        file.write_to(&mut w).unwrap();
-                        let back = PsdFile::from_bytes(&w.into_inner()).unwrap();
-                        assert_eq!(decoded_channels(&back), decoded_channels(&want), "{what}: banded ZIP channels differ");
-                        assert!(back.image_data.encoded().unwrap() == want.image_data.encoded().unwrap(), "{what}");
-                        continue;
-                    }
-                    let bytes = want.to_bytes().unwrap();
-                    assert!(file.to_bytes().unwrap() == bytes, "{what}: banded bytes differ");
+///
+/// One test per mode and depth so the test runner can run them in parallel. Each needs its own
+/// scratch folder, because `cargo test` runs them as threads of one process.
+fn banded_layers_write_the_bytes_of_whole_ones(mode: ColorMode, depth: SampleType) {
+    let dir = std::env::temp_dir().join(format!("pc-psd-banded-{mode:?}-{depth:?}-{}", std::process::id()));
+    let doc = banding_document(mode, depth, 203, 157);
+    for force_psb in [false, true] {
+        for staged in [false, true] {
+            stage::DIR_FOR_TESTS.with(|d| *d.borrow_mut() = staged.then(|| dir.clone()));
+            let options = PsdExportOptions { force_psb, stage_on_scratch_from: staged.then_some(0), ..Default::default() };
+            let (want, want_warnings) = export_banded(&doc, &options, None);
+            for rows in [1, 7, 1000] {
+                let what = format!("{mode:?} {depth:?}, psb {force_psb}, staged {staged}, {rows} rows a band");
+                let (file, warnings) = export_banded(&doc, &options, Some(rows));
+                assert_eq!(warnings, want_warnings, "{what}");
+                let layer = &file.layers()[0];
+                assert_eq!(layer.rect, want.layers()[0].rect, "{what}");
+                if staged {
+                    assert!(layer.channels.iter().all(|c| c.stored.is_some() && c.data.is_empty()), "{what}: banded channels are staged");
+                }
+                if depth == SampleType::F32 {
+                    // One zlib stream fed band by band packs differently from one fed whole
+                    // (the encoder sees a different amount of input ahead), so the ZIP
+                    // channels are compared decoded, here and as the streamed file reads back.
                     let mut w = std::io::Cursor::new(Vec::new());
                     file.write_to(&mut w).unwrap();
-                    assert!(w.into_inner() == bytes, "{what}: streamed banded bytes differ");
-                    if !force_psb {
-                        let (mut promoted, mut whole) = (file.clone(), want.clone());
-                        promoted.promote_to_psb().unwrap();
-                        whole.promote_to_psb().unwrap();
-                        let mut w = std::io::Cursor::new(Vec::new());
-                        promoted.write_to(&mut w).unwrap();
-                        assert!(w.into_inner() == whole.to_bytes().unwrap(), "{what}: promoted banded bytes differ");
-                    }
+                    let back = PsdFile::from_bytes(&w.into_inner()).unwrap();
+                    assert_eq!(decoded_channels(&back), decoded_channels(&want), "{what}: banded ZIP channels differ");
+                    assert!(back.image_data.encoded().unwrap() == want.image_data.encoded().unwrap(), "{what}");
+                    continue;
+                }
+                let bytes = want.to_bytes().unwrap();
+                assert!(file.to_bytes().unwrap() == bytes, "{what}: banded bytes differ");
+                let mut w = std::io::Cursor::new(Vec::new());
+                file.write_to(&mut w).unwrap();
+                assert!(w.into_inner() == bytes, "{what}: streamed banded bytes differ");
+                if !force_psb {
+                    let (mut promoted, mut whole) = (file.clone(), want.clone());
+                    promoted.promote_to_psb().unwrap();
+                    whole.promote_to_psb().unwrap();
+                    let mut w = std::io::Cursor::new(Vec::new());
+                    promoted.write_to(&mut w).unwrap();
+                    assert!(w.into_inner() == whole.to_bytes().unwrap(), "{what}: promoted banded bytes differ");
                 }
             }
         }
     }
     stage::DIR_FOR_TESTS.with(|d| *d.borrow_mut() = None);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn banded_layers_write_the_bytes_of_whole_ones_rgb_8() {
+    banded_layers_write_the_bytes_of_whole_ones(ColorMode::Rgb, SampleType::U8);
+}
+
+#[test]
+fn banded_layers_write_the_bytes_of_whole_ones_rgb_16() {
+    banded_layers_write_the_bytes_of_whole_ones(ColorMode::Rgb, SampleType::U16);
+}
+
+#[test]
+fn banded_layers_write_the_bytes_of_whole_ones_rgb_32() {
+    banded_layers_write_the_bytes_of_whole_ones(ColorMode::Rgb, SampleType::F32);
+}
+
+#[test]
+fn banded_layers_write_the_bytes_of_whole_ones_cmyk_8() {
+    banded_layers_write_the_bytes_of_whole_ones(ColorMode::Cmyk, SampleType::U8);
+}
+
+#[test]
+fn banded_layers_write_the_bytes_of_whole_ones_lab_16() {
+    banded_layers_write_the_bytes_of_whole_ones(ColorMode::Lab, SampleType::U16);
 }
 
 /// #5333: a layer past the gather size is saved with its pixels (it used to be saved empty, with a
@@ -864,4 +882,37 @@ fn a_type_layer_without_a_writable_tysh_drops_its_imported_block() {
     let written = file.layer_info.as_ref().unwrap().layers.iter().find(|l| l.name == b"T").unwrap();
     assert!(!written.blocks.iter().any(|b| b.key == *b"TySh"), "the stale imported TySh is dropped");
     assert!(warnings.iter().any(|w| w.contains("no TySh data")), "{warnings:?}");
+}
+
+/// `embed_icc: false` leaves the ICC profile resource out of the file (the document keeps it);
+/// on (the default), the file carries it.
+#[test]
+fn embed_icc_off_writes_no_profile_resource() {
+    let mut doc = Document::new("icc", photocraft_geom::Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::raster("Layer 1", doc.pixel_format()));
+    doc.icc_profile = Some(std::sync::Arc::new(craft_cms::Builtin::Srgb.profile().to_bytes().to_vec()));
+    let has = |opts: &PsdExportOptions| document_to_psd_with(&doc, opts).unwrap().0.resources.iter().any(|r| r.id == ids::ICC_PROFILE);
+    assert!(has(&PsdExportOptions::default()));
+    assert!(!has(&PsdExportOptions { embed_icc: false, ..Default::default() }));
+    assert!(doc.icc_profile.is_some());
+}
+
+/// An Indexed Color document is written over its colour table (`palette_map`): `embed_icc: false`
+/// leaves its RGB profile out there too, as PSD and as PSB (CodeRabbit on #16653).
+#[test]
+fn embed_icc_off_writes_no_profile_resource_for_an_indexed_document() {
+    let white = photocraft_color::Color::rgba(1.0, 1.0, 1.0, 1.0);
+    let mut doc = Document::with_background("indexed", photocraft_geom::Size::new(4, 4), ColorMode::Rgb, SampleType::U8, white);
+    doc.mode = ColorMode::Indexed;
+    doc.color_table = Some(photocraft_doc::ColorTable { colors: vec![[255, 255, 255], [0, 0, 0]], transparent: None });
+    doc.icc_profile = Some(std::sync::Arc::new(craft_cms::Builtin::Srgb.profile().to_bytes().to_vec()));
+    for force_psb in [false, true] {
+        let written = |embed_icc| document_to_psd_with(&doc, &PsdExportOptions { embed_icc, force_psb, ..Default::default() }).unwrap().0;
+        let on = written(true);
+        assert_eq!(on.header.color_mode, PsdMode::Indexed, "psb {force_psb}");
+        assert!(on.resources.iter().any(|r| r.id == ids::ICC_PROFILE), "psb {force_psb}: on");
+        let off = written(false);
+        assert_eq!((off.header.color_mode, off.header.version == Version::Psb), (PsdMode::Indexed, force_psb));
+        assert!(!off.resources.iter().any(|r| r.id == ids::ICC_PROFILE), "psb {force_psb}: off");
+    }
 }
