@@ -630,6 +630,34 @@ mod indexed_commit_tests {
         }
     }
 
+    #[test]
+    fn an_unpaintable_image_keeps_its_pixels_when_the_type_tool_commits() {
+        for (mode, hidden) in [("indexed", false), ("bitmap", true)] {
+            let mut app = app(mode);
+            let image = app.session.active().unwrap().doc.layers[0].id;
+            app.session
+                .edit("Prepare unpaintable image", |doc, _| {
+                    let layer = doc.layer_mut(image).unwrap();
+                    layer.locks.pixels = !hidden;
+                    layer.visible = !hidden;
+                    Ok(())
+                })
+                .unwrap();
+            let before = app.session.active().unwrap().doc.clone();
+            let history = states(&app);
+
+            open(&mut app, (80.0, 120.0), (80.0, 120.0));
+            type_text(&mut app, "Hi");
+            assert!(app.ui.text_edit.is_some(), "{mode}: the working text opened");
+            commit(&mut app);
+
+            assert!(app.ui.text_edit.is_none(), "{mode}: the edit finished");
+            assert!(app.session.active().unwrap().doc.layers == before.layers, "{mode}: no extra layer or pixel edit");
+            assert!(selection(&app).is_some_and(|bounds| !bounds.is_empty()), "{mode}: the glyphs are selected");
+            assert_eq!(states(&app), history + 1, "{mode}: one history step");
+        }
+    }
+
     /// #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
     /// Type tool still clicks, types and shows its text on a working layer there; the commit then
     /// does what it did before (a selection in Indexed Color and Bitmap) or, in Multichannel, makes
