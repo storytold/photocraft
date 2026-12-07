@@ -2,6 +2,34 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.8 — 2026-12-07 — structural-конверт: слои, маска, смарт-объект, id от сервера
+
+- `collab/adapter` `371e7df260`: `ChangeSet::structure` — `Create` (слой с
+  поддеревом, пикселями и маской), `Delete`, `Move` между группами, `Mask`
+  (наличие или настройки), `Smart` (источник/трансформация/фильтры/кэш),
+  `Content` (смена вида при том же `LayerId`).
+- Позиционирование — якорь по id (`above`/дно родителя), не индекс:
+  `Create`/`Move` идемпотентны, при чужом reorder — `Order`, тот же `LayerId`
+  с другим слоем — `Structure`, чужая маска/смарт/содержимое —
+  `PropertyConflict`. Пиксели нового слоя едут в `Create`, не тайлами;
+  рисование по маске по-прежнему тайловый `Patch`.
+- `LayerIdIssuer::for_replica` выдаёт id из среза
+  `[1<<40 + replica·2^32, +2^32)`; существующие слои сохраняют файловый id,
+  новые — серверный. `note` двигает счётчик за id из журнала после reconnect.
+- `UndoLog` хранит structural-шаги: удалённое поддерево и якорь читаются из
+  `before`, проверка идёт до первой записи, отказ — `Apply(Structure)` или
+  `PropertyConflict`, шаг остаётся. `crates/ops` не тронут.
+- Тесты крейта: 27 сценариев (+10: server-id, два среза, удалённый якорь,
+  коллизия id, delete/undo поддерева, маска, смарт-объект, move, смена вида
+  содержимого, undo создания после чужой правки). `adapters.md` описывает третий инкремент; дальше —
+  seam Session + mock-relay.
+- Дрейф `origin/main` `e7bc473d1b`: `git merge-tree` rc0 на `collab/adapter`
+  и `collab/docs`. Ребейз не публиковался: у `copoka` нет scope `workflow`.
+- Гейты не запускались: `agents` — `Permission denied` (нет
+  `~/.ssh/id_craft_build`, пароль отклонён), `cargo test/clippy/fmt/xtask`
+  не выполнялись; зелёным не считается. Пункт `photocraft-gates-rebase` в
+  очереди; затем seam Session, снапшот `.pcraft` и commit-callback.
+
 ## 5.7 — 2026-12-07 — hook на edit_with и свойства слоя дельтами
 
 - Ветка `collab/adapter`, голова `f8e2bafbaf` (`c9be007e9f` + уточнения):
