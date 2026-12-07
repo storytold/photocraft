@@ -7,6 +7,7 @@ use crate::Session;
 
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 const SAMPLE_X: [i32; 5] = [50, 280, 400, 520, 750];
+const ROW: i32 = 4;
 
 #[test]
 fn neutral_bakes_keep_equal_float_channels_and_exact_end_colors() {
@@ -27,23 +28,23 @@ fn neutral_bakes_keep_equal_float_channels_and_exact_end_colors() {
     }
 }
 
-fn draw(method: GradientMethod, mode: BlendMode, dither: bool, backdrop: [f32; 4]) -> Session {
+fn draw(method: GradientMethod, mode: BlendMode, dither: Option<bool>, backdrop: [f32; 4]) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 800, "height": 600, "mode": "rgb", "depth": 8, "background": "transparent"})).unwrap();
+    s.execute("file.new", json!({"width": 800, "height": 8, "mode": "rgb", "depth": 8, "background": "transparent"})).unwrap();
     s.edit("Paint the opaque control row", |doc, _| {
         let surface = doc.layers[0].surface_mut().unwrap();
         for x in 0..800 {
-            surface.write_pixel(x, 300, &backdrop);
+            surface.write_pixel(x, ROW, &backdrop);
         }
         Ok(())
     })
     .unwrap();
-    s.execute(
-        "paint.gradient",
-        json!({"from": [100, 300], "to": [700, 300], "style": "linear", "colors": ["#000000", "#ffffff"], "classic": true,
-               "method": method.name(), "mode": mode.label(), "dither": dither}),
-    )
-    .unwrap();
+    let mut params = json!({"from": [100, ROW], "to": [700, ROW], "style": "linear", "colors": ["#000000", "#ffffff"], "classic": true,
+        "method": method.name(), "mode": mode.label()});
+    if let Some(dither) = dither {
+        params["dither"] = json!(dither);
+    }
+    s.execute("paint.gradient", params).unwrap();
     s
 }
 
@@ -55,7 +56,7 @@ fn painted_surface(s: &Session) -> &Surface {
 fn sampled_rgb(s: &Session) -> [[u8; 3]; 5] {
     let surface = painted_surface(s);
     SAMPLE_X.map(|x| {
-        let [r, g, b, _] = surface.rgba(x, 300);
+        let [r, g, b, _] = surface.rgba(x, ROW);
         [r, g, b].map(|v| (v * 255.0).round() as u8)
     })
 }
@@ -65,25 +66,39 @@ fn neutral_gradients_preserve_blends_and_the_normal_ramp_over_red() {
     for (method, normal) in [(GradientMethod::Smooth, [0, 42, 99, 162, 255]), (GradientMethod::Perceptual, [0, 35, 99, 171, 255])] {
         for mode in [BlendMode::Hue, BlendMode::Saturation, BlendMode::Color, BlendMode::Normal] {
             let expected = if mode == BlendMode::Normal { normal } else { [76; 5] };
-            for ((x, rgb), gray) in SAMPLE_X.into_iter().zip(sampled_rgb(&draw(method, mode, false, RED))).zip(expected) {
+            for ((x, rgb), gray) in SAMPLE_X.into_iter().zip(sampled_rgb(&draw(method, mode, Some(false), RED))).zip(expected) {
                 assert_eq!(rgb, [rgb[0]; 3], "{method:?} {mode:?} at x={x}");
                 assert!(rgb[0].abs_diff(gray) <= 1, "{method:?} {mode:?} at x={x}: {rgb:?}, expected {gray}");
             }
         }
-        let [black, .., white] = sampled_rgb(&draw(method, BlendMode::VividLight, false, RED));
+        let [black, .., white] = sampled_rgb(&draw(method, BlendMode::VividLight, Some(false), RED));
         assert_eq!(black, [0; 3], "{method:?}");
         assert_eq!(white, [255; 3], "{method:?}");
     }
 }
 
 #[test]
+fn default_dither_keeps_the_rgb8_ramp_neutral_over_red() {
+    for method in [GradientMethod::Smooth, GradientMethod::Perceptual] {
+        for mode in [BlendMode::Normal, BlendMode::Hue, BlendMode::Saturation, BlendMode::Color] {
+            let painted = draw(method, mode, None, RED);
+            let surface = painted_surface(&painted);
+            for x in 0..800 {
+                let [r, g, b, _] = surface.rgba(x, ROW);
+                assert_eq!([r, g, b], [r; 3], "{method:?} {mode:?} at x={x}");
+            }
+        }
+    }
+}
+
+#[test]
 fn dithered_neutral_vivid_light_keeps_black_and_white() {
     for method in [GradientMethod::Smooth, GradientMethod::Perceptual] {
-        let dithered = draw(method, BlendMode::VividLight, true, RED);
+        let dithered = draw(method, BlendMode::VividLight, None, RED);
         let surface = painted_surface(&dithered);
         for (range, expected) in [(50..82, [0.0, 0.0, 0.0, 1.0]), (730..762, [1.0; 4])] {
             for x in range {
-                assert_eq!(surface.rgba(x, 300), expected, "{method:?} at x={x}");
+                assert_eq!(surface.rgba(x, ROW), expected, "{method:?} at x={x}");
             }
         }
     }
@@ -93,8 +108,8 @@ fn dithered_neutral_vivid_light_keeps_black_and_white() {
 fn neutral_vivid_light_still_dithers_the_interior() {
     for method in [GradientMethod::Smooth, GradientMethod::Perceptual] {
         let backdrop = [0.5, 0.5, 0.5, 1.0];
-        let dithered = draw(method, BlendMode::VividLight, true, backdrop);
-        let plain = draw(method, BlendMode::VividLight, false, backdrop);
-        assert!((280..520).any(|x| painted_surface(&dithered).rgba(x, 300) != painted_surface(&plain).rgba(x, 300)), "{method:?}");
+        let dithered = draw(method, BlendMode::VividLight, None, backdrop);
+        let plain = draw(method, BlendMode::VividLight, Some(false), backdrop);
+        assert!((280..520).any(|x| painted_surface(&dithered).rgba(x, ROW) != painted_surface(&plain).rgba(x, ROW)), "{method:?}");
     }
 }
