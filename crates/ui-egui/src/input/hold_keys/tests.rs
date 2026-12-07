@@ -461,6 +461,7 @@ fn keeps_the_layer(h: &mut Harness<'static, Box<PhotocraftApp>>, tool: Tool) {
 fn cmd_alt_drag_duplicates_the_layer_then_moves_the_copy() {
     // One app, one fresh layer per case (the `with_layer` each case already calls).
     let mut h = harness(Tool::Brush);
+    crate::canvas::testing::not_a_mac(&h.ctx);
     for (tool, mods) in [(Tool::Brush, MAC_CMD_ALT), (Tool::Gradient, MAC_CMD_ALT), (Tool::Gradient, CTRL_ALT)] {
         h.state_mut().ui.tool = tool;
         h.run_steps(1);
@@ -811,6 +812,7 @@ fn space_hand_pasteboard_menu_opens_outside_the_image_and_outlives_space() {
 fn space_after_an_alt_tap_or_f10_pans_and_opens_no_menu() {
     for (f10, clicked) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut h = harness(Tool::Brush);
+        crate::canvas::testing::not_a_mac(&h.ctx);
         let p = screen(&h, 200.0, 150.0);
         if clicked {
             // A dab first, so the canvas holds the keyboard when the bar takes it.

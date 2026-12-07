@@ -17,6 +17,7 @@ fn app(auto: Option<bool>) -> H {
     }
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
+        crate::canvas::testing::not_a_mac(&cc.egui_ctx);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, Default::default());
         app.background_jobs = false;
         app

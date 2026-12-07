@@ -554,6 +554,7 @@ fn skew_control_corner_on_editable_type_slides_the_whole_edge() {
     let ctrl = Modifiers { command: true, ctrl: true, ..Modifiers::NONE };
     for legacy in [false, true] {
         let mut app = snap_box();
+        crate::canvas::testing::not_a_mac(app.ctx());
         app.run("type.create", json!({"x": 40, "y": 60, "text": "Hello"})).unwrap();
         app.run("prefs.set", json!({"path": "general.useLegacyFreeTransform", "value": legacy})).unwrap();
         let app_ctx = app.ctx().clone();

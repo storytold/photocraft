@@ -1841,6 +1841,7 @@ fn an_injected_shortcut_asks_the_automation_policy() {
     }
     let services = crate::Services { automation_authorize: Some(deny_via_copy), ..Default::default() };
     let (mut h, transport) = crate::lifecycle_tests::app_harness(services, 1);
+    crate::canvas::testing::not_a_mac(&h.ctx);
     let layers = h.state().session.active().unwrap().doc.layers.len();
     let reply = crate::lifecycle_tests::answered(&mut h, &transport, "ui.key", json!({"key": "J", "command": true}));
     assert_eq!(reply["ok"], true, "{reply}");

@@ -98,6 +98,15 @@ pub(crate) fn on_a_mac(app: &PhotocraftApp) {
     craft::ui::testing::windows::set_os(app.ctx(), craft::host::target::Os::Mac);
 }
 
+/// Makes the window the app shows not a Mac's, whatever the host: on a Mac host the shell otherwise runs as a Mac, whose
+/// menus are native (the in-window bar draws no titles) and whose key table differs. CI runs on Linux; for a test that
+/// needs the in-window menu bar or the non-Mac keys. It does nothing off macOS, so those hosts run what they ran before.
+pub(crate) fn not_a_mac(ctx: &egui::Context) {
+    if cfg!(target_os = "macos") {
+        craft::ui::testing::windows::set_os(ctx, craft::host::target::Os::Linux);
+    }
+}
+
 /// `mods` as the window host takes them: the macOS reading of egui's modifiers (⌘ is `mac_cmd`, or `command` on a
 /// platform where egui folds Ctrl into it; Ctrl is its own key only where it is not the command key).
 fn held(mods: Modifiers) -> Mods {

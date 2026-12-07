@@ -352,6 +352,7 @@ fn opens_and_previews_in_the_full_app_without_a_gpu() {
     let mut h = Harness::builder().with_size(egui::vec2(1024.0, 600.0)).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         assert!(cc.wgpu_render_state.is_none(), "this test covers the no-GPU path");
+        crate::canvas::testing::not_a_mac(&cc.egui_ctx);
         PhotocraftApp::with_context(cc.egui_ctx.clone(), session_with_doc(), crate::Services::default())
     });
     h.run_steps(6);
