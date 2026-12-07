@@ -6,8 +6,9 @@
 use crate::canvas::document_windows::{records_zoom, reported, wants_wrap};
 use crate::state::View;
 
+/// A view at `zoom` with nothing queued: a default view still waits for its first Fit on Screen.
 fn view(zoom: f32) -> View {
-    View { zoom, ..View::default() }
+    View { zoom, pending: Vec::new(), ..View::default() }
 }
 
 /// The zoom the window drew last, after the passes `geometry` describes (whether the OS had reported
