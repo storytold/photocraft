@@ -93,7 +93,17 @@ fn fill_glyphs(doc: &mut Document, target: LayerId, text_area: Rect, mut pixels:
             *b = gray;
         }
     }
-    let palette = doc.color_table.clone().filter(|table| doc.mode == ColorMode::Indexed && !table.colors.is_empty());
+    let mut palette = doc.color_table.clone().filter(|table| doc.mode == ColorMode::Indexed && !table.colors.is_empty());
+    // A transparent entry cannot represent opaque glyph pixels when the Indexed PSD is saved.
+    if let Some(table) = &mut palette
+        && let Some(index) = table.transparent.take().map(usize::from)
+        && index < table.colors.len()
+    {
+        table.colors.remove(index);
+        if table.colors.is_empty() {
+            return Ok(());
+        }
+    }
     let (surface, keep_alpha) = crate::channel_cmds::target_surface(doc, Some(target), &Value::Null)?;
     let before = palette.as_ref().map(|_| surface.clone());
     let source = Source::Pixels(text_area, pixels);

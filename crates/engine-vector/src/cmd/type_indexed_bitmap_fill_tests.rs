@@ -84,6 +84,56 @@ fn indexed_type_fills_with_the_existing_palette_in_one_history_state() {
 }
 
 #[test]
+fn indexed_type_paints_only_opaque_palette_colors_and_keeps_the_document_palette() {
+    use photocraft_doc::{ColorTable, Layer};
+
+    for (colors, want) in [(vec![[0, 0, 0], [255, 255, 255], [255, 0, 0]], [1.0, 0.0, 0.0, 1.0]), (vec![[0, 0, 0]], [0.0; 4])] {
+        let mut s = session("web");
+        let palette = ColorTable { colors, transparent: Some(0) };
+        let raster = s
+            .edit("Indexed test image", |doc, active| {
+                let image = Layer::raster("Image", doc.pixel_format());
+                let id = image.id;
+                doc.layers = vec![image];
+                doc.color_table = Some(palette.clone());
+                *active = Some(id);
+                Ok(id)
+            })
+            .unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let point = working_text(&mut s, "#000000");
+        fill(&mut s, point);
+
+        let after = &s.active().unwrap().doc;
+        assert_eq!(after.color_table.as_ref(), Some(&palette));
+        assert!(after.layer(point).is_none());
+        let outline = after.selection.as_ref().unwrap();
+        let image = after.layer(raster).unwrap().surface().unwrap();
+        let prior = before.layer(raster).unwrap().surface().unwrap();
+        let mut selected = 0;
+        for y in 150..215 {
+            for x in 50..130 {
+                if outline.pixel(x, y)[0] == 1.0 {
+                    assert_eq!(image.pixel(x, y).as_slice(), &want);
+                    selected += 1;
+                } else {
+                    assert_eq!(image.pixel(x, y), prior.pixel(x, y));
+                }
+            }
+        }
+        assert!(selected > 100, "the real glyphs were selected");
+        if palette.colors.len() == 1 {
+            assert!(image == prior, "a transparency-only palette leaves the raster untouched");
+        }
+        s.execute("edit.undo", json!({})).unwrap();
+        let undone = &s.active().unwrap().doc;
+        assert_eq!(undone.color_table.as_ref(), Some(&palette));
+        assert!(undone.selection == before.selection);
+        assert!(undone.layer(raster).unwrap().surface() == Some(prior));
+    }
+}
+
+#[test]
 fn bitmap_type_clips_the_fill_but_keeps_the_full_glyph_outline() {
     let mut whole = session("bitmap");
     let layer = working_text(&mut whole, "#000000");
