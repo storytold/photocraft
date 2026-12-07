@@ -1456,15 +1456,20 @@ fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     if space {
         ToolHost::inject(ctx, canvas, ToolInput::hold(Key::Space));
     }
+    // The pen's reading a rest keeps: the last press or move's, so a held pressure-sensitive tool goes on as pressed.
+    let mut pen = None;
     for step in &parsed.events {
         match step.kind {
             PointerKind::Wait => {
-                ToolHost::inject(ctx, canvas, rest_input(&view, step, mods));
+                ToolHost::inject(ctx, canvas, rest_input(&view, step, pen.unwrap_or_else(|| pen_sample(step)), mods));
             }
             _ => {
+                if matches!(step.kind, PointerKind::Down | PointerKind::Move) {
+                    pen = Some(pen_sample(step));
+                }
                 ToolHost::inject(ctx, canvas, tool_input(&view, step, button, mods));
                 if step.wait > 0.0 {
-                    ToolHost::inject(ctx, canvas, rest_input(&view, step, mods));
+                    ToolHost::inject(ctx, canvas, rest_input(&view, step, pen.unwrap_or_else(|| pen_sample(step)), mods));
                 }
             }
         }
@@ -1484,21 +1489,28 @@ fn tool_mods(m: egui::Modifiers) -> Mods {
 /// The tool host's input for one step: the document point on the canvas's screen, with the pen's reading.
 fn tool_input(view: &CanvasView, step: &PointerStep, button: PointerButton, mods: Mods) -> ToolInput {
     let at = view.to_screen(Point::new(step.x, step.y));
-    let mut sample = PointerSample::new(step.pressure);
-    sample.tilt = step.tilt.map(f32::to_radians);
-    sample.rotation = step.rotation.to_radians();
+    let sample = pen_sample(step);
     match step.kind {
         PointerKind::Down => ToolInput::down(button, at).mods(mods).sample(sample),
         PointerKind::Move => ToolInput::moved(at).mods(mods).sample(sample),
         PointerKind::Up => ToolInput::up(at).mods(mods),
-        PointerKind::Wait => rest_input(view, step, mods),
+        PointerKind::Wait => rest_input(view, step, sample, mods),
     }
 }
 
-/// A resting move at the step's document point: the button state from earlier downs stays held.
-fn rest_input(view: &CanvasView, step: &PointerStep, mods: Mods) -> ToolInput {
+/// The simulated pen's reading of one step: pressure, and tilt and rotation in radians.
+fn pen_sample(step: &PointerStep) -> PointerSample {
+    let mut sample = PointerSample::new(step.pressure);
+    sample.tilt = step.tilt.map(f32::to_radians);
+    sample.rotation = step.rotation.to_radians();
+    sample
+}
+
+/// A resting move at the step's document point with the pen's reading `pen`: the button state from earlier downs
+/// stays held, and a pressure-sensitive tool repeats at the pressure it was pressed with.
+fn rest_input(view: &CanvasView, step: &PointerStep, pen: PointerSample, mods: Mods) -> ToolInput {
     let at = view.to_screen(Point::new(step.x, step.y));
-    ToolInput::moved(at).mods(mods).rest(step.wait)
+    ToolInput::moved(at).mods(mods).sample(pen).rest(step.wait)
 }
 
 fn parse_pointer(p: &Value) -> std::result::Result<ParsedPointer, String> {
