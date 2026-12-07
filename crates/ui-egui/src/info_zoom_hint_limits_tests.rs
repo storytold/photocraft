@@ -52,6 +52,9 @@ fn at_the_greatest_zoom_the_zoom_in_lines_give_way_to_the_general_line() {
     mode(&mut h, true);
     zoom_to(&mut h, 64.0);
     assert!(shown(&h, ZOOM_IN));
+    // A hair below the limit a click still reaches it.
+    zoom_to(&mut h, 127.995);
+    assert!(shown(&h, ZOOM_IN), "a zoom just below the greatest can still step to it");
 }
 
 #[test]

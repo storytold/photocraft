@@ -132,3 +132,22 @@ fn info_zoom_hint_stays_at_the_press_state_during_both_drags() {
         assert!(shown(&h, ZOOM_IN));
     }
 }
+
+/// Alt that arrives in the press's own frame sets the hint the drag keeps, not the hint of the frame before.
+#[test]
+fn info_zoom_hint_reads_the_keys_the_press_brings() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness();
+    let start = to_screen(h.state(), [200.0, 150.0]);
+    move_pointer(&mut h, start);
+    assert!(shown(&h, ZOOM_IN));
+
+    // `Harness::event` gives each event a frame of its own; in the app Alt can come in the same frame as the press.
+    let events = &mut h.input_mut().events;
+    events.push(Event::ModifiersChanged(Modifiers::ALT));
+    events.push(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::ALT });
+    h.run_steps(2);
+    move_pointer(&mut h, start + egui::vec2(28.0, 18.0));
+    assert!(shown(&h, "Zoom out"), "the press with Alt zooms out");
+    assert!(!shown(&h, ZOOM_IN));
+}

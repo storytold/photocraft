@@ -407,10 +407,11 @@ fn zoom_can_step(app: &PhotocraftApp, inward: bool) -> bool {
 
     let Some(document) = app.session.active() else { return true };
     let size = Size::new(f64::from(document.doc.size.width), f64::from(document.doc.size.height));
-    let zoom = f64::from(app.current_zoom());
-    let next = ZoomScheme::PHOTOSHOP.step(zoom, if inward { 1 } else { -1 }, size);
-    // The view keeps its zoom as f32: a zoom at a limit reads a hair off the scheme's f64 limit.
-    (next - zoom).abs() > zoom * 1e-4
+    let zoom = app.current_zoom();
+    let next = ZoomScheme::PHOTOSHOP.step(f64::from(zoom), if inward { 1 } else { -1 }, size);
+    // The view keeps its zoom as f32, so compare there: a zoom at a limit reads a hair off the scheme's f64 limit,
+    // and any other step lands on another f32.
+    next as f32 != zoom
 }
 
 /// The Zoom tool's Info hint (#17963): the zoom in or out a click makes over the image, flipped by Alt, or the
@@ -421,7 +422,8 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
     use craft::ui::runtime::{keys, pointer};
 
     let ctx = ui.ctx();
-    if ui.input(|input| input.pointer.any_down())
+    // The press frame reads the keys it brings; the frames after it keep that hint.
+    if ui.input(|input| input.pointer.any_down() && !input.pointer.any_pressed())
         && let Some(hint) = ctx.data(|data| data.get_temp::<Option<&'static str>>(key))
     {
         return hint;
