@@ -77,6 +77,11 @@ pub fn dismissed(app: &PhotocraftApp, pref: &str) -> bool {
     app.session.prefs().dialogs.get(pref).and_then(|v| v.get("skip")).and_then(Value::as_bool) == Some(true)
 }
 
+/// Whether Reset All Warning Dialogs brought back the question remembered as `pref` and it has not shown since.
+pub(crate) fn restored(app: &PhotocraftApp, pref: &str) -> bool {
+    app.session.prefs().dialogs.get(pref).and_then(|value| value.get(WARNING_DIALOG_RESTORED)).and_then(Value::as_bool) == Some(true)
+}
+
 /// Confirms the immediate reset independently of the Preferences window's draft.
 pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp) {
     let prompt = StandardPrompt::custom(tl!("Show previously dismissed warning dialogs again?"))

@@ -190,6 +190,12 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == crate::view_cmds::dialogs::DATA_SETS, crate::view_cmds::dialogs::data_sets_run)
         },
+        // Layer Comps to Files holds OK until its destination is judged, so a refusal leaves the dialog open (#13953).
+        ParamFamily {
+            check: Some(crate::view_cmds::dialogs::comps_destination_check),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == "file.export.layerCompsToFiles", filter_dialog::run)
+        },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
         crate::prefs_ui::PRESETS_FAMILY,
         crate::swatches_ui::SWATCH_NAME_FAMILY,
@@ -265,6 +271,17 @@ pub(crate) mod params {
                 None => dialog,
             }
         });
+        // Keep Scale Effects' Preview within this app run, including when the dialog is cancelled (#14994).
+        let dialog = if key == crate::filter_dialog::SCALE_EFFECTS {
+            let ctx = app.ctx();
+            let preview = egui::Id::unique("scale effects preview");
+            let dialog = if ctx.data(|data| data.get_temp(preview)).unwrap_or(true) { dialog } else { dialog.preview_off() };
+            dialog.on_close_values(move |ctx, _, on| {
+                ctx.data_mut(|data| data.insert_temp(preview, on));
+            })
+        } else {
+            dialog
+        };
         // A family without a check closes at OK; one with a check holds OK until `answer_held` judged it.
         let dialog = if family_for(key).is_some_and(|family| family.check.is_some()) { dialog.held_ok() } else { dialog };
         app.framework.captured.insert(key.to_owned(), captured);
@@ -509,6 +526,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     rasterize_prompt::answer,
+    crate::tools::perspective_crop_ui::answer,
     live_shape_prompt::answer,
     video_transform_prompt::answer,
     replace_layer_mask_prompt::answer,

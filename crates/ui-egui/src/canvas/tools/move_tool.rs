@@ -12,7 +12,7 @@ use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::snap_ui;
 use crate::state::Tool;
-use craft::behavior::geometry::{ConstrainStyle, Directions, EqualGap, MoveGesture, SnapKinds, SnapLine, SnapTargets};
+use craft::behavior::geometry::{ConstrainStyle, Directions, EqualGap, MoveGesture, SnapKinds, SnapLine, SnapTargets, across_axis};
 use craft::behavior::kurbo::{self, Point};
 use craft::behavior::{Axis, CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::{Chord, Key, Mods};
@@ -102,11 +102,21 @@ pub(crate) struct MoveLayerDrag {
 #[derive(Default)]
 pub(crate) struct MoveTool {
     run: Option<Run>,
-    /// Rotate View hands over drags while retaining its own click behavior.
-    pending_drag: Option<([f64; 2], Mods)>,
+    /// A press handed over and waiting for its drag: Rotate View's drags, and the Artboard tool's press on an empty
+    /// part of a board.
+    pending_drag: Option<PendingDrag>,
     /// A locked drag's guides on the canvas it ran on (its document and window, which a tab opened before it does not
     /// change), shown there until its alert closes (#19855).
     held: Option<(CanvasKey, DialogId, Vec<SnapLine>)>,
+}
+
+/// A handed-over press that becomes the Move tool's own press at its first drag.
+struct PendingDrag {
+    /// The press, in document units.
+    at: [f64; 2],
+    mods: Mods,
+    /// A double-click release resets the view's rotation: Rotate View keeps its own double-click.
+    resets_rotation: bool,
 }
 
 impl MoveTool {
@@ -118,6 +128,13 @@ impl MoveTool {
     /// Whether any Move gesture runs (a drag, the layer marquee or a refused press).
     pub(crate) fn dragging(&self) -> bool {
         self.run.is_some()
+    }
+
+    /// Takes over a press another tool handed over at `at` with `mods` held (the Artboard tool's press on an empty part
+    /// of a board, #19827): its drag starts the Move tool's press there, and a release with no drag does nothing.
+    pub(crate) fn take_over(&mut self, at: [f64; 2], mods: Mods) {
+        self.run = None;
+        self.pending_drag = Some(PendingDrag { at, mods, resets_rotation: false });
     }
 
     /// A Move press is still being handled, including a Rotate View press waiting to become a drag.
@@ -442,21 +459,47 @@ fn snap_moving_type(
     let origin = Point::new(x, y) + delta;
     let (snapped, origin_lines) = targets.snap_point(origin, reach);
     let origin_delta = snapped - origin;
+    // An equal-gap pull of the glyphs (#19831) draws no snap line: the edges' offset counts on an axis where it lands
+    // them on equal gaps.
+    let glyphs = kurbo::Rect::new(x0, y0, x1, y1) + delta;
+    let gaps = targets.equal_gaps(glyphs + edges.0);
+    let on_gap = |along: Axis, d: f64| d != 0.0 && gaps.iter().any(|g| g.along == across_axis(along));
     let candidates = [Some(edges), center, Some((origin_delta, origin_lines))];
-    let mut correction = |along, distance: fn(kurbo::Vec2) -> f64| {
-        let mut best: Option<(f64, &[SnapLine])> = None;
-        for (delta, lines) in candidates.iter().flatten() {
+    // Each axis's correction and whether it is an equal gap alone; `gaps` false leaves those out.
+    let mut correction = |along, distance: fn(kurbo::Vec2) -> f64, gaps: bool| {
+        let mut best: Option<(f64, &[SnapLine], bool)> = None;
+        for (i, (delta, lines)) in candidates.iter().enumerate().filter_map(|(i, c)| c.as_ref().map(|c| (i, c))) {
             let d = distance(*delta);
-            // Keep edges before centers at ties, like the ordinary Move rectangle.
-            if lines.iter().any(|line| line.along == along) && best.is_none_or(|(old, _)| d.abs() < old.abs() - 1e-9) {
-                best = Some((d, lines));
+            let lined = lines.iter().any(|line| line.along == along);
+            let gap_only = gaps && !lined && i == 0 && on_gap(along, d);
+            // Keep edges before centers at ties, like the ordinary Move rectangle; an equal gap wins only when nearer.
+            let better = |(old, _, old_gap_only): (f64, &[SnapLine], bool)| {
+                d.abs() < old.abs() - 1e-9 || (old_gap_only && !gap_only && (d.abs() - old.abs()).abs() <= 1e-9)
+            };
+            if (lined || gap_only) && best.is_none_or(better) {
+                best = Some((d, lines, gap_only));
             }
         }
-        let Some((d, lines)) = best else { return 0.0 };
+        let Some((d, lines, gap_only)) = best else { return (0.0, false) };
+        // An equal gap alone draws no line.
         cx.add_snapped(lines.iter().filter(|line| line.along == along).copied());
-        d
+        (d, gap_only)
     };
-    let offset = kurbo::Vec2::new(correction(Axis::Y, |d| d.x), correction(Axis::X, |d| d.y));
+    let (mut x, x_gap) = correction(Axis::Y, |d| d.x, true);
+    let (mut y, y_gap) = correction(Axis::X, |d| d.y, true);
+    // An equal gap counts only where the glyphs land with both corrections: the other axis's can bring a nearer
+    // neighbour back. One that no longer holds takes the axis's nearest lined candidate, or none.
+    if x_gap || y_gap {
+        let landed = targets.equal_gaps(glyphs + kurbo::Vec2::new(x, y));
+        let holds = |along: Axis| landed.iter().any(|g| g.along == across_axis(along));
+        if x_gap && !holds(Axis::Y) {
+            x = correction(Axis::Y, |d| d.x, false).0;
+        }
+        if y_gap && !holds(Axis::X) {
+            y = correction(Axis::X, |d| d.y, false).0;
+        }
+    }
+    let offset = kurbo::Vec2::new(x, y);
     if options.on { offset } else { kurbo::Vec2::ZERO }
 }
 
@@ -525,9 +568,11 @@ impl CanvasTool for MoveRun<'_> {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let at = space.view.to_doc(pointer.pos);
         if self.drag_only {
-            self.state.pending_drag = Some(([at.x, at.y], pointer.mods));
+            self.state.pending_drag = Some(PendingDrag { at: [at.x, at.y], mods: pointer.mods, resets_rotation: true });
             return ToolAction::Claimed;
         }
+        // A new press of its own ends any press handed over earlier.
+        self.state.pending_drag = None;
         let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
         // A double-click on type edits it, as in Photoshop (#1132): only the selected Move tool, not a ⌘ stand-in for
         // another tool, and not while a transform box is open (its double-click commits).
@@ -550,7 +595,7 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        if let Some((at, mods)) = self.state.pending_drag.take() {
+        if let Some(PendingDrag { at, mods, .. }) = self.state.pending_drag.take() {
             let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
             let (_, run) = self.scope.with_app(|app| press_at(app, at, mods, style));
             self.state.run = run;
@@ -578,9 +623,22 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        if self.state.pending_drag.take().is_some() {
-            // Rotate View's double-click still resets the view.
-            if pointer.clicks >= 2
+        // A handed-over press released away from where it was pressed moved in the pass that handed it over (the
+        // other tool took that move): it is a drag from the press to here, which the run below ends.
+        let moved_away = self.state.pending_drag.as_ref().is_some_and(|pending| {
+            !pending.resets_rotation
+                && cx.space().is_some_and(|space| {
+                    let at = space.view.to_doc(pointer.pos);
+                    (at.x - pending.at[0]).abs() > 0.0 || (at.y - pending.at[1]).abs() > 0.0
+                })
+        });
+        if moved_away {
+            self.drag(pointer, cx);
+        }
+        if let Some(pending) = self.state.pending_drag.take() {
+            // Rotate View's double-click still resets the view; a press another tool handed over does not.
+            if pending.resets_rotation
+                && pointer.clicks >= 2
                 && let Some(space) = cx.space()
             {
                 let mut view = space.view;
@@ -742,7 +800,15 @@ impl CanvasTool for MoveRun<'_> {
     /// A layer or pixel move takes every move from the press, so a move of a few pixels moves; its click is decided by
     /// [`MoveGesture::left_press`] alone.
     fn takes_every_move(&self) -> bool {
-        self.state.run.as_ref().is_some_and(|run| matches!(run.kind, Kind::Layers | Kind::Pixels) || (run.kind == Kind::LockedDrag && run.gesture.is_some()))
+        // A press another tool handed over (the Artboard tool's) is the Move tool's own press waiting for its first
+        // move, so it takes every move too; Rotate View's pending press keeps the host's drag threshold.
+        let handed_over = self.state.pending_drag.as_ref().is_some_and(|pending| !pending.resets_rotation);
+        handed_over
+            || self
+                .state
+                .run
+                .as_ref()
+                .is_some_and(|run| matches!(run.kind, Kind::Layers | Kind::Pixels) || (run.kind == Kind::LockedDrag && run.gesture.is_some()))
     }
 
     fn command_form(&self) -> ToolPath {

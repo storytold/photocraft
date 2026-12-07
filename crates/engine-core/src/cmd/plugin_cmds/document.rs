@@ -386,7 +386,7 @@ fn execute(program: &Path, cwd: &Path, args: &[String], progress: ToolProgress, 
         command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     });
     #[cfg(windows)]
-    command.wrap(process_wrap::std::CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW)).wrap(process_wrap::std::JobObject);
+    command.wrap(process_wrap::std::CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)).wrap(process_wrap::std::JobObject);
     #[cfg(unix)]
     command.wrap(process_wrap::std::ProcessGroup::leader());
 
