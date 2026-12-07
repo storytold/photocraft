@@ -325,11 +325,12 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         // Normal. The stamp already mixes by coverage, which is Normal, so the mode is simply
         // taken as Normal there. In a Lab document the rows the list greys (Darken, Lighten)
         // are refused with a message that names the mode; what they would paint is not measured.
+        // The measured documents are both 8-bit: a 16-bit Lab document keeps today's refusal.
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let eight_bit = st.doc.depth == photocraft_color::SampleType::U8;
         if eight_bit && st.doc.mode == photocraft_color::ColorMode::Grayscale && GRAYSCALE_PAINTS_AS_NORMAL.contains(&mode) {
             // Paint as Normal: nothing else to do.
-        } else if st.doc.mode == photocraft_color::ColorMode::Lab && LAB_REFUSES.contains(&mode) {
+        } else if eight_bit && st.doc.mode == photocraft_color::ColorMode::Lab && LAB_REFUSES.contains(&mode) {
             return Err(err(format!("{} is unavailable for the Art History Brush in this color mode", mode.label())));
         } else {
             return Err(err("only the Normal mode is supported"));
@@ -650,11 +651,12 @@ mod tests {
         }
     }
 
-    /// Not measured cases keep today's refusal: a blend mode the Grayscale list keeps enabled, and a
-    /// Grayscale document that is not 8-bit (its mode check runs before the depth alert).
+    /// Not measured cases keep today's refusal: a blend mode the Grayscale list keeps enabled, a
+    /// Grayscale document that is not 8-bit, a Lab document that is not 8-bit (Lab was only
+    /// measured at 8 bits), and RGB. The mode check runs before the depth alert either way.
     #[test]
     fn other_documents_and_rows_keep_the_normal_only_message() {
-        for (depth, mode, blend) in [(8u64, "gray", "darken"), (16, "gray", "hue"), (8, "rgb", "luminosity")] {
+        for (depth, mode, blend) in [(8u64, "gray", "darken"), (16, "gray", "hue"), (8, "rgb", "luminosity"), (16, "lab", "darken")] {
             let mut s = session(48, 32, depth, mode);
             paint_layer(&mut s, |_, _| [0.8, 0.8, 0.8, 1.0]);
             paint_layer(&mut s, |_, _| [0.2, 0.2, 0.2, 1.0]);
