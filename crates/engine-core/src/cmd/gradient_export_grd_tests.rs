@@ -86,6 +86,12 @@ fn export_refuses_invalid_paths_with_a_valid_preset_selected() {
     let valid = session.execute(EXPORT_GRD, selection.clone()).unwrap();
     assert_eq!(valid["count"], 1);
     assert!(valid["data"].as_str().is_some_and(|data| !data.is_empty()));
+    let mut null_path = selection.clone();
+    null_path["path"] = serde_json::Value::Null;
+    let null_result = session.execute(EXPORT_GRD, null_path).unwrap();
+    assert_eq!(null_result["count"], valid["count"]);
+    assert!(null_result["data"].as_str().is_some_and(|data| !data.is_empty()));
+    assert!(null_result.get("path").is_none());
 
     // The overlong whitespace name cannot be created as a file if validation regresses.
     for path in [json!(false), json!(""), json!(" ".repeat(1024))] {
