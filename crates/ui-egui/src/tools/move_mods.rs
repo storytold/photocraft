@@ -47,7 +47,7 @@ fn past_len(app: &PhotocraftApp) -> Option<usize> {
 
 /// A Move drag of layers or selected pixels starts; `alt` is ⌥ at the press.
 pub fn begin(app: &mut PhotocraftApp, alt: bool) {
-    let pixels = crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
+    let pixels = app.channel_drag.is_some() || crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
     app.move_mods = MoveDrag { active: true, alt, pixels, dup_from: None };
 }
 
@@ -183,6 +183,24 @@ fn brush_arrow_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mods) 
     true
 }
 
+fn nudge_channel(app: &mut PhotocraftApp, target: photocraft_engine::channel_transform::channel_move::MoveTarget, dx: f64, dy: f64, copy: bool) {
+    let params = crate::move_ui::channel_params(app, target, dx, dy, copy);
+    if copy {
+        app.nudge_bundle.reset();
+        if let Err(error) = app.run("layer.translate", params) {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
+    } else {
+        let revision = app.session.active().map(|st| st.revision);
+        if crate::nudge_bundle::run(app, "layers", "layer.translate", params).is_ok()
+            && let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision)
+        {
+            st.history.set_current_label(tl!("Nudge"));
+        }
+    }
+}
+
 /// Moves the selected layers (or the selected pixels) by `(dx, dy)` pixels, as the Move tool
 /// (also when ⌘ makes it the temporary Move tool). Nudges that follow each other are one History
 /// state (`nudge_bundle`); the selected pixels float until dropped, which is one state already.
@@ -194,6 +212,12 @@ pub fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64, duplicate_first: bool) {
     if duplicate_first && crate::move_ui::native_copy_unsupported(app) {
         app.ui.status = "Copy-nudging selected colour channels is not supported; use Copy and Paste into the selected channels".into();
         app.ui.status_error = true;
+        return;
+    }
+    if let Some(target) = crate::move_ui::channel_target(app)
+        && (app.session.active().is_some_and(|st| st.doc.selection.is_some()) || target.layer().is_none())
+    {
+        nudge_channel(app, target, dx, dy, duplicate_first);
         return;
     }
     if !crate::move_ui::moves_isolated_samples(app) {

@@ -169,7 +169,10 @@ impl Session {
         if warp_cmds::inline_edit(spec.id, params) {
             return Ok(());
         }
-        if channel_transform::geometric(spec.id) && channel_cmds::is_channel_target(params) {
+        if spec.id == "select.float" && (channel_cmds::is_channel_target(params) || (params.get("target").is_none() && channel_cmds::edits_channel(self))) {
+            return Err("Use layer.translate to move or copy selected channel samples".into());
+        }
+        if (channel_transform::geometric(spec.id) || spec.id == "layer.translate") && channel_cmds::is_channel_target(params) {
             return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
         }
         if let Some(why) = color_channels::refusal(self, spec.id, params) {

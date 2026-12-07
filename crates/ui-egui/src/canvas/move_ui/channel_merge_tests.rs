@@ -211,8 +211,8 @@ fn colour_set_selected_drag_outline_follows_the_pointer_and_resets_on_release() 
             );
             assert_eq!(
                 super::super::native_selection_cursor(&app, craft::keymap::Mods::ALT, false),
-                Some(craft::behavior::CursorIcon::Default.into()),
-                "copying a set is unsupported"
+                Some(craft::behavior::CursorIcon::Copy.into()),
+                "Alt offers a copy of the selected samples"
             );
             crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, m);
             for (x, y, delta) in [(26.0, 21.0, (10, 5)), (16.0, 16.0, (0, 0)), (12.0, 23.0, (-4, 7))] {
@@ -271,7 +271,7 @@ fn colour_set_selected_drag_does_not_snap_to_its_starting_selection() {
 }
 
 #[test]
-fn colour_set_command_alt_drag_from_selection_tools_is_refused_before_duplication() {
+fn colour_set_command_alt_drag_from_outside_the_selection_copies_the_patch() {
     for tool in [Tool::RectMarquee, Tool::EllipseMarquee, Tool::Lasso, Tool::PolygonLasso, Tool::MagicWand] {
         let (mut app, _) = selected_pixels(16);
         app.run("channel.target", json!({"colors": [0, 2]})).unwrap();
@@ -282,10 +282,16 @@ fn colour_set_command_alt_drag_from_selection_tools_is_refused_before_duplicatio
         let m = egui::Modifiers { command: true, mac_cmd: true, alt: true, ..Default::default() };
         drag(&mut app, [30.0, 30.0], [40.0, 30.0], m);
         let st = app.session.active().unwrap();
-        assert!(std::sync::Arc::ptr_eq(&st.doc, &before), "{tool:?}: refusal must precede duplicating or moving pixels");
-        assert_eq!(st.history.past_len(), history, "{tool:?}");
+        let id = st.active_layer.unwrap();
+        assert_eq!(st.doc.layers.len(), before.layers.len(), "{tool:?}: copy samples within their layer");
+        let source = before.layer(id).unwrap().surface().unwrap();
+        let copied = st.doc.layer(id).unwrap().surface().unwrap();
+        assert_eq!(copied.pixel(12, 16), source.pixel(12, 16), "{tool:?}: preserve the original patch");
+        assert_eq!(copied.sample_channel(31, 16, 0), source.sample_channel(21, 16, 0), "{tool:?}: copy the red sample at the drop");
+        assert_eq!(copied.sample_channel(31, 16, 3), source.sample_channel(31, 16, 3), "{tool:?}: preserve transparency");
+        assert_eq!(st.history.past_len(), history + 1, "{tool:?}");
         assert_eq!(st.channel_view, view, "{tool:?}");
-        assert!(app.ui.status_error, "{tool:?}: explain the unsupported gesture");
+        assert!(photocraft_engine::float_cmds::floating(st).is_none());
         assert!(!app.canvas_tools.mover.dragging());
     }
 }
@@ -564,11 +570,14 @@ fn viewed_mask_move_preview_agrees_with_edit_target_precedence() {
                 Ok(())
             })
             .unwrap();
-        if edit == "alpha" {
-            app.run("channel.new", json!({"name": "saved"})).unwrap();
-            app.run("channel.target", json!({"channel": "saved"})).unwrap();
-        } else if edit == "quick" {
-            app.run("select.editInQuickMaskMode", json!({})).unwrap();
+        if edit != "composite" {
+            app.run("select.rect", json!({"x":8,"y":8,"width":16,"height":16})).unwrap();
+            if edit == "alpha" {
+                app.run("channel.new", json!({"name": "saved", "fill":"selection"})).unwrap();
+                app.run("select.deselect", json!({})).unwrap();
+            } else {
+                app.run("select.editInQuickMaskMode", json!({})).unwrap();
+            }
         }
         app.run("view.layerMask", json!({"mode": "overlay"})).unwrap();
         app.ui.tool_options.move_auto_select = false;
@@ -577,16 +586,29 @@ fn viewed_mask_move_preview_agrees_with_edit_target_precedence() {
         }
         let before = app.session.active().unwrap().doc.clone();
         let id = app.session.active().unwrap().active_layer.unwrap();
-        let expected = photocraft_engine::layer_multi_cmds::moved_target(&before, &[id], 10, 5, edit == "composite").unwrap();
         let m = egui::Modifiers::NONE;
         crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, m);
         crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 26.0, y: 21.0, pressure: 1.0 }, m);
         let shown = super::super::display_doc(&mut app, 0).unwrap().0;
-        assert!(shown.layers == expected.layers, "{edit}: preview follows target precedence");
+        if edit == "composite" {
+            let expected = photocraft_engine::layer_multi_cmds::moved_target(&before, &[id], 10, 5, true).unwrap();
+            assert_eq!(shown.layers, expected.layers, "the viewed unlinked mask moves in Composite");
+        } else {
+            assert_eq!(shown.layers, before.layers, "{edit}: the layer and viewed mask stay in place");
+            let plane = if edit == "alpha" { &shown.channels[0].surface } else { &shown.quick_mask.as_ref().unwrap().surface };
+            assert_eq!(plane.sample_channel(8, 8, 0), 0.0, "{edit}: the original patch moved");
+            assert_eq!(plane.sample_channel(32, 27, 0), 1.0, "{edit}: the patch reached the new position");
+        }
         crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 26.0, y: 21.0 }, m);
-        assert!(app.session.active().unwrap().doc.layers == shown.layers, "{edit}: preview and commit have the same target");
+        let after = &app.session.active().unwrap().doc;
+        assert_eq!(after.layers, shown.layers, "{edit}: preview and commit have the same layers and masks");
+        assert_eq!(after.channels, shown.channels);
+        assert_eq!(after.quick_mask, shown.quick_mask);
         assert!(app.session.undo());
-        assert!(app.session.active().unwrap().doc.layers == before.layers);
+        let undone = &app.session.active().unwrap().doc;
+        assert_eq!(undone.layers, before.layers);
+        assert_eq!(undone.channels, before.channels);
+        assert_eq!(undone.quick_mask, before.quick_mask);
     }
 }
 
@@ -654,7 +676,7 @@ fn pattern_preview_keeps_native_channel_move_preview_and_commit_equal() {
 }
 
 #[test]
-fn selected_single_channel_copy_gestures_refuse_before_cutting_or_duplicating_rgba() {
+fn selected_colour_copy_gestures_copy_only_the_targeted_native_samples() {
     for tool in [
         Tool::Move,
         Tool::RectMarquee,
@@ -665,22 +687,32 @@ fn selected_single_channel_copy_gestures_refuse_before_cutting_or_duplicating_rg
         Tool::PolygonLasso,
         Tool::MagicWand,
     ] {
-        let (mut app, _) = selected_pixels(16);
-        app.run("channel.target", json!({"channel":"red"})).unwrap();
-        app.ui.tool = tool;
-        let before = app.session.active().unwrap().doc.clone();
-        let history = app.session.active().unwrap().history.past_len();
-        let modifiers = egui::Modifiers { alt: true, command: tool != Tool::Move, mac_cmd: tool != Tool::Move, ..Default::default() };
-        let response = crate::canvas::tool_event_response(&mut app, ToolEvent::Move { x: 16.0, y: 16.0, pressure: 1.0 }, modifiers);
-        assert_eq!(response.cursor, Some(craft::behavior::CursorIcon::Default.into()), "{tool:?}: do not offer an unsupported copy");
-        drag(&mut app, [16.0, 16.0], [26.0, 21.0], modifiers);
-        assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc), "{tool:?}");
-        assert!(app.ui.status_error, "{tool:?}: explain the unsupported copy gesture");
-        assert_eq!(app.session.active().unwrap().history.past_len(), history);
-        assert!(photocraft_engine::float_cmds::floating(app.session.active().unwrap()).is_none());
-        crate::move_mods::nudge(&mut app, 1.0, 0.0, true);
-        assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
-        assert_eq!(app.session.active().unwrap().history.past_len(), history);
+        for colors in [&[0][..], &[0, 2][..]] {
+            let (mut app, layer) = selected_pixels(16);
+            app.run("channel.target", json!({"colors":colors})).unwrap();
+            app.ui.tool = tool;
+            let before = app.session.active().unwrap().doc.clone();
+            let history = app.session.active().unwrap().history.past_len();
+            let modifiers = egui::Modifiers { alt: true, command: tool != Tool::Move, mac_cmd: tool != Tool::Move, ..Default::default() };
+            drag(&mut app, [16.0, 16.0], [26.0, 21.0], modifiers);
+            let st = app.session.active().unwrap();
+            assert_eq!(st.doc.layers.len(), before.layers.len(), "{tool:?}: copy into the same layer");
+            assert_eq!(st.history.past_len(), history + 1, "{tool:?}: one undo step");
+            assert!(photocraft_engine::float_cmds::floating(st).is_none());
+            let original = before.layer(layer).unwrap().surface().unwrap();
+            let after = st.doc.layer(layer).unwrap().surface().unwrap();
+            assert_eq!(after.pixel(10, 10), original.pixel(10, 10), "{tool:?}: retain the source");
+            assert_eq!(after.sample_channel(30, 18, 0), 1.0, "{tool:?}: red from the source reaches the copy");
+            for y in 0..64 {
+                for x in 0..64 {
+                    for component in (0..after.channels()).filter(|c| !colors.contains(c)) {
+                        assert_eq!(after.sample_channel(x, y, component), original.sample_channel(x, y, component), "{tool:?}");
+                    }
+                }
+            }
+            assert!(app.session.undo());
+            assert_eq!(app.session.active().unwrap().doc.layers, before.layers);
+        }
     }
 }
 
@@ -941,4 +973,146 @@ mod gpu_tests {
         assert_eq!(app.move_gpu_preview.as_ref().unwrap().colors.indices().collect::<Vec<_>>(), vec![0, 2]);
         assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
     }
+}
+
+#[test]
+fn saved_channels_preview_and_commit_cmd_drag_and_copy_without_touching_layers() {
+    for spot in [false, true] {
+        for tool in [Tool::Move, Tool::RectMarquee, Tool::Lasso] {
+            for copy in [false, true] {
+                let (mut app, _) = selected_pixels(16);
+                app.run("channel.new", json!({"name":"Untouched","fill":"white"})).unwrap();
+                if spot {
+                    app.run("channel.newSpot", json!({"name":"Target","fromSelection":true})).unwrap();
+                } else {
+                    app.run("channel.new", json!({"name":"Target","fill":"selection"})).unwrap();
+                }
+                app.run("channel.target", json!({"channel":"Target"})).unwrap();
+                app.ui.tool = tool;
+                let cmd = tool != Tool::Move;
+                let mods = egui::Modifiers { alt: copy, command: cmd, mac_cmd: cmd, ..Default::default() };
+                let (before, history) = {
+                    let st = app.session.active().unwrap();
+                    (st.doc.clone(), st.history.past_len())
+                };
+                crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, mods);
+                crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 35.0, y: 16.0, pressure: 1.0 }, egui::Modifiers::NONE);
+                let shown = super::super::display_doc(&mut app, 0).expect("the channel's live preview").0;
+                assert_eq!(shown.layers, before.layers);
+                assert_eq!(shown.channels[0], before.channels[0]);
+                let sample = |d: &Document, x| d.channels[1].surface.sample_channel(x, 16, 0);
+                assert_eq!(sample(&shown, 16), if copy { 1.0 } else { 0.0 });
+                assert_eq!(sample(&shown, 35), 1.0);
+                assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
+                crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 35.0, y: 16.0 }, egui::Modifiers::NONE);
+                let st = app.session.active().unwrap();
+                assert_eq!(st.doc.channels, shown.channels);
+                assert_eq!(st.doc.layers, before.layers);
+                assert_eq!(st.doc.selection, shown.selection);
+                assert_eq!(st.history.past_len(), history + 1);
+                assert!(app.channel_drag.is_none());
+                assert!(app.session.undo());
+                assert_eq!(app.session.active().unwrap().doc.channels, before.channels);
+                assert!(app.session.redo());
+                assert_eq!(app.session.active().unwrap().doc.channels, shown.channels);
+            }
+        }
+    }
+}
+
+#[test]
+fn quick_mask_and_raster_mask_move_and_copy_without_moving_the_layer() {
+    for quick in [false, true] {
+        for linked in [false, true] {
+            if quick && linked {
+                continue;
+            }
+            for copy in [false, true] {
+                let (mut app, layer) = selected_pixels(8);
+                if quick {
+                    app.run("select.editInQuickMaskMode", json!({"on":true})).unwrap();
+                } else {
+                    app.run("layer.layerMask.revealSelection", json!({})).unwrap();
+                    app.run("layer.layerMask.linked", json!({"linked":linked})).unwrap();
+                    app.run("channel.target", json!({"channel":"mask"})).unwrap();
+                    app.run("select.rect", json!({"x":8,"y":8,"width":16,"height":16})).unwrap();
+                }
+                let before = app.session.active().unwrap().doc.clone();
+                let history = app.session.active().unwrap().history.past_len();
+                let m = egui::Modifiers { alt: copy, ..Default::default() };
+                crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, m);
+                crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 32.0, y: 16.0, pressure: 1.0 }, m);
+                let shown = super::super::display_doc(&mut app, 0).unwrap().0;
+                crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 32.0, y: 16.0 }, m);
+                let st = app.session.active().unwrap();
+                let sample = |d: &Document, x| {
+                    let s = if quick { &d.quick_mask.as_ref().unwrap().surface } else { &d.layer(layer).unwrap().mask.as_ref().unwrap().surface };
+                    s.sample_channel(x, 16, 0)
+                };
+                assert_eq!(sample(&st.doc, 16), if copy { 1.0 } else { 0.0 }, "quick={quick}, linked={linked}, copy={copy}");
+                assert_eq!(sample(&st.doc, 32), 1.0, "quick={quick}, linked={linked}, copy={copy}");
+                assert_eq!(st.doc.quick_mask, shown.quick_mask);
+                assert_eq!(st.doc.layer(layer), shown.layer(layer));
+                assert_eq!(st.doc.layer(layer).unwrap().surface(), before.layer(layer).unwrap().surface());
+                assert_eq!(st.history.past_len(), history + 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn switching_the_channel_during_a_copy_drag_never_commits_to_the_new_target() {
+    let (mut app, _) = selected_pixels(8);
+    app.run("channel.new", json!({"name":"Target","fill":"selection"})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    let m = egui::Modifiers::ALT;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 32.0, y: 16.0, pressure: 1.0 }, m);
+    assert!(super::super::display_doc(&mut app, 0).is_some());
+    app.run("channel.target", json!({"channel":"composite"})).unwrap();
+    assert!(super::super::display_doc(&mut app, 0).is_none());
+    assert!(app.move_preview.is_none());
+    assert_eq!(crate::canvas::tools::selection::shown_offset(&app), None);
+    app.run("channel.target", json!({"channel":"Target"})).unwrap();
+    assert!(super::super::display_doc(&mut app, 0).is_none(), "switching back does not revive the old drag");
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 32.0, y: 16.0 }, m);
+    assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
+    assert!(app.channel_drag.is_none());
+}
+
+#[test]
+fn a_saved_channel_copy_nudge_only_copies_that_channel() {
+    let (mut app, _) = selected_pixels(16);
+    app.run("channel.new", json!({"name":"Untouched","fill":"white"})).unwrap();
+    app.run("channel.new", json!({"name":"Target","fill":"selection"})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    let history = app.session.active().unwrap().history.past_len();
+    crate::move_mods::nudge(&mut app, 1.0, 0.0, true);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.layers, before.layers);
+    assert_eq!(st.doc.channels[0], before.channels[0]);
+    let channel = &st.doc.channels[1].surface;
+    assert_eq!(channel.sample_channel(8, 16, 0), 1.0, "retain the source");
+    assert_eq!(channel.sample_channel(24, 16, 0), 1.0, "write the new edge");
+    assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(9, 8, 25, 24));
+    assert_eq!(st.history.past_len(), history + 1);
+}
+
+#[test]
+fn cancelling_a_saved_channel_copy_drag_leaves_the_document_and_history_alone() {
+    let (mut app, _) = selected_pixels(8);
+    app.run("channel.new", json!({"fill":"selection"})).unwrap();
+    let (before, history) = {
+        let st = app.session.active().unwrap();
+        (st.doc.clone(), st.history.past_len())
+    };
+    let m = egui::Modifiers::ALT;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 32.0, y: 16.0, pressure: 1.0 }, m);
+    assert!(super::super::display_doc(&mut app, 0).is_some());
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(app.channel_drag.is_none());
+    assert!(app.move_preview.is_none());
+    assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
+    assert_eq!(app.session.active().unwrap().history.past_len(), history);
 }

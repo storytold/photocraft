@@ -75,6 +75,7 @@ impl PhotocraftApp {
             toolbar_slots: Default::default(),
             dock_model: Default::default(),
             preset_art: Default::default(),
+            channel_drag: None,
             move_preview: None,
             move_gpu_preview: None,
             move_hover: None,

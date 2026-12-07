@@ -51,7 +51,7 @@ pub(crate) struct SnapCache {
 fn moves_as_move_tool(app: &PhotocraftApp) -> bool {
     if app.ui.tool == Tool::Move
         || app.canvas_tools.mover.dragging()
-        || (crate::move_ui::color_target(app).is_some() && app.canvas_tools.selection.pixel_drag_offset().is_some())
+        || (crate::move_ui::channel_target(app).is_some() && app.canvas_tools.selection.pixel_drag_offset().is_some())
     {
         return true;
     }
@@ -93,8 +93,8 @@ fn moving_set_for(app: &PhotocraftApp, moving_pixels: Option<bool>) -> Vec<Layer
     if let Some(moving_pixels) = moving_pixels
         && let Some(st) = app.session.active()
     {
-        if crate::move_ui::color_target(app).is_some() {
-            set.extend(st.active_layer);
+        if let Some(target) = crate::move_ui::channel_target(app) {
+            set.extend(target.layer());
         } else {
             let moving = app.doc_queries.moving(&app.session, st, || {
                 let selected = st.selected_layers();

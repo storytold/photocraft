@@ -910,8 +910,7 @@ fn drag_event(app: &mut PhotocraftApp, prompted: &mut bool, edit: EditEvent<Sele
         }
         EditEvent::Cancel { .. } => {
             *prompted = false;
-            app.move_preview = None;
-            app.move_gpu_preview = None;
+            crate::move_ui::cancel_channel_drag(app);
             // A cut that never moved goes back, so Undo isn't spent on it.
             if piece_offset(app) == Some((0, 0)) {
                 run(app, "select.drop", json!({}));
@@ -925,7 +924,7 @@ fn drag_event(app: &mut PhotocraftApp, prompted: &mut bool, edit: EditEvent<Sele
 /// already there where it is). A layer that cannot float refuses at the drag's first move instead (`refuse_pixel_drag`).
 fn begin_drag(app: &mut PhotocraftApp, kind: DragKind) {
     let DragKind::Pixels { copy, .. } = kind else { return };
-    if crate::move_ui::color_target(app).is_some() {
+    if crate::move_ui::begin_channel_drag(app, copy) {
         return;
     }
     let floating = piece_offset(app).is_some();
@@ -961,8 +960,10 @@ fn refuse_pixel_drag(app: &mut PhotocraftApp, prompted: &mut bool, drag: Selecti
 fn finish_drag(app: &mut PhotocraftApp, drag: SelectionDrag) {
     let pixels = matches!(drag.kind, DragKind::Pixels { .. });
     let [dx, dy] = drag.delta;
-    if pixels && crate::move_ui::color_target(app).is_some() {
-        if !crate::move_lock::pixels_locked(app) {
+    if pixels && app.channel_drag.is_some() {
+        if crate::move_lock::pixels_locked(app) {
+            crate::move_ui::cancel_channel_drag(app);
+        } else {
             crate::move_ui::finish(app, f64::from(dx), f64::from(dy));
         }
         return;
@@ -998,6 +999,9 @@ pub(crate) fn floating_outline(app: &PhotocraftApp, idx: usize) -> Option<photoc
 /// Where the selection is drawn relative to where it is: a floating piece's offset plus a drag in progress, else the
 /// selection drag, else the offset of Move-tool layers that carry the selection along (#7538).
 pub(crate) fn shown_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
+    if crate::move_ui::channel_drag_stale(app) {
+        return None;
+    }
     crate::move_ui::floating_offset(app)
         .or_else(|| app.canvas_tools.selection.drag_offset())
         .or_else(|| app.canvas_tools.retouch.drag_offset())

@@ -421,3 +421,115 @@ fn wrapped_selected_noop_matches_commit_without_materializing_over_budget_source
     assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
     assert_eq!(s.active().unwrap().history.past_len(), history);
 }
+
+#[test]
+fn saved_channels_move_and_copy_feathered_native_samples_in_one_step() {
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        for spot in [false, true] {
+            for copy in [false, true] {
+                let mut s = session(ColorMode::Rgb, depth);
+                s.execute("channel.new", json!({"name":"Untouched","fill":"white"})).unwrap();
+                s.execute(if spot { "channel.newSpot" } else { "channel.new" }, json!({"name":"Target"})).unwrap();
+                s.edit("scalar fixture", |doc, _| {
+                    let channel = &mut doc.channels[1].surface;
+                    for (x, v) in [(2, 0.8), (3, 0.4), (4, 0.2), (5, 0.6)] {
+                        channel.write_pixel(x, 2, &[v]);
+                    }
+                    let mut selection = Surface::new(PixelFormat::GRAY8);
+                    selection.write_pixel(2, 2, &[1.0]);
+                    selection.write_pixel(3, 2, &[0.5]);
+                    selection.write_pixel(4, 2, &[1.0]);
+                    doc.selection = Some(selection);
+                    Ok(())
+                })
+                .unwrap();
+                s.execute("channel.target", json!({"channel":"Target"})).unwrap();
+                let (before, history, view) = {
+                    let st = s.active().unwrap();
+                    (st.doc.clone(), st.history.past_len(), st.channel_view.clone())
+                };
+                assert!(!s.is_enabled("select.float"));
+                assert!(s.execute("select.float", json!({"dx": 2, "copy": copy})).is_err());
+                assert!(s.execute("layer.translate", json!({"target":{"channel":99}, "dx":2,"copy":copy})).is_err());
+                assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+                s.execute("layer.translate", json!({"dx":2, "copy":copy})).unwrap();
+                let st = s.active().unwrap();
+                assert_eq!(st.doc.layers, before.layers);
+                assert_eq!(st.doc.channels[0], before.channels[0]);
+                assert_eq!(st.channel_view, view);
+                assert_eq!(st.history.past_len(), history + 1);
+                let original = &before.channels[1].surface;
+                let result = &st.doc.channels[1].surface;
+                let sample = |x| original.sample_channel(x, 2, 0);
+                let strength = before.selection.as_ref().unwrap().sample_channel(3, 2, 0);
+                let expected = [
+                    if copy { sample(2) } else { 0.0 },
+                    if copy { sample(3) } else { sample(3) * (1.0 - strength) },
+                    sample(2),
+                    sample(3) * strength + sample(5) * (1.0 - strength),
+                    sample(4),
+                ];
+                for (x, expected) in (2..7).zip(expected) {
+                    assert!((result.sample_channel(x, 2, 0) - expected).abs() <= 1.0 / 255.0, "{depth:?}/{spot}/{copy}: x={x}");
+                }
+                assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(4, 2, 7, 3));
+                let after = st.doc.clone();
+                assert!(s.undo());
+                assert_eq!(s.active().unwrap().doc.channels, before.channels);
+                assert_eq!(s.active().unwrap().doc.selection, before.selection);
+                assert!(s.redo());
+                assert_eq!(s.active().unwrap().doc.channels, after.channels);
+            }
+        }
+    }
+}
+
+#[test]
+fn copying_selected_colour_sets_preserves_unedited_encoded_samples_across_modes() {
+    for mode in [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
+        for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+            for selected in [&[0][..], &[0, 2][..]] {
+                let mut s = session(mode, depth);
+                selection(&mut s, 2);
+                let before = surface(&s).clone();
+                let area = Rect::new(0, 0, 12, 8);
+                let mut expected = before.clone();
+                for y in 2..5 {
+                    for x in 2..6 {
+                        let source = before.pixel(x, y);
+                        let mut pixel = before.pixel(x + 2, y + 1);
+                        for &k in selected {
+                            pixel[k] = source[k];
+                        }
+                        expected.write_pixel(x + 2, y + 1, &pixel);
+                    }
+                }
+                s.execute("layer.translate", json!({"target":{"colors":selected},"dx":2,"dy":1,"copy":true})).unwrap();
+                assert_eq!(surface(&s).try_to_interleaved(area).unwrap(), expected.try_to_interleaved(area).unwrap(), "{mode:?}/{depth:?}/{selected:?}");
+                assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(4, 3, 8, 6));
+                assert!(s.undo());
+                assert_eq!(surface(&s), &before);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_linked_raster_mask_move_preserves_the_host_and_fills_from_the_background_swatch() {
+    let mut s = session(ColorMode::Rgb, SampleType::U16);
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+    selection(&mut s, 2);
+    s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel":"mask"})).unwrap();
+    s.execute("tools.setColors", json!({"background":[0.25,0.25,0.25,1.0]})).unwrap();
+    selection(&mut s, 2);
+    let before = surface(&s).clone();
+    s.execute("layer.translate", json!({"dx":5})).unwrap();
+    let st = s.active().unwrap();
+    let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
+    assert!(mask.linked);
+    let fill = from_rgba(&mask.surface.format(), [0.25, 0.25, 0.25, 1.0])[0];
+    assert!((mask.surface.sample_channel(2, 2, 0) - fill).abs() <= 1.0 / 255.0);
+    assert_eq!(mask.surface.sample_channel(7, 2, 0), 1.0);
+    assert_eq!(&before, surface(&s));
+}

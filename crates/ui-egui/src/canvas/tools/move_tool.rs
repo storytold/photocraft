@@ -222,17 +222,19 @@ fn rect4(r: photocraft_geom::Rect) -> [f64; 4] {
 /// along.
 fn moving_box(app: &PhotocraftApp, pixels: bool) -> Option<[f64; 4]> {
     let st = app.session.active()?;
-    if pixels || (crate::move_ui::color_target(app).is_some() && st.doc.selection.is_some()) {
+    if pixels {
         let sel = st.doc.selection.as_ref()?;
-        let b = match photocraft_engine::float_cmds::floating(st) {
-            Some(f) => f.parts.outline().unwrap_or(sel).content_bounds().translate(f.offset.0, f.offset.1),
-            None if crate::move_ui::color_target(app).is_some() && sel.default_pixel().first().is_some_and(|v| *v > 0.0) => st.doc.bounds(),
-            None => sel.content_bounds(),
-        };
+        let b = photocraft_engine::float_cmds::floating(st)
+            .map_or_else(|| sel.content_bounds(), |f| f.parts.outline().unwrap_or(sel).content_bounds().translate(f.offset.0, f.offset.1));
         return (!b.is_empty()).then(|| rect4(b));
     }
-    if crate::move_ui::color_target(app).is_some() {
-        return st.active_layer.and_then(|id| crate::snap_ui::tree_rect(&st.doc, id));
+    if let Some(target) = crate::move_ui::channel_target(app) {
+        if st.doc.selection.is_none()
+            && let photocraft_engine::channel_transform::channel_move::MoveTarget::Color(id, _) = target
+        {
+            return crate::snap_ui::tree_rect(&st.doc, id);
+        }
+        return target.bounds(&st.doc).filter(|b| !b.is_empty()).map(rect4);
     }
     photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers())
         .into_iter()
@@ -273,7 +275,7 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     }
     // Auto-Select (or ⌘-click while it is off) picks the layer under the pointer first, not when
     // the selected pixels move. A stand-in keeps the ordinary point-pick behaviour.
-    if !pixels_now && crate::move_ui::color_target(app).is_none() && app.ui.tool_options.move_auto_select != mods.cmd {
+    if !pixels_now && crate::move_ui::channel_target(app).is_none() && app.ui.tool_options.move_auto_select != mods.cmd {
         let target = app.ui.tool_options.move_target.clone();
         let auto = !standing_in;
         let mode = if !mods.shift {
@@ -362,6 +364,7 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
         return (ToolAction::Claimed, Some(run));
     }
     // PLAN: assumed `move_mods::begin(app, alt)` (tools-w65) latches ⌥ for the duplicate.
+    crate::move_ui::begin_channel_drag(app, mods.alt);
     crate::move_mods::begin(app, mods.alt);
     let mut run = Run::plain(Kind::Layers, p);
     run.moves_selection = crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
@@ -671,7 +674,10 @@ impl CanvasTool for MoveRun<'_> {
         }
         let Some(mut run) = self.state.run.take() else { return };
         let pre_pick_snap = self.pass_snap.filter(|_| self.refresh_snap);
-        let Some(space) = cx.space() else { return };
+        let Some(space) = cx.space() else {
+            self.scope.with_app(crate::move_ui::cancel_channel_drag);
+            return;
+        };
         let at = space.view.to_doc(pointer.pos);
         if run.kind == Kind::LockedDrag {
             // The layer stays and no history step is added: the drag ends with the message, its guides kept until the
@@ -699,7 +705,7 @@ impl CanvasTool for MoveRun<'_> {
                     if run.moved {
                         crate::move_ui::finish(app, f64::from(dx), f64::from(dy));
                     } else {
-                        app.move_preview = None;
+                        crate::move_ui::cancel_channel_drag(app);
                     }
                 } else if !run.moved {
                     // The piece never moved: Undo isn't spent putting it back.
@@ -738,7 +744,7 @@ impl CanvasTool for MoveRun<'_> {
         self.scope.with_app(|app| {
             crate::move_box::cancel(app);
             crate::move_mods::abandon(app);
-            app.move_preview = None;
+            crate::move_ui::cancel_channel_drag(app);
         });
     }
 

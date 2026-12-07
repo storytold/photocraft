@@ -385,6 +385,8 @@ pub struct PhotocraftApp {
     pub(crate) dock_model: panels::panel_docking::DockModel,
     /// The patterns and styles the preset views draw from, held while unchanged (`preset_browser::PresetArt`).
     pub(crate) preset_art: panels::preset_browser::PresetArt,
+    /// Captured receiver and copy mode for dragging selected channel samples.
+    pub(crate) channel_drag: Option<move_ui::ChannelDrag>,
     /// Move tool drag shown live (`move_ui`).
     pub(crate) move_preview: Option<move_ui::MovePreview>,
     // Keep native captures off the large app/event-handler stack; allocate once per drag.

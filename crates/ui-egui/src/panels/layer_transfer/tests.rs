@@ -409,3 +409,24 @@ fn dropping_back_on_the_source_copies_nothing() {
     assert_eq!((docs[0].doc.layers.len(), docs[1].doc.layers.len()), (2, 1));
     assert_eq!(h.state().session.active_index(), Some(0));
 }
+
+#[test]
+fn a_saved_channel_copy_drag_cannot_turn_into_a_layer_transfer() {
+    let (mut h, _) = harness();
+    let app = h.state_mut();
+    app.run("channel.new", json!({"fill":"white"})).unwrap();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    let src = app.session.documents()[0].doc.clone();
+    let dest = app.session.documents()[1].doc.clone();
+    let ctx = app.ctx().clone();
+    crate::canvas::tool_event(app, crate::canvas::ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, Modifiers::ALT);
+    crate::canvas::tool_event(app, crate::canvas::ToolEvent::Move { x: 26.0, y: 16.0, pressure: 1.0 }, Modifiers::ALT);
+    super::over_tab(app, &ctx, 1);
+    assert!(app.canvas_tools.mover.dragging());
+    assert_eq!(app.session.active_index(), Some(0));
+    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[0].doc, &src));
+    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[1].doc, &dest));
+    assert!(super::get(&ctx).is_none());
+}

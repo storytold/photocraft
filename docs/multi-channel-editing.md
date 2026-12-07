@@ -45,32 +45,30 @@ the preview, snapping uses the selection frame without
 snapping back to its starting outline, and Shift constrains movement to axes or 45° diagonals.
 Full-resolution CPU transform previews use the canvas's crisp magnification; reduced
 sources and renderer-limited uploads retain filtered magnification.
-A shown Smart Filter mask keeps Move aimed at the whole object, even with colour rows
-retained behind it. Copying that object keeps its mask view on the copy. Set-copy refusal
-also applies to Cmd/Ctrl+Alt drags started with selection tools.
-Cmd/Ctrl-dragging with a selection tool uses the same native Move path inside or
-outside the selection. Native-set canvas drags cannot become whole-layer copies
-by crossing another document's tab; Layers-panel transfers retain their explicit layer scope.
+Move and Cmd/Ctrl-drag edit the selected samples in native colour components, saved alpha or
+spot channels, Quick Mask, and raster layer masks, including linked masks. Alt/Option at the
+start of the drag copies the patch into the same channel without cutting the source. The copy
+can overlap the source and still samples the original patch. The selection outline follows the
+destination and one Undo restores both the samples and the outline. Colour-channel copy drags
+require a selection. Saved channels and Quick Mask can also move or copy their stored extent
+without a separate selection. A shown Smart Filter mask keeps Move aimed at the whole object.
+Crossing another document's tab does not turn a channel drag into a layer transfer.
 Show Transform Controls uses the same native channel frame as Free Transform, including
 on Background samples, and other selected layers do not enlarge that frame. Implicit engine
 Move commands honour viewed raster masks just as the UI does; explicit targets or an explicit
 layer retain their precedence.
-The engine and live Move preview share viewed-mask priority; Alpha and Quick Mask keep
-their existing precedence. Copy refusal is checked after Auto-Select and before duplication,
-and a refused pending copy cancels the gesture without moving the original or rolling back history.
+The engine and live Move preview share viewed-mask priority. The drag keeps its starting
+receiver and cancels if the document, selection, or edit target changes before release.
 Free Transform a Copy of a viewed raster mask retains that target and duplicates its full host,
 even with a pixel selection. Cancelling restores the original mask view and keeps current eyes.
 A pixel selection permits native-set movement within Background samples while preserving
 Background identity; pixel/all locks and whole-Background position locking still apply.
-Single-channel pointer drags retain the existing floating-selection and keyboard behaviour.
 Transform → Again uses the active native colour frame even if other layer rows are
 selected behind the Channels panel target, including an active Background.
 
-Content-Aware Scale, Puppet/Perspective Warp, floating selections and Free Transform
-a Copy on partial sets remain unavailable. Repeat-transform copies and copy-drag/nudge
-of a set are also refused;
-Copy and Paste can copy the selected native components. Camera Raw requires
-the composite or one colour channel. HDR Toning requires the composite because it flattens
+Content-Aware Scale, Puppet/Perspective Warp, floating selections, Free Transform
+a Copy, and Transform Again on a Copy remain unavailable for partial sets. Camera Raw
+requires the composite or one colour channel. HDR Toning requires the composite because it flattens
 the document. Filters that generate transparency cannot edit
 colour-only targets. Options that create a new layer, including Remove’s Create a new layer option, also
 require the composite.

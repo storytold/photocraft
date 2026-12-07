@@ -150,16 +150,15 @@ pub(crate) fn warp_gray_with(s: &Surface, h: &Homography, interp: Interp, ctl: &
 /// selection: (the selected values as grey + alpha = selection, the surface with the selected
 /// values replaced by the default). `None` for surfaces that aren't a single grey channel.
 pub fn split_gray_selected(s: &Surface, sel: &Surface) -> Result<Option<(Surface, Surface)>> {
-    split_gray_selected_with(s, sel, &Interrupt::NONE)
+    split_gray_selected_with(s, sel, Some(s.default_pixel().first().copied().unwrap_or(0.0)), &Interrupt::NONE)
 }
 
-fn split_gray_selected_with(s: &Surface, sel: &Surface, ctl: &Interrupt) -> Result<Option<(Surface, Surface)>> {
+fn split_gray_selected_with(s: &Surface, sel: &Surface, cut_fill: Option<f32>, ctl: &Interrupt) -> Result<Option<(Surface, Surface)>> {
     check_cancelled(ctl)?;
     let fmt = s.format();
     if fmt.alpha || fmt.channels() != 1 {
         return Ok(None);
     }
-    let default = s.default_pixel().first().copied().unwrap_or(0.0);
     let mut rest = s.clone();
     let mut lifted = Surface::new(PixelFormat::new(fmt.mode, fmt.sample, true));
     // Everything selected moves, including default-valued parts outside the painted content, so
@@ -174,7 +173,7 @@ fn split_gray_selected_with(s: &Surface, sel: &Surface, ctl: &Interrupt) -> Resu
         v.len().checked_mul(2).ok_or_else(|| bad("the selected mask is too large to transform"))?,
         "transforming a selected mask or channel",
     )?;
-    let mut rp = crate::allocation::capacity(v.len(), "transforming a selected mask or channel")?;
+    let mut rest_pixels = cut_fill.map(|_| crate::allocation::capacity(v.len(), "transforming a selected mask or channel")).transpose()?;
     for (i, g) in v.iter().enumerate() {
         if i % w == 0 {
             check_cancelled(ctl)?;
@@ -182,21 +181,20 @@ fn split_gray_selected_with(s: &Surface, sel: &Surface, ctl: &Interrupt) -> Resu
         let (x, y) = (area.x0 + (i % w) as i32, area.y0 + (i / w) as i32);
         let k = sel.sample_channel(x, y, 0);
         lp.extend([*g, k]);
-        rp.push(g * (1.0 - k) + default * k);
+        if let (Some(rest), Some(fill)) = (&mut rest_pixels, cut_fill) {
+            rest.push(covered_value(*g, fill, k));
+        }
     }
     lifted.try_write_region(area, &lp)?;
     lifted.prune();
-    rest.try_write_region(area, &rp)?;
-    rest.prune();
+    if let Some(rest_pixels) = rest_pixels {
+        rest.try_write_region(area, &rest_pixels)?;
+        rest.prune();
+    }
     Ok(Some((lifted, rest)))
 }
 
-/// [`warp_gray`] limited to a selection: only the selected values move (the vacated area reads as
-/// the default), as the selected pixels of the layer do.
-pub(crate) fn warp_gray_selected(s: &Surface, sel: &Surface, h: &Homography, interp: Interp) -> Result<Surface> {
-    warp_gray_selected_with(s, sel, h, interp, &Interrupt::NONE)
-}
-
+/// [`warp_gray`] limited to a selection. The vacated area reads as the surface default.
 fn warp_gray_selected_with(s: &Surface, sel: &Surface, h: &Homography, interp: Interp, ctl: &Interrupt) -> Result<Surface> {
     move_gray_selected_with(
         s,
@@ -207,7 +205,7 @@ fn warp_gray_selected_with(s: &Surface, sel: &Surface, h: &Homography, interp: I
     )
 }
 
-/// [`warp_gray_selected`] with any geometric warp: `warp` moves the lifted grey + alpha values
+/// Warp a selected grayscale patch using the supplied geometry: `warp` moves the lifted grey + alpha values
 /// (given their bounds), `whole` moves `s` when it isn't a single grey channel.
 pub(crate) fn move_gray_selected(
     s: &Surface,
@@ -225,7 +223,19 @@ pub(crate) fn move_gray_selected_with(
     whole: &dyn Fn(&Surface) -> Result<Surface>,
     ctl: &Interrupt,
 ) -> Result<Surface> {
-    let Some((lifted, mut out)) = split_gray_selected_with(s, sel, ctl)? else { return whole(s) };
+    place_gray_selection(s, sel, warp, whole, Some(s.default_pixel().first().copied().unwrap_or(0.0)), ctl)
+}
+
+/// Move covered samples. Fill the cut with `cut_fill`, or retain the source when it is `None`.
+pub(crate) fn place_gray_selection(
+    s: &Surface,
+    sel: &Surface,
+    warp: &dyn Fn(&Surface, Rect) -> Result<Surface>,
+    whole: &dyn Fn(&Surface) -> Result<Surface>,
+    cut_fill: Option<f32>,
+    ctl: &Interrupt,
+) -> Result<Surface> {
+    let Some((lifted, mut out)) = split_gray_selected_with(s, sel, cut_fill, ctl)? else { return whole(s) };
     let src = lifted.content_bounds();
     if src.is_empty() {
         return Ok(out);
@@ -240,13 +250,25 @@ pub(crate) fn move_gray_selected_with(
             if i % b.width() as usize == 0 {
                 check_cancelled(ctl)?;
             }
-            flat[i] = p[0] * p[1] + u * (1.0 - p[1]);
+            flat[i] = covered_value(*u, p[0], p[1]);
         }
         out.try_write_region(b, &flat)?;
     }
     out.prune();
     check_cancelled(ctl)?;
     Ok(out)
+}
+
+// A fully covered sample keeps its native value, even over an HDR NaN or infinity.
+// Zero coverage leaves the original alone without multiplying the unused sample by zero.
+fn covered_value(under: f32, over: f32, coverage: f32) -> f32 {
+    if coverage <= 0.0 {
+        under
+    } else if coverage >= 1.0 {
+        over
+    } else {
+        over * coverage + under * (1.0 - coverage)
+    }
 }
 
 /// The surface Free Transform moves by itself when the params target one (`"target"`): an

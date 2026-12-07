@@ -290,7 +290,8 @@ pub fn inject_target(s: &Session, id: &str, params: Value) -> Value {
     if id.starts_with("edit.transform") {
         return params;
     }
-    if !routed(id) || params.get("target").is_some() {
+    let plane_move = id == "layer.translate" && params.get("layer").is_none_or(Value::is_null) && edits_channel(s);
+    if !(routed(id) || plane_move) || params.get("target").is_some() {
         return params;
     }
     let Some(st) = s.active() else { return params };
@@ -424,7 +425,7 @@ fn move_color_channels_inner(
         color_move_destination(tile, 0, 0)?;
     }
     if (dx != 0 || dy != 0) && doc.selection.is_some() {
-        return crate::channel_transform::move_selected_colors(doc, id, colors, dx, dy, background, wrap);
+        return crate::channel_transform::channel_move::MoveTarget::Color(id, colors).apply(doc, (dx, dy), background, wrap, false);
     }
     let space = photocraft_compose::cmyk_space(doc);
     let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;

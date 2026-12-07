@@ -173,24 +173,21 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     let carry = flag("selection")?;
     let nest = flag("nest")?;
     let wrap = flag("wrap")?;
+    let copy = flag("copy")?;
     if dx == 0 && dy == 0 {
         return Ok(Value::Null);
     }
-    // An explicit target wins. An explicit layer without one retains whole-layer movement,
-    // matching the other geometric commands; an implicit Move-tool command follows Channels.
-    let color = if p.get("target").is_some() {
-        crate::color_channels::target(s, p)?
-    } else if p.get("layer").is_none_or(Value::is_null) && crate::mask_view_cmds::current(s.active().ok_or(EngineError::NoDocument)?).is_none() {
-        if matches!(s.active().ok_or(EngineError::NoDocument)?.channel_view.target, crate::channel_cmds::ChannelTarget::Color(_)) {
-            Some(crate::color_channels::selected(s).ok_or_else(|| bad("layer.translate", "the selected colour set is invalid"))?)
-        } else {
-            None
+    if let Some(target) = crate::channel_transform::channel_move::MoveTarget::resolve(s, p)? {
+        let wrap = s.active().filter(|_| wrap).map(|st| st.doc.bounds());
+        if wrap.is_some_and(|tile| wrapped_delta(dx, dy, tile) == (0, 0)) {
+            return Ok(Value::Null);
         }
-    } else {
-        None
-    };
-    if let Some(colors) = color {
-        return translate_color_channel(s, p, colors, dx, dy, wrap);
+        let background = s.tools.background;
+        s.edit(if copy { "Duplicate" } else { "Move" }, |doc, _| target.apply(doc, (dx, dy), background, wrap, copy))?;
+        return Ok(Value::Null);
+    }
+    if copy {
+        return Err(bad("layer.translate", "copy requires a channel target"));
     }
     let roots = match crate::commands::explicit_layer(s, p)? {
         Some(id) => vec![id],
@@ -389,34 +386,6 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
     }
     crate::clip_group::settle(doc, &nested, &before, false);
     nested
-}
-
-/// Move the captured native components on the named or active layer in one history step.
-/// Linked layers stay put; selected pixels and their outline move together.
-fn translate_color_channel(s: &mut Session, p: &Value, colors: crate::color_channels::ColorChannels, dx: i32, dy: i32, wrap: bool) -> Result<Value> {
-    let id = match crate::commands::explicit_layer(s, p)? {
-        Some(id) => id,
-        None => s.active().and_then(|d| d.active_layer).ok_or_else(|| EngineError::Other("no active layer".into()))?,
-    };
-    let tile = s.active().filter(|_| wrap).map(|st| st.doc.bounds());
-    if tile.is_some_and(|tile| wrapped_delta(dx, dy, tile) == (0, 0)) {
-        return Ok(Value::Null);
-    }
-    let background = s.tools.background;
-    s.edit("Move", |doc, _| {
-        let locks = doc.effective_locks(id);
-        let selected_background = doc.selection.is_some() && doc.is_background(id);
-        if (locks.position && !selected_background) || locks.all {
-            let name = doc.layer(id).map_or_else(String::new, |l| l.name.clone());
-            return Err(EngineError::Other(format!("layer \"{name}\" is position-locked")));
-        }
-        if locks.pixels {
-            return Err(EngineError::Other("the target layer is pixel-locked".into()));
-        }
-        crate::channel_cmds::move_color_channels_wrapping(doc, id, colors, dx, dy, background, tile)?;
-        Ok(())
-    })?;
-    Ok(Value::Null)
 }
 
 /// The layers a move of `roots` takes along: their linked layers, without layers whose group

@@ -108,26 +108,42 @@ fn implicit_move_preserves_alpha_and_quick_mask_precedence_over_a_layer_mask_vie
                     Ok(())
                 })
                 .unwrap();
+                s.execute("select.rect", json!({"x":4,"y":6,"width":4,"height":4})).unwrap();
                 if edit == "alpha" {
-                    s.execute("channel.new", json!({"name": "saved"})).unwrap();
-                    s.execute("channel.target", json!({"channel": "saved"})).unwrap();
+                    s.execute("channel.new", json!({"name": "saved", "fill":"selection"})).unwrap();
+                    s.execute("select.deselect", json!({})).unwrap();
                 } else {
                     s.execute("select.editInQuickMaskMode", json!({})).unwrap();
                 }
                 s.execute("view.layerMask", json!({"mode": view})).unwrap();
                 let before = s.active().unwrap().doc.clone();
-                let expected = photocraft_engine::layer_multi_cmds::moved_target(&before, &[id], 2, 1, explicit_mask).unwrap();
                 let mut params = json!({"dx": 2, "dy": 1});
                 if explicit_mask {
                     params["target"] = json!("mask");
                 }
                 s.execute("layer.translate", params).unwrap();
                 let after = &s.active().unwrap().doc;
-                assert!(after.layers == expected.layers, "{edit}, {view}, explicit mask {explicit_mask}: match existing Move scope");
-                assert!(after.channels == before.channels);
-                assert!(after.quick_mask == before.quick_mask);
+                if explicit_mask {
+                    let expected = photocraft_engine::layer_multi_cmds::moved_target(&before, &[id], 2, 1, true).unwrap();
+                    assert_eq!(after.layers, expected.layers, "an explicit mask still takes priority");
+                    assert_eq!(after.channels, before.channels);
+                    assert_eq!(after.quick_mask, before.quick_mask);
+                } else {
+                    assert_eq!(after.layers, before.layers, "{edit}, {view}: the layer and its mask stay in place");
+                    let plane = if edit == "alpha" {
+                        assert_eq!(after.quick_mask, before.quick_mask);
+                        &after.channels[0].surface
+                    } else {
+                        assert_eq!(after.channels, before.channels);
+                        &after.quick_mask.as_ref().unwrap().surface
+                    };
+                    assert_eq!(plane.sample_channel(4, 6, 0), 0.0, "{edit}, {view}: the original patch moved");
+                    assert_eq!(plane.sample_channel(8, 8, 0), 1.0, "{edit}, {view}: the patch reached the new position");
+                }
                 assert!(s.undo());
-                assert!(s.active().unwrap().doc.layers == before.layers);
+                assert_eq!(s.active().unwrap().doc.layers, before.layers);
+                assert_eq!(s.active().unwrap().doc.channels, before.channels);
+                assert_eq!(s.active().unwrap().doc.quick_mask, before.quick_mask);
             }
         }
     }
