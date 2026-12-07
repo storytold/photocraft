@@ -524,16 +524,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             .ctx()
             .data(|d| d.get_temp::<(DocId, f32)>(zoom_key))
             .map_or(start.zoom, |(seen_doc, seen_zoom)| baseline(seen_doc, document, seen_zoom, start.zoom));
-        // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
-        // The zoom eases in over a few passes, so the press is kept until the pass that lands it.
         let invert_key = egui::Id::unique(("floating document zoom inverts", id));
         let frame = ui.ctx().cumulative_frame_nr();
-        let pressed = ui.input(invert_resize_for_ctrl_alt_zoom).then_some(InvertedZoom { from: seen, frame });
-        let inverted = pressed.or_else(|| ui.ctx().data(|d| d.get_temp::<InvertedZoom>(invert_key)));
-        let preference = app.session.prefs().general.zoom_resizes_windows ^ inverted.is_some();
-        if let Some(pressed) = pressed {
-            ui.ctx().data_mut(|d| d.insert_temp(invert_key, pressed));
-        }
         let size = app.session.documents()[doc].doc.size;
         let doc_size = Size::new(f64::from(size.width), f64::from(size.height));
         let focused = app.session.active_index() == Some(doc);
@@ -554,6 +546,15 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut sampling_viewport = egui::ViewportId::ROOT;
         let inner = DocumentWindow::new(title).first_placed(rect).overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
             clicked |= ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed());
+            // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
+            // The zoom eases in over a few passes, so the press is kept until the pass that lands it. The key is
+            // read from this window's own input: a native window's keys never reach the main window's.
+            let pressed = ui.input(invert_resize_for_ctrl_alt_zoom).then_some(InvertedZoom { from: seen, frame });
+            let inverted = pressed.or_else(|| ui.ctx().data(|d| d.get_temp::<InvertedZoom>(invert_key)));
+            let preference = app.session.prefs().general.zoom_resizes_windows ^ inverted.is_some();
+            if let Some(pressed) = pressed {
+                ui.ctx().data_mut(|d| d.insert_temp(invert_key, pressed));
+            }
             if let Some(bar) = window_title_bar(ui, bar_title.clone()) {
                 if bar.close {
                     cx.request_close();
