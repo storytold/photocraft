@@ -374,3 +374,36 @@ fn an_action_that_only_turns_symmetry_off_is_a_state_undo_takes_back() {
     assert!(s.undo());
     assert_eq!(s.active().unwrap().symmetry.as_ref().and_then(PaintingSymmetry::path_source), Some("work"));
 }
+
+/// A Transform Symmetry call `path.transform` refuses changes nothing: not even the document's
+/// revision, which Edit › Fade matches against its step.
+#[test]
+fn a_refused_path_move_leaves_the_revision_alone() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 80})).unwrap();
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"knots": [[30, 0], [30, 80]]}]}})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+    let revision = s.active().unwrap().revision;
+    assert!(s.execute("paint.transformSymmetry", json!({"angle": "turn"})).is_err());
+    assert_eq!(s.active().unwrap().revision, revision);
+}
+
+/// Symmetry Off in one document and a symmetry set as a tool setting in another, in one action:
+/// only the first gets the action's state.
+#[test]
+fn an_action_keeps_a_symmetry_state_only_for_the_document_that_made_one() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 80})).unwrap();
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"knots": [[30, 0], [30, 80]]}]}})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+    let steps = vec![
+        ActionStep::new("paint.symmetryDisable", json!({})),
+        ActionStep::new("file.new", json!({"width": 10, "height": 10})),
+        ActionStep::new("paint.setSymmetry", json!({"mode": "vertical"})),
+    ];
+    s.actions_mut().list.push(Action::new("Two", steps)).unwrap();
+    s.execute("actions.play", json!({"action": "Two"})).unwrap();
+    let st = s.active().unwrap();
+    assert!(st.symmetry.is_some() && st.history.undo_label().is_none(), "the tool setting in the new document makes no state");
+}

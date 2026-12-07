@@ -132,6 +132,14 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
             match doc.paths.iter_mut().find(|q| q.name == n) {
                 Some(q) => {
                     q.path = merge(Some(&q.path), path)?;
+                    // A symmetry path edited into one that gives no symmetry ends the symmetry, and
+                    // is no longer the active one.
+                    if follows
+                        && !crate::symmetry_cmds::gives_symmetry(q)
+                        && let Some(sym) = q.symmetry.as_mut()
+                    {
+                        sym.active = false;
+                    }
                 }
                 None => doc.paths.push(NamedPath { name: n, path: merge(None, path)?, psd_raw: None, symmetry: None }),
             }
@@ -467,6 +475,10 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
     // becomes the active symmetry path.
     let source = if is_work(name.as_deref()) { "work".to_owned() } else { name.clone().unwrap_or_default() };
     let follows = crate::symmetry_cmds::follows_path(s, &source);
+    // A path symmetry names its source path, and "layer" names the active layer's path instead.
+    if follows && to == "layer" && s.active().and_then(|st| st.symmetry.as_ref()).and_then(|sym| sym.path_source()).is_some() {
+        return Err(bad(CMD, "the path the painting symmetry is taken from cannot be named \"layer\""));
+    }
     s.edit(if is_work(name.as_deref()) { "Save Path" } else { "Rename Path" }, |doc, _| {
         if doc.paths.iter().any(|q| q.name == to) {
             return Err(EngineError::Other(format!("a path named \"{to}\" already exists")));

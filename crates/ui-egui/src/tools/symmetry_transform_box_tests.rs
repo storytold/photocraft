@@ -111,3 +111,16 @@ fn replacing_the_symmetry_closes_its_open_box() {
     let x = app.session.active().unwrap().doc.work_path.as_ref().unwrap().control_bounds().unwrap().0;
     assert_eq!(x, 30.0, "the new symmetry's path stays where it was");
 }
+
+/// A replacement that fails leaves the box and its move as they were.
+#[test]
+fn a_failed_replacement_keeps_the_box() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    pick(&mut app, &ctx, SymmetryCommand::Mode(FwMode::Vertical));
+    move_box(&mut app, 20.0);
+    assert!(app.run("paint.setSymmetry", json!({"mode": "sideways"})).is_err());
+    assert!(in_box(&app), "the box stays open");
+    crate::transform_tool::commit(&mut app);
+    assert_eq!(preset(&app).map(|p| p.center[0]), Some(70.0), "its move still lands");
+}

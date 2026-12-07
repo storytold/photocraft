@@ -33,7 +33,7 @@ fn last_step(s: &Session) -> String {
 /// The mode of the symmetry in force, or "path:<source>" for a path symmetry.
 fn in_force(s: &Session) -> Option<String> {
     match s.active().unwrap().symmetry.as_ref()? {
-        PaintingSymmetry::Preset(p) => Some(p.mode.id().to_owned()),
+        PaintingSymmetry::Preset(p, _) => Some(p.mode.id().to_owned()),
         PaintingSymmetry::Path(axis) => Some(format!("path:{}", axis.source)),
     }
 }
@@ -228,13 +228,16 @@ fn the_symmetry_follows_its_saved_path_through_edits_renames_and_saving_the_work
 
 #[test]
 fn transform_symmetry_moves_only_the_path_of_the_symmetry_in_force() {
-    // A tool setting replaced the Vertical path's symmetry: the box moves the setting, not the path.
-    let mut s = session();
-    choose(&mut s, "vertical");
-    s.execute("paint.setSymmetry", json!({"mode": "horizontal"})).unwrap();
-    let vertical = axes(&s, "Vertical Symmetry 1");
-    s.execute("paint.transformSymmetry", json!({"matrix": [1, 0, 0, 1, 0, 50]})).unwrap();
-    assert_eq!(axes(&s, "Vertical Symmetry 1"), vertical, "the path of a symmetry not in force stays put");
+    // A tool setting replaced the Vertical path's symmetry: the box moves the setting, not the path,
+    // also when the setting draws nearly the same axis.
+    for (mode, x) in [("horizontal", 400.0), ("vertical", 400.0003)] {
+        let mut s = session();
+        choose(&mut s, "vertical");
+        s.execute("paint.setSymmetry", json!({"mode": mode, "center": [x, 300]})).unwrap();
+        let vertical = axes(&s, "Vertical Symmetry 1");
+        s.execute("paint.transformSymmetry", json!({"matrix": [1, 0, 0, 1, 50, 50]})).unwrap();
+        assert_eq!(axes(&s, "Vertical Symmetry 1"), vertical, "{mode}: the path of a symmetry not in force stays put");
+    }
 
     // A shear of a Dual path: the path is drawn anew from the squared-up symmetry.
     let mut s = session();
@@ -242,6 +245,34 @@ fn transform_symmetry_moves_only_the_path_of_the_symmetry_in_force() {
     s.execute("paint.transformSymmetry", json!({"matrix": [1, 0, 0.5, 1, 0, 0]})).unwrap();
     let st = s.active().unwrap();
     let named = st.doc.paths.iter().find(|p| p.name == "Dual Axis Symmetry 1").unwrap();
-    // The row's own symmetry, which the document reopens with, is the one in force.
-    assert!(crate::symmetry_cmds::is_symmetry_of(st.symmetry.as_ref(), named), "the sheared path still is the symmetry in force");
+    let preset = st.symmetry.as_ref().and_then(PaintingSymmetry::preset).unwrap();
+    assert!(crate::symmetry_cmds::draws(&preset, named), "the sheared path draws the symmetry in force, which the document reopens with");
+
+    // An uneven Image Size of turned Dual axes squares the symmetry up again: its path is drawn
+    // anew, and still moves with the symmetry.
+    let mut s = session();
+    s.execute("paint.setSymmetry", json!({"mode": "dual", "rotation": 45, "history": true})).unwrap();
+    s.execute("image.imageSize", json!({"width": 1600, "height": 600})).unwrap();
+    let st = s.active().unwrap();
+    let preset = st.symmetry.as_ref().and_then(PaintingSymmetry::preset).unwrap();
+    let named = st.doc.paths.iter().find(|p| p.name == "Dual Axis Symmetry 1").unwrap();
+    assert!(crate::symmetry_cmds::draws(&preset, named), "the path draws the squared-up symmetry");
+    let before = axes(&s, "Dual Axis Symmetry 1");
+    s.execute("paint.transformSymmetry", json!({"matrix": [1, 0, 0, 1, 50, 0]})).unwrap();
+    assert_ne!(axes(&s, "Dual Axis Symmetry 1"), before, "Transform Symmetry still moves the path");
+}
+
+#[test]
+fn a_symmetry_path_edited_into_no_axis_ends_the_symmetry_and_is_no_longer_active() {
+    let mut s = session();
+    s.execute("path.set", json!({"name": "Path 1", "path": line(400.0)})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    s.execute("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": false, "knots": [[10, 10], [10, 10]]}]}})).unwrap();
+    assert_eq!((in_force(&s), symmetry_paths(&s)), (None, vec![("Path 1".to_owned(), false)]));
+    assert!(s.undo());
+    assert_eq!((in_force(&s).as_deref(), symmetry_paths(&s)), (Some("path:Path 1"), vec![("Path 1".to_owned(), true)]));
+
+    // A path symmetry's source can't take the name that stands for the active layer's path.
+    assert!(s.execute("path.rename", json!({"name": "Path 1", "to": "layer"})).is_err());
+    assert_eq!(in_force(&s).as_deref(), Some("path:Path 1"));
 }
