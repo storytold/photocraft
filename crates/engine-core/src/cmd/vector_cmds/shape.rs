@@ -450,14 +450,17 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
         && (*start || *end)
     {
         let line_length = (to[0] - from[0]).hypot(to[1] - from[1]);
+        // A relative tolerance: a size equal to `line_frame_min_size` can land a few ulps under
+        // the minimum after the scale arithmetic, and is drawn the same once clamped.
+        const TOL: f64 = 1e-9;
         if !weight.is_finite()
-            || *weight < 0.1
+            || *weight < 0.1 * (1.0 - TOL)
             || !width.is_finite()
-            || *width < 1.0
+            || *width < 1.0 - TOL
             || !length.is_finite()
-            || *length < 1.0
+            || *length < 1.0 - TOL
             || !line_length.is_finite()
-            || line_length < 1.0
+            || line_length < 1.0 - TOL
         {
             sh.live = None;
         }

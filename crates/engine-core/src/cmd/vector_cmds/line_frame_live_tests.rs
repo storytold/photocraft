@@ -68,3 +68,20 @@ fn scale_paths_is_named_only_when_the_line_stays_live() {
     let plain_scale = Affine { m: [2.0, 0.0, 0.0, 1.0, 0.0, 0.0] };
     assert!(is_line_frame_scale(&live, &plain_scale.m) && kept_live(&live, &plain_scale));
 }
+
+#[test]
+fn a_size_equal_to_the_reported_minimum_keeps_the_line_live() {
+    let lines = [
+        short_head(),
+        LiveShape::ArrowLine { from: [10.0, 20.0], to: [130.0, 110.0], weight: 3.0, start: true, end: true, width: 12.0, length: 8.0, concavity: 20.0 },
+        LiveShape::ArrowLine { from: [0.0, 0.0], to: [37.0, 91.0], weight: 1.7, start: true, end: false, width: 9.0, length: 5.0, concavity: 0.0 },
+    ];
+    for live in &lines {
+        let (min_w, min_h) = line_frame_min_size(live).unwrap();
+        let (w, h) = line_frame_size(live).unwrap();
+        for (nw, nh) in [(min_w, h), (w, min_h), (min_w, min_h)] {
+            let m = line_frame_scale(live, nw, nh).unwrap_or_else(|| panic!("{live:?} refused {nw} x {nh}"));
+            assert!(kept_live(live, &m), "{live:?} {nw} x {nh}");
+        }
+    }
+}
