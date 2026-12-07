@@ -227,18 +227,21 @@ output PNG and exit successfully. PhotoCraft adds a raster layer, and commits th
 layer together in one undo step. Progress and cancellation use PhotoCraft's job controls.
 
 Use an absolute program path, a path relative to the installed WASM file, or an executable
-name available on PATH. For installations from bytes, relative paths start in PhotoCraft's
-working directory. Windows tools use an `.exe`, including interpreters such as
+name available on PATH. Plug-ins installed from bytes require an absolute program path or a
+name found in an absolute PATH directory. Windows tools use an `.exe`, including interpreters such as
 `python.exe`. PhotoCraft runs local tools with your account's permissions. Install document
 plug-ins from sources you trust. Restricted automation sessions cannot launch external tools.
 
-`{filter_dir}` is the WASM file's directory and `{command_dir}` is the executable's directory.
+`{filter_dir}` requires a WASM source file and resolves to its directory. `{command_dir}` is the executable's directory.
 Use these in arguments and `requires` paths. Dialog parameters use the existing `params`
 declaration. Optional `bindings` maps a parameter name and selected value to a replacement
 scalar, object or argument list. For example, a `model` choice can map `Standard` to
 `{"path":"models/standard"}` for `{model.path}`. A whole argument such as `{tileSize}`
 can expand to an argument list. Optional `document.layerName` uses the original parameter
-values in placeholders. Progress accepts `none`, `percent`, or `sd-cli`.
+values in placeholders. If a binding supplies `scales`, it must be an array of finite positive numbers.
+Progress accepts `none`, `percent`, or `sd-cli`. Tools must finish writing the output PNG before
+exiting or keep an inherited output stream open until their worker finishes. PhotoCraft gives
+those streams a short grace period to close and reports a timeout if they stay open.
 
 ## Not in v1
 

@@ -267,6 +267,25 @@ impl Session {
     /// [`Self::edit`], recording a history state only when `record` is set. An unrecorded change
     /// still marks the document modified and leaves the redo states alone.
     pub(crate) fn edit_with<R>(&mut self, label: &str, record: bool, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
+        self.edit_with_maps(label, record, None, f)
+    }
+
+    pub(crate) fn edit_with_sampler_map<R>(
+        &mut self,
+        label: &str,
+        map: Option<photocraft_geom::Affine>,
+        f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>,
+    ) -> Result<R> {
+        self.edit_with_maps(label, true, map, f)
+    }
+
+    fn edit_with_maps<R>(
+        &mut self,
+        label: &str,
+        record: bool,
+        map: Option<photocraft_geom::Affine>,
+        f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>,
+    ) -> Result<R> {
         if record {
             crate::actions_cmds::before_action_edit(self);
         }
@@ -278,8 +297,8 @@ impl Session {
         let scratch_generation = photocraft_raster::spill::read_error_generation();
         let restrict = self.color_restrict;
         let filter_mask_layer = self.filter_mask_layer;
-        let sampler_map = self.sampler_map.take();
-        let symmetry_map = self.symmetry_map.take();
+        let sampler_map = map.or(self.sampler_map.take());
+        let symmetry_map = map.or(self.symmetry_map.take());
         let st = self.active_mut().ok_or(EngineError::NoDocument)?;
         let before = st.doc.clone();
         // Only this document's pixels gate its edits: an unreadable tile elsewhere (another

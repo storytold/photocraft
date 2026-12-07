@@ -13,7 +13,7 @@ use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::{Affine, Rect, Size};
 use photocraft_plugins::{
     Plugin,
-    manifest::{ExternalToolSpec, ResizeSpec, ToolProgress, document_scale},
+    manifest::{ExternalToolSpec, ResizeSpec, ToolProgress, document_scale, expand_document_template},
 };
 use photocraft_raster::Interrupt;
 use process_wrap::std::CommandWrap;
@@ -93,13 +93,10 @@ pub(super) fn run(session: &mut Session, plugin: Arc<Plugin>, params: &Value) ->
         },
         move |session, (prepared, layer, id)| {
             let size = prepared.size;
-            if size != old {
-                session.set_sampler_map(Affine {
-                    m: [f64::from(size.width) / f64::from(old.width), 0.0, 0.0, f64::from(size.height) / f64::from(old.height), 0.0, 0.0],
-                });
-            }
+            let map = (size != old)
+                .then(|| Affine { m: [f64::from(size.width) / f64::from(old.width), 0.0, 0.0, f64::from(size.height) / f64::from(old.height), 0.0, 0.0] });
             if size != old || layer.is_some() {
-                session.edit(&history_label, move |doc, active| {
+                session.edit_with_sampler_map(&history_label, map, move |doc, active| {
                     *doc = prepared;
                     if layer.is_some() {
                         *active = layer;
@@ -148,18 +145,21 @@ fn other(error: impl std::fmt::Display) -> EngineError {
     EngineError::Other(error.to_string())
 }
 
-fn plugin_dir(plugin: &Plugin) -> Result<PathBuf> {
-    let root = plugin.source().map(Path::new).and_then(Path::parent).filter(|dir| !dir.as_os_str().is_empty());
-    std::path::absolute(root.unwrap_or(Path::new("."))).map_err(other)
+fn plugin_dir(plugin: &Plugin) -> Result<Option<PathBuf>> {
+    plugin.source().map(|source| std::path::absolute(source).map(|path| path.parent().unwrap_or(&path).to_owned()).map_err(other)).transpose()
 }
 
-fn program(root: &Path, name: &str) -> Result<(PathBuf, PathBuf)> {
+fn program(root: Option<&Path>, work_dir: &Path, name: &str) -> Result<(PathBuf, PathBuf)> {
     let path = Path::new(name);
-    let local = root.join(path);
-    let (program, cwd) = if path.is_absolute() || path.components().count() > 1 || local.is_file() {
-        let cwd = local.parent().unwrap_or(root).to_owned();
+    let local = path.is_absolute().then(|| path.to_owned()).or_else(|| root.map(|dir| dir.join(path)));
+    let bare_name = path.file_name() == Some(path.as_os_str());
+    let (program, cwd) = if let Some(local) = local.filter(|path| !bare_name || path.is_file()) {
+        let cwd = local.parent().unwrap_or(work_dir).to_owned();
         (local, cwd)
     } else {
+        if !bare_name {
+            return Err(other(format!("Relative external tool {name:?} requires a plug-in loaded from a file")));
+        }
         let paths = std::env::var_os("PATH").unwrap_or_default();
         let program = std::env::split_paths(&paths)
             .filter(|dir| dir.is_absolute())
@@ -169,7 +169,7 @@ fn program(root: &Path, name: &str) -> Result<(PathBuf, PathBuf)> {
             })
             .find(|file| file.is_file())
             .ok_or_else(|| other(format!("External tool {name:?} was not found")))?;
-        (program, root.to_owned())
+        (program, root.unwrap_or(work_dir).to_owned())
     };
     if !program.is_file() || (cfg!(windows) && !program.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))) {
         return Err(other(format!("External tool is missing or is not an executable: {}", program.display())));
@@ -190,21 +190,20 @@ fn tool_path(path: &Path) -> Result<Value> {
 }
 
 fn expand(template: &str, vars: &Map<String, Value>) -> Result<String> {
-    let mut result = String::new();
-    let mut rest = template;
-    while let Some((prefix, placeholder)) = rest.split_once('{') {
-        let (key, tail) = placeholder.split_once('}').ok_or_else(|| other("Unclosed tool argument placeholder"))?;
-        let value = match key.split_once('.') {
+    expand_document_template(template, |key, _| {
+        match key.split_once('.') {
             Some((name, field)) => vars.get(name).and_then(|value| value.get(field)),
             None => vars.get(key).map(|value| value.get("value").unwrap_or(value)),
-        };
-        let value = value.and_then(scalar).ok_or_else(|| other(format!("Invalid tool argument placeholder {{{key}}}")))?;
-        result.push_str(prefix);
-        result.push_str(&value);
-        rest = tail;
-    }
-    result.push_str(rest);
-    Ok(result)
+        }
+        .and_then(scalar)
+    })
+    .map_err(|error| {
+        if !vars.contains_key("filter_dir") && error == "Invalid template placeholder {filter_dir}" {
+            other("{filter_dir} requires a plug-in loaded from a file")
+        } else {
+            other(error)
+        }
+    })
 }
 
 fn tool_args(tool: &ExternalToolSpec, vars: &Map<String, Value>) -> Result<Vec<String>> {
@@ -224,8 +223,8 @@ fn tool_args(tool: &ExternalToolSpec, vars: &Map<String, Value>) -> Result<Vec<S
 
 fn run_tool(doc: &Document, plugin: &Plugin, tool: &ExternalToolSpec, params: &Map<String, Value>, ctx: &JobCtx) -> Result<Document> {
     let root = plugin_dir(plugin)?;
-    let (program, cwd) = program(&root, &tool.program)?;
     let tmp = tempfile::tempdir().map_err(other)?;
+    let (program, cwd) = program(root.as_deref(), tmp.path(), &tool.program)?;
     let input = tmp.path().join("input.png");
     let output = tmp.path().join("output.png");
     let mut vars: Map<String, Value> = params
@@ -239,8 +238,10 @@ fn run_tool(doc: &Document, plugin: &Plugin, tool: &ExternalToolSpec, params: &M
         ("input".into(), tool_path(&input)?),
         ("output".into(), tool_path(&output)?),
         ("command_dir".into(), tool_path(program.parent().unwrap_or(&cwd))?),
-        ("filter_dir".into(), tool_path(&root)?),
     ]);
+    if let Some(root) = &root {
+        vars.insert("filter_dir".into(), tool_path(root)?);
+    }
     for file in &tool.requires {
         let file = cwd.join(expand(file, &vars)?);
         if !file.is_file() {
@@ -361,6 +362,25 @@ fn tool_output_drains_long_lines_and_keeps_last_diagnostic() {
     assert_eq!(drain_output(&output[..128 * 1024], ToolProgress::None, &JobCtx::default()).len(), 1024);
 }
 
+#[cfg(all(test, unix))]
+#[test]
+fn successful_tool_waits_for_inherited_output_streams() {
+    let temp = tempfile::tempdir().unwrap();
+    let run = |script: &str| execute(Path::new("/bin/sh"), temp.path(), &["-c".into(), script.into()], ToolProgress::None, &JobCtx::default());
+    run("(sleep 0.1; printf done > output.png) & exit 0").unwrap();
+    assert_eq!(std::fs::read(temp.path().join("output.png")).unwrap(), b"done");
+    let error = run("sleep 30 & exit 0").unwrap_err();
+    assert!(error.to_string().contains("did not close their output streams"));
+}
+
+#[cfg(test)]
+#[test]
+fn in_memory_plugin_requires_a_source_for_relative_tool_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let error = program(None, temp.path(), "tools/tool.exe").unwrap_err();
+    assert!(error.to_string().contains("requires a plug-in loaded from a file"));
+}
+
 fn execute(program: &Path, cwd: &Path, args: &[String], progress: ToolProgress, ctx: &JobCtx) -> Result<()> {
     let mut command = CommandWrap::with_new(program, |command| {
         command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -379,6 +399,18 @@ fn execute(program: &Path, cwd: &Path, args: &[String], progress: ToolProgress, 
             if let Some(status) = child.inner_mut().try_wait().map_err(other)? {
                 ctx.check()?;
                 if status.success() {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                    for reader in [&stdout, &stderr] {
+                        loop {
+                            ctx.check()?;
+                            match reader.recv_timeout(Duration::from_millis(20)) {
+                                Ok(_) => break,
+                                Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline => {}
+                                Err(mpsc::RecvTimeoutError::Timeout) => return Err(other("External tool workers did not close their output streams")),
+                                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(other("External tool output reader stopped unexpectedly")),
+                            }
+                        }
+                    }
                     return Ok(());
                 }
                 // Bound the wait even if a tool allowed a descendant to keep a pipe open.

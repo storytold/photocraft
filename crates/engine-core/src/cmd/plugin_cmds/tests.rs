@@ -6,6 +6,24 @@ const INVERT: &[u8] = include_bytes!("../../../../plugins/tests/fixtures/invert.
 const INVERT_ID: &str = "org.photocraft.example.invert";
 
 #[test]
+fn failed_mapped_edit_keeps_samplers_and_does_not_affect_the_next_edit() {
+    let mut session = doc(8);
+    let point = [4.5, 5.5];
+    let size = session.active().unwrap().doc.size;
+    session.active_mut().unwrap().color_samplers.push(point);
+    let map = photocraft_geom::Affine::translate(6.0, 8.0);
+    let result: Result<()> = session.edit_with_sampler_map("Failed resize", Some(map), |doc, _| {
+        doc.size = photocraft_geom::Size::new(80, 56);
+        Err(EngineError::Cancelled)
+    });
+    assert!(matches!(result, Err(EngineError::Cancelled)));
+    assert_eq!(session.active().unwrap().doc.size, size);
+    assert_eq!(session.active().unwrap().color_samplers, [point]);
+    session.edit("Next edit", |_, _| Ok(())).unwrap();
+    assert_eq!(session.active().unwrap().color_samplers, [point]);
+}
+
+#[test]
 fn plugin_base64_keeps_standard_urlsafe_and_mixed_alphabets() {
     for data in ["+/8=", "-_8=", "+_8=", "-/8=", "-_8"] {
         assert_eq!(b64_decode(data), Some(vec![251, 255]), "{data}");
