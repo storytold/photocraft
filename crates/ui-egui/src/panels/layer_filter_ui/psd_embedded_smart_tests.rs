@@ -74,3 +74,22 @@ fn a_smart_object_linked_to_a_file_in_an_opened_psd_lists_as_linked() {
     assert_eq!(by_smart(&mut app, &[SmartKind::Linked]), ["Linked art"]);
     assert_eq!(by_smart(&mut app, &[SmartKind::Linked, SmartKind::Embedded]), ["Linked art", "Embedded art"]);
 }
+
+/// The panel keeps its model across a filter change: a model built under the Kind filter still
+/// knows which linked paths are embedded in the PSD, so switching to Smart Object > Embedded lists
+/// the PSD-embedded rows right away.
+#[test]
+fn switching_from_kind_to_smart_object_embedded_keeps_the_psd_embedded_rows() {
+    use craft::layers::ui::tree::LayerTree;
+    let app = app_with(reopened_psd());
+    let st = app.session.active().unwrap();
+    let kind = filter(FilterBy::Kind, |_| {});
+    let tree = crate::panels::layers_tree::PhotoLayers::new(&app, st, &kind, false, None);
+    let embedded = filter(FilterBy::SmartObject, |f| f.smart = vec![SmartKind::Embedded]);
+    let linked = filter(FilterBy::SmartObject, |f| f.smart = vec![SmartKind::Linked]);
+    for name in ["Linked art", "Embedded art"] {
+        let id = st.doc.walk().into_iter().find(|(_, _, l)| l.name == name).map(|(_, _, l)| l.id).unwrap();
+        assert!(tree.listed(&id, &embedded), "{name} lists as embedded after the switch");
+        assert!(!tree.listed(&id, &linked), "{name} is not listed as linked after the switch");
+    }
+}

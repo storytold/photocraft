@@ -205,7 +205,7 @@ pub(crate) struct PhotoLayers {
     empty: Option<Arc<HashSet<LayerId>>>,
     /// The missing linked files, while the filter is Smart Object.
     missing: HashSet<String>,
-    /// The files embedded in an opened PSD, while the filter is Smart Object: PSD import keeps
+    /// The files embedded in an opened PSD: PSD import keeps
     /// their uuids as `Linked` paths ([`photocraft_io::linked::embedded_uuids`]).
     psd_embedded: HashSet<String>,
     /// The type layers that use a font that is not installed; none while the installed-font scan runs.
@@ -223,7 +223,9 @@ impl PhotoLayers {
             _ => None,
         };
         let missing = if filter.by == FilterBy::SmartObject { app.session.missing_links() } else { HashSet::new() };
-        let psd_embedded = if filter.by == FilterBy::SmartObject { photocraft_io::linked::embedded_uuids(&st.doc.metadata) } else { HashSet::new() };
+        // Read whatever the filter is: the model outlives a switch from Kind to Smart Object, and
+        // would otherwise hide the PSD-embedded rows (and clear their selection) until a rebuild.
+        let psd_embedded = photocraft_io::linked::embedded_uuids(&st.doc.metadata);
         let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
         let target = edit_target(app, st);
