@@ -6,6 +6,7 @@ use photocraft_engine::link_watch::LinkWatchExt;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use craft::imaging::ui::adjust::AdjustmentKind;
 use craft::layers::ui::filter::{EffectKind, FilterBy, FilterKind, LayerAttribute, LayerFilter, SmartKind, SmartSource};
 use craft::layers::ui::panel::MenuTarget;
 use craft::layers::ui::thumbs::{LayerThumb, LayerThumbKind, ThumbContents};
@@ -16,11 +17,13 @@ use craft::layers::ui::tree::{
 use craft::theme::LabelColor as UiLabel;
 use craft::ui::contract::{Entry, MemoProps, PlainData, ReorderMove, Tracked};
 use craft::ui::list::ThumbSize;
+use craft::ui::menu::MenuRow;
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource, thumb_image};
 use craft::ui::runtime::env::Label;
 use photocraft_color::{BlendMode, ColorMode};
-use photocraft_doc::{Document, Effect, Fill, LabelColor, Layer, LayerContent, LayerId};
+use photocraft_doc::text::Orientation;
+use photocraft_doc::{Adjustment, Document, Effect, Fill, LabelColor, Layer, LayerContent, LayerId, TextLayer};
 use photocraft_engine::DocState;
 use serde_json::{Value, json};
 
@@ -96,6 +99,8 @@ struct LayersFacts<'a> {
     working_text: Option<u64>,
     /// The missing linked files of the open documents (the Smart Object filter).
     missing: craft::ui::contract::Revision,
+    /// The shared text engine's fonts, `None` while the installed-font scan runs (the missing-font warnings).
+    fonts: Option<u64>,
     foreign_drag: bool,
     picked: Option<crate::smart_ui::FilterDrag>,
 }
@@ -118,6 +123,12 @@ pub(crate) fn model(
     foreign_drag: bool,
     picked: Option<crate::smart_ui::FilterDrag>,
 ) -> Arc<Model> {
+    let fonts = photocraft_text::try_shared().map(|_| photocraft_text::fonts::shared_generation());
+    // The font scan ends on its own thread and wakes nobody: look again soon, so an idle window shows the
+    // missing-font warnings once it can tell (#18326).
+    if fonts.is_none() && photocraft_engine::type_extra_cmds::has_type_layers(&st.doc) {
+        app.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    }
     let facts = LayersFacts {
         doc: st,
         filter,
@@ -128,6 +139,7 @@ pub(crate) fn model(
         hovered: app.canvas_hover_layer,
         working_text: working_text(app),
         missing: app.session.missing_links_revision(),
+        fonts,
         foreign_drag,
         picked,
     };
@@ -140,9 +152,12 @@ pub(crate) fn no_model(app: &PhotocraftApp) {
     let _ = craft::ui::runtime::derived::derived(app.ctx(), model_id(), &(), || Model::None);
 }
 
-/// A Type Mask session's working text, which the panel never lists.
+/// Text being edited through the mask preview is omitted from the Layers panel.
 fn working_text(app: &PhotocraftApp) -> Option<u64> {
-    app.ui.text_edit.as_ref().filter(|ed| ed.mask).map(|ed| ed.layer)
+    app.ui.text_edit.as_ref().filter(|ed| ed.mask).map(|ed| ed.layer).or_else(|| {
+        let document = app.session.active_index()?;
+        crate::type_tool::special_mode_mask_layer(app, document).map(|id| id.0)
+    })
 }
 
 /// The part of the active layer edits go to ([`LayerTree::selection`]).
@@ -177,6 +192,11 @@ pub(crate) struct PhotoLayers {
     target: LayerPart,
     mask_target: bool,
     vector_mask_target: bool,
+    /// The active pixel layer's mask is shown alone in black and white (`view.layerMask
+    /// {mode:"gray"}`) in an RGB document: the panel's blend mode, Opacity and Fill are greyed, as
+    /// in Photoshop (#19801). Groups, other layer kinds, a disabled mask and other colour modes were
+    /// not measured and keep their fields live.
+    mask_shown_alone: bool,
     link_enabled: bool,
     hovered: Option<LayerId>,
     /// A Type Mask session's working text, which the panel never lists.
@@ -185,6 +205,8 @@ pub(crate) struct PhotoLayers {
     empty: Option<Arc<HashSet<LayerId>>>,
     /// The missing linked files, while the filter is Smart Object.
     missing: HashSet<String>,
+    /// The type layers that use a font that is not installed; none while the installed-font scan runs.
+    missing_fonts: HashSet<LayerId>,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
     foreign_drag: bool,
     /// The Smart Filter row selected on its own, as stored ([`crate::smart_ui::selected`]).
@@ -198,6 +220,7 @@ impl PhotoLayers {
             _ => None,
         };
         let missing = if filter.by == FilterBy::SmartObject { app.session.missing_links() } else { HashSet::new() };
+        let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
         let target = edit_target(app, st);
         Self {
@@ -210,11 +233,18 @@ impl PhotoLayers {
             target,
             mask_target: ui.mask_target,
             vector_mask_target: ui.vector_mask_target,
+            mask_shown_alone: st.doc.mode == ColorMode::Rgb
+                && photocraft_engine::mask_view_cmds::current(st).is_some_and(|v| {
+                    !v.filter
+                        && v.mode == photocraft_engine::mask_view_cmds::MaskViewMode::Gray
+                        && st.doc.layer(v.layer).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && l.mask.as_ref().is_some_and(|m| m.enabled))
+                }),
             link_enabled: app.session.is_enabled("layer.linkLayers"),
             hovered: app.canvas_hover_layer,
             working_text: working_text(app),
             empty,
             missing,
+            missing_fonts,
             foreign_drag,
             picked,
         }
@@ -306,8 +336,9 @@ impl LayerTree for PhotoLayers {
     }
 
     fn info(&self, id: &LayerId) -> LayerInfo {
-        let Some(l) = self.layer(id) else { return LayerInfo::new(String::new(), LayerKind::Pixel) };
         let doc = self.doc();
+        let index = doc.layers.index();
+        let Some(l) = index.path(*id).and_then(|path| doc.layer_at(path)) else { return LayerInfo::new(String::new(), LayerKind::Pixel) };
         let kind = if l.frame.is_some() {
             LayerKind::Frame
         } else if l.artboard().is_some() {
@@ -326,10 +357,8 @@ impl LayerTree for PhotoLayers {
         // An Indexed Color document's Background row reads "Index" in italics; the stored name stays (#16763).
         let index_row = doc.mode == ColorMode::Indexed && doc.is_background(l.id);
         let mut info = LayerInfo::new(if index_row { tl!("Index").to_string() } else { l.name.clone() }, kind);
-        info.italic = index_row;
+        info.italic = doc.is_background(l.id);
         info.visible = l.visible;
-        let index = doc.layers.index();
-        info.dimmed = !l.visible || std::iter::successors(index.parent(*id), |p| index.parent(*p)).any(|p| self.layer(&p).is_some_and(|g| !g.visible));
         info.label = ui_label(l.label);
         let mut locks = LayerLocks::default();
         locks.transparency = l.locks.transparency;
@@ -360,6 +389,10 @@ impl LayerTree for PhotoLayers {
             LayerContent::Shape(_) => Some(ThumbBadge::Shape),
             _ => None,
         };
+        // Each adjustment shows its own glyph, the one its Adjustments panel button has (#9038).
+        if let LayerContent::Adjustment(adj) = &l.content {
+            info.icon = adjustment_kind(adj).map(AdjustmentKind::icon);
+        }
         if let Some(m) = &l.mask {
             info.masks.push(MaskInfo::new(LayerPart::LayerMask, m.enabled, m.linked));
         }
@@ -368,7 +401,8 @@ impl LayerTree for PhotoLayers {
         }
         info.has_effects = !l.effects.items.is_empty();
         info.warning = crate::layer_row_ui::unsupported_key(l)
-            .map(|key| crate::i18n::fmt(tl!("Not rendered: this adjustment ({key}) is kept as imported."), &[("key", key)]));
+            .map(|key| crate::i18n::fmt(tl!("Not rendered: this adjustment ({key}) is kept as imported."), &[("key", key)]))
+            .or_else(|| self.missing_fonts.contains(id).then(|| tl!("This layer uses a font that is not installed.").to_string()));
         info.thumb_loads_selection = !info.background;
         info
     }
@@ -386,7 +420,7 @@ impl LayerTree for PhotoLayers {
             }
             FilterBy::SmartObject => match &l.content {
                 LayerContent::Smart(sm) => filter.smart.iter().any(|k| match (k, &sm.source) {
-                    (SmartKind::Linked, photocraft_doc::SmartSource::Linked { .. }) => true,
+                    (SmartKind::Linked, photocraft_doc::SmartSource::Linked { path }) => !self.missing.contains(path),
                     (SmartKind::Missing, photocraft_doc::SmartSource::Linked { path }) => self.missing.contains(path),
                     (SmartKind::Embedded, photocraft_doc::SmartSource::Embedded { .. }) => true,
                     _ => false,
@@ -464,7 +498,10 @@ impl LayerTree for PhotoLayers {
         p.opacity = f64::from(l.opacity) * 100.0;
         p.fill = f64::from(l.fill_opacity) * 100.0;
         p.locks = self.info(&l.id).locks;
-        p.editable = !self.doc().is_background(l.id);
+        // A Background's blend and opacity are fixed; while its mask is shown alone in black and
+        // white the three fields are not editable either (Photoshop, #19801). The overlay view and
+        // a filter mask's view leave them live.
+        p.editable = !self.doc().is_background(l.id) && !self.mask_shown_alone;
         Some(p)
     }
 
@@ -550,14 +587,22 @@ impl LayerTree for PhotoLayers {
     }
 
     fn accepts_mask_drop(&self, from: &LayerId, part: LayerPart, to: &LayerId) -> bool {
-        // The engine moves layer masks only. A layer that has one asks "Replace Layer Mask?" first (#16787).
+        if part == LayerPart::VectorMask {
+            return photocraft_engine::vector_cmds::vector_mask_drop_target(self.doc(), *from, *to).is_some();
+        }
+        // A layer that has a pixel mask asks "Replace Layer Mask?" first (#16787).
         part == LayerPart::LayerMask
             && from != to
+            && !self.doc().is_background(*to)
             && self.layer(to).is_some_and(|l| l.mask.is_none() || crate::dialogs::replace_layer_mask_prompt::asks_before_replacing(l))
     }
 
     fn label_colors_in_menu(&self, target: &MenuTarget<LayerId>) -> bool {
-        matches!(menu_kind(self, target), MenuKind::Layer(_) | MenuKind::Thumbnail(_))
+        match menu_kind(self, target) {
+            MenuKind::Layer(id) => !crate::layer_menu_ui::short_background_menu(self.doc().mode, self.doc().is_background(id), target.on_selection),
+            MenuKind::Thumbnail(_) => true,
+            _ => false,
+        }
     }
 
     fn hovered(&self) -> Option<LayerId> {
@@ -636,6 +681,7 @@ fn thumbnail_sizes() -> [(ThumbSize, &'static str); 4] {
 pub(crate) const RENAME: &str = "layersPanel:rename";
 /// A vector mask thumbnail's entries: the engine command after the prefix, run on the clicked layer.
 pub(crate) const VECTOR_MASK: &str = "layersPanel:vectorMask:";
+pub(crate) const REPLACE_ADJUSTMENT: &str = "layersPanel:replaceAdjustment:";
 pub(crate) const THUMB_SIZE: &str = "layersPanel:thumbs:";
 pub(crate) const CLIP_THUMBS: &str = "layersPanel:clip:";
 pub(crate) const SELECT_PIXELS: &str = "layersPanel:selectPixels";
@@ -646,10 +692,55 @@ pub(crate) const MASK_OPTIONS: &str = "layersPanel:maskOptions";
 /// Enhance edge: Select and Mask on the mask until the contextual task bar's own action lands (#16782, #16753).
 pub(crate) const MASK_ENHANCE: &str = "layersPanel:enhanceEdge";
 
-/// The row menu at `target` as entries: the layer menu (Photoshop's order, trimmed to the kind),
+/// A type row uses the Type menu's choice lists with checkmarks from the clicked layer.
+fn text_formatting_rows(app: &PhotocraftApp, text: &TextLayer) -> [MenuRow<String>; 4] {
+    let submenu = |path: &[&str], title: &str, checked_id: &str| {
+        let entries = crate::menu_catalog::CATALOG
+            .iter()
+            .filter(|(group, _, _, _)| *group == path)
+            .map(|&(_, label, _, command)| {
+                if command == "---" {
+                    return Entry::separator().into();
+                }
+                Entry::new(command.to_string(), tl!(label).to_string()).enabled(crate::menus::is_enabled(app, command)).checked(command == checked_id).into()
+            })
+            .collect();
+        MenuRow::Submenu(title.to_string().into(), entries)
+    };
+    let orientation = match text.orientation {
+        Orientation::Horizontal => "type.orientation.horizontal",
+        Orientation::Vertical => "type.orientation.vertical",
+    };
+    let antialias = format!("type.antiAlias.{}", photocraft_engine::type_extra_cmds::aa_name(text.antialias));
+    [
+        Entry::separator().into(),
+        submenu(&["Type", "Orientation"], tl!("Text Orientation"), orientation),
+        Entry::separator().into(),
+        submenu(&["Type", "Anti-Alias"], tl!("Text Anti-aliasing"), &antialias),
+    ]
+}
+
+/// Use the same adjustment kinds and labels as the New Adjustment Layer menu.
+fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<String> {
+    let current = photocraft_engine::commands::adjustment_kind(current);
+    let enabled = crate::menus::is_enabled(app, "layer.replaceAdjustment");
+    let rows = crate::menu_catalog::CATALOG.iter().filter_map(|&(path, label, _, id)| {
+        if path != ["Layer", "New Adjustment Layer"] {
+            return None;
+        }
+        let kind = id.strip_prefix("layer.newAdjustmentLayer.")?;
+        let caption = tl!(label).trim_end_matches('…').to_string();
+        Some(Entry::new(format!("{REPLACE_ADJUSTMENT}{kind}"), caption).enabled(enabled && kind != current).into())
+    });
+    MenuRow::Submenu(tl!("Replace Adjustment").to_string().into(), rows.collect())
+}
+
+/// The row menu at `target`: the layer menu (Photoshop's order, trimmed to the kind),
 /// a mask thumbnail's menu, a layer thumbnail's, an effects row's, or the empty space's.
-pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<Entry<String>> {
+pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<MenuRow<String>> {
     let has_selection = tree.doc().selection.is_some();
+    let short_background = matches!(menu_kind(tree, target), MenuKind::Layer(id)
+        if crate::layer_menu_ui::short_background_menu(tree.doc().mode, tree.doc().is_background(id), target.on_selection));
     let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool| -> Vec<Entry<String>> {
         let mut out: Vec<Entry<String>> = Vec::new();
         for e in entries {
@@ -664,7 +755,12 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
                         continue;
                     }
                     let enabled = !(on_set && crate::layer_menu_ui::single_layer_only(id)) && crate::menus::is_enabled(app, id);
-                    out.push(Entry::new(id.to_string(), tl!(label).to_string()).enabled(enabled));
+                    let label = if short_background && matches!(id, "layer.quickExportAsPng" | "layer.exportAs") {
+                        crate::shortcuts::command_label(app, label, id)
+                    } else {
+                        tl!(label).to_string()
+                    };
+                    out.push(Entry::new(id.to_string(), label).enabled(enabled));
                 }
             }
         }
@@ -685,7 +781,7 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
             out.push(Entry::new(format!("{CLIP_THUMBS}{to_layer}"), label.to_string()).checked(clip == to_layer));
         }
     };
-    match menu_kind(tree, target) {
+    let entries = match menu_kind(tree, target) {
         MenuKind::Empty => {
             let mut out = Vec::new();
             thumbnail_items(&mut out);
@@ -768,13 +864,69 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
         MenuKind::Effects => commands(crate::layer_menu_ui::effects_entries(), false),
         MenuKind::Layer(id) => {
             let Some(l) = tree.layer(&id) else { return Vec::new() };
-            let mut out = commands(crate::layer_menu_ui::entries(l, target.on_selection, has_selection), target.on_selection);
-            out.push(Entry::separator());
-            out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
+            let background = tree.doc().is_background(id);
+            let clip_base = photocraft_engine::layer_multi_cmds::merges_clipping_mask(tree.doc(), id);
+            let mut out =
+                commands(crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, tree.doc().mode), target.on_selection);
+            if !short_background {
+                let at =
+                    out.iter().position(|entry| entry.value().is_some_and(|value| value == "layer.selectLinkedLayers")).map_or(out.len(), |index| index + 1);
+                out.insert(at, Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
+            }
+            if !target.on_selection
+                && let LayerContent::Text(text) = &l.content
+                && let Some(clipping_mask) =
+                    out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")))
+            {
+                let mut rows: Vec<_> = out.into_iter().map(MenuRow::from).collect();
+                rows.splice(clipping_mask + 1..clipping_mask + 1, text_formatting_rows(app, text));
+                return rows;
+            }
+            if !target.on_selection
+                && let LayerContent::Adjustment(adjustment) = &l.content
+                && let Some(blending) = out.iter().position(|entry| entry.value().is_some_and(|id| id == "layer.layerStyle.blendingOptions"))
+            {
+                let command = "layer.layerContentOptions";
+                let edit = Entry::new(command.to_string(), tl!("Edit Adjustment…").to_string()).enabled(crate::menus::is_enabled(app, command));
+                let mut rows: Vec<_> = out.into_iter().map(MenuRow::from).collect();
+                rows.splice(blending + 1..blending + 1, [edit.into(), replace_adjustment_row(app, adjustment)]);
+                return rows;
+            }
             out
         }
         MenuKind::None => Vec::new(),
-    }
+    };
+    entries.into_iter().map(MenuRow::from).collect()
+}
+
+/// The direct entries used by the existing row-menu tests that exercise no submenus.
+#[cfg(test)]
+pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<Entry<String>> {
+    row_menu_rows(app, tree, target).into_iter().filter_map(|row| if let MenuRow::Entry(entry) = row { Some(entry) } else { None }).collect()
+}
+
+/// The Adjustments panel's kind of `adj`, whose glyph its Layers panel row shows; none for an adjustment kept as
+/// imported, which keeps the generic glyph.
+pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
+    Some(match adj {
+        Adjustment::BrightnessContrast { .. } => AdjustmentKind::BrightnessContrast,
+        Adjustment::Levels { .. } => AdjustmentKind::Levels,
+        Adjustment::Curves { .. } => AdjustmentKind::Curves,
+        Adjustment::Exposure { .. } => AdjustmentKind::Exposure,
+        Adjustment::Vibrance { .. } => AdjustmentKind::Vibrance,
+        Adjustment::HueSaturation { .. } => AdjustmentKind::HueSaturation,
+        Adjustment::ColorBalance { .. } => AdjustmentKind::ColorBalance,
+        Adjustment::BlackWhite { .. } => AdjustmentKind::BlackWhite,
+        Adjustment::PhotoFilter { .. } => AdjustmentKind::PhotoFilter,
+        Adjustment::ChannelMixer { .. } => AdjustmentKind::ChannelMixer,
+        Adjustment::ColorLookup { .. } => AdjustmentKind::ColorLookup,
+        Adjustment::Invert => AdjustmentKind::Invert,
+        Adjustment::Posterize { .. } => AdjustmentKind::Posterize,
+        Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
+        Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
+        Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
+        Adjustment::Unsupported { .. } => return None,
+    })
 }
 
 /// The thumbnails of the active document's rows.
@@ -887,6 +1039,10 @@ pub(crate) fn select_pixels(layer: LayerId) -> Value {
 }
 
 #[cfg(test)]
+#[path = "../layers_hidden_name_tests.rs"]
+mod layers_hidden_name_tests;
+
+#[cfg(test)]
 #[path = "layers_vector_mask_menu_tests.rs"]
 mod layers_vector_mask_menu_tests;
 
@@ -895,9 +1051,21 @@ mod layers_vector_mask_menu_tests;
 mod indexed_background_name_tests;
 
 #[cfg(test)]
+#[path = "../layers_background_italic_tests.rs"]
+mod layers_background_italic_tests;
+
+#[cfg(test)]
 #[path = "layers_thumbnail_menu_tests.rs"]
 mod layers_thumbnail_menu_tests;
 
 #[cfg(test)]
 #[path = "layers_group_mask_menu_tests.rs"]
 mod layers_group_mask_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_type_entries_tests.rs"]
+mod layers_row_menu_type_entries_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_adjustment_entries_tests.rs"]
+mod layers_row_menu_adjustment_entries_tests;

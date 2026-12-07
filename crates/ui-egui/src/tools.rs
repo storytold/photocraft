@@ -30,8 +30,10 @@ pub(super) mod paint_picker;
 pub mod path_components;
 pub mod perspective_crop_ui;
 pub mod perspective_ui;
+pub mod place_action_bar;
 pub mod puppet_ui;
 pub mod retouch_ui;
+pub mod selection_brush_preview;
 pub mod shape_controls;
 pub(super) mod shape_gradient_ui;
 pub(super) mod shape_options;
@@ -64,6 +66,14 @@ mod gradient_mode_greyed_tests;
 
 #[cfg(test)]
 mod count_show_extras_tests;
+#[cfg(test)]
+mod crop_fill_enabled_tests;
+#[cfg(test)]
+mod crop_fill_label_tests;
+#[cfg(test)]
+mod crop_fill_layer_switch_tests;
+#[cfg(test)]
+mod crop_layers_panel_commit_tests;
 #[cfg(test)]
 mod crop_mode_tests;
 #[cfg(test)]
