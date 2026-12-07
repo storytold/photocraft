@@ -225,8 +225,35 @@ fn enable(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn disable(s: &mut Session) -> Result<Value> {
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-    st.symmetry = None;
+    // Last Used Symmetry brings this one back where it was (#17379).
+    if let Some(symmetry) = st.symmetry.take() {
+        st.last_symmetry = Some(symmetry);
+    }
     Ok(json!({"enabled": false}))
+}
+
+/// The symmetry Last Used Symmetry would bring back: the one Symmetry Off last turned off, while
+/// none is on. A path symmetry whose path is gone has nothing to come back to.
+fn last_used(s: &Session) -> std::result::Result<&PaintingSymmetry, String> {
+    let st = s.active().ok_or("no document open")?;
+    if st.symmetry.is_some() {
+        return Err("a painting symmetry is already on".into());
+    }
+    let last = st.last_symmetry.as_ref().ok_or("no last used painting symmetry")?;
+    // `"layer"` names whichever layer is active now, not the one the axis was taken from, so it
+    // can't tell whether that path is gone; the axis comes back as it was, as an active one stays
+    // on when another layer is selected.
+    if let Some(source) = last.path_source().filter(|source| *source != "layer") {
+        active_path(s, source).map_err(|_| format!("the symmetry path `{source}` is gone"))?;
+    }
+    Ok(last)
+}
+
+fn restore_last_used(s: &mut Session) -> Result<Value> {
+    let symmetry = last_used(s).map_err(EngineError::Other)?.clone();
+    let result = symmetry.inspect();
+    s.active_mut().ok_or(EngineError::NoDocument)?.symmetry = Some(symmetry);
+    Ok(result)
 }
 
 /// Before Delete Path: the history state it starts from and the symmetry in force, when the path
@@ -299,6 +326,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: "{}",
             enabled: |s| s.active().filter(|st| st.symmetry.is_some()).map(|_| ()).ok_or_else(|| "no active painting symmetry".into()),
             run: |s, _| disable(s),
+            journal: true,
+        },
+        CommandSpec {
+            id: "paint.symmetryLastUsed",
+            label: "Last Used Symmetry",
+            menu: &[],
+            shortcut: None,
+            params: "{} — turn back on the symmetry Disable Painting Symmetry last turned off, where it was",
+            enabled: |s| last_used(s).map(drop),
+            run: |s, _| restore_last_used(s),
             journal: true,
         },
     ]
@@ -374,3 +411,7 @@ mod tests {
 
 #[cfg(test)]
 mod preset_tests;
+
+#[cfg(test)]
+#[path = "symmetry_last_used_tests.rs"]
+mod last_used_tests;

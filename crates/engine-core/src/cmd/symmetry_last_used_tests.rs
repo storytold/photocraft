@@ -1,0 +1,113 @@
+//! #17379: Symmetry Off remembers the symmetry it turned off, and Last Used Symmetry brings it
+//! back where it was, per document.
+
+use photocraft_paint::StrokePoint;
+use serde_json::json;
+
+use super::PaintingSymmetry;
+use crate::Session;
+
+const LAST_USED: &str = "paint.symmetryLastUsed";
+
+fn session() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    s
+}
+
+fn symmetry(s: &Session) -> Option<PaintingSymmetry> {
+    s.active().unwrap().symmetry.clone()
+}
+
+#[test]
+fn last_used_is_grey_until_symmetry_off_and_while_a_symmetry_is_on() {
+    let mut s = session();
+    assert!(!s.is_enabled(LAST_USED), "a fresh document has nothing to bring back");
+    assert!(s.execute(LAST_USED, json!({})).is_err());
+
+    s.execute("paint.setSymmetry", json!({"mode": "vertical"})).unwrap();
+    assert!(!s.is_enabled(LAST_USED), "grey while the first symmetry is on");
+
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+    assert!(s.is_enabled(LAST_USED), "enabled after Symmetry Off");
+
+    s.execute(LAST_USED, json!({})).unwrap();
+    assert!(!s.is_enabled(LAST_USED), "grey again once the symmetry is back on");
+}
+
+#[test]
+fn a_moved_symmetry_comes_back_where_it_was_and_mirrors_again() {
+    let mut s = session();
+    s.execute("paint.setSymmetry", json!({"mode": "vertical"})).unwrap();
+    // Transform Symmetry stores its result through `paint.setSymmetry` with a centre and a turn.
+    s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [120, 80], "rotation": 30})).unwrap();
+    let moved = symmetry(&s).unwrap();
+
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+    assert!(symmetry(&s).is_none(), "Symmetry Off still turns the symmetry off");
+
+    s.execute(LAST_USED, json!({})).unwrap();
+    let back = symmetry(&s).expect("Last Used Symmetry turns it back on");
+    assert_eq!(back.preset().map(|p| (p.center, p.rotation)), moved.preset().map(|p| (p.center, p.rotation)), "same centre and angle");
+    let stroke = [StrokePoint::new(300.0, 40.0, 1.0)];
+    let mirrored = back.reflected_passes(&stroke);
+    assert!(!mirrored.is_empty() && mirrored != vec![stroke.to_vec()], "strokes mirror again");
+    assert_eq!(mirrored, moved.reflected_passes(&stroke), "across the moved axis");
+}
+
+#[test]
+fn each_document_has_its_own_last_used_symmetry() {
+    let mut s = session();
+    s.execute("paint.setSymmetry", json!({"mode": "horizontal"})).unwrap();
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+    assert!(s.is_enabled(LAST_USED));
+
+    s.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
+    assert!(!s.is_enabled(LAST_USED), "the second document has nothing to bring back");
+    s.execute("paint.setSymmetry", json!({"mode": "dual"})).unwrap();
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+
+    assert!(s.set_active(0));
+    s.execute(LAST_USED, json!({})).unwrap();
+    assert_eq!(symmetry(&s).and_then(|p| p.preset()).map(|p| p.mode.id()), Some("horizontal"), "the first document gets its own symmetry back");
+}
+
+#[test]
+fn the_remembered_symmetry_stays_on_its_pixels_through_a_crop() {
+    let mut s = session();
+    s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [200, 150], "rotation": 0})).unwrap();
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+    s.execute("image.crop", json!({"x": 100, "y": 0, "width": 300, "height": 300})).unwrap();
+
+    s.execute(LAST_USED, json!({})).unwrap();
+    let center = symmetry(&s).and_then(|p| p.preset()).map(|p| p.center);
+    assert_eq!(center, Some([100.0, 150.0]), "the axis moved left with the pixels it was on");
+}
+
+#[test]
+fn a_symmetry_from_a_layer_path_comes_back_with_another_layer_selected() {
+    let mut s = session();
+    s.execute("shape.create", json!({"kind": "rect", "rect": [100, 50, 120, 80], "fill": "#ff0000"})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "layer"})).unwrap();
+    let axis = symmetry(&s).unwrap();
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert!(s.is_enabled(LAST_USED), "the shape layer's path is still there");
+    s.execute(LAST_USED, json!({})).unwrap();
+    assert_eq!(symmetry(&s), Some(axis), "the axis taken from the shape layer comes back");
+}
+
+#[test]
+fn a_path_symmetry_whose_path_is_deleted_has_nothing_to_bring_back() {
+    let mut s = session();
+    s.execute("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"knots": [[100, 50], [150, 50], [200, 100]]}]}})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+    assert!(s.is_enabled(LAST_USED));
+
+    s.execute("path.delete", json!({"name": "Path 1"})).unwrap();
+    assert!(!s.is_enabled(LAST_USED), "grey once the symmetry path is gone");
+    assert!(s.execute(LAST_USED, json!({})).is_err());
+    assert!(symmetry(&s).is_none());
+}
