@@ -259,6 +259,20 @@ pub(crate) fn pivots_at_mean_luma(doc: &Document, target: LayerId, kind: &str, p
     kind == "brightnessContrast" && legacy && doc.mode == ColorMode::Rgb && f.mode == ColorMode::Rgb && f.sample == photocraft_color::SampleType::U8
 }
 
+/// Whether the command about to run for Brightness/Contrast `kind` with `params` on document `idx`
+/// pivots at the mean luma of `target`'s pixels: [`pivots_at_mean_luma`], and the engine, after the
+/// panel's and the session's target routing, leaves it on the layer's pixels (not a mask, an alpha
+/// channel or the Quick Mask). A vector-mask target or a stale alpha index route to the pixels.
+pub(crate) fn mean_pivot_command(app: &PhotocraftApp, idx: usize, target: LayerId, kind: &str, params: &Value) -> bool {
+    let Some(st) = app.session.documents().get(idx) else { return false };
+    if !pivots_at_mean_luma(&st.doc, target, kind, params) {
+        return false;
+    }
+    let id = format!("image.adjustments.{kind}");
+    let routed = photocraft_engine::channel_cmds::inject_target(&app.session, &id, app.with_mask_target(&id, params.clone()));
+    photocraft_engine::channel_cmds::gray_target(&routed).is_none()
+}
+
 /// Whether the layer path can draw `doc` cheaply on this app's canvas.
 fn cheap(app: &PhotocraftApp, doc: &Document) -> bool {
     match &app.gpu {
@@ -287,9 +301,8 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
     // preview.
     // Legacy Brightness/Contrast on 8-bit RGB pivots at the mean luma of the pixels (#14346), which
     // the layer's fixed pivot can't draw: it keeps the proxy too.
-    let edits_channel = targets_channel(app, idx, &kind, &params);
-    let mean_pivot = !edits_channel && pivots_at_mean_luma(&st.doc, target, &kind, &params);
-    let channel_target = edits_channel || mean_pivot;
+    let mean_pivot = mean_pivot_command(app, idx, target, &kind, &params);
+    let channel_target = targets_channel(app, idx, &kind, &params) || mean_pivot;
     let session = PreviewSession::new(doc_id.0, revision, target.0).and(u64::from(channel_target));
     let h = settings_hash(&[kind.as_bytes(), params.to_string().as_bytes(), &[u8::from(preview)]]);
     if let Some(p) = &app.adjust_preview

@@ -781,8 +781,22 @@ fn legacy_brightness_contrast_previews_through_the_command() {
     let mut app = open(SampleType::U8, true);
     let doc = app.session.active().unwrap().doc.id.0;
     assert!(!on_layer(&mut app, 0), "the mean-luma pivot isn't the layer's");
-    let reason = app.render_path.current(doc).cloned();
-    assert!(matches!(reason, Some(crate::render_path::CpuReason::AdjustPreview(_))), "{reason:?}");
+    assert_eq!(
+        app.render_path.current(doc),
+        Some(&crate::render_path::CpuReason::AdjustPreview("Use Legacy pivots at the mean luma")),
+        "the proxy runs the real command"
+    );
+    // A vector-mask target, or an alpha index no channel has, edits the layer's pixels in the
+    // engine, so the command still pivots at the mean luma.
+    for target in [photocraft_engine::channel_cmds::ChannelTarget::VectorMask, photocraft_engine::channel_cmds::ChannelTarget::Alpha(7)] {
+        let mut app = open(SampleType::U8, true);
+        if let Some(st) = app.session.active_mut() {
+            st.channel_view.target = target;
+        }
+        let doc = app.session.active().unwrap().doc.id.0;
+        assert!(!on_layer(&mut app, 0), "{target:?}: the mean-luma pivot isn't the layer's");
+        assert_eq!(app.render_path.current(doc), Some(&crate::render_path::CpuReason::AdjustPreview("Use Legacy pivots at the mean luma")), "{target:?}");
+    }
     // An alpha-channel target keeps the fixed pivot and its by-design proxy: no fallback reason.
     let mut app = open(SampleType::U8, true);
     app.session.execute("select.all", json!({})).unwrap();

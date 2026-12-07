@@ -133,23 +133,27 @@ pub fn legacy_contrast_pivot(s: &Surface, adj: &Adjustment, selection: Option<&S
     };
     let n = fmt.channels();
     // Each pixel counts by its alpha (0..=255 steps) times its selection coverage (0..=65535
-    // steps, so a faint feather still counts). Everything is summed as exact integers (u128, which
-    // no image can overflow): the parallel reduce then gives the same pivot on every run, whatever
-    // order the tiles finish in.
+    // steps: document selections are 8-bit, whose coverage this scale holds exactly, and a finer
+    // selection surface loses nothing). Everything is summed as exact integers, so the parallel
+    // reduce gives the same pivot on every run, whatever order the tiles finish in.
+    //
+    // Bounds: a pixel adds at most weight * luma = (65535 * 255) * (255 * 100) < 2^39, and a tile
+    // holds at most TILE_SIZE^2 = 2^16 pixels (TILE_SIZE is 256), so a tile's u64 sums stay
+    // below 2^55. Only the cross-tile reduce widens to u128 and checks.
     let (sum, count) = rects
         .into_par_iter()
         .map(|tr| {
             let w = tr.width() as usize;
             let raw = s.read_region(tr);
             let mut coverage = vec![1.0f32; w];
-            let (mut sum, mut count) = (0u128, 0u128);
+            let (mut sum, mut count) = (0u64, 0u64);
             for (j, row) in raw.chunks_exact(w.max(1) * n).enumerate() {
                 if let Some(sel) = selection {
                     sel.sample_row_strided(tr.y0.saturating_add(j as i32), tr.x0, 1, 0, &mut coverage);
                 }
                 for (px, &k) in row.chunks_exact(n).zip(&coverage) {
                     let c = to_rgba(&fmt, px);
-                    let step = |v: f32, max: f32| (v.clamp(0.0, 1.0) * max).round() as u128;
+                    let step = |v: f32, max: f32| (v.clamp(0.0, 1.0) * max).round() as u64;
                     let weight = step(k, 65535.0) * step(c[3], 255.0);
                     if weight > 0 {
                         sum += weight * (30 * step(c[0], 255.0) + 59 * step(c[1], 255.0) + 11 * step(c[2], 255.0));
@@ -158,7 +162,7 @@ pub fn legacy_contrast_pivot(s: &Surface, adj: &Adjustment, selection: Option<&S
                 }
             }
             photocraft_raster::scratch::give(raw);
-            Some((sum, count))
+            Some((u128::from(sum), u128::from(count)))
         })
         .reduce(
             || Some((0u128, 0u128)),

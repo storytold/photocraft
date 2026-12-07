@@ -684,3 +684,43 @@ fn an_addressed_layer_or_mask_is_its_own_preview_session() {
         assert!(!same_target(&app, &other), "another {name} is another session");
     }
 }
+
+/// #14346: legacy Brightness/Contrast pivots at the mean luma of the pixels it adjusts, so its
+/// preview runs at full size, but only when the command edits the layer's pixels. An alpha channel
+/// (or the Quick Mask) keeps the fixed pivot and the document's proxy; a vector-mask target, which
+/// the engine routes to the pixels, gets the full-size mean-pivot preview.
+#[test]
+fn legacy_brightness_contrast_previews_at_full_size_only_where_it_pivots_at_the_mean() {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    let case = |legacy: bool, target: Option<ChannelTarget>| {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 2400, "height": 2200})).unwrap();
+        if let Some(target) = target {
+            if matches!(target, ChannelTarget::Alpha(_)) {
+                app.session.execute("select.all", json!({})).unwrap();
+                app.session.execute("select.saveSelection", json!({})).unwrap();
+            }
+            app.session.active_mut().expect("a document").channel_view.target = target;
+        }
+        let id = crate::adjust_dialog::open(&mut app, "image.adjustments.brightnessContrast").unwrap();
+        let mut params = crate::adjust_dialog::open_params(&app).unwrap();
+        params.as_object_mut().unwrap().extend(json!({"legacy": legacy, "contrast": 40}).as_object().unwrap().clone());
+        assert!(crate::adjust_dialog::apply_params(&mut app, id, &params));
+        app.ui.views.get_mut(0).expect("the new document's view").zoom = 0.25;
+        let ctx = app.ctx().clone();
+        let st = app.session.active().unwrap();
+        let direct = direct_filter_preview_factor(&app, &st.doc, "image.adjustments.brightnessContrast", &params);
+        let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("a preview");
+        (k, direct)
+    };
+    let (k, direct) = case(true, None);
+    assert_eq!((k, direct > 1), (1, true), "legacy on the pixels: the mean pivot needs every pixel");
+    let (k, direct) = case(true, Some(ChannelTarget::VectorMask));
+    assert_eq!((k, direct > 1), (1, true), "a vector-mask target edits the pixels too");
+    let (k, direct) = case(true, Some(ChannelTarget::Alpha(0)));
+    assert!(direct > 1, "big enough for a proxy");
+    assert_eq!(k, direct, "an alpha channel keeps the fixed pivot and the proxy");
+    let (k, direct) = case(false, None);
+    assert_eq!(k, direct, "the fixed pivot keeps the proxy");
+}
