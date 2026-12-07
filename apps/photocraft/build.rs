@@ -49,7 +49,8 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    // Printing to PDF (winprint's `PdfCreateRenderer`) imports Windows.Data.Pdf.dll, and its
+    // Printing to PDF (winprint's `PdfCreateRenderer`) used to import Windows.Data.Pdf.dll (winprint now looks it
+    // up on first use, craft-libs#6364; the delay-load stays for any import that comes back), and its
     // printer options (the Print Ticket API) import prntvpt.dll; stripped Windows images (NTLite,
     // some N/LTSC builds) lack them. A load-time import stops the exe from starting at all
     // ("windows.data.pdf.dll was not found", #5884; "prntvpt.dll", #8272), so load them on first
