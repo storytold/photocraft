@@ -2,6 +2,30 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.11 — 2026-12-07 — инкремент 5.11: seam Session, mock-relay, undo после reconnect, commit-callback
+
+- #16985 `34482b4458` (от `23fc86c76c`): `seam`, `relay`, `session`, `commit`
+  в `crates/collab-adapter`; 1364 новых строк, один инкремент.
+- `seam::Session` — шов под общий контракт: `join/submit/receive/
+  publish_presence/peers`, полезная нагрузка — `ChangeSet` (механизм B);
+  `CommitSink` отдельно, чтобы `.pcraft`-кодировщик остался в L3+.
+- `MockRelay` — авторитетный документ, журнал, роли, presence, replica-id,
+  compaction; `Join` несёт документ при входе с нуля, чтобы resync после
+  compaction получал снапшот, а не обрезанный хвост.
+- `DocSession` — реплика без оптимистичного применения: undo-шаг пишется из
+  доставки; `undo`/`redo` шлют инверсию новой операцией. Стеки переживают
+  reconnect и resync; чужая правка в своих пикселях — `Conflict`, не откат.
+- Тайловый `Patch` сливается на релее при любой базе (штрих не теряется);
+  structural/свойства позади head — `Stale` до применения, автор пересобирает.
+- Тесты: крейт 52 (+10: доставка, viewer×2, reconnect, undo после reconnect,
+  redo, stale-поле, stale-штрих, server-id, commit); `photocraft-io` +1:
+  документ релея сохраняется в `.pcraft` и открывается обратно (diff пуст).
+- Гейты не запускались: `agents` отвергает `id_craft_build`/`id_craft_fork`/
+  пароль (`Permission denied`), локально тулчейна нет. Код зелёным не считается;
+  `photocraft-gates-rebase` в очереди на дату 2026-12-08.
+- Дрейф: `origin/main` `45b6c8d9c2`; `merge-tree` rc0 на `collab/adapter` и
+  `collab/docs`. #16985/#16984 MERGEABLE, unresolved 0/0 на обеих головах.
+
 ## 5.10 — 2026-12-07 — ревью 5.10: 11 тредов закрыты, structural-план и память истории
 
 - #16985 `23fc86c76c` (от `74cb582da7`): 11 нерезолвленных тредов CodeRabbit
@@ -259,15 +283,14 @@
 ## Next session
 
 0. Как только `agents` снова доступен: `cargo test -p
-   photocraft-collab-adapter -p photocraft-engine-core`, `cargo clippy -p
+   photocraft-collab-adapter -p photocraft-io` (io — тест `.pcraft`), `cargo
+   test -p photocraft-engine-core`, `cargo clippy -p
    photocraft-collab-adapter -p photocraft-engine-core --all-targets -- -D
    warnings`, `cargo fmt --check` на весь workspace (как CI), `cargo xtask
-   layers` для #16985 на голове `23fc86c76c` (гейты не запускались).
-1. Seam-трейт Session + mock-relay (как `wordcraft-collab-adapter`), undo после
-   reconnect, затем снапшот `.pcraft` из авторитетного документа и
-   commit-callback. Structural-конверт — 5.8 (`371e7df260`), ревью-фиксы —
-   5.9 (`44fe4a6bc9`), structural-план и память истории — 5.10
-   (`23fc86c76c`).
+   layers` на голове `34482b4458` (гейты 5.11 не запускались).
+1. Seam Session + mock-relay + undo после reconnect + commit-callback — 5.11
+   (`34482b4458`). Дальше по `adapters.md`: сжатие `Patch`/лимит кадра,
+   серверный снапшот `.pcraft` вокруг `CommitSink`, транспорт и presence.
 2. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
    появляются в пине; заменить локальный seam на общий, не меняя документную
    половину адаптера.

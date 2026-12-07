@@ -97,7 +97,10 @@
 4. **Presence.** Курсор, выделение, активный слой, вьюпорт — отдельный кадр,
    не журналируется; в первый инкремент не входит (нет транспорта).
 5. **Commit.** `Headless::save` на сервере; адаптер отдаёт авторитетный
-   `Document`, не байты файла. Первый инкремент не коммитит.
+   `Document`, не байты файла. Callback объявлен (`commit::CommitSink`, четвёртый
+   инкремент): релей передаёт документ и версию, коммит не двигает head и журнал.
+   Сам кодировщик `.pcraft` — в слое сервера (`format` L3 выше адаптера L2);
+   сквозной round-trip проверен тестом `photocraft-io`.
 6. **Host.** `photocraft:session`/`presence`/`commit` в iframe кабинета —
    после клиентского транспорта и общей оболочки.
 
@@ -161,13 +164,49 @@
   удалён, коллизия id, delete/undo поддерева, маска, смарт-объект, move,
   смена вида содержимого, undo создания после чужой правки).
 
+## Четвёртый инкремент (2026-12-07, `collab/adapter` 34482b4458)
+
+- `seam::Session` — шов, на который пишет адаптер: `join(role, since)`,
+  `submit(edit, base)`, `receive(since)`, `publish_presence`, `peers`.
+  Полезная нагрузка (`seam::Edit`) — свой `ChangeSet`, не команда: механизм B
+  (ADR-0001) означает, что реплика получает и применяет авторитетную дельту, а
+  не исполняет чужое намерение. `Role` (viewer/editor/owner), `RefusalCode`
+  (ReadOnly, NotJoined, Stale, Gone, Conflict, Unsupported, BadRequest,
+  NoReplica, Resync, NotOwner), `Presence { layer, cursor }` — v1-подмножество
+  до общего контракта presence.
+- `relay::MockRelay` — авторитетный документ, счётчик, переживающий сокет,
+  журнал, роль на пира, presence latest-wins, выдача replica-номеров при join и
+  commit-callback. `Join` теперь несёт документ релея (`document: Some`) при
+  входе с нуля и `None` при инкрементальном reconnect — восстановление после
+  compaction получает снапшот, а не обрезанный хвост; `MockRelay::compact`
+  задаёт точку, за которой журнал не обслуживает.
+- `session::DocSession` — одна реплика: применяет только доставленное, пишет
+  undo-шаг автора из доставки (`op` = версия), не применяет свою правку
+  оптимистично. Пустая дельта не тратит версию. `undo`/`redo` строят инверсию
+  методом `UndoLog::{prepare_undo,prepare_redo}` (без применения) и шлют её как
+  новую операцию; отказ релея возвращает шаг (`restore_undo`/`restore_redo`).
+  После reconnect и полного resync стеки сохраняются: проверка пикселей идёт
+  против документа, поэтому чужая правка даёт `Conflict`, а не откат.
+- Правило устаревания: тайловый `Patch` сливается попиксельно на релее и
+  принимается при любой базе; structural/свойства при `base != head`
+  отказываются `Stale` до применения, автор синкается и пересобирает дельту.
+- `commit::CommitSink` — callback хоста: релей отдаёт авторитетный `Document` и
+  версию, коммит не двигает head и журнал, коммитить может только owner.
+  Кодировщик `.pcraft` не может жить в L2 (`format` — L3), поэтому тест
+  `photocraft-io` (`crates/io/tests/it/collab_commit.rs`) сериализует документ
+  релея через `photocraft_format::save_to_bytes` и читает его обратно:
+  round-trip пустой по `diff`, оба пикселя акторов в файле.
+- Тесты: крейт 52 (10 новых: доставка, viewer×2, reconnect, undo после
+  reconnect, redo, stale-поле, stale-штрих, server-id слоя, commit), плюс
+  io-тест `.pcraft`. Гейты не запускались (хост `agents` недоступен), поэтому
+  крейт зелёным не считается.
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
 |---|---|
 | Сжатие `Patch` (zstd) и лимит кадра | адаптер (wire — общий слой) |
-| Seam-трейт Session и mock-relay, как в `wordcraft-collab-adapter` | адаптер |
-| Снапшот `.pcraft` из авторитетного документа, commit-callback | сервер + `Headless` |
+| Снапшот `.pcraft` в сервере (`Headless::save` вокруг `CommitSink`) | сервер |
 | Транспорт WebSocket (native + wasm), presence, панель участников | клиент |
 | Conformance «два браузера», 100+ МП, PSD round-trip после мержа | тесты |
 
