@@ -67,6 +67,30 @@ fn picking_another_tool_first_preserves_its_inheritance_and_still_initializes_br
 }
 
 #[test]
+fn tools_first_picked_after_the_brush_preset_do_not_inherit_its_pressure_size() {
+    for tool in ["patternStamp", "blur", "mixerBrush"] {
+        for mut app in [app(), stored(json!({"selectedTool": "Brush"}))] {
+            invoke(&mut app, "tools.select.brush", json!({}));
+            assert_defaults(&app.session.tools.brush);
+            invoke(&mut app, &format!("tools.select.{tool}"), json!({}));
+            assert_eq!(app.session.tools.brush.shape_dynamics, ShapeDynamics::default(), "{tool}");
+            invoke(&mut app, "tools.select.brush", json!({}));
+            assert_defaults(&app.session.tools.brush);
+        }
+    }
+}
+
+#[test]
+fn a_brush_with_edited_dynamics_still_passes_them_on() {
+    let mut app = app();
+    invoke(&mut app, "tools.select.brush", json!({}));
+    app.run("tools.setBrush", json!({"brush": {"shapeDynamics": {"tiltScale": 1.5}}})).unwrap();
+    let edited = app.session.tools.brush.shape_dynamics.clone();
+    invoke(&mut app, "tools.select.blur", json!({}));
+    assert_eq!(app.session.tools.brush.shape_dynamics, edited);
+}
+
+#[test]
 fn startup_with_brush_selected_and_no_remembered_brush_initializes_before_the_first_frame() {
     let app = stored(json!({"selectedTool": "Brush"}));
     assert_eq!(app.ui.tool, Tool::Brush);

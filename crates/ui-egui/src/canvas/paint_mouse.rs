@@ -37,13 +37,14 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     // The live brush is the outgoing tool's, so save it there before the new one takes over: any
     // edit it made since it was last active is in it, so its copy never goes stale.
     let current = (*app.session.tools.brush).clone();
+    let outgoing_tool = app.ui.brush_tool;
     let mut outgoing = current.clone();
     if new_brush_pending(app) {
         // Another tool may be picked before Brush is ever used. Seed only the Brush's saved
         // slot, leaving the current brush that other tools inherit exactly as it was.
         brush_pressure_defaults(&mut outgoing);
     }
-    save_brush(app, app.ui.brush_tool, outgoing);
+    save_brush(app, outgoing_tool, outgoing);
     *app.session.tools.brush = match app.ui.tool_brushes.iter().find(|(t, _)| *t == tool) {
         Some((_, b)) => {
             // A brush remembered from the previous run holds its stored tips as references:
@@ -96,8 +97,23 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             // Blur's Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
             // (CodeRabbit on #16117).
             let pressure_size = if tool == Tool::Blur { false } else { current.pressure_size };
-            let mut b =
-                BrushSettings { smoothing: first_smoothing(), mode: photocraft_color::BlendMode::Normal, opacity, flow, size, pressure_size, ..current };
+            // The Brush preset's pressure-controlled size is the Brush's own (#17626): a tool first picked
+            // after a Brush whose preset dynamics are untouched gets the generic ones, as before the preset.
+            let shape_dynamics = if outgoing_tool == Tool::Brush && current.shape_dynamics == brush_preset_dynamics() {
+                BrushSettings::default().shape_dynamics
+            } else {
+                current.shape_dynamics.clone()
+            };
+            let mut b = BrushSettings {
+                smoothing: first_smoothing(),
+                mode: photocraft_color::BlendMode::Normal,
+                opacity,
+                flow,
+                size,
+                pressure_size,
+                shape_dynamics,
+                ..current
+            };
             // Color Replacement's size follows pen pressure from its first use, as after Reset Tool (#17785).
             if tool == Tool::ColorReplacement {
                 crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
@@ -149,6 +165,13 @@ fn brush_pressure_defaults(brush: &mut BrushSettings) {
     crate::bg_eraser_popup::set_size_control(brush, crate::bg_eraser_popup::PEN_PRESSURE);
     brush.shape_dynamics.tilt_scale = 2.0;
     brush.shape_dynamics.roundness.minimum = 0.25;
+}
+
+/// The Shape Dynamics `brush_pressure_defaults` gives, to tell an untouched Brush preset.
+fn brush_preset_dynamics() -> photocraft_engine::paint::ShapeDynamics {
+    let mut brush = BrushSettings::default();
+    brush_pressure_defaults(&mut brush);
+    brush.shape_dynamics
 }
 
 /// Keep the outgoing brush and its preset when Define Brush Preset will switch to Brush.
