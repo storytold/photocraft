@@ -163,6 +163,12 @@ struct Plan {
 }
 
 fn plan(s: &Session, p: &Value) -> Result<Plan> {
+    // Normal Diffusion defaults to 5. All accepted levels use the existing solve until their effects are measured.
+    if let Some(diffusion) = p.get("diffusion")
+        && !diffusion.as_f64().is_some_and(|level| (1.0..=7.0).contains(&level) && level.fract() == 0.0)
+    {
+        return Err(bad(CMD, "`diffusion` must be a whole number from 1 to 7"));
+    }
     let mode = match string(p, "mode", "source") {
         "source" => PatchMode::Source,
         "destination" => PatchMode::Destination,
@@ -249,6 +255,10 @@ fn is_hard_rect_within(sel: &Surface, bounds: Rect, limit: u64) -> bool {
 }
 
 pub(super) fn patch(s: &mut Session, p: &Value) -> Result<Value> {
+    // The Normal options bar records this value, but its effect on the solve is unmeasured.
+    if p.get("transparent").is_some_and(|value| !value.is_boolean()) {
+        return Err(bad(CMD, "transparent must be true or false"));
+    }
     if flag(p, "contentAware", false) {
         return patch_content_aware(s, p);
     }
@@ -376,3 +386,7 @@ mod patch_content_aware_fill_tests;
 #[cfg(test)]
 #[path = "patch_destination_selection_tests.rs"]
 mod patch_destination_selection_tests;
+
+#[cfg(test)]
+#[path = "patch_transparent_tests.rs"]
+mod patch_transparent_tests;
