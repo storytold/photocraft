@@ -56,39 +56,43 @@ impl View {
     }
 }
 
-/// Where a document canvas is shown: document `idx` in document window `window` (Window › New Window, a floating
-/// document) or in the main document area (`None`). A window id names one canvas wherever the window draws (its own
-/// viewport or the main one), and one document can show in both the main area and a window, so the window is the
-/// canvas's identity.
+/// Where a document canvas is shown: view `view` of document `idx` (`ViewKey::view`) in document window `window`
+/// (Window › New Window, a floating document) or in the main document area (`None`). A window id names one canvas
+/// wherever the window draws (its own viewport or the main one), and one document can show in both the main area and a
+/// window, or in two panes of the main area as two views (#16893), so the window and the view are the canvas's
+/// identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CanvasHost {
     pub idx: usize,
     pub window: Option<u64>,
+    pub view: u32,
 }
 
 impl CanvasHost {
-    /// Document `idx`'s canvas in the main window's document area.
+    /// Document `idx`'s first view in the main window's document area.
     pub fn main(idx: usize) -> Self {
-        Self { idx, window: None }
+        Self { idx, window: None, view: 0 }
+    }
+
+    /// Document `idx`'s front view (`ExtraViews::front`) in the main window's document area.
+    pub(crate) fn main_front(app: &PhotocraftApp, idx: usize) -> Self {
+        let view = super::document_windows::front_key(app, idx).map_or(0, |key| key.view);
+        Self { idx, window: None, view }
     }
 
     /// The canvas that shows document `idx`'s own view, the one the Navigator, the status bar's zoom, the tools and
-    /// the dialogs' canvas picks work on: the floating document window that draws it, else the main document area.
-    /// A New Window for Document keeps a view of its own, so it is never the document's own canvas.
+    /// the dialogs' canvas picks work on: its front view (the active tab's or window's), in the floating document
+    /// window that draws it, else in the main document area. A document's other views (New Window for Document) are
+    /// never its own canvas.
     pub(crate) fn primary(app: &PhotocraftApp, idx: usize) -> Self {
+        let main = Self::main_front(app, idx);
         // The full-screen modes show a floating document in the main document area, its window put away (#16846).
         if super::document_windows::full_screen_shows_active(app) {
-            return Self::main(idx);
+            return main;
         }
-        let window = app
-            .ui
-            .document_windows
-            .floating
-            .iter()
-            .filter(|(g, _)| !app.ui.window_views.contains_key(&g.id))
-            .find(|(g, _)| g.shown.or_else(|| g.documents.first().copied()).and_then(|d| super::tabs::document_index(app, d)) == Some(idx))
-            .map(|(g, _)| g.id);
-        Self { idx, window }
+        let Some(front) = super::document_windows::front_key(app, idx) else { return main };
+        let window = app.ui.document_windows.floating.iter().find(|(g, _)| g.shown.or_else(|| g.documents.first().copied()) == Some(front)).map(|(g, _)| g.id);
+        Self { window, ..main }
     }
 
     /// Whether this canvas shows document `idx`'s own view ([`primary`](Self::primary)).

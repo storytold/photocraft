@@ -11,6 +11,7 @@ use photocraft_geom::Size;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::state::ViewKey;
 
 /// An app with Open Documents as Tabs on (the default) and a document per name in `names`, the last one active, that
 /// opens any file as a small RGB document.
@@ -38,11 +39,11 @@ fn active(app: &PhotocraftApp) -> DocId {
 
 /// The floating window holding `doc`, when one does.
 fn window_of(app: &PhotocraftApp, doc: DocId) -> Option<u64> {
-    app.ui.document_windows.floating.iter().find(|(group, _)| group.documents.contains(&doc)).map(|(group, _)| group.id)
+    app.ui.document_windows.floating.iter().find(|(group, _)| group.documents.contains(&ViewKey::first(doc))).map(|(group, _)| group.id)
 }
 
 fn docked(app: &PhotocraftApp) -> Vec<DocId> {
-    app.ui.document_windows.docked.iter().flat_map(|group| group.documents.iter().copied()).collect()
+    app.ui.document_windows.docked.iter().flat_map(|group| group.documents.iter().map(|key| key.doc)).collect()
 }
 
 /// A way to open a document.
@@ -75,7 +76,7 @@ fn new_documents_join_the_active_floating_window_as_tabs() {
         assert_ne!(new, before, "{how} makes the new document active");
         assert_eq!(window_of(&app, new), Some(window), "{how}: the new document is a tab of the active window");
         let group = &app.ui.document_windows.floating.iter().find(|(group, _)| group.id == window).expect("the window stays").0;
-        assert_eq!(group.shown, Some(new), "{how}: the window shows the new tab");
+        assert_eq!(group.shown, Some(ViewKey::first(new)), "{how}: the window shows the new tab");
         assert!(docked(&app).is_empty(), "{how}: nothing lands in the docked area behind the windows");
         assert_eq!(app.ui.document_windows.floating.len(), windows, "{how}: no window opens or closes");
     }
@@ -121,7 +122,7 @@ fn the_joined_window_shows_a_tab_row_whose_tabs_switch_documents() {
     let state = h.state();
     let before = state.session.documents().iter().find(|st| st.doc.name.starts_with("Before")).expect("Before is open").doc.id;
     assert_eq!(active(state), before, "picking a tab activates its document");
-    assert_eq!(state.ui.document_windows.floating[0].0.shown, Some(before), "and the window shows it");
+    assert_eq!(state.ui.document_windows.floating[0].0.shown, Some(ViewKey::first(before)), "and the window shows it");
 }
 
 /// A stand-in for the window system: the floating window's pass runs on the harness's context with its own input and
@@ -221,7 +222,7 @@ fn docking_a_window_of_tabs_while_one_of_its_tabs_closes_fronts_the_shown_docume
         }
         app.sync_views();
         let ids: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
-        assert!(app.ui.document_windows.float(&ids[0], window_rect()).is_some(), "Closing floats");
+        assert!(app.ui.document_windows.float(&ViewKey::first(ids[0]), window_rect()).is_some(), "Closing floats");
         crate::canvas::document_windows::join_active_window(&mut app, ids[0], &[ids[1]]);
         app.session.set_active(1);
         app

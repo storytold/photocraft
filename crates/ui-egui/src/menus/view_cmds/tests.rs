@@ -346,13 +346,15 @@ fn arrange_layouts_floating_windows_and_matching() {
     }
     menu(&mut app, &ctx, "window.arrange.consolidateAllToTabs", json!({})).unwrap();
     assert!(app.ui.document_windows.floating.is_empty());
+    let active = app.session.active_index().unwrap();
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    assert_eq!(app.ui.document_windows.floating.len(), 1);
-    // The new window starts on its own copy of the document's view, which Match All then takes too.
-    app.ui.views[2].zoom = 5.0;
+    // The second view is a tab beside the first (#16893), and Match All matches the view no tab shows now too.
+    assert!(app.ui.document_windows.floating.is_empty());
+    let first = crate::state::ViewKey::first(app.session.documents()[active].doc.id);
+    assert_ne!(crate::canvas::document_windows::front_key(&app, active), Some(first), "the new view is in front");
+    app.ui.views[active].zoom = 5.0;
     menu(&mut app, &ctx, "window.arrange.matchAll", json!({})).unwrap();
-    let window = app.ui.document_windows.floating[0].0.id;
-    assert_eq!(app.ui.window_views[&window].zoom, 5.0);
+    assert_eq!(app.ui.extra_views.get(first).unwrap().zoom, 5.0);
 }
 
 /// Match Zoom clamps the matched zoom to each document's own range: a 10 x 10 document can't go
@@ -373,11 +375,12 @@ fn match_zoom_clamps_to_each_documents_zoom_range() {
     // A window with its own view too, before its first frame (no `doc_size` yet).
     app.session.set_active(0);
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    let window = app.ui.document_windows.floating[0].0.id;
+    let first = crate::state::ViewKey::first(app.session.documents()[0].doc.id);
     app.session.set_active(1);
     app.ui.views[1].zoom = 0.05;
     menu(&mut app, &ctx, "window.arrange.matchZoom", json!({})).unwrap();
-    assert_eq!(app.ui.window_views[&window].zoom, lowest);
+    assert_eq!(app.ui.extra_views.get(first).unwrap().zoom, lowest);
+    assert_eq!(app.ui.views[0].zoom, lowest, "the second view too");
     assert_eq!(app.ui.views[1].zoom, 0.05);
 }
 
@@ -739,7 +742,7 @@ fn float_in_window_takes_a_document_and_position() {
     let r = menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": doc.0, "position": [1950.0, 40.5]})).unwrap();
     let (group, rect) = app.ui.document_windows.floating.last().unwrap();
     assert_eq!(r, json!({"window": group.id}));
-    assert_eq!((group.documents.clone(), rect.min), (vec![doc], egui::pos2(1950.0, 40.5)));
+    assert_eq!((group.documents.clone(), rect.min), (vec![crate::state::ViewKey::first(doc)], egui::pos2(1950.0, 40.5)));
     assert_eq!(app.session.active_index(), Some(1), "the floated document stays active");
     let again = menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": doc.0})).unwrap();
     assert_eq!(again, r, "tearing off the same document reuses its window");
@@ -762,7 +765,7 @@ fn float_in_window_takes_a_document_and_position() {
     app.ui.document_windows.close_window(window);
     let reopened = menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": doc.0})).unwrap();
     assert_ne!(reopened, r, "a closed window can be floated again");
-    assert_eq!(app.ui.document_windows.floating.last().map(|(group, _)| group.documents.clone()), Some(vec![doc]));
+    assert_eq!(app.ui.document_windows.floating.last().map(|(group, _)| group.documents.clone()), Some(vec![crate::state::ViewKey::first(doc)]));
 }
 
 #[test]
@@ -771,7 +774,7 @@ fn float_all_in_windows_gives_each_document_its_own_view() {
     menu(&mut app, &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
     let ids: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
     let floated: Vec<_> = app.ui.document_windows.floating.iter().map(|(group, _)| group.documents.clone()).collect();
-    assert_eq!(floated, ids.iter().map(|id| vec![*id]).collect::<Vec<_>>());
+    assert_eq!(floated, ids.iter().map(|id| vec![crate::state::ViewKey::first(*id)]).collect::<Vec<_>>());
     assert!(app.ui.document_windows.docked.is_empty());
 }
 

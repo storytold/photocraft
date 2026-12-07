@@ -857,8 +857,9 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     crate::slice_ui::drain(app, &mut tools.slice, response);
     retouch::drain(app, &mut tools.retouch, response);
     crate::perspective_crop_ui::drain(app, &mut tools.perspective, response);
-    // The other views follow the canvas `host` the pass ran on: the document's own canvas or a New Window for Document.
-    let source = host.window.map_or(Source::Main(host.idx), Source::Window);
+    // The other views follow the canvas `host` the pass ran on: the main window's canvas or pane showing one view of
+    // the document, or a document window.
+    let source = host.window.map_or(Source::Main { idx: host.idx, view: host.view }, Source::Window);
     if let Some(pan) = response.pan {
         scroll_all_windows::follow(app, source, pan);
     }

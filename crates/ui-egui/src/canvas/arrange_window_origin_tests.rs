@@ -136,11 +136,16 @@ fn new_window_for_document_opens_over_the_document_area() {
     let window = app_window();
     let (mut app, ctx) = desktop(1, Some(window), 1.0);
     let area = area_on_desktop(&app, window);
+    // A docked document's second view is a tab (#16893): no window opens.
     arranged(&mut app, &ctx, "newWindowForDocument", json!({})).expect("a second view opens");
+    assert!(placed(&app).is_empty(), "the second view of a docked document is a tab");
+    // A floating document's second view opens in a window of its own, over the document area.
+    arranged(&mut app, &ctx, "floatInWindow", json!({})).expect("the front view floats");
+    arranged(&mut app, &ctx, "newWindowForDocument", json!({})).expect("a third view opens");
     let windows = placed(&app);
-    assert_eq!(windows.len(), 1, "one new window");
-    assert!((windows[0].min - area.min).length() < 0.5, "the second view opens at the document area's top-left: {windows:?}, the area is {area:?}");
-    assert!(area.contains(windows[0].min), "so it lies over the document area: {windows:?} in {area:?}");
+    assert_eq!(windows.len(), 2, "one new window beside the floating one");
+    assert!((windows[0].min - area.min).length() < 0.5, "the floating view opens at the document area's top-left: {windows:?}, the area is {area:?}");
+    assert!(area.contains(windows[1].min), "and the new one lies over the document area: {windows:?} in {area:?}");
 }
 
 /// The point a torn-off tab was released at is a point of the app window; the window it opens stands on the desktop

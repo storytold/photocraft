@@ -245,16 +245,18 @@ fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 
         return None;
     }
     // The document point under `p` in the view document `d`'s main canvas showed last, rulers' inset included.
-    let doc_point = |d: usize| -> Option<[f64; 2]> {
-        let view = ToolHost::shown_space(app.ctx(), CanvasHost::main(d).canvas_id())?.view;
+    let doc_point = |host: CanvasHost| -> Option<[f64; 2]> {
+        let view = ToolHost::shown_space(app.ctx(), host.canvas_id())?.view;
         let at = view.to_doc(p);
         Some([at.x, at.y])
     };
-    match crate::canvas::arranged_cells(app, app.last_canvas_rect) {
-        Some(cells) => cells.into_iter().find(|(_, r)| r.contains(p)).map(|(d, _)| (d, doc_point(d))),
+    match crate::canvas::document_area::arranged_view_cells(app, app.last_canvas_rect) {
+        Some(cells) => cells.into_iter().find(|(_, _, r)| r.contains(p)).map(|(host, d, _)| (d, doc_point(host))),
+        // The single canvas: the view it shows, which need not be its document's front view (that one may float).
         None => {
-            let d = app.session.active_index()?;
-            Some((d, doc_point(d)))
+            let key = crate::canvas::document_area::single_canvas_key(app)?;
+            let d = crate::canvas::tabs::document_index(app, key.doc)?;
+            Some((d, doc_point(CanvasHost { view: key.view, ..CanvasHost::main(d) })))
         }
     }
 }

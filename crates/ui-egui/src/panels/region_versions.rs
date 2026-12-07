@@ -324,8 +324,8 @@ pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
 pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     let ui = &app.ui;
     let documents: Vec<(u64, u64, bool)> = app.session.documents().iter().map(|st| (st.doc.id.0, st.revision, st.is_dirty())).collect();
-    let views: Vec<_> = ui.views.iter().chain(ui.window_views.values()).map(view_key).collect();
-    let windows = serialized(&(&ui.view, &ui.panels, &ui.windows, &ui.document_windows, &ui.split_at));
+    let views: Vec<_> = ui.views.iter().chain(ui.extra_views.iter().map(|(_, v)| v)).map(view_key).collect();
+    let windows = serialized(&(&ui.view, &ui.panels, &ui.windows, &ui.document_windows, &ui.split_at, &ui.extra_views));
     let tools = serialized(&(
         &ui.brush_tool,
         &ui.cam_transform,

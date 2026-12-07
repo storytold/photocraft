@@ -13,14 +13,16 @@
 
 use craft::ui::canvas::ViewPan;
 
+use super::document_windows::view_mut;
 use crate::PhotocraftApp;
-use crate::state::View;
+use crate::state::{View, ViewKey};
 
-/// The view a Hand drag moves itself: a document's view in the main window, or a document window
-/// (the id of its floating group).
+/// The view a Hand drag moves itself: a view in the main window (its document's index and the view's number:
+/// the main canvas or a pane may show a view that is not its document's front one), or a document window (the id
+/// of its floating group).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
-    Main(usize),
+    Main { idx: usize, view: u32 },
     Window(u64),
 }
 
@@ -55,62 +57,43 @@ pub fn follow(app: &mut PhotocraftApp, source: Source, pan: ViewPan) {
 }
 
 /// Calls `place` once for every shown view except the one `source` shows, with the index of the
-/// document the view shows (`None` when the window's document is not found): the main window's
-/// document or its Arrange tiles, unless Home or an open-file card hides them, and the document
-/// windows unless full screen puts them away. Documents in hidden tabs are left out. Shared by
-/// Scroll All Windows and the Zoom tool's Zoom All Windows (`zoom_all_windows.rs`).
+/// document the view shows (`None` when the view's document is not found): the main window's
+/// view or its Arrange panes, unless Home or an open-file card hides them, and the document
+/// windows unless full screen puts them away. Documents in hidden tabs are left out. Two views of one
+/// document (New Window for Document) are two views here. Shared by Scroll All Windows and the Zoom
+/// tool's Zoom All Windows (`zoom_all_windows.rs`).
 pub(crate) fn each_other_view(app: &mut PhotocraftApp, source: Source, mut place: impl FnMut(Option<usize>, &mut View)) {
-    // The documents whose own view is the source's or has been placed: each is placed once.
-    let mut moved = Vec::new();
-    if let Source::Main(d) = source {
-        moved.push(d);
-    }
+    // The view the gesture moves itself: the one the main window's canvas or pane shows, or the one a window shows.
+    let source = match source {
+        Source::Main { idx, view } => app.session.documents().get(idx).map(|st| ViewKey { doc: st.doc.id, view }),
+        Source::Window(id) => {
+            app.ui.document_windows.floating.iter().find(|(g, _)| g.id == id).and_then(|(g, _)| g.shown.or_else(|| g.documents.first().copied()))
+        }
+    };
+    let mut shown: Vec<ViewKey> = Vec::new();
     if !main_canvas_hidden(app) {
-        // The main window shows the arranged tiles, or else a docked document alone.
-        let shown: Vec<usize> = match crate::canvas::arranged_cells(app, app.last_canvas_rect) {
-            Some(cells) => cells.into_iter().map(|(d, _)| d).collect(),
-            None => super::tabs::main_canvas_document(app).into_iter().collect(),
-        };
-        for d in shown {
-            if !moved.contains(&d)
-                && let Some(v) = app.ui.views.get_mut(d)
-            {
-                moved.push(d);
-                place(Some(d), v);
-            }
+        // The main window shows the arranged panes, or else a docked view alone.
+        match super::document_area::pane_views(app, app.last_canvas_rect) {
+            Some(panes) => shown.extend(panes.into_iter().map(|(key, _, _)| key)),
+            None => shown.extend(super::tabs::main_canvas_key(app)),
         }
     }
-    // Full screen with every document floating shows the active document in the main area and no window.
-    if super::document_windows::full_screen_shows_active(app) {
-        return;
+    // Full screen with every document floating shows the active document in the main area and no window. Otherwise
+    // each floating window draws the view it shows: a document's front view (#11276), which several windows may
+    // share, or another view of it (New Window for Document).
+    if !super::document_windows::full_screen_shows_active(app) {
+        shown.extend(app.ui.document_windows.floating.iter().filter_map(|(g, _)| g.shown.or_else(|| g.documents.first().copied())));
     }
-    // A New Window for Document draws its own view. Any other floating window draws its document's
-    // own view (#11276), moved once however many windows share it, and not when the dragged window
-    // is that view's own.
-    let floating: Vec<(u64, Option<usize>)> = app
-        .ui
-        .document_windows
-        .floating
-        .iter()
-        .map(|(g, _)| (g.id, g.shown.or_else(|| g.documents.first().copied()).and_then(|d| super::tabs::document_index(app, d))))
-        .collect();
-    if let Source::Window(id) = source
-        && !app.ui.window_views.contains_key(&id)
-        && let Some((_, Some(doc))) = floating.iter().find(|(w, _)| *w == id)
-    {
-        moved.push(*doc);
-    }
-    for (id, doc) in floating {
-        if source == Source::Window(id) {
+    // Each view moves once however many canvases show it, and the source's not at all.
+    let mut moved: Vec<ViewKey> = source.into_iter().collect();
+    for key in shown {
+        if moved.contains(&key) {
             continue;
         }
-        if let Some(v) = app.ui.window_views.get_mut(&id) {
+        moved.push(key);
+        let doc = super::tabs::document_index(app, key.doc);
+        if let Some(v) = view_mut(app, key) {
             place(doc, v);
-        } else if let Some(doc) = doc.filter(|d| !moved.contains(d)) {
-            moved.push(doc);
-            if let Some(v) = app.ui.views.get_mut(doc) {
-                place(Some(doc), v);
-            }
         }
     }
 }
@@ -160,32 +143,35 @@ mod tests {
         app.ui.views[2] = view(1.0, [100.0, 50.0], 0.0);
         let id = |i: usize| app.session.documents()[i].doc.id;
         let (d0, d1, d2) = (id(0), id(1), id(2));
-        let group = |id: u64, documents: Vec<photocraft_doc::DocId>, shown| {
+        let group = |id: u64, documents: Vec<ViewKey>, shown| {
             let mut g = DocumentGroup::new(id, documents);
             g.shown = Some(shown);
             g
         };
+        let (d0, d1, d2) = (ViewKey::first(d0), ViewKey::first(d1), ViewKey::first(d2));
+        // A New Window's own view: the document's view number `n`.
+        let own = |doc: ViewKey, n: u32| ViewKey { doc: doc.doc, view: n };
         let area = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0));
         let windows = &mut app.ui.document_windows;
         match layout {
             Layout::Tiles => {
                 windows.docked = vec![group(0, vec![d0], d0), group(1, vec![d1, d2], d1)];
                 windows.arrangement = Some(Arrangement::TwoUpVertical);
-                windows.floating = vec![(group(7, vec![d2], d2), area)];
-                app.ui.window_views.insert(7, view(0.5, [100.0, 50.0], 90.0));
+                windows.floating = vec![(group(7, vec![own(d2, 1)], own(d2, 1)), area)];
+                app.ui.extra_views.insert(own(d2, 1), view(0.5, [100.0, 50.0], 90.0));
             }
             Layout::Tabs => {
                 windows.docked = vec![group(0, vec![d0, d1, d2], d0)];
-                windows.floating = vec![(group(3, vec![d1], d1), area), (group(4, vec![d2], d2), area)];
-                app.ui.window_views.insert(3, view(1.0, [400.0, 300.0], 0.0));
-                app.ui.window_views.insert(4, view(1.0, [100.0, 50.0], 0.0));
+                windows.floating = vec![(group(3, vec![own(d1, 1)], own(d1, 1)), area), (group(4, vec![own(d2, 1)], own(d2, 1)), area)];
+                app.ui.extra_views.insert(own(d1, 1), view(1.0, [400.0, 300.0], 0.0));
+                app.ui.extra_views.insert(own(d2, 1), view(1.0, [100.0, 50.0], 0.0));
             }
             Layout::Floated | Layout::FloatedTwice => {
                 windows.docked = vec![group(0, vec![d1, d2], d1)];
                 windows.floating = vec![(group(5, vec![d0], d0), area)];
                 if matches!(layout, Layout::FloatedTwice) {
-                    windows.floating.push((group(6, vec![d0], d0), area));
-                    app.ui.window_views.insert(6, view(1.0, [200.0, 150.0], 0.0));
+                    windows.floating.push((group(6, vec![own(d0, 1)], own(d0, 1)), area));
+                    app.ui.extra_views.insert(own(d0, 1), view(1.0, [200.0, 150.0], 0.0));
                 }
             }
         }
@@ -196,7 +182,10 @@ mod tests {
     fn center(app: &PhotocraftApp, at: Spot) -> [f32; 2] {
         match at {
             Spot::Doc(d) => app.ui.views[d].center,
-            Spot::Window(id) => app.ui.window_views[&id].center,
+            Spot::Window(id) => {
+                let key = app.ui.document_windows.floating.iter().find(|(g, _)| g.id == id).and_then(|(g, _)| g.shown).unwrap();
+                crate::canvas::document_windows::view_of(app, key).unwrap().center
+            }
         }
     }
 
@@ -222,7 +211,7 @@ mod tests {
                 "a tile's pan moves the other tile and the window by the same document pixels, not the hidden tab",
                 Layout::Tiles,
                 Hidden::No,
-                Source::Main(0),
+                Source::Main { idx: 0, view: 0 },
                 true,
                 [-50.0, 20.0],
                 vec![(Doc(0), [200.0, 150.0]), (Doc(1), [350.0, 320.0]), (Window(7), [50.0, 70.0]), (Doc(2), [100.0, 50.0])],
@@ -249,7 +238,7 @@ mod tests {
                 "the main view's pan moves a floating window's document view",
                 Layout::Floated,
                 Hidden::No,
-                Source::Main(1),
+                Source::Main { idx: 1, view: 0 },
                 true,
                 [-100.0, -90.0],
                 vec![(Doc(0), [100.0, 60.0]), (Doc(1), [400.0, 300.0])],
@@ -285,7 +274,7 @@ mod tests {
                 "a pan without the Scroll All Windows choice moves nothing",
                 Layout::Tiles,
                 Hidden::No,
-                Source::Main(0),
+                Source::Main { idx: 0, view: 0 },
                 false,
                 [-50.0, 20.0],
                 vec![(Doc(1), [400.0, 300.0]), (Window(7), [100.0, 50.0])],

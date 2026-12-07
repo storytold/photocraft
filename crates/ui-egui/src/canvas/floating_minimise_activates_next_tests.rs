@@ -2,6 +2,7 @@
 //! An OS-viewport stand-in reports each floating window's focus and minimised state to the normal window path.
 
 use crate::PhotocraftApp;
+use crate::state::ViewKey;
 use egui::{Pos2, Rect, ViewportId, pos2, vec2};
 use egui_kittest::Harness;
 use serde_json::json;
@@ -89,7 +90,7 @@ impl Desktop {
             for (i, name) in names.iter().enumerate() {
                 if !docked.contains(name) {
                     let id = app.session.documents()[i].doc.id;
-                    app.ui.document_windows.float(&id, Rect::from_min_size(pos2(80.0 + 60.0 * i as f32, 80.0), vec2(400.0, 300.0))).unwrap();
+                    app.ui.document_windows.float(&ViewKey::first(id), Rect::from_min_size(pos2(80.0 + 60.0 * i as f32, 80.0), vec2(400.0, 300.0))).unwrap();
                 }
             }
             app
@@ -215,8 +216,9 @@ fn a_second_view_closed_in_the_same_pass_does_not_keep_the_document_active() {
     let front_id = desktop.h.state().session.documents()[desktop.index("Front")].doc.id;
     let view = desktop.h.state().ui.views[desktop.index("Front")].clone();
     let state = desktop.h.state_mut();
-    let window = state.ui.document_windows.new_window_for(&front_id, Rect::from_min_size(pos2(300.0, 200.0), vec2(400.0, 300.0)));
-    state.ui.window_views.insert(window, view);
+    let key = state.ui.extra_views.mint(front_id);
+    state.ui.document_windows.new_window_for(&key, Rect::from_min_size(pos2(300.0, 200.0), vec2(400.0, 300.0)));
+    state.ui.extra_views.insert(key, view);
     desktop.steps(3);
     let second = desktop.host.borrow().windows.keys().copied().find(|id| !before.contains(id)).expect("the second view's OS window");
     desktop.focus(Some("Behind"));
