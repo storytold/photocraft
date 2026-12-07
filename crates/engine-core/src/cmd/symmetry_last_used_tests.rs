@@ -111,3 +111,23 @@ fn a_path_symmetry_whose_path_is_deleted_has_nothing_to_bring_back() {
     assert!(s.execute(LAST_USED, json!({})).is_err());
     assert!(symmetry(&s).is_none());
 }
+
+#[test]
+fn the_remembered_path_symmetry_follows_rename_path_and_save_path() {
+    let mut s = session();
+    s.execute("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"knots": [[100, 50], [150, 50], [200, 100]]}]}})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+    s.execute("path.rename", json!({"name": "Path 1", "to": "Axis"})).unwrap();
+    assert!(s.is_enabled(LAST_USED), "the renamed path is still there");
+    s.execute(LAST_USED, json!({})).unwrap();
+    assert_eq!(symmetry(&s).as_ref().and_then(PaintingSymmetry::path_source), Some("Axis"));
+
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"knots": [[10, 10], [10, 200]]}]}})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+    s.execute("path.rename", json!({"name": "work", "to": "Saved"})).unwrap();
+    assert!(s.is_enabled(LAST_USED), "Save Path keeps the Work Path as a named path");
+    s.execute("path.delete", json!({"name": "Saved"})).unwrap();
+    assert!(!s.is_enabled(LAST_USED), "grey once the saved path is deleted");
+}

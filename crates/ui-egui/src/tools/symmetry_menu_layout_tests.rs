@@ -100,3 +100,13 @@ fn last_used_follows_off_and_brings_the_symmetry_back_from_the_menu() {
     h.run_steps(4);
     assert_eq!(h.state().session.active().unwrap().symmetry, before, "back where it was");
 }
+
+#[test]
+fn a_refused_last_used_keeps_an_open_transform_symmetry() {
+    let mut app = app();
+    app.run("paint.setSymmetry", json!({"mode": "vertical"})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "ui.symmetryTransform", json!({})).unwrap();
+    assert!(app.run("paint.symmetryLastUsed", json!({})).is_err(), "a symmetry is on");
+    assert!(app.ui.symmetry_transform.is_some(), "the session stays open");
+}

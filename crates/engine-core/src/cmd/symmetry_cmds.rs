@@ -274,6 +274,18 @@ fn hide(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"hidden": hidden}))
 }
 
+/// Rename Path or Save Path gave the path `from` ("work" for the Work Path) the name `to`: the
+/// symmetry taken from it, on or remembered for Last Used Symmetry, follows it.
+pub(crate) fn path_renamed(st: &mut DocState, from: &str, to: &str) {
+    for symmetry in [st.symmetry.as_mut(), st.last_symmetry.as_mut()].into_iter().flatten() {
+        if let PaintingSymmetry::Path(axis) = symmetry
+            && axis.source == from
+        {
+            axis.source = to.to_owned();
+        }
+    }
+}
+
 /// Before Delete Path: the history state it starts from and the symmetry in force, when the path
 /// being deleted is the one path symmetry mirrors across. Deleting it leaves symmetry off (#17384).
 pub(crate) fn symmetry_before_path_delete(s: &Session, path: &str) -> Option<(u64, PaintingSymmetry)> {

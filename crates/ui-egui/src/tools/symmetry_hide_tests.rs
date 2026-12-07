@@ -103,3 +103,17 @@ fn each_document_keeps_its_own_hide() {
     app.run("paint.setSymmetry", json!({"mode": "vertical"})).unwrap();
     assert!(shown_guides(&app).is_some(), "the second document shows its axis");
 }
+
+#[test]
+fn hide_leaves_a_floating_selection_floating() {
+    let mut app = app();
+    app.run("paint.setSymmetry", json!({"mode": "vertical"})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.run("select.float", json!({"dx": 5, "dy": 0})).unwrap();
+    assert!(app.session.active().unwrap().floating.is_some(), "a floating piece");
+    let past = history(&app);
+    app.run("paint.symmetryHide", json!({"hidden": true})).unwrap();
+    assert!(app.session.active().unwrap().floating.is_some(), "the piece still floats");
+    assert_eq!(history(&app), past, "no Move state");
+}

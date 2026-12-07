@@ -250,6 +250,8 @@ pub fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rec
     let page = Size::new(f64::from(st.doc.size.width), f64::from(st.doc.size.height));
     let session = app.ui.symmetry_transform.as_ref().filter(|t| app.session.active_index() == Some(t.document)).map(|t| t.session.preview());
     if let Some(mut preview) = session {
+        // An open session shows its axis and handles even while Hide Symmetry is on: the overlay draws the handles the
+        // drag moves. Once it ends, the hidden axis stays hidden.
         SymmetryOverlay::new(words.group.clone(), &preview, page).editing(true).show_at(ui, at);
         let out = SymmetryHandles::new(words.center.clone(), Bind::bound(&mut preview), page).session().show_at(ui, at);
         if let Some(t) = &mut app.ui.symmetry_transform {
