@@ -101,14 +101,18 @@ fn click(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) {
 }
 
 #[test]
-fn command_with_a_polygon_outline_open_keeps_the_lassos_cursor() {
+fn command_with_a_polygon_outline_open_shows_the_lassos_close_cursor() {
     let mover = move_tools_cursor();
     let mut h = harness(Tool::PolygonLasso);
     click(&mut h, 250.0, 200.0);
-    // With the outline open ⌘ does not hand the press to the Move tool (the close cursor is #20370's item).
+    // With the outline open ⌘ does not hand the press to the Move tool: a ⌘-click closes the outline, so the lasso
+    // shows its own cursor with the close badge (#20370).
     let own = cursor_at(&mut h, 300.0, 220.0, Modifiers::NONE);
     let cmd = cursor_at(&mut h, 300.0, 220.0, Modifiers::COMMAND);
-    assert!(cmd.is_some(), "the Polygonal Lasso asks for a cursor");
+    let Some(Cursor::Painted(PaintedCursor::PointerTool { pointer, icon, .. })) = own.clone() else {
+        panic!("the Polygonal Lasso's own cursor is its pointer with its icon, got {own:?}");
+    };
+    let close = Some(Cursor::from(PaintedCursor::pointer_tool_badged(pointer, icon, Some(CursorBadge::Close))));
     assert_ne!(cmd, mover, "⌘ with an outline open: not the Move tool's cursor");
-    assert_eq!(cmd, own, "⌘ with an outline open: the Polygonal Lasso's own cursor");
+    assert_eq!(cmd, close, "⌘ with an outline open: the Polygonal Lasso's close cursor");
 }
