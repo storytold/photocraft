@@ -37,10 +37,14 @@ pub struct DocState {
     /// The channel views undo brings back, by the step they belong to: the ids of the history
     /// states New Channel or Calculations started from and made (#14683), and the view a step left when redo brings it back. View state, not history.
     pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::ChannelView>)>,
-    /// The painting symmetry undo brings back, by the step it belongs to: the ids of the history
-    /// states Delete Path started from and made, when the path deleted was its source (#17384).
-    /// Tool state, not history.
-    pub(crate) undo_symmetry: Vec<(u64, u64, symmetry_cmds::PaintingSymmetry)>,
+    /// The painting symmetry of the history states a step that changed it started from or made:
+    /// Delete Path of the symmetry's source (#17384), New Symmetry Path and Transform Path of the
+    /// symmetry (#17381), a canvas or artboard edit that moved it, and an action's single state.
+    /// Undo, Redo and History panel jumps bring a reached state's back. Tool state, not history.
+    pub(crate) state_symmetry: Vec<symmetry_cmds::StateSymmetry>,
+    /// The history state the latest [`crate::Session::edit`] started from (the current one when it
+    /// coalesced or recorded no state), for [`symmetry_cmds::edit_moved`].
+    pub(crate) edit_from: Option<u64>,
     /// Select › Isolate Layers: the Layers panel lists only these layers (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
@@ -150,6 +154,8 @@ impl DocState {
         // panel's top row can always bring it back (#2966). It is also the History Brush's default
         // source (#12845).
         let first = history_cmds::Snapshot { id: 0, name: doc.name.clone(), doc: doc.clone(), layers: target };
+        // A document whose active symmetry path came with it mirrors across it from the start (#17376).
+        let symmetry = symmetry_cmds::active_in(&doc);
         Self {
             inputs: DocStateInputs { doc, active_layer, selected_layers: active_layer.into_iter().collect() },
             selected_cache: SelectedOrder::default(),
@@ -167,9 +173,10 @@ impl DocState {
             channel_view,
             channel_transform: None,
             undo_channel_views: Vec::new(),
-            undo_symmetry: Vec::new(),
+            state_symmetry: Vec::new(),
+            edit_from: None,
             isolated_layers: Vec::new(),
-            symmetry: None,
+            symmetry,
             fx_collapsed: Vec::new(),
             show_only: None,
             floating: None,
