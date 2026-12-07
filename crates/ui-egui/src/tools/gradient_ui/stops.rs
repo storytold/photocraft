@@ -25,7 +25,7 @@ const SAME: f32 = 1e-6;
 
 fn style_of(style: DocStyle) -> GradientStyle {
     match style {
-        DocStyle::Linear => GradientStyle::Linear,
+        DocStyle::Linear | DocStyle::ShapeBurst => GradientStyle::Linear,
         DocStyle::Radial => GradientStyle::Radial,
         DocStyle::Angle => GradientStyle::Angle,
         DocStyle::Reflected => GradientStyle::Reflected,

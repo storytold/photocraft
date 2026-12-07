@@ -1,6 +1,6 @@
 use craft::behavior::EditEvent;
 use craft::behavior::kurbo::Point;
-use craft::draw::ui::transform::{TransformEdit, TransformRequest};
+use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformRequest};
 
 use super::begin::{fold_made, moves_group, moves_kind, moving_layers, rect_to_quad_affine, take_back_made};
 use super::{
@@ -102,7 +102,9 @@ pub fn commit(app: &mut PhotocraftApp) {
         return;
     }
     if let Some(target) = &t.path {
-        let mut p = target.clone();
+        // Transform Symmetry's box moves the painting symmetry, not a path of the document's (#17381).
+        let symmetry = target.get("symmetry").is_some();
+        let mut p = if symmetry { json!({}) } else { target.clone() };
         match &warp {
             // The box's own frame, so a selection with no area (one anchor) still warps over the box.
             Some(w) => {
@@ -118,7 +120,7 @@ pub fn commit(app: &mut PhotocraftApp) {
                 }
             },
         }
-        if let Err(e) = app.run("path.transform", p) {
+        if let Err(e) = app.run(if symmetry { "paint.transformSymmetry" } else { "path.transform" }, p) {
             keep_open(app, t, preview, e);
         }
         return;
@@ -557,10 +559,23 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
             }
             let now = app.nudge_bundle.now;
             if let Some(t) = app.ui.transform.as_mut() {
+                let preset = on_screen(preset, t.session.state().angle());
                 t.session.apply(TransformEdit::Preset(preset), now);
             }
             Some(Ok(json!({"transform": app.ui.transform})))
         }
+    }
+}
+
+/// A flip mirrors the box as it lies on screen (#19621). With the box's top edge upright (a
+/// quarter turn either way), Flip Vertical mirrors along the box's own X axis and Flip Horizontal
+/// along its Y; other angles flip along the box's own axes as before.
+pub(super) fn on_screen(preset: TransformPreset, angle: f64) -> TransformPreset {
+    let upright = (angle.abs() - 90.0).abs() < 1e-6;
+    match preset {
+        TransformPreset::FlipVertical if upright => TransformPreset::FlipHorizontal,
+        TransformPreset::FlipHorizontal if upright => TransformPreset::FlipVertical,
+        other => other,
     }
 }
 
@@ -585,3 +600,7 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
 #[cfg(test)]
 #[path = "warp_history_name_tests.rs"]
 mod warp_history_name_tests;
+
+#[cfg(test)]
+#[path = "../../transform_flip_after_rotate_tests.rs"]
+mod transform_flip_after_rotate_tests;
