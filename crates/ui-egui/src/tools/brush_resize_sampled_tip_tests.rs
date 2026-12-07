@@ -48,13 +48,18 @@ fn settle(app: &mut PhotocraftApp, host: &WindowHost) {
 
 /// A vertical resize drag from the document point 100,50: `down` screen points in four movements, then released.
 fn drag(app: &mut PhotocraftApp, down: f32) {
+    drag_by(app, 0.0, down);
+}
+
+/// A resize drag from the document point 100,50 by `right`, `down` screen points in four movements, then released.
+fn drag_by(app: &mut PhotocraftApp, right: f32, down: f32) {
     testing::shown(app);
     let host = WindowHost::of(&testing::ctx(app));
     let mut at = testing::to_screen(app, [100.0, 50.0]);
     host.inject_click(egui::ViewportId::ROOT, at, PointerButton::Primary, 1, chord(), true);
     settle(app, &host);
     for _ in 0..4 {
-        at.y += down / 4.0;
+        at += egui::vec2(right / 4.0, down / 4.0);
         host.inject_move(egui::ViewportId::ROOT, at, chord(), 0.0);
         settle(app, &host);
     }
@@ -117,4 +122,21 @@ fn with_brush_opacity_disabled_a_sampled_tip_changes_nothing() {
         drag(&mut a, -100.0);
         assert_eq!(levels(&a), (60, 0), "vary {vary}: up 100 points");
     }
+}
+
+/// A drag that only changes the diameter keeps the exact level: the drag starts from the whole percent the readout
+/// shows, and a diameter-only step must not write that rounded value back (CodeRabbit on #21559). The sampled tip's
+/// opacity, and a round tip's hardness as the neighbour.
+#[test]
+fn a_diameter_only_drag_keeps_the_exact_level() {
+    let mut a = brush(sampled(), 0.473, true);
+    drag_by(&mut a, 40.0, 0.0);
+    assert!(a.session.tools.brush.size > 25.0, "the drag grew the sampled tip");
+    assert_eq!(a.session.tools.brush.opacity, 0.473, "the exact opacity stayed");
+
+    let mut a = brush(json!({"roundness": 1.0}), 1.0, true);
+    a.run("tools.setBrush", json!({"brush": {"hardness": 0.426}})).unwrap();
+    drag_by(&mut a, 40.0, 0.0);
+    assert!(a.session.tools.brush.size > 25.0, "the drag grew the round tip");
+    assert_eq!(a.session.tools.brush.hardness, 0.426, "the exact hardness stayed");
 }

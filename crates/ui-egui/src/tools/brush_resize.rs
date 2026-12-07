@@ -45,6 +45,10 @@ pub(crate) struct PaintResize {
     start_tolerance: Option<f32>,
     /// The exact starting opacity, restored on cancel only if the drag changed it.
     start_opacity: f32,
+    /// The exact starting hardness, and the whole-percent level the drag started from: a step whose level is still the
+    /// start level (a diameter-only movement) keeps the exact value instead of writing the rounded one.
+    start_hardness: f32,
+    start_level: f64,
     opacity_changed: bool,
     /// Whether this drag has set the brush yet: a later step back to the start values then puts them back.
     applied: bool,
@@ -148,6 +152,8 @@ impl PaintResize {
         self.key += 1;
         self.start_tolerance = levels_tolerance(app).then_some(tolerance);
         self.start_opacity = brush.opacity;
+        self.start_hardness = brush.hardness;
+        self.start_level = level;
         self.opacity_changed = false;
         self.applied = false;
         self.hud(app, cx);
@@ -244,17 +250,21 @@ impl PaintResize {
         let size = step.dimensions.diameter.round() as f32;
         // Whole percent, like the readout and the options bar.
         let level = ((step.dimensions.level * 100.0).round() / 100.0) as f32;
+        // The level has not moved off its start (a diameter-only step, or one back to the start): the exact start value
+        // stays, not the whole percent the drag started from.
+        let level_at_start = step.dimensions.level == self.start_level;
         let before = (*app.session.tools.brush).clone();
         let mut after = before.clone();
         after.size = size;
         if vary {
-            after.hardness = level;
+            after.hardness = if level_at_start { self.start_hardness } else { level };
         } else if tolerance {
-            // A cancel puts back the exact Tolerance, which the start level rounded to a whole percent.
-            let start = self.start_tolerance.filter(|_| restore);
+            // A cancel, or a level still at its start, keeps the exact Tolerance, which the start level rounded to a
+            // whole percent.
+            let start = self.start_tolerance.filter(|_| restore || level_at_start);
             app.ui.tool_options.cr_tolerance = start.unwrap_or(level * 100.0);
         } else if !restore && !app.session.prefs().tools.disable_brush_opacity_on_hud {
-            after.opacity = level;
+            after.opacity = if level_at_start { self.start_opacity } else { level };
         }
         if restore && self.opacity_changed {
             after.opacity = self.start_opacity;
