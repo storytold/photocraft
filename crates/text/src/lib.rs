@@ -21,6 +21,9 @@ pub mod area;
 pub mod cjk;
 mod color_glyphs;
 pub mod craft_fonts;
+mod digits;
+#[cfg(test)]
+mod digits_tests;
 mod embolden;
 // The EngineData syntax of type layers is PSD format code: it lives in craft-psd.
 pub use craft_psd::engine_data;

@@ -87,7 +87,6 @@ impl PhotocraftApp {
         if let Some(r) = preset_files_ui::open(self, name, bytes) {
             return r.map(|()| Vec::new());
         }
-        let name = &self.open_name(name);
         // Decoded on a worker: a tab with progress appears now, the document when it's ready
         // (warnings are shown then).
         if self.background_jobs {
@@ -117,8 +116,14 @@ impl PhotocraftApp {
             (imported.document, imported.warnings, imported.initial_view, imported.source_read_only, damaged)
         } else {
             let (doc, warnings) = import(name, bytes, &opts)?;
-            (doc, warnings, None, photocraft_io::affinity::is_affinity(bytes), false)
+            (doc, warnings, None, photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes), false)
         };
+        // Decode under the source name; only a successfully opened template becomes untitled.
+        let opened_name = self.open_name(name);
+        if opened_name != name {
+            doc.name = opened_name.clone();
+        }
+        let name = &opened_name;
         // Preferences › Raw Defaults › Resolution, as the engine's open applies it.
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
         // Edit › Color Settings policies apply on open; Ask When Opening holds the file back
@@ -178,6 +183,7 @@ impl PhotocraftApp {
     /// The document half of [`open_automation_bytes`](Self::open_automation_bytes): no script
     /// events and no Color Settings policy (which may read user-configured profile paths).
     fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> Result<Vec<String>, String> {
+        self.sync_document_snap();
         let import = self.services.import.as_ref().ok_or("no importer configured")?;
         let mut opts = photocraft_engine::jobs::import_options(self.session.prefs());
         opts.psd_high_memory_approved = approved;

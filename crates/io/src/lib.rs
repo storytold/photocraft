@@ -71,6 +71,7 @@ mod pdf_editable;
 mod pdf_import;
 mod pdn;
 pub use pcraft_cache::PcraftExportCache;
+pub mod photoshop_raw;
 pub mod pixels;
 mod psd_appearance;
 pub mod psd_budget;
@@ -100,9 +101,9 @@ use photocraft_doc::{Adjustment, Document, Layer, LayerContent};
 
 pub use adjust_map::ADJUSTMENT_KEYS;
 pub use flat::{
-    DEFAULT_LOSSY_WEBP_QUALITY, FramesImport, apply_file_encoding, document_to_image, document_to_image_with_renderer, export_flat, export_flat_with_renderer,
-    export_png_streamed_with_renderer, export_preview_png_with_renderer, file_encoding, import_gif_frames, import_tiff_page, import_tiff_page_with_options,
-    import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
+    DDS_COMPRESSIONS, DEFAULT_LOSSY_WEBP_QUALITY, FramesImport, apply_file_encoding, dds_compression, document_to_image, document_to_image_with_renderer,
+    export_flat, export_flat_with_renderer, export_png_streamed_with_renderer, export_preview_png_with_renderer, file_encoding, import_gif_frames,
+    import_tiff_page, import_tiff_page_with_options, import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
 };
 pub use initial_view::{NativeImportTarget, NativeInitialView};
 pub use png_steps::PngImport;
@@ -422,6 +423,9 @@ pub struct ExportOptions {
     /// PSD/PSB always keep XMP; `.pcraft` keeps both. Everything by default, as Save As does;
     /// Export As offers None.
     pub xmp: XmpEmbed,
+    /// Leave EXIF out of a flat raster export. Resolution is kept when the encoder can
+    /// store it outside EXIF. Pixel orientation and the ICC profile follow the usual rules.
+    pub strip_exif: bool,
     /// Targa: bits per pixel of an RGB file. `None` writes 32 when the document has an alpha
     /// channel or transparency, else 24; Save As asks, starting at [`tga_default_bits`].
     pub tga_bits: Option<TgaBits>,
@@ -466,6 +470,7 @@ impl Default for ExportOptions {
             tiff_transparency: None,
             preserve_alpha: false,
             xmp: XmpEmbed::All,
+            strip_exif: false,
             tga_bits: None,
             bmp_bits: None,
             image_previews: true,
@@ -1192,7 +1197,57 @@ fn import_stages(
             }
         }
         Route::Svg => svg::import_svg_with_group_depth(name, bytes, opts.max_group_depth),
+        // A `.tx` texture opens as its first MIP level, read-only.
+        Route::Flat if is_tx_texture(name, bytes) => flat::import_tx(name, bytes, opts, ctl),
         Route::Flat => flat::import_flat_with_options(name, bytes, opts, ctl),
+    }
+}
+
+/// Decode Smart Object contents without silently accepting omitted SVG images.
+/// Unlike ordinary Open, these callers cannot present partial SVG contents as a warning.
+pub fn import_smart_object_source(name: &str, bytes: &[u8], max_decoded_pixels: u64) -> Result<ImportResult, IoError> {
+    match try_import_smart_object_svg(name, bytes, max_decoded_pixels)? {
+        Some(imported) => Ok(imported),
+        None => import(name, bytes),
+    }
+}
+
+/// Strictly decode recognized SVG/SVGZ contents, or return `None` without
+/// importing another format. Hosts with stronger generic-source admission can
+/// retain their existing fallback (preview-only rejection, typed budgets, etc.).
+pub fn try_import_smart_object_svg(name: &str, bytes: &[u8], max_decoded_pixels: u64) -> Result<Option<ImportResult>, IoError> {
+    let named_svg = matches!(
+        name.rsplit(['/', '\\']).next().and_then(|base| base.rsplit_once('.')).and_then(|(_, ext)| photocraft_formats::from_extension(ext)),
+        Some(photocraft_formats::Format::Svg | photocraft_formats::Format::Svgz)
+    );
+    if craft_svg::sniff::is_svgz(bytes) {
+        // Only the explicit .af alias precedes SVGZ sniffing in the shared registry;
+        // .afphoto/.afdesign/.afpub are fallback extensions after content detection.
+        // Keep that priority and the existing gzip-XCF transport unchanged.
+        let explicit_affinity = name.as_bytes().last_chunk::<3>().is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".af"));
+        if explicit_affinity || xcf::is_gzipped_xcf(name, bytes) {
+            return Ok(None);
+        }
+        // The gzip header can occur in a non-SVG preamble. A failed speculative
+        // probe only owns the error when the filename also selects SVG.
+        let sniff_limit = 64 * 1024 * 1024; // Match the shared format registry.
+        let limit = if named_svg { svg::MAX_INFLATED_BYTES as usize } else { sniff_limit };
+        let decoded = craft_svg::svgz::inflate(bytes, limit).and_then(|plain| {
+            let text = craft_svg::svgz::decode(&plain)?;
+            // The outer format has already been probed. Inspect the XML root,
+            // as ordinary SVGZ recognition does, without probing for other formats.
+            Ok((svg::is_svg(text.as_bytes()) || named_svg).then_some(plain))
+        });
+        return match decoded {
+            Ok(Some(plain)) => svg::import_inflated_svgz_bounded_images_strict(name, &plain, max_decoded_pixels).map(Some),
+            Err(error) if named_svg => Err(IoError::Svg(error.to_string())),
+            Ok(None) | Err(_) => Ok(None),
+        };
+    }
+    if svg::is_svg(bytes) || (named_svg && is_svg_input(name, bytes)) {
+        svg::import_svg_bounded_images_strict(name, bytes, max_decoded_pixels).map(Some)
+    } else {
+        Ok(None)
     }
 }
 
@@ -1207,7 +1262,13 @@ fn extension(name_or_ext: &str) -> String {
     name_or_ext.rsplit(['.', '/', '\\']).next().unwrap_or(name_or_ext).to_ascii_lowercase()
 }
 
-#[cfg(any(unix, windows))]
+/// Whether `name` and `bytes` are a `.tx` render texture (a TIFF named `.tx`), which opens
+/// read-only (see [`import`]). For open paths that don't get the importer's
+/// [`ImportResult::source_read_only`], such as the app's inline and automation opens.
+pub fn is_tx_texture(name: &str, bytes: &[u8]) -> bool {
+    has_extension(name, "tx") && photocraft_codecs::detect(bytes) == Some(photocraft_codecs::Format::Tiff)
+}
+
 fn has_extension(name: &str, expected: &str) -> bool {
     name.rsplit(['/', '\\']).next().and_then(|name| name.rsplit_once('.')).is_some_and(|(base, ext)| !base.is_empty() && ext.eq_ignore_ascii_case(expected))
 }
@@ -1330,6 +1391,9 @@ fn export_stages_with_renderer(
     renderer: Option<&mut dyn BandRenderer>,
 ) -> Result<EncodedExport, IoError> {
     let ext = extension(name_or_ext);
+    if opts.strip_exif && (ext == photocraft_format::EXTENSION || matches!(ext.as_str(), "ora" | "pdf" | "psd" | "psb")) {
+        return Err(IoError::Unsupported("EXIF removal requires a flat raster output format".into()));
+    }
     if ext == "pdn" {
         return Err(IoError::Unsupported("PDN is import-only; save as .pcraft to preserve all layers and blend modes".into()));
     }
@@ -1354,7 +1418,7 @@ fn export_stages_with_renderer(
     }
     if ext == "pdf" {
         let xmp = if opts.xmp == XmpEmbed::All { doc.metadata.xmp.as_deref() } else { None };
-        let mut res = pdf::export_with(doc, opts.pdf_spot_plates, xmp, ctl)?;
+        let mut res = pdf::export_with_icc(doc, opts.pdf_spot_plates, xmp, opts.encode.embed_icc, ctl)?;
         if let Some(r) = renderer {
             res.warnings.push("PDF export uses CPU compositor; GPU rendering applies to flat formats".into());
             res.warnings.extend(r.drain_diagnostics());
@@ -1390,6 +1454,7 @@ fn export_stages_with_renderer(
             document_path: opts.document_path.clone(),
             read_linked_files: opts.read_linked_files,
             stage_on_scratch_from: Some(psd_export::STAGE_DOCUMENTS_FROM),
+            embed_icc: opts.encode.embed_icc,
             ..Default::default()
         };
         // The preview is rendered first, while only the document is in memory: its full-size
@@ -1424,6 +1489,9 @@ fn export_stages_with_renderer(
         .and_then(photocraft_formats::Format::raster_codec)
         .ok_or_else(|| IoError::UnknownFormat(name_or_ext.to_string()))?;
     if format == photocraft_codecs::Format::Tiff && opts.tiff_layers && tiff_layers::would_write_layers(doc) {
+        if opts.strip_exif {
+            return Err(IoError::Unsupported("EXIF removal requires a flat TIFF output; turn off layers".into()));
+        }
         let mut res = tiff_layers::export_layered(doc, opts, ctl)?;
         if let Some(r) = renderer {
             res.warnings.push("TIFF layered export uses CPU compositor; GPU rendering applies to flat formats".into());

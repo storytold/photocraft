@@ -265,6 +265,7 @@ fn create_renders_and_is_undoable() {
     let mut s = session();
     let r = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hello", "size": 24, "color": "#ff0000"})).unwrap();
     let id = r["layer"].as_u64().unwrap();
+    assert_eq!(r["boundsLTRB"], r["bounds"]);
     let b = r["bounds"].as_array().unwrap();
     assert!(b[0].as_i64().unwrap() >= 9 && b[3].as_i64().unwrap() <= 56, "{b:?}");
     let t = text_layer(&s, id);
