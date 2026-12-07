@@ -61,7 +61,7 @@ fn indexed_live_type_keeps_all_seven_antialias_rows_disabled_and_unchecked() {
     let menu = live_menu(&mut app);
     expect_antialias(&app, &menu, None);
     assert!(available(&app, &menu, FAUX_BOLD));
-    assert!(mode_checked(&app, &menu, "type.orientation.horizontal"));
+    assert!(!mode_checked(&app, &menu, FAUX_BOLD));
     let revision = app.session.active().unwrap().revision;
     pick(&mut app, "type.antiAlias.crisp");
     assert_eq!(aa(&app), "smooth");
@@ -70,9 +70,11 @@ fn indexed_live_type_keeps_all_seven_antialias_rows_disabled_and_unchecked() {
     assert!(app.ui.text_edit.is_some());
 
     live_menu(&mut app);
-    pick(&mut app, "type.orientation.vertical");
+    pick(&mut app, FAUX_BOLD);
     let menu = live_menu(&mut app);
-    assert!(mode_checked(&app, &menu, "type.orientation.vertical"), "an unrelated live type row still works");
+    assert!(mode_checked(&app, &menu, FAUX_BOLD), "an unrelated live type row still works");
+    let text = crate::type_tool::target_text(&app).expect("type target");
+    assert!(text.char_runs().iter().any(|run| run.style.faux_bold), "Faux Bold applies to the live text");
     expect_antialias(&app, &menu, None);
 }
 
