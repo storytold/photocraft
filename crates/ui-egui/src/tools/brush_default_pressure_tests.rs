@@ -124,6 +124,8 @@ fn w50(pressure: Option<f32>) -> usize {
     invoke(&mut app, "tool.reset", json!({}));
     app.run("tools.setBrush", json!({"brush": {"size": 41, "hardness": 0.0, "smoothing": {"amount": 0.0}}})).unwrap();
     if let Some(pressure) = pressure {
+        // A pen reading even at full pressure: the test helper feeds a mouse at 1.0 otherwise.
+        app.stylus.feed.set(Some(crate::stylus::PenSample { pressure, ..Default::default() }));
         tool_event(&mut app, ToolEvent::Down { x: 30.0, y: 50.0, pressure }, Modifiers::NONE);
         for x in (40..=170).step_by(10) {
             tool_event(&mut app, ToolEvent::Move { x: f64::from(x), y: 50.0, pressure }, Modifiers::NONE);
