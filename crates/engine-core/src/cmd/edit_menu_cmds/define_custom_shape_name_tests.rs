@@ -139,3 +139,26 @@ fn a_name_blank_after_the_cut_is_refused() {
     let kept = format!("{}X{}", " ".repeat(MAX_SHAPE_NAME - 2), " ".repeat(5));
     assert_eq!(custom_shape_name(&kept), Some(format!("{}X ", " ".repeat(MAX_SHAPE_NAME - 2))));
 }
+
+/// Two shapes of one name survive an export/import round trip: the import keeps them apart, and importing
+/// again replaces each by position instead of adding more or merging them.
+#[test]
+fn an_export_import_round_trip_keeps_two_shapes_of_one_name() {
+    let mut s = with_square(10.0, 20.0);
+    define(&mut s, "TriS").unwrap();
+    set_work_path(&mut s, square(40.0, 50.0));
+    define(&mut s, "TriS").unwrap();
+    let exported = s.execute("edit.presets.exportImportPresets", json!({"action": "export", "kinds": ["customShapes"]})).unwrap();
+    for _ in 0..2 {
+        s.execute("edit.presets.presetManager", json!({"action": "delete", "kind": "customShapes", "index": 0})).unwrap();
+    }
+    assert!(names(&s).is_empty());
+    let import = || json!({"action": "import", "kinds": ["customShapes"], "data": exported["data"].clone()});
+    s.execute("edit.presets.exportImportPresets", import()).unwrap();
+    assert_eq!(names(&s), ["TriS", "TriS"]);
+    assert_eq!(custom_shapes(&s)[0].path, square(10.0, 20.0));
+    assert_eq!(custom_shapes(&s)[1].path, square(40.0, 50.0));
+    s.execute("edit.presets.exportImportPresets", import()).unwrap();
+    assert_eq!(names(&s), ["TriS", "TriS"], "importing again replaces each by position");
+    assert_eq!(custom_shapes(&s)[1].path, square(40.0, 50.0));
+}

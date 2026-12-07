@@ -280,9 +280,24 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 s.brush_presets_changed();
             }
             if want("customShapes") {
+                // Shapes may share a name, so each imported shape replaces a same-named shape of the
+                // library as it was before the import, each of those at most once: the nth "TriS" of
+                // the file replaces the nth "TriS" there, and the rest are added.
+                let before = s.edit_state.custom_shapes.len();
+                let mut replaced = vec![false; before];
                 for c in file.custom_shapes {
-                    match s.edit_state.custom_shapes.iter_mut().find(|x| x.name == c.name) {
-                        Some(x) => *x = c,
+                    let slot = s
+                        .edit_state
+                        .custom_shapes
+                        .iter()
+                        .take(before)
+                        .enumerate()
+                        .position(|(i, x)| x.name == c.name && !replaced.get(i).copied().unwrap_or(true));
+                    match slot.and_then(|i| s.edit_state.custom_shapes.get_mut(i).zip(replaced.get_mut(i))) {
+                        Some((x, done)) => {
+                            *x = c;
+                            *done = true;
+                        }
                         None => s.edit_state.custom_shapes.push(c),
                     }
                     ns += 1;
