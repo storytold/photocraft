@@ -16,37 +16,6 @@ fn instances(doc: &Document, contents_id: SmartContentsId) -> Vec<LayerId> {
     doc.walk().into_iter().filter_map(|(_, _, l)| matches!(&l.content, LayerContent::Smart(sm) if sm.contents_id == contents_id).then_some(l.id)).collect()
 }
 
-// Keep the shared-instance transaction out of the per-command source-builder instantiations.
-fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource) -> Result<Value> {
-    let (parent, contents_id, changed, warnings) = s.edit(label, |doc, _| {
-        let contents_id = smart(doc, id)?.contents_id;
-        let changed = instances(doc, contents_id);
-        let mut warnings = std::collections::BTreeSet::new();
-        for &instance in &changed {
-            let object = smart_mut(doc, instance)?;
-            object.source = new.clone();
-            object.historical_xcf_link_digest = None;
-            object.linked_source_baseline = None;
-            if !keep_psd {
-                object.historical_xcf_sample_order = None;
-            }
-            if !keep_psd {
-                detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
-            }
-            warnings
-                .extend(unapplied_filters(smart(doc, instance)?).into_iter().map(|n| format!("the {n} smart filter is not supported, so it was not applied")));
-            refresh_or_fail(doc, instance)?;
-        }
-        Ok((doc.id, contents_id, changed, warnings))
-    })?;
-    // An old editor must not overwrite newly replaced/relinked contents on close. Keep its
-    // document open, but the next Edit Contents opens the replacement source.
-    s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
-    // Every instance changed, not only `layer`: list them, so a caller doesn't repeat the
-    // command once per copy (#4075).
-    Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
-}
-
 /// Embed Linked: every linked smart object that shares this layer's file path becomes embedded in
 /// one history step (#18182). Copies that share `contents_id` are included because they share the
 /// path; other spellings of the same file are not measured and stay as they are.
