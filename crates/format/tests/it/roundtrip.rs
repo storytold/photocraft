@@ -485,13 +485,24 @@ zip_cases! {
 
 #[test]
 fn directory_bundle_roundtrip_all_modes() {
-    // The directory bundle runs the zip save's `prepare` and object encoding and differs only in the container, which
-    // does not depend on mode or depth: every mode x depth is `zip_cases!` above (#15652).
+    // Every mode and depth uses the rich fixture in the ZIP cases above (#15652).
+    // Use synthetic samples here to exercise the directory manifest and both object stores.
     for (mode, depth) in [(ColorMode::Rgb, SampleType::U8), (ColorMode::Lab, SampleType::F32)] {
-        let doc = rich_doc(mode, depth);
+        let mut doc = Document::new("Directory round trip", photocraft_doc::Size::new(12, 8), mode, depth);
+        doc.icc_profile = Some(blob(1, 500));
+        let mut paint = Layer::raster("Paint", doc.pixel_format());
+        let pixels = paint.surface_mut().unwrap();
+        pixels.write_pixel(2, 3, &[0.25, 0.5, 0.75, 1.0]);
+        pixels.write_pixel(-1, 3, &[1.0, 0.25, 0.5, 0.5]);
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.write_pixel(2, 3, &[0.5]);
+        paint.mask = Some(mask);
+        doc.layers.push(paint);
+
         let dir = temp_dir("dir");
-        PcraftWriter::new().save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
+        let saved = PcraftWriter::new().save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
         assert!(dir.join("manifest.json").is_file());
+        assert!(saved.tiles_written > 1 && saved.blobs_written > 0, "{mode:?} {depth:?}: directory objects were written");
         assert_eq!(load_path(&dir).unwrap(), doc, "{mode:?} {depth:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
