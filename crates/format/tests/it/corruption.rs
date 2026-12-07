@@ -65,6 +65,9 @@ fn older_selected_areas_channels_keep_the_selection_they_loaded() {
         }
     }
     assert_eq!(loaded.quick_mask, doc.quick_mask, "the Quick Mask keeps storing selection strength");
+    for (was, now) in doc.channels.iter().zip(&loaded.channels) {
+        assert_eq!(was.surface.tiles().count(), now.surface.tiles().count(), "{}: no tiles added for empty canvas", was.name);
+    }
 }
 
 #[test]

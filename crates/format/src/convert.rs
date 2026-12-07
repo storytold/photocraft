@@ -244,20 +244,12 @@ fn channel_m(c: &AlphaChannel, sink: &mut dyn Sink, shown_gray: bool) -> Channel
 }
 
 /// A Selected Areas alpha saved before #17641 holds selection strength; it now stores the gray it
-/// shows, so invert it to keep the selection it loads. Row bands bound the scratch memory.
-fn shown_gray_from_legacy(ch: &mut AlphaChannel, size: photocraft_geom::Size) -> Result<()> {
-    if ch.spot.is_some() || ch.indicates != photocraft_doc::ColorIndicates::SelectedAreas {
-        return Ok(());
+/// shows, so invert it to keep the selection it loads. Only the default pixel and the stored tiles
+/// change: empty canvas stays unallocated, and tiles past the canvas keep their meaning too.
+fn shown_gray_from_legacy(ch: &mut AlphaChannel) {
+    if ch.spot.is_none() && ch.indicates == photocraft_doc::ColorIndicates::SelectedAreas {
+        ch.surface.map_color(|v| 1.0 - v);
     }
-    const BAND: u32 = 256;
-    let (w, h) = (i32::try_from(size.width), i32::try_from(size.height));
-    let (Ok(w), Ok(h)) = (w, h) else { return Err(FormatError::corrupt("document size out of range")) };
-    for y in (0..h).step_by(BAND as usize) {
-        let r = photocraft_geom::Rect::new(0, y, w, (y + BAND as i32).min(h));
-        let v: Vec<f32> = ch.surface.read_region(r).into_iter().map(|v| 1.0 - v).collect();
-        ch.surface.try_write_region(r, &v).map_err(|e| FormatError::LimitExceeded(e.to_string()))?;
-    }
-    Ok(())
 }
 
 /// Build native document manifest data, sending durable conversion provenance through the same bounded content sink as
@@ -672,7 +664,7 @@ impl Loader<'_> {
         for c in &m.channels {
             let mut ch = self.channel(c)?;
             if !c.shown_gray {
-                shown_gray_from_legacy(&mut ch, m.size)?;
+                shown_gray_from_legacy(&mut ch);
             }
             channels.push(ch);
         }
