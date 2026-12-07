@@ -696,7 +696,9 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
                         name: sp.name,
                         brush,
                         builtin: false,
-                        group: g.group.clone(),
+                        // A built-in group's old name loads into the renamed group (#17654); the
+                        // next sync writes it under the new name and removes the old file.
+                        group: photocraft_paint::presets::current_group(&g.group).to_string(),
                         folder: sanitize_folder(sp.folder),
                         captures: sp.captures,
                     });

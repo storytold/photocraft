@@ -161,6 +161,33 @@ fn startup_with_many_groups_loads_them_all() {
 }
 
 #[test]
+fn presets_saved_in_an_old_built_in_group_name_load_into_the_renamed_group() {
+    // #17654: "General" became "General Brushes"; an edited built-in or a user preset saved in the
+    // old name must not show up as a second group beside the renamed one.
+    let dir = TempDir::new("renamed-group");
+    let (mut s, _) = session(&dir);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).extend([sampled("Hard Round", "General", tip8(16, 16, 1)), sampled("Mine", "Dry Media", tip8(20, 16, 2))]);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let old_files = dir.files();
+    assert!(old_files.contains(&group_file_name("General")), "{old_files:?}");
+
+    let (mut t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let groups = |s: &Session| user(s).into_iter().map(|p| (p.name, p.group)).collect::<Vec<_>>();
+    assert_eq!(groups(&t), [("Hard Round".to_string(), "General Brushes".to_string()), ("Mine".to_string(), "Dry Media Brushes".to_string())]);
+    assert!(t.tools.presets.iter().all(|p| p.group != "General" && p.group != "Dry Media"), "no group keeps an old name");
+
+    t.brush_presets_changed();
+    t.sync_preset_store();
+    let files = dir.files();
+    assert!(files.contains(&group_file_name("General Brushes")) && !files.contains(&group_file_name("General")), "{files:?}");
+    let (u, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(groups(&u), groups(&t), "the renamed groups survive another restart");
+}
+
+#[test]
 fn reordering_only_built_in_presets_persists() {
     let names = |s: &Session| s.tools.presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
     let dir = TempDir::new("reorder-builtin");

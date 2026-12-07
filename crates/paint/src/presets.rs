@@ -1,8 +1,8 @@
 //! Built-in brush presets (our own designs; sampled tips and textures are generated procedurally).
 //!
-//! Grouped like Photoshop's default Brushes panel folders: General Brushes, Dry Media Brushes, Wet
-//! Media Brushes and Special Effects Brushes. Every preset is plain [`BrushSettings`] data, so it
-//! serialises, journals and can be edited like any user preset.
+//! Grouped like the reference application's default Brushes panel folders: General Brushes, Dry
+//! Media Brushes, Wet Media Brushes and Special Effects Brushes. Every preset is plain
+//! [`BrushSettings`] data, so it serialises, journals and can be edited like any user preset.
 
 use crate::brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MaskMode, Pattern, PatternStyle, PresetCaptures, Scattering, ShapeDynamics,
@@ -12,6 +12,17 @@ use crate::procedural::{bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_ti
 
 /// Preset groups, in panel order (#17654).
 pub const GROUPS: [&str; 4] = ["General Brushes", "Dry Media Brushes", "Wet Media Brushes", "Special Effects Brushes"];
+
+/// The built-in groups' names before #17654 and the names they have now.
+const RENAMED_GROUPS: [(&str, &str); 4] =
+    [("General", "General Brushes"), ("Dry Media", "Dry Media Brushes"), ("Wet Media", "Wet Media Brushes"), ("Special Effects", "Special Effects Brushes")];
+
+/// The group a saved preset or panel state named `group` belongs to now: a built-in group's old
+/// name maps to its new one, so presets and open folders saved before #17654 stay in the renamed
+/// group instead of a second group beside it. Any other name is returned as is.
+pub fn current_group(group: &str) -> &str {
+    RENAMED_GROUPS.iter().find(|(old, _)| *old == group).map_or(group, |(_, new)| new)
+}
 
 fn preset(group: &str, name: &str, brush: BrushSettings) -> BrushPreset {
     BrushPreset {

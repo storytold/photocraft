@@ -37,3 +37,13 @@ fn general_brushes_starts_with_the_eight_soft_hard_pairs() {
     assert!(general.len() > 8, "our other General presets stay after the pairs");
     assert!(find(&v, "Soft Round Pressure Opacity and Flow").is_some());
 }
+
+#[test]
+fn old_group_names_load_into_the_renamed_groups() {
+    for (old, new) in ["General", "Dry Media", "Wet Media", "Special Effects"].into_iter().zip(GROUPS) {
+        assert_eq!(current_group(old), new, "a preset saved in `{old}` joins the renamed group");
+        assert_eq!(current_group(new), new, "the new name stays");
+    }
+    assert_eq!(current_group("Inks"), "Inks", "the user's own groups keep their name");
+    assert_eq!(current_group("general"), "general", "only the exact old name is renamed");
+}
