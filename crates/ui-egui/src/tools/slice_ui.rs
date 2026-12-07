@@ -176,7 +176,7 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     let tool = app.ui.tool;
     let tool_on = is_slice_tool(tool);
     let Some(has_slices) = app.session.active().map(|d| !d.doc.slices.is_empty()) else { return };
-    if !(tool_on || (app.ui.view.shows(app.ui.view.show.slices) && has_slices)) {
+    if !(tool_on || (app.ui.view.shows(app.active_show().slices) && has_slices)) {
         return;
     }
     let items = items(app);

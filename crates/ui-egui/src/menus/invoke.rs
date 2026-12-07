@@ -824,11 +824,15 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             app.set_snap(enabled);
             Some(Ok(json!(enabled)))
         }
-        "view.rulers" | "view.show.grid" | "view.lockGuides" => {
+        "view.show.grid" => {
+            let enabled = !app.active_show().grid;
+            app.set_show_grid(enabled);
+            Some(Ok(json!(enabled)))
+        }
+        "view.rulers" | "view.lockGuides" => {
             let extras = &mut app.ui.extras;
             let slot = match id {
                 "view.rulers" => &mut extras.rulers,
-                "view.show.grid" => &mut extras.grid,
                 _ => &mut extras.lock_guides,
             };
             *slot = !*slot;
@@ -840,17 +844,15 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         }
         // View › Show › Guides masters Canvas Guides and Artboard Guides (#18533).
         "view.show.guides" => {
-            let show = &mut app.ui.view.show;
-            let (canvas, artboard) = (show.canvas_guides, show.artboard_guides);
-            let (next_canvas, next_artboard) = match (canvas, artboard) {
+            app.sync_document_show();
+            let show = app.ui.view.show;
+            let (next_canvas, next_artboard) = match (show.canvas_guides, show.artboard_guides) {
                 (true, true) => (false, false),
                 (false, false) => (true, false),
                 (true, false) => (true, true),
                 (false, true) => (true, false),
             };
-            show.canvas_guides = next_canvas;
-            show.artboard_guides = next_artboard;
-            app.ui.extras.guides = next_canvas || next_artboard;
+            app.set_show_guide_kinds(next_canvas, next_artboard);
             if next_canvas || next_artboard {
                 app.ui.view.extras = true;
             }

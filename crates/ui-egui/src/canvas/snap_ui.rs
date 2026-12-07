@@ -150,22 +150,22 @@ fn pulls_to_equal_gaps(app: &PhotocraftApp, options: &SnapOptions, moving_pixels
 /// View › Snap To and View › Show › Smart Guides.
 pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     let st = &app.ui.view.snap_to;
-    let e = &app.ui.extras;
+    let show = app.document_show(doc);
     let mut o = SnapOptions::default();
     o.on = app.document_snap(doc);
-    o.guides = st.guides && e.guides && app.ui.view.shows(app.ui.view.show.canvas_guides);
-    o.grid = st.grid && e.grid;
+    o.guides = st.guides && show.guides && app.ui.view.shows(show.canvas_guides);
+    o.grid = st.grid && show.grid;
     o.layers = st.layers;
     o.document_bounds = st.document_bounds;
     o.selection = !selection_moves(app, moving_pixels(app).unwrap_or(false));
-    o.smart_guides = app.ui.view.shows(app.ui.view.show.smart_guides);
+    o.smart_guides = app.ui.view.shows(show.smart_guides);
     o
 }
 
 /// Whether the user slices' edges are targets: View › Snap To › Slices while View › Show › Slices
 /// is visible, for a Move-tool drag (#19609). Slices hidden, or another tool, keep today's behaviour.
 fn snaps_to_slices(app: &PhotocraftApp) -> bool {
-    app.ui.view.snap_to.slices && app.ui.view.shows(app.ui.view.show.slices) && moves_as_move_tool(app)
+    app.ui.view.snap_to.slices && app.ui.view.shows(app.active_show().slices) && moves_as_move_tool(app)
 }
 
 /// The edges of the user slices, and the canvas edges (the automatic slices' outer edges) once a

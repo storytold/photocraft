@@ -431,6 +431,7 @@ fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 fn open_extras(app: &mut PhotocraftApp) -> Result<Value, String> {
+    app.sync_document_show();
     let show = serde_json::to_value(app.ui.view.show).unwrap_or_default();
     let mut fields = DialogFields::new();
     let mut params = Vec::new();
@@ -494,6 +495,7 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         CUSTOM_PAR => custom_par(app, params),
         EXTRAS_OPTIONS if no_params(params) => open_extras(app),
         EXTRAS_OPTIONS => {
+            app.sync_document_show();
             let mut show = serde_json::to_value(app.ui.view.show).unwrap_or_default();
             if let (Some(o), Some(p)) = (show.as_object_mut(), params.as_object()) {
                 for (k, v) in p {
@@ -504,6 +506,20 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
                 }
             }
             app.ui.view.show = serde_json::from_value(show.clone()).map_err(|e| e.to_string()).ok()?;
+            if let Some(p) = params.as_object() {
+                if p.contains_key("smart_guides") {
+                    app.ui.document_show.defaults.smart_guides = app.ui.view.show.smart_guides;
+                }
+                if p.contains_key("canvas_guides") {
+                    app.ui.document_show.defaults.canvas_guides = app.ui.view.show.canvas_guides;
+                }
+                if p.contains_key("artboard_guides") {
+                    app.ui.document_show.defaults.artboard_guides = app.ui.view.show.artboard_guides;
+                }
+                if p.contains_key("canvas_guides") || p.contains_key("artboard_guides") {
+                    app.ui.extras.guides = app.ui.view.show.canvas_guides || app.ui.view.show.artboard_guides;
+                }
+            }
             Ok(show)
         }
         _ => return None,
