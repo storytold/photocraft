@@ -1,8 +1,10 @@
 //! Selected native colour components, shared by commands and live painting.
 use std::collections::BTreeSet;
 
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_doc::LayerContent;
 use photocraft_raster::Surface;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{EngineError, Result, Session, channel_cmds::ChannelTarget};
 
@@ -10,46 +12,8 @@ mod tone;
 #[cfg(test)]
 mod tone_dialog_tests;
 
-/// A bounded, cheap-to-copy set of native colour components (never transparency).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ColorChannels(u64);
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Restriction {
-    pub colors: ColorChannels,
-    pub layer: photocraft_doc::LayerId,
-}
-
-impl ColorChannels {
-    pub fn contains(self, index: usize) -> bool {
-        index < 64 && self.0 & (1u64.checked_shl(index as u32).unwrap_or(0)) != 0
-    }
-    pub fn indices(self) -> impl Iterator<Item = usize> {
-        (0..64).filter(move |i| self.contains(*i))
-    }
-    pub fn len(self) -> usize {
-        self.0.count_ones() as usize
-    }
-    pub fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-    pub fn from_indices(indices: impl IntoIterator<Item = usize>, count: usize) -> Result<Self> {
-        let mut bits = 0;
-        for i in indices {
-            if i >= count || i >= 64 {
-                return Err(EngineError::Other("colour channel index is out of range".into()));
-            }
-            bits |= 1u64.checked_shl(i as u32).unwrap_or(0);
-        }
-        if bits == 0 {
-            return Err(EngineError::Other("select at least one colour channel".into()));
-        }
-        Ok(Self(bits))
-    }
-    pub fn params(self) -> Value {
-        json!({"colors": self.indices().collect::<Vec<_>>()})
-    }
-}
+pub use crate::state::ColorChannels;
+pub use crate::state::Restriction;
 
 /// An explicit colour target, checked before command dispatch and allocation.
 pub fn explicit(p: &Value, count: usize) -> Result<Option<ColorChannels>> {
@@ -95,13 +59,23 @@ pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
             return Some("Select an existing pixel layer before rendering into colour channels".into());
         }
         if let Some(layer) = layer
-            && !matches!(layer.content, photocraft_doc::LayerContent::Raster(_))
+            && !matches!(layer.content, LayerContent::Raster(_))
         {
-            return Some("Rasterize the layer before editing colour channels".into());
+            // These Background Eraser targets have command-specific refusals after the
+            // hidden-layer check, matching the canvas alerts.
+            let eraser_target_refusal = id == "paint.backgroundEraser"
+                && matches!(layer.content, LayerContent::Adjustment(_) | LayerContent::Group(_))
+                && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth != SampleType::F32);
+            if !eraser_target_refusal {
+                return Some("Rasterize the layer before editing colour channels".into());
+            }
         }
     }
     if id == "image.adjustments.hdrToning" {
-        return Some("HDR Toning requires the composite channel".into());
+        return s
+            .active()
+            .and_then(|state| crate::adjust_cmds::hdr_toning_mode_refusal(state.doc.mode))
+            .or_else(|| Some("HDR Toning requires the composite channel".into()));
     }
     if crate::channel_cmds::routed(id) && p.get("newLayer").and_then(Value::as_bool) == Some(true) {
         return Some("Creating a new layer requires the composite channel".into());

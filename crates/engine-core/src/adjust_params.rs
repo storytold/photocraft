@@ -12,9 +12,10 @@
 use photocraft_color::ColorMode;
 use photocraft_doc::Adjustment;
 use photocraft_doc::adjust::{CURVE_MAP_LEN, CurvePoint, HueRange, LevelsChannel, ToneSpace, curve_map, curve_map_outputs};
+use photocraft_io::gradient_bake::Method;
 use serde_json::{Map, Value, json};
 
-use crate::{EngineError, Result};
+use crate::{EngineError, Result, ToolState};
 
 /// Hue/Saturation and Black & White colour-range keys (storage order).
 pub const HUE_RANGES: [&str; 6] = ["reds", "yellows", "greens", "cyans", "blues", "magentas"];
@@ -69,6 +70,24 @@ pub fn default_for(kind: &str, mode: ColorMode) -> Result<Adjustment> {
     from_params(kind, &json!({}), None, mode)
 }
 
+/// The persistent pixel swatches used by destructive Gradient Map, even while a mask has its own colors.
+pub fn gradient_map_swatches(tools: &ToolState) -> [[f32; 3]; 2] {
+    let pair = if tools.mask_targeted { tools.other_colors } else { tools.outer_pair().0 };
+    pair.map(|[r, g, b, _]| [r, g, b])
+}
+
+/// The destructive Gradient Map default, stored as a fixed Classic source with Smoothness 100.
+pub fn gradient_map_default_source([foreground, background]: [[f32; 3]; 2]) -> Value {
+    json!({"stops": [[0, hex(foreground)], [1, hex(background)]], "midpoints": [0.5], "smoothness": 1.0, "method": "classic"})
+}
+
+/// Fills an omitted map without overriding explicit stops or an explicit source, including `source: null`.
+pub fn supply_gradient_map_source(params: &mut Value, source: impl FnOnce() -> Value) {
+    if (params.is_object() || params.is_null()) && params.get("source").is_none() && params.get("stops").is_none_or(Value::is_null) {
+        params["source"] = source();
+    }
+}
+
 /// Tone params for a gray plane target: drop RGB, CMYK and Lab component records so only the
 /// composite (or `gray` alias) can affect the plane. Hidden colour curves must stay neutral (#5335).
 pub fn gray_tone_params(p: &Value) -> Value {
@@ -103,8 +122,9 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
                 _ => (0.0, 0.0, false),
             };
             let legacy = r.boolean("legacy", l0)?;
-            let (lo, hi) = if legacy { (-100.0, 100.0) } else { (-50.0, 100.0) };
-            Adjustment::BrightnessContrast { brightness: r.num("brightness", b0, -150.0, 150.0)?, contrast: r.num("contrast", c0, lo, hi)?, legacy }
+            // Use Legacy narrows Brightness to −100..100 and widens Contrast to −100..100.
+            let (b_lo, b_hi, c_lo) = if legacy { (-100.0, 100.0, -100.0) } else { (-150.0, 150.0, -50.0) };
+            Adjustment::BrightnessContrast { brightness: r.num("brightness", b0, b_lo, b_hi)?, contrast: r.num("contrast", c0, c_lo, 100.0)?, legacy }
         }
         "threshold" => {
             let l0 = match base {
@@ -189,26 +209,7 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
                 preserve_luminosity: r.boolean("preserveLuminosity", p0)?,
             }
         }
-        "channelMixer" => {
-            let (mut matrix, mono0) = match base {
-                Some(Adjustment::ChannelMixer { matrix, monochrome }) => (*matrix, *monochrome),
-                _ => ([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], false),
-            };
-            let monochrome = r.boolean("monochrome", mono0)?;
-            if monochrome && !mono0 && p.get("gray").is_none() {
-                // Turning Monochrome on starts from Photoshop's grey mix.
-                matrix[0] = [0.4, 0.4, 0.2, 0.0];
-            }
-            for (i, key) in ["red", "green", "blue"].iter().enumerate() {
-                if let Some(v) = r.numbers(key, 4)? {
-                    matrix[i] = mixer_row(&v);
-                }
-            }
-            if let Some(v) = r.numbers("gray", 4)? {
-                matrix[0] = mixer_row(&v);
-            }
-            Adjustment::ChannelMixer { matrix, monochrome }
-        }
+        "channelMixer" => channel_mixer(&r, p, base, mode)?,
         "gradientMap" => {
             let (stops0, rev0, dither0, source0) = match base {
                 Some(Adjustment::GradientMap { stops, reverse, dither, source }) => (stops.clone(), *reverse, *dither, source.clone()),
@@ -217,20 +218,25 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             // Photoshop's gradient (#8351): unchanged, it keeps the stops already baked from it
             // (a Lab document's bake isn't reproduced from sRGB stops); changed, it is baked again.
             // Plain `stops` (or `"source": null`) replace it.
-            let (stops, source) = match (p.get("source"), p.get("stops")) {
+            let (mut stops, source) = match (p.get("source"), p.get("stops")) {
                 (Some(Value::Null), stops) => (stops.filter(|v| !v.is_null()).map_or(Ok(stops0), |v| gradient_stops(&cmd, v))?, None),
                 (Some(v), _) => {
                     let same = source0.as_ref().is_some_and(|s0| source_params(s0) == *v);
                     if same {
                         (stops0, source0)
                     } else {
-                        let src = gradient_source(&cmd, v)?;
-                        (photocraft_io::gradient_bake::bake_source(&src), Some(src))
+                        let mut src = gradient_source(&cmd, v)?;
+                        let baked = photocraft_io::gradient_bake::bake_source(&src);
+                        if expand_single_stop(&mut src.stops) {
+                            src.midpoints.push(0.5);
+                        }
+                        (baked, Some(src))
                     }
                 }
                 (None, None | Some(Value::Null)) => (stops0, source0),
                 (None, Some(v)) => (gradient_stops(&cmd, v)?, None),
             };
+            expand_single_stop(&mut stops);
             Adjustment::GradientMap { stops, reverse: r.boolean("reverse", rev0)?, dither: r.boolean("dither", dither0)?, source }
         }
         "selectiveColor" => crate::adjust_cmds::selective_from_params(p, base.filter(|b| matches!(b, Adjustment::SelectiveColor { .. })))?,
@@ -327,7 +333,18 @@ pub fn to_params(adj: &Adjustment) -> Value {
         Adjustment::PhotoFilter { color, density, preserve_luminosity } => {
             json!({"color": hex(*color), "density": (density * 1000.0).round() / 10.0, "preserveLuminosity": preserve_luminosity})
         }
-        Adjustment::ChannelMixer { matrix, monochrome } => {
+        Adjustment::ChannelMixer { cmyk: Some(rows), monochrome, .. } => {
+            let row = |r: &[f32; 5]| json!(r.map(|x| (x * 1000.0).round() / 10.0));
+            let mut v = json!({"monochrome": monochrome});
+            for (key, r) in MIXER_INKS.iter().zip(rows) {
+                v[*key] = row(r);
+            }
+            if *monochrome {
+                v["gray"] = row(&rows[0]);
+            }
+            v
+        }
+        Adjustment::ChannelMixer { matrix, monochrome, cmyk: None } => {
             let row = |r: &[f32; 4]| json!(r.map(|x| (x * 1000.0).round() / 10.0));
             let mut v = json!({"red": row(&matrix[0]), "green": row(&matrix[1]), "blue": row(&matrix[2]), "monochrome": monochrome});
             if *monochrome {
@@ -449,12 +466,70 @@ fn merge(mut a: Value, b: Value) -> Value {
     a
 }
 
-/// One Channel Mixer output row: every coefficient and the constant is a whole percentage.
-/// Scripted values round to the nearest whole percent before clamping, as the reference
-/// application measures (0.4 to 0, 0.5 to 1, 50.6 to 51, 300 to 200, #14414); halves round away
-/// from zero, which is what the dialog's own slider pass already does (`f32::round`).
-fn mixer_row(v: &[f32]) -> [f32; 4] {
+/// One Channel Mixer output row (RGB `[r, g, b, constant]` or ink `[c, m, y, k, constant]`):
+/// every coefficient and the constant is a whole percentage. Scripted values round to the nearest
+/// whole percent before clamping, as the reference application measures (0.4 to 0, 0.5 to 1,
+/// 50.6 to 51, 300 to 200, #14414); halves round away from zero, which is what the dialog's own
+/// slider pass already does (`f32::round`).
+fn mixer_row<const N: usize>(v: &[f32]) -> [f32; N] {
     std::array::from_fn(|i| v.get(i).copied().unwrap_or(0.0).round().clamp(-200.0, 200.0) / 100.0)
+}
+
+/// Channel Mixer outputs of a CMYK mixer (each `[cyan, magenta, yellow, black, constant]` %).
+pub const MIXER_INKS: [&str; 4] = ["cyan", "magenta", "yellow", "black"];
+
+/// Why a CMYK Channel Mixer refuses `monochrome: true` (#8047); the UI shows it on the disabled
+/// Monochrome checkbox.
+pub const MONOCHROME_CMYK_UNSUPPORTED: &str = "unsupported: Monochrome is not available for a CMYK Channel Mixer yet (no Photoshop sample to match)";
+
+/// Channel Mixer: RGB outputs (`red`, `green`, `blue`, each `[red, green, blue, constant]` %) or,
+/// in CMYK documents or with CMYK keys, Photoshop's four ink outputs ([`MIXER_INKS`]); `gray` is
+/// the monochrome mix. Monochrome on a CMYK mixer is refused as unsupported
+/// ([`MONOCHROME_CMYK_UNSUPPORTED`]).
+fn channel_mixer(r: &Reader<'_>, p: &Value, base: Option<&Adjustment>, mode: ColorMode) -> Result<Adjustment> {
+    let rgb_identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    let (mut matrix, mono0, cmyk0) = match base {
+        Some(Adjustment::ChannelMixer { matrix, monochrome, cmyk }) => (*matrix, *monochrome, *cmyk),
+        _ => (rgb_identity, false, None),
+    };
+    // Only CMYK keys, a CMYK base or (with neither colour's keys) a CMYK document make CMYK outputs.
+    let base_space = base.filter(|b| matches!(b, Adjustment::ChannelMixer { .. })).map(|_| if cmyk0.is_some() { ToneSpace::Cmyk } else { ToneSpace::Rgb });
+    let cmyk = space_of(r, base_space, mode) == ToneSpace::Cmyk;
+    let monochrome = r.boolean("monochrome", mono0)?;
+    if cmyk {
+        if monochrome {
+            // No Photoshop sample of a monochrome CMYK mixer yet (#8047): its rendering and saved
+            // layout would be guesses. An imported one still renders and saves back verbatim, but
+            // can only be edited by turning Monochrome off.
+            return Err(bad(r.cmd, MONOCHROME_CMYK_UNSUPPORTED));
+        }
+        let mut rows = cmyk0.unwrap_or(photocraft_doc::adjust::CMYK_MIXER_IDENTITY);
+        for (i, key) in MIXER_INKS.iter().enumerate() {
+            if let Some(v) = r.numbers(key, 5)? {
+                rows[i] = mixer_row(&v);
+            }
+        }
+        if let Some(v) = r.numbers("gray", 5)? {
+            rows[0] = mixer_row(&v);
+        }
+        return Ok(Adjustment::ChannelMixer { matrix: if cmyk0.is_some() { matrix } else { rgb_identity }, monochrome, cmyk: Some(rows) });
+    }
+    if cmyk0.is_some() {
+        matrix = rgb_identity;
+    }
+    if monochrome && !mono0 && p.get("gray").is_none() {
+        // Turning Monochrome on starts from Photoshop's grey mix.
+        matrix[0] = [0.4, 0.4, 0.2, 0.0];
+    }
+    for (i, key) in ["red", "green", "blue"].iter().enumerate() {
+        if let Some(v) = r.numbers(key, 4)? {
+            matrix[i] = mixer_row(&v);
+        }
+    }
+    if let Some(v) = r.numbers("gray", 4)? {
+        matrix[0] = mixer_row(&v);
+    }
+    Ok(Adjustment::ChannelMixer { matrix, monochrome, cmyk: None })
 }
 
 fn hue_saturation(r: &Reader<'_>, base: Option<&Adjustment>) -> Result<Adjustment> {
@@ -1181,8 +1256,8 @@ fn levels_obj(c: &LevelsChannel) -> Value {
 
 /// `[[location 0..1, colour], …]` (colour as for `color`), sorted by location.
 fn gradient_stops(cmd: &str, v: &Value) -> Result<Vec<(f32, [f32; 3])>> {
-    let err = || bad(cmd, "`stops` must be an array of 2..=64 [location 0..1, colour] pairs");
-    let a = v.as_array().filter(|a| (2..=64).contains(&a.len())).ok_or_else(err)?;
+    let err = || bad(cmd, "`stops` must be an array of 1..=64 [location 0..1, colour] pairs");
+    let a = v.as_array().filter(|a| (1..=64).contains(&a.len())).ok_or_else(err)?;
     let mut out = Vec::with_capacity(a.len());
     for s in a {
         let (t, c) = match s {
@@ -1198,6 +1273,13 @@ fn gradient_stops(cmd: &str, v: &Value) -> Result<Vec<(f32, [f32; 3])>> {
     Ok(out)
 }
 
+/// Keep a flat ramp editable and writable in formats that require at least two stops.
+fn expand_single_stop(stops: &mut Vec<(f32, [f32; 3])>) -> bool {
+    let [(_, color)] = stops.as_slice() else { return false };
+    *stops = vec![(0.0, *color), (1.0, *color)];
+    true
+}
+
 /// A Gradient Map's Photoshop gradient as params: `{"stops": [[location, "#rrggbb"], …],
 /// "midpoints": [0.05..0.95 per segment], "smoothness": 0..1, "method": name}`.
 pub fn source_params(src: &photocraft_doc::adjust::GradientSource) -> Value {
@@ -1209,8 +1291,35 @@ pub fn source_params(src: &photocraft_doc::adjust::GradientSource) -> Value {
     })
 }
 
-/// [`source_params`] read back, checked: 2..=64 stops (sorted), one midpoint (0.05..0.95) per
-/// segment (default halfway), Smoothness 0..1 (default 0), a known method (default classic).
+/// What an adjustment command has to say about params [`from_params`] takes another way than they
+/// read: a Gradient Map `source.method` that names no method draws Classic, as in the reference
+/// application (#14704), and the command's result says so in `warnings`.
+pub fn warnings(kind: &str, p: &Value) -> Vec<String> {
+    if kind != "gradientMap" {
+        return Vec::new();
+    }
+    let method = p.get("source").and_then(|s| s.get("method")).filter(|m| !m.is_null());
+    method
+        .filter(|m| m.as_str().and_then(Method::from_name).is_none())
+        .map(|m| format!("unknown `source.method` {m}: the gradient uses classic (the methods are classic, perceptual, linear and smooth)"))
+        .into_iter()
+        .collect()
+}
+
+/// An adjustment command's `result` with its [`warnings`], unchanged when there are none.
+pub(crate) fn with_warnings(mut result: Value, warnings: Vec<String>) -> Value {
+    if !warnings.is_empty() {
+        if !result.is_object() {
+            result = json!({});
+        }
+        result["warnings"] = json!(warnings);
+    }
+    result
+}
+
+/// [`source_params`] read back, checked: 1..=64 stops (sorted), one midpoint (0.05..0.95) per
+/// segment (default halfway), Smoothness 0..1 (default 0). Omitted methods use Classic, and so do
+/// unknown ones, which [`warnings`] reports.
 fn gradient_source(cmd: &str, v: &Value) -> Result<photocraft_doc::adjust::GradientSource> {
     let o = v.as_object().ok_or_else(|| bad(cmd, "`source` must be {stops, midpoints?, smoothness?, method?}"))?;
     let stops = gradient_stops(cmd, o.get("stops").ok_or_else(|| bad(cmd, "`source.stops` is missing"))?)?;
@@ -1228,12 +1337,7 @@ fn gradient_source(cmd: &str, v: &Value) -> Result<photocraft_doc::adjust::Gradi
         None | Some(Value::Null) => 0.0,
         Some(s) => s.as_f64().filter(|s| s.is_finite() && (0.0..=1.0).contains(s)).ok_or_else(|| bad(cmd, "`source.smoothness` must be 0..1"))? as f32,
     };
-    let method = match o.get("method").and_then(Value::as_str) {
-        None => "classic".to_string(),
-        Some(m) => photocraft_io::gradient_bake::Method::from_name(m)
-            .map(|m| m.name().to_string())
-            .ok_or_else(|| bad(cmd, "`source.method` must be classic, perceptual, linear or smooth"))?,
-    };
+    let method = o.get("method").and_then(Value::as_str).and_then(Method::from_name).unwrap_or(Method::Classic).name().to_string();
     Ok(photocraft_doc::adjust::GradientSource { stops, midpoints, smoothness, method })
 }
 
@@ -1250,4 +1354,12 @@ pub fn user_keys(p: &Value) -> Map<String, Value> {
 }
 
 #[cfg(test)]
+mod gradient_map_script_params_tests;
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod brightness_contrast_limits_tests;
+
+#[cfg(test)]
+mod gradient_map_default_gradient_tests;

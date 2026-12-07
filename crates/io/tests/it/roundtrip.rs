@@ -727,3 +727,23 @@ fn an_invalidated_frame_stays_removed_after_psd_roundtrip() {
         assert_eq!(reopened.layers[0].children().unwrap().len(), 1);
     }
 }
+
+/// A Shape Burst gradient stroke survives a PSD save and load with its style (#14999).
+#[test]
+fn shape_burst_stroke_gradient_roundtrips() {
+    use photocraft_doc::*;
+    let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+    let gradient = Gradient { style: GradientStyle::ShapeBurst, reverse: true, ..Gradient::default() };
+    d.layers[1].effects.items = vec![Effect::Stroke(StrokeFx {
+        common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        size: 6.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Gradient(gradient),
+        overprint: false,
+    })];
+    let back = roundtrip(&d);
+    let Effect::Stroke(st) = &back.layers[1].effects.items[0] else { panic!("stroke lost") };
+    let FxPaint::Gradient(g) = &st.paint else { panic!("gradient lost") };
+    assert_eq!(g.style, GradientStyle::ShapeBurst);
+    assert!(g.reverse);
+}

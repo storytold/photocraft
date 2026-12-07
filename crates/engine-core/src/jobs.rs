@@ -27,6 +27,7 @@
 //! - While a job runs on a document, commands that would edit that document are disabled with a
 //!   message naming the job (queries and document-independent commands still run).
 
+use crate::color_cmds::ColorExt;
 use std::any::Any;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
@@ -897,11 +898,22 @@ pub fn edit_job<R: Send + 'static>(
     f: impl FnOnce(&mut Document, &mut Option<LayerId>, &JobCtx) -> Result<R> + Send + 'static,
     finish: impl FnOnce(R) -> Value + Send + 'static,
 ) -> Result<Value> {
+    edit_job_then(s, label, f, move |_, r| Ok(finish(r)))
+}
+
+/// [`edit_job`] whose `finish` also gets the session, once the edit is in history (inline or when
+/// the background job is applied): for view state that follows the edit, like the edit target.
+pub fn edit_job_then<R: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    f: impl FnOnce(&mut Document, &mut Option<LayerId>, &JobCtx) -> Result<R> + Send + 'static,
+    finish: impl FnOnce(&mut Session, R) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
     if !s.jobs.threaded() {
         // Inline: exactly `Session::edit`, as before jobs existed.
         let ctx = s.jobs.inline.clone().unwrap_or_default();
         let r = s.edit(label, |doc, active| f(doc, active, &ctx))?;
-        return Ok(finish(r));
+        return finish(s, r);
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (base, active) = (st.doc.clone(), st.active_layer);
@@ -922,7 +934,7 @@ pub fn edit_job<R: Send + 'static>(
                 *active = new_active;
                 Ok(())
             })?;
-            Ok(finish(r))
+            finish(s, r)
         },
     )
 }
@@ -1048,7 +1060,7 @@ pub struct PendingPsdPreflight {
 impl Session {
     /// A recording mode change must not reclassify an in-flight stroke from this take.
     pub(crate) fn tool_stroke_job_running(&self) -> bool {
-        self.jobs.running.iter().any(|job| job.started_in_take == Some(self.actions.take) && crate::actions_record::tool_stroke(&job.command))
+        self.jobs.running.iter().any(|job| job.started_in_take == Some(self.recording.take) && crate::actions_record::tool_stroke(&job.command))
     }
 
     /// Run the heavy part of inline (not background) job commands under `ctx`, so another thread
@@ -1201,7 +1213,7 @@ impl Session {
 
     /// Open a file in the background: read (for a path) and decode on a worker, with progress
     /// (per layer for PSD/PSB) and cancellation, then add the document like
-    /// [`Session::open_document`] (Color Settings policies apply). `name` names the document.
+    /// [`ColorExt::open_document`](crate::color_cmds::ColorExt::open_document) (Color Settings policies apply). `name` names the document.
     /// The job's result is `{document, docId, name, warnings, color}`; on wasm it runs inline.
     /// `document` is the tab index at apply time; resolve `docId` before handling a delayed
     /// completion, since earlier handlers may have moved or closed tabs. When
@@ -1386,7 +1398,7 @@ impl Session {
                     crate::file_cmds::raw_defaults(s, &r.warnings, &mut r.document);
                     let raw = r.warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
                     let damaged = confirm_damage && damaged;
-                    let question = s.color.open_question(&r.document).filter(|_| !raw);
+                    let question = s.color().open_question(&r.document).filter(|_| !raw);
                     if damaged || question.is_some() {
                         let held = s.hold_open(r.document, r.source_read_only);
                         return Ok(json!({"held": held, "name": name_a, "warnings": r.warnings, "color": question, "damaged": damaged}));
@@ -1743,7 +1755,7 @@ impl Session {
         result
     }
 
-    fn dispatch_with_commit(&mut self, id: &str, params: Value, background: bool, live_commit: Option<crate::brush_cmds::LiveCommit>) -> Result<Started> {
+    fn dispatch_with_commit(&mut self, id: &str, params: Value, background: bool, live_commit: Option<crate::state::LiveCommit>) -> Result<Started> {
         let spec = crate::registry::spec(id)?;
         let hooks = crate::registry::hooks();
         // Params are named fields: anything but an object (or null, meaning none) is a caller
@@ -1771,6 +1783,12 @@ impl Session {
             if let Some(v) = before(self, id, spec, &params)? {
                 return Ok(Started::Done(v));
             }
+        }
+        let mut params = params;
+        if id == "image.adjustments.gradientMap" {
+            // Capture once for both execution and its journal entry, including jobs that finish later.
+            use crate::adjust_params::{gradient_map_default_source, gradient_map_swatches, supply_gradient_map_source};
+            supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&self.tools)));
         }
         // Pixel commands follow the Channels panel target unless the caller names one.
         let run_params = self.admit(id, spec, &params)?;
@@ -1800,12 +1818,12 @@ impl Session {
         self.jobs.spawn = background;
         // Commands this one runs on its own behalf journal after this mark (#3067).
         let nested_from = self.journal.len();
-        let pre_selected = if self.actions.recording.is_some() { self.active().map(|st| st.selected_layers().to_vec()) } else { None };
+        let pre_selected = if self.recording.target.is_some() { self.active().map(|st| st.selected_layers().to_vec()) } else { None };
         let mut record_before = crate::actions_record::Before::capture(self);
         // A replayable command is recorded as one step, so recording pauses while it runs: an
         // action it plays (a script step) must not flush the steps it ran so far into the action
         // being recorded, nor move the recording mark past the entries it is about to replace.
-        let recording = if spec.journal && crate::actions_record::replayable(id) { self.actions.recording.take() } else { None };
+        let recording = if spec.journal && crate::actions_record::replayable(id) { self.recording.target.take() } else { None };
         let before = self.active().map(|st| (st.doc.clone(), st.revision));
         let docs_before: Vec<_> = self.docs.iter().map(|st| st.doc.id).collect();
         // Last-resort guard (AGENTS.md, Never crash): a command that panics anyway fails with an
@@ -1815,8 +1833,8 @@ impl Session {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &run_params)))
             .unwrap_or_else(|_| Err(EngineError::Other(format!("`{id}` failed with an internal error (logged); the document is unchanged"))));
         self.live_commit = None;
-        if self.actions.recording.is_none() {
-            self.actions.recording = recording;
+        if self.recording.target.is_none() {
+            self.recording.target = recording;
         }
         self.jobs.spawn = false;
         self.coalesce_request = None;
@@ -1833,7 +1851,6 @@ impl Session {
             self.note_command_damage(id, doc, *revision);
             self.note_pixel_change(doc.id, *revision);
         }
-        let mut params = params;
         if r.is_ok() {
             for rewrite in &hooks.run_params {
                 rewrite(self, id, &mut params);
@@ -1849,8 +1866,8 @@ impl Session {
                 job.command = id.to_string();
                 job.params = params;
                 job.journal = spec.journal;
-                job.started_in_take = self.actions.recording.map(|_| self.actions.take);
-                job.recorded_by = job.started_in_take.filter(|_| self.actions.record_tools || !crate::actions_record::tool_stroke(id));
+                job.started_in_take = self.recording.target.map(|_| self.recording.take);
+                job.recorded_by = job.started_in_take.filter(|_| self.recording.record_tools || !crate::actions_record::tool_stroke(id));
                 job.automation = automation;
                 job.pre_selected = pre_selected.clone();
                 job.before = std::mem::take(&mut record_before);
@@ -1979,6 +1996,13 @@ impl Session {
         for after in &hooks.after_command {
             after(self, id, &params);
         }
+        // A command that left the document as it was (Content-Aware Fill with the whole canvas
+        // selected, #14253) made no step for Edit › Fade to fade.
+        if !before.kept(self) {
+            for after in &hooks.after_edit {
+                after(self, id, &params);
+            }
+        }
         if !journal {
             return;
         }
@@ -1986,7 +2010,7 @@ impl Session {
             self.journal.truncate(from);
         }
         let typed = crate::actions_record::typed_layer(self, id, &params);
-        let params = if self.actions.recording.is_none() { params } else { hooks.recorded(self, id, params, pre_selected) };
+        let params = if self.recording.target.is_none() { params } else { hooks.recorded(self, id, params, pre_selected) };
         let params = crate::actions_record::recorded_params(self, id, params);
         let params = crate::actions_record::portable(self, id, params, before);
         // A step a control client runs while the user records keeps automation's gate.
@@ -2060,7 +2084,7 @@ impl Session {
         } = job;
         // A recording started after the job (#7289) keeps what it has so far, and the job's step
         // goes into the journal past its start, so that recording doesn't get it.
-        let foreign = self.actions.recording.is_some() && *recorded_by != Some(self.actions.take);
+        let foreign = self.recording.target.is_some() && *recorded_by != Some(self.recording.take);
         if foreign {
             for flush in &crate::registry::hooks().flush_recording {
                 flush(self)?;
@@ -2104,15 +2128,15 @@ impl Session {
         // Apply-time hooks can dispatch commands too. Keep the same single-step recording
         // contract as synchronous dispatch without truncating work done while the worker ran.
         let nested_from = self.journal.len();
-        let recording = if *journal && crate::actions_record::replayable(command) { self.actions.recording.take() } else { None };
+        let recording = if *journal && crate::actions_record::replayable(command) { self.recording.target.take() } else { None };
         let applied_from = target.and_then(|i| self.docs.get(i)).map(|st| (st.doc.id, st.revision));
         let r = match apply {
             Some(f) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self, payload)))
                 .unwrap_or_else(|_| Err(EngineError::Other(format!("`{label}` failed with an internal error (logged); the document is unchanged")))),
             None => Err(EngineError::Other("internal error: job applied twice".into())),
         };
-        if self.actions.recording.is_none() {
-            self.actions.recording = recording;
+        if self.recording.target.is_none() {
+            self.recording.target = recording;
         }
         self.coalesce_request = None;
         self.color_restrict = None;
@@ -2128,7 +2152,7 @@ impl Session {
             // polling it now, and only for the recording that owns it: a foreign recording does
             // not get the step.
             self.after_command(command, params.clone(), *journal, *automation && !foreign, Some(nested_from), pre_selected.as_deref(), before);
-            if foreign && let Some((start, _)) = self.actions.recording.as_mut() {
+            if foreign && let Some((start, _)) = self.recording.target.as_mut() {
                 *start = self.journal.len();
             }
         }

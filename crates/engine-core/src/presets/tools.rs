@@ -8,6 +8,8 @@
 //! The Crop tool's options-bar presets (New / Delete Crop Preset…) are tool presets of the
 //! `"crop"` tool, as in Photoshop, so they also show in the Tool Presets panel.
 
+use crate::presets::PresetsExt;
+use crate::presets::presets_changed;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -76,22 +78,46 @@ fn norm(t: &str) -> String {
     t.to_ascii_lowercase().replace([' ', '_', '-'], "").trim_end_matches("tool").to_string()
 }
 
-/// A few starting presets (our own).
+/// The starting presets (our own names and values), for the tools the reference application's
+/// default set covers, in its order. The Brush, Eraser and Clone Stamp have none (#17812). The
+/// Crop preset stores no ratio, so the Crop options bar's saved-preset list stays empty.
 pub fn builtin() -> Vec<ToolPreset> {
     let brush = |size: f32, hardness: f32| json!({"brush": {"size": size, "hardness": hardness}});
+    let options = |o: Value| json!({ "toolOptions": o });
+    let preset = |name: &str, tool: &str, options: Value| ToolPreset { name: name.into(), tool: tool.into(), options };
     vec![
-        ToolPreset { name: "Soft Round 100 px".into(), tool: "brush".into(), options: brush(100.0, 0.0) },
-        ToolPreset { name: "Hard Round 12 px".into(), tool: "brush".into(), options: brush(12.0, 1.0) },
-        ToolPreset { name: "Soft Eraser 60 px".into(), tool: "eraser".into(), options: brush(60.0, 0.0) },
-        ToolPreset { name: "Radial Gradient".into(), tool: "gradient".into(), options: json!({"toolOptions": {"gradient_style": "radial"}}) },
-        ToolPreset { name: "Clone Soft 40 px".into(), tool: "cloneStamp".into(), options: brush(40.0, 0.2) },
+        preset("Healing 30 px", "healing", brush(30.0, 1.0)),
+        preset("Square Selection", "rectMarquee", options(json!({"marquee_style": "fixedRatio", "marquee_width": 1.0, "marquee_height": 1.0}))),
+        preset("Selection 1920 x 1080 px", "rectMarquee", options(json!({"marquee_style": "fixedSize", "marquee_width": 1920.0, "marquee_height": 1080.0}))),
+        preset("Magnetic Lasso Feathered 2 px", "magneticLasso", options(json!({"feather": 2.0}))),
+        preset("Crop Keeping Pixels", "crop", options(json!({"crop": {"deletePixels": false}}))),
+        preset("Fill Exact Color", "paintBucket", options(json!({"tolerance": 0.0, "anti_alias": false}))),
+        preset("Fill All Matching Pixels", "paintBucket", options(json!({"contiguous": false}))),
+        preset("Pen Shape Layer", "pen", options(json!({"vector_mode": "shape"}))),
+        preset("Body Text 12 pt", "type", options(json!({"type_size": 12.0}))),
+        preset("Heading 36 pt", "type", options(json!({"type_size": 36.0}))),
+        preset("Vertical Text 24 pt", "verticalType", options(json!({"type_size": 24.0}))),
+        preset("Rounded Rectangle 16 px", "rectangle", options(json!({"corner_radius": 16.0}))),
+        preset("Ellipse Work Path", "ellipseShape", options(json!({"shape_mode": "path"}))),
+        preset("Hexagon", "polygon", options(json!({"polygon_sides": 6}))),
+        preset("Octagon", "polygon", options(json!({"polygon_sides": 8}))),
+        preset("Arrow 3 px", "line", options(json!({"line_weight": 3.0, "arrow_end": true}))),
+        preset("Line 8 px", "line", options(json!({"line_weight": 8.0}))),
+        preset("Custom Shape Work Path", "customShape", options(json!({"shape_mode": "path"}))),
+        preset("Radial Gradient", "gradient", options(json!({"gradient_style": "radial"}))),
+        preset("Reflected Gradient", "gradient", options(json!({"gradient_style": "reflected"}))),
+        preset("Background Eraser Once 40 px", "backgroundEraser", {
+            let mut o = brush(40.0, 1.0);
+            o["toolOptions"] = json!({"bg_sampling": "once"});
+            o
+        }),
     ]
 }
 
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let filter = str_param(p, "tool").map(norm);
     let items: Vec<Value> = s
-        .presets
+        .presets()
         .tool_presets
         .iter()
         .filter(|t| filter.as_ref().is_none_or(|f| norm(&t.tool) == *f))
@@ -125,6 +151,7 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         "sponge",
         "mixerbrush",
         "colorreplacement",
+        "backgrounderaser",
     ];
     if options.get("brush").is_none() && brushy.contains(&norm(&tool).as_str()) {
         options["brush"] = serde_json::to_value(&*s.tools.brush).unwrap_or(Value::Null);
@@ -133,7 +160,7 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         let f = s.tools.foreground;
         options["foreground"] = json!(f);
     }
-    if s.presets.tool_presets.len() >= MAX_PRESETS {
+    if s.presets().tool_presets.len() >= MAX_PRESETS {
         return Err(bad(CMD, format!("at most {MAX_PRESETS} tool presets can be saved; delete some first")));
     }
     let base = match p.get("name") {
@@ -142,10 +169,10 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(n)) => checked_name(n, CMD)?,
         Some(_) => return Err(bad(CMD, "`name` must be a string")),
     };
-    let groups = [Group::new("", s.presets.tool_presets.clone())];
+    let groups = [Group::new("", s.presets().tool_presets.clone())];
     let name = super::unique_name(&groups, &base);
-    s.presets.tool_presets.push(ToolPreset { name: name.clone(), tool: tool.clone(), options });
-    s.presets_changed();
+    s.presets_mut().tool_presets.push(ToolPreset { name: name.clone(), tool: tool.clone(), options });
+    presets_changed(s);
     Ok(json!({"name": name, "tool": tool}))
 }
 
@@ -153,7 +180,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.select";
     let name = req_str(p, "preset", CMD)?;
     let t = s
-        .presets
+        .presets()
         .tool_presets
         .iter()
         .find(|t| t.name == name)
@@ -186,18 +213,18 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     if action == "rename" {
         checked_name(req_str(p, "name", CMD)?, CMD)?;
     }
-    let mut groups = vec![Group::new("", std::mem::take(&mut s.presets.tool_presets))];
+    let mut groups = vec![Group::new("", std::mem::take(&mut s.presets_mut().tool_presets))];
     let r = edit_groups(&mut groups, &action, p, CMD);
-    s.presets.tool_presets = groups.pop().map(|g| g.items).unwrap_or_default();
+    s.presets_mut().tool_presets = groups.pop().map(|g| g.items).unwrap_or_default();
     let r = r?;
-    s.presets_changed();
+    presets_changed(s);
     Ok(r)
 }
 
 fn reset(s: &mut Session, _: &Value) -> Result<Value> {
-    s.presets.tool_presets = builtin();
-    s.presets_changed();
-    Ok(json!({"presets": s.presets.tool_presets.len()}))
+    s.presets_mut().tool_presets = builtin();
+    presets_changed(s);
+    Ok(json!({"presets": s.presets().tool_presets.len()}))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -254,3 +281,11 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "background_eraser_tool_preset_brush_tests.rs"]
+mod background_eraser_tool_preset_brush_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_default_set_tests.rs"]
+mod tool_presets_default_set_tests;

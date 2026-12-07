@@ -1,4 +1,7 @@
-use super::{BTreeMap, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{BTreeMap, Preferences, Value};
 
 /// Most further keys one command may hold; Photoshop's own defaults use one.
 pub const MAX_ALTERNATES: usize = 8;
@@ -148,6 +151,50 @@ pub const ALTERNATE_SHORTCUTS: &[(&str, &str)] = &[
     ("file.close", "Cmd+F4"),
 ];
 
+/// Use Legacy Undo Shortcuts (#14319): the undo keys of a run started with it on, as the
+/// reference application documents them. ⌘Z toggles Undo/Redo (Toggle Last State), ⌥⌘Z is Step
+/// Backward and ⇧⌘Z Step Forward; Undo and Redo themselves have no key then. `Cmd` is Ctrl off
+/// the Mac, as everywhere.
+pub const LEGACY_UNDO_SHORTCUTS: &[(&str, Option<&str>)] = &[
+    ("edit.undo", None),
+    ("edit.redo", None),
+    ("edit.toggleLastState", Some("Cmd+Z")),
+    ("history.stepBackward", Some("Cmd+Alt+Z")),
+    ("history.stepForward", Some("Cmd+Shift+Z")),
+];
+
+/// The default key of `id` in this run: [`LEGACY_UNDO_SHORTCUTS`] when the run started with Use
+/// Legacy Undo Shortcuts on and `id` is one of them, else `default`.
+pub fn undo_key<'a>(id: &str, default: Option<&'a str>, legacy: bool) -> Option<&'a str> {
+    match LEGACY_UNDO_SHORTCUTS.iter().find(|(c, _)| legacy && *c == id) {
+        Some((_, key)) => *key,
+        None => default,
+    }
+}
+
+/// Use Legacy Channel Shortcuts (#14325): in an RGB document each colour or alpha channel moves
+/// one key lower than with the box off. ⌘1 targets the first colour channel (Red), ⌘2 Green, ⌘3
+/// Blue, ⌘4 the first alpha channel, up to ⌘7 (the ninth slot, the last a key targets). ⌘1 then
+/// no longer zooms to 100% and ⌘2 no longer targets the composite, though the View menu and Edit
+/// › Keyboard Shortcuts still show ⌘1 beside 100% (measured). Dispatch only: the commands keep
+/// their keys everywhere they are shown.
+pub const LEGACY_CHANNEL_SHORTCUTS: &[(&str, &str)] = &[
+    ("Cmd+1", "channel.target.slot3"),
+    ("Cmd+2", "channel.target.slot4"),
+    ("Cmd+3", "channel.target.slot5"),
+    ("Cmd+4", "channel.target.slot6"),
+    ("Cmd+5", "channel.target.slot7"),
+    ("Cmd+6", "channel.target.slot8"),
+    ("Cmd+7", "channel.target.slot9"),
+];
+
+/// Commands whose default ⌘-digit key [`LEGACY_CHANNEL_SHORTCUTS`] takes over in an RGB document:
+/// View › 100% (⌘1), the composite (⌘2) and the channel slots (⌘3…⌘9; ⌘8 and ⌘9 then target
+/// nothing, since slots 10 and 11 have no command).
+pub fn replaced_by_legacy_channel_keys(id: &str) -> bool {
+    id == "view.actualPixels" || id == "channel.target.composite" || id.starts_with("channel.target.slot")
+}
+
 /// A command's default alternate keys ([`ALTERNATE_SHORTCUTS`]).
 pub fn default_alternates(id: &str) -> impl Iterator<Item = &'static str> + '_ {
     ALTERNATE_SHORTCUTS.iter().filter(move |(c, _)| *c == id).map(|(_, sc)| *sc)
@@ -223,4 +270,66 @@ pub fn conflicts<'a>(bindings: impl IntoIterator<Item = (&'a str, &'a str)>) -> 
         }
     }
     by.into_iter().filter(|(_, ids)| ids.len() > 1).collect()
+}
+
+/// Prefix of the persisted shortcut override that plays a named action (`actions.play:<name>`).
+pub const PLAY_SHORTCUT_PREFIX: &str = "actions.play:";
+
+/// Whether a shortcut key plays an action: it belongs to the Actions library, not to a set.
+pub fn is_action_key(key: &str) -> bool {
+    key.starts_with(PLAY_SHORTCUT_PREFIX)
+}
+
+/// A saved set: the overrides of the default bindings, in the shape the preferences keep them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ShortcutSet {
+    /// Command id → main key; "" removes the default key.
+    #[serde(deserialize_with = "super::theme_ids::command_keys")]
+    pub shortcuts: BTreeMap<String, String>,
+    /// Command id → further keys, replacing the defaults.
+    #[serde(deserialize_with = "super::theme_ids::command_keys")]
+    pub alternate_shortcuts: BTreeMap<String, Vec<String>>,
+}
+
+impl ShortcutSet {
+    /// A set of these bindings, without the actions' function keys (they belong to the
+    /// actions, as in an `.atn` file, not to a set).
+    pub fn from_bindings(shortcuts: &BTreeMap<String, String>, alternates: &BTreeMap<String, Vec<String>>) -> Self {
+        let shortcuts = shortcuts.iter().filter(|(id, _)| !is_action_key(id)).map(|(id, k)| (id.clone(), k.clone())).collect();
+        let alternate_shortcuts = alternates.iter().filter(|(id, _)| !is_action_key(id)).map(|(id, k)| (id.clone(), k.clone())).collect();
+        Self { shortcuts, alternate_shortcuts }
+    }
+
+    /// The bindings `p` uses now, without the actions' function keys.
+    pub fn of(p: &Preferences) -> Self {
+        Self::from_bindings(&p.shortcuts, &p.alternate_shortcuts)
+    }
+
+    /// Put this set's bindings in place of `shortcuts` / `alternates`, keeping the actions'
+    /// function keys: switching sets with `useSet` and in the Keyboard Shortcuts dialog.
+    pub fn apply(&self, shortcuts: &mut BTreeMap<String, String>, alternates: &mut BTreeMap<String, Vec<String>>) {
+        shortcuts.retain(|id, _| is_action_key(id));
+        shortcuts.extend(self.shortcuts.iter().filter(|(id, _)| !is_action_key(id)).map(|(id, k)| (id.clone(), k.clone())));
+        alternates.retain(|id, _| is_action_key(id));
+        alternates.extend(self.alternate_shortcuts.iter().filter(|(id, _)| !is_action_key(id)).map(|(id, k)| (id.clone(), k.clone())));
+    }
+
+    /// Use this set's bindings in `p`, keeping the actions' function keys.
+    pub fn load_into(&self, p: &mut Preferences) {
+        self.apply(&mut p.shortcuts, &mut p.alternate_shortcuts);
+    }
+
+    /// Check every key (a set from a call or a hand-edited file must not hold garbage).
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        for (id, k) in &self.shortcuts {
+            if !k.is_empty() && normalize_shortcut(k).is_none() {
+                return Err(format!("`{k}` for `{id}` is not a valid shortcut (e.g. Cmd+Shift+N, F7)"));
+            }
+        }
+        for (id, keys) in &self.alternate_shortcuts {
+            alternate_keys(&json!(keys)).map_err(|e| format!("`{id}`: {e}"))?;
+        }
+        Ok(())
+    }
 }

@@ -2,6 +2,7 @@ use super::*;
 use craft::behavior::{EditEvent, Mixed};
 use craft::keymap::Mods;
 use craft::ui::contract::{MemoKey, ReorderMove};
+use photocraft_engine::presets::PresetsExt;
 use std::sync::Arc;
 
 fn group(name: &str) -> PresetKey {
@@ -62,8 +63,8 @@ fn app() -> Box<PhotocraftApp> {
 }
 
 /// The events that use a preset: Patterns select on a click and fill on a double click or a drop; Styles apply,
-/// Shift adding the effects, and a drop styles the active layer; Gradients select and apply; Shapes pick, place and
-/// place at a drop; Tool Presets apply.
+/// Shift adding the effects, and a drop styles the active layer; Gradients select, rename on a double click (#17724)
+/// and apply on a drop; Shapes pick, place and place at a drop; Tool Presets apply.
 #[test]
 fn each_panel_uses_a_preset_its_own_way() {
     let mut app = app();
@@ -80,10 +81,14 @@ fn each_panel_uses_a_preset_its_own_way() {
         (STYLES, PresetEvent::drop_at(item("s"), at, shift), run("style.presets.apply", json!({"preset": "s"}))),
         (STYLES, PresetEvent::select(group("G"), none), None),
         (GRADIENTS, PresetEvent::select(item("g"), none), run("gradient.presets.select", json!({"preset": "g"}))),
-        (GRADIENTS, PresetEvent::activate(item("g"), none), run("gradient.presets.apply", json!({"preset": "g"}))),
+        (GRADIENTS, PresetEvent::activate(item("g"), none), Some(Act::Rename("g".into()))),
         (GRADIENTS, PresetEvent::drop_at(item("g"), at, none), run("gradient.presets.apply", json!({"preset": "g"}))),
         (SHAPES, PresetEvent::select(item("Star"), none), Some(Act::CustomShapeTool)),
-        (SHAPES, PresetEvent::activate(item("Star"), none), run("shape.presets.place", json!({"preset": "Star", "fill": shape_fill(&app)}))),
+        (
+            SHAPES,
+            PresetEvent::activate(item("Star"), none),
+            run("shape.presets.place", json!({"preset": "Star", "fill": shape_fill(&app), "useAlignedRendering": app.ui.tool_options.align_edges})),
+        ),
         (TOOL_PRESETS, PresetEvent::select(item("T"), none), Some(Act::ToolPreset("T".into()))),
         (TOOL_PRESETS, PresetEvent::activate(item("T"), none), Some(Act::ToolPreset("T".into()))),
         (TOOL_PRESETS, PresetEvent::drop_at(item("T"), at, none), None),
@@ -95,7 +100,7 @@ fn each_panel_uses_a_preset_its_own_way() {
     let drop = canvas_drop_rect(&app).center();
     let c = crate::canvas::document_display::doc_point_at(&app, drop).expect("the drop is on the canvas");
     let side = (48.0_f64 * 0.3).max(8.0);
-    let expected = json!({"preset": "Star", "fill": shape_fill(&app), "rect": [c.x - side / 2.0, c.y - side / 2.0, side, side]});
+    let expected = json!({"preset": "Star", "fill": shape_fill(&app), "useAlignedRendering": app.ui.tool_options.align_edges, "rect": [c.x - side / 2.0, c.y - side / 2.0, side, side]});
     assert_eq!(panel_act(&app, SHAPES, &PresetEvent::drop_at(item("Star"), drop, none)), run("shape.presets.place", expected));
 }
 
@@ -192,7 +197,7 @@ fn pattern_and_style_pictures_follow_a_scratch_read_error_transition() {
 
 /// The flat list of the app's style presets.
 fn styles(app: &PhotocraftApp) -> Vec<StylePreset> {
-    app.session.presets.styles.iter().flat_map(|group| group.items.iter().cloned()).collect()
+    app.session.presets().styles.iter().flat_map(|group| group.items.iter().cloned()).collect()
 }
 
 /// #16221: a style's picture key covers its effect values and the patterns' pixels: a same-named style with as many

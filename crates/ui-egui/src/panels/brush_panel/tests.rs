@@ -558,7 +558,7 @@ fn brushes_panel_events_run_their_commands() {
         (
             "reorder a preset into a folder",
             reorder(preset("A1"), 9, Some(folder("Kit", &["Inks"]))),
-            ("brush.presets.move", json!({"name": "A1", "group": "Kit", "folder": ["Inks"], "index": 1})),
+            ("brush.presets.move", json!({"name": "A1", "group": "Kit", "folder": ["Inks"], "index": 2})),
         ),
         ("reorder a group before another", reorder(folder("Kit", &[]), 0, None), ("brush.presets.moveGroup", json!({"group": "Kit", "before": "Alpha"}))),
         (
@@ -633,6 +633,7 @@ fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
     match shape {
         egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
         egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect_text(s, out)),
+        egui::Shape::PaintChunk(shapes) => shapes.iter().map(|clipped| &clipped.shape).for_each(|s| collect_text(s, out)),
         _ => {}
     }
 }
@@ -721,7 +722,7 @@ fn update_current_brush_button_overwrites_the_picked_preset_in_place() {
     h.run_steps(2);
     let n = h.state().session.tools.presets.len();
     let at = h.state().session.tools.presets.iter().position(|p| p.name == "Chalk").unwrap();
-    h.get_by_role_and_label(egui::accesskit::Role::Switch, "Enable Scattering").click();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Enable Scattering").click();
     h.run_steps(3);
     assert!(h.state().session.tools.brush.scattering.enabled);
     // The update button overwrites the picked preset in place: no new preset, position kept.
