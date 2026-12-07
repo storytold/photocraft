@@ -309,7 +309,6 @@ mod boot {
     fn say(text: &str, reload: bool) {
         let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
         let Some(loading) = document.get_element_by_id("photocraft_loading") else { return };
-        loading.set_text_content(None);
         let line = match document.create_element("p") {
             Ok(line) => line,
             Err(e) => {
@@ -317,6 +316,7 @@ mod boot {
                 return;
             }
         };
+        loading.set_text_content(None);
         line.set_text_content(Some(text));
         if reload && let Ok(link) = document.create_element("a") {
             link.set_text_content(Some("Reload"));
