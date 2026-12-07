@@ -1425,11 +1425,8 @@ fn define_from_selection_with_renderer(
     let sv = sel.map(|sel| crate::allocation::read_region(sel, area, "defining a brush from the selection")).transpose()?;
     // The compositor keeps RGB document encoding; other document models produce
     // the existing RGB numeric view (including the document-profile CMYK conversion).
-    let source = if d.doc.mode == ColorMode::Rgb {
-        crate::color_cmds::document_profile(&d.doc)
-    } else {
-        crate::color_cmds::working_profile(photocraft_color::ColorMode::Rgb)
-    };
+    let source =
+        if d.doc.mode == ColorMode::Rgb { s.color().document_profile(&d.doc) } else { crate::color_cmds::working_profile(photocraft_color::ColorMode::Rgb) };
     // RGB captures use Image > Mode > Grayscale's working space and conversion settings.
     // Other colour models still arrive in the compositor's existing RGB view.
     let (destination, intent, bpc) = if d.doc.mode == ColorMode::Rgb {
@@ -2017,6 +2014,9 @@ mod define_brush_no_selection_tests;
 
 #[cfg(test)]
 mod define_brush_color_density_tests;
+
+#[cfg(test)]
+mod define_brush_untagged_working_rgb_tests;
 
 #[cfg(test)]
 mod define_brush_working_gray_tests;
