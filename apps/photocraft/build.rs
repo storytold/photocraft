@@ -49,11 +49,12 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    // Printing to PDF (winprint's `PdfCreateRenderer`) imports Windows.Data.Pdf.dll, and its
+    // Printing to PDF (winprint's `PdfCreateRenderer`) needs Windows.Data.Pdf.dll, and its
     // printer options (the Print Ticket API) import prntvpt.dll; stripped Windows images (NTLite,
     // some N/LTSC builds) lack them. A load-time import stops the exe from starting at all
     // ("windows.data.pdf.dll was not found", #5884; "prntvpt.dll", #8272), so load them on first
-    // use; the print commands check for them first and report an error instead.
+    // use; the print commands check for them first and report an error instead. winprint now looks
+    // Windows.Data.Pdf.dll up itself; its delay-load stays in case a dependency links it again.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:windows.data.pdf.dll");
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:prntvpt.dll");
