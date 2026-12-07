@@ -91,30 +91,20 @@ pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> photocraft_engine
 /// A Conditional step: test its condition as the engine does, then play the branch it picks
 /// like a Play Action step (inside the same `budget`), so the branch's steps keep their pacing, step
 /// dialogs and Stop messages. The result is the engine command's, with the branch's `paused` or
-/// `stopped`. Malformed params go to the engine command, which refuses them with its own error.
-fn conditional(app: &mut PhotocraftApp, p: &Value, budget: &mut PlaybackBudget) -> Result<Value, String> {
-    let branch = |key: &str| match p.get(key) {
-        None | Some(Value::Null) => Some(None),
-        Some(Value::String(n)) => Some(Some(n.clone()).filter(|n| !n.trim().is_empty())),
-        Some(_) => None,
-    };
-    let (Some(condition), Some(then), Some(otherwise)) = (p.get("if").and_then(Value::as_str), branch("then"), branch("else")) else {
-        return app.session.execute("actions.conditional", p.clone()).map_err(|e| e.to_string());
-    };
-    let Ok(holds) = photocraft_engine::actions_edit_cmds::evaluate(&app.session, condition) else {
-        return app.session.execute("actions.conditional", p.clone()).map_err(|e| e.to_string());
-    };
-    let played = if holds { then } else { otherwise };
-    let mut out = json!({"if": condition, "holds": holds, "played": played});
-    if let Some(name) = played {
-        let r = play_owned(app, &json!({"action": name}), None, &[], budget).map_err(|error| error.to_string())?;
+/// `stopped`. Branch selection and scope validation use the engine's planner.
+fn conditional(app: &mut PhotocraftApp, p: &Value, budget: &mut PlaybackBudget) -> EngineResult<Value> {
+    let (holds, target) = photocraft_engine::actions_edit_cmds::conditional_playback(&app.session, p)?;
+    let mut out = json!({"if": p["if"], "holds": holds, "played": null});
+    if let Some(params) = target {
+        let r = play_owned(app, &params, None, &[], budget)?;
         for key in ["failed", "paused", "stopped"] {
             if let Some(v) = r.get(key) {
                 out[key] = v.clone();
             }
         }
         out["ran"] = r.get("ran").cloned().unwrap_or(json!(0));
-        out["action"] = json!(name);
+        out["action"] = r["action"].clone();
+        out["played"] = r["action"].clone();
     }
     Ok(out)
 }
@@ -170,7 +160,9 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &str, from: usize, id: &str,
 /// Route playback and Record Again to the same settings editor used by the command. A sizing
 /// command opens on `values`; the other editors take theirs from [`open_recorded_editor`].
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
-    if crate::sizing::is_sizing(command) {
+    if command == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_recorded_editor(app, &label_of(command), values)
+    } else if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
     } else if crate::filter_dialog::has_dialog(command)
         || crate::adjust_dialog::has_dialog(command)
@@ -201,6 +193,9 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         // opening the generic step editor over them.
         Err(Some(reason)) => return Err(reason),
         Err(None) => {}
+    }
+    if id == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_recorded_values(&mut values);
     }
     let dialog = open_step_editor(app, id, &values)?;
     if !crate::sizing::is_sizing(id) {
@@ -317,10 +312,10 @@ fn called(app: &mut PhotocraftApp, caller: &str, i: usize, id: &str, value: &Val
 
 /// The `failed` entry of a playback report: step `step` (`id`) failed with `error`, and `result` is
 /// the nested command's own result when it carries detail (a Batch's file outcomes).
-fn failure(step: usize, id: &str, error: &str, result: Option<Value>, path_refused: bool) -> Value {
+fn failure(step: usize, id: &str, error: &str, result: Option<Value>, code: Option<AutomationErrorCode>) -> Value {
     let mut failed = json!({"step": step, "id": id, "error": error});
-    if path_refused {
-        failed["errorCode"] = json!(AutomationErrorCode::PathNotAuthorized);
+    if let Some(code) = code {
+        failed["errorCode"] = json!(code);
     } else if let Some(code) = result.as_ref().and_then(actions_cmds::nested_failure_code) {
         failed["errorCode"] = code;
     }
@@ -435,7 +430,7 @@ struct ShellRunner<'a> {
     ending: Option<Value>,
     /// The nested command's own result, when the step failed because of it.
     detail: Option<Value>,
-    path_refused: bool,
+    failure_code: Option<AutomationErrorCode>,
     /// The wait after the step that returned [`StepOutcome::Wait`].
     wait: Option<Duration>,
 }
@@ -452,7 +447,8 @@ impl ShellRunner<'_> {
         let value = match result {
             Ok(value) => value,
             Err(error) => {
-                self.path_refused = error.automation_code() == AutomationErrorCode::PathNotAuthorized;
+                let code = error.automation_code();
+                self.failure_code = (matches!(id, "actions.play" | "actions.conditional") || code == AutomationErrorCode::PathNotAuthorized).then_some(code);
                 return StepOutcome::Failed(error.to_string());
             }
         };
@@ -490,7 +486,8 @@ impl ActionRunner for ShellRunner<'_> {
         if let Some(gate) = self.app.session.authorize
             && let Err(error) = gate(&step.command, &resolved)
         {
-            self.path_refused = error.automation_code() == AutomationErrorCode::PathNotAuthorized;
+            let code = error.automation_code();
+            self.failure_code = (code == AutomationErrorCode::PathNotAuthorized).then_some(code);
             return Err(error.to_string());
         }
         self.resolved = Some(resolved);
@@ -556,7 +553,7 @@ impl ActionRunner for ShellRunner<'_> {
         let target = app.session.active().map(|d| d.doc.id);
         let result = match id {
             "actions.play" => play_owned(app, &p, None, &[], budget),
-            "actions.conditional" => conditional(app, &p, budget).map_err(EngineError::Other),
+            "actions.conditional" => conditional(app, &p, budget),
             _ if actions_cmds::saves_smart_contents(&app.session, id) => app.session.execute(actions_cmds::SAVE_CONTENTS, json!({})),
             _ if actions_cmds::shell_save_command(id) => {
                 // Write synchronously, so the next step doesn't meet a document locked by a
@@ -630,12 +627,14 @@ fn play_steps(
     if let Some(((name, child_from), rest)) = inner.split_first() {
         let step = from.saturating_sub(1);
         let target = app.session.active().map(|d| d.doc.id);
-        let outcome = match play_owned(app, &json!({"action": name, "from": child_from}), None, rest, budget) {
-            Ok(value) => called(app, &action.name, step, "actions.play", &value, target),
-            Err(error) => Called::Failed(error.to_string(), None),
-        };
+        let outcome = play_owned(app, &json!({"action": name, "from": child_from}), None, rest, budget)
+            .map(|value| called(app, &action.name, step, "actions.play", &value, target));
         match outcome {
-            Called::Done => {
+            Err(error) => {
+                failed = Some(failure(step, "actions.play", &error.to_string(), None, Some(error.automation_code())));
+                ended = true;
+            }
+            Ok(Called::Done) => {
                 ran = 1;
                 // A paced Play waits after the call as after any other step.
                 if let Some(wait) = wait_after(app, &action, step) {
@@ -643,15 +642,15 @@ fn play_steps(
                     ended = true;
                 }
             }
-            Called::Failed(error, result) => {
-                failed = Some(failure(step, "actions.play", &error, result, false));
+            Ok(Called::Failed(error, result)) => {
+                failed = Some(failure(step, "actions.play", &error, result, None));
                 ended = true;
             }
-            Called::Paused(entry) => {
+            Ok(Called::Paused(entry)) => {
                 paused = Some(entry);
                 ended = true;
             }
-            Called::Stopped(entry) => {
+            Ok(Called::Stopped(entry)) => {
                 stopped = Some(entry);
                 ended = true;
             }
@@ -660,18 +659,18 @@ fn play_steps(
     if !ended {
         // The runner borrows the app for the whole play, so the player reads its own copy of the playable list.
         let list = app.session.actions().playable().clone();
-        let mut runner = ShellRunner { app: &mut *app, interactive, resolved: None, ending: None, detail: None, path_refused: false, wait: None };
+        let mut runner = ShellRunner { app: &mut *app, interactive, resolved: None, ending: None, detail: None, failure_code: None, wait: None };
         let report: PlaybackReport = ActionPlayer::play(&list, index, from, &mut runner, budget);
-        let ShellRunner { ending, detail, path_refused, wait, .. } = runner;
+        let ShellRunner { ending, detail, failure_code, wait, .. } = runner;
         ran = ran.saturating_add(report.ran);
         if let Some(f) = report.failed {
-            failed = Some(failure(f.step, &f.command, &f.message, detail, path_refused));
+            failed = Some(failure(f.step, &f.command, &f.message, detail, failure_code));
         } else if let Some(refusal) = &report.refused {
             // A refusal is the whole call's, not one step's: it is reported at the step Play
             // starts at, under the Play label. `playback_plan` pre-refuses a recursion or a 17th
             // level at the calling step (which fails as the call's own step, with that label), so
             // the player's refusal is what a resumed or rebased playback reports.
-            failed = Some(failure(from, "actions.play", &refusal_text(refusal), None, false));
+            failed = Some(failure(from, "actions.play", &refusal_text(refusal), None, None));
         } else if report.waiting {
             if let (Some(at), Some(wait)) = (report.paused_at, wait) {
                 let id = action.steps.get(at).map(|s| s.command.clone()).unwrap_or_default();
@@ -1159,19 +1158,27 @@ pub(crate) fn spelling_change(app: &mut PhotocraftApp, params: Value) -> Result<
 }
 
 /// Check Spelling's Done for the action paused at its step: the action continues when the document
-/// it was playing on is still the active one, and otherwise ends there with the reason in the
-/// status bar. Returns `Ok` when nothing failed.
+/// it was playing on is still the active one and no action of the paused call changed
+/// ([`played_changed`]), and otherwise ends there with the reason in the status bar. Returns `Ok`
+/// when nothing failed.
 pub(crate) fn resume_spelling(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
-    let Some((from, doc)) = app.paused_playbacks.paused.get(&token).map(|p| (p.from, p.doc)) else {
+    let Some((from, doc, changed)) = app.paused_playbacks.paused.get(&token).map(|p| (p.from, p.doc, played_changed(p, &app.session))) else {
         return resume(app, token);
     };
-    if doc.is_none() || doc == app.session.active().map(|d| d.doc.id) {
+    if !changed && (doc.is_none() || doc == app.session.active().map(|d| d.doc.id)) {
         return resume(app, token);
     }
     abandoned(app, token);
-    let error = "the active document changed while Check Spelling was open";
+    let error = if changed { "the paused action changed while Check Spelling was open" } else { "the active document changed while Check Spelling was open" };
     report_play(app, &json!({"failed": {"step": from.saturating_sub(1), "id": "edit.checkSpelling", "error": error}}));
     Err(error.into())
+}
+
+/// Whether an action of the paused call was edited, deleted or replaced by a new one of the same
+/// name since it paused, compared as [`resume`] compares them.
+fn played_changed(paused: &PausedPlayback, session: &photocraft_engine::Session) -> bool {
+    let list = session.actions().list.actions();
+    paused.played.iter().any(|played| list.iter().find(|action| action.name == played.name) != Some(played))
 }
 
 /// A step dialog confirmed (or a paced wait over): continue the playback `token` names after it.
@@ -1316,6 +1323,35 @@ pub fn stopped(app: &mut PhotocraftApp, token: u64) {
 mod tests {
     use super::*;
     use crate::panels::actions::stop_tests::{answer, assert_idle, count, stop_app, stop_prompt};
+
+    #[test]
+    fn conditional_reports_the_same_plan_error_as_direct_play() {
+        let mut app = stop_app(false, false);
+        let branch = json!({"if": "always", "then": "Missing"});
+        let direct = play(&mut app, &json!({"action": "Missing"})).unwrap_err();
+        let error = conditional(&mut app, &branch, &mut PlaybackBudget::new()).unwrap_err();
+        assert_eq!(error.automation_code(), AutomationErrorCode::InvalidParameters);
+        assert_eq!(error.to_string(), direct.to_string());
+
+        let action = Action::new("Conditional", vec![ActionStep::new("actions.conditional", branch)]);
+        app.session.actions_mut().list.push(action).unwrap();
+        let report = play(&mut app, &json!({"action": "Conditional"})).unwrap();
+        assert_eq!(report["failed"]["errorCode"], "invalid_parameters");
+        assert_eq!(report["failed"]["error"], direct.to_string());
+        assert!(report["failed"].get("result").is_none(), "{report}");
+    }
+
+    #[test]
+    fn resuming_a_nested_play_preserves_its_plan_error() {
+        let mut app = stop_app(false, false);
+        let action = Action::new("Caller", vec![ActionStep::new("actions.play", json!({"action": "Missing"}))]);
+        app.session.actions_mut().list.push(action).unwrap();
+        let direct = play(&mut app, &json!({"action": "Missing"})).unwrap_err();
+        let resumed = play_owned(&mut app, &json!({"action": "Caller", "from": 1}), None, &[("Missing".into(), 0)], &mut PlaybackBudget::new()).unwrap();
+        assert_eq!(resumed["failed"], json!({"step": 0, "id": "actions.play", "error": direct.to_string(), "errorCode": "invalid_parameters"}),);
+        assert_eq!(resumed["ran"], 0);
+        assert_idle(&app);
+    }
 
     /// A paused call that already has the longest caller chain refuses one more caller, and a
     /// chain whose caller is gone ends the resumed playback with an error.

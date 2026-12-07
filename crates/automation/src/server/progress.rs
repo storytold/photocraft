@@ -196,15 +196,19 @@ impl PhotocraftMcp {
         step: (usize, usize),
     ) -> Result<Value, AutomationError> {
         // A UI command can start a job without naming it in its reply: the app waits on those.
-        if photocraft_engine::commands::find(&id).is_none() {
-            return client.call("engine.execute", json!({"command": id, "params": params, "wait": true})).await;
+        let app_waits = photocraft_engine::commands::find(&id).is_none();
+        let started = client.call_cancellable("engine.execute", json!({"command": id, "params": params, "wait": app_waits}), waiter.cancelled()).await?;
+        if app_waits {
+            return Ok(started);
         }
-        let started = client.call("engine.execute", json!({"command": id, "params": params, "wait": false})).await?;
         let pending = started.get("pending").and_then(Value::as_bool) == Some(true);
         let Some(job) = started.get("job").and_then(Value::as_u64).filter(|_| pending) else {
             return Ok(started);
         };
         let mut guard = Abandon { target: Target::Bridge(client.clone()), job: Some(JobId(job)) };
+        if waiter.is_cancelled() {
+            return Err(bridge_cancel(client, &mut guard, job, &id).await);
+        }
         let mut delay = Duration::from_millis(10);
         loop {
             // Race the poll against a cancel: an app slow to answer must not hold it until the call times out.

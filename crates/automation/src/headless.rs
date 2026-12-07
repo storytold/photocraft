@@ -321,7 +321,7 @@ impl Headless {
         })
     }
 
-    /// Export each data set of a document as its own flattened file beneath the write root: the
+    /// Export each data set of a document as its own file (a layered PSD unless `format` names another) beneath the write root: the
     /// capability-scoped `file.export.dataSetsAsFiles` (#3216). As in the command, the whole
     /// batch is planned first and colliding names are refused before any file is written; the
     /// directory itself is created before that, so a refused batch can leave it empty behind.
@@ -338,10 +338,24 @@ impl Headless {
                 _ => return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: write authority is absent".into())),
             };
             let mut outputs = workspace.export_sequence(dir)?;
-            let written = photocraft_engine::export_data_sets_with(&this.session, params, |name, bytes| {
+            let report = photocraft_engine::export_data_sets_report_with(&this.session, params, |name, bytes| {
                 outputs.write(name, bytes).map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))
             });
-            exported(dir, written, &mut outputs)
+            // The sets a missing replacement image left out or stopped at, as the command says (#13767).
+            let (written, report) = match report {
+                Ok(report) => (Ok(report.files.clone()), Some(report)),
+                Err(error) => (Err(error), None),
+            };
+            let mut result = exported(dir, written, &mut outputs)?;
+            if let Some(report) = report {
+                let full = report.json(Vec::new());
+                for key in ["warnings", "skipped", "stopped"] {
+                    if let Some(value) = full.get(key) {
+                        result[key] = value.clone();
+                    }
+                }
+            }
+            Ok(result)
         })
     }
 

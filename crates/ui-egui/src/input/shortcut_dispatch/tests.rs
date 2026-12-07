@@ -6,6 +6,7 @@
 use photocraft_engine::actions_cmds::ActionsExt;
 use std::collections::HashSet;
 
+use craft::behavior::{geometry::CropBox, kurbo::Rect};
 use craft::keymap::Chord;
 use craft::ui::runtime::focus;
 use craft::ui::runtime::keys::focus_holds;
@@ -393,6 +394,199 @@ fn every_kind_of_shortcut_dispatches_from_where_focus_usually_is() {
         }
     }
     assert!(failures.is_empty(), "{} shortcut failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn content_aware_scale_explains_background_recovery_options() {
+    for use_selection in [false, true] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+        let mut app = PhotocraftApp::new(session, Default::default());
+        let ctx = egui::Context::default();
+        let id = "edit.contentAwareScale";
+        assert!(app.session.is_enabled(id), "the engine can scale the pixels");
+        assert!(!crate::menus::is_enabled(&app, id), "the Background has no selection");
+        super::dispatch(&mut app, &ctx, id);
+        assert!(app.ui.status.contains("Select > All"), "{}", app.ui.status);
+        assert!(app.ui.status.contains("Layer from Background"), "{}", app.ui.status);
+        assert!(!app.ui.status.contains("current state"), "{}", app.ui.status);
+        assert!(app.ui.status_error);
+        assert!(app.ui.transform.is_none());
+
+        let recover = if use_selection { "select.all" } else { "layer.new.layerFromBackground" };
+        app.run(recover, json!({})).unwrap();
+        assert!(crate::menus::is_enabled(&app, id));
+        super::dispatch(&mut app, &ctx, id);
+        assert!(app.ui.transform.as_ref().is_some_and(|t| t.content_aware.is_some()));
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.is_background(st.active_layer.unwrap()), use_selection);
+    }
+}
+
+#[test]
+fn content_aware_scale_explains_background_and_pending_crop_in_order() {
+    for has_selection in [false, true] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+        if has_selection {
+            session.execute("select.all", json!({})).unwrap();
+        }
+        let mut app = PhotocraftApp::new(session, Default::default());
+        let ctx = egui::Context::default();
+        let id = "edit.contentAwareScale";
+        let conversion = "layer.new.layerFromBackground";
+        app.sync_views();
+        let frame = set_pending_crop(&mut app);
+        let revision = app.session.active().unwrap().revision;
+        assert!(!crate::menus::is_enabled(&app, id));
+        assert!(!crate::menus::is_enabled(&app, conversion), "the pending crop blocks Background conversion too");
+
+        super::dispatch(&mut app, &ctx, id);
+        let expected = if has_selection {
+            "commit or cancel the current crop first"
+        } else {
+            "commit or cancel the current crop, then choose Select > All or Layer > New > Layer from Background"
+        };
+        assert!(app.ui.status.ends_with(expected), "{}", app.ui.status);
+        assert!(app.ui.status_error);
+        assert_eq!(crate::crop_ui::frame(&app).map(|crop| crop.rect), Some(frame));
+        assert_eq!(app.session.active().unwrap().revision, revision);
+        assert!(app.ui.transform.is_none());
+
+        crate::crop_ui::discard(&mut app);
+        assert!(!crate::crop_ui::pending(&app));
+        if !has_selection {
+            assert!(!crate::menus::is_enabled(&app, id), "the Background still needs a selection");
+            super::dispatch(&mut app, &ctx, id);
+            assert!(app.ui.status.contains("Layer from Background"), "{}", app.ui.status);
+            assert!(!app.ui.status.contains("current crop"), "{}", app.ui.status);
+            app.run(conversion, json!({})).unwrap();
+        }
+        assert!(crate::menus::is_enabled(&app, id));
+        super::dispatch(&mut app, &ctx, id);
+        assert!(app.ui.transform.as_ref().is_some_and(|t| t.content_aware.is_some()));
+    }
+}
+
+fn set_pending_crop(app: &mut PhotocraftApp) -> Rect {
+    app.ui.tool = Tool::Crop;
+    crate::canvas::testing::frame(app);
+    let rect = Rect::new(2.0, 2.0, 20.0, 16.0);
+    assert!(app.canvas_tools.crop.tool.crop_to(CropBox::new(rect, 0.0)).is_some());
+    assert!(crate::crop_ui::pending(app));
+    rect
+}
+
+#[test]
+fn content_aware_scale_explains_transform_on_background() {
+    for has_selection in [false, true] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+        if has_selection {
+            session.execute("select.all", json!({})).unwrap();
+        }
+        let mut app = PhotocraftApp::new(session, Default::default());
+        let ctx = egui::Context::default();
+        app.sync_views();
+        crate::transform_tool::begin(&mut app, &ctx).unwrap();
+        let pending = serde_json::to_value(&app.ui.transform).unwrap();
+        let revision = app.session.active().unwrap().revision;
+
+        super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
+        let expected = if has_selection {
+            "commit or cancel the current transform first"
+        } else {
+            "commit or cancel the current transform, then choose Select > All or Layer > New > Layer from Background"
+        };
+        assert!(app.ui.status.ends_with(expected), "{}", app.ui.status);
+        assert!(app.ui.status_error);
+        assert_eq!(serde_json::to_value(&app.ui.transform).unwrap(), pending, "the pending transform stays intact");
+        assert_eq!(app.session.active().unwrap().revision, revision);
+
+        crate::transform_tool::cancel(&mut app);
+        if !has_selection {
+            assert!(!crate::menus::is_enabled(&app, "edit.contentAwareScale"));
+            app.run("layer.new.layerFromBackground", json!({})).unwrap();
+        }
+        super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
+        assert!(app.ui.transform.as_ref().is_some_and(|t| t.content_aware.is_some()));
+    }
+}
+
+#[test]
+fn content_aware_scale_keeps_locked_background_reason() {
+    for (pixels, all) in [(true, false), (false, true)] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+        session
+            .edit("Lock Background", |doc, active| {
+                // Retain the transparency/position locks that identify a Background.
+                let layer = doc.layer_mut(active.unwrap()).unwrap();
+                layer.locks.pixels = pixels;
+                layer.locks.all = all;
+                Ok(())
+            })
+            .unwrap();
+        let id = "edit.contentAwareScale";
+        let expected = session.disabled_reason(id).expect("the engine refuses a locked Background");
+        assert!(expected.contains("locked"), "{expected}");
+        let revision = session.active().unwrap().revision;
+        let mut app = PhotocraftApp::new(session, Default::default());
+        let ctx = egui::Context::default();
+        super::dispatch(&mut app, &ctx, id);
+        assert!(app.ui.status_error);
+        assert!(app.ui.status.contains(&expected), "{}", app.ui.status);
+        assert!(!app.ui.status.contains("Layer from Background"), "{}", app.ui.status);
+        assert!(app.ui.transform.is_none());
+        let st = app.session.active().unwrap();
+        assert!(st.doc.is_background(st.active_layer.unwrap()));
+        assert_eq!(st.revision, revision, "the shortcut must not change the locked document");
+
+        app.session.execute("layer.lockLayers", json!({"pixels": false, "all": false})).unwrap();
+        super::dispatch(&mut app, &ctx, id);
+        assert!(app.ui.status.contains("Layer from Background"), "{}", app.ui.status);
+    }
+}
+
+#[test]
+fn content_aware_scale_explains_pending_transform_and_crop() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+    session.execute("layer.new.layerFromBackground", json!({})).unwrap();
+    let mut app = PhotocraftApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    app.sync_views();
+    crate::transform_tool::begin(&mut app, &ctx).unwrap();
+    super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
+    assert!(app.ui.status.contains("commit or cancel the current transform"), "{}", app.ui.status);
+    assert!(app.ui.status_error);
+    assert!(app.ui.transform.as_ref().unwrap().content_aware.is_none(), "the existing transform stays intact");
+    crate::transform_tool::cancel(&mut app);
+
+    let frame = set_pending_crop(&mut app);
+    super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
+    assert!(app.ui.status.contains("commit or cancel the current crop"), "{}", app.ui.status);
+    assert!(app.ui.status_error);
+    assert_eq!(crate::crop_ui::frame(&app).map(|crop| crop.rect), Some(frame));
+    assert!(app.ui.transform.is_none());
+}
+
+#[test]
+fn content_aware_scale_keeps_engine_disabled_reasons() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = egui::Context::default();
+    super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
+    assert!(app.ui.status.contains("no document open"), "{}", app.ui.status);
+    app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
+    app.run("layer.new.layerFromBackground", json!({"name": "Photo"})).unwrap();
+    app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
+    super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
+    assert!(app.ui.status.contains("locked"), "{}", app.ui.status);
+    assert!(!app.ui.status.contains("Layer from Background"));
+    app.run("type.create", json!({"text": "Hi", "x": 2, "y": 12})).unwrap();
+    super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
+    assert!(app.ui.status.contains("not a pixel layer"), "{}", app.ui.status);
+    assert!(!app.ui.status.contains("Layer from Background"));
 }
 
 #[test]
@@ -884,4 +1078,98 @@ fn bridge_of_finds_the_row_a_fresh_scan_finds() {
     }
     let unknown = CommandRef::new("photocraft.noSuchCommand");
     assert_eq!(bridge_of(&unknown), None);
+}
+
+/// #14319: a run started with Use Legacy Undo Shortcuts gives ⌘Z to Toggle Last State, ⌥⌘Z to Step Backward and
+/// ⇧⌘Z to Step Forward; ticking the box during the run changes no key.
+#[test]
+fn a_legacy_undo_run_binds_the_legacy_undo_keys() {
+    let keys = [("Cmd+Z", "edit.toggleLastState"), ("Cmd+Alt+Z", "history.stepBackward"), ("Cmd+Shift+Z", "history.stepForward")];
+    let fired = |legacy_at_launch: bool| {
+        let mut session = realistic();
+        session.prefs.edit(|p| p.use_legacy_undo_shortcuts = legacy_at_launch);
+        session.prefs.launch();
+        let mut h = app_harness(PhotocraftApp::new(session, services()));
+        // Ticked during the run: read only at the next launch.
+        h.state_mut().session.prefs.edit(|p| p.use_legacy_undo_shortcuts = true);
+        h.run_steps(2);
+        put_focus(&mut h, Place::Canvas);
+        set_dry_run(&h.ctx, true);
+        keys.iter()
+            .map(|(key, _)| {
+                press(&mut h, key);
+                logged(&h)
+            })
+            .collect::<Vec<_>>()
+    };
+    let legacy = fired(true);
+    for ((key, want), log) in keys.iter().zip(&legacy) {
+        assert_eq!(log, &[want.to_string()], "{key} in a legacy run");
+    }
+    let today = fired(false);
+    for ((key, legacy_command), log) in keys.iter().zip(&today) {
+        assert!(!log.iter().any(|id| id == legacy_command), "{key} keeps today's command in a run started without it: {log:?}");
+    }
+}
+
+/// #14325: what each of `keys` fires with Use Legacy Channel Shortcuts `on`, in a new document of `mode` with the
+/// keys of `set` assigned.
+fn legacy_channel_fired(on: bool, mode: &str, set: serde_json::Value, keys: &[&str]) -> Vec<Vec<String>> {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 64, "height": 48, "mode": mode})).unwrap();
+    session.execute("channel.new", json!({})).unwrap();
+    session.execute("edit.keyboardShortcuts", json!({"set": set, "allowUnknown": true, "removeConflicts": false})).unwrap();
+    session.prefs.edit(|p| p.use_legacy_channel_shortcuts = on);
+    let mut h = app_harness(PhotocraftApp::new(session, services()));
+    put_focus(&mut h, Place::Canvas);
+    set_dry_run(&h.ctx, true);
+    keys.iter()
+        .map(|key| {
+            press(&mut h, key);
+            logged(&h)
+        })
+        .collect()
+}
+
+/// #14325: in an RGB document ⌘1…⌘4 target Red, Green, Blue and the first alpha channel (the slots one key lower), while
+/// View › 100% still shows ⌘1. With the box off, ⌘3 is Red again.
+#[test]
+fn legacy_channel_keys_target_the_channels_one_key_lower_in_rgb() {
+    let keys = ["Cmd+1", "Cmd+2", "Cmd+3", "Cmd+4"];
+    let legacy = legacy_channel_fired(true, "rgb", json!({}), &keys);
+    for (key, (log, want)) in keys.iter().zip(legacy.iter().zip(["slot3", "slot4", "slot5", "slot6"])) {
+        assert_eq!(log, &[format!("channel.target.{want}")], "{key} with the box on");
+    }
+    let today = legacy_channel_fired(false, "rgb", json!({}), &["Cmd+3"]);
+    assert_eq!(today[0], ["channel.target.slot3"], "⌘3 is Red with the box off");
+
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    session.prefs.edit(|p| p.use_legacy_channel_shortcuts = true);
+    let h = app_harness(PhotocraftApp::new(session, services()));
+    let item = crate::menus::menu_rows(h.state()).into_iter().find(|i| i.command.id == "view.actualPixels").unwrap();
+    assert_eq!(item.shortcut.as_ref().map(|c| c.portable()).as_deref(), Some("Cmd+1"), "View › 100% still shows ⌘1");
+}
+
+/// #14325: a Grayscale document keeps today's keys with the box on.
+#[test]
+fn legacy_channel_keys_leave_a_grayscale_document_alone() {
+    let fired = legacy_channel_fired(true, "grayscale", json!({}), &["Cmd+4"]);
+    assert_eq!(fired[0], ["channel.target.slot4"], "⌘4 keeps its slot in Grayscale");
+}
+
+/// CodeRabbit on #14859: the legacy keys replace only the default ⌘-digit keys. A key the user assigned to one of those
+/// commands stays that command's, and the table doesn't take it.
+#[test]
+fn legacy_channel_keys_keep_an_explicit_assignment_to_a_channel_command() {
+    let fired = legacy_channel_fired(true, "rgb", json!({"channel.target.slot3": "Cmd+7"}), &["Cmd+7"]);
+    assert_eq!(fired[0], ["channel.target.slot3"], "the user's ⌘7 stays with slot 3");
+}
+
+/// CodeRabbit on #14859: a key the user removed from a channel command is not given back by the legacy table.
+#[test]
+fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
+    let fired = legacy_channel_fired(true, "rgb", json!({"channel.target.slot3": ""}), &["Cmd+1", "Cmd+2"]);
+    assert!(!fired[0].iter().any(|id| id == "channel.target.slot3"), "slot 3 stays without a key: {:?}", fired[0]);
+    assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
 }
