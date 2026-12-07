@@ -15,6 +15,9 @@ use crate::{PhotocraftApp, icons};
 
 pub mod actions;
 pub mod adjust_ui;
+pub(crate) mod adjustment_bottom_row;
+#[cfg(test)]
+mod adjustment_bottom_row_tests;
 pub mod apply_color;
 pub mod apply_data_set_ui;
 pub(crate) mod blend_preview;
@@ -198,6 +201,8 @@ mod history_panel_select_tests;
 
 #[cfg(test)]
 mod layers_replace_mask_tests;
+#[cfg(test)]
+mod layers_vector_mask_drop_tests;
 
 #[cfg(test)]
 mod toolbar_reset_columns_tests;

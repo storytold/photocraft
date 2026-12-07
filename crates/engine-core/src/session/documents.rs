@@ -169,12 +169,19 @@ impl Session {
 
     pub fn sync_tools_mask_target(&mut self) {
         let mask = self.active().is_some_and(|st| st.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask);
-        self.tools.target_mask(mask);
+        self.set_tools_mask_target(mask);
     }
 
-    /// Switch the swatches to the Quick Mask pair while the active document is in Quick Mask and
-    /// back otherwise ([`ToolState::quick_mask`](crate::ToolState::quick_mask)).
+    /// Synchronize the swatches with the mask target supplied by the canvas and the active alpha channel.
+    pub fn set_tools_mask_target(&mut self, mask: bool) {
+        let alpha = self.active().is_some_and(|st| st.channel_view.targets_alpha_swatches(&st.doc));
+        self.tools.target_mask_with_alpha(mask, alpha);
+    }
+
+    /// Refresh the underlying alpha-channel swatches, then show the independent Quick Mask pair
+    /// while Quick Mask is active ([`ToolState::quick_mask`](crate::ToolState::quick_mask)).
     pub fn sync_tools_quick_mask(&mut self) {
+        self.set_tools_mask_target(self.tools.mask_targeted);
         let on = self.active().is_some_and(|st| st.doc.quick_mask.is_some());
         self.tools.quick_mask(on);
     }

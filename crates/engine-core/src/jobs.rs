@@ -1786,6 +1786,12 @@ impl Session {
                 return Ok(Started::Done(v));
             }
         }
+        let mut params = params;
+        if id == "image.adjustments.gradientMap" {
+            // Capture once for both execution and its journal entry, including jobs that finish later.
+            use crate::adjust_params::{gradient_map_default_source, gradient_map_swatches, supply_gradient_map_source};
+            supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&self.tools)));
+        }
         // Pixel commands follow the Channels panel target unless the caller names one.
         let run_params = self.admit(id, spec, &params)?;
         // This UI-only disclosure preference applies to both `execute` and `start`:
@@ -1847,7 +1853,6 @@ impl Session {
             self.note_command_damage(id, doc, *revision);
             self.note_pixel_change(doc.id, *revision);
         }
-        let mut params = params;
         if r.is_ok() {
             for rewrite in &hooks.run_params {
                 rewrite(self, id, &mut params);

@@ -155,6 +155,9 @@ struct ShownFacts<'a> {
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
+    /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
+    /// document revision moves with (#19685).
+    free_transform_path: bool,
 }
 
 impl<'a> MenuFacts<'a> {
@@ -190,6 +193,7 @@ impl<'a> MenuFacts<'a> {
                 ticks: window_ticks(app),
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
+                free_transform_path: super::items::free_transform_reads_path(app),
             },
         }
     }

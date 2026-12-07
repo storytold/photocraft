@@ -280,6 +280,25 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     v.push(Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")));
     v.push(Some((tl!("Export As…"), "layer.exportAs")));
     v.push(None);
+    if multi {
+        v.push(Some((tl!("Merge Layers"), "layer.mergeLayers")));
+    } else if matches!(l.content, LayerContent::Group(_)) {
+        // Photoshop's Merge Group: a group merges itself, not into the layer below (#3832).
+        v.push(Some((tl!("Merge Group"), "layer.mergeGroup")));
+    } else {
+        v.push(Some((tl!("Merge Down"), "layer.mergeDown")));
+    }
+    v.push(Some((tl!("Merge Visible"), "layer.mergeVisible")));
+    v.push(Some((tl!("Flatten Image"), "layer.flattenImage")));
+    v.push(None);
+    // Lock Layers…, Rename Layer… and Hide (Show) Layers form one block below the merge block, as in the group menu
+    // (#18483); other rows get Rename with the link items from the panel (#17254).
+    if common {
+        v.push(Some((tl!("Lock Layers…"), "layer.lockLayers")));
+        v.push(Some((tl!("Rename Layer…"), RENAME)));
+        v.push(Some((if l.visible { tl!("Hide Layers") } else { tl!("Show Layers") }, if l.visible { "layer.hideLayers" } else { "layer.showLayers" })));
+        v.push(None);
+    }
     // A group's row leads the artboard block with New Artboard and Artboard from Group (#14566); the
     // right-click selected the row, so both act on the clicked group. Other measured single rows
     // get New Artboard… before Artboard from Layers… (#18483). Artboards, frames, video and a
@@ -291,9 +310,13 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
         v.push(Some((tl!("New Artboard…"), "layer.new.artboard")));
     }
     v.push(Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")));
-    v.push(Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")));
+    // One frame entry, as in the reference (#17327): type and shape rows convert to a frame,
+    // other rows make one from the layers.
     if !multi && matches!(l.content, LayerContent::Shape(_) | LayerContent::Text(_)) {
-        v.push(Some((tl!("Convert to Frame…"), "layer.frame.convert")));
+        // No dialog from the row, so no ellipsis; the catalogs have the "…" form only.
+        v.push(Some((tl!("Convert to Frame…").trim_end_matches('…'), "layer.frame.convert")));
+    } else {
+        v.push(Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")));
     }
     v.push(None);
     v.push(Some((tl!("Convert to Smart Object"), "layer.smartObjects.convertToSmartObject")));
@@ -381,24 +404,6 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     v.push(Some((tl!("Copy Layer Style"), "layer.layerStyle.copyLayerStyle")));
     v.push(Some((tl!("Paste Layer Style"), "layer.layerStyle.pasteLayerStyle")));
     v.push(Some((tl!("Clear Layer Style"), "layer.layerStyle.clear")));
-    v.push(None);
-    if multi {
-        v.push(Some((tl!("Merge Layers"), "layer.mergeLayers")));
-    } else if matches!(l.content, LayerContent::Group(_)) {
-        // Photoshop's Merge Group: a group merges itself, not into the layer below (#3832).
-        v.push(Some((tl!("Merge Group"), "layer.mergeGroup")));
-    } else {
-        v.push(Some((tl!("Merge Down"), "layer.mergeDown")));
-    }
-    v.push(Some((tl!("Merge Visible"), "layer.mergeVisible")));
-    v.push(Some((tl!("Flatten Image"), "layer.flattenImage")));
-    // Lock Layers…, Rename Layer… and Hide (Show) Layers form one block (#18483); other rows get Rename from the panel.
-    if common {
-        v.push(None);
-        v.push(Some((tl!("Lock Layers…"), "layer.lockLayers")));
-        v.push(Some((tl!("Rename Layer…"), RENAME)));
-        v.push(Some((if l.visible { tl!("Hide Layers") } else { tl!("Show Layers") }, if l.visible { "layer.hideLayers" } else { "layer.showLayers" })));
-    }
     v
 }
 
@@ -446,6 +451,10 @@ mod tests;
 mod layer_menu_artboard_group_tests;
 
 #[cfg(test)]
+#[path = "layer_menu_frame_entry_tests.rs"]
+mod layer_menu_frame_entry_tests;
+
+#[cfg(test)]
 #[path = "background_row_menu_tests.rs"]
 mod background_row_menu_tests;
 
@@ -476,3 +485,7 @@ mod layers_row_menu_common_entries_tests;
 #[cfg(test)]
 #[path = "layers_row_menu_smart_object_entries_tests.rs"]
 mod layers_row_menu_smart_object_entries_tests;
+
+#[cfg(test)]
+#[path = "layer_menu_order_tests.rs"]
+mod layer_menu_order_tests;
