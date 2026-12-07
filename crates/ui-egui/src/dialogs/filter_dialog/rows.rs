@@ -83,7 +83,6 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     if photocraft_engine::smart_cmds::is_blur_gallery(command) {
         params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
     }
-    installed_profiles(command, params);
 }
 
 /// The row `key` of `params`, mutably.
@@ -275,22 +274,15 @@ pub(super) fn installed_choices(cmd: &str, key: &str, installed: &[InstalledProf
     installed.iter().filter(|i| i.is_destination() && fits(i)).map(|i| (i.path.clone(), i.description.clone())).collect()
 }
 
-/// Like Photoshop, the profile menus also list the profiles installed in the system (printer and paper
-/// profiles, press conditions), by description. Assign Profile's restriction to what the document's colour
-/// mode can take (#4951) is dialogs-w24's `assign_profile_defaults`.
 /// A choice id that names an installed file rather than a built-in profile id.
 fn is_installed_id(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
     lower.ends_with(".icc") || lower.ends_with(".icm") || id.contains('/') || id.contains('\\')
 }
 
-/// Rebuilds the installed-profile entries of `params`. Safe to call again: the previous paths are
-/// dropped first, so a profile imported while the dialog is open appears on the next frame.
+/// Rebuilds the installed-profile entries of `params` (listed at open). Safe to call again: the
+/// previous paths are dropped first, so a profile imported while the dialog is open appears on the next frame.
 pub(super) fn refresh_installed(command: &str, params: &mut [Param]) {
-    installed_profiles(command, params);
-}
-
-fn installed_profiles(command: &str, params: &mut [Param]) {
     if !params.iter().any(|p| installed_filter(command, &p.key).is_some()) {
         return;
     }

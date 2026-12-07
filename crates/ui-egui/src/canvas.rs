@@ -38,6 +38,8 @@ pub(crate) mod filter_preview;
 pub mod gpu_canvas;
 mod gpu_picture;
 pub mod guide_select;
+#[cfg(test)]
+mod guide_snap_distance_tests;
 pub mod layer_pick_ui;
 pub mod move_ui;
 mod navigator;
@@ -76,6 +78,7 @@ mod transform_controls;
 pub(crate) use transform_controls::PlacedBoxMemo;
 pub(crate) mod viewport_pages;
 mod window_drop;
+pub(crate) mod zoom_all_windows;
 
 pub(crate) use cursor_policy::alt_samples;
 pub(crate) use display::GPU_OUTPUT;
