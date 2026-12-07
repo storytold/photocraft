@@ -1,4 +1,4 @@
-//! Exact separable convolution for Unsharp Mask: stream one source row and reuse
+//! Exact separable convolution for sharpening: stream one source row and reuse
 //! the blurred output for the final arithmetic. Each sample retains its tap order.
 use crate::image::premultiply;
 use crate::{Ctx, Image};
@@ -58,7 +58,18 @@ fn read_row(src: &Image, x0: i32, x1: i32, y: i32, dst: &mut [f32]) -> Option<()
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, threshold: f32, ctl: &Interrupt) -> Option<Vec<f32>> {
-    if ctl.cancelled() || !valid_params(amount, radius, threshold) || !valid_area(out) || !valid_area(src.rect) {
+    if !valid_params(amount, radius, threshold) {
+        return None;
+    }
+    let (amount, threshold) = (amount / 100.0, threshold / 255.0);
+    run_with(src, out, ctx, radius, ctl, |original, blurred| {
+        let difference = original - blurred;
+        if difference.abs() + 1e-6 >= threshold { original + amount * difference } else { original }
+    })
+}
+
+pub(super) fn run_with(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ctl: &Interrupt, combine: impl Fn(f32, f32) -> f32) -> Option<Vec<f32>> {
+    if ctl.cancelled() || radius.is_nan() || radius > MAX_RADIUS || !valid_area(out) || !valid_area(src.rect) {
         return None;
     }
     let n = src.ch;
@@ -82,7 +93,7 @@ pub(crate) fn run(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, t
     let mut tmp = zeros(row_len.checked_mul(th)?)?;
     let mut result = zeros(row_len.checked_mul(oh)?)?;
     pass.horizontal(&mut row, &mut tmp)?;
-    pass.vertical(&tmp, &mut row, &mut result, amount / 100.0, threshold / 255.0)?;
+    pass.vertical(&tmp, &mut row, &mut result, combine)?;
     Some(result)
 }
 
@@ -124,7 +135,7 @@ impl Pass<'_> {
 
     /// Blur vertically and blend each output row against its original pixels.
     /// `originals` is scratch space reused for the source row being compared.
-    fn vertical(&self, tmp: &[f32], originals: &mut [f32], result: &mut [f32], amount: f32, threshold: f32) -> Option<()> {
+    fn vertical(&self, tmp: &[f32], originals: &mut [f32], result: &mut [f32], combine: impl Fn(f32, f32) -> f32) -> Option<()> {
         let row_len = self.row_len;
         for (y, dst) in result.chunks_exact_mut(row_len).enumerate() {
             if self.ctl.cancelled() {
@@ -139,13 +150,13 @@ impl Pass<'_> {
             }
             let originals = originals.get_mut(..row_len)?;
             read_row(self.src, self.out.x0, self.out.x1, self.out.y0.checked_add(y as i32)?, originals)?;
-            self.sharpen_row(dst, originals, amount, threshold)?;
+            self.sharpen_row(dst, originals, &combine)?;
         }
         Some(())
     }
 
-    /// Replace each blurred pixel by the thresholded unsharp-mask value.
-    fn sharpen_row(&self, blurred_row: &mut [f32], originals: &[f32], amount: f32, threshold: f32) -> Option<()> {
+    /// Combine the unpremultiplied blur with the original colour, keeping the original alpha.
+    fn sharpen_row(&self, blurred_row: &mut [f32], originals: &[f32], combine: impl Fn(f32, f32) -> f32) -> Option<()> {
         let (n, alpha) = (self.n, self.ctx.alpha);
         let cc = n - usize::from(alpha);
         for (blurred, original) in blurred_row.chunks_exact_mut(n).zip(originals.chunks_exact(n)) {
@@ -155,11 +166,9 @@ impl Pass<'_> {
             }
             let a = if alpha { *blurred.last()? } else { 1.0 };
             for (b, o) in blurred.iter_mut().zip(original).take(cc) {
-                // Keep the original unpremultiply cut-off and division, followed by
-                // the threshold epsilon and inclusive comparison, at every depth.
-                let b_value = if alpha { if a > 1e-7 { *b / a } else { 0.0 } } else { *b };
-                let d = o - b_value;
-                *b = if d.abs() + 1e-6 >= threshold { o + amount * d } else { *o };
+                // Keep the same cutoff and division as the separate unpremultiply pass.
+                let blurred = if alpha { if a > 1e-7 { *b / a } else { 0.0 } } else { *b };
+                *b = combine(*o, blurred);
             }
             if alpha {
                 *blurred.last_mut()? = *original.last()?;

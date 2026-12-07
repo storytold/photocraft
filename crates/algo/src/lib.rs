@@ -1376,11 +1376,9 @@ fn apply_tiled_with_impl(
     }
     // The public tile override must not create a zero-step loop or an
     // unbounded scratch buffer for these checked filters. Automatic tiles are unchanged.
-    let tile = if matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. } | FilterParams::UnsharpMask { .. }) {
-        tile.clamp(1, 2048)
-    } else {
-        tile
-    };
+    let checked_sharpen = matches!(params, FilterParams::UnsharpMask { .. } | FilterParams::SmartSharpen { .. });
+    let tile =
+        if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
     // Prepare the immutable sample transforms once for all output tiles. If the
@@ -1409,7 +1407,7 @@ fn apply_tiled_with_impl(
         let tile_count = u64::from(area.width()).div_ceil(tile as u64).checked_mul(u64::from(area.height()).div_ceil(tile as u64))?;
         // Reject hostile source-window sizes before Image::read allocates them.
         // Ordinary filter parameters and automatic tiles fit these bounds.
-        let too_many_tiles = matches!(params, FilterParams::UnsharpMask { .. }) && tile_count > 1_048_576;
+        let too_many_tiles = checked_sharpen && tile_count > 1_048_576;
         if read_samples > 512 * 1024 * 1024 || read_samples.checked_mul(std::mem::size_of::<f32>())? > isize::MAX as usize || too_many_tiles {
             return None;
         }
@@ -1516,6 +1514,7 @@ fn apply_tiled_with_impl(
             },
             (None, None) => match *params {
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
+                FilterParams::SmartSharpen { amount, radius, reduce_noise } => sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
@@ -1552,7 +1551,7 @@ fn apply_tiled_with_impl(
         }
         // Checked filters can reject malformed geometry or an allocation failure.
         // Do not hand an incomplete tile to Surface::write_region.
-        if (shape.is_some() || matches!(params, FilterParams::UnsharpMask { .. }))
+        if (shape.is_some() || checked_sharpen)
             && results.iter().any(|(t, data)| {
                 let pixels = t.width() as usize * t.height() as usize;
                 match data {

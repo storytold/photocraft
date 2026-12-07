@@ -210,6 +210,60 @@ fn exact_tiled_selected_outputs_and_cancellation() {
 }
 
 #[test]
+fn smart_sharpen_keeps_selected_pixels_identical_to_the_original_kernel() {
+    let area = Rect::new(-9, -3, 501, 20);
+    let mut selection = Surface::new(PixelFormat::GRAY8);
+    selection.fill_rect(Rect::new(-9, -3, 475, 20), &[0.4]);
+    selection.fill_rect(Rect::new(427, 1, 473, 12), &[1.0]);
+
+    for format in [PixelFormat::GRAY8, PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        let surface = source(area, format);
+        let ctx = Ctx { bounds: area, mode: format.mode, alpha: format.alpha };
+        for (radius, reduce_noise) in [(0.1, 0.0), (1.0, 10.0), (64.0, 100.0)] {
+            let original = Image::read_clamped(&surface, area.inflate((radius * 3.0_f32).ceil() as i32), area);
+            let kernel = reference::gaussian_kernel(radius);
+            let blurred = reference::conv_sep(&original, area, &kernel, &kernel, format.alpha);
+            let mut expected = original.crop(area);
+            let channels = format.channels();
+            for (pixel, blurred) in expected.chunks_exact_mut(channels).zip(blurred.chunks_exact(channels)) {
+                if format.alpha && pixel[channels - 1] <= 0.0 {
+                    continue;
+                }
+                for (original, blurred) in pixel.iter_mut().zip(blurred).take(format.mode.color_channels()) {
+                    let delta = *original - blurred;
+                    let keep = 1.0 - reduce_noise / 100.0 * (-(delta.abs() * 40.0)).exp();
+                    *original += 5.0 * delta * keep;
+                }
+            }
+            same_bits(&smart(&original, area, &ctx, 500.0, radius, reduce_noise), &expected);
+            crate::mix_selection(&mut expected, area, &selection, &original, format.alpha);
+            let mut expected_surface = surface.clone();
+            expected_surface.write_region(area, &expected);
+            let params = crate::FilterParams::SmartSharpen { amount: 500.0, radius, reduce_noise };
+            let actual = crate::apply_in(&surface, &params, area, area, Some(&selection), area);
+            assert_eq!(actual.to_interleaved(area), expected_surface.to_interleaved(area), "{format:?} at radius {radius}");
+        }
+    }
+}
+
+#[test]
+fn smart_sharpen_cancels_a_stale_preview_before_finishing_its_tile() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    let area = Rect::new(0, 0, 64, 64);
+    let surface = source(area, PixelFormat::RGBA8);
+    let params = crate::FilterParams::SmartSharpen { amount: 500.0, radius: 64.0, reduce_noise: 100.0 };
+    let checks = AtomicUsize::new(0);
+    let reported_progress = AtomicBool::new(false);
+    let cancel = || checks.fetch_add(1, Relaxed) >= 12;
+    let progress = |_| reported_progress.store(true, Relaxed);
+    let ctl = Interrupt::new(&cancel, &progress);
+
+    let result = crate::try_apply_in_with(&surface, &params, area, area, None, area, &ctl);
+    assert!(matches!(result, Err(crate::ApplyError::Cancelled)));
+    assert!(!reported_progress.load(Relaxed), "the stale request finished its only tile");
+}
+
+#[test]
 fn preserve_details_resampling_keeps_the_same_sharpening() {
     use crate::resample::{Resample, resize_surface};
     let src = Rect::new(-3, 2, 19, 17);

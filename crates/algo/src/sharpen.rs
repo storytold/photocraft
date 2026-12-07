@@ -1,6 +1,7 @@
 //! Unsharp Mask, Smart Sharpen (basic), High Pass.
 
 use photocraft_geom::Rect;
+use photocraft_raster::Interrupt;
 
 use crate::Ctx;
 use crate::blur::{conv_sep, gaussian_kernel};
@@ -35,13 +36,17 @@ fn with_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, mut f: impl FnMut(f
 }
 
 pub(crate) fn unsharp(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, threshold: f32) -> Vec<f32> {
-    exact::run(src, out, ctx, amount, radius, threshold, &photocraft_raster::Interrupt::NONE).unwrap_or_default()
+    exact::run(src, out, ctx, amount, radius, threshold, &Interrupt::NONE).unwrap_or_default()
 }
 
 pub(crate) fn smart(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32) -> Vec<f32> {
+    smart_with(src, out, ctx, amount, radius, reduce_noise, &Interrupt::NONE).unwrap_or_default()
+}
+
+pub(crate) fn smart_with(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32, ctl: &Interrupt) -> Option<Vec<f32>> {
     let k = amount / 100.0;
     let nr = (reduce_noise / 100.0).clamp(0.0, 1.0);
-    with_blur(src, out, ctx, radius, |o, b| {
+    exact::run_with(src, out, ctx, radius, ctl, |o, b| {
         let d = o - b;
         // Suppress small (noise-level) differences.
         let keep = 1.0 - nr * (-(d.abs() * 40.0)).exp();
