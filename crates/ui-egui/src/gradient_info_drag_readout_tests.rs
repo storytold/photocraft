@@ -65,9 +65,12 @@ fn info_classic_gradient_reports_forward_reverse_and_snapped_measurements() {
         ([99.25, 299.25], [499.25, 399.25], Modifiers::NONE, [400.0, 100.0], -14.0, 412.31, ["499", "399"]),
         ([499.25, 399.25], [99.25, 299.25], Modifiers::NONE, [-400.0, -100.0], 166.0, 412.31, ["99", "299"]),
         ([499.25, 399.25], [102.25, 247.25], Modifiers::SHIFT, [-397.0, 0.0], 180.0, 397.00, ["102", "399"]),
+        // The press lands in the canvas area just left of the document.
+        ([-15.75, 99.25], [84.25, 99.25], Modifiers::NONE, [100.0, 0.0], 0.0, 100.0, ["84", "99"]),
     ] {
         button(&mut h, from, true, Modifiers::NONE);
         move_pointer(&mut h, to, mods);
+        assert!(h.state().canvas_tools.gradient.started, "the canvas starts a Classic Gradient drag at {from:?}");
         let readings = super::readings(h.state_mut(), &[]);
         assert_eq!(xy(&readings), end, "the constrained endpoint");
         assert!(readings.color.is_none(), "the normal color values are hidden");

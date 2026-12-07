@@ -213,12 +213,9 @@ fn gradient_readout(app: &PhotocraftApp, unit: Unit) -> Option<GradientReadout> 
     }
 
     let from = drag.from?.map(f64::from);
-    let start = (from[0].floor() as i32, from[1].floor() as i32);
-    if !doc.bounds().contains(start.0, start.1) {
-        return None;
-    }
     if crate::gradient_ui::live_mode(app) {
-        return Some(GradientReadout::Live { start });
+        let start = (from[0].floor() as i32, from[1].floor() as i32);
+        return doc.bounds().contains(start.0, start.1).then_some(GradientReadout::Live { start });
     }
 
     Some(GradientReadout::Classic { from, to: drag.to.map(f64::from) })
