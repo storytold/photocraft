@@ -38,6 +38,8 @@ pub(crate) mod filter_preview;
 pub mod gpu_canvas;
 mod gpu_picture;
 pub mod guide_select;
+#[cfg(test)]
+mod guide_snap_distance_tests;
 pub mod layer_pick_ui;
 pub mod move_ui;
 mod navigator;
@@ -54,7 +56,10 @@ mod pasteboard_menu_tools_tests;
 pub mod patch_preview;
 pub mod quick_pick;
 mod raster_source;
+pub(crate) mod rectangle_classifier;
 pub mod rulers;
+#[cfg(test)]
+mod rulers_guide_outside_canvas_tests;
 pub mod sampling;
 pub mod scroll_all_windows;
 pub mod select_mask_view;
@@ -70,8 +75,10 @@ pub(super) mod tile_overlay;
 pub mod tool_feedback;
 pub(crate) mod tools;
 mod transform_controls;
+pub(crate) use transform_controls::PlacedBoxMemo;
 pub(crate) mod viewport_pages;
 mod window_drop;
+pub(crate) mod zoom_all_windows;
 
 pub(crate) use cursor_policy::alt_samples;
 pub(crate) use display::GPU_OUTPUT;
@@ -244,6 +251,9 @@ mod tabs_tests;
 #[cfg(test)]
 #[path = "screen_mode_floating_documents_tests.rs"]
 mod screen_mode_floating_documents_tests;
+#[cfg(test)]
+#[path = "zoom_resize_windows_menu_zoom_tests.rs"]
+mod zoom_resize_windows_menu_zoom_tests;
 
 #[cfg(test)]
 mod canvas_settle_trials;
@@ -256,6 +266,9 @@ mod document_window_title_tests;
 
 #[cfg(test)]
 mod arrange_window_origin_tests;
+
+#[cfg(test)]
+mod arrange_active_document_tests;
 
 #[cfg(test)]
 mod tests;
@@ -274,6 +287,10 @@ mod layer_edges_tests;
 mod move_readout_arrows_tests;
 
 #[cfg(test)]
+#[path = "canvas/move_autonest_option_tests.rs"]
+mod move_autonest_option_tests;
+
+#[cfg(test)]
 #[path = "canvas/move_reference_point_drag_tests.rs"]
 mod move_reference_point_drag_tests;
 
@@ -283,6 +300,9 @@ mod live_frame_tests;
 #[cfg(test)]
 #[path = "canvas/art_history_shift_click_tests.rs"]
 mod art_history_shift_click_tests;
+
+#[cfg(test)]
+mod brush_leash_pref_tests;
 
 #[cfg(test)]
 mod rotation_preview_isolation_tests {
@@ -654,6 +674,10 @@ mod blend_viewport_gpu_tests;
 #[cfg(test)]
 #[path = "canvas/pixel_alignment_tests.rs"]
 mod pixel_alignment_tests;
+
+#[cfg(test)]
+#[path = "canvas/marquee_inside_boundary_tests.rs"]
+mod marquee_inside_boundary_tests;
 
 #[cfg(test)]
 #[path = "canvas/crop_overlay_line_look_tests.rs"]

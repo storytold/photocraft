@@ -778,8 +778,8 @@ mod tests {
         assert!(ctx.footprint(&d, 0).mods.is_none(), "the plain footprint pays no second pass");
         let asked = ctx.footprint_with_mods(&d, 0);
         assert!(asked.mods.is_some(), "the asked footprint carries the wet modulation");
-        // At a dab's centre Wet Edges keep half the paint: wet factor 0.5 times the dab's alpha.
-        assert_eq!(asked.modulated_at(40, 40), 0.25);
+        // At a dab's centre Wet Edges keep 59 % of the paint (#17316): that factor times the dab's alpha.
+        assert_eq!(asked.modulated_at(40, 40), 0.59 * 0.5);
         // A brush with neither modulation keeps no map even when asked: factor 1, the dab's alpha.
         let plain = crate::BrushContext::new(&BrushSettings::default());
         assert!(plain.footprint_with_mods(&d, 0).mods.is_none(), "no modulation on this brush");
