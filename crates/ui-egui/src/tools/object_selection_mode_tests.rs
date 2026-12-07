@@ -62,7 +62,7 @@ fn alpha_at(app: &PhotocraftApp, x: i32, y: i32) -> f32 {
 #[test]
 fn add_mode_clicks_accumulate() {
     let mut app = app();
-    app.ui.selection_mode = 1;
+    app.ui.set_selection_mode(1);
     click(&mut app, RED, Modifiers::NONE);
     click(&mut app, BLUE, Modifiers::NONE);
     assert!(selected(&app, RED) && selected(&app, BLUE));
@@ -71,10 +71,10 @@ fn add_mode_clicks_accumulate() {
 #[test]
 fn subtract_mode_removes_the_clicked_object() {
     let mut app = app();
-    app.ui.selection_mode = 1;
+    app.ui.set_selection_mode(1);
     click(&mut app, RED, Modifiers::NONE);
     click(&mut app, BLUE, Modifiers::NONE);
-    app.ui.selection_mode = 2;
+    app.ui.set_selection_mode(2);
     click(&mut app, RED, Modifiers::NONE);
     assert!(!selected(&app, RED), "red is removed");
     assert!(selected(&app, BLUE), "blue stays");
@@ -84,7 +84,7 @@ fn subtract_mode_removes_the_clicked_object() {
 fn intersect_mode_keeps_only_the_overlap() {
     let mut app = app();
     click(&mut app, RED, Modifiers::NONE);
-    app.ui.selection_mode = 3;
+    app.ui.set_selection_mode(3);
     click(&mut app, RED, Modifiers::NONE);
     assert!(selected(&app, RED), "red with red is red");
     click(&mut app, BLUE, Modifiers::NONE);
@@ -117,7 +117,7 @@ fn new_mode_press_inside_the_selection_deselects_or_moves_the_outline() {
 fn the_mode_stays_new_after_a_selection() {
     let mut app = app();
     click(&mut app, RED, Modifiers::NONE);
-    assert_eq!(app.ui.selection_mode, 0);
+    assert_eq!(app.ui.selection_mode(), 0);
 }
 
 #[test]
@@ -146,9 +146,9 @@ fn modifiers_override_the_bar() {
 fn reset_tool_sets_the_mode_back_to_new() {
     let ctx = egui::Context::default();
     let mut app = app();
-    app.ui.selection_mode = 3;
+    app.ui.set_selection_mode(3);
     crate::menus::invoke(&mut app, &ctx, "tool.reset", json!({})).unwrap();
-    assert_eq!(app.ui.selection_mode, 0);
+    assert_eq!(app.ui.selection_mode(), 0);
 }
 
 #[test]
@@ -177,7 +177,7 @@ fn object_finder_off_click_with_alt_or_in_subtract_mode_leaves_the_selection_as_
     let shift_alt = Modifiers { shift: true, alt: true, ..Default::default() };
     for (bar, mods) in [(0, Modifiers::ALT), (0, shift_alt), (2, Modifiers::NONE)] {
         app.run("select.all", json!({})).unwrap();
-        app.ui.selection_mode = bar;
+        app.ui.set_selection_mode(bar);
         let steps_before = app.session.active().unwrap().history.past_len();
         click(&mut app, RED, mods);
         assert!(selected(&app, RED), "bar mode {bar}, {mods:?}: the click keeps the selection");
