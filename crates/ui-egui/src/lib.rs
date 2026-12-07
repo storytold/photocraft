@@ -1187,6 +1187,8 @@ mod patch_reset_tool_tests;
 #[cfg(test)]
 mod patch_tool_history_names_tests;
 #[cfg(test)]
+mod polygon_lasso_close_cursor_tests;
+#[cfg(test)]
 mod polygon_lasso_tests;
 
 #[cfg(test)]
