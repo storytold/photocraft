@@ -218,7 +218,15 @@ fn recovered_entries_survive_a_second_crash_until_saved_or_closed() {
 #[test]
 fn flush_writes_every_queued_autosave_before_returning() {
     let dir = temp_dir("flush");
-    let (a, b) = (version(1, 3, ColorMode::Rgb), version(2, 5, ColorMode::Grayscale));
+    let snapshot = |id, x, mode| {
+        let mut doc = Document::new("Queued autosave", photocraft_geom::Size::new(8, 8), mode, SampleType::U8);
+        doc.id = DocId(id);
+        let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(x, 0, &[1.0; 4]);
+        doc.layers.push(layer);
+        doc
+    };
+    let (a, b) = (snapshot(1, 3, ColorMode::Rgb), snapshot(2, 5, ColorMode::Grayscale));
     let mut store = RecoveryStore::new(&dir);
     store.autosave_checked(&Arc::new(a.clone()), 4, None).unwrap();
     store.autosave_checked(&Arc::new(b.clone()), 6, Some("/work/b.pcraft".into())).unwrap();
@@ -230,7 +238,7 @@ fn flush_writes_every_queued_autosave_before_returning() {
     assert_eq!(docs.len(), 2);
     assert!(docs.values().any(|d| *d == same(a.clone())) && docs.values().any(|d| *d == same(b.clone())));
     // A later autosave (trying a failed write again) starts a new worker on the same entry.
-    let newer = version(1, 4, ColorMode::Rgb);
+    let newer = snapshot(1, 4, ColorMode::Rgb);
     store.autosave_checked(&Arc::new(newer.clone()), 5, None).unwrap();
     assert_eq!(store.flush(), vec![(1, 5, Ok(()))]);
     let docs = recovered(&RecoveryStore::new(&dir));
