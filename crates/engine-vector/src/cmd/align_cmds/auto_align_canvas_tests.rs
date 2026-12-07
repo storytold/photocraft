@@ -344,3 +344,59 @@ fn a_selected_background_that_was_not_placed_stays_the_background() {
         assert_eq!(doc.layer(bg).unwrap().name, "Background", "depth {depth}");
     }
 }
+
+/// With nothing to move (the aligned box already at 0,0 and the canvas as large as it needs to be)
+/// an unselected layer hanging off the canvas keeps its pixels: the clip belongs to a placement that
+/// moves or grows the canvas (#14195 measured it only then).
+#[test]
+fn unselected_layers_keep_their_off_canvas_pixels_when_nothing_moves() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    let a = new_layer(&mut s, "A");
+    paint(&mut s, a, Rect::new(0, 0, 200, 150), tex);
+    let b = new_layer(&mut s, "B");
+    paint(&mut s, b, Rect::new(0, 0, 200, 150), tex);
+    let top = new_layer(&mut s, "Top");
+    paint(&mut s, top, Rect::new(-22, -9, 402, 325), |_, _| [0.2, 0.6, 0.9, 1.0]);
+    select(&mut s, &[a, b]);
+    let r = s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).unwrap();
+    assert_eq!(canvas(&s), (400, 300), "{r}");
+    assert_eq!(bounds(&s, top), Rect::new(-22, -9, 402, 325), "nothing moved, so nothing is clipped: {r}");
+}
+
+/// An unselected video layer's stored frames are clipped like its displayed raster, so the pixels
+/// that hung off the canvas don't come back when the playhead moves to another frame.
+#[test]
+fn unselected_video_frames_are_clipped_to_the_canvas() {
+    let (mut s, _bg, _shift, top) = wide_shift_doc(8);
+    s.edit("video", |doc, _| {
+        let l = doc.layer_mut(top).unwrap();
+        let first = l.surface().unwrap().clone();
+        let mut second = first.clone();
+        let fmt = second.format();
+        let px: Vec<_> = (0..(424 * 334)).flat_map(|_| photocraft_raster::from_rgba(&fmt, [0.9, 0.1, 0.1, 1.0])).collect();
+        second.write_region(Rect::new(-22, -9, 402, 325), &px);
+        l.video = Some(photocraft_doc::VideoData::new(vec![first, second], 30.0));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).unwrap();
+    let (w, h) = canvas(&s);
+    let canvas_rect = Rect::new(0, 0, w as i32, h as i32);
+    let l = s.active().unwrap().doc.layer(top).unwrap();
+    assert!(l.surface().unwrap().content_bounds().intersect(&canvas_rect) == l.surface().unwrap().content_bounds(), "the displayed raster is clipped");
+    for (i, frame) in l.video.as_ref().unwrap().frames.iter().enumerate() {
+        let b = frame.content_bounds();
+        assert!(!b.is_empty() && b.intersect(&canvas_rect) == b, "frame {i} is inside the canvas: {b:?} in {w}x{h}");
+    }
+}
+
+/// The white border is checked only for an unselected Background: a selected one becomes "Layer 0"
+/// when the canvas grows, so no border is allocated for it.
+#[test]
+fn the_border_allocation_check_skips_a_selected_background() {
+    let (s, bg, shift, _) = wide_shift_doc(8);
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(border_bytes_per_px(doc, &[bg, shift]), 0, "a selected Background gets no border");
+    assert_eq!(border_bytes_per_px(doc, &[shift]), 4 * doc.layer(bg).unwrap().surface().unwrap().channels() as u64);
+}

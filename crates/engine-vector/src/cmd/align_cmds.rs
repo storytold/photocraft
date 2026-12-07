@@ -249,10 +249,13 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
         {
             *surf = px.clone();
         }
+        // The clip belongs to a placement that moves or grows the canvas (the case measured);
+        // with nothing moving, the unselected layers keep their off-canvas pixels.
         if let Some(p) = place {
             place_aligned(doc, cmd, &ids, &placed, p, (ex, ey))?;
+            clip_unselected(doc, &ids)?;
         }
-        clip_unselected(doc, &ids)
+        Ok(())
     })?;
     let model = match al.layout {
         Layout::Reposition => "reposition",
@@ -343,8 +346,7 @@ fn place_aligned(doc: &mut Document, cmd: &str, ids: &[LayerId], placed: &[Layer
     let grew = p.size != (old.width(), old.height());
     if grew {
         // The white border is dense in the Background; refuse before it is allocated.
-        let bpp = doc.background().and_then(|l| l.surface()).map_or(0, |s| 4 * s.channels() as u64);
-        crate::allocation::check_dense(Rect::from_xywh(0, 0, p.size.0, p.size.1), bpp, "Auto-Align Layers")?;
+        crate::allocation::check_dense(Rect::from_xywh(0, 0, p.size.0, p.size.1), border_bytes_per_px(doc, ids), "Auto-Align Layers")?;
     }
     let (ox, oy) = p.origin;
     crate::canvas_geom::keeping_count_points(doc, |doc| crate::image_cmds::translate_doc(doc, cmd, ox, oy))?;
@@ -392,7 +394,26 @@ fn place_aligned(doc: &mut Document, cmd: &str, ids: &[LayerId], placed: &[Layer
     Ok(())
 }
 
-/// The unselected pixel layers are clipped to the canvas after aligning, as measured.
+/// The bytes per pixel of the white border a growing canvas gives the Background: nothing for a
+/// selected Background, which becomes "Layer 0" when the canvas grows and so gets no border.
+fn border_bytes_per_px(doc: &Document, ids: &[LayerId]) -> u64 {
+    doc.background().filter(|l| !ids.contains(&l.id)).and_then(|l| l.surface()).map_or(0, |s| 4 * s.channels() as u64)
+}
+
+/// Crops `surf` to `canvas` unless it is empty or already inside it.
+fn clip_surface(surf: &mut Surface, canvas: Rect) -> Result<()> {
+    let b = surf.content_bounds();
+    if b.is_empty() || b.intersect(&canvas) == b {
+        return Ok(());
+    }
+    crate::allocation::check_dense(b.intersect(&canvas), 4 * surf.channels() as u64, "Auto-Align Layers")?;
+    *surf = crop_surface(surf, canvas);
+    Ok(())
+}
+
+/// The unselected pixel layers are clipped to the canvas after aligning, as measured: the
+/// displayed raster and, for a video layer, every stored frame (they come back when the playhead
+/// moves).
 fn clip_unselected(doc: &mut Document, ids: &[LayerId]) -> Result<()> {
     let canvas = doc.bounds();
     let mut result = Ok(());
@@ -401,13 +422,14 @@ fn clip_unselected(doc: &mut Document, ids: &[LayerId]) -> Result<()> {
             return;
         }
         if let LayerContent::Raster(surf) = &mut l.content {
-            let b = surf.content_bounds();
-            if b.is_empty() || b.intersect(&canvas) == b {
-                return;
-            }
-            result = crate::allocation::check_dense(b.intersect(&canvas), 4 * surf.channels() as u64, "Auto-Align Layers");
-            if result.is_ok() {
-                *surf = crop_surface(surf, canvas);
+            result = clip_surface(surf, canvas);
+        }
+        if let Some(v) = &mut l.video {
+            for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
+                if result.is_err() {
+                    break;
+                }
+                result = clip_surface(frame, canvas);
             }
         }
     });
