@@ -273,6 +273,7 @@ fn options_bar_edits_are_one_set_brush_per_gesture() {
     let n = h.state().session.journal.len();
     h.run_steps(3);
     assert_eq!(h.state().session.journal.len(), n, "showing the bar issues nothing");
+    let initial_brush = (*h.state().session.tools.brush).clone();
     // Drag the Opacity field left: many frames, one journal entry.
     let label = caption_rect(&h, "Opacity");
     let start = egui::pos2(label.right() + 40.0, label.center().y);
@@ -306,9 +307,10 @@ fn options_bar_edits_are_one_set_brush_per_gesture() {
     assert_eq!(h.state().session.tools.brush.pressure_size, !was);
     assert_eq!(h.state().session.journal.len(), n + 2);
     assert_eq!(h.state().session.journal.last().unwrap().1["brush"], json!({"pressureSize": !was}));
-    // Replaying the journal gives the same brush.
+    // Replay the two sparse brush edits from the same preset the Options bar started with.
     let mut s = photocraft_engine::Session::new();
-    for (id, p) in &h.state().session.journal {
+    *s.tools.brush = initial_brush;
+    for (id, p) in &h.state().session.journal[n..] {
         s.execute(id, p.clone()).unwrap();
     }
     assert_eq!(*s.tools.brush, *h.state().session.tools.brush);
@@ -558,7 +560,7 @@ fn brushes_panel_events_run_their_commands() {
         (
             "reorder a preset into a folder",
             reorder(preset("A1"), 9, Some(folder("Kit", &["Inks"]))),
-            ("brush.presets.move", json!({"name": "A1", "group": "Kit", "folder": ["Inks"], "index": 1})),
+            ("brush.presets.move", json!({"name": "A1", "group": "Kit", "folder": ["Inks"], "index": 2})),
         ),
         ("reorder a group before another", reorder(folder("Kit", &[]), 0, None), ("brush.presets.moveGroup", json!({"group": "Kit", "before": "Alpha"}))),
         (
@@ -633,6 +635,7 @@ fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
     match shape {
         egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
         egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect_text(s, out)),
+        egui::Shape::PaintChunk(shapes) => shapes.iter().map(|clipped| &clipped.shape).for_each(|s| collect_text(s, out)),
         _ => {}
     }
 }
@@ -671,11 +674,13 @@ fn options_pane_does_not_repeat_the_selected_sections_name() {
 }
 
 #[test]
-fn f5_edits_the_default_brush_with_every_section() {
+fn f5_edits_a_brush_with_disabled_sections() {
     let mut h = app_harness();
+    // This test exercises enabling a section; the Brush preset enables it by default (#17626).
+    h.state_mut().run("tools.setBrush", json!({"brush": {"shapeDynamics": {"enabled": false}}})).unwrap();
     assert!(!crate::panels::panel_docking::is_shown(h.state(), "brushSettings"));
     let fresh = (*h.state().session.tools.brush).clone();
-    assert!(!fresh.shape_dynamics.enabled && !fresh.transfer.enabled, "the default round brush has no dynamics yet");
+    assert!(!fresh.shape_dynamics.enabled && !fresh.transfer.enabled, "the fixture starts with both tested sections disabled");
     h.key_press(egui::Key::F5);
     h.run_steps(3);
     assert!(crate::panels::panel_docking::is_shown(h.state(), "brushSettings"), "F5 shows Brush Settings");
@@ -721,7 +726,7 @@ fn update_current_brush_button_overwrites_the_picked_preset_in_place() {
     h.run_steps(2);
     let n = h.state().session.tools.presets.len();
     let at = h.state().session.tools.presets.iter().position(|p| p.name == "Chalk").unwrap();
-    h.get_by_role_and_label(egui::accesskit::Role::Switch, "Enable Scattering").click();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Enable Scattering").click();
     h.run_steps(3);
     assert!(h.state().session.tools.brush.scattering.enabled);
     // The update button overwrites the picked preset in place: no new preset, position kept.

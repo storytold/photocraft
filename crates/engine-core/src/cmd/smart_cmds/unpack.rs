@@ -25,7 +25,10 @@ fn contents(s: &Session, doc: &Document, sm: &SmartObject, intent: Intent, bpc: 
     let mut src = decode_source(&name, &bytes)?;
     let mode = doc.pixel_format().mode;
     if src.pixel_format().mode != mode || src.icc_profile != doc.icc_profile {
-        crate::color_cmds::convert_document(&mut src, &crate::color_cmds::document_profile(doc), intent, bpc)?;
+        // An untagged document is taken in its working space (#14224): the contents are re-encoded
+        // into that space so they keep their look once they are layers on this canvas.
+        let destination = s.color().document_profile(doc);
+        crate::color_cmds::convert_document(&mut src, &destination, intent, bpc)?;
         if src.pixel_format().mode != mode {
             return Err(other(format!("can't convert the smart object's contents to the document's {:?} mode", doc.mode)));
         }
@@ -187,7 +190,7 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let discarded = sm.smart_filters.len();
     let out = unpacked(so, layers);
     let (new_id, group) = (out.id, out.is_group());
-    s.edit("Convert to Layers", |doc, active| {
+    s.edit("Convert Smart Object to Layers", |doc, active| {
         let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
         *doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))? = out;
         *active = Some(new_id);
@@ -224,3 +227,7 @@ fn check_destination_shapes(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "contents_unpack_history_names_tests.rs"]
+mod contents_unpack_history_names_tests;
