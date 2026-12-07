@@ -1,6 +1,6 @@
 # PhotoCraft adapter to RFC-0020 — plan and first increment
 
-- Дата: 2026-11-25
+- Дата: 2026-11-25 (обновлено 2026-12-07: hook и свойства слоя реализованы)
 - Ветка: `collab/adapter` (от `origin/main` 13520900d)
 - Крейт: `crates/collab-adapter` (`photocraft-collab-adapter`), Class L2 в
   `xtask/src/layers.rs` (doc + raster + geom + color, без движка и UI)
@@ -14,10 +14,13 @@
    (`execute` → `dispatch`), и результаты фоновых задач, которые применяются на
    завершении через `Session::edit` (`crates/engine-core/src/jobs.rs:921`), а
    `edit`/`edit_visibility` — публичные обёртки того же шва. Сам `edit_with` —
-   `pub(crate)`, поэтому адаптер не может подписаться на него снаружи: нужен
-   engine-side observation hook (см. таблицу), который отдаёт наружу пару
-   `before`/`after` (в `edit_with` `before` уже склонирован, `after` — результат)
-   без раскрытия всей сессии. По этой паре классификация операции
+   `pub(crate)`, поэтому адаптер не может подписаться на него снаружи. Хук
+   сделан в движке: `Session::add_edit_observer` (`engine-core/src/lib.rs`,
+   `EditObserver`) получает метку правки и пару `&Arc<Document>` до и после неё;
+   `edit_with` вызывает наблюдателей после публикации документа
+   (`session/execute.rs:359-370`). Пара — те же COW-снимки, что уже держит
+   история, поэтому наблюдение не копирует документ, а сессия наружу не
+   открывается. По этой паре классификация операции
    (`command`/`primitive`/`structural`), дельта и undo-запись видят и прямые
    правки, и завершение задачи.
    Мимо шва идут:
@@ -28,8 +31,9 @@
    - `timeline.*`: `with_timeline` (`cmd/timeline_cmds.rs:31-45`) сохраняет и
      синхронизирует видео-кадры и заменяет документ напрямую. В v1 таймлайн и
      видео-слои **исключены** из совместного редактирования (адаптер несёт
-     пиксели и маски); при их подключении понадобится отдельный шов, а не
-     расширение `edit_with`.
+     пиксели, маски и поля слоя; `with_timeline` не проходит через
+     `edit_with`, поэтому наблюдатель его не видит); при их подключении
+     понадобится отдельный шов, а не расширение `edit_with`.
    Порядок, дедуп `opId`, lease и роль — у сервера.
 2. **Deltas.** `diff(&Document, &Document) -> ChangeSet`: пиксели и маски —
    `TileDelta::Patch` (разреженные пиксели + их новые байты), целый тайл —
@@ -37,7 +41,9 @@
    (`crates/engine-core/src/damage.rs:11`) остаётся в движке внутренним; его
    правило (сравнение указателей COW-тайлов, без чтения пикселей) адаптер
    повторяет для `Surface`, потому что ему нужны не только координаты, но и
-   сами изменённые пиксели. Производные кэши (`text/shape/smart/fill`) в дельту
+   сами изменённые пиксели. Поля слоя (`visible`, `opacity`, `blend`, `name`,
+   `locks`, порядок сиблингов) идут отдельным списком `ChangeSet::properties`,
+   не тайлами. Производные кэши (`text/shape/smart/fill`) в дельту
    не входят.
 3. **Undo.** `UndoLog` на актора: шаг хранит before/after-образы затронутых
    тайлов и список реально изменённых пикселей. Undo сверяет только эти
@@ -74,14 +80,29 @@
   при отказе позднего тайла, формат в отпечатке, redo после reset-only изменения,
   индекс до умножения, surface metadata в undo.
 
+## Второй инкремент (2026-12-07, `collab/adapter` c9be007e9f)
+
+- Engine-side hook: `EditObserver` + `Session::add_edit_observer` /
+  `clear_edit_observers`; `edit_with` отдаёт метку и пару `&Arc<Document>` после
+  публикации. `timeline.*` и видео-слои в v1 не наблюдаются — `with_timeline`
+  обходит шов; это записано в коде (`timeline_cmds.rs`) и в lib-доке адаптера.
+- `props::PropertyDelta`: `Visible`, `Opacity`, `Blend`, `Name`, `Locks`,
+  `Order` (список сиблингов родителя, не индекс одного слоя). `diff` добавляет
+  их в `ChangeSet::properties`; `apply` идемпотентен (уже после — no-op) и
+  отказывает `PropertyConflict`/`Order` при чужой правке; `UndoLog` хранит
+  инверсии по полям и отказывает `PropertyConflict`/`OrderConflict`, не трогая
+  документ. Смена родителя и добавление/удаление слоя — structural, не `Order`.
+- Тесты крейта: 17 сценариев (4 новых: поля, конфликт apply, конфликт undo,
+  round-trip/конфликт порядка); отдельный тест движка на пару наблюдателя.
+- Гейты не запускались: хост `agents` отклоняет вход. Пункт очереди
+  `photocraft-gates-rebase` остаётся.
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
 |---|---|
-| Свойства слоя как дельта (`visible`, `opacity`, `blend`, `name`, `locks`, порядок) и обратные операции | адаптер |
 | `Structural`-конверт: создание/удаление слоя, маска, смарт-объект; выдача `LayerId` сервером | адаптер + сервер |
 | Сжатие `Patch` (zstd) и лимит кадра | адаптер (wire — общий слой) |
-| Engine-side observation hook: публичный observer/callback на шве `edit_with`, отдающий пару `before`/`after` (или готовую дельту) адаптеру; `pub(crate)` наружу не открываем | движок + адаптер |
 | Seam-трейт Session и mock-relay, как в `wordcraft-collab-adapter` | адаптер |
 | Снапшот `.pcraft` из авторитетного документа, commit-callback | сервер + `Headless` |
 | Транспорт WebSocket (native + wasm), presence, панель участников | клиент |

@@ -2,6 +2,32 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.7 — 2026-12-07 — hook на edit_with и свойства слоя дельтами
+
+- Ветка `collab/adapter`, коммит `c9be007e9f`: engine-side observation hook и
+  поля слоя дельтами. `Session::add_edit_observer`/`clear_edit_observers`
+  (`EditObserver` в `engine-core/src/lib.rs`) получает метку и пару
+  `&Arc<Document>` до/после; `edit_with` вызывает наблюдателей после
+  публикации (`session/execute.rs:359`).
+- `timeline.*`/видео-слои исключены из v1: `with_timeline` заменяет документ
+  напрямую, наблюдатель его не видит; записано в `timeline_cmds.rs` и lib-доке
+  адаптера.
+- `crates/collab-adapter/src/props.rs`: `PropertyDelta` для `visible`, `opacity`,
+  `blend`, `name`, `locks`, `Order` (список сиблингов родителя, не индекс слоя).
+  `diff` кладёт их в `ChangeSet::properties`; `apply` идемпотентен и отказывает
+  `PropertyConflict`/`Order`; `UndoLog` хранит инверсии по полям и отказывает
+  `PropertyConflict`/`OrderConflict`, документ не меняя. Добавление/удаление
+  слоя и смена родителя — structural, не `Order`.
+- Тесты: крейт 17 сценариев (+4), движок +1 на пару наблюдателя.
+- Гейты не запускались: `agents` отвечает `Permission denied` (нет ключа),
+  `cargo test/clippy/fmt` и `xtask layers` не выполнялись; зелёным не
+  считается. Пункт `photocraft-gates-rebase` в очереди, обход — ключ или
+  другой хост.
+- Дрейф `origin/main` `e7bc473d1b`: `git merge-tree --write-tree` rc0 на
+  `collab/adapter` и `collab/docs`, конфликтов нет.
+- Дальше: `Structural`-конверт (создание/удаление слоя, маска, смарт-объект,
+  `LayerId` от сервера), затем seam Session + mock-relay.
+
 ## 5.6 — 2026-12-07 — ревью CodeRabbit: 9 тредов разобраны, дельта применяется атомарно
 
 - Второй раунд CodeRabbit (19:08Z): 6 тредов на #16984 и 3 на #16985, все
@@ -148,11 +174,9 @@
 0. Как только `agents` снова доступен: `cargo test/clippy/fmt -p
    photocraft-collab-adapter` и `cargo xtask layers` для #16985 (гейты этого
    прохода не запускались).
-1. Engine-side observation hook на `edit_with` (пара `before`/`after` наружу,
-   без открытия сессии), затем seam-трейт Session в адаптере. Свойства слоя
-   дельтами (`visible`, `opacity`, `blend`, `name`, `locks`, порядок) и их
-   инверсии в `UndoLog`; structural-конверт: создание/удаление слоя, маска,
-   смарт-объект; выдача `LayerId` сервером (ADR-0002).
+1. Structural-конверт: создание/удаление слоя, маска, смарт-объект; выдача
+   `LayerId` сервером (ADR-0002). Hook `edit_with` и свойства слоя дельтами
+   сделаны в 5.7 (`collab/adapter` c9be007e9f).
 2. Seam-трейт Session + mock-relay (как `wordcraft-collab-adapter`), затем
    снапшот `.pcraft` из авторитетного документа и commit-callback.
 3. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
