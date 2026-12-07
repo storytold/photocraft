@@ -147,3 +147,31 @@ fn remove_reports_a_marker_nested_in_another_marker() {
     assert_eq!(r["removed"], json!([outer, inner]), "both removed groups are reported: {r}");
     assert_eq!(groups(&s).len(), 1);
 }
+
+#[test]
+fn remove_releases_a_layer_clipped_to_the_removed_marker() {
+    let mut s = fixture();
+    let marker_id = s.execute(PLACE, marker()).unwrap()["group"].as_u64().unwrap();
+    let mut clipped = LayerId(0);
+    s.edit("Clip", |doc, _| {
+        let mut l = Layer::raster("Clipped", doc.pixel_format());
+        l.clipped = true;
+        clipped = l.id;
+        doc.layers.push(l);
+        Ok(())
+    })
+    .unwrap();
+    assert!(doc(&s).layer(clipped).unwrap().clipped);
+    assert_eq!(doc(&s).layer(clipped).map(|_| crate::clip_group::base_of(&doc(&s), clipped)).unwrap(), Some(LayerId(marker_id)));
+    let before = s.active().unwrap().history.past_len();
+
+    let mut p = marker();
+    p["existing"] = json!("remove");
+    s.execute(PLACE, p).unwrap();
+    assert!(!doc(&s).layer(clipped).unwrap().clipped, "the layer clipped to the removed marker is released");
+    assert_eq!(s.active().unwrap().history.past_len(), before + 1, "one History step");
+
+    assert!(s.undo());
+    assert!(doc(&s).layer(clipped).unwrap().clipped, "one Undo restores the clip");
+    assert!(doc(&s).layer(LayerId(marker_id)).is_some());
+}

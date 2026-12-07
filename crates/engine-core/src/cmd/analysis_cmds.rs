@@ -1330,9 +1330,12 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             // Outermost first: a marker nested in another goes with it, and is reported too.
             let removed: Vec<u64> = if remove_existing {
                 let markers = scale_marker_groups(doc);
+                // Layers clipped to a removed marker are released, as Delete Layer does.
+                let before = crate::clip_group::Before::read(doc, &markers);
                 for &id in &markers {
                     doc.remove(id);
                 }
+                crate::clip_group::settle(doc, &[], &before, false);
                 markers.into_iter().filter(|&id| doc.layer(id).is_none()).map(|id| id.0).collect()
             } else {
                 Vec::new()
