@@ -98,21 +98,31 @@ fn during_the_drag_the_canvas_shows_the_selection_the_release_commits() {
 
 #[test]
 fn a_connected_click_reaches_the_endpoint_in_preview_and_commit_at_each_zoom() {
+    let start = (100.0, 550.0);
     let endpoint = (500.0, 550.0);
     let edge = Rect::new(535, 540, 555, 561);
     for zoom in [0.5, 2.0 / 3.0, 0.75, 13.0 / 15.0, 0.9] {
         let mut app = app(800, 600, 100.0, 1.0, 1.0);
-        testing::frame(&mut app);
+        testing::window(&mut app, egui::vec2(1200.0, 900.0));
+        testing::shown(&mut app);
         let view = &mut app.ui.views[0];
         (view.zoom, view.center) = (zoom, [400.0, 300.0]);
         view.clear_pending();
-        testing::frame(&mut app);
-        down(&mut app, (100.0, 550.0), Modifiers::NONE);
-        up(&mut app, (100.0, 550.0), Modifiers::NONE);
+        testing::shown(&mut app);
+        let view = testing::view(&app).expect("the canvas is shown");
+        assert!((view.zoom * f64::from(app.ctx().pixels_per_point()) - f64::from(zoom)).abs() < 1e-6, "shown zoom {zoom}");
+        for (x, y) in [start, endpoint] {
+            assert!(view.rect.contains(testing::to_screen(&app, [x, y])), "({x}, {y}) is visible at zoom {zoom}");
+        }
+        down(&mut app, start, Modifiers::NONE);
+        up(&mut app, start, Modifiers::NONE);
         let steps = app.session.active().unwrap().history.past_len();
 
         down(&mut app, endpoint, Modifiers::SHIFT);
-        let preview = live(&app, doc_id(&app)).expect("preview at the connected click");
+        assert!(crate::canvas::paint_tool::stroking(&app).is_some_and(|stroke| stroke.line), "connected stroke at zoom {zoom}");
+        // The tool host's each_pass runs before press. Paint the held stroke on the next pass.
+        testing::frame(&mut app);
+        let preview = live(&app, doc_id(&app)).unwrap_or_else(|| panic!("preview at the connected click at zoom {zoom}"));
         let shown = preview.selection().to_interleaved(edge);
         assert!((preview.selection().content_bounds().x1 - 552).abs() <= 1, "preview at zoom {zoom}");
 
