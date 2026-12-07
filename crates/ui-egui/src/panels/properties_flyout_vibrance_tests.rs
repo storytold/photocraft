@@ -18,6 +18,8 @@ use crate::panels::registry;
 /// A document with a pixel layer "Ink" and a Vibrance layer above it, which is active.
 fn vibrance_app() -> (Box<PhotocraftApp>, u64, u64) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    // Keep the startup update check's prompt from taking the focus this test watches.
+    app.session.edit_prefs(|prefs| prefs.general.automatically_check_updates = false);
     app.run("file.new", json!({"width": 24, "height": 16})).unwrap();
     let ink = app.run("layer.new.layer", json!({"name": "Ink"})).unwrap()["layer"].as_u64().unwrap();
     let vibrance = app.run("layer.newAdjustmentLayer.vibrance", json!({})).unwrap()["layer"].as_u64().unwrap();
