@@ -633,8 +633,8 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
             }
             filmstrip::keep(app, settings, raw.demosaic, false);
             if result.finish == RawFinish::Done {
-                let reply = filmstrip::done(app, settings);
-                // A failed write keeps the workspace and every raw open, so no edit is lost.
+                let reply = filmstrip::done(app, settings, &raw, &original);
+                // Keep the workspace and every raw open when Done cannot save the edits.
                 if reply.get("done").and_then(Value::as_bool) == Some(false) {
                     return Err(app.ui.status.clone());
                 }

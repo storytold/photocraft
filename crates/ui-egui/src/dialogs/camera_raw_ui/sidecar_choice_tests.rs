@@ -130,6 +130,69 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
 }
 
 #[test]
+fn ignore_sidecar_done_closes_an_untouched_filmstrip() {
+    let (mut app, dng, dir, first_path, written) = raw_with_sidecar("ignored-done-defaults", None);
+    let ctx = app.ctx().clone();
+    let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&second_path, &dng).unwrap();
+    app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    let docs = app.session.documents().len();
+    app.open_file(&first_path, &dng).unwrap();
+    app.open_file(&second_path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    assert_eq!(app.raw_shelf.len(), 2);
+    assert_eq!(app.session.documents().len(), docs + 2);
+
+    let reply = done(&mut app, &ctx).unwrap();
+
+    assert_eq!(reply, json!({"done": true, "saved": []}));
+    assert_eq!(app.ui.status, tl!("Nothing to save: these raws are at their default settings"));
+    assert!(!app.ui.status_error);
+    assert!(app.raw.is_none() && app.raw_shelf.is_empty());
+    assert_eq!(app.session.documents().len(), docs);
+    assert!(written.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ignore_sidecar_done_keeps_mixed_edited_and_default_raws_open() {
+    for (tag, edit_held) in [("ignored-done-shown-edit", false), ("ignored-done-held-edit", true)] {
+        let (mut app, dng, dir, first_path, written) = raw_with_sidecar(tag, None);
+        let ctx = app.ctx().clone();
+        let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+        std::fs::write(&second_path, &dng).unwrap();
+        app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+        app.open_file(&first_path, &dng).unwrap();
+        app.open_file(&second_path, &dng).unwrap();
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        if edit_held {
+            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+        }
+        filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+        if !edit_held {
+            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+        }
+        let shown_contrast = if edit_held { 0.0 } else { 20.0 };
+        let held_contrast = if edit_held { 20.0 } else { 0.0 };
+        assert_eq!(shown(&app).contrast, shown_contrast);
+        let docs = app.session.documents().len();
+
+        let refused = done(&mut app, &ctx).unwrap_err();
+
+        assert_eq!(refused, tl!("RAW Defaults is set to ignore sidecars. Choose Open to apply your edits."));
+        assert_eq!(app.ui.status, refused);
+        assert!(app.ui.status_error);
+        assert_eq!(app.session.documents().len(), docs);
+        assert_eq!(app.raw_shelf.len(), 2);
+        assert_eq!(shown(&app).contrast, shown_contrast);
+        filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
+        assert_eq!(shown(&app).contrast, held_contrast);
+        assert!(written.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn enabling_sidecars_after_queueing_applies_and_preserves_the_unshown_crop() {
     use photocraft_io::camera_raw_xmp::{Crop, load, save_with_crop};
 
