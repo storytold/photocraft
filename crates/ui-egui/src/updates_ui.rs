@@ -17,6 +17,20 @@ pub(crate) struct Runtime {
     outcome_announced: bool,
 }
 
+impl Runtime {
+    /// Whether this launch can check for updates.
+    pub(crate) fn available(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.updater.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn stable_updater<T>(identity: crate::os_window::LaunchIdentity, make: impl FnOnce() -> T) -> Option<T> {
     crate::os_window::stable_services_for(identity).then(make)
@@ -184,6 +198,14 @@ mod tests {
             Err("offline".into())
         });
         let mut app = app();
+        let ctx = app.ctx().clone();
+        let command = "help.checkForUpdates";
+        let menu_enabled = |app: &mut PhotocraftApp| menus::row(menus::model(app, &ctx).rows(), command).unwrap().enabled;
+        app.updates_rt.updater = None;
+        assert!(!menu_enabled(&mut app), "a desktop launch without an updater must keep the menu item disabled");
+        assert!(menus::invoke(&mut app, &ctx, command, serde_json::json!({})).is_err());
+        assert!(!app.ui.updates_open);
+
         app.updates_rt.updater = Some(craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION).with_source(source));
         app.session.edit_prefs(|p| p.general.automatically_check_updates = false);
 
@@ -191,8 +213,8 @@ mod tests {
         assert!(checks.recv_timeout(Duration::from_millis(100)).is_err(), "no automatic check while the preference is off");
         assert_eq!(*app.updates_rt.updater.as_ref().unwrap().status(), craft::update::updater::Status::Idle);
 
-        let ctx = app.ctx().clone();
-        menus::invoke(&mut app, &ctx, "help.checkForUpdates", serde_json::json!({})).unwrap();
+        assert!(menu_enabled(&mut app), "Help must offer a manual check with automatic checks off and no document");
+        menus::invoke(&mut app, &ctx, command, serde_json::json!({})).unwrap();
         assert!(app.ui.updates_open);
         assert_ne!(*app.updates_rt.updater.as_ref().unwrap().status(), craft::update::updater::Status::Idle);
         assert!(checks.recv_timeout(Duration::from_secs(5)).is_ok(), "the manual check ran");
