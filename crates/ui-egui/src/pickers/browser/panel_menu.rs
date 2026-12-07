@@ -22,10 +22,10 @@ fn browser_actions_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut 
     let menu = SelectionMenuModel::new(&asset, &selection_summary);
 
     let new_preset_enabled = !matches!(panel, "patterns" | "cloneSource");
-    if !matches!(panel, "shapes" | "styles") && crate::menu_keys::menu_item_button(ui, &format!("New {asset} Preset…"), new_preset_enabled).clicked() {
+    if panel != "shapes" && crate::menu_keys::menu_item_button(ui, &format!("New {asset} Preset…"), new_preset_enabled).clicked() {
         if panel == "gradients" {
             crate::pickers::browser::popup_dialogs::request_new_gradient_preset(ui.ctx());
-        } else if panel == "swatches" {
+        } else if panel == "swatches" || panel == "styles" {
             crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel, &asset);
         } else {
             crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel, &asset);
@@ -319,7 +319,7 @@ mod tests {
                 assert!(harness.query_by_label("New Shape Preset…").is_none(), "Shapes does not offer preset creation in its panel menu");
                 assert!(harness.query_by_label("Export Shapes…").is_none(), "Shapes does not offer export-all in its panel menu");
             } else {
-                assert!(harness.query_by_label("New Style Preset…").is_none(), "Styles does not offer preset creation in its panel menu");
+                assert!(harness.query_by_label("New Style Preset…").is_some(), "Styles offers preset creation in its panel menu");
                 assert!(harness.query_by_label("Export Styles…").is_some());
             }
         }
@@ -475,7 +475,11 @@ mod tests {
                     browser_actions_menu(app, ui, state, "gradients");
                 });
                 let groups = [GroupView {
-            label: String::new(), name: "Basics".into(), root_only: false, items: targets.iter().map(|(_, item)| item.clone()).collect() }];
+                    label: String::new(),
+                    name: "Basics".into(),
+                    root_only: false,
+                    items: targets.iter().map(|(_, item)| item.clone()).collect(),
+                }];
                 let mut actions = Vec::new();
                 let mut paint = |ui: &egui::Ui, rect: egui::Rect, _: usize, _: usize, _: crate::pickers::browser::asset_browser::ItemPaintState| {
                     ui.painter().rect_filled(rect, 0.0, egui::Color32::WHITE);

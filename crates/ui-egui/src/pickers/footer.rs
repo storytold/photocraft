@@ -93,7 +93,7 @@ mod tests {
     };
 
     #[test]
-    fn pattern_new_footer_button_is_disabled_and_styles_new_button_is_absent() {
+    fn pattern_new_is_disabled_shapes_new_is_absent_and_styles_new_is_present() {
         let mut patterns = Harness::builder().with_size(vec2(320.0, 100.0)).build_ui_state(
             |ui, state: &mut PresetUi| {
                 super::draw(
@@ -111,13 +111,24 @@ mod tests {
 
         let mut styles = Harness::builder().with_size(vec2(320.0, 100.0)).build_ui_state(
             |ui, state: &mut PresetUi| {
-                super::draw(ui, state, "styles", FooterOptions { new_item: false, ..FooterOptions::standard("Create new style from the selected layer") });
+                super::draw(ui, state, "styles", FooterOptions::standard("Create new style from the selected layer"));
             },
             PresetUi::default(),
         );
         crate::PhotocraftApp::setup_context(&styles.ctx, crate::theme::ThemeKind::ProMedium);
         styles.run_steps(2);
-        assert!(styles.query_by_label("Create new style from the selected layer").is_none());
+        assert!(styles.query_by_label("Create new style from the selected layer").is_some());
+
+        let mut shapes = Harness::builder().with_size(vec2(320.0, 100.0)).build_ui_state(
+            |ui, state: &mut PresetUi| {
+                super::draw(ui, state, "shapes", FooterOptions { new_item: false, ..FooterOptions::standard("Create new shape") });
+            },
+            PresetUi::default(),
+        );
+        crate::PhotocraftApp::setup_context(&shapes.ctx, crate::theme::ThemeKind::ProMedium);
+        shapes.run_steps(2);
+        assert!(shapes.query_by_label("Create new shape").is_none());
+        assert!(shapes.query_by_label("Create new group").is_some(), "Shapes retains its footer controls");
     }
 
     #[test]

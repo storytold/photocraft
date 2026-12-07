@@ -109,6 +109,9 @@ pub(crate) fn picker_shell(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut B
                 crate::pickers::footer::FooterAction::New if panel == "swatches" => {
                     crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), &panel, "Swatch");
                 }
+                crate::pickers::footer::FooterAction::New if panel == "styles" => {
+                    crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), &panel, "Style");
+                }
                 crate::pickers::footer::FooterAction::New => events.push(BrowserAction::New),
                 crate::pickers::footer::FooterAction::NewGroup => events.push(BrowserAction::NewGroup),
             }
@@ -129,7 +132,7 @@ pub(crate) fn picker_shell(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut B
             events.retain(|event| !matches!(event, BrowserAction::New));
             crate::pickers::browser::popup_dialogs::request_new_gradient_preset(ui.ctx());
         }
-    } else if !matches!(panel.as_str(), "brushes" | "brush-picker") {
+    } else if !matches!(panel.as_str(), "brushes" | "brush-picker" | "styles") {
         crate::pickers::browser::popup_dialogs::show_new_preset_dialog(ui, &panel, &mut events);
     }
     crate::pickers::browser::popup_dialogs::show_new_group_dialog(ui, &panel, adapter.groups, &mut events);

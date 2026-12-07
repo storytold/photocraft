@@ -381,6 +381,7 @@ pub(crate) fn generic_with_state(
         }
         BrowserAction::SelectItem { .. }
         | BrowserAction::ActivateItem { .. }
+        | BrowserAction::CreateStyle { .. }
         | BrowserAction::Drop(_, _)
         | BrowserAction::AppendDefault
         | BrowserAction::Import

@@ -51,6 +51,140 @@ pub(crate) fn request_new_preset(ctx: &egui::Context, panel: &str, asset: &str) 
             }
             .to_owned(),
         );
+        if panel == "styles" {
+            data.insert_temp(request_id.with("include-effects"), true);
+            data.insert_temp(request_id.with("include-blending"), true);
+            data.insert_temp(request_id.with("layer-captured"), false);
+            data.remove::<Option<photocraft_doc::LayerId>>(request_id.with("layer"));
+        }
+    });
+}
+
+/// Show the Styles-specific New dialog and capture the active layer's appearance settings.
+/// The layer id is pinned when the dialog first opens, so changing the selection while it is
+/// visible cannot silently change which layer the resulting preset is sourced from.
+pub(crate) fn show_new_style_dialog(ui: &mut egui::Ui, app: &mut crate::PhotocraftApp, actions: &mut Vec<BrowserAction>) {
+    let ctx = ui.ctx().clone();
+    let request_id = egui::Id::new((NEW_PRESET, "styles"));
+    if actions.iter().any(|action| matches!(action, BrowserAction::New)) {
+        actions.retain(|action| !matches!(action, BrowserAction::New));
+        if !ctx.data(|data| data.get_temp::<bool>(request_id).unwrap_or(false)) {
+            request_new_preset(&ctx, "styles", "Style");
+        }
+    }
+    if !ctx.data(|data| data.get_temp::<bool>(request_id).unwrap_or(false)) {
+        return;
+    }
+
+    let captured_id = request_id.with("layer-captured");
+    if !ctx.data(|data| data.get_temp::<bool>(captured_id).unwrap_or(false)) {
+        let layer = app.session.active().and_then(|document| document.active_layer);
+        ctx.data_mut(|data| {
+            data.insert_temp(request_id.with("layer"), layer);
+            data.insert_temp(captured_id, true);
+        });
+    }
+    let layer_id = ctx.data(|data| data.get_temp::<Option<photocraft_doc::LayerId>>(request_id.with("layer")).flatten());
+    let layer = layer_id.and_then(|id| app.session.active().and_then(|document| document.doc.layer(id)).cloned());
+    let name_id = request_id.with("name");
+    let mut name = ctx.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| "Style".to_owned());
+    let effects_id = request_id.with("include-effects");
+    let blending_id = request_id.with("include-blending");
+    let mut include_effects = ctx.data(|data| data.get_temp::<bool>(effects_id)).unwrap_or(true);
+    let mut include_blending = ctx.data(|data| data.get_temp::<bool>(blending_id)).unwrap_or(true);
+    let preview_style = layer.as_ref().map(|layer| photocraft_engine::presets::styles::StylePreset {
+        name: "__new-style-preview".into(),
+        effects: if include_effects { layer.effects.items.clone() } else { Vec::new() },
+        effects_included: include_effects,
+        effects_enabled: include_effects.then_some(layer.effects.enabled),
+        effects_reference: include_effects.then_some(layer.effects.reference),
+        blending_included: include_blending,
+        blend: include_blending.then_some(layer.blend),
+        fill_opacity: include_blending.then_some(layer.fill_opacity),
+        opacity: include_blending.then_some(layer.opacity),
+        excluded_channels: include_blending.then_some(layer.excluded_channels),
+        blend_if: include_blending.then(|| layer.blend_if.clone()),
+        advanced: include_blending.then_some(layer.advanced),
+    });
+    let preview = preview_style.as_ref().map(|style| crate::pickers::panels::style_texture(app, &ctx, style));
+    let mut decision = None;
+    show_popup_dialog(&ctx, request_id.with("modal"), "New Style Preset", egui::vec2(440.0, 100.0), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let (preview_rect, _) = ui.allocate_exact_size(egui::vec2(88.0, 88.0), egui::Sense::hover());
+            let tokens = crate::theme::Tokens::get(ui.ctx());
+            ui.painter().rect_filled(preview_rect, tokens.radius_sm, tokens.field);
+            if let Some(texture) = &preview {
+                ui.painter().image(
+                    texture.id(),
+                    preview_rect.shrink(2.0),
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            }
+            ui.allocate_ui_with_layout(egui::vec2(260.0, ui.available_height()), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(tl!("Name:"));
+                    let output = egui::TextEdit::singleline(&mut name).desired_width(ui.available_width()).cursor_at_end(true).show(ui);
+                    if !ctx.data(|data| data.get_temp::<bool>(name_id.with("focused")).unwrap_or(false)) {
+                        output.response.request_focus();
+                        let mut state = output.state;
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()))));
+                        state.store(&ctx, output.response.id);
+                        ctx.data_mut(|data| data.insert_temp(name_id.with("focused"), true));
+                    }
+                });
+                ui.checkbox(&mut include_effects, tl!("Include Layer effects"));
+                ui.checkbox(&mut include_blending, tl!("Include Layer Blending options"));
+                if layer.is_none() {
+                    ui.label(egui::RichText::new(tl!("Select a layer to create a Style preset.")).color(tokens.text_dim));
+                }
+            });
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                let ok = ui.add_enabled(
+                    !name.trim().is_empty() && (include_effects || include_blending) && layer.is_some(),
+                    egui::Button::new(tl!("OK")).min_size(egui::vec2(72.0, 24.0)),
+                );
+                if ok.clicked() {
+                    decision = Some(true);
+                }
+                let cancel = ui.add_sized(egui::vec2(72.0, 24.0), egui::Button::new(tl!("Cancel")));
+                if cancel.clicked() {
+                    decision = Some(false);
+                }
+                apply_dialog_keyboard(&ctx, &mut decision, &ok, &cancel);
+            });
+        });
+    });
+
+    match decision {
+        Some(true) => {
+            if let Some(layer) = layer_id {
+                actions.push(BrowserAction::CreateStyle { name: name.trim().to_owned(), layer, include_effects, include_blending });
+            }
+            clear_new_style_dialog(&ctx, request_id, name_id);
+        }
+        Some(false) => clear_new_style_dialog(&ctx, request_id, name_id),
+        _ => ctx.data_mut(|data| {
+            data.insert_temp(name_id, name);
+            data.insert_temp(effects_id, include_effects);
+            data.insert_temp(blending_id, include_blending);
+        }),
+    }
+}
+
+fn clear_new_style_dialog(ctx: &egui::Context, request_id: egui::Id, name_id: egui::Id) {
+    ctx.data_mut(|data| {
+        data.remove::<String>(name_id);
+        data.remove::<bool>(name_id.with("focused"));
+        data.remove::<bool>(request_id);
+        data.remove::<bool>(request_id.with("include-effects"));
+        data.remove::<bool>(request_id.with("include-blending"));
+        data.remove::<bool>(request_id.with("layer-captured"));
+        data.remove::<Option<photocraft_doc::LayerId>>(request_id.with("layer"));
     });
 }
 
@@ -173,7 +307,9 @@ fn show_next_group_rename(ui: &mut egui::Ui, panel: &str, groups: &[GroupView], 
         if let Some(first) = first {
             ctx.data_mut(|data| {
                 let name = match &first {
-                    super::selection::SelectionTarget::Group(group) => groups.iter().find(|view| &view.name == group).map(|view| view.display_label().to_owned()).unwrap_or_else(|| group.clone()),
+                    super::selection::SelectionTarget::Group(group) => {
+                        groups.iter().find(|view| &view.name == group).map(|view| view.display_label().to_owned()).unwrap_or_else(|| group.clone())
+                    }
                     super::selection::SelectionTarget::Folder { path, .. } => path.last().cloned().unwrap_or_default(),
                     super::selection::SelectionTarget::Item { .. } => String::new(),
                 };
@@ -192,7 +328,9 @@ fn show_next_group_rename(ui: &mut egui::Ui, panel: &str, groups: &[GroupView], 
     let target = ctx.data(|data| data.get_temp::<super::selection::SelectionTarget>(request_id.with(RENAME_TARGET)));
     let Some(target) = target else { return };
     let target_name = match &target {
-        super::selection::SelectionTarget::Group(group) => groups.iter().find(|view| &view.name == group).map(|view| view.display_label().to_owned()).unwrap_or_else(|| group.clone()),
+        super::selection::SelectionTarget::Group(group) => {
+            groups.iter().find(|view| &view.name == group).map(|view| view.display_label().to_owned()).unwrap_or_else(|| group.clone())
+        }
         super::selection::SelectionTarget::Folder { path, .. } => path.last().cloned().unwrap_or_default(),
         super::selection::SelectionTarget::Item { .. } => return,
     };
@@ -470,7 +608,9 @@ fn advance_group_rename(ctx: &egui::Context, request_id: egui::Id, name_id: egui
         if confirmed && !queue.is_empty() {
             let next = queue.remove(0);
             let name = match &next {
-                super::selection::SelectionTarget::Group(group) => groups.iter().find(|view| &view.name == group).map(|view| view.display_label().to_owned()).unwrap_or_else(|| group.clone()),
+                super::selection::SelectionTarget::Group(group) => {
+                    groups.iter().find(|view| &view.name == group).map(|view| view.display_label().to_owned()).unwrap_or_else(|| group.clone())
+                }
                 super::selection::SelectionTarget::Folder { path, .. } => path.last().cloned().unwrap_or_default(),
                 super::selection::SelectionTarget::Item { .. } => String::new(),
             };
@@ -489,8 +629,7 @@ fn advance_group_rename(ctx: &egui::Context, request_id: egui::Id, name_id: egui
 /// case egui's focused button handles Enter itself. Escape always aborts the dialog.
 fn apply_dialog_keyboard(ctx: &egui::Context, decision: &mut Option<bool>, confirm: &egui::Response, cancel: &egui::Response) {
     let escape = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    let enter = !confirm.has_focus() && !cancel.has_focus()
-        && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    let enter = !confirm.has_focus() && !cancel.has_focus() && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     if escape {
         *decision = Some(false);
     } else if enter {
@@ -499,8 +638,12 @@ fn apply_dialog_keyboard(ctx: &egui::Context, decision: &mut Option<bool>, confi
 }
 
 fn next_group_name(groups: &[GroupView]) -> String {
-    let next =
-        groups.iter().filter_map(|group| group.display_label().strip_prefix("Group ").and_then(|suffix| suffix.parse::<u64>().ok())).max().unwrap_or(0).saturating_add(1);
+    let next = groups
+        .iter()
+        .filter_map(|group| group.display_label().strip_prefix("Group ").and_then(|suffix| suffix.parse::<u64>().ok()))
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
     format!("Group {next}")
 }
 
@@ -641,7 +784,9 @@ fn describe(actions: &[BrowserAction], groups: &[GroupView], panel: &str) -> (St
         _ => "item",
     };
     let name = match actions.first() {
-        Some(BrowserAction::DeleteGroup(group)) if actions.len() == 1 => groups.iter().find(|view| &view.name == group).map(|view| view.display_label().to_owned()).unwrap_or_else(|| group.clone()),
+        Some(BrowserAction::DeleteGroup(group)) if actions.len() == 1 => {
+            groups.iter().find(|view| &view.name == group).map(|view| view.display_label().to_owned()).unwrap_or_else(|| group.clone())
+        }
         Some(BrowserAction::DeleteNestedGroup { group_path, .. }) if actions.len() == 1 => group_path.last().cloned().unwrap_or_default(),
         Some(BrowserAction::DeleteItem { group, key, .. }) => groups
             .iter()
@@ -684,7 +829,7 @@ mod tests {
 
     use super::{
         delete_confirmation_messages, describe, next_copy_name, next_group_name, request_new_group, request_new_preset, show_new_group_dialog,
-        show_new_preset_dialog, show_popup_dialog, show_rename_selection_dialog,
+        show_new_preset_dialog, show_new_style_dialog, show_popup_dialog, show_rename_selection_dialog,
     };
     use crate::pickers::browser::asset_browser::{BrowserAction, GroupView, ItemView};
 
@@ -767,12 +912,9 @@ mod tests {
     #[test]
     fn new_group_name_increments_the_highest_exact_group_number() {
         let groups = [
-            GroupView {
-            label: String::new(), name: "Group 2".into(), root_only: false, items: Vec::new() },
-            GroupView {
-            label: String::new(), name: "Group 10".into(), root_only: false, items: Vec::new() },
-            GroupView {
-            label: String::new(), name: "Group 3 backup".into(), root_only: false, items: Vec::new() },
+            GroupView { label: String::new(), name: "Group 2".into(), root_only: false, items: Vec::new() },
+            GroupView { label: String::new(), name: "Group 10".into(), root_only: false, items: Vec::new() },
+            GroupView { label: String::new(), name: "Group 3 backup".into(), root_only: false, items: Vec::new() },
         ];
         assert_eq!(next_group_name(&groups), "Group 11");
         assert_eq!(next_group_name(&[]), "Group 1");
@@ -780,8 +922,7 @@ mod tests {
 
     #[test]
     fn new_group_dialog_shows_name_field_and_stacked_confirmation_buttons() {
-        let groups = [GroupView {
-            label: String::new(), name: "Group 4".into(), root_only: false, items: Vec::new() }];
+        let groups = [GroupView { label: String::new(), name: "Group 4".into(), root_only: false, items: Vec::new() }];
         let mut harness = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui(|ui| {
             request_new_group(ui.ctx(), "test-panel");
             let mut actions = Vec::new();
@@ -823,10 +964,8 @@ mod tests {
     #[test]
     fn reopening_new_group_dialog_recomputes_unique_default_name() {
         let groups = [
-            GroupView {
-            label: String::new(), name: "Group 1".into(), root_only: false, items: Vec::new() },
-            GroupView {
-            label: String::new(), name: "Group 4".into(), root_only: false, items: Vec::new() },
+            GroupView { label: String::new(), name: "Group 1".into(), root_only: false, items: Vec::new() },
+            GroupView { label: String::new(), name: "Group 4".into(), root_only: false, items: Vec::new() },
         ];
         let mut harness = Harness::builder()
             .with_size(vec2(640.0, 480.0))
@@ -867,9 +1006,40 @@ mod tests {
     }
 
     #[test]
+    fn new_style_dialog_shows_preview_and_options_then_targets_the_opening_active_layer() {
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", serde_json::json!({"width": 16, "height": 16})).unwrap();
+        app.run("layer.new.layer", serde_json::json!({})).unwrap();
+        let source_layer = app.session.active().and_then(|document| document.active_layer).unwrap();
+        let mut harness = Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
+            |ui, state: &mut (crate::PhotocraftApp, Vec<BrowserAction>)| show_new_style_dialog(ui, &mut state.0, &mut state.1),
+            (app, Vec::new()),
+        );
+        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        request_new_preset(&harness.ctx, "styles", "Style");
+        harness.run_steps(3);
+
+        assert!(harness.query_by_label("Name:").is_some());
+        assert!(harness.query_by_label("Include Layer effects").is_some());
+        assert!(harness.query_by_label("Include Layer Blending options").is_some());
+        assert!(harness.query_by_label("OK").is_some());
+        assert!(harness.query_by_label("Cancel").is_some());
+        assert!(
+            harness.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Mesh(_))),
+            "the popup includes the layer-style thumbnail"
+        );
+
+        harness.state_mut().0.run("layer.new.layer", serde_json::json!({})).unwrap();
+        harness.get_by_label("OK").click();
+        harness.run_steps(3);
+        assert!(
+            matches!(harness.state().1.as_slice(), [BrowserAction::CreateStyle { name, layer, include_effects: true, include_blending: true }] if name == "Style" && *layer == source_layer)
+        );
+    }
+
+    #[test]
     fn new_group_dialog_emits_creation_only_after_confirmation() {
-        let groups = [GroupView {
-            label: String::new(), name: "Group 4".into(), root_only: false, items: Vec::new() }];
+        let groups = [GroupView { label: String::new(), name: "Group 4".into(), root_only: false, items: Vec::new() }];
         let mut harness = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui_state(
             |ui, actions: &mut Vec<super::BrowserAction>| {
                 show_new_group_dialog(ui, "test-panel", &groups, actions);

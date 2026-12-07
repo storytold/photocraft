@@ -1,12 +1,12 @@
 //! Window › Styles: layer style presets. A style is a list of layer effects plus, optionally,
-//! the blending options it was saved with (blend mode, fill opacity). Applying one replaces the
+//! the layer's complete Blending Options data. Applying one replaces the
 //! selected layers' effects (Photoshop; ⇧-click adds instead: `"add": true`).
 //!
 //! The built-in groups are our own designs, built from the same effect params as
 //! `layer.layerStyle.*`.
 
 use photocraft_color::{BlendMode, ColorMode, SampleType};
-use photocraft_doc::{Document, Effect, Layer, Size};
+use photocraft_doc::{AdvancedBlending, BlendIf, Document, Effect, Layer, Size};
 use photocraft_geom::Rect;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,11 +20,39 @@ use crate::{EngineError, Result, Session};
 pub struct StylePreset {
     pub name: String,
     pub effects: Vec<Effect>,
+    /// Whether this preset includes the layer-effects category; false means applying it leaves
+    /// the target layer's effects untouched.
+    #[serde(default = "default_true")]
+    pub effects_included: bool,
+    /// Master Layer Effects switch and effect reference point, captured with the effect list.
+    #[serde(default)]
+    pub effects_enabled: Option<bool>,
+    #[serde(default)]
+    pub effects_reference: Option<Option<(f64, f64)>>,
+    /// Whether this preset includes the layer's Blending Options category.
+    #[serde(default = "default_true")]
+    pub blending_included: bool,
     /// Blending options saved with the style ("Include Layer Blending Options").
     #[serde(default)]
     pub blend: Option<BlendMode>,
     #[serde(default)]
     pub fill_opacity: Option<f32>,
+    /// Layer opacity saved with the preset as part of Blending Options.
+    #[serde(default)]
+    pub opacity: Option<f32>,
+    /// Advanced Blending channel exclusions.
+    #[serde(default)]
+    pub excluded_channels: Option<u32>,
+    /// Blend If ranges from Blending Options.
+    #[serde(default)]
+    pub blend_if: Option<BlendIf>,
+    /// Advanced Blending switches from Blending Options.
+    #[serde(default)]
+    pub advanced: Option<AdvancedBlending>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Named for StylePreset {
@@ -43,15 +71,36 @@ impl StylePreset {
             .as_array()
             .map(|a| a.iter().filter_map(|e| effect_from_params(e.get(0)?.as_str()?, e.get(1).unwrap_or(&Value::Null))).collect())
             .unwrap_or_default();
-        StylePreset { name: name.into(), effects, blend: None, fill_opacity: fill }
+        StylePreset {
+            name: name.into(),
+            effects,
+            effects_included: true,
+            effects_enabled: Some(true),
+            effects_reference: Some(None),
+            blending_included: true,
+            blend: None,
+            fill_opacity: fill,
+            opacity: None,
+            excluded_channels: None,
+            blend_if: None,
+            advanced: None,
+        }
     }
 
     pub fn to_json(&self) -> Value {
         json!({
             "name": self.name,
             "effects": self.effects.iter().map(|e| e.label()).collect::<Vec<_>>(),
+            "effectsIncluded": self.effects_included,
+            "effectsEnabled": self.effects_enabled,
+            "effectsReference": self.effects_reference,
+            "blendingIncluded": self.blending_included,
             "blend": self.blend.map(|b| b.label()),
             "fillOpacity": self.fill_opacity.map(|f| (f * 100.0).round()),
+            "opacity": self.opacity.map(|f| (f * 100.0).round()),
+            "excludedChannels": self.excluded_channels,
+            "blendIf": &self.blend_if,
+            "advanced": &self.advanced,
         })
     }
 }
@@ -177,10 +226,12 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     // Pattern overlays name their pattern; resolve to library patterns copied into the document.
     let mut effects = Vec::new();
     let mut pats = Vec::new();
-    for fx in style.effects {
-        let (fx, pat) = crate::pattern_cmds::resolve_effect(s, fx)?;
-        effects.push(fx);
-        pats.extend(pat);
+    if style.effects_included {
+        for fx in style.effects.clone() {
+            let (fx, pat) = crate::pattern_cmds::resolve_effect(s, fx)?;
+            effects.push(fx);
+            pats.extend(pat);
+        }
     }
     let label = format!("Apply Style: {}", style.name);
     s.edit(&label, |doc, _| {
@@ -194,22 +245,39 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             // Styles can't sit on the Background: Photoshop turns it into a normal layer first.
             crate::extra_cmds::background_to_layer(doc, *id);
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
-            if add {
-                l.effects.items.extend(effects.iter().cloned());
-            } else {
-                l.effects.items = effects.clone();
+            if style.effects_included {
+                if add {
+                    l.effects.items.extend(effects.iter().cloned());
+                } else {
+                    l.effects.items = effects.clone();
+                    l.effects.psd_raw = None;
+                }
                 l.effects.psd_raw = None;
+                l.effects.enabled = style.effects_enabled.unwrap_or(true);
+                if let Some(reference) = style.effects_reference {
+                    l.effects.reference = reference;
+                }
             }
-            l.effects.psd_raw = None;
-            l.effects.enabled = true;
-            if !add || style.blend.is_some() {
+            if style.blending_included {
                 if let Some(b) = style.blend {
                     l.blend = b;
                 }
-                if let Some(f) = style.fill_opacity {
-                    l.fill_opacity = f;
+                if let Some(opacity) = style.opacity {
+                    l.opacity = opacity;
+                }
+                if let Some(fill) = style.fill_opacity {
+                    l.fill_opacity = fill;
                 } else if !add {
                     l.fill_opacity = 1.0;
+                }
+                if let Some(channels) = style.excluded_channels {
+                    l.excluded_channels = channels;
+                }
+                if let Some(blend_if) = &style.blend_if {
+                    l.blend_if = blend_if.clone();
+                }
+                if let Some(advanced) = style.advanced {
+                    l.advanced = advanced;
                 }
             }
         }
@@ -254,8 +322,20 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         },
+        effects_included: with_fx || p.get("effects").is_some_and(Value::is_array),
+        effects_enabled: (with_fx || p.get("effects").is_some_and(Value::is_array)).then_some(l.effects.enabled),
+        effects_reference: (with_fx || p.get("effects").is_some_and(Value::is_array)).then_some(l.effects.reference),
+        blending_included: with_blend,
         blend: p.get("blend").and_then(Value::as_str).and_then(crate::commands::blend_from_str).or_else(|| with_blend.then_some(l.blend)),
         fill_opacity: p.get("fillOpacity").and_then(Value::as_f64).map(|v| (v / 100.0).clamp(0.0, 1.0) as f32).or_else(|| with_blend.then_some(l.fill_opacity)),
+        opacity: p.get("opacity").and_then(Value::as_f64).map(|v| (v / 100.0).clamp(0.0, 1.0) as f32).or_else(|| with_blend.then_some(l.opacity)),
+        excluded_channels: p
+            .get("excludedChannels")
+            .and_then(Value::as_u64)
+            .map(|v| v.min(u64::from(u32::MAX)) as u32)
+            .or_else(|| with_blend.then_some(l.excluded_channels)),
+        blend_if: p.get("blendIf").and_then(|v| serde_json::from_value(v.clone()).ok()).or_else(|| with_blend.then(|| l.blend_if.clone())),
+        advanced: p.get("advanced").and_then(|v| serde_json::from_value(v.clone()).ok()).or_else(|| with_blend.then_some(l.advanced)),
     };
     let gi = group_index(&mut s.presets.styles, str_param(p, "group"));
     let out = json!({"name": style.name, "group": s.presets.styles[gi].name, "effects": style.effects.len()});
@@ -307,20 +387,37 @@ pub fn thumbnail(s: &Session, style: &StylePreset, size: u32) -> Vec<u8> {
         }
         surf.write_region(Rect::new(0, 0, size as i32, size as i32), &px);
     }
-    for fx in &style.effects {
-        if let Ok((fx, pat)) = crate::pattern_cmds::resolve_effect(s, fx.clone()) {
-            if let Some(p) = pat {
-                crate::pattern_cmds::ensure_in_doc(&mut doc, &p);
+    if style.effects_included {
+        for fx in &style.effects {
+            if let Ok((fx, pat)) = crate::pattern_cmds::resolve_effect(s, fx.clone()) {
+                if let Some(p) = pat {
+                    crate::pattern_cmds::ensure_in_doc(&mut doc, &p);
+                }
+                l.effects.items.push(fx);
             }
-            l.effects.items.push(fx);
         }
+        l.effects.enabled = style.effects_enabled.unwrap_or(true);
+        l.effects.reference = style.effects_reference.unwrap_or(None);
     }
-    l.effects.enabled = true;
-    if let Some(b) = style.blend {
-        l.blend = b;
-    }
-    if let Some(f) = style.fill_opacity {
-        l.fill_opacity = f;
+    if style.blending_included {
+        if let Some(b) = style.blend {
+            l.blend = b;
+        }
+        if let Some(f) = style.fill_opacity {
+            l.fill_opacity = f;
+        }
+        if let Some(opacity) = style.opacity {
+            l.opacity = opacity;
+        }
+        if let Some(channels) = style.excluded_channels {
+            l.excluded_channels = channels;
+        }
+        if let Some(blend_if) = &style.blend_if {
+            l.blend_if = blend_if.clone();
+        }
+        if let Some(advanced) = style.advanced {
+            l.advanced = advanced;
+        }
     }
     doc.layers.push(l);
     photocraft_compose::render(&doc, doc.bounds()).to_rgba8().pixels
@@ -333,7 +430,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Style Presets",
             menu: &[],
             shortcut: None,
-            params: "{} → {groups:[{name,presets:[{name,effects,blend,fillOpacity}]}]}",
+            params: "{} → {groups:[{name,presets:[{name,effects,effectsIncluded,effectsEnabled,effectsReference,blendingIncluded,blend,opacity,fillOpacity,excludedChannels,blendIf,advanced}]}]}",
             enabled: always,
             run: list,
             journal: false,
@@ -353,7 +450,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Style…",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str="Style","group":name?,"layer":id?,"includeEffects":bool=true,"includeBlending":bool=true,"effects":[[kind, params]]? (explicit list, e.g. the Layer Style dialog's pending state; overrides includeEffects),"blend":str?,"fillOpacity":0..100? (override the layer's blending options)}"##,
+            params: r##"{"name":str="Style","group":name?,"layer":id?,"includeEffects":bool=true,"includeBlending":bool=true,"effects":[[kind, params]]? (explicit list, e.g. the Layer Style dialog's pending state; overrides includeEffects),"blend":str?,"opacity":0..100?,"fillOpacity":0..100?,"excludedChannels":u32?,"blendIf":BlendIf?,"advanced":AdvancedBlending?}"##,
             enabled: has_layer,
             run: new_preset,
             journal: true,

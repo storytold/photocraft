@@ -546,7 +546,8 @@ pub fn browser_actions_to_actions_for_panel(
             BrowserAction::Drop(_, _) | BrowserAction::NewGroup | BrowserAction::CopyItem { .. }
             | BrowserAction::BeginInlineRenameItem(..) | BrowserAction::CancelInlineRenameItem
             | BrowserAction::BeginInlineRenameGroup { .. } | BrowserAction::CancelInlineRenameGroup
-            | BrowserAction::BeginRenameSelection { .. } => None,
+            | BrowserAction::BeginRenameSelection { .. }
+            | BrowserAction::CreateStyle { .. } => None,
         })
         .collect()
 }

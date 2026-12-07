@@ -184,13 +184,12 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             ui,
             &mut st,
             &mut adapter,
-            ShellOptions {
-                footer: Some(FooterOptions { new_item: false, ..FooterOptions::standard(tl!("Create new style from the selected layer")) }),
-                ..Default::default()
-            },
+            ShellOptions { footer: Some(FooterOptions::standard(tl!("Create new style from the selected layer"))), ..Default::default() },
         )
     };
     app.ui.presets_ui = st;
+    let mut events = events;
+    crate::pickers::browser::popup_dialogs::show_new_style_dialog(ui, app, &mut events);
     let shift = ui.input(|i| i.modifiers.shift);
     for e in events {
         match &e {
@@ -202,6 +201,9 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // Dropping on the canvas styles the layer under the pointer's selection: the active layer.
                 let _ = pos;
                 run(app, "style.presets.apply", json!({"preset": k}));
+            }
+            BrowserAction::CreateStyle { name, layer, include_effects, include_blending } => {
+                run(app, "style.presets.new", json!({"name": name, "layer": layer.0, "includeEffects": include_effects, "includeBlending": include_blending}));
             }
             _ => {
                 generic(app, "styles", "style.presets", &e, json!({"name": "Style"}));
@@ -259,12 +261,17 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             paint_group: None,
             paint_item: &mut |ui, rect, group_index, item_index, _paint_state: ItemPaintState| {
                 let texture = shape_texture(&ctx, &src[group_index].items[item_index]);
-                ui.painter().rect_filled(rect, Tokens::get(ui.ctx()).radius_sm, egui::Color32::BLACK);
+                ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, egui::Color32::BLACK);
                 ui.painter().image(texture.id(), rect.shrink(2.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Tokens::get(ui.ctx()).text);
             },
             paint_list_item: None,
         };
-        picker_shell(ui, &mut st, &mut adapter, ShellOptions::default())
+        picker_shell(
+            ui,
+            &mut st,
+            &mut adapter,
+            ShellOptions { footer: Some(FooterOptions { new_item: false, ..FooterOptions::standard(tl!("Create new shape")) }), ..Default::default() },
+        )
     };
     app.ui.presets_ui = st;
     let fill = shape_fill(app);
@@ -701,7 +708,9 @@ mod tests {
             let card_rect = harness.get_by_label(&shape_name).rect();
             let expected_background = egui::Color32::BLACK;
             let background_is_painted = harness.output().shapes.iter().any(|clipped| match &clipped.shape {
-                egui::Shape::Rect(rect) => rect.fill == expected_background && rect.rect.contains(card_rect.center()),
+                egui::Shape::Rect(rect) => {
+                    rect.fill == expected_background && rect.corner_radius == egui::CornerRadius::ZERO && rect.rect.contains(card_rect.center())
+                }
                 _ => false,
             });
             assert!(background_is_painted, "Shapes preview background must be full black in the {theme:?} theme");

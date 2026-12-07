@@ -46,6 +46,66 @@ fn style_preset_new_from_an_explicit_effect_list() {
     assert!(s.execute("style.presets.new", json!({"effects": ["stroke"]})).is_err());
 }
 
+#[test]
+fn style_preset_captures_and_applies_complete_layer_blending_options() {
+    let mut s = session(16);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let source = active(&s);
+    {
+        let document = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().doc);
+        let layer = document.layer_mut(source).unwrap();
+        layer.blend = photocraft_color::BlendMode::Multiply;
+        layer.opacity = 0.37;
+        layer.fill_opacity = 0.52;
+        layer.excluded_channels = 5;
+        layer.effects.enabled = false;
+        layer.effects.reference = Some((3.0, 7.0));
+        let mut blend_if = photocraft_doc::BlendIf::default();
+        blend_if.set(0, [photocraft_doc::BlendRange { black: [12, 24], white: [220, 244] }, photocraft_doc::BlendRange::FULL]);
+        layer.blend_if = blend_if;
+        layer.advanced.knockout = photocraft_doc::Knockout::Shallow;
+        layer.advanced.blend_interior = true;
+    }
+
+    s.execute("style.presets.new", json!({"name": "Blend Capture", "layer": source.0, "includeEffects": false, "includeBlending": true})).unwrap();
+    let preset = s.presets.styles.iter().flat_map(|group| &group.items).find(|style| style.name == "Blend Capture").unwrap();
+    assert!(preset.effects.is_empty());
+    assert!(!preset.effects_included);
+    assert_eq!(preset.blend, Some(photocraft_color::BlendMode::Multiply));
+    assert_eq!(preset.opacity, Some(0.37));
+    assert_eq!(preset.fill_opacity, Some(0.52));
+    assert_eq!(preset.excluded_channels, Some(5));
+    assert_eq!(preset.blend_if.as_ref(), Some(&s.active().unwrap().doc.layer(source).unwrap().blend_if));
+    assert_eq!(preset.advanced, Some(s.active().unwrap().doc.layer(source).unwrap().advanced));
+
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let target = active(&s);
+    std::sync::Arc::make_mut(&mut s.active_mut().unwrap().doc).layer_mut(target).unwrap().effects.items.push(
+        crate::layer_style::effect_from_params("stroke", &json!({"size": 4})).unwrap(),
+    );
+    s.execute("style.presets.apply", json!({"preset": "Blend Capture", "layer": target.0})).unwrap();
+    let applied = s.active().unwrap().doc.layer(target).unwrap();
+    assert_eq!(applied.effects.items.len(), 1, "a preset without the effects category leaves target effects intact");
+    assert_eq!((applied.blend, applied.opacity, applied.fill_opacity), (photocraft_color::BlendMode::Multiply, 0.37, 0.52));
+    assert_eq!(applied.excluded_channels, 5);
+    assert_eq!(applied.blend_if, s.active().unwrap().doc.layer(source).unwrap().blend_if);
+    assert_eq!(applied.advanced, s.active().unwrap().doc.layer(source).unwrap().advanced);
+
+    s.execute("style.presets.new", json!({"name": "Effects Only", "layer": source.0, "includeEffects": true, "includeBlending": false})).unwrap();
+    let effects_only = s.presets.styles.iter().flat_map(|group| &group.items).find(|style| style.name == "Effects Only").unwrap();
+    assert!(effects_only.effects_included);
+    assert!(!effects_only.blending_included);
+    assert_eq!(effects_only.effects_enabled, Some(false));
+    assert_eq!(effects_only.effects_reference, Some(Some((3.0, 7.0))));
+    assert!(effects_only.blend.is_none() && effects_only.opacity.is_none() && effects_only.fill_opacity.is_none());
+    assert!(effects_only.blend_if.is_none() && effects_only.advanced.is_none() && effects_only.excluded_channels.is_none());
+    s.execute("style.presets.apply", json!({"preset": "Effects Only", "layer": target.0})).unwrap();
+    let applied = s.active().unwrap().doc.layer(target).unwrap();
+    assert!(!applied.effects.enabled);
+    assert_eq!(applied.effects.reference, Some((3.0, 7.0)));
+    assert_eq!((applied.blend, applied.opacity, applied.fill_opacity), (photocraft_color::BlendMode::Multiply, 0.37, 0.52));
+}
+
 // ------------------------------------------------------------------ gradients
 
 #[test]
@@ -616,8 +676,16 @@ fn styles_with_pattern_overlay_copy_the_pattern() {
     s.presets.styles[0].items.push(super::styles::StylePreset {
         name: "Bricky".into(),
         effects: vec![crate::layer_style::effect_from_params("patternOverlay", &json!({"pattern": "Bricks"})).unwrap()],
+        effects_included: true,
+        effects_enabled: None,
+        effects_reference: None,
+        blending_included: true,
         blend: None,
         fill_opacity: None,
+        opacity: None,
+        excluded_channels: None,
+        blend_if: None,
+        advanced: None,
     });
     s.execute("style.presets.apply", json!({"preset": "Bricky", "layer": id.0})).unwrap();
     assert!(s.active().unwrap().doc.patterns.iter().any(|p| p.name == "Bricks"));

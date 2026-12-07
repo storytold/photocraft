@@ -114,7 +114,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     st.sizes.entry(PANEL.to_string()).or_insert(DEFAULT_SIZE);
     let tiny_thumbnail = st.display_mode(PANEL) == PickerDisplayMode::TinyThumbnail;
     if tiny_thumbnail {
-        st.custom_item_sizes.insert(PANEL.into(), egui::vec2(11.0, 11.0));
+        st.custom_item_sizes.insert(PANEL.into(), egui::vec2(12.0, 12.0));
     } else {
         st.custom_item_sizes.remove(PANEL);
     }
@@ -471,8 +471,8 @@ mod tests {
         harness.run_steps(2);
         assert_eq!(
             harness.state().ui.presets_ui.custom_item_sizes.get(PANEL),
-            Some(&egui::vec2(11.0, 11.0)),
-            "Tiny Thumbnail allocates 11px square swatch cells"
+            Some(&egui::vec2(12.0, 12.0)),
+            "Tiny Thumbnail allocates 12px square cells so the top/left edges leave 11px of colour"
         );
     }
 

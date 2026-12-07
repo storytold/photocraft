@@ -185,8 +185,8 @@ fn picker_creation_actions_menu(
     events: &mut Vec<BrowserAction>,
 ) {
     let enabled = !matches!(panel, "patterns" | "cloneSource");
-    if !matches!(panel, "shapes" | "styles") && crate::menu_keys::menu_item_button(ui, &format!("New {asset} Preset…"), enabled).clicked() {
-        if panel == "swatches" {
+    if panel != "shapes" && crate::menu_keys::menu_item_button(ui, &format!("New {asset} Preset…"), enabled).clicked() {
+        if panel == "swatches" || panel == "styles" {
             crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel, asset);
         } else {
             events.push(BrowserAction::New);
@@ -499,7 +499,7 @@ mod tests {
             if panel == "shapes" {
                 assert!(harness.query_by_label("New Shape Preset…").is_none(), "Shapes does not offer preset creation in its context menu");
             } else {
-                assert!(harness.query_by_label("New Style Preset…").is_none(), "Styles does not offer preset creation in its context menu");
+                assert!(harness.query_by_label("New Style Preset…").is_some(), "Styles offers preset creation in its context menu");
             }
             assert!(!harness.get_by_label(&format!("Append Default {plural}…")).accesskit_node().is_disabled());
             assert!(harness.get_by_label(&format!("Import {plural}…")).accesskit_node().is_disabled());
@@ -581,8 +581,7 @@ mod tests {
         use crate::pickers::state::PresetUi;
 
         let item = ItemView { key: "one".into(), name: "One".into(), group_path: Vec::new() };
-        let group = GroupView {
-            label: String::new(), name: "Basics".into(), root_only: false, items: vec![item.clone()] };
+        let group = GroupView { label: String::new(), name: "Basics".into(), root_only: false, items: vec![item.clone()] };
         let group_names = vec!["Basics".into(), "Grays".into()];
         let selected_items = vec![("Basics".into(), item.clone())];
         let mut harness = Harness::builder().with_size(vec2(520.0, 420.0)).build_ui(|ui| {
@@ -610,8 +609,7 @@ mod tests {
         use crate::pickers::state::PresetUi;
 
         let item = ItemView { key: "one".into(), name: "One".into(), group_path: Vec::new() };
-        let group = GroupView {
-            label: String::new(), name: "Basics".into(), root_only: false, items: vec![item.clone()] };
+        let group = GroupView { label: String::new(), name: "Basics".into(), root_only: false, items: vec![item.clone()] };
         let selected_items = vec![("Basics".into(), item.clone())];
         let mut harness = Harness::builder().with_size(vec2(520.0, 420.0)).build_ui(|ui| {
             ui.menu_button("Picker", |ui| {
@@ -650,8 +648,7 @@ mod tests {
         use super::standard_group_context_menu;
         use crate::pickers::state::PresetUi;
 
-        let group = GroupView {
-            label: String::new(), name: "Basics".into(), root_only: false, items: Vec::new() };
+        let group = GroupView { label: String::new(), name: "Basics".into(), root_only: false, items: Vec::new() };
         let mut harness = Harness::builder().with_size(vec2(520.0, 420.0)).build_ui(|ui| {
             ui.menu_button("Picker", |ui| {
                 standard_group_context_menu(ui, &mut PresetUi::default(), "gradients", &group, &mut Vec::new());
@@ -667,8 +664,7 @@ mod tests {
 
     #[test]
     fn brush_group_context_menu_queues_the_shared_rename_dialog_action() {
-        let group = GroupView {
-            label: String::new(), name: "Basics".into(), root_only: false, items: Vec::new() };
+        let group = GroupView { label: String::new(), name: "Basics".into(), root_only: false, items: Vec::new() };
         let events = Rc::new(RefCell::new(Vec::new()));
         let captured = Rc::clone(&events);
         let mut harness = Harness::builder().with_size(vec2(520.0, 420.0)).build_ui(|ui| {
@@ -690,8 +686,7 @@ mod tests {
 
     #[test]
     fn brush_group_context_menu_opens_the_shared_rename_dialog_with_the_existing_name() {
-        let group = GroupView {
-            label: String::new(), name: "Basics".into(), root_only: false, items: Vec::new() };
+        let group = GroupView { label: String::new(), name: "Basics".into(), root_only: false, items: Vec::new() };
         let events = Rc::new(RefCell::new(Vec::new()));
         let captured = Rc::clone(&events);
         let mut state = PresetUi::default();
@@ -718,10 +713,8 @@ mod tests {
     #[test]
     fn gradient_context_menu_orders_all_actions_and_dispatches_import() {
         let groups = vec![
-            GroupView {
-            label: String::new(), name: "Basics".into(), root_only: false, items: Vec::new() },
-            GroupView {
-            label: String::new(), name: "Grays".into(), root_only: false, items: Vec::new() },
+            GroupView { label: String::new(), name: "Basics".into(), root_only: false, items: Vec::new() },
+            GroupView { label: String::new(), name: "Grays".into(), root_only: false, items: Vec::new() },
         ];
         let items = vec![
             ("Basics".into(), ItemView { key: "one".into(), name: "One".into(), group_path: Vec::new() }),
@@ -802,8 +795,7 @@ mod tests {
 
     #[test]
     fn group_context_menu_uses_group_singular_plural_labels() {
-        let groups = vec![GroupView {
-            label: String::new(), name: "Basics".into(), root_only: false, items: Vec::new() }];
+        let groups = vec![GroupView { label: String::new(), name: "Basics".into(), root_only: false, items: Vec::new() }];
         let selection = crate::pickers::browser::selection::BrowserSelection {
             groups: vec!["Basics".into(), "Grays".into()],
             contains_group: true,
@@ -829,8 +821,7 @@ mod tests {
 
     #[test]
     fn single_group_context_menu_uses_singular_labels() {
-        let groups = vec![GroupView {
-            label: String::new(), name: "Basics".into(), root_only: false, items: Vec::new() }];
+        let groups = vec![GroupView { label: String::new(), name: "Basics".into(), root_only: false, items: Vec::new() }];
         let selection = crate::pickers::browser::selection::BrowserSelection {
             groups: vec!["Basics".into()],
             contains_group: true,
@@ -852,10 +843,10 @@ mod tests {
 
     #[test]
     fn mixed_card_and_group_selection_keeps_group_and_card_actions() {
-        let groups =
-            vec![GroupView {
-            label: String::new(), name: "A".into(), root_only: false, items: Vec::new() }, GroupView {
-            label: String::new(), name: "B".into(), root_only: false, items: Vec::new() }];
+        let groups = vec![
+            GroupView { label: String::new(), name: "A".into(), root_only: false, items: Vec::new() },
+            GroupView { label: String::new(), name: "B".into(), root_only: false, items: Vec::new() },
+        ];
         let summary = crate::pickers::browser::selection::BrowserSelection {
             contains_selected_card: true,
             contains_card: true,

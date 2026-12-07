@@ -189,6 +189,13 @@ pub(crate) enum BrowserAction {
     NewGroup,
     /// Create a group after the user confirms its name in the New Group dialog.
     CreateGroup(String),
+    /// Create a Style preset from one specific active layer after the dedicated dialog confirms.
+    CreateStyle {
+        name: String,
+        layer: photocraft_doc::LayerId,
+        include_effects: bool,
+        include_blending: bool,
+    },
     /// Request creation of a new item.
     New,
     /// Create a new item after the shared New Preset dialog has accepted its name.
