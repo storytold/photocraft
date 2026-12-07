@@ -46,6 +46,12 @@ pub struct DocState {
     pub isolated_layers: Vec<LayerId>,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
     pub symmetry: Option<symmetry_cmds::PaintingSymmetry>,
+    /// The symmetry Symmetry Off last turned off, which Last Used Symmetry brings back (#17379).
+    /// Tool state, like `symmetry`.
+    pub last_symmetry: Option<symmetry_cmds::PaintingSymmetry>,
+    /// Hide Symmetry: the canvas leaves the axis out; strokes still mirror (#17380). View state, no
+    /// history; Last Used Symmetry shows the axis again.
+    pub symmetry_hidden: bool,
     /// Layers panel: layers whose effects list is collapsed under their row (the fx triangle;
     /// view state, not history). Effects lists start open.
     pub fx_collapsed: Vec<LayerId>,
@@ -173,6 +179,8 @@ impl DocState {
             edit_from: None,
             isolated_layers: Vec::new(),
             symmetry,
+            last_symmetry: None,
+            symmetry_hidden: false,
             fx_collapsed: Vec::new(),
             show_only: None,
             floating: None,
