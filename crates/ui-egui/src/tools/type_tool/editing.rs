@@ -35,17 +35,20 @@ pub(super) fn begin_edit(app: &mut PhotocraftApp, ctx: &egui::Context, id: Layer
 }
 
 /// Edit the active type layer from its thumbnail, selecting all text like Photoshop. Reuse the
-/// current session when already editing it, so Cancel and undo still cover the whole edit.
+/// current session when already editing it, so Cancel, undo and tool restoration cover the whole edit.
 pub fn edit_active(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     app.ui.type_insertion_style = None;
     let st = app.session.active().ok_or("no document open")?;
     let id = st.active_layer.ok_or("no active layer")?;
     let n = text_layer(&st.doc, id).ok_or("active layer is not a type layer")?.text.chars().count();
+    let tool = if is_vertical(app, id) { crate::state::Tool::VerticalType } else { crate::state::Tool::Type };
     if app.ui.text_edit.as_ref().is_none_or(|ed| ed.layer != id.0) {
         commit(app);
+        let previous_tool = app.ui.tool;
         let key = session_key(app);
         begin_edit(app, ctx, id, &key)?;
         app.ui.text_edit = Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: n, anchor: 0, session: key, created: false, mask: false });
+        app.ui.text_edit_return_tool = (previous_tool != tool).then_some(previous_tool);
     } else {
         // The editor drops a composition when the selection moves from outside.
         if let Some(ed) = app.ui.text_edit.as_mut() {
@@ -54,9 +57,7 @@ pub fn edit_active(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         }
         focus_editor(ctx);
     }
-    let vertical = is_vertical(app, id);
-    app.ui.text_edit_return_tool = None;
-    app.ui.tool = if vertical { crate::state::Tool::VerticalType } else { crate::state::Tool::Type };
+    app.ui.tool = tool;
     app.ui.mask_target = false;
     app.ui.vector_mask_target = false;
     Ok(())
@@ -681,3 +682,7 @@ mod indexed_commit_tests {
 #[cfg(test)]
 #[path = "edit_session_one_state_tests.rs"]
 mod edit_session_one_state_tests;
+
+#[cfg(test)]
+#[path = "thumbnail_edit_tool_restore_tests.rs"]
+mod thumbnail_edit_tool_restore_tests;

@@ -367,7 +367,12 @@ fn artboard_export_moves_paths_notes_slices_and_marks_with_the_board() {
     let mut s = session(8);
     s.execute("layer.new.artboard", json!({"x": 200, "y": 100, "width": 50, "height": 50})).unwrap();
     s.edit("marks", |d, _| {
-        d.paths.push(NamedPath { name: "P".into(), path: Path::new(vec![Subpath::polygon(&[(210.0, 110.0), (240.0, 110.0), (240.0, 140.0)])]), psd_raw: None });
+        d.paths.push(NamedPath {
+            name: "P".into(),
+            path: Path::new(vec![Subpath::polygon(&[(210.0, 110.0), (240.0, 110.0), (240.0, 140.0)])]),
+            psd_raw: None,
+            symmetry: None,
+        });
         d.work_path = Some(Path::new(vec![Subpath::polygon(&[(205.0, 105.0), (215.0, 105.0), (215.0, 115.0)])]));
         d.notes.push(Note { position: [220.0, 120.0], popup: [220.0, 120.0, 260.0, 160.0], ..Default::default() });
         d.slices.list.push(Slice { id: 1, rect: Rect::new(210, 110, 230, 130), ..Default::default() });
@@ -1152,6 +1157,54 @@ fn a_layer_a_tenth_on_a_board_at_negative_coordinates_stays_off_it() {
     // One pixel further right (-8..2) puts two tenths on the board, its centre still left of it (#18152).
     s.execute("layer.translate", json!({"layer": id.0, "dx": 1, "dy": 0, "nest": true})).unwrap();
     assert_eq!(doc(&s).artboard_of(id), Some(b));
+}
+
+#[test]
+fn artboard_edit_accepts_rect_and_individual_geometry() {
+    let mut s = session(8);
+    let artboard = s.execute("layer.new.artboard", json!({"rect": [0, 0, 50, 50]})).unwrap();
+    let id = LayerId(artboard["layer"].as_u64().unwrap());
+
+    // The canvas resize sends a rect without moving contents.
+    let resized = s.execute("layer.artboard.set", json!({"layer": id.0, "rect": [0, 0, 60, 55], "moveContents": false})).unwrap();
+    assert_eq!(resized["rect"], json!([0, 0, 60, 55]));
+    assert_eq!(doc(&s).layer(id).unwrap().artboard().unwrap().rect, Rect::from_xywh(0, 0, 60, 55));
+
+    let edited = s.execute("layer.artboard.set", json!({"layer": id.0, "x": 10, "y": 15, "width": 70, "height": 60})).unwrap();
+    assert_eq!(edited["rect"], json!([10, 15, 70, 60]));
+    assert_eq!(doc(&s).layer(id).unwrap().artboard().unwrap().rect, Rect::from_xywh(10, 15, 70, 60));
+
+    let resized = s.execute("layer.artboard.set", json!({"layer": id.0, "rect": [10, 15, 65, 60], "width": 20})).unwrap();
+    assert_eq!(resized["rect"], json!([10, 15, 65, 60]), "rect takes precedence over width");
+}
+
+#[test]
+fn artboard_edit_rejects_typos_and_keeps_imported_background_actions() {
+    let mut s = session(8);
+    let artboard = s.execute("layer.new.artboard", json!({"rect": [0, 0, 50, 50], "name": "Board A"})).unwrap();
+    let id = LayerId(artboard["layer"].as_u64().unwrap());
+    let before = doc(&s).layer(id).unwrap().artboard().unwrap();
+    let original_rect = before.rect;
+    let original_background = before.background;
+    let history = s.active().unwrap().history.entries().len();
+
+    let err = s.execute("layer.artboard.set", json!({"layer": id.0, "name": "Renamed", "widht": 100})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `widht`"), "{err}");
+    assert_eq!(doc(&s).layer(id).unwrap().name, "Board A");
+    assert_eq!(s.active().unwrap().history.entries().len(), history);
+
+    s.execute(
+        "layer.artboard.set",
+        json!({
+            "background": "custom", "color": [0.25, 0.5, 0.75], "recordedColor": [63.75, 127.5, 191.25],
+            "recordedPreset": "", "recordedRect": [2, 2, 6, 6], "guideIDs": [], "changeSizes": 8, "changeBackground": 1
+        }),
+    )
+    .unwrap();
+    let after = doc(&s).layer(id).unwrap().artboard().unwrap();
+    assert_eq!(after.rect, original_rect);
+    assert_ne!(after.background, original_background);
+    assert_eq!(s.active().unwrap().history.entries().len(), history + 1);
 }
 
 #[test]
