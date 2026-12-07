@@ -9,6 +9,7 @@ use photocraft_raster::{AllocationError, Surface};
 
 use crate::ids::{Part, TileAddr};
 use crate::props::{PropertyDelta, PropertyKind};
+use crate::structure::StructuralDelta;
 
 /// A layer surface, without a tile coordinate yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -66,17 +67,18 @@ impl TileDelta {
 }
 
 /// What one operation changed.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChangeSet {
     /// Incremental pixel and mask edits, tile by tile.
     pub tiles: Vec<TileDelta>,
-    /// Surfaces whose format or default pixel changed, or that appeared/disappeared: a structural
-    /// operation replaces them whole; tile deltas cannot express it.
+    /// Surfaces whose format or default pixel changed: a structural operation replaces them whole;
+    /// tile deltas cannot express it. A surface that appeared with a new layer is carried by the
+    /// layer itself, not here.
     pub resets: Vec<SurfaceAddr>,
-    /// Layers the operation added or removed. Their pixels travel with the structural operation,
-    /// not as tile deltas (first increment).
-    pub layers_added: Vec<LayerId>,
-    pub layers_removed: Vec<LayerId>,
+    /// Layers that appear, disappear or move; masks and smart objects that are added, removed or
+    /// replaced. The full layer (pixels included) travels with a creation, so a new layer needs no
+    /// tile deltas of its own.
+    pub structure: Vec<StructuralDelta>,
     /// Layer fields and sibling order. A rename, a visibility toggle or an opacity change is
     /// kilobytes of JSON, not a tile, and its undo is checked field by field (ADR-0010 §3).
     pub properties: Vec<PropertyDelta>,
@@ -84,7 +86,7 @@ pub struct ChangeSet {
 
 impl ChangeSet {
     pub fn is_empty(&self) -> bool {
-        self.tiles.is_empty() && self.resets.is_empty() && self.layers_added.is_empty() && self.layers_removed.is_empty() && self.properties.is_empty()
+        self.tiles.is_empty() && self.resets.is_empty() && self.structure.is_empty() && self.properties.is_empty()
     }
 }
 
@@ -117,6 +119,11 @@ pub enum ApplyError {
     /// The sibling order of a group is no longer the list the operation saw, or the operation's
     /// own list no longer names the same layers.
     Order { parent: Option<LayerId> },
+    /// A layer id the operation creates is already present with a different layer, or a move no
+    /// longer starts where the operation saw it.
+    Structure { layer: LayerId },
+    /// The parent named by a structural operation exists but is not a group.
+    NoGroup { layer: LayerId },
     /// The tile's scratch copy could not be reloaded. Writing now would discard the unnamed
     /// pixels, so the delta is refused instead of landing in the temporary zero buffer.
     Storage { addr: TileAddr, error: String },
@@ -142,6 +149,8 @@ impl std::fmt::Display for ApplyError {
                 Some(id) => write!(f, "the layer order of group {} changed after the operation", id.0),
                 None => write!(f, "the root layer order changed after the operation"),
             },
+            ApplyError::Structure { layer } => write!(f, "layer {} is not in the state the structural operation describes", layer.0),
+            ApplyError::NoGroup { layer } => write!(f, "layer {} is not a group", layer.0),
             ApplyError::Storage { addr, error } => {
                 write!(f, "tile {}x{} of layer {}: scratch copy unreadable ({error})", addr.coord.tx, addr.coord.ty, addr.layer.0)
             }
@@ -266,29 +275,49 @@ fn read_image(surface: &Surface, coord: TileCoord) -> Result<Option<TileImage>, 
     Ok(Some(TileImage { format: surface.format(), default: surface.default_bytes().to_vec(), bytes: bytes.to_vec() }))
 }
 
-/// The delta between two documents: incremental tiles of surfaces that exist in both, resets for
-/// surfaces that appeared, disappeared or changed format, the layer ids added or removed, and the
+/// The delta between two documents: incremental tiles of surfaces that exist in both and are not
+/// structurally replaced, structure (layers created, deleted or moved; masks added, removed or
+/// replaced; smart-object contents), resets for surfaces that changed format or default, and the
 /// layer fields and sibling order that changed.
 pub fn diff(before: &Document, after: &Document) -> Result<ChangeSet, DiffError> {
     let old = surfaces(before);
     let new = surfaces(after);
     let mut set = ChangeSet::default();
-    let mut seen_layers = std::collections::BTreeSet::new();
-    for (_, _, layer) in before.walk() {
-        seen_layers.insert(layer.id);
-    }
-    for (_, _, layer) in after.walk() {
-        if seen_layers.remove(&layer.id) {
-            continue;
+    let before_ids: std::collections::BTreeSet<LayerId> = before.walk().into_iter().map(|(_, _, l)| l.id).collect();
+    let after_ids: std::collections::BTreeSet<LayerId> = after.walk().into_iter().map(|(_, _, l)| l.id).collect();
+    let added: std::collections::BTreeSet<LayerId> = after_ids.difference(&before_ids).copied().collect();
+    let removed: std::collections::BTreeSet<LayerId> = before_ids.difference(&after_ids).copied().collect();
+
+    set.structure = crate::structure::diff(before, after)?;
+    // A mask that appeared or disappeared is carried by its structural delta; its old surface must
+    // not also be reset. A layer whose content kind changed is carried whole.
+    let mut mask_structural = std::collections::BTreeSet::new();
+    let mut content_structural = std::collections::BTreeSet::new();
+    for delta in &set.structure {
+        match delta {
+            StructuralDelta::Mask { layer, .. } => {
+                mask_structural.insert(*layer);
+            }
+            StructuralDelta::Content { layer, .. } => {
+                content_structural.insert(*layer);
+            }
+            _ => {}
         }
-        set.layers_added.push(layer.id);
     }
-    set.layers_removed.extend(seen_layers);
 
     let mut addrs: Vec<SurfaceAddr> = old.keys().chain(new.keys()).copied().collect();
     addrs.sort_unstable();
     addrs.dedup();
     for addr in addrs {
+        if added.contains(&addr.layer) || removed.contains(&addr.layer) {
+            continue;
+        }
+        if addr.part == Part::Mask && mask_structural.contains(&addr.layer) {
+            continue;
+        }
+        if addr.part == Part::Pixels && content_structural.contains(&addr.layer) {
+            continue;
+        }
         match (old.get(&addr), new.get(&addr)) {
             (Some(a), Some(b)) => {
                 if a.format() != b.format() || a.default_bytes() != b.default_bytes() {
@@ -297,8 +326,8 @@ pub fn diff(before: &Document, after: &Document) -> Result<ChangeSet, DiffError>
                 }
                 diff_surface(a, b, addr, &mut set)?;
             }
-            // A part that appeared or disappeared is a structural change; its content travels
-            // with the operation, not as tile deltas.
+            // A part that appeared or disappeared on a layer that stays is structural (a mask) and
+            // was handled above; a raster surface without a mask cannot vanish on its own.
             _ => set.resets.push(addr),
         }
     }
@@ -382,7 +411,12 @@ pub fn apply(doc: &mut Document, set: &ChangeSet) -> Result<(), ApplyError> {
 }
 
 fn apply_in_place(doc: &mut Document, set: &ChangeSet) -> Result<(), ApplyError> {
-    // Layer fields first: they are small, and a conflict in one refuses the set before any tile is
+    // Structure first: a creation makes the layer later fields and tiles name exist, and a deletion
+    // removes it before anything else could write into a part that is gone.
+    for delta in &set.structure {
+        crate::structure::apply(doc, delta)?;
+    }
+    // Layer fields next: they are small, and a conflict in one refuses the set before any tile is
     // touched (the staged copy would discard the tiles anyway, but the first write is the one that
     // can be expensive).
     for delta in &set.properties {

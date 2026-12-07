@@ -38,6 +38,12 @@ pub enum PropertyKind {
     Name,
     Locks,
     Order,
+    /// A mask was added, removed or replaced (a structural delta, named here for the refusal).
+    Mask,
+    /// A smart object's contents were replaced (a structural delta, named here for the refusal).
+    Smart,
+    /// A layer's content kind changed (a structural delta, named here for the refusal).
+    Content,
 }
 
 impl PropertyKind {
@@ -49,6 +55,9 @@ impl PropertyKind {
             Self::Name => "name",
             Self::Locks => "locks",
             Self::Order => "order",
+            Self::Mask => "mask",
+            Self::Smart => "smart object",
+            Self::Content => "content",
         }
     }
 }
@@ -211,8 +220,7 @@ pub fn order_of(doc: &Document, id: LayerId) -> Option<LayerOrder> {
 }
 
 /// The property changes between two documents. Layers that appeared or disappeared are structural
-/// and are left to `ChangeSet::layers_added`/`layers_removed`; their fields are not separate
-/// property deltas.
+/// and are carried by `ChangeSet::structure`; their fields are not separate property deltas.
 pub(crate) fn diff(before: &Document, after: &Document, out: &mut Vec<PropertyDelta>) {
     for (_, _, old) in before.walk() {
         let Some(new) = after.layer(old.id) else { continue };

@@ -16,6 +16,7 @@ use photocraft_doc::Document;
 use crate::delta::{ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, apply, changed_indices, image_patch, images, tile_image};
 use crate::ids::TileAddr;
 use crate::props::{PropertyDelta, PropertyKind, PropertySide};
+use crate::structure::StructuralStep;
 
 /// One participant, as the server names it (`sub` from the JWT, ADR-0008 §7). The adapter does
 /// not invent identity: the caller passes the actor the session was authenticated as.
@@ -32,13 +33,16 @@ pub struct TileStep {
     pub changed: Vec<u32>,
 }
 
-/// One undoable step: the operation it came from, every tile it touched and every field it
-/// changed.
+/// One undoable step: the operation it came from, every tile it touched, every structural change
+/// it made and every field it changed.
 #[derive(Clone, Debug, Default)]
 pub struct UndoStep {
     /// The session operation number the step was recorded from, for the journal and for audit.
     pub op: u64,
     pub tiles: Vec<TileStep>,
+    /// Layers created, deleted or moved, masks and smart objects. The wire delta plus the deleted
+    /// subtree, which only this document had.
+    pub structure: Vec<StructuralStep>,
     /// Field values with the same before/after pair the operation carried. Undo swaps them and
     /// checks each field against the state the step left.
     pub properties: Vec<PropertyDelta>,
@@ -141,9 +145,9 @@ impl UndoLog {
     }
 
     /// Record the step an operation left: the tiles in `change`, read from the documents before
-    /// and after it. A change with no tile deltas records no pixel step, but if it is nonempty it
-    /// still clears the actor's redo stack; only a fully empty change is a no-op. Recording tiles
-    /// also clears redo, as a new edit does in any editor.
+    /// and after it, and its structural deltas (a deleted subtree is read from `before`). A change
+    /// with no undoable content still clears the actor's redo stack; only a fully empty change is
+    /// a no-op. Recording also clears redo, as a new edit does in any editor.
     pub fn record(&mut self, actor: Actor, op: u64, before: &Document, change: &ChangeSet, after: &Document) -> Result<(), DiffError> {
         let mut addrs: Vec<TileAddr> = change.tiles.iter().map(TileDelta::addr).collect();
         addrs.sort_unstable();
@@ -162,17 +166,17 @@ impl UndoLog {
                 })
                 .collect()
         };
-        if tiles.is_empty() && change.properties.is_empty() {
-            // A structural or surface-default change has no inverse yet, but it is still a new
-            // edit: it invalidates redo, as any edit does. Only an actually empty change is a
-            // no-op.
+        let structure: Vec<StructuralStep> = change.structure.iter().cloned().map(|delta| StructuralStep::record(delta, before)).collect::<Result<_, _>>()?;
+        if tiles.is_empty() && structure.is_empty() && change.properties.is_empty() {
+            // A surface-default-only change has no inverse yet, but it is still a new edit: it
+            // invalidates redo, as any edit does. Only an actually empty change is a no-op.
             if !change.is_empty() {
                 self.actors.entry(actor).or_default().redo.clear();
             }
             return Ok(());
         }
         let history = self.actors.entry(actor).or_default();
-        history.undo.push(UndoStep { op, tiles, properties: change.properties.clone() });
+        history.undo.push(UndoStep { op, tiles, structure, properties: change.properties.clone() });
         history.redo.clear();
         let over = history.undo.len().saturating_sub(self.max_steps);
         if over > 0 {
@@ -190,7 +194,7 @@ impl UndoLog {
             history.undo.last().cloned().ok_or(UndoRefusal::Empty)?
         };
         verify(doc, &step, Side::After)?;
-        let set = inverse(&step, Side::Before);
+        let set = inverse(&step, Side::Before)?;
         apply(doc, &set)?;
         let history = self.actors.entry(actor).or_default();
         history.undo.pop();
@@ -205,7 +209,7 @@ impl UndoLog {
             history.redo.last().cloned().ok_or(UndoRefusal::Empty)?
         };
         verify(doc, &step, Side::Before)?;
-        let set = inverse(&step, Side::After);
+        let set = inverse(&step, Side::After)?;
         apply(doc, &set)?;
         let history = self.actors.entry(actor).or_default();
         history.redo.pop();
@@ -248,6 +252,15 @@ fn verify(doc: &Document, step: &UndoStep, side: Side) -> Result<(), UndoRefusal
                 property: property.kind(),
             },
         });
+    }
+    // Structure is checked in the same pass and before any tile: a create whose layer another actor
+    // changed, a deleted layer that no longer matches, or a mask/smart object replaced elsewhere
+    // refuses the whole step.
+    for structural in &step.structure {
+        if structural.matches(doc, property_side) {
+            continue;
+        }
+        return Err(UndoRefusal::Apply(structural.delta.conflict()));
     }
     for tile in &step.tiles {
         if tile.changed.is_empty() {
@@ -292,9 +305,15 @@ fn tile_image_surface(doc: &Document, addr: TileAddr) -> Result<TileImage, UndoR
 }
 
 /// A delta restoring every tile of the step to one side, touching only the pixels the step
-/// changed: another actor's pixels in the same tile stay.
-fn inverse(step: &UndoStep, side: Side) -> ChangeSet {
-    ChangeSet {
+/// changed: another actor's pixels in the same tile stay. Structure is inverted in the recorded
+/// order, not reversed: a delete's anchor was the sibling below it, and that sibling is restored
+/// first by an earlier delete of the same operation.
+fn inverse(step: &UndoStep, side: Side) -> Result<ChangeSet, UndoRefusal> {
+    let mut structure = Vec::with_capacity(step.structure.len());
+    for structural in &step.structure {
+        structure.push(structural.inverse().ok_or_else(|| UndoRefusal::Unreadable("a recorded delete has no subtree to restore".into()))?);
+    }
+    Ok(ChangeSet {
         tiles: step
             .tiles
             .iter()
@@ -307,7 +326,8 @@ fn inverse(step: &UndoStep, side: Side) -> ChangeSet {
                 TileDelta::Patch { addr: tile.addr, patch: image_patch(image, &tile.changed) }
             })
             .collect(),
+        structure,
         properties: step.properties.iter().map(PropertyDelta::swapped).collect(),
         ..Default::default()
-    }
+    })
 }

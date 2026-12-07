@@ -37,7 +37,13 @@
 //! before and after the operation, so [`delta::apply`] can refuse a field another actor changed
 //! first and [`undo::UndoLog`] can check each field before reverting it.
 //!
-//! The first two increments cover pixels, masks and those six layer fields. Structure, presence,
+//! Structure travels as [`structure::StructuralDelta`]: a layer created (with its pixels and
+//! subtree) or deleted, a layer moved to another group, a mask added, removed or replaced, and a
+//! smart object whose source, transform or filters changed. Placement is anchored by sibling id,
+//! not index, and a creation carries the id [`ids::LayerIdIssuer`] handed the replica at join, so
+//! two peers cannot mint the same layer id.
+//!
+//! The first three increments cover pixels, masks, those six layer fields and structure. Presence,
 //! transport and commit are listed in `docs/collab/adapters.md`.
 //!
 //! ## The engine hook
@@ -60,11 +66,13 @@
 pub mod delta;
 pub mod ids;
 pub mod props;
+pub mod structure;
 pub mod undo;
 
 pub use delta::{
     ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, TilePatch, apply, diff, fingerprint, image_fingerprint, tile_fingerprint, tile_image,
 };
-pub use ids::{Part, TileAddr};
+pub use ids::{IDS_PER_REPLICA, LayerIdIssuer, Part, SERVER_ID_BASE, TileAddr, is_server_id, replica_base};
 pub use props::{LayerOrder, PropertyDelta, PropertyKind, PropertySide, order_of};
+pub use structure::{StructuralDelta, StructuralStep};
 pub use undo::{Actor, ActorHistory, UndoLog, UndoRefusal, UndoStep};

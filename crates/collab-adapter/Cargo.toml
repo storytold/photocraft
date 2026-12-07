@@ -1,6 +1,6 @@
 [package]
 name = "photocraft-collab-adapter"
-description = "Tile deltas and per-actor inverse undo between a PhotoCraft document and the RFC-0020 live-session contract"
+description = "Tile, property and structural deltas and per-actor inverse undo between a PhotoCraft document and the RFC-0020 live-session contract"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

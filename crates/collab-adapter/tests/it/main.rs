@@ -1,12 +1,13 @@
 //! Conformance cases for the first adapter increment: tile deltas and per-actor undo.
 
 use photocraft_collab_adapter::{
-    Actor, ApplyError, ChangeSet, Part, PropertyDelta, PropertyKind, SurfaceAddr, TileAddr, TileDelta, TileImage, UndoLog, UndoRefusal, apply, diff,
-    image_fingerprint,
+    Actor, ApplyError, ChangeSet, LayerIdIssuer, Part, PropertyDelta, PropertyKind, SERVER_ID_BASE, StructuralDelta, SurfaceAddr, TileAddr, TileDelta,
+    TileImage, UndoLog, UndoRefusal,
+    apply, diff, image_fingerprint, is_server_id,
 };
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, Layer, LayerId, LayerMask};
-use photocraft_geom::{Rect, Size, TILE_SIZE, TileCoord};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, SmartObject, SmartSource};
+use photocraft_geom::{Affine, Rect, Size, TILE_SIZE, TileCoord};
 
 fn document() -> Document {
     let mut doc = Document::new("collab", Size::new(600, 600), ColorMode::Rgb, SampleType::U8);
@@ -36,6 +37,20 @@ fn paint_mask(doc: &mut Document, layer: LayerId, x: i32, y: i32) {
 
 fn tile_addrs(set: &ChangeSet) -> Vec<TileAddr> {
     set.tiles.iter().map(TileDelta::addr).collect()
+}
+
+/// A layer with an id from the replica's server slice, as a live session creates it.
+fn server_layer(issuer: &mut LayerIdIssuer, name: &str, format: PixelFormat) -> Layer {
+    let mut layer = Layer::raster(name, format);
+    layer.id = issuer.allocate().expect("the slice has room");
+    layer
+}
+
+fn smart_layer(id: LayerId, bytes: Vec<u8>) -> Layer {
+    let source = SmartSource::Embedded { file_name: "source.png".into(), bytes: std::sync::Arc::new(bytes) };
+    let mut layer = Layer::new("Smart", LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, None)));
+    layer.id = id;
+    layer
 }
 
 /// A stroke in one corner names one tile of one layer; a stroke in another layer names another.
@@ -462,4 +477,271 @@ fn order_delta_round_trips_and_conflicts_per_group() {
     assert!(matches!(refused, UndoRefusal::OrderConflict { parent: None }));
     assert_eq!(doc, snapshot);
     assert!(log.history(actor_a).unwrap().can_undo());
+}
+
+/// A new layer travels whole, under the id the relay handed the replica, and needs no tile
+/// deltas of its own. Redelivery is a no-op and a second replica ends byte-identical.
+#[test]
+fn a_created_layer_carries_the_server_id_and_its_pixels() {
+    let doc = document();
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let id = issuer.allocate().unwrap();
+    assert!(is_server_id(id));
+    assert!(id.0 >= SERVER_ID_BASE);
+    assert_eq!(issuer.allocate(), Some(LayerId(id.0 + 1)));
+
+    let mut fresh = Layer::raster("Fresh", doc.pixel_format());
+    fresh.id = id;
+    let px = photocraft_raster::from_rgba(&doc.pixel_format(), [1.0, 0.0, 0.0, 1.0]);
+    fresh.surface_mut().unwrap().fill_rect(Rect::from_xywh(10, 10, 8, 8), &px);
+    let above = Some(layer(&doc, 1));
+
+    let before = doc.clone();
+    let mut after = doc.clone();
+    after.insert_above(above, fresh.clone());
+    let set = diff(&before, &after).unwrap();
+
+    assert!(set.tiles.is_empty(), "a new layer's pixels travel with the layer");
+    assert!(set.resets.is_empty());
+    assert_eq!(set.structure.len(), 1);
+    assert!(matches!(&set.structure[0], StructuralDelta::Create { layer, parent: None, above: Some(_) } if layer.id == id));
+
+    let mut replica = before.clone();
+    apply(&mut replica, &set).unwrap();
+    assert_eq!(replica.layer(id), Some(&fresh));
+    assert_eq!(replica.layers.len(), 3);
+    apply(&mut replica, &set).unwrap();
+    assert_eq!(replica.layers.len(), 3, "redelivery does not duplicate");
+    assert!(diff(&replica, &after).unwrap().is_empty());
+}
+
+/// Two replicas mint from disjoint slices, so their creations can never collide on one server.
+#[test]
+fn created_layers_of_two_replicas_have_different_ids() {
+    let mut a = LayerIdIssuer::for_replica(1);
+    let mut b = LayerIdIssuer::for_replica(2);
+    let from_a = server_layer(&mut a, "A", PixelFormat::RGBA8);
+    let from_b = server_layer(&mut b, "B", PixelFormat::RGBA8);
+    assert_ne!(from_a.id, from_b.id);
+    assert!(from_a.id.0 < from_b.id.0);
+}
+
+/// A create whose anchor another actor removed is refused with the parent's order, not inserted
+/// at the bottom where the pixels would land under the wrong layer.
+#[test]
+fn a_create_refuses_an_anchor_another_actor_removed() {
+    let doc = document();
+    let b = layer(&doc, 1);
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let new_layer = server_layer(&mut issuer, "Fresh", doc.pixel_format());
+    let before = doc.clone();
+    let mut after = doc.clone();
+    after.insert_above(Some(b), new_layer);
+    let set = diff(&before, &after).unwrap();
+
+    let mut moved_away = before.clone();
+    let _ = moved_away.remove(b);
+    let snapshot = moved_away.clone();
+    assert_eq!(apply(&mut moved_away, &set), Err(ApplyError::Order { parent: None }));
+    assert_eq!(moved_away, snapshot);
+}
+
+/// An id already used by a different layer is a conflict, never a silent replacement.
+#[test]
+fn a_create_refuses_an_id_collision() {
+    let doc = document();
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let layer = server_layer(&mut issuer, "Fresh", doc.pixel_format());
+    let before = doc.clone();
+    let mut after = doc.clone();
+    after.insert_above(None, layer.clone());
+    let set = diff(&before, &after).unwrap();
+
+    let mut taken = before.clone();
+    let mut imposter = Layer::raster("Imposter", doc.pixel_format());
+    imposter.id = layer.id;
+    taken.insert_above(None, imposter);
+    let snapshot = taken.clone();
+    assert_eq!(apply(&mut taken, &set), Err(ApplyError::Structure { layer: layer.id }));
+    assert_eq!(taken, snapshot);
+}
+
+/// Deleting a group removes its subtree, redelivery is free, and per-actor undo puts the exact
+/// group back at the same place.
+#[test]
+fn a_deleted_subtree_is_restored_by_undo() {
+    let mut doc = document();
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let mut child = server_layer(&mut issuer, "Child", doc.pixel_format());
+    child.mask = Some(LayerMask::hide_all());
+    let mut group = Layer::group("Group", vec![child]);
+    group.id = issuer.allocate().unwrap();
+    let above = Some(layer(&doc, 0));
+    doc.insert_above(above, group.clone());
+
+    let before = doc.clone();
+    let id = group.id;
+    let _ = doc.remove(id);
+    let set = diff(&before, &doc).unwrap();
+    assert!(set.tiles.is_empty());
+    assert_eq!(set.structure.len(), 1);
+    assert!(matches!(&set.structure[0], StructuralDelta::Delete { layer, parent: None } if *layer == id));
+
+    let mut replica = before.clone();
+    apply(&mut replica, &set).unwrap();
+    assert!(replica.layer(id).is_none());
+    apply(&mut replica, &set).unwrap();
+    assert!(replica.layer(id).is_none(), "redelivery is a no-op");
+
+    let mut log = UndoLog::default();
+    let actor = Actor(1);
+    log.record(actor, 1, &before, &set, &doc).unwrap();
+    log.undo(actor, &mut replica).unwrap();
+    assert_eq!(replica, before, "the subtree, its mask and its position come back");
+    log.redo(actor, &mut replica).unwrap();
+    assert!(replica.layer(id).is_none());
+}
+
+/// A mask that appears is a structural mask delta, not a reset; a different mask on the target is
+/// a field conflict and leaves the document untouched.
+#[test]
+fn a_mask_is_structural_and_conflicts_on_a_different_mask() {
+    let mut doc = document();
+    let a = layer(&doc, 0);
+    let before = doc.clone();
+    let mut after = doc.clone();
+    let mut mask = LayerMask::hide_all();
+    let px = [0.0f32];
+    mask.surface.fill_rect(Rect::from_xywh(32, 32, 8, 8), &px);
+    after.layer_mut(a).unwrap().mask = Some(mask);
+
+    let set = diff(&before, &after).unwrap();
+    assert_eq!(set.structure.len(), 1);
+    assert!(matches!(&set.structure[0], StructuralDelta::Mask { layer, before: None, after: Some(_) } if *layer == a));
+    assert!(!set.resets.iter().any(|addr| addr.part == Part::Mask && addr.layer == a));
+
+    let mut replica = before.clone();
+    apply(&mut replica, &set).unwrap();
+    assert_eq!(replica.layer(a).unwrap().mask, after.layer(a).unwrap().mask);
+    apply(&mut replica, &set).unwrap();
+
+    let mut other = after.clone();
+    other.layer_mut(a).unwrap().mask = Some(LayerMask::reveal_all());
+    let snapshot = other.clone();
+    assert_eq!(
+        apply(&mut other, &set),
+        Err(ApplyError::PropertyConflict { layer: a, property: PropertyKind::Mask })
+    );
+    assert_eq!(other, snapshot);
+}
+
+/// Replacing a smart object's source is a structural delta; a smart object another actor changed
+/// is refused with its own field.
+#[test]
+fn a_smart_object_is_replaced_structurally() {
+    let mut doc = document();
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let id = issuer.allocate().unwrap();
+    doc.insert_above(None, smart_layer(id, vec![1, 2, 3]));
+    let before = doc.clone();
+    let mut after = doc.clone();
+    let LayerContent::Smart(smart) = &mut after.layer_mut(id).unwrap().content else { unreachable!() };
+    smart.source = SmartSource::Embedded { file_name: "source.png".into(), bytes: std::sync::Arc::new(vec![9, 9]) };
+
+    let set = diff(&before, &after).unwrap();
+    assert!(set.tiles.is_empty());
+    assert!(matches!(&set.structure[0], StructuralDelta::Smart { layer, .. } if *layer == id));
+
+    let mut replica = before.clone();
+    apply(&mut replica, &set).unwrap();
+    assert_eq!(replica, after);
+    apply(&mut replica, &set).unwrap();
+
+    let mut other = after.clone();
+    let LayerContent::Smart(smart) = &mut other.layer_mut(id).unwrap().content else { unreachable!() };
+    smart.source = SmartSource::Linked { path: "elsewhere.psd".into() };
+    let snapshot = other.clone();
+    assert_eq!(
+        apply(&mut other, &set),
+        Err(ApplyError::PropertyConflict { layer: id, property: PropertyKind::Smart })
+    );
+    assert_eq!(other, snapshot);
+}
+
+/// Moving a layer into a group is a structural move anchored on both stacks; undo moves it back.
+#[test]
+fn a_layer_move_between_groups_round_trips() {
+    let mut doc = document();
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let mut group = Layer::group("Group", vec![]);
+    group.id = issuer.allocate().unwrap();
+    doc.insert_above(None, group.clone());
+    let gid = group.id;
+    let a = layer(&doc, 0);
+
+    let before = doc.clone();
+    let moved = doc.remove(a).unwrap();
+    doc.layer_mut(gid).unwrap().children_mut().unwrap().push(moved);
+    let set = diff(&before, &doc).unwrap();
+    assert_eq!(set.structure.len(), 1);
+    assert!(matches!(&set.structure[0], StructuralDelta::Move { layer, from_parent: None, to_parent: Some(p), .. } if *layer == a && *p == gid));
+
+    let mut replica = before.clone();
+    apply(&mut replica, &set).unwrap();
+    assert_eq!(replica.layer(gid).unwrap().children().unwrap().len(), 1);
+    apply(&mut replica, &set).unwrap();
+
+    let mut log = UndoLog::default();
+    let actor = Actor(1);
+    log.record(actor, 1, &before, &set, &doc).unwrap();
+    log.undo(actor, &mut replica).unwrap();
+    assert_eq!(replica, before);
+}
+
+/// Undo of a creation is refused when another actor changed the created layer: the step is kept
+/// and the document is left alone (ADR-0010 §3).
+#[test]
+fn undo_of_a_create_refuses_a_layer_another_actor_changed() {
+    let mut doc = document();
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let layer = server_layer(&mut issuer, "Fresh", doc.pixel_format());
+    let id = layer.id;
+    let before = doc.clone();
+    doc.insert_above(None, layer);
+    let change = diff(&before, &doc).unwrap();
+
+    let mut log = UndoLog::default();
+    let actor = Actor(1);
+    log.record(actor, 1, &before, &change, &doc).unwrap();
+
+    let px = photocraft_raster::from_rgba(&doc.pixel_format(), [0.0, 1.0, 0.0, 1.0]);
+    doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::from_xywh(1, 1, 4, 4), &px);
+    let snapshot = doc.clone();
+
+    let refused = log.undo(actor, &mut doc).unwrap_err();
+    assert!(matches!(refused, UndoRefusal::Apply(ApplyError::Structure { layer }) if layer == id));
+    assert_eq!(doc, snapshot);
+    assert!(log.history(actor).unwrap().can_undo());
+}
+
+/// A content-kind change (Raster → Smart Object) under the same id is one structural delta, not a
+/// reset of a surface the new layer does not have.
+#[test]
+fn a_content_kind_change_is_structural() {
+    let mut doc = document();
+    let a = layer(&doc, 0);
+    let before = doc.clone();
+    let mut after = doc.clone();
+    after.layer_mut(a).unwrap().content = smart_layer(a, vec![4, 5]).content;
+
+    let set = diff(&before, &after).unwrap();
+    assert_eq!(set.structure.len(), 1);
+    assert!(matches!(&set.structure[0], StructuralDelta::Content { layer, .. } if *layer == a));
+    assert!(!set.resets.iter().any(|addr| addr.layer == a && addr.part == Part::Pixels));
+
+    let mut replica = before.clone();
+    apply(&mut replica, &set).unwrap();
+    assert!(matches!(&replica.layer(a).unwrap().content, LayerContent::Smart(_)));
+    apply(&mut replica, &set).unwrap();
+    assert!(diff(&replica, &after).unwrap().is_empty());
 }
