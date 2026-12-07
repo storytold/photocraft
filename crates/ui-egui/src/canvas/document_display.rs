@@ -842,13 +842,17 @@ mod tests {
         view.center = [200.0, 150.0];
         view.clear_pending();
         h.run_steps(3);
+        // The bars cover the canvas's bottom and right edges, `bar` points thick: a document smaller than the view is
+        // centred in the part they leave, and they measure that part.
+        let bar = h.get_by_role_and_label(Role::ScrollBar, "Vertical scroll bar").rect().width();
+        let centred = Point::new(200.0 + f64::from(bar) / 2.0, 150.0 + f64::from(bar) / 2.0);
 
         for overscroll in [false, true] {
             h.state_mut().session.prefs.edit(|prefs| prefs.tools.overscroll = overscroll);
             h.run_steps(3);
             let view = testing::view(h.state()).expect("the document is shown");
             assert_eq!(view.zoom, 1.0, "100% at one pixel per point");
-            assert_eq!(view.center, Point::new(200.0, 150.0));
+            assert_eq!(view.center, centred, "centred in the part the {bar} point bars leave");
             assert!(view.rect.width() > 600.0 && view.rect.height() > 450.0, "the 400 × 300 document fits");
 
             let horizontal = h.get_by_role_and_label(Role::ScrollBar, "Horizontal scroll bar");
@@ -870,8 +874,8 @@ mod tests {
             // shorter one) stay in view at the opposite edge (#16328): the document plus, on each side, the visible
             // length less those points. The scroll room is that less the visible length.
             let room = |length: f32, document: f64| if overscroll { f64::from(length) + document - 2.0 * document.min(100.0) } else { 0.0 };
-            let x_room = room(view.rect.width(), 400.0);
-            let y_room = room(view.rect.height(), 300.0);
+            let x_room = room(view.rect.width() - bar, 400.0);
+            let y_room = room(view.rect.height() - bar, 300.0);
             assert_eq!(horizontal.accesskit_node().max_numeric_value(), Some(x_room), "horizontal scroll room with Overscroll {overscroll}");
             assert_eq!(vertical.accesskit_node().max_numeric_value(), Some(y_room), "vertical scroll room with Overscroll {overscroll}");
 
@@ -910,7 +914,7 @@ mod tests {
         // Turning Overscroll off after both axes have moved restores the centred view.
         h.state_mut().session.prefs.edit(|prefs| prefs.tools.overscroll = false);
         h.run_steps(3);
-        assert_eq!(testing::view(h.state()).expect("the document is shown").center, Point::new(200.0, 150.0));
+        assert_eq!(testing::view(h.state()).expect("the document is shown").center, centred);
         for label in ["Horizontal scroll bar", "Vertical scroll bar"] {
             let bar = h.get_by_role_and_label(Role::ScrollBar, label);
             assert_eq!(bar.accesskit_node().max_numeric_value(), Some(0.0), "{label} after turning Overscroll off");
