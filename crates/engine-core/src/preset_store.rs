@@ -48,7 +48,7 @@
 //! A failed migration leaves the legacy library usable and retries at the next startup.
 
 use crate::actions_cmds::ActionsExt;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -345,6 +345,98 @@ struct IndexFile {
     hidden_builtins: Vec<String>,
     /// Every preset's name in library (panel) order; empty when it is the default order.
     order: Vec<String>,
+    /// Disambiguates repeated names by their group and occurrence within its file.
+    /// A missing group identifies a factory preset.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    entry_order: Vec<(String, Option<String>)>,
+}
+
+impl IndexFile {
+    fn for_library(presets: &[BrushPreset], groups: Vec<String>) -> Self {
+        let hidden: Vec<String> = builtin_names().iter().filter(|n| !presets.iter().any(|p| p.name.eq_ignore_ascii_case(n))).map(|n| n.to_string()).collect();
+        // The full order is only saved once it differs from the default (built-ins, then the rest).
+        let order: Vec<String> = presets.iter().map(|p| p.name.clone()).collect();
+        let default_order: Vec<String> = presets.iter().filter(|p| p.builtin).chain(presets.iter().filter(|p| !p.builtin)).map(|p| p.name.clone()).collect();
+        let builtins_in_order = {
+            let names = builtin_names();
+            let mut it = presets.iter().filter(|p| p.builtin).map(|p| names.iter().position(|n| *n == p.name));
+            let first = it.next().flatten();
+            it.try_fold(first, |prev, cur| match (prev, cur) {
+                (Some(a), Some(b)) if b > a => Some(Some(b)),
+                _ => None,
+            })
+            .is_some()
+        };
+        let mut names = HashSet::new();
+        let duplicates: HashSet<_> = presets.iter().map(|p| p.name.to_ascii_lowercase()).filter(|name| !names.insert(name.clone())).collect();
+        let entry_order: Vec<_> = presets.iter().filter(|p| duplicates.contains(&p.name.to_ascii_lowercase())).map(entry_key).collect();
+        let order = if entry_order.is_empty() && builtins_in_order && order == default_order { Vec::new() } else { order };
+        Self { version: 1, groups, hidden_builtins: hidden, order, entry_order }
+    }
+
+    fn encode(&self) -> Result<Vec<u8>, String> {
+        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_INDEX_BYTES {
+            return Err(format!("the index exceeds its {} MiB limit", MAX_INDEX_BYTES >> 20));
+        }
+        Ok(bytes)
+    }
+}
+
+fn entry_key(p: &BrushPreset) -> (String, Option<String>) {
+    (p.name.to_ascii_lowercase(), (!p.builtin).then(|| p.group.clone()))
+}
+
+impl crate::ToolState {
+    pub fn remembered_preset_entry(&self) -> Option<(Option<String>, usize)> {
+        let name = self.current_preset.as_deref()?;
+        if let Some(entry) = &self.pending_preset_entry {
+            return Some(entry.clone());
+        }
+        let i = self.presets.iter().enumerate().filter(|(_, p)| p.name.eq_ignore_ascii_case(name)).nth(self.current_preset_occurrence)?.0;
+        let picked = &self.presets[i];
+        let earlier = self.presets[..i].iter().filter(|p| p.name.eq_ignore_ascii_case(name) && p.builtin == picked.builtin && p.group == picked.group).count();
+        Some(((!picked.builtin).then(|| picked.group.clone()), earlier))
+    }
+
+    pub fn resolve_pending_preset(&mut self) {
+        let Some((group, nth)) = self.pending_preset_entry.take() else { return };
+        let Some(name) = self.current_preset.as_deref() else { return };
+        let named = self.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).enumerate();
+        let picked = named.filter(|(_, p)| (!p.builtin).then_some(&p.group) == group.as_ref()).nth(nth);
+        match picked {
+            Some((occurrence, _)) => self.current_preset_occurrence = occurrence,
+            None => {
+                self.current_preset = None;
+                self.current_preset_occurrence = 0;
+            }
+        }
+        self.brush_changed();
+    }
+}
+
+fn restore_entry_order(presets: &mut Arc<Vec<BrushPreset>>, order: &[String], entries: &[(String, Option<String>)]) {
+    let mut by_name = HashMap::<String, VecDeque<usize>>::new();
+    for (i, name) in order.iter().enumerate() {
+        by_name.entry(name.to_ascii_lowercase()).or_default().push_back(i);
+    }
+    let mut positions = HashMap::<_, VecDeque<usize>>::new();
+    for (i, key) in entries.iter().enumerate() {
+        // Older indexes recorded every entry here and could omit the names list.
+        let rank = by_name.get_mut(&key.0).and_then(VecDeque::pop_front).unwrap_or(i);
+        positions.entry(key).or_default().push_back(rank);
+    }
+    let mut ranked: Vec<_> = Arc::unwrap_or_clone(std::mem::take(presets))
+        .into_iter()
+        .map(|p| {
+            let key = entry_key(&p);
+            let rank =
+                positions.get_mut(&key).and_then(VecDeque::pop_front).or_else(|| by_name.get_mut(&key.0).and_then(VecDeque::pop_front)).unwrap_or(usize::MAX);
+            (rank, p)
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    *presets = Arc::new(ranked.into_iter().map(|(_, p)| p).collect());
 }
 
 /// The group's file name: a readable, sanitised prefix plus a hash of the exact name, so
@@ -511,7 +603,7 @@ pub struct TipCacheStats {
 /// After brush preset `name` was deleted (Delete Brush Preset, or Edit › Presets › Preset Manager): the current
 /// brush no longer comes from a preset, and the library is saved.
 pub fn forget_deleted_preset(s: &mut Session, name: &str) {
-    if s.tools.current_preset.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(name)) {
+    if s.tools.pending_preset_entry.is_none() && s.tools.current_preset.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(name)) {
         s.tools.current_preset = None;
         // The remembered brush names the preset it was picked from: the name went away.
         s.tools.brush_changed();
@@ -923,18 +1015,22 @@ impl PresetStore {
                 None => order.push((p.group.clone(), vec![i])),
             }
         }
-        let mut files = Vec::with_capacity(order.len());
-        for (group, idx) in &order {
-            let file = group_file_name(group);
-            files.push(file.clone());
+        let files: Vec<_> = order.iter().map(|(group, _)| group_file_name(group)).collect();
+        let mut want = IndexFile::for_library(presets, files.clone());
+        // Check before changing any group files, so the last readable library stays intact.
+        if let Err(error) = want.encode() {
+            self.warnings.push(format!("Couldn't save the brush preset index: {error}"));
+            return;
+        }
+        for ((group, idx), file) in order.iter().zip(&files) {
             let unchanged = self
                 .groups
-                .get(&file)
+                .get(file)
                 .is_some_and(|s| !s.stale && s.presets.len() == idx.len() && s.presets.iter().zip(idx).all(|(a, &i)| presets.get(i) == Some(a)));
             if unchanged {
                 continue;
             }
-            if self.skipped.contains(&file) {
+            if self.skipped.contains(file) {
                 self.warnings.push(format!(
                     "Couldn't save brush presets `{}`: {file} could not be read, so it was left unchanged",
                     if group.is_empty() { "(ungrouped)" } else { group }
@@ -942,7 +1038,7 @@ impl PresetStore {
                 continue;
             }
             let mut items: Vec<&mut BrushPreset> = std::sync::Arc::make_mut(presets).iter_mut().filter(|p| !p.builtin && p.group == *group).collect();
-            if let Err(e) = self.write_group(&file, group, &mut items) {
+            if let Err(e) = self.write_group(file, group, &mut items) {
                 self.warnings.push(format!("Couldn't save brush presets `{}`: {e}", if group.is_empty() { "(ungrouped)" } else { group }));
             }
         }
@@ -963,32 +1059,13 @@ impl PresetStore {
                 Err(e) => self.warnings.push(format!("Couldn't delete brush tip: {e}")),
             }
         }
-        // Index: group order and deleted built-ins.
-        let hidden: Vec<String> = builtin_names().iter().filter(|n| !presets.iter().any(|p| p.name.eq_ignore_ascii_case(n))).map(|n| n.to_string()).collect();
-        let groups: Vec<String> = files.into_iter().filter(|f| self.groups.contains_key(f)).collect();
-        // The full order is only saved once it differs from the default (built-ins, then the rest).
-        let order: Vec<String> = presets.iter().map(|p| p.name.clone()).collect();
-        let default_order: Vec<String> = presets.iter().filter(|p| p.builtin).chain(presets.iter().filter(|p| !p.builtin)).map(|p| p.name.clone()).collect();
-        let builtins_in_order = {
-            let names = builtin_names();
-            let mut it = presets.iter().filter(|p| p.builtin).map(|p| names.iter().position(|n| *n == p.name));
-            let first = it.next().flatten();
-            it.try_fold(first, |prev, cur| match (prev, cur) {
-                (Some(a), Some(b)) if b > a => Some(Some(b)),
-                _ => None,
-            })
-            .is_some()
-        };
-        let order = if builtins_in_order && order == default_order { Vec::new() } else { order };
-        let want = IndexFile { version: 1, groups, hidden_builtins: hidden, order };
-        let same = self.index.as_ref().is_some_and(|i| i.groups == want.groups && i.hidden_builtins == want.hidden_builtins && i.order == want.order);
+        want.groups.retain(|file| self.groups.contains_key(file));
+        let same = self.index.as_ref().is_some_and(|i| {
+            i.groups == want.groups && i.hidden_builtins == want.hidden_builtins && i.order == want.order && i.entry_order == want.entry_order
+        });
         if !same {
             let empty = want.groups.is_empty() && want.hidden_builtins.is_empty() && want.order.is_empty();
-            let r = if empty && self.index.is_none() {
-                Ok(())
-            } else {
-                serde_json::to_vec_pretty(&want).map_err(|e| e.to_string()).and_then(|b| self.backend.write(INDEX_FILE, &b))
-            };
+            let r = if empty && self.index.is_none() { Ok(()) } else { want.encode().and_then(|b| self.backend.write(INDEX_FILE, &b)) };
             match r {
                 Ok(()) => self.index = Some(want),
                 Err(e) => self.warnings.push(format!("Couldn't save the brush preset index: {e}")),
@@ -1182,25 +1259,69 @@ impl PresetStoreExt for Session {
             }
         }
         // The list stays shared (`make_mut` is taken at the first write) when the store changes nothing.
+        // A user may have selected a brush while the store was loading. Capture the live tip
+        // after copy-on-write so its source follows the entry through the merge and sort.
+        let live_source = self.tools.current_preset.as_ref().filter(|_| self.tools.pending_preset_entry.is_none()).and_then(|name| {
+            Arc::make_mut(&mut *self.tools.presets)
+                .iter()
+                .filter(|p| p.name.eq_ignore_ascii_case(name))
+                .nth(self.tools.current_preset_occurrence)
+                .map(|p| p.brush.tip.source())
+        });
         let hide = |p: &BrushPreset| p.builtin && hidden_builtins.iter().any(|h| h.eq_ignore_ascii_case(&p.name));
         if self.tools.presets.iter().any(hide) {
             std::sync::Arc::make_mut(&mut *self.tools.presets).retain(|p| !hide(p));
         }
+        // Only disk entries and regenerated factory entries have a saved panel rank.
+        let entry_order = store.index.as_ref().map(|index| index.entry_order.as_slice()).unwrap_or_default();
+        let live_entries: Vec<_> = if !entry_order.is_empty() && self.tools.presets.iter().any(|p| !p.builtin) {
+            Arc::make_mut(&mut *self.tools.presets).extract_if(.., |p| !p.builtin).collect()
+        } else {
+            Vec::new()
+        };
+        let kept_factory: HashSet<_> = entry_order.iter().filter(|(_, group)| group.is_none()).map(|(name, _)| name.as_str()).collect();
         for p in presets {
             let found = self.tools.presets.iter().position(|x| x.name.eq_ignore_ascii_case(&p.name));
             match found {
-                Some(i) if self.tools.presets[i].builtin && self.tools.presets[i] != p => std::sync::Arc::make_mut(&mut *self.tools.presets)[i] = p,
+                Some(i) if self.tools.presets[i].builtin && !kept_factory.contains(p.name.to_ascii_lowercase().as_str()) && self.tools.presets[i] != p => {
+                    std::sync::Arc::make_mut(&mut *self.tools.presets)[i] = p
+                }
+                Some(_) if !p.builtin => {
+                    // User presets may intentionally share a name. Preserve each saved entry;
+                    // only a builtin is reconciled with its factory entry above.
+                    std::sync::Arc::make_mut(&mut *self.tools.presets).push(p)
+                }
                 Some(_) => {}
                 None => std::sync::Arc::make_mut(&mut *self.tools.presets).push(p),
             }
         }
         // The saved panel order (stable: presets it doesn't name keep their order, at the end).
-        if !order.is_empty() {
+        if !entry_order.is_empty() {
+            restore_entry_order(&mut self.tools.presets, &order, entry_order);
+        } else if !order.is_empty() {
             let pos: HashMap<String, usize> = order.iter().enumerate().map(|(i, n)| (n.to_lowercase(), i)).collect();
             let key = |p: &BrushPreset| pos.get(&p.name.to_lowercase()).copied().unwrap_or(usize::MAX);
             if !self.tools.presets.iter().map(key).is_sorted() {
                 std::sync::Arc::make_mut(&mut *self.tools.presets).sort_by_key(key);
             }
+        }
+        self.tools.resolve_pending_preset();
+        if !live_entries.is_empty() {
+            Arc::make_mut(&mut *self.tools.presets).extend(live_entries);
+        }
+        if let Some(source) = live_source {
+            let occurrence = self
+                .tools
+                .current_preset
+                .as_ref()
+                .and_then(|name| self.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).position(|p| p.brush.tip.source() == source));
+            if let Some(occurrence) = occurrence {
+                self.tools.current_preset_occurrence = occurrence;
+            } else {
+                self.tools.current_preset = None;
+                self.tools.current_preset_occurrence = 0;
+            }
+            self.tools.brush_changed();
         }
         if let Ok(slot) = self.slot_mut::<Option<PresetStore>>() {
             *slot = Some(store);
