@@ -24,6 +24,10 @@ fn go(lib: &LutLibrary, src: &Path, pack: Option<&str>, replace: bool) -> Result
 
 #[test]
 fn clean_component_keeps_names_portable() {
+    // A reserved name at the length limit stays within it, and cleaning it again changes nothing.
+    let reserved = clean_component(&format!("CON.{}", "x".repeat(MAX_NAME_CHARS)));
+    assert!(reserved.chars().count() <= MAX_NAME_CHARS && reserved.starts_with("_CON."));
+    assert_eq!(clean_component(&reserved), reserved);
     assert_eq!(clean_component("Kodak 2383 (D55)"), "Kodak 2383 (D55)");
     assert_eq!(clean_component("a/b\\c:d*e?"), "a_b_c_d_e_");
     assert_eq!(clean_component("..\\..\\evil"), "_.._evil");
@@ -233,6 +237,15 @@ fn a_replaced_pack_left_by_an_interrupted_install_is_put_back() {
     let names: Vec<String> = lib.list().unwrap().into_iter().map(|p| p.name).collect();
     assert_eq!(names, ["My-Pack", "other"]);
     assert!(!backup.exists());
+
+    // So is a pack whose name an earlier build produced and today's cleaning would shorten.
+    let long = format!("_CON.{}", "x".repeat(MAX_NAME_CHARS - 4));
+    assert_ne!(clean_component(&long), long);
+    let long_backup = lib.root().join(format!(".replaced-1-2-{long}"));
+    put(&long_backup, "c.cube", &cube(3));
+    lib.recover();
+    assert!(lib.root().join(&long).join("c.cube").is_file() && !long_backup.exists());
+    fs::remove_dir_all(lib.root().join(&long)).unwrap();
 
     // A backup whose pack is installed again is only a leftover, and goes.
     fs::create_dir_all(backup.join("x")).unwrap();

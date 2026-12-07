@@ -14,17 +14,20 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{LutLibrary, STALE_SECS, clean_component, unique_suffix};
+use super::{LutLibrary, STALE_SECS, unique_suffix};
 
 const STAGE_PREFIX: &str = ".installing-";
 const BACKUP_PREFIX: &str = ".replaced-";
 
 /// The pack a backup directory named `name` holds, or `None` when the name is not a backup's.
+/// The pack part is not held to what [`clean_component`](super::clean_component) produces today:
+/// a pack installed by an earlier build must be restorable too. It is one name of a directory
+/// entry, so it cannot leave the library; only a hidden name is refused.
 fn backup_pack(name: &str) -> Option<&str> {
     let mut parts = name.strip_prefix(BACKUP_PREFIX)?.splitn(3, '-');
     let (process, time, pack) = (parts.next()?, parts.next()?, parts.next()?);
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    (digits(process) && digits(time) && !pack.starts_with('.') && clean_component(pack) == pack).then_some(pack)
+    (digits(process) && digits(time) && !pack.is_empty() && !pack.starts_with('.')).then_some(pack)
 }
 
 fn age_secs(entry: &fs::DirEntry) -> u64 {

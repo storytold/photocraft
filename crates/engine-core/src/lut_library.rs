@@ -138,7 +138,9 @@ pub fn clean_component(name: &str) -> String {
         out = "_".into();
     }
     if reserved(&out) {
+        // Still within the limit, so cleaning a cleaned name changes nothing.
         out.insert(0, '_');
+        out = out.chars().take(MAX_NAME_CHARS).collect::<String>().trim_end_matches([' ', '.']).to_string();
     }
     out
 }
