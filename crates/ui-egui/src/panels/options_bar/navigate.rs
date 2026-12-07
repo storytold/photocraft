@@ -56,7 +56,7 @@ fn view_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         && let Some(mut view) = crate::canvas::document_display::active_view(app)
     {
         if tool == Tool::Zoom {
-            let target = crate::canvas::view_target(app, index);
+            let target = crate::canvas::view_target(app, index, ui.ctx().pixels_per_point(), crate::canvas::scroll_bar_thickness(app, ui));
             // Zoom Out is the bar's `out`; the tool keeps the direction as `zoom_in`.
             let mut out = !app.ui.tool_options.zoom_in;
             let shown = NavigateBar::zoom(Bind::bound(&mut view), target, &mut options, Bind::bound(&mut out)).show(ui);

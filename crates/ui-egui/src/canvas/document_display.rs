@@ -8,7 +8,7 @@ use craft::behavior::kurbo::{Point, Rect as Rect64, Size};
 use craft::behavior::{CanvasView, PixelSize};
 use craft::imaging::ui::SelectionOverlay;
 use craft::ui::canvas::{
-    Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, Extent, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor, PixelRect,
+    Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, CoveredEdges, Extent, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor, PixelRect,
     RasterDisplay, RasterSource, RotateView, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space, easing_view, ruler_guide, tool_pass,
 };
 use craft::ui::canvas_controls::{GuidesOutput, path_runs};
@@ -27,6 +27,18 @@ use photocraft_geom::Rect as DRect;
 #[cfg(test)]
 #[path = "layer_edges_drawing_tests.rs"]
 mod layer_edges_drawing_tests;
+
+#[cfg(test)]
+#[path = "zoom_fit_margin_tests.rs"]
+mod zoom_fit_margin_tests;
+
+#[cfg(test)]
+#[path = "zoom_minimum_limits_tests.rs"]
+mod zoom_minimum_limits_tests;
+
+#[cfg(test)]
+#[path = "opening_zoom_ladder_tests.rs"]
+mod opening_zoom_ladder_tests;
 
 #[cfg(test)]
 #[path = "hand_scroll_all_windows_tests.rs"]
@@ -176,16 +188,33 @@ pub(crate) fn checkerboard(app: &PhotocraftApp) -> Option<Checker> {
     })
 }
 
+/// The room Fit on Screen leaves around the document on each side, in screen pixels: 11, and 10 in a Bitmap document,
+/// as the reference application measures it.
+const FIT_MARGIN_PX: f32 = 11.0;
+const FIT_MARGIN_BITMAP_PX: f32 = 10.0;
+
+/// How thick the scroll bars along the canvas's bottom and right edges are, in points; 0 when the screen mode hides
+/// them. Document chrome draws them `size.icon.md` thick, with no margin.
+pub(crate) fn scroll_bar_thickness(app: &PhotocraftApp, ui: &egui::Ui) -> f32 {
+    if app.ui.view.hides_chrome() { 0.0 } else { craft::ui::runtime::env::Env::of(ui).tokens.tokens().size.icon.md }
+}
+
 /// What the view commands fit and fill: the document, its artboard (the active board, else the last, production's
-/// Fit Artboard), and the resolutions Print Size and Actual Pixels read. Fit Layers asks [`layer_bounds`] itself.
-pub(crate) fn view_target(app: &PhotocraftApp, idx: usize) -> ViewTarget {
+/// Fit Artboard), and the resolutions Print Size and Actual Pixels read. Fit Layers asks [`layer_bounds`] itself. Fit
+/// on Screen fits inside the part of the canvas the scroll bars, `bars` points thick, leave, with a margin of whole
+/// screen pixels at `pixels_per_point`.
+pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32, bars: f32) -> ViewTarget {
     let doc = &app.session.documents()[idx].doc;
+    let margin_px = if doc.mode == photocraft_doc::ColorMode::Bitmap { FIT_MARGIN_BITMAP_PX } else { FIT_MARGIN_PX };
+    let pixels_per_point = if pixels_per_point.is_finite() && pixels_per_point > 0.0 { pixels_per_point } else { 1.0 };
     let pages = super::artboard_ui::pages(app, idx);
     let screen_ppi = app.session.prefs().units_and_rulers.screen_resolution;
     // Print Size uses whole screen ppi. Keep sub-1 values from older settings usable.
     let mut target = ViewTarget::new(Size::new(f64::from(doc.size.width), f64::from(doc.size.height)))
         .ppi(f64::from(doc.resolution_dpi))
-        .screen_ppi(if screen_ppi >= 1.0 { screen_ppi.floor() } else { screen_ppi });
+        .screen_ppi(if screen_ppi >= 1.0 { screen_ppi.floor() } else { screen_ppi })
+        .fit_margin(f64::from(margin_px / pixels_per_point))
+        .covered(CoveredEdges::new(0.0, 0.0, bars, bars));
     if let Some(page) = pages.iter().find(|p| p.active == Some(true)).or_else(|| pages.last()) {
         target = target.artboard(page.rect);
     }
@@ -297,7 +326,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let follows_pointer = view_follows_pointer(app, idx);
     let checker = checkerboard(app);
     let snap = super::snap_ui::snap(app, idx);
-    let target = view_target(app, idx);
+    let target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
     let state = &app.session.documents()[idx];
     let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
     let fit_layers = move || Some(layer_bounds(&fit_doc, active, &selected));
@@ -677,8 +706,7 @@ fn canvas_controls(
     // over a crop frame larger than the view would otherwise sit on the horizontal bar and take its presses (#16231).
     let mut bar_area = rect;
     if !app.ui.view.hides_chrome() {
-        // Document chrome draws the bars `size.icon.md` thick along the bottom and right edges, with no margin.
-        let thickness = craft::ui::runtime::env::Env::of(ui).tokens.tokens().size.icon.md;
+        let thickness = scroll_bar_thickness(app, ui);
         bar_area.max -= egui::vec2(thickness, thickness);
         let size = app.session.documents()[host.idx].doc.size;
         let bounds = Rect64::from_origin_size(Point::ZERO, Size::new(f64::from(size.width), f64::from(size.height)));

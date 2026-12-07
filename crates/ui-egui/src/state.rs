@@ -139,9 +139,9 @@ pub struct View {
 }
 
 impl View {
-    /// A new view's queue: its first pass places it fitted.
+    /// A new view's queue: its first pass opens it on the greatest zoom stop not above its fit, at most 100 %.
     fn first_fit() -> Vec<ViewRequest> {
-        vec![ViewRequest::Place(ViewCommands::FitOnScreen)]
+        vec![ViewRequest::Open]
     }
 
     /// Asks this view's canvas to run `command`, a command the user gave, on its next pass, after the commands already

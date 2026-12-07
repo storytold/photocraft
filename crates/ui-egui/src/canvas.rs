@@ -89,7 +89,7 @@ use display::texture_key;
 pub(crate) use display::{canvas_display, display_doc, display_image};
 pub(crate) use document_area::arranged_cells;
 pub use document_area::document_area;
-pub(crate) use document_display::view_target;
+pub(crate) use document_display::{scroll_bar_thickness, view_target};
 pub use document_display::{CanvasHost, active_view};
 pub use document_windows::extra_windows;
 #[cfg(test)]

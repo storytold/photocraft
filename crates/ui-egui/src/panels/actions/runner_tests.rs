@@ -520,7 +520,7 @@ fn view_menu_commands_record_append_and_replay_after_resize() {
     assert_eq!(app.ui.views[idx].pending.last(), Some(&ViewRequest::Command(ViewCommands::FitOnScreen)));
     // The commands asked, as the canvas runs them on a 100 x 100 canvas: the fit leaves its margin around the resized
     // document.
-    let target = crate::canvas::view_target(&app, idx);
+    let target = crate::canvas::view_target(&app, idx, 1.0, 0.0);
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
     let mut camera = app.ui.views[idx].canvas_view(rect, 1.0, false, 1.0);
     for request in &app.ui.views[idx].pending {
