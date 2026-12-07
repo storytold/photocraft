@@ -488,8 +488,8 @@ impl CanvasTool for Preflight<'_, '_> {
 
 impl Preflight<'_, '_> {
     /// The refusals of a painting press: a hidden or locked target, a layer that must be rasterized first, a group, a
-    /// Clone Stamp with no source, the Spot Healing Brush's Alt-click. Each says why itself; true when the press is
-    /// refused.
+    /// Clone Stamp with no source, the Spot Healing Brush's Alt-click, and the first Mixer Brush stroke under a symmetry
+    /// (its one-time alert). Each says why itself; true when the press is refused.
     fn refused(&self, pointer: &ToolPointer, at: [f64; 2]) -> bool {
         let tool = self.tool;
         let pressure = pointer.sample.pressure;
@@ -509,6 +509,7 @@ impl Preflight<'_, '_> {
                 || crate::rasterize_prompt::intercept(app, tool, at[0], at[1], pressure)
                 || refuse_group(app, tool)
                 || crate::retouch_ui::clone_stamp_without_source(app, tool)
+                || crate::symmetry_ui::unsupported_tool_alert(app, tool, mods)
         })
     }
 }
