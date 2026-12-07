@@ -319,13 +319,23 @@ fn sidecars_cannot_point_at_other_bundles() {
 fn failed_cleanup_after_commit_does_not_fail_the_save() {
     let dir = temp_dir("cleanup-best-effort").join("doc.pcraft");
     std::fs::create_dir_all(&dir).unwrap();
-    let doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    let mut doc = Document::new("Cleanup", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+    layer.surface_mut().unwrap().write_pixel(3, 4, &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
     let mut w = PcraftWriter::new();
-    w.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
-    let stuck = dir.join("tiles").join("0000000000000000000000000000000000000000000000000000000000000000.zst");
-    std::fs::create_dir_all(stuck.join("inner")).unwrap();
+    let first = w.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
+    assert_eq!(first.tiles_written, 1);
+    let tiles = dir.join("tiles");
+    let stale = std::fs::read_dir(&tiles).unwrap().next().unwrap().unwrap().path();
+    let stuck = tiles.join("0000000000000000000000000000000000000000000000000000000000000000.zst").join("inner");
+    std::fs::create_dir_all(&stuck).unwrap();
+
+    doc.layers[0].surface_mut().unwrap().write_pixel(3, 4, &[0.0, 1.0, 0.0, 1.0]);
     let stats = w.save_dir(&doc, &dir, &SaveOptions::default()).expect("the committed save reports success");
-    assert_eq!(stats.objects_removed, 0, "nothing was actually removed");
+    assert_eq!(stats.objects_removed, 1, "the obsolete tile was collected");
+    assert!(!stale.exists());
+    assert!(stuck.is_dir(), "the non-file entry was left intact");
     assert_eq!(load_path(&dir).unwrap(), doc);
     std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
