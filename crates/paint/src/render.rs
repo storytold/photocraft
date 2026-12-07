@@ -1000,15 +1000,21 @@ impl DabValues<'_> {
                 }
                 let c = tile.cov[ti];
                 let nv = if ceil > c { c + v * (ceil - c) } else { c };
-                if nv <= c {
-                    continue;
-                }
                 if let Some(col) = color {
-                    let k = if c < 1.0 { (nv - c) / (1.0 - c) } else { 0.0 };
+                    // The dab lies over the stroke's earlier dabs with its own strength `v`, also
+                    // where coverage is already at the ceiling: a later colour paints on top. The
+                    // earlier dabs' strength is the coverage before the ceiling (`c / ceil`), so the
+                    // mix does not depend on the opacity and does not jump at the ceiling. A dab whose
+                    // ceiling is below the coverage counts only by that part (none at 0 %).
+                    let (under_a, w) = if ceil > c { (c / ceil, v) } else { (1.0, if c > 0.0 { v * ceil.max(0.0) / c } else { 0.0 }) };
+                    let k = if c > 0.0 { w / (w + under_a * (1.0 - w)) } else { 1.0 };
                     let p = &mut tile.col[ti * nc..(ti + 1) * nc];
                     for i in 0..nc {
-                        p[i] = col[i] * k + p[i] * (1.0 - k);
+                        let under = if c > 0.0 { p[i] / c } else { 0.0 };
+                        p[i] = (under + (col[i] - under) * k) * nv;
                     }
+                } else if nv <= c {
+                    continue;
                 }
                 tile.cov[ti] = nv;
             }
