@@ -741,6 +741,13 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             app.ui.filter_mask_target = None;
             if app.ui.mask_target {
                 app.target_mask_over_colour_rows();
+            } else if let Some(st) = app.session.active_mut()
+                && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask
+                && crate::adjustment_layer_active(st)
+            {
+                // Clicking the adjustment layer's icon leaves an explicitly targeted mask, so the
+                // synchronization below doesn't restore the mask target (#18822).
+                st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
             }
             app.sync_mask_targets();
             continue;
