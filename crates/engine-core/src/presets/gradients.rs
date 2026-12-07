@@ -677,10 +677,14 @@ fn stop_color_param(v: &Value, cmd: &str) -> Result<StopColor> {
     }
 }
 
+fn same_stop_locations<T>(before: &[(f32, T)], after: &[(f32, T)]) -> bool {
+    before.iter().map(|stop| stop.0.to_bits()).eq(after.iter().map(|stop| stop.0.to_bits()))
+}
+
 /// Applies a `gradient.presets.stop` edit to the Gradient tool's current gradient: the
 /// `gradient.fill.stop` grammar (add|move|delete|color and the opacity kind) without a `layer`.
-/// Midpoints are rejected — presets keep them at the centre; edit a Gradient Fill layer to move
-/// them. Pure, so the editor previews a drag with exactly what the command commits.
+/// The editor centres midpoints and cannot edit them. Preserve imported values while their stop
+/// positions stay the same. Pure, so the editor previews exactly what the command commits.
 pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 4], cmd: &str) -> Result<GradientPreset> {
     let mut out = g.clone();
     let action = p.get("action").and_then(Value::as_str).ok_or_else(|| bad(cmd, "missing `action` (add|move|delete|color|set|opacity)"))?;
@@ -690,7 +694,14 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
         if p.get("stops").and_then(Value::as_array).is_some_and(|a| a.len() > 1024) {
             return Err(bad(cmd, "too many colour stops (max 1024)"));
         }
-        return GradientPreset::from_params(&g.name, p, cmd);
+        let mut replacement = GradientPreset::from_params(&g.name, p, cmd)?;
+        if same_stop_locations(&g.stops, &replacement.stops) {
+            replacement.color_midpoints.clone_from(&g.color_midpoints);
+        }
+        if same_stop_locations(&g.opacity, &replacement.opacity) {
+            replacement.opacity_midpoints.clone_from(&g.opacity_midpoints);
+        }
+        return Ok(replacement);
     }
     if action == "midpoint" {
         return Err(bad(cmd, "preset gradients keep midpoints at the centre (edit a Gradient Fill layer to move them)"));
@@ -718,7 +729,7 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
         os.sort_by(|a, b| a.0.total_cmp(&b.0));
         let opacity =
             || p.get("opacity").and_then(Value::as_f64).map(|v| (v as f32 / 100.0).clamp(0.0, 1.0)).ok_or_else(|| bad(cmd, "missing `opacity` (0..100)"));
-        match action {
+        let topology_changed = match action {
             "add" => {
                 let t = location()?;
                 let a = match p.get("opacity") {
@@ -726,10 +737,14 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
                     None => sample(&ramp, t, lerp4).map_or(1.0, |c| c[3]),
                 };
                 os.push((t, a));
+                true
             }
             "move" => {
                 let (i, t) = (index()?, location()?);
-                os.get_mut(i).ok_or_else(|| bad(cmd, format!("no opacity stop {i}")))?.0 = t;
+                let slot = os.get_mut(i).ok_or_else(|| bad(cmd, format!("no opacity stop {i}")))?;
+                let moved = !slot.0.total_cmp(&t).is_eq();
+                slot.0 = t;
+                moved
             }
             "delete" => {
                 let i = index()?;
@@ -740,23 +755,27 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
                     return Err(bad(cmd, "a gradient keeps at least 2 opacity stops"));
                 }
                 os.remove(i);
+                true
             }
             "opacity" => {
                 let (i, a) = (index()?, opacity()?);
                 os.get_mut(i).ok_or_else(|| bad(cmd, format!("no opacity stop {i}")))?.1 = a;
+                false
             }
             o => return Err(bad(cmd, format!("unknown action `{o}` for opacity stops (add|move|delete|opacity)"))),
-        }
+        };
         os.sort_by(|a, b| a.0.total_cmp(&b.0));
         if os.len() > 1024 {
             return Err(bad(cmd, "too many opacity stops (max 1024)"));
         }
         // Fully opaque again (the materialized ends left after edits, say): store as no opacity
-        // stops, like `fill_stops` reads them, instead of pinning explicit 100 % ends.
-        if os.iter().all(|o| (o.1 - 1.0).abs() < 1e-6) {
+        // stops, like `fill_stops` reads them. A no-op move must leave explicit imported stops
+        // with midpoint values intact even when they produce a fully opaque gradient.
+        let keeps_imported_stops = action == "move" && !topology_changed && !out.opacity.is_empty() && !out.opacity_midpoints.is_empty();
+        if !keeps_imported_stops && os.iter().all(|o| (o.1 - 1.0).abs() < 1e-6) {
             os.clear();
         }
-        if action != "opacity" || os.is_empty() {
+        if topology_changed || os.is_empty() {
             out.opacity_midpoints.clear();
         }
         out.opacity = os;
@@ -764,7 +783,7 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
     }
     let mut stops = out.stops.clone();
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-    match action {
+    let topology_changed = match action {
         "add" => {
             let t = location()?;
             // A new stop takes the colour the gradient has there (Photoshop), unless given.
@@ -776,10 +795,14 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
             if stops.len() > 1024 {
                 return Err(bad(cmd, "too many colour stops (max 1024)"));
             }
+            true
         }
         "move" => {
             let (i, t) = (index()?, location()?);
-            stops.get_mut(i).ok_or_else(|| bad(cmd, format!("no colour stop {i}")))?.0 = t;
+            let slot = stops.get_mut(i).ok_or_else(|| bad(cmd, format!("no colour stop {i}")))?;
+            let moved = !slot.0.total_cmp(&t).is_eq();
+            slot.0 = t;
+            moved
         }
         "delete" => {
             let i = index()?;
@@ -790,15 +813,17 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
                 return Err(bad(cmd, "a gradient keeps at least 2 colour stops"));
             }
             stops.remove(i);
+            true
         }
         "color" => {
             let (i, c) = (index()?, p.get("color").ok_or_else(|| bad(cmd, "missing `color`")).and_then(|v| stop_color_param(v, cmd))?);
             stops.get_mut(i).ok_or_else(|| bad(cmd, format!("no colour stop {i}")))?.1 = c;
+            false
         }
         o => return Err(bad(cmd, format!("unknown action `{o}` (add|move|delete|color)"))),
-    }
+    };
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-    if action != "color" {
+    if topology_changed {
         out.color_midpoints.clear();
     }
     out.stops = stops;
@@ -955,3 +980,87 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "gradient_default_groups_tests.rs"]
 mod gradient_default_groups_tests;
+
+#[cfg(test)]
+mod midpoint_tests {
+    use super::{GradientPreset, STOP};
+    use crate::presets::PresetsExt;
+    use serde_json::json;
+
+    fn imported_gradient() -> GradientPreset {
+        let mut gradient = GradientPreset::new("Imported", &["#aa0000", "#00bb00", "#0000cc"]);
+        gradient.opacity = vec![(0.0, 0.25), (0.5, 0.625), (1.0, 1.0)];
+        gradient.color_midpoints = vec![0.25, 0.75, 0.5];
+        gradient.opacity_midpoints = vec![0.375, 0.625, 0.5];
+        gradient
+    }
+
+    #[test]
+    fn individual_stop_edits_keep_imported_midpoints_until_their_stop_layout_changes() {
+        let imported = imported_gradient();
+        let mut session = crate::session();
+        for (kind, value, is_color) in [
+            ("color", json!({"action": "color", "kind": "color", "index": 1, "color": "#6699cc"}), true),
+            ("opacity", json!({"action": "opacity", "kind": "opacity", "index": 1, "opacity": 50}), false),
+        ] {
+            session.presets_mut().gradient = imported.clone();
+            session.execute(STOP, json!({"action": "move", "kind": kind, "index": 1, "location": 0.5})).unwrap();
+            assert_eq!(session.presets().gradient, imported, "{kind}");
+            session.execute(STOP, value).unwrap();
+            let edited = &session.presets().gradient;
+            assert_ne!(edited, &imported);
+            assert_eq!(edited.color_midpoints, imported.color_midpoints);
+            assert_eq!(edited.opacity_midpoints, imported.opacity_midpoints);
+
+            for changed in [
+                json!({"action": "move", "kind": kind, "index": 1, "location": 0.75}),
+                json!({"action": "add", "kind": kind, "location": 0.75}),
+                json!({"action": "delete", "kind": kind, "index": 1}),
+            ] {
+                session.presets_mut().gradient = imported.clone();
+                session.execute(STOP, changed).unwrap();
+                let edited = &session.presets().gradient;
+                if is_color {
+                    assert!(edited.color_midpoints.is_empty());
+                    assert_eq!(edited.opacity_midpoints, imported.opacity_midpoints);
+                } else {
+                    assert!(edited.opacity_midpoints.is_empty());
+                    assert_eq!(edited.color_midpoints, imported.color_midpoints);
+                }
+            }
+        }
+
+        let mut opaque = imported.clone();
+        opaque.opacity.iter_mut().for_each(|stop| stop.1 = 1.0);
+        session.presets_mut().gradient = opaque.clone();
+        session.execute(STOP, json!({"action": "move", "kind": "opacity", "index": 1, "location": 0.5})).unwrap();
+        assert_eq!(session.presets().gradient, opaque);
+    }
+
+    #[test]
+    fn editor_set_preserves_midpoints_for_each_unchanged_sorted_stop_layout() {
+        let mut session = crate::session();
+        let mut imported = imported_gradient();
+        imported.stops.insert(2, (0.5, imported.stops[0].1));
+        imported.color_midpoints.insert(2, 0.375);
+        for (color_location, opacity_location, keep_color, keep_opacity) in [(0.5, 0.5, true, true), (0.75, 0.5, false, true), (0.5, 0.75, true, false)] {
+            session.presets_mut().gradient = imported.clone();
+            let result = session
+                .execute(
+                    STOP,
+                    json!({
+                        "action": "set",
+                        "stops": [[1.0, "#0000cc"], [0.0, "#aa0000"], [0.5, "#6699cc"], [color_location, "#cc8844"]],
+                        "transparency": [[1.0, 100], [0.0, 25], [opacity_location, 50]]
+                    }),
+                )
+                .unwrap();
+            assert_eq!(result["current"]["stops"][1], json!([0.5, "#6699cc"]));
+            assert_eq!(result["current"]["stops"][2], json!([color_location, "#cc8844"]));
+            assert_eq!(result["current"]["transparency"][1][1], 50.0);
+            let edited = &session.presets().gradient;
+            assert_eq!(edited.color_midpoints.as_slice(), if keep_color { imported.color_midpoints.as_slice() } else { &[] });
+            assert_eq!(edited.opacity_midpoints.as_slice(), if keep_opacity { imported.opacity_midpoints.as_slice() } else { &[] });
+        }
+    }
+}
