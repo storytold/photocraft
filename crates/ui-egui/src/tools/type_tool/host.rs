@@ -3,13 +3,15 @@
 use std::ops::Range;
 
 use craft::behavior::kurbo::Point;
-use craft::text::ui::editor::{CaretAffinity, CaretLine, EditKind, HostLine, HostRun, StyleKey, TextEditorHost, TextReplacement, TextSelection};
+use craft::text::ui::editor::{CaretAffinity, CaretLine, CaretStop, EditKind, HostLine, HostRun, StyleKey, TextEditorHost, TextReplacement, TextSelection};
 use photocraft_doc::LayerId;
+use photocraft_doc::text::ParagraphStyle;
+use photocraft_engine::type_cmds::leading_step_base;
 use photocraft_text::warp::{Placement, Warp};
 
-use super::editing::{kern_pair, step_char_metric, toggle_char_style, toggle_hyphenate};
+use super::editing::{kern_pair, selected_styles, step_char_metric, toggle_char_style, toggle_hyphenate};
 use super::layout::{doc_point, hit_at, is_vertical, layout, path_warp};
-use super::{Affine, Arc, PhotocraftApp, TextLayout, byte_of, insertion_style, text_layer};
+use super::{Affine, Arc, PhotocraftApp, TextLayer, TextLayout, byte_of, byte_range, insertion_style, text_layer};
 
 /// A type layer's text, layout and formatting for one editing session. Geometry is in document units.
 pub(crate) struct LayerHost<'a> {
@@ -23,11 +25,64 @@ impl<'a> LayerHost<'a> {
         Self { app, layer }
     }
 
+    /// PhotoCraft's measured horizontal selection shortcuts take 1/5 pt, rather than the shared editor's 2/10.
+    /// Keep its existing behavior for mixed values of the edited metric, vertical text and a bare caret.
+    fn point_metric_step(&self, selection: TextSelection, by: f32, uniform: fn(&TextLayer, Range<usize>) -> bool) -> f32 {
+        let Some(text) = self.app.session.active().and_then(|st| text_layer(&st.doc, self.layer)) else { return by };
+        let range = selection.range();
+        if range.is_empty() || is_vertical(self.app, self.layer) || !uniform(text, range) { by } else { by * 0.5 }
+    }
+
     fn laid_out(&mut self) -> Option<Laid> {
         let (l, aff, text) = layout(self.app, self.layer)?;
         let warp = path_warp(self.app, self.layer, &l);
         Some(Laid { l, aff, text, warp })
     }
+}
+
+/// Leading steps from the explicit value or from the character size times that paragraph's auto factor.
+/// A character run can cross a paragraph boundary, so compare the selected intersections in byte order.
+fn uniform_leading(text: &TextLayer, range: Range<usize>) -> bool {
+    let (a, b) = byte_range(&text.text, range.start, range.end);
+    let mut paragraphs = text.paragraph_runs().into_iter();
+    let mut paragraph_end = 0;
+    let mut auto = ParagraphStyle::default().auto_leading;
+    let mut char_end = 0;
+    let mut first = None;
+    for run in text.char_runs() {
+        let mut start = char_end.max(a);
+        char_end += run.len;
+        let end = char_end.min(b);
+        while start < end {
+            if run.style.leading_pt.is_some() {
+                start = end;
+            } else {
+                while paragraph_end <= start {
+                    let Some(paragraph) = paragraphs.next() else { return false };
+                    paragraph_end += paragraph.len;
+                    auto = paragraph.style.auto_leading;
+                }
+                start = end.min(paragraph_end);
+            }
+            let leading = leading_step_base(&run.style, auto);
+            if leading != *first.get_or_insert(leading) {
+                return false;
+            }
+        }
+        if char_end >= b {
+            break;
+        }
+    }
+    first.is_some()
+}
+
+/// Baseline shift starts from the selected characters' shifts, independent of leading and paragraph settings.
+fn uniform_baseline_shift(text: &TextLayer, range: Range<usize>) -> bool {
+    let mut shifts = selected_styles(text, range.start, range.end).into_iter().map(|style| {
+        let shift = style.baseline_shift_pt;
+        if shift.is_finite() { shift } else { 0.0 }
+    });
+    shifts.next().is_some_and(|first| shifts.all(|shift| shift == first))
 }
 
 /// The layer's layout with what maps its line space to the document.
@@ -62,6 +117,19 @@ fn line_chars<'t>(text: &'t str, bytes: &Range<usize>) -> (&'t str, Range<usize>
     let line = text.get(bytes.clone()).unwrap_or("").trim_end_matches(['\n', '\r']);
     let start = chars_before(text, bytes.start);
     (line, start..start + line.chars().count())
+}
+
+/// The measured forward stop skips one space between two words. Other boundaries use the editor's rules.
+fn next_word_start(text: &str, offset: usize) -> Option<usize> {
+    const BREAKS: [char; 3] = [' ', '\n', '\r'];
+    let (before, after) = text.split_at(byte_of(text, offset));
+    let prefix = before.rsplit(BREAKS).next()?;
+    let suffix = after.split(BREAKS).next()?;
+    let next = after[suffix.len()..].strip_prefix(' ')?.split(BREAKS).next()?;
+    if (prefix.is_empty() && suffix.is_empty()) || next.is_empty() || !prefix.chars().chain(suffix.chars()).chain(next.chars()).all(char::is_alphanumeric) {
+        return None;
+    }
+    Some(offset + suffix.chars().count() + 1)
 }
 
 impl TextEditorHost for LayerHost<'_> {
@@ -229,6 +297,13 @@ impl TextEditorHost for LayerHost<'_> {
         is_vertical(self.app, self.layer)
     }
 
+    fn caret_stop(&mut self, offset: usize, stop: CaretStop, forward: bool) -> Option<usize> {
+        if !forward || stop != CaretStop::Word || self.vertical() || self.app.ctx().os() == egui::os::OperatingSystem::Mac {
+            return None;
+        }
+        next_word_start(self.text(), offset)
+    }
+
     fn style_key(&mut self, key: StyleKey, selection: TextSelection) -> bool {
         // The formatting functions read their range from the session's selection.
         if let Some(ed) = self.app.ui.text_edit.as_mut() {
@@ -238,8 +313,14 @@ impl TextEditorHost for LayerHost<'_> {
         match key {
             StyleKey::Toggle(which) => toggle_char_style(self.app, which),
             StyleKey::Hyphenate => toggle_hyphenate(self.app),
-            StyleKey::Leading(v) => step_char_metric(self.app, "leadingBy", v),
-            StyleKey::BaselineShift(v) => step_char_metric(self.app, "baselineShiftBy", v),
+            StyleKey::Leading(v) => {
+                let by = self.point_metric_step(selection, v, uniform_leading);
+                step_char_metric(self.app, "leadingBy", by);
+            }
+            StyleKey::BaselineShift(v) => {
+                let by = self.point_metric_step(selection, v, uniform_baseline_shift);
+                step_char_metric(self.app, "baselineShiftBy", by);
+            }
             StyleKey::Tracking(v) => step_char_metric(self.app, "trackingBy", v),
             StyleKey::Kern(v) => kern_pair(self.app, self.layer, selection.caret, v),
             _ => return false,
@@ -258,3 +339,11 @@ pub(crate) fn type_text(app: &mut PhotocraftApp, s: &str) {
     }
     LayerHost::new(app, layer).replace(range, s, EditKind::Typed);
 }
+
+#[cfg(test)]
+#[path = "leading_baseline_step_tests.rs"]
+mod leading_baseline_step_tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "ctrl_right_word_tests.rs"]
+mod ctrl_right_word_tests;

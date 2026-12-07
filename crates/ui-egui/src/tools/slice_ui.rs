@@ -125,7 +125,13 @@ fn store(app: &mut PhotocraftApp, s: SliceToolSettings) {
 
 /// The slice colour from Preferences › Guides, Grid & Slices.
 pub fn slice_color(app: &PhotocraftApp) -> Srgba {
-    hex(&app.session.prefs().guides_grid_and_slices.slice_color, Srgba::rgb(f32::from(0x4a_u8) / 255.0, f32::from(0x84_u8) / 255.0, 1.0))
+    let preview = crate::prefs_ui::overlay_preview(app);
+    let settings = preview.as_ref().unwrap_or(&app.session.prefs().guides_grid_and_slices);
+    outline_color(&settings.slice_color)
+}
+
+fn outline_color(color: &str) -> Srgba {
+    hex(color, Srgba::rgb(f32::from(0x4a_u8) / 255.0, f32::from(0x84_u8) / 255.0, 1.0))
 }
 
 fn hex(s: &str, fallback: Srgba) -> Srgba {
@@ -174,12 +180,13 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
         return;
     }
     let items = items(app);
-    let numbers = app.session.prefs().guides_grid_and_slices.show_slice_numbers;
+    let preview = crate::prefs_ui::overlay_preview(app);
+    let settings = preview.as_ref().unwrap_or(&app.session.prefs().guides_grid_and_slices);
     let mut overlay = SliceOverlay::new("Slices", &items)
         .pick(tool == Tool::SliceSelect)
         .hide_auto(!tool_on || app.ui.slices.hide_auto)
-        .numbers(numbers)
-        .color(slice_color(app))
+        .numbers(settings.show_slice_numbers)
+        .color(outline_color(&settings.slice_color))
         .locked(app.session.file_menu.slices_locked)
         .rules(SliceRules::PHOTOSHOP);
     if let Some(n) = app.ui.slices.selected.filter(|_| tool_on) {

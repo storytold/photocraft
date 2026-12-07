@@ -8,6 +8,11 @@ fn measured_defaults() -> Value {
     json!({
         "guideColor": "#4affff",
         "guideStyle": "lines",
+        "artboardGuideColor": "#4a84ff",
+        "artboardGuideStyle": "lines",
+        "showInactiveArtboardGuides": false,
+        "inactiveArtboardGuideColor": "#4a84ff",
+        "inactiveArtboardGuideStyle": "dashedLines",
         "smartGuideColor": "#ff4aff",
         "gridColor": "#828282",
         "gridStyle": "lines",
