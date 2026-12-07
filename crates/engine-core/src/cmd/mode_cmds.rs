@@ -14,9 +14,7 @@ use photocraft_algo::transform::{Homography, Interp};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::adjust::CurvePoint;
 use photocraft_doc::{ColorIndices, ColorTable, Document, Duotone, DuotoneInk, Layer, LayerContent, LayerId, Size};
-use photocraft_geom::Affine;
-#[cfg(test)]
-use photocraft_geom::Rect;
+use photocraft_geom::{Affine, Rect};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
@@ -56,7 +54,7 @@ fn mode_is(s: &Session, modes: &[ColorMode], what: &str) -> Enabled {
 /// [`rotate_arbitrary_with`] but was not measured in Bitmap, so only this spec's gate names it.
 const BITMAP_ROTATE_REFUSAL: &str = "Could not complete the command because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
 
-fn rotate_arbitrary_enabled(s: &Session) -> Enabled {
+pub(crate) fn rotate_arbitrary_enabled(s: &Session) -> Enabled {
     let d = s.active().ok_or("no document open")?;
     if d.doc.mode == ColorMode::Bitmap {
         return Err(BITMAP_ROTATE_REFUSAL.into());
@@ -73,6 +71,31 @@ pub fn rotated_size(size: Size, deg: f64) -> Size {
     let nw = (w * c.abs() + h * s.abs() - 1e-6).ceil().max(1.0);
     let nh = (w * s.abs() + h * c.abs() - 1e-6).ceil().max(1.0);
     Size::new(nw as u32, nh as u32)
+}
+
+/// #14471, measured for Image Rotation > Arbitrary: the turned image starts at the top-left of its
+/// UNROUNDED bounding box, so the pixel that rounding the canvas size up adds lands on the right and
+/// bottom instead of half a pixel on every side (359.99 degrees keeps the corner pixel's red square
+/// instead of mixing it with the background). Indexed documents and artboard documents were not
+/// measured and keep the turn about the middle of the rounded canvas, as do the turned Crop and
+/// Straighten.
+fn turn_sits_flush(doc: &Document) -> bool {
+    doc.mode != ColorMode::Indexed && !doc.has_artboards()
+}
+
+/// The map that turns the `old` canvas by `deg` (clockwise on screen, y down: x' = c·x − s·y,
+/// y' = s·x + c·y) about its centre onto the `new` canvas. The centre lands on the middle of the
+/// `new` canvas, or, when `flush`, on the middle of the unrounded turned box (see [`turn_sits_flush`]).
+fn rotation_affine(old: Size, new: Size, deg: f64, flush: bool) -> Affine {
+    let (sn, cs) = deg.to_radians().sin_cos();
+    let (ow, oh) = (f64::from(old.width), f64::from(old.height));
+    let (cx, cy) = (ow / 2.0, oh / 2.0);
+    let (nx, ny) = if flush {
+        ((ow * cs.abs() + oh * sn.abs()) / 2.0, (ow * sn.abs() + oh * cs.abs()) / 2.0)
+    } else {
+        (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0)
+    };
+    Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy), ny - (sn * cx + cs * cy)] }
 }
 
 pub(crate) fn rotate_arbitrary(s: &mut Session, p: &Value) -> Result<Value> {
@@ -143,12 +166,10 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
     // Color Sampler points turn with the canvas (the same map the edit applies to the geometry).
     // They are pixel indices, so map the pixel's centre, as the warp samples the pixels.
     {
-        let old = s.active().ok_or(EngineError::NoDocument)?.doc.size;
-        let new = rotated_size(old, deg);
-        let (sn, cs) = deg.to_radians().sin_cos();
-        let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
-        let (nx, ny) = (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0);
-        let a = Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy), ny - (sn * cx + cs * cy)] };
+        let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let old = d.size;
+        let flush = image_rotation && turn_sits_flush(d);
+        let a = rotation_affine(old, rotated_size(old, deg), deg, flush);
         s.set_canvas_map(a, Affine::translate(0.5, 0.5).then(&a).then(&Affine::translate(-0.5, -0.5)));
     }
     let size = s.edit("Rotate Canvas", |doc, _| {
@@ -156,9 +177,7 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         let new = rotated_size(old, deg);
         let (sn, cs) = deg.to_radians().sin_cos();
         let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
-        let (nx, ny) = (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0);
-        // Clockwise on screen (y down): x' = c·x − s·y, y' = s·x + c·y about the centres.
-        let a = Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy), ny - (sn * cx + cs * cy)] };
+        let a = rotation_affine(old, new, deg, image_rotation && turn_sits_flush(doc));
         let h = Homography([a.m[0], a.m[2], a.m[4], a.m[1], a.m[3], a.m[5], 0.0, 0.0, 1.0]);
         let interp = Interp::parse(str_or(p, "interpolation", "bicubic"));
         doc.size = new;
@@ -173,7 +192,10 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
             if background && let Some(surf) = l.surface_mut() {
                 // The Background stays a Background: rotated pixels over the background colour.
                 let src = surf.content_bounds();
-                let rotated = photocraft_algo::transform::warp_surface(surf, src, &h, interp)?;
+                let mut rotated = photocraft_algo::transform::warp_surface(surf, src, &h, interp)?;
+                if interp == Interp::Bicubic {
+                    clamp_float_overshoot(surf, &mut rotated, &h);
+                }
                 let mut base = Surface::new(fmt);
                 let fill = photocraft_raster::from_rgba(&fmt, bg);
                 // One shared tile per full tile, not a canvas-sized float buffer.
@@ -185,8 +207,13 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
                     m.surface = crate::transform_cmds::warp_gray(&m.surface, &h, interp)?;
                 }
             } else {
+                let mut before = Vec::new();
+                if interp == Interp::Bicubic {
+                    pixel_surfaces(l, &mut before);
+                }
                 // Rotating the whole image moves locked layers too, including inside groups.
                 with_released_movement_locks(l, |l| crate::transform_cmds::transform_layer(None, photocraft_doc::Locks::default(), l, &h, Some(a), interp))?;
+                clamp_layer_overshoot(l, &before, &h);
                 // Free Transform moves only linked masks; the whole image turns them all (#9201).
                 warp_unlinked_masks(l, &h, interp)?;
             }
@@ -238,6 +265,98 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         Ok(new)
     })?;
     Ok(json!({"width": size.width, "height": size.height}))
+}
+
+/// The pixel layers of `l` and its descendants as they are before a turn (tiles are shared, not copied).
+fn pixel_surfaces(l: &Layer, out: &mut Vec<(LayerId, Surface)>) {
+    match &l.content {
+        LayerContent::Raster(s) => out.push((l.id, s.clone())),
+        LayerContent::Group(g) => g.children.iter().for_each(|c| pixel_surfaces(c, out)),
+        _ => {}
+    }
+}
+
+/// [`clamp_float_overshoot`] for each pixel layer of `l` and its descendants, against its surface in `before`.
+fn clamp_layer_overshoot(l: &mut Layer, before: &[(LayerId, Surface)], h: &Homography) {
+    let id = l.id;
+    match &mut l.content {
+        LayerContent::Raster(s) => {
+            if let Some((_, src)) = before.iter().find(|(i, _)| *i == id) {
+                clamp_float_overshoot(src, s, h);
+            }
+        }
+        LayerContent::Group(g) => g.children.iter_mut().for_each(|c| clamp_layer_overshoot(c, before, h)),
+        _ => {}
+    }
+}
+
+/// Keeps a 32-bit bicubic turn of `src` (by `h`, giving `out`) within the four source pixels around each
+/// sample, colour channel by channel (#17681). Integer storage clips the kernel's overshoot on write;
+/// float kept it, so a colour edge came out negative or brighter than both its sides. Smooth areas,
+/// and values above 1.0 away from edges, keep their values. Transparent source pixels don't count.
+fn clamp_float_overshoot(src: &Surface, out: &mut Surface, h: &Homography) {
+    if out.format().sample != SampleType::F32 {
+        return;
+    }
+    let Some(inv) = h.inverse() else { return };
+    let (n, sn) = (out.channels(), src.channels());
+    let src_alpha = src.format().alpha;
+    // The warp's result always has alpha, last.
+    let colours = (n - 1).min(sn - usize::from(src_alpha)).min(8);
+    let src_bounds = src.content_bounds();
+    let tiles: Vec<Rect> = out.content_bounds().tiles().filter(|tc| out.tile(*tc).is_some()).map(|tc| tc.rect()).collect();
+    for t in tiles {
+        let corners = [(t.x0, t.y0), (t.x1, t.y0), (t.x1, t.y1), (t.x0, t.y1)].map(|(x, y)| inv.apply(f64::from(x), f64::from(y)));
+        let (u0, u1) = corners.iter().fold((f64::MAX, f64::MIN), |(lo, hi), c| (lo.min(c.0), hi.max(c.0)));
+        let (v0, v1) = corners.iter().fold((f64::MAX, f64::MIN), |(lo, hi), c| (lo.min(c.1), hi.max(c.1)));
+        let foot = Rect::new(u0.floor() as i32 - 2, v0.floor() as i32 - 2, u1.ceil() as i32 + 2, v1.ceil() as i32 + 2).intersect(&src_bounds);
+        if foot.is_empty() {
+            continue;
+        }
+        let sp = src.read_region(foot);
+        let mut px = out.read_region(t);
+        let (tw, fw) = (t.width() as usize, foot.width() as usize);
+        for y in t.y0..t.y1 {
+            for x in t.x0..t.x1 {
+                let o = ((y - t.y0) as usize * tw + (x - t.x0) as usize) * n;
+                if px[o + n - 1] <= 0.0 {
+                    continue;
+                }
+                // The warp samples pixel centres: source pixel i covers i..i+1.
+                let (u, v) = inv.apply(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let (ix, iy) = ((u - 0.5).floor() as i32, (v - 0.5).floor() as i32);
+                let (mut lo, mut hi) = ([f32::INFINITY; 8], [f32::NEG_INFINITY; 8]);
+                let mut any = false;
+                for (sx, sy) in [(ix, iy), (ix.saturating_add(1), iy), (ix, iy.saturating_add(1)), (ix.saturating_add(1), iy.saturating_add(1))] {
+                    if !foot.contains(sx, sy) {
+                        continue;
+                    }
+                    let s = ((sy - foot.y0) as usize * fw + (sx - foot.x0) as usize) * sn;
+                    if src_alpha && sp[s + sn - 1] <= 0.0 {
+                        continue;
+                    }
+                    any = true;
+                    for c in 0..colours {
+                        lo[c] = lo[c].min(sp[s + c]);
+                        hi[c] = hi[c].max(sp[s + c]);
+                    }
+                }
+                if !any {
+                    continue;
+                }
+                for c in 0..colours {
+                    let v = &mut px[o + c];
+                    // Not `clamp`: a NaN source pixel leaves `lo` above `hi`.
+                    if *v < lo[c] {
+                        *v = lo[c];
+                    } else if *v > hi[c] {
+                        *v = hi[c];
+                    }
+                }
+            }
+        }
+        out.write_region(t, &px);
+    }
 }
 
 /// Warps the unlinked pixel masks of `l` and its descendants, which [`transform_layer`] leaves in
@@ -357,7 +476,9 @@ fn parse_dither(s: &str) -> Option<Dither> {
 /// grayscale output is a scalar sample replicated into the flattened RGB view.
 fn working_matte_color(s: &Session, doc: &Document, color: [f32; 4]) -> Result<[f32; 3]> {
     let destination = match crate::color_cmds::mode_space(doc.mode) {
-        ColorSpace::Rgb | ColorSpace::Gray => crate::color_cmds::document_profile(doc),
+        // An untagged RGB or Grayscale document is taken in Color Settings' working space (#14224),
+        // which is where the tool colour above already lives.
+        ColorSpace::Rgb | ColorSpace::Gray => s.color().document_profile(doc),
         // CMYK and Lab flatten through the compositor's sRGB view on the pinned main path.
         _ => crate::color_cmds::composite_profile(doc),
     };
@@ -894,6 +1015,9 @@ mod rotate_canvas_right_angle_tests;
 #[path = "rotate_canvas_selection_tests.rs"]
 mod rotate_canvas_selection_tests;
 #[cfg(test)]
+#[path = "rotate_canvas_subpixel_tests.rs"]
+mod rotate_canvas_subpixel_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -904,3 +1028,6 @@ mod rotate_canvas_tiny_angle_tests;
 
 #[cfg(test)]
 mod color_table_presets_tests;
+#[cfg(test)]
+#[path = "crop_32bit_turn_tests.rs"]
+mod crop_32bit_turn_tests;
