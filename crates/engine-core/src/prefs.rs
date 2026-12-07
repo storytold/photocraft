@@ -1613,7 +1613,7 @@ impl Default for ToolbarCustomization {
 pub const DEFAULT_TOOLBAR: &[&[&str]] = &[
     &["Move", "Artboard"],
     &["RectMarquee", "EllipseMarquee", "SingleRowMarquee", "SingleColumnMarquee"],
-    &["Lasso", "PolygonLasso", "MagneticLasso"],
+    &["SelectionBrush", "Lasso", "PolygonLasso", "MagneticLasso"],
     &["ObjectSelection", "QuickSelection", "MagicWand"],
     &["Crop", "PerspectiveCrop", "Slice", "SliceSelect"],
     &["Frame"],
