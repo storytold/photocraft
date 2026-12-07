@@ -4,7 +4,9 @@
 //!
 //! - Linux: `/proc/meminfo` `MemAvailable`, capped by the process's memory cgroup (v2
 //!   `memory.max`/`memory.high` and v1 `memory.limit_in_bytes`/`memsw`, with every visible
-//!   ancestor); a cgroup that exists but cannot be read fails closed.
+//!   ancestor); a cgroup that exists but cannot be read fails closed, unless a sandbox only
+//!   denies permission to read its files, when the host figure applies (see
+//!   [`SystemMemory::constraint_unreadable`]).
 //! - Windows: `GlobalMemoryStatusEx` available physical memory and commit headroom.
 //! - macOS: the reclaimable pool from the VM counters (free, file-backed, purgeable).
 //! - Elsewhere (including the web): unknown.
@@ -21,9 +23,13 @@ pub struct SystemMemory {
     pub swap_free: Option<u64>,
     /// System or process commit headroom in bytes, if measurable.
     pub commit_headroom: Option<u64>,
-    /// A memory constraint exists but could not be read, so `available_ram` is the fail-closed
-    /// `Some(0)` rather than a measurement. Admission refuses on it; the tile residency budget
-    /// falls back to the host figure instead, because a zero budget would stall every operation.
+    /// A memory constraint may exist but could not be read. When its files are missing or
+    /// malformed, `available_ram` is the fail-closed `Some(0)` rather than a measurement, and
+    /// admission refuses on it. When a sandbox (a strictly confined snap's AppArmor profile)
+    /// denies permission to read them, `available_ram` is host `MemAvailable`, capped by any
+    /// limit that was readable: an upper bound, while the kernel still enforces the hidden limit.
+    /// The tile residency budget falls back to the host figure in both cases, because a zero
+    /// budget would stall every operation.
     pub constraint_unreadable: bool,
 }
 
@@ -85,6 +91,8 @@ pub(super) mod linux {
         Unlimited,
         Value(u64),
         Invalid,
+        /// The file exists but reading it was refused (`EACCES`/`EPERM`).
+        Denied,
     }
 
     /// What the process's memory cgroup says, independent of host `/proc/meminfo`.
@@ -97,6 +105,13 @@ pub(super) mod linux {
         /// A memory controller exists but its mount, path or limit could not be read. Callers
         /// must fail closed instead of falling back to unrestricted host memory.
         Unreadable,
+        /// Every interface file that could be read was well formed, but reading some was refused
+        /// with a permission error: a sandbox (a strictly confined snap's AppArmor profile) hides
+        /// the cgroup from the process. `ram` and `swap` are the headroom under the limits that
+        /// were readable, `None` when none was. Host memory capped by them is an upper bound; the
+        /// kernel still enforces the hidden limit, as it does on macOS, Windows and the web, which
+        /// admit without any figure. Failing closed here refused every file with "0.0 GB is free".
+        Hidden { ram: Option<u64>, swap: Option<u64> },
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,9 +167,18 @@ pub(super) mod linux {
         let (cgroup_ram, cgroup_swap) = match cgroup_limits(proc_root, sys_root) {
             CgroupLimits::NotConstrained => (None, None),
             CgroupLimits::Limited { ram, swap } => (ram, swap),
+            CgroupLimits::Hidden { ram, swap } => {
+                let mut snap = combine(host_ram, host_swap, ram, swap);
+                snap.constraint_unreadable = true;
+                return snap;
+            }
             CgroupLimits::Unreadable => return SystemMemory { available_ram: Some(0), swap_free: Some(0), commit_headroom: None, constraint_unreadable: true },
         };
+        combine(host_ram, host_swap, cgroup_ram, cgroup_swap)
+    }
 
+    /// Host `/proc/meminfo` figures capped by the cgroup headroom, where each is known.
+    fn combine(host_ram: Option<u64>, host_swap: Option<u64>, cgroup_ram: Option<u64>, cgroup_swap: Option<u64>) -> SystemMemory {
         let available_ram = match (host_ram, cgroup_ram) {
             (Some(host), Some(cgroup)) => Some(host.min(cgroup)),
             (Some(host), None) => Some(host),
@@ -413,6 +437,8 @@ pub(super) mod linux {
         Absent,
         /// `cgroup.controllers` could not be read, so absence cannot be established.
         Unknown,
+        /// Reading `cgroup.controllers` was refused with a permission error.
+        Denied,
     }
 
     /// Whether the cgroup v2 hierarchy at `root` exposes the memory controller. An unreadable
@@ -426,6 +452,7 @@ pub(super) mod linux {
                     V2Controller::Absent
                 }
             }
+            Err(error) if denied(&error) => V2Controller::Denied,
             Err(_) => V2Controller::Unknown,
         }
     }
@@ -440,6 +467,8 @@ pub(super) mod linux {
         Enabled,
         Disabled,
         Unknown,
+        /// Reading `cgroup.subtree_control` was refused with a permission error.
+        Denied,
     }
 
     /// Whether `parent` enables the memory controller for its children in
@@ -453,6 +482,7 @@ pub(super) mod linux {
                     Delegation::Disabled
                 }
             }
+            Err(error) if denied(&error) => Delegation::Denied,
             Err(_) => Delegation::Unknown,
         }
     }
@@ -463,7 +493,9 @@ pub(super) mod linux {
     /// A missing `memory.max` is not always an error: the hierarchy root is exempt from resource
     /// control, and a child has the file only when its parent delegates the controller. A missing
     /// file where the parent *does* delegate memory, or where delegation cannot be read, means the
-    /// visible view is incomplete and is reported as unreadable instead of unrestricted.
+    /// visible view is incomplete and is reported as unreadable instead of unrestricted. A file
+    /// the sandbox refuses to let us read makes the result [`CgroupLimits::Hidden`], unless
+    /// another file is missing or malformed in a way that is unreadable on its own.
     fn v2_limits(dir: &CgroupDir) -> CgroupLimits {
         if !dir.leaf.starts_with(&dir.root) || !dir.leaf.is_dir() {
             return CgroupLimits::Unreadable;
@@ -490,6 +522,7 @@ pub(super) mod linux {
         let mut ram: Option<u64> = None;
         let mut swap: Option<u64> = None;
         let mut enabled = false;
+        let mut hidden = controller == V2Controller::Denied;
         for (index, path) in nodes.iter().enumerate() {
             let expected = if index == 0 {
                 if dir.hierarchy_root {
@@ -498,6 +531,8 @@ pub(super) mod linux {
                     None
                 } else if controller == V2Controller::Absent {
                     Some(Delegation::Disabled)
+                } else if controller == V2Controller::Denied {
+                    Some(Delegation::Denied)
                 } else {
                     // A mounted subtree root must expose the controller when it is enabled for
                     // that cgroup; without the parent's control file its absence is unprovable.
@@ -516,8 +551,11 @@ pub(super) mod linux {
                 }
                 Limit::Unlimited => enabled = true,
                 Limit::Invalid => return CgroupLimits::Unreadable,
+                Limit::Denied => hidden = true,
                 Limit::Missing => match expected {
                     None | Some(Delegation::Disabled) => {}
+                    // Whether this cgroup must have the file is itself hidden from us.
+                    Some(Delegation::Denied) => hidden = true,
                     Some(Delegation::Enabled | Delegation::Unknown) => return CgroupLimits::Unreadable,
                 },
             }
@@ -530,12 +568,16 @@ pub(super) mod linux {
                 }
                 Limit::Unlimited => enabled = true,
                 Limit::Invalid => return CgroupLimits::Unreadable,
+                Limit::Denied => hidden = true,
                 // Kernels before swap accounting expose `memory.max` without `memory.swap.*`;
                 // absence there means no swap limit at this cgroup, not an unreadable constraint.
                 Limit::Missing => {}
             }
         }
 
+        if hidden {
+            return CgroupLimits::Hidden { ram, swap };
+        }
         if enabled {
             return CgroupLimits::Limited { ram, swap };
         }
@@ -543,8 +585,9 @@ pub(super) mod linux {
             // The controller is genuinely absent, or available but not enabled anywhere on the
             // visible path (the root may normally have no interface files): no cgroup limit.
             V2Controller::Absent | V2Controller::Available => CgroupLimits::NotConstrained,
-            // No readable limit file and no metadata proving the controller absent.
-            V2Controller::Unknown => CgroupLimits::Unreadable,
+            // No readable limit file and no metadata proving the controller absent. (A denied
+            // `cgroup.controllers` already returned `Hidden` above.)
+            V2Controller::Unknown | V2Controller::Denied => CgroupLimits::Unreadable,
         }
     }
 
@@ -555,7 +598,8 @@ pub(super) mod linux {
     /// is not swap that can be added on top of a different ancestor's RAM headroom. Each
     /// ancestor's swap allowance is `memsw limit - memory limit - swap already used`, and those
     /// allowances are combined separately. Subtracting one global combined headroom from one
-    /// global RAM headroom would invent swap room from different ancestors.
+    /// global RAM headroom would invent swap room from different ancestors. A limit file the
+    /// sandbox refuses to let us read makes the result [`CgroupLimits::Hidden`].
     fn v1_limits(dir: &CgroupDir) -> CgroupLimits {
         if !dir.leaf.starts_with(&dir.root) || !dir.leaf.is_dir() {
             return CgroupLimits::Unreadable;
@@ -563,6 +607,7 @@ pub(super) mod linux {
         let mut ram: Option<u64> = None;
         let mut swap: Option<u64> = None;
         let mut enabled = false;
+        let mut hidden = false;
         let mut node = Some(dir.leaf.as_path());
         let mut depth = 0;
         while let Some(path) = node {
@@ -574,6 +619,10 @@ pub(super) mod linux {
             let mut memory_usage = None;
             let memory_limit = match read_limit(&path.join("memory.limit_in_bytes")) {
                 Limit::Missing | Limit::Invalid => return CgroupLimits::Unreadable,
+                Limit::Denied => {
+                    hidden = true;
+                    None
+                }
                 Limit::Unlimited => {
                     enabled = true;
                     None
@@ -599,6 +648,7 @@ pub(super) mod linux {
             match read_limit(&path.join("memory.memsw.limit_in_bytes")) {
                 Limit::Missing | Limit::Unlimited => {}
                 Limit::Invalid => return CgroupLimits::Unreadable,
+                Limit::Denied => hidden = true,
                 Limit::Value(bytes) if bytes >= V1_UNLIMITED => {}
                 Limit::Value(bytes) => {
                     let Some(memsw_usage) = read_u64(&path.join("memory.memsw.usage_in_bytes")) else {
@@ -627,6 +677,9 @@ pub(super) mod linux {
             node = path.parent();
             depth += 1;
         }
+        if hidden {
+            return CgroupLimits::Hidden { ram, swap };
+        }
         if !enabled {
             // The v1 hierarchy claims a memory controller but never exposed a limit file.
             return CgroupLimits::Unreadable;
@@ -635,7 +688,7 @@ pub(super) mod linux {
     }
 
     /// Reads a cgroup limit file: `max` is unlimited, a number is a byte limit, and a missing file
-    /// is distinguished from one that cannot be read or parsed.
+    /// is distinguished from one that cannot be parsed and from one whose read was refused.
     fn read_limit(path: &Path) -> Limit {
         match std::fs::read_to_string(path) {
             Ok(text) => match text.trim() {
@@ -646,8 +699,15 @@ pub(super) mod linux {
                 },
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Limit::Missing,
+            Err(error) if denied(&error) => Limit::Denied,
             Err(_) => Limit::Invalid,
         }
+    }
+
+    /// A read refused for permission (`EACCES` or `EPERM`): the file exists, but a sandbox such
+    /// as a strictly confined snap's AppArmor profile will not let this process read it.
+    fn denied(error: &std::io::Error) -> bool {
+        error.kind() == std::io::ErrorKind::PermissionDenied
     }
 
     /// Reads a whitespace-terminated unsigned value from a cgroup interface file.
@@ -1237,6 +1297,74 @@ mod tests {
             linux::CgroupLimits::Unreadable,
             "a readable mountinfo without a cgroup mount must not be guessed away by the conventional path"
         );
+        std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
+    }
+
+    /// A strictly confined snap: AppArmor refuses to let the process read the cgroup interface
+    /// files, which exist. Host memory applies, capped by any limit that was readable, and the
+    /// result still says a constraint was unreadable; a malformed file still fails closed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_permission_denied_cgroup_files_use_host_memory() {
+        use std::os::unix::fs::PermissionsExt;
+        let deny = |path: &Path| std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let (proc, sys) = fixture("denied-v2");
+        let leaf = sys.join("user.slice/app.scope");
+        write(&proc.join("self/cgroup"), "0::/user.slice/app.scope\n");
+        write(&proc.join("self/mountinfo"), &format!("30 20 0:26 / {} rw - cgroup2 cgroup2 rw\n", sys.display()));
+        write(&proc.join("meminfo"), "MemAvailable: 12582912 kB\nSwapFree: 2097152 kB\n");
+        let denied = [
+            (sys.join("cgroup.controllers"), "cpu io memory\n"),
+            (sys.join("cgroup.subtree_control"), "+memory\n"),
+            (sys.join("user.slice/memory.max"), "max\n"),
+            (sys.join("user.slice/cgroup.subtree_control"), "+memory\n"),
+        ];
+        for (path, text) in &denied {
+            write(path, text);
+            deny(path);
+        }
+        if std::fs::read(&denied[0].0).is_ok() {
+            // Root reads files whatever their mode, so the denial cannot be staged.
+            eprintln!("skipped: running as root, which ignores file mode bits");
+            std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
+            return;
+        }
+        std::fs::create_dir_all(&leaf).unwrap();
+        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Hidden { ram: None, swap: None });
+        let snap = linux::snapshot_at(&proc, &sys);
+        assert!(snap.available_ram.is_some_and(|ram| ram > 0), "the host figure applies, not the fail-closed zero");
+        assert!(snap.swap_free.is_some_and(|swap| swap > 0));
+        assert!(snap.constraint_unreadable, "callers can still tell the cgroup was not read");
+
+        // A readable leaf limit below host memory still caps it.
+        write(&leaf.join("memory.max"), "1073741824\n");
+        write(&leaf.join("memory.current"), "0\n");
+        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Hidden { ram: Some(1 << 30), swap: None });
+        let capped = linux::snapshot_at(&proc, &sys).available_ram;
+        assert!(capped.is_some_and(|ram| ram > 0) && capped < snap.available_ram, "the readable limit is tighter than the host");
+
+        // A malformed file is not a sandbox denial: it still fails closed.
+        write(&leaf.join("memory.max"), "lots\n");
+        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Unreadable);
+
+        for (path, _) in &denied {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
+
+        let (proc, sys) = fixture("denied-v1");
+        let mount = sys.join("memory");
+        write(&proc.join("self/cgroup"), "4:memory:/app\n");
+        write(&proc.join("self/mountinfo"), &format!("31 24 0:26 / {} rw,relatime - cgroup cgroup rw,memory\n", mount.display()));
+        write(&proc.join("meminfo"), "MemAvailable: 12582912 kB\nSwapFree: 2097152 kB\n");
+        let limit = mount.join("app/memory.limit_in_bytes");
+        write(&limit, "1073741824\n");
+        write(&mount.join("memory.limit_in_bytes"), "9223372036854771712\n");
+        deny(&limit);
+        let snap = linux::snapshot_at(&proc, &sys);
+        assert!(snap.available_ram.is_some_and(|ram| ram > 0) && snap.constraint_unreadable);
+        std::fs::set_permissions(&limit, std::fs::Permissions::from_mode(0o644)).unwrap();
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
     }
 
