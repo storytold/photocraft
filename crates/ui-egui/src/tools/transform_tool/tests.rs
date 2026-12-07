@@ -336,13 +336,16 @@ fn free_transform_nudges_before_a_drag_when_started_from_layers() {
 
     crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::T, egui::Modifiers::COMMAND);
     let before = quad_of(open(h.state()));
-    assert!(focus::has(&h.ctx, canvas), "opening the transform gives the canvas the keyboard");
+    let focused = focus::focused_rec(&h.ctx).map(|record| record.stop.id);
+    assert!(focus::has(&h.ctx, canvas), "opening the transform gives the canvas {canvas:?} the keyboard (focused: {focused:?})");
     crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::ArrowDown, egui::Modifiers::NONE);
     let after = quad_of(open(h.state()));
     for ([x, y], [moved_x, moved_y]) in before.into_iter().zip(after) {
         assert!((moved_x - x).abs() < 1e-6 && (moved_y - y - 1.0).abs() < 1e-6, "the arrow nudges the box one pixel down");
     }
     assert_eq!(h.state().session.active().unwrap().active_layer, Some(layer));
+    crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(h.state().ui.transform.is_none(), "Escape still cancels from the canvas");
 }
 
 // ---- Commit and cancel ----

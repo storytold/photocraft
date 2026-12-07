@@ -324,12 +324,6 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         .view_follows_pointer(follows_pointer)
         .precise_cursors(app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise)
         .tool_regions(regions);
-    if primary
-        && app.session.active_index() == Some(idx)
-        && let Some(transform) = &app.ui.transform
-    {
-        canvas = canvas.focus_on_show(transform.id);
-    }
     if let Some((from, anchor)) = ease {
         canvas = canvas.ease_from(from, anchor);
     }
