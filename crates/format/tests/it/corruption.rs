@@ -41,7 +41,11 @@ fn older_bundles_without_text_metadata_still_load() {
 #[test]
 fn older_selected_areas_channels_keep_the_selection_they_loaded() {
     // #17641: a Selected Areas alpha used to store selection strength; it now stores the gray it shows.
-    let doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    let mut doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    // An empty one too: its conversion must not allocate the canvas.
+    let mut empty = photocraft_doc::AlphaChannel::new("Empty", photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8));
+    empty.indicates = photocraft_doc::ColorIndicates::SelectedAreas;
+    doc.channels.push(empty);
     let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
     let old = rebuild(&bytes, |name, data| {
         if name != "manifest.json" {
@@ -65,9 +69,9 @@ fn older_selected_areas_channels_keep_the_selection_they_loaded() {
         }
     }
     assert_eq!(loaded.quick_mask, doc.quick_mask, "the Quick Mask keeps storing selection strength");
-    for (was, now) in doc.channels.iter().zip(&loaded.channels) {
-        assert_eq!(was.surface.tiles().count(), now.surface.tiles().count(), "{}: no tiles added for empty canvas", was.name);
-    }
+    let empty = loaded.channels.last().unwrap();
+    assert_eq!(empty.surface.tile_count(), 0, "the empty channel stays unallocated");
+    assert_eq!(empty.surface.sample_channel(0, 0, 0), 1.0, "and reads white, nothing selected");
 }
 
 #[test]
