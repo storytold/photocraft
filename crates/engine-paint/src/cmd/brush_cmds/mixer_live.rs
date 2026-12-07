@@ -6,7 +6,7 @@ use super::{
 };
 use photocraft_color::{PixelFormat, SampleType};
 use photocraft_doc::{Document, LayerContent, LayerId};
-use photocraft_paint::dynamics::{DabGenerator, apply_pose};
+use photocraft_paint::dynamics::{DabGenerator, resolve_no_pen};
 use photocraft_paint::mixer::{MixerState, apply_mixer_dab_region};
 use photocraft_paint::retouch::{Region, mix_back};
 use photocraft_paint::{BrushContext, Dab};
@@ -275,9 +275,7 @@ impl LiveMixer {
                 // long Shift-click lines. Live and recorded replay use identical interpolation.
                 let mut point = *point;
                 if !self.core.ctx.brush.pose.override_pressure && !point.pressure_present {
-                    let posed = apply_pose(&self.core.ctx.brush, point);
-                    point.pressure = posed.pressure;
-                    point.pressure_present = posed.pressure_present;
+                    point = resolve_no_pen(&self.core.ctx.brush, point);
                 }
                 let start = self.core.last.unwrap_or(point);
                 let steps = ((point.x - start.x).hypot(point.y - start.y) / 2048.0).ceil().max(1.0) as usize;

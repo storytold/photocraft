@@ -362,6 +362,33 @@ fn mixer_long_segments_are_interpolated_and_replay_matches_live() {
     }
 }
 
+/// A mouse endpoint takes the pose's rotation before the long segment from a pen point is
+/// interpolated, as the Brush tool does (#17628).
+#[test]
+fn mixer_mouse_endpoint_takes_pose_rotation_before_interpolation() {
+    let s = fixture(PixelFormat::RGBA8);
+    let pen = StrokePoint { rotation: 45.0, ..StrokePoint::new(20.0, 48.0, 1.0) };
+    let points = [pen, StrokePoint::without_pressure(5020.0, 48.0)];
+    let p = json!({
+        "points": points, "seed": 71, "size": 8, "sampleAllLayers": false, "wet": 0, "mix": 0,
+        "load": 100, "color": "#ff0000", "brush": {
+            "roundness": 0.3, "smoothing": {"catchUpOnEnd": true},
+            "shapeDynamics": {"enabled": true, "angle": {"control": "rotation"}},
+            "pose": {"enabled": true, "rotation": 45}
+        }
+    });
+    let live = LiveMixer::begin(&s, &p).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let expected = live.doc.layer(id).unwrap().surface().unwrap().clone();
+    let mut resolved = p.clone();
+    resolved["points"] = json!([pen, StrokePoint { x: 5020.0, ..pen }]);
+    let control = LiveMixer::begin(&s, &resolved).unwrap();
+    assert_eq!(expected, *control.doc.layer(id).unwrap().surface().unwrap(), "the mouse endpoint paints as a pen turned like the pose");
+    resolved["points"] = json!([pen, StrokePoint { rotation: 0.0, ..StrokePoint::new(5020.0, 48.0, 1.0) }]);
+    let upright = LiveMixer::begin(&s, &resolved).unwrap();
+    assert_ne!(expected, *upright.doc.layer(id).unwrap().surface().unwrap(), "a pen at 0° paints differently");
+}
+
 /// Authorization, validation, unknown commands and missing targets all discard the single-use offer.
 #[test]
 fn mixer_prepared_offer_is_dropped_on_every_early_dispatch_failure() {
