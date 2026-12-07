@@ -1032,14 +1032,20 @@ fn healing_in_indexed(app: &PhotocraftApp, tool: Tool) -> bool {
     tool == Tool::Healing && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
 }
 
-/// ⌥-click with Clone Stamp / Healing Brush sets the source.
+/// ⌥-click with Clone Stamp / Healing Brush sets the source. A refused `cloneSource.set` keeps the
+/// source it had and says why in the status bar, not that the source was set.
 pub fn set_source(app: &mut PhotocraftApp, x: f64, y: f64) {
     if healing_refused(app, app.ui.tool) {
         return;
     }
+    if let Err(error) = app.run("cloneSource.set", json!({"source": [x.round(), y.round()]})) {
+        // `run` reports most refusals itself; one that returns early leaves the status as it was.
+        app.ui.status = crate::app::refusal_status(&error);
+        app.ui.status_error = true;
+        return;
+    }
     app.ui.clone_source = Some([x.round(), y.round()]);
     app.ui.clone_offset = None;
-    let _ = app.run("cloneSource.set", json!({"source": [x.round(), y.round()]}));
     let template = "Clone source set at {x}, {y}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("x", &format!("{x:.0}")), ("y", &format!("{y:.0}"))]);
     app.ui.status_error = false;
