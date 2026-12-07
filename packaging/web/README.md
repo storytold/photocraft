@@ -15,6 +15,15 @@ static site in `photocraft-web-<version>/`:
 
 There is no server-side code. Upload the folder's contents anywhere that serves static files.
 
+## GitHub Pages
+
+`.github/workflows/pages.yml` publishes the site to GitHub Pages, at
+`https://<owner>.github.io/photocraft/`: it runs `packaging/web/package.sh`, unpacks the zip and
+uploads it with `actions/deploy-pages`. It deploys from the `release` branch (and on demand from
+the Actions tab), because a release build takes tens of minutes. To turn it on, set
+**Settings › Pages › Source** to **GitHub Actions** once. All URLs are relative, so the site works
+under that `/photocraft/` prefix as it does anywhere else.
+
 ## Docker
 
 > The Docker recipe (`Dockerfile`, `.dockerignore`, `packaging/web/nginx.conf`) is
