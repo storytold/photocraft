@@ -275,6 +275,9 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
                             if crate::layer_style::kind_of(&fx) != kind {
                                 return Err(bad(CMD, format!("effect snapshot is a {}, not `{kind}`", crate::layer_style::kind_of(&fx))));
                             }
+                            // A value past f32 is refused here: the overlay would skip it silently
+                            // and save the snapshot as it was.
+                            crate::commands::check_f32_values(CMD, params)?;
                             crate::layer_style::overlay_effect(&mut fx, params);
                             Ok(fx)
                         }

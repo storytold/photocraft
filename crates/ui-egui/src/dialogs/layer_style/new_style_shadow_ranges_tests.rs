@@ -72,3 +72,43 @@ fn new_style_saves_in_range_edits_as_before() {
     });
     assert_eq!((f64::from(sh.distance), f64::from(sh.size)), (12.0, 7.0));
 }
+
+/// An imported Inner Shadow the file had switched off, switched on in the dialog, is saved on.
+#[test]
+fn new_style_saves_an_inner_shadow_switched_on_in_the_dialog_as_on() {
+    let mut s = imported_inner_shadow();
+    s.edit("switched off in the file", |doc, active| {
+        let Effect::InnerShadow(sh) = &mut doc.layer_mut(active.unwrap()).unwrap().effects.items[0] else { panic!("inner shadow") };
+        sh.common.enabled = false;
+        Ok(())
+    })
+    .unwrap();
+    let (layer, light, style) = {
+        let st = s.active().unwrap();
+        let id = st.active_layer.unwrap();
+        (id, st.doc.global_light.angle, draft_of(st.doc.layer(id).unwrap(), st.doc.global_light.angle, st.doc.mode))
+    };
+    let mut draft = LayerStyleDraft::new(style);
+    let shadow = draft.style.instances(EffectKind::InnerShadow).next().unwrap();
+    assert!(!draft.style.effect(shadow).unwrap().on, "the dialog opens it switched off");
+    draft.toggle(shadow);
+    let entries = new_style_entries(&draft.style, light);
+    s.execute("style.presets.new", json!({"layer": layer.0, "effects": entries, "name": "On"})).unwrap();
+    let saved = s.presets().styles.iter().flat_map(|g| &g.items).find(|p| p.name == "On").expect("saved style");
+    let [Effect::InnerShadow(sh)] = &saved.effects[..] else { panic!("one inner shadow") };
+    assert!(sh.common.enabled, "switched on in the dialog");
+    assert_eq!((f64::from(sh.distance), f64::from(sh.size)), (40_000.0, 300.0));
+}
+
+/// A number past f32 in a snapshot entry is refused, not dropped while the save reports success.
+#[test]
+fn new_style_refuses_a_value_past_f32_over_a_snapshot() {
+    let mut s = imported_inner_shadow();
+    let (layer, fx) = {
+        let st = s.active().unwrap();
+        let id = st.active_layer.unwrap();
+        (id, serde_json::to_value(&st.doc.layer(id).unwrap().effects.items[0]).unwrap())
+    };
+    let entries = json!([["innerShadow", {"size": 1e39}, fx]]);
+    assert!(s.execute("style.presets.new", json!({"layer": layer.0, "effects": entries, "name": "Huge"})).is_err());
+}

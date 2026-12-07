@@ -1106,6 +1106,9 @@ fn new_style_entries(style: &LayerStyle, light: f32) -> Vec<Value> {
                         edits.remove(key);
                     }
                 }
+                // Only enabled instances are listed, and one the file had switched off may have
+                // been switched on in the dialog: the snapshot's own state must not win.
+                edits.insert("enabled".into(), json!(true));
                 return json!([kind, params, fx]);
             }
             json!([kind, params])
