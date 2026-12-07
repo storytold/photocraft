@@ -15,6 +15,8 @@ use craft::ui::canvas_controls::{GuidesOutput, path_runs};
 use craft::ui::contract::{Bind, Props, Show, ShowContainer};
 use craft::ui::primitives::Checker;
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::overlay::{self, OpenFilter};
 use craft::ui::style::DataColor;
 use egui::{Color32, Pos2, Rect};
 
@@ -497,6 +499,23 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         super::rulers::run_rulers(app, rulers);
     }
     let canvas_output = shown.output;
+    // The active canvas now has a current keyboard stop. Take it once, after a layer box was shown.
+    if !measuring
+        && primary
+        && app.session.active_index() == Some(idx)
+        && app.ui.transform.as_ref().is_some_and(|transform| transform.canvas_focus_pending)
+        && !app.dialog_open()
+        && !ctx.any_popup_open()
+        && !overlay::any_open(ctx, OpenFilter::Keys)
+    {
+        let canvas = canvas_output.response.id;
+        if focus::focused_rec(ctx).is_some_and(|rec| rec.stop.id != canvas && !focus::takes_letters(&rec.stop.keys)) {
+            focus::request(ctx, FocusTarget::Id(canvas));
+        }
+        if let Some(transform) = app.ui.transform.as_mut() {
+            transform.canvas_focus_pending = false;
+        }
+    }
     let response = hosted.unwrap_or_default();
     // The host also echoes the canvas's view (for example when rulers inset its rect). Only an actual tool
     // edit takes precedence over the scroll bars or compass.

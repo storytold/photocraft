@@ -2,8 +2,6 @@ use craft::behavior::geometry::{BoxAllow, BoxState};
 use craft::behavior::kurbo::Rect;
 use craft::draw::ui::transform::{TransformEdit, TransformSession};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures, StyledPreview};
-use craft::ui::runtime::focus::{self, FocusTarget};
-use craft::ui::runtime::overlay::{self, OpenFilter};
 
 use super::commit::{DEGENERATE_BOX, cancel, commit};
 #[cfg(test)]
@@ -95,20 +93,6 @@ pub fn begin_from_frame(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<
     begin(app, ctx)?;
     app.ui.frame_tool.auto_transform = true;
     Ok(())
-}
-
-/// A newly opened layer box takes keys from a non-editing panel. Focus the active
-/// canvas while its registered stop is available, before the first arrow reaches the panel.
-fn focus_layer_transform_canvas(app: &PhotocraftApp) {
-    let ctx = app.ctx();
-    let Some(index) = app.session.active_index() else { return };
-    let canvas = crate::canvas::document_display::CanvasHost::primary(app, index).canvas_id();
-    if app.dialog_open() || ctx.any_popup_open() || overlay::any_open(ctx, OpenFilter::Keys) || focus::has(ctx, canvas) {
-        return;
-    }
-    if focus::focused_rec(ctx).is_some_and(|record| !focus::takes_letters(&record.stop.keys)) {
-        focus::request(ctx, FocusTarget::Id(canvas));
-    }
 }
 
 /// Start Free Transform on the active layer (or its selected pixels), or on the targeted unlinked
@@ -255,8 +239,8 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
             content_aware: None,
             placed: placed.map(|(_, _, p)| p),
             free_transform_warp: false,
+            canvas_focus_pending: true,
         });
-        focus_layer_transform_canvas(app);
         Ok(())
     };
     // `canceled` is asked between the two images, so a canceled job doesn't make the second.
@@ -445,8 +429,8 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: true,
     });
-    focus_layer_transform_canvas(app);
     Ok(())
 }
 
@@ -618,6 +602,7 @@ pub(crate) fn begin_content_aware(
         content_aware: Some(Default::default()),
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: false,
     });
     Ok(())
 }
@@ -721,8 +706,8 @@ fn begin_lone(
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: true,
     });
-    focus_layer_transform_canvas(app);
     Ok(())
 }
 
@@ -763,6 +748,7 @@ fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocra
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: false,
     });
     Ok(())
 }
@@ -825,6 +811,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: false,
     });
     Ok(())
 }
