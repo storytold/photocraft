@@ -274,6 +274,13 @@ pub(crate) fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     super::document_area(app, ui);
 }
 
+/// The window loses focus in the next pass, as the platform reports it: a press still down is cancelled as a lost
+/// pointer.
+pub(crate) fn lose_focus(app: &mut PhotocraftApp) {
+    ctx(app).data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS)).push(egui::Event::WindowFocused(false)));
+    run_frame(app);
+}
+
 /// One pass with no input: what a tool change cancels, a document switch drops.
 pub(crate) fn frame(app: &mut PhotocraftApp) {
     run_frame(app);

@@ -6,7 +6,7 @@
 
 use craft::keymap::Mods;
 use craft::ui::contract::Entry; // PLAN: assumed path of the framework `Entry`
-use photocraft_doc::BlendMode;
+use photocraft_doc::{BlendMode, Document, Fill, Layer, LayerContent};
 use serde_json::{Value, json};
 
 use crate::canvas_tool_menu::MenuKind;
@@ -136,9 +136,14 @@ pub(crate) fn items(tool: Tool) -> Vec<Item> {
     }
 }
 
-/// The rows' labels, separators left out (what `ui.inspect` reports as `choices`).
-pub(crate) fn labels(tool: Tool) -> Vec<&'static str> {
-    items(tool).into_iter().filter_map(Item::label).collect()
+/// The context menu offers Behind separately from the Gradient's existing blend shortcuts.
+fn context_items(tool: Tool, gradient_pixels: bool) -> Vec<Item> {
+    if tool == Tool::Gradient && gradient_pixels { blend_items(true, false) } else { items(tool) }
+}
+
+/// The rows' labels for the active target, separators left out (what `ui.inspect` reports as `choices`).
+pub(crate) fn labels(app: &PhotocraftApp, tool: Tool) -> Vec<&'static str> {
+    context_items(tool, gradient_context_layer(app, tool).is_some()).into_iter().filter_map(Item::label).collect()
 }
 
 /// Whether this Brush target uses the single-channel layer-mask mode list.
@@ -178,6 +183,35 @@ pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
     }
 }
 
+/// The Gradient context rules were measured on ordinary RGB8 layer pixels.
+fn gradient_context_layer(app: &PhotocraftApp, tool: Tool) -> Option<(&Document, &Layer)> {
+    use photocraft_color::{ColorMode, SampleType};
+
+    if tool != Tool::Gradient {
+        return None;
+    }
+    let st = app.session.active()?;
+    let doc = st.doc.as_ref();
+    if doc.mode != ColorMode::Rgb
+        || doc.depth != SampleType::U8
+        || doc.has_artboards()
+        || app.vector_mask_targeted()
+        || crate::canvas::paint_target(app) != json!("pixels")
+    {
+        return None;
+    }
+    Some((doc, doc.layer(st.active_layer?)?))
+}
+
+fn context_enabled(app: &PhotocraftApp, item: Item) -> bool {
+    if app.ui.tool != Tool::Gradient || item != Item::Behind {
+        return enabled(app, item);
+    }
+    let Some((doc, layer)) = gradient_context_layer(app, app.ui.tool) else { return false };
+    let locks = doc.effective_locks(layer.id);
+    !locks.all && !locks.transparency && !doc.is_background(layer.id) && !matches!(layer.content, LayerContent::Fill(Fill::Solid(_)))
+}
+
 fn on_background(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| crate::doc_props_ui::is_background(&st.doc, l)))
 }
@@ -199,12 +233,12 @@ const NOT_IN_RGB32: [BlendMode; 12] = [
 ];
 
 /// Can the Brush or Pencil paint in this Mode row on the active layer and document (#11815)?
-/// Behind and Clear need transparency (not the Background). Indexed documents paint only in
+/// Behind and Clear need an open document with transparency (not the Background). Indexed documents paint only in
 /// Threshold (the Normal row) and Dissolve, Bitmap ones also in Darken and Lighten, and 32-bit
 /// RGB loses Behind, Clear and the [`NOT_IN_RGB32`] modes. Other documents keep every row.
 pub(crate) fn painting_enabled(app: &PhotocraftApp, item: Item) -> bool {
     use photocraft_color::{ColorMode, SampleType};
-    let Some(st) = app.session.active() else { return true };
+    let Some(st) = app.session.active() else { return !matches!(item, Item::Behind | Item::Clear) };
     let (mode, depth) = (st.doc.mode, st.doc.depth);
     let blend = match item {
         Item::Blend(m) => Some(m),
@@ -350,8 +384,12 @@ pub(crate) fn find(app: &PhotocraftApp, label: &str) -> Result<Item, String> {
     if !app.ui.canvas_tool_menu.as_ref().is_some_and(|m| matches!(m.kind, MenuKind::BrushMode { .. }) && m.tool == app.ui.tool) {
         return Err("no Shift+right-click menu is open".into());
     }
-    let item = items(app.ui.tool).into_iter().find(|i| i.label() == Some(label)).ok_or_else(|| format!("the menu has no row `{label}`"))?;
-    if !enabled(app, item) {
+    let tool = app.ui.tool;
+    let item = context_items(tool, gradient_context_layer(app, tool).is_some())
+        .into_iter()
+        .find(|i| i.label() == Some(label))
+        .ok_or_else(|| format!("the menu has no row `{label}`"))?;
+    if !context_enabled(app, item) {
         return Err(format!("`{label}` is unavailable"));
     }
     Ok(item)
@@ -361,7 +399,7 @@ pub(crate) fn find(app: &PhotocraftApp, label: &str) -> Result<Item, String> {
 pub(crate) fn choose(app: &mut PhotocraftApp, item: Item) {
     let tool = app.ui.tool;
     let pos = app.ui.canvas_tool_menu.take().filter(|m| matches!(m.kind, MenuKind::BrushMode { .. })).map(|m| m.pos);
-    if !enabled(app, item) {
+    if !context_enabled(app, item) {
         return;
     }
     crate::paint_mouse::sync_tool_brush(app);
@@ -390,6 +428,10 @@ pub(crate) fn choose(app: &mut PhotocraftApp, item: Item) {
         // Replace is a tool option: it runs no command and adds no History step (#12101).
         Item::HealingReplace if tool == Tool::Healing => app.ui.tool_options.healing_replace = true,
         Item::Blend(m) if tool == Tool::Gradient => crate::blend_keys::set_gradient_mode(app, m),
+        Item::Behind if tool == Tool::Gradient => {
+            app.ui.tool_options.gradient_behind = true;
+            app.ui.tool_options.gradient_blend_mode = BlendMode::Normal;
+        }
         Item::Blend(m) if tool == Tool::PaintBucket => {
             app.ui.tool_options.bucket_clear = false;
             app.ui.tool_options.bucket_behind = false;
@@ -403,11 +445,10 @@ pub(crate) fn choose(app: &mut PhotocraftApp, item: Item) {
     }
 }
 
-/// The row drawn checked. The Paint Bucket's plain right-click menu checks none, as in the
-/// reference application; its Shift+right-click menu checks the current mode. `plain` is whether
-/// the menu was opened by a plain right-click (`MenuKind::BrushMode { plain }`).
+/// The row drawn checked. The Paint Bucket's plain right-click menu and the Gradient's
+/// ordinary RGB context menu check none. `plain` identifies the plain right-click route.
 pub(crate) fn checked(app: &PhotocraftApp, tool: Tool, plain: bool) -> Option<Item> {
-    if plain && tool == Tool::PaintBucket { None } else { current(app, tool) }
+    if (plain && tool == Tool::PaintBucket) || gradient_context_layer(app, tool).is_some() { None } else { current(app, tool) }
 }
 
 /// `tool`'s menu rows for the framework menu: the English label is the row id (what
@@ -415,14 +456,14 @@ pub(crate) fn checked(app: &PhotocraftApp, tool: Tool, plain: bool) -> Option<It
 /// on the Background. The tool's own brush is synced when the menu opens.
 pub(crate) fn entries(app: &PhotocraftApp, tool: Tool, plain: bool) -> Vec<Entry<String>> {
     let current = checked(app, tool, plain);
-    items(tool)
+    context_items(tool, gradient_context_layer(app, tool).is_some())
         .into_iter()
         .map(|item| match item.label() {
             Some(label) => {
                 // The id stays the English label; the Brush and Pencil show Normal as Threshold in
                 // an Indexed or Bitmap document (#11815).
                 let shown = shown_label(app, item).unwrap_or(label);
-                Entry::new(label.to_string(), tl!(shown).to_string()).enabled(enabled(app, item)).checked(Some(item) == current)
+                Entry::new(label.to_string(), tl!(shown).to_string()).enabled(context_enabled(app, item)).checked(Some(item) == current)
             }
             None => Entry::separator(),
         })
@@ -434,9 +475,17 @@ pub(crate) fn entries(app: &PhotocraftApp, tool: Tool, plain: bool) -> Vec<Entry
 mod eraser_block_right_click_tests;
 
 #[cfg(test)]
+#[path = "gradient_shift_mode_list_tests.rs"]
+mod gradient_shift_mode_list_tests;
+
+#[cfg(test)]
 #[path = "pattern_stamp_behind_tests.rs"]
 mod pattern_stamp_behind_tests;
 
 #[cfg(test)]
 #[path = "paint_bucket_right_click_menu_tests.rs"]
 mod paint_bucket_right_click_menu_tests;
+
+#[cfg(test)]
+#[path = "brush_mode_no_document_tests.rs"]
+mod brush_mode_no_document_tests;
