@@ -70,3 +70,18 @@ fn the_other_dual_modes_keep_their_combine() {
         }
     }
 }
+
+#[test]
+fn unmeasured_dual_configurations_keep_the_previous_combine() {
+    // Flip, Count with Both Axes and other dual tip shapes were not measured: a hard main dab in
+    // Hard Mix still drops out where the dual tip is absent, as before #17315.
+    let hard_mix = DualBrush { mode: MaskMode::HardMix, ..dual_tip() };
+    for dual_brush in [
+        DualBrush { flip: true, ..hard_mix.clone() },
+        DualBrush { roundness: 0.5, ..hard_mix.clone() },
+        DualBrush { both_axes: true, count: 2, ..hard_mix.clone() },
+    ] {
+        let surface = stroke(&BrushSettings { dual_brush: dual_brush.clone(), ..main_tip(1.0) });
+        assert!(grey(&surface, 72) > 200.0, "{dual_brush:?}: {}", grey(&surface, 72));
+    }
+}

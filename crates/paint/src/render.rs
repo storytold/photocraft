@@ -737,7 +737,11 @@ impl BrushContext {
             None => c,
         };
         if let Some(dv) = dual {
-            m = dual_combine(b.dual_brush.mode, m, dv);
+            let db = &b.dual_brush;
+            // Only a plain round dual tip was measured (#17315); Flip, Count with Both Axes and other
+            // tip shapes keep the previous combine.
+            let measured = matches!(db.tip, TipShape::Round) && db.roundness >= 1.0 && !db.flip && !(db.both_axes && db.count > 1);
+            m = if measured { dual_combine(db.mode, m, dv) } else { mask_combine(db.mode, m, dv, 1.0) };
         }
         if self.texture.is_some() && !b.texture.each_tip {
             m = texture_combine_for_tip(
