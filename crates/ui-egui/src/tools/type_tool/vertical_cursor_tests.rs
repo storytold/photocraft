@@ -21,7 +21,7 @@ fn cursor_of(tool: Tool) -> Option<Cursor> {
 
 #[test]
 fn vertical_type_shows_a_sideways_i_beam_in_a_dotted_box() {
-    assert_eq!(cursor_of(Tool::VerticalType), Some(Cursor::Painted(PaintedCursor::outline(rings()))));
+    assert_eq!(cursor_of(Tool::VerticalType), Some(Cursor::Painted(PaintedCursor::strokes(rings()))));
 }
 
 #[test]

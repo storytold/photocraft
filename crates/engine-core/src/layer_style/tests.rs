@@ -569,3 +569,24 @@ fn unchanged_dense_imported_stops_roundtrip_without_edit_limit_regression() {
     edited[1] = json!([0.01, "#ffffff"]);
     assert!(s.execute("layer.layerStyle.replace", json!({"effects":[{"kind":"gradientOverlay","fx":fx,"params":{"stops":edited}}]})).is_err());
 }
+
+/// A gradient stroke takes `shapeburst`, still takes the other styles, and an unknown style
+/// is refused instead of drawing Linear (#14999).
+#[test]
+fn stroke_gradient_style_takes_shape_burst_and_refuses_unknown_names() {
+    let mut s = session();
+    s.execute("layer.layerStyle.stroke", json!({"size": 8, "from": "#000000", "to": "#ffffff", "style": "shapeburst"})).unwrap();
+    let style = |s: &Session| match &effects(s)[0] {
+        Effect::Stroke(StrokeFx { paint: FxPaint::Gradient(g), .. }) => g.style,
+        other => panic!("not a gradient stroke: {other:?}"),
+    };
+    assert_eq!(style(&s), GradientStyle::ShapeBurst);
+    s.execute("layer.layerStyle.stroke", json!({"size": 8, "from": "#000000", "to": "#ffffff", "style": "Diamond"})).unwrap();
+    assert_eq!(style(&s), GradientStyle::Diamond);
+    let before = effects(&s);
+    let err = s.execute("layer.layerStyle.stroke", json!({"size": 3, "from": "#000000", "to": "#ffffff", "style": "shape-burst"})).unwrap_err();
+    assert!(err.to_string().contains("style"), "{err}");
+    assert_eq!(effects(&s), before, "a refused command changes nothing");
+    // The gradient overlay keeps reading an unknown name as Linear.
+    s.execute("layer.layerStyle.gradientOverlay", json!({"style": "shapeburst"})).unwrap();
+}

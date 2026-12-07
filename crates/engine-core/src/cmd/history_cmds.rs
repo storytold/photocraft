@@ -201,6 +201,7 @@ fn select_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
         st.selection_mut().clone_from(&snap.layers.selected);
         crate::fix_selection(st);
     }
+    crate::symmetry_cmds::follow_restored_document(st);
     Ok(json!({ "snapshot": snap.id, "name": snap.name }))
 }
 
