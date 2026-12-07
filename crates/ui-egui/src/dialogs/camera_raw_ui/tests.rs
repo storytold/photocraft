@@ -1584,6 +1584,8 @@ fn a_pathless_raw_held_behind_a_prompt_keeps_bytes_when_the_camera_raw_preferenc
         crate::open_prompt::Held {
             doc: (*session.active().unwrap().doc).clone(),
             read_only: false,
+            initial_view: None,
+            protected_import_source: None,
             damage_pending: true,
             name: "Earlier damaged file".into(),
             path: None,
