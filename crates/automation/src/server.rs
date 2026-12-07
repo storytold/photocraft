@@ -332,12 +332,15 @@ pub struct BatchParams {
 #[derive(JsonSchema)]
 #[allow(dead_code)]
 struct PointerEvent {
-    /// `down`, `move` (default) or `up`.
+    /// `down`, `move` (default), `up` or `wait`.
     kind: Option<PointerKind>,
     /// Document x in pixels.
     x: f64,
     /// Document y in pixels.
     y: f64,
+    /// Seconds (0..10) the pointer rests at this point after the event, button as left, so timed
+    /// tools such as Zoom's press-and-hold advance. With `kind: "wait"` the event only rests.
+    wait: Option<f64>,
     /// Pen pressure 0..1 (default 1).
     pressure: Option<f64>,
     /// A simulated pen's tilt, as a stylus reports it.
@@ -356,13 +359,14 @@ enum PointerKind {
     Down,
     Move,
     Up,
+    Wait,
 }
 
 /// Strict: an argument the tool doesn't forward is an error, not silently dropped.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PointerParams {
-    /// Events in document coordinates: `[{"kind":"down|move|up","x":..,"y":..,"pressure":..}]`.
+    /// Events in document coordinates: `[{"kind":"down|move|up|wait","x":..,"y":..,"wait":..,"pressure":..}]`.
     #[schemars(with = "Vec<PointerEvent>")]
     pub events: Vec<Value>,
     /// Modifier keys, e.g. `{"shift":true}` (also `alt`, `command`, `ctrl`, `space`).
@@ -393,7 +397,8 @@ pub struct UiSetParams {
     /// brushesView, brushPicker ([x, y] opens the Brush Preset picker there, null closes it),
     /// brushPickerName, brushPickerStroke, brushPickerTip (the picker card's parts, at least one
     /// on), brushPickerScale (the picker footer's card-scale slider, 0.15 to 2, 1 the standard),
-    /// brushSize, gradientBlendMode
+    /// brushSize, selectionBrush ({mode: add or subtract, opacity 1..100, size 1..5000, hardness
+    /// 0..100}, the Selection Brush's options bar; subtract needs a selection), gradientBlendMode
     /// (a blend mode name, for the Gradient tool), gradientClassic (bool), eyedropperSampleSize
     /// ("point" or 1, 3, 5, 11, 31, 51, 101), eyedropperSample (current, currentAndBelow, all,
     /// allNoAdjustments, currentAndBelowNoAdjustments), eyedropperRing (bool), cropOverlay (thirds,
@@ -1303,7 +1308,7 @@ impl PhotocraftMcp {
         if let Some(q) = p.quality.filter(|q| !(1..=100).contains(q)) {
             return Ok(fail(format!("`quality` must be a whole number from 1 to 100, got {q}")));
         }
-        let dds_compression = match p.dds_compression.as_deref().map(|c| (c, photocraft_io::DdsCompression::from_name(c))) {
+        let dds_compression = match p.dds_compression.as_deref().map(|c| (c, photocraft_io::dds_compression(c))) {
             None => None,
             Some((_, Some(c))) => Some(c),
             Some((c, None)) => return Ok(fail(format!("`ddsCompression` must be none, bc1, bc2 or bc3, got {c:?}"))),

@@ -459,21 +459,18 @@ fn rabbit_stale_tone_filter_dialog_hides_controls_until_the_original_document_re
         h.run_steps(2);
         h.run_steps(3);
         assert!(h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.value().as_deref() == Some("RGB")));
-        let (req, _rx) = crate::control::ControlRequest::new("ui.window.open", json!({"document":1}));
-        crate::control::handle(h.state_mut(), &ctx, &req);
+        assert!(h.state_mut().session.set_active(1));
         h.run_steps(3);
         assert_eq!(h.state().framework.dialogs.open_dialogs().len(), 1);
         assert!(h.query_all_by_role(egui::accesskit::Role::ComboBox).next().is_none(), "stale targets cannot expose the other document's editor");
         assert!(h.query_by_label("The adjustment target is missing or unavailable.").is_some());
         assert!(!picker_armed(h.state()));
         assert!(std::sync::Arc::ptr_eq(&other, &h.state().session.active().unwrap().doc));
-        let (req, _rx) = crate::control::ControlRequest::new("ui.window.open", json!({"document":0}));
-        crate::control::handle(h.state_mut(), &ctx, &req);
+        assert!(h.state_mut().session.set_active(0));
         h.run_steps(3);
         assert!(std::sync::Arc::ptr_eq(&original, &h.state().session.active().unwrap().doc));
         assert!(h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.value().as_deref() == Some("RGB")));
-        let (req, _rx) = crate::control::ControlRequest::new("ui.window.open", json!({"document":1}));
-        crate::control::handle(h.state_mut(), &ctx, &req);
+        assert!(h.state_mut().session.set_active(1));
         confirm_refused(h.state_mut());
         assert!(std::sync::Arc::ptr_eq(&other, &h.state().session.active().unwrap().doc), "OK on a stale dialog changes nothing");
     }
