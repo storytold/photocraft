@@ -1883,6 +1883,100 @@ fn actual_card_drag_commits_before_and_after_positions_for_multiple_source_targe
 }
 
 #[test]
+fn earlier_unrelated_browser_does_not_consume_another_browsers_release_payload() {
+    let groups = nested_group_tree();
+    let mut initial = PresetUi::default();
+    for panel in ["unrelated-browser", "target-browser"] {
+        initial.expanded_groups.extend(groups.iter().map(|group| format!("{panel}/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name))));
+        initial.sizes.insert(panel.to_owned(), 40.0);
+    }
+
+    let mut h = Harness::builder().with_size(vec2(1040.0, 900.0)).build_ui_state(
+        move |ui, state: &mut (PresetUi, Vec<(String, String, String, usize)>)| {
+            if !ui.ctx().fonts(|fonts| fonts.definitions().families.contains_key(&egui::FontFamily::Name("semibold".into()))) {
+                return;
+            }
+            let (preset_ui, item_moves) = state;
+            ui.columns(2, |columns| {
+                let mut decoy_paint_item = |_: &egui::Ui, _: Rect, _: usize, _: usize, _: ItemPaintState| {};
+                let mut decoy = BrowserAdapter {
+                    panel: "unrelated-browser",
+                    groups: &groups,
+                    projection_keys: None,
+                    options: BrowserOptions {
+                        canvas: Rect::NOTHING,
+                        flush: false,
+                        center_grid: false,
+                        compact_context_menus: false,
+                        domain_hierarchy_actions: false,
+                        root_item_group: None,
+                    },
+                    capabilities: BrowserCapabilities { item_drag: true, item_drop: true, group_drag: true, selection: true, activation: true },
+                    item_context_menu: None,
+                    group_context_menu: None,
+                    nested_group_context_menu: None,
+                    canonical_hierarchy_move: None,
+                    rekey_hierarchy_after_move: None,
+                    hierarchy_item_move: None,
+                    hierarchy_group_move: None,
+                    paint_group: None,
+                    paint_item: &mut decoy_paint_item,
+                    paint_list_item: None,
+                };
+                browser(&mut columns[0], preset_ui, &mut decoy, 850.0);
+
+                let mut target_paint_item = |_: &egui::Ui, _: Rect, _: usize, _: usize, _: ItemPaintState| {};
+                let mut commit_target_move = |source_group: &str, key: &str, target_group: &str, index: usize| {
+                    item_moves.push((source_group.to_owned(), key.to_owned(), target_group.to_owned(), index));
+                    Ok(())
+                };
+                let mut target = BrowserAdapter {
+                    panel: "target-browser",
+                    groups: &groups,
+                    projection_keys: None,
+                    options: BrowserOptions {
+                        canvas: Rect::NOTHING,
+                        flush: false,
+                        center_grid: false,
+                        compact_context_menus: false,
+                        domain_hierarchy_actions: false,
+                        root_item_group: None,
+                    },
+                    capabilities: BrowserCapabilities { item_drag: true, item_drop: true, group_drag: true, selection: true, activation: true },
+                    item_context_menu: None,
+                    group_context_menu: None,
+                    nested_group_context_menu: None,
+                    canonical_hierarchy_move: None,
+                    rekey_hierarchy_after_move: None,
+                    hierarchy_item_move: Some(&mut commit_target_move),
+                    hierarchy_group_move: None,
+                    paint_group: None,
+                    paint_item: &mut target_paint_item,
+                    paint_list_item: None,
+                };
+                browser(&mut columns[1], preset_ui, &mut target, 850.0);
+            });
+        },
+        (initial, Vec::new()),
+    );
+    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+    h.run_steps(3);
+
+    let source = h.query_all_by_label("A card 1").map(|node| node.rect()).max_by(|left, right| left.center().x.total_cmp(&right.center().x)).unwrap().center();
+    let first_target = h.query_all_by_label("B card 1").map(|node| node.rect()).max_by(|left, right| left.center().x.total_cmp(&right.center().x)).unwrap();
+    let second_target = h.query_all_by_label("B card 2").map(|node| node.rect()).max_by(|left, right| left.center().x.total_cmp(&right.center().x)).unwrap();
+    let destination = pos2((first_target.right() + second_target.left()) * 0.5, first_target.center().y);
+
+    pointer_drag(&mut h, source, destination);
+
+    assert_eq!(
+        h.state().1,
+        [("A".into(), "a1".into(), "B".into(), 1)],
+        "the target browser must receive and commit the release after the unrelated browser has resolved first"
+    );
+}
+
+#[test]
 fn actual_list_row_drag_commits_before_and_after_positions() {
     for (after, expected_index) in [(false, 0), (true, 1)] {
         let mut h = harness_with_state_layout(nested_group_tree(), vec2(520.0, 900.0), PresetUi::default(), true);

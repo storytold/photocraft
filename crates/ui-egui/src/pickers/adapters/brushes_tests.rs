@@ -148,6 +148,58 @@ fn folders_project_as_shared_group_views_and_items_keep_name_keys() {
 }
 
 #[test]
+fn brush_card_drag_moves_a_preset_between_groups_through_the_real_picker_ui() {
+    use egui::{Event, Modifiers, PointerButton, vec2};
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let groups = super::browser_groups(&app.session.tools.presets, &mut app.ui.presets_ui, "brushes");
+    let source_group = groups.iter().find(|group| !group.items.is_empty()).expect("a brush source group");
+    let target_group = groups.iter().find(|group| group.name != source_group.name && group.items.len() >= 2).expect("a different brush destination group with two cards");
+    let source_name = source_group.items[0].name.clone();
+    let source_key = source_group.items[0].key.clone();
+    let source_group_name = source_group.name.clone();
+    let target_group_name = target_group.label.clone();
+    let target_item_names = [target_group.items[0].name.clone(), target_group.items[1].name.clone()];
+    app.ui.presets_ui.expanded_groups.extend(groups.iter().map(|group| format!("brushes/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name))));
+    app.ui.presets_ui.group_expansion_version = 1;
+
+    let mut harness = Harness::builder().with_size(vec2(620.0, 760.0)).build_ui_state(
+        |ui, app: &mut crate::PhotocraftApp| {
+            let actions =
+                super::preset_list(ui, &app.session.tools.presets, app.session.tools.current_preset.as_deref(), &mut app.ui.presets_ui, super::PANEL_LIST);
+            super::apply(app, actions);
+        },
+        app,
+    );
+    crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+    harness.run_steps(4);
+
+    let from = harness.get_by_label(&source_name).rect().center();
+    let first_target = harness.get_by_label(&target_item_names[0]).rect();
+    let second_target = harness.get_by_label(&target_item_names[1]).rect();
+    assert!((first_target.center().y - second_target.center().y).abs() < 0.5, "the destination cards must share a row");
+    let to = egui::pos2((first_target.right() + second_target.left()) * 0.5, first_target.center().y);
+    harness.event(Event::PointerMoved(from));
+    harness.run_steps(1);
+    harness.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    harness.run_steps(1);
+    for step in 1..=8 {
+        harness.event(Event::PointerMoved(from + (to - from) * (step as f32 / 8.0)));
+        harness.run_steps(1);
+    }
+    harness.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    harness.run_steps(3);
+
+    let moved = harness.state().session.tools.presets.iter().find(|preset| preset.name == source_key).expect("the dragged brush remains in the library");
+    assert_eq!(moved.group, target_group_name, "the brush should move from {source_group_name} into the destination group");
+    let destination_order = harness.state().session.tools.presets.iter().filter(|preset| preset.group == target_group_name).map(|preset| preset.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(destination_order.iter().position(|name| *name == target_item_names[0]), Some(0));
+    assert_eq!(destination_order.iter().position(|name| *name == source_key), Some(1), "the brush should be inserted between the destination group's first two cards");
+    assert_eq!(destination_order.iter().position(|name| *name == target_item_names[1]), Some(2));
+}
+
+#[test]
 fn empty_group_is_persisted_in_shared_layout_and_reprojected() {
     let mut state = crate::pickers::state::PresetUi::default();
     let empty_key = root_group_key("Empty");

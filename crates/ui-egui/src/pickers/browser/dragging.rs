@@ -306,22 +306,13 @@ pub(super) fn resolve_canonical_drop(
     commit: HierarchyCommit<'_, '_>,
     accent: egui::Color32,
 ) -> Option<Result<(), String>> {
-    // On the release frame egui clears its active DragAndDrop payload before this resolver runs.
-    // Take it first, then use the retained copy as the source for candidate resolution.
-    let released = asset_browser_take_release(ui.ctx());
-    let pointer = match ui.ctx().pointer_interact_pos() {
-        Some(pointer) => pointer,
-        None => return None,
-    };
-    let dragged = match egui::DragAndDrop::payload::<AssetDrag>(ui.ctx()).map(|payload| payload.as_ref().clone()).or_else(|| released.clone()) {
-        Some(dragged) => dragged,
-        None => return None,
-    };
+    // egui keeps the payload available throughout the release frame and clears it at end-of-pass.
+    // Resolve this browser's source and target before taking the one-shot release payload, so an
+    // unrelated browser (or a release outside this browser's drop targets) cannot consume it.
+    let pointer = ui.ctx().pointer_interact_pos()?;
+    let dragged = egui::DragAndDrop::payload::<AssetDrag>(ui.ctx()).map(|payload| payload.as_ref().clone())?;
     let identities = &projection.hierarchy_identities;
-    let source = match source_node_for_drag(&dragged, ctx.panel, identities) {
-        Some(source) => source,
-        None => return None,
-    };
+    let source = source_node_for_drag(&dragged, ctx.panel, identities)?;
     let mut hits = drag.canonical_drop.object_hits.borrow().clone();
     hits.retain_mut(|hit| {
         if !ctx.capabilities.item_drop
@@ -358,12 +349,7 @@ pub(super) fn resolve_canonical_drop(
         AssetDrag::CanonicalGroup { .. } => ("preset-group-drag", ctx.panel, ui.layer_id()),
     };
     paint_candidate(ui, &candidate, accent, commit.viewport.view_clip, egui::LayerId::new(egui::Order::Foreground, egui::Id::new(layer_id)));
-    let released = match released {
-        Some(released) => released,
-        None => {
-            return None;
-        }
-    };
+    let released = asset_browser_take_release(ui.ctx())?;
     if source_node_for_drag(&released, ctx.panel, identities).as_ref() != Some(&source) {
         return Some(Err("Move rejected: the dragged source changed before release.".to_owned()));
     }

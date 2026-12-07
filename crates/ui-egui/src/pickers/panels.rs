@@ -1350,6 +1350,71 @@ mod tests {
     }
 
     #[test]
+    fn patterns_panel_card_drag_moves_a_pattern_between_groups() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let (mut app, _) = app();
+        expand_pattern_groups(&mut app);
+        let groups = pattern_group_views(&app.session.patterns.items, &app.session.presets.pattern_groups);
+        let source_group = groups.iter().find(|group| !group.items.is_empty()).expect("a source pattern group");
+        let target_group =
+            groups.iter().find(|group| group.name != source_group.name && group.items.len() >= 2).expect("a different destination pattern group with two cards");
+        let source_group_name = source_group.name.clone();
+        let target_group_name = target_group.name.clone();
+        let (pattern_id, pattern_name) = (source_group.items[0].key.clone(), source_group.items[0].name.clone());
+
+        app.ui.dock_tabs.color = 3;
+        let mut ready = false;
+        let mut h = Harness::builder().with_size(vec2(1280.0, 1000.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            move |ui, app: &mut PhotocraftApp| {
+                if !ready {
+                    PhotocraftApp::setup_context(ui.ctx(), crate::theme::ThemeKind::ProMedium);
+                    ready = true;
+                    return;
+                }
+                crate::panels::right_dock(app, ui);
+                egui::CentralPanel::default().show(ui, |_| {});
+            },
+            app,
+        );
+        h.state_mut().ui.theme = crate::theme::ThemeKind::ProMedium;
+        h.run_steps(4);
+
+        let from = h.get_by_label(&pattern_name).rect().center();
+        let color_dock = crate::dock::last_rects(&h.ctx).into_iter().find(|(group, _)| *group == crate::dock::Group::Color).unwrap().1;
+        let edge = pos2(from.x, color_dock.bottom() - 3.0);
+        h.event(egui::Event::PointerMoved(from));
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+        h.event(egui::Event::PointerMoved(edge));
+        h.run_steps(8);
+        assert!(egui::DragAndDrop::has_payload_of_type::<crate::pickers::browser::browser_interaction::AssetDrag>(&h.ctx), "the source card must retain its drag payload while auto-scrolling");
+
+        let first_target = h.get_by_label(&target_group.items[0].name).rect();
+        let second_target = h.get_by_label(&target_group.items[1].name).rect();
+        assert!((first_target.center().y - second_target.center().y).abs() < 0.5, "the destination cards must share a row");
+        let mut to = pos2((first_target.right() + second_target.left()) * 0.5, first_target.center().y);
+        h.event(egui::Event::PointerMoved(to));
+        h.run_steps(1);
+        // The scroll area applies the final edge-scroll delta on the frame the pointer leaves
+        // the edge. Re-read the destination after that frame before releasing over its gap.
+        let first_target = h.get_by_label(&target_group.items[0].name).rect();
+        let second_target = h.get_by_label(&target_group.items[1].name).rect();
+        to = pos2((first_target.right() + second_target.left()) * 0.5, first_target.center().y);
+        h.event(egui::Event::PointerMoved(to));
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+
+        let source_items = &h.state().session.presets.pattern_groups.iter().find(|group| group.name == source_group_name).unwrap().items;
+        let target_items = &h.state().session.presets.pattern_groups.iter().find(|group| group.name == target_group_name).unwrap().items;
+        assert!(!source_items.contains(&pattern_id), "the dragged pattern must leave its original group");
+        assert!(target_items.contains(&pattern_id), "the dragged pattern must be added to the destination group");
+        assert_eq!(target_items.iter().position(|id| id == &pattern_id), Some(1), "the pattern should be inserted between the destination group's first two cards");
+    }
+
+    #[test]
     fn styles_and_shapes_support_nested_folder_drag_like_gradients() {
         use egui_kittest::{Harness, kittest::Queryable};
 
