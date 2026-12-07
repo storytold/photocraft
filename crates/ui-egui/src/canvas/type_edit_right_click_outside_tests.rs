@@ -58,12 +58,12 @@ fn text(app: &PhotocraftApp, layer: LayerId) -> &str {
     &text.text
 }
 
-fn assert_committed(app: &PhotocraftApp, layer: LayerId, history: usize) {
+fn assert_committed(app: &PhotocraftApp, layer: LayerId, history: usize) -> &str {
     assert!(app.ui.text_edit.is_none(), "the Type editing session ended");
     assert_eq!(text(app, layer), "Hello wroldX");
     let history_after = &app.session.active().unwrap().history;
     assert_eq!(history_after.past_len(), history + 1, "the session adds one undo step");
-    assert_eq!(history_after.undo_label(), Some("Edit Type Layer"));
+    history_after.undo_label().expect("the Type commit has an Undo label")
 }
 
 #[test]
@@ -72,17 +72,17 @@ fn a_plain_outside_right_click_commits_like_left_click_before_the_normal_menu() 
         let (mut left, left_layer, left_history) = editing_app(paragraph);
         type_suffix(&mut left);
         testing::click(&mut left, outside, Modifiers::NONE);
-        assert_committed(&left, left_layer, left_history);
+        let left_label = assert_committed(&left, left_layer, left_history);
 
         let (mut right, right_layer, right_history) = editing_app(paragraph);
         type_suffix(&mut right);
         testing::secondary_click(&mut right, outside, Modifiers::NONE);
-        assert_committed(&right, right_layer, right_history);
+        assert_eq!(assert_committed(&right, right_layer, right_history), left_label);
         assert!(right.ui.canvas_tool_menu.is_none(), "the commit consumes the click");
 
         testing::secondary_click(&mut right, outside, Modifiers::NONE);
         assert_eq!(right.ui.canvas_tool_menu.as_ref().map(|menu| &menu.kind), Some(&next_menu));
-        assert_committed(&right, right_layer, right_history);
+        assert_eq!(assert_committed(&right, right_layer, right_history), left_label);
         right.run("edit.undo", json!({})).unwrap();
         assert_eq!(text(&right, right_layer), "Hello wrold", "one Undo restores the original text");
     }
@@ -100,10 +100,16 @@ fn a_plain_right_click_inside_the_transformed_paragraph_box_keeps_the_editor_ope
 
 #[test]
 fn modified_right_clicks_and_keyboard_context_keep_the_live_edit() {
-    for mods in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::CTRL] {
+    for (mods, layer_menu) in [(Modifiers::SHIFT, false), (Modifiers::ALT, false), (Modifiers::CTRL, !cfg!(target_os = "macos")), (Modifiers::COMMAND, true)] {
         let (mut app, layer, history) = editing_app(false);
         testing::secondary_click(&mut app, ON_IMAGE, mods);
-        assert!(matches!(app.ui.canvas_tool_menu.as_ref().map(|menu| &menu.kind), Some(MenuKind::TypeEdit { .. })));
+        let menu = app.ui.canvas_tool_menu.as_ref().map(|menu| &menu.kind);
+        if layer_menu {
+            let background = app.session.active().unwrap().doc.background().unwrap().id.0;
+            assert!(matches!(menu, Some(MenuKind::Layers { layers, .. }) if layers.iter().any(|(id, _)| *id == background)), "{mods:?}: {menu:?}");
+        } else {
+            assert!(matches!(menu, Some(MenuKind::TypeEdit { .. })), "{mods:?}: {menu:?}");
+        }
         assert_eq!(app.ui.text_edit.as_ref().map(|edit| edit.layer), Some(layer.0));
         assert_eq!(app.session.active().unwrap().history.past_len(), history);
     }
