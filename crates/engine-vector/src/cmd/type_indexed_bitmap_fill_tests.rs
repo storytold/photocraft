@@ -85,7 +85,8 @@ fn indexed_type_fills_with_the_existing_palette_in_one_history_state() {
 
 #[test]
 fn indexed_type_paints_only_opaque_palette_colors_and_keeps_the_document_palette() {
-    use photocraft_doc::{ColorTable, Layer};
+    use photocraft_doc::{ColorMode, ColorTable, Layer};
+    use photocraft_io::{ExportOptions, export, import};
 
     for (colors, want) in [(vec![[0, 0, 0], [255, 255, 255], [255, 0, 0]], [1.0, 0.0, 0.0, 1.0]), (vec![[0, 0, 0]], [0.0; 4])] {
         let mut s = session("web");
@@ -105,12 +106,26 @@ fn indexed_type_paints_only_opaque_palette_colors_and_keeps_the_document_palette
         fill(&mut s, point);
 
         let after = &s.active().unwrap().doc;
+        assert_eq!(after.mode, ColorMode::Indexed);
         assert_eq!(after.color_table.as_ref(), Some(&palette));
         assert!(after.layer(point).is_none());
         let outline = after.selection.as_ref().unwrap();
         let image = after.layer(raster).unwrap().surface().unwrap();
         let prior = before.layer(raster).unwrap().surface().unwrap();
+        // With no opaque entry the PSD exporter falls back to another mode. Round-trip only
+        // the ordinary indexed palette, using the original outline to locate its glyphs.
+        let reopened = if palette.colors.len() > 1 {
+            let exported = export(after, "indexed-type.psd", &ExportOptions::default()).unwrap();
+            let reopened = import("indexed-type.psd", &exported.bytes).unwrap().document;
+            assert_eq!(reopened.mode, ColorMode::Indexed);
+            assert_eq!(reopened.color_table.as_ref(), Some(&palette));
+            Some(reopened)
+        } else {
+            None
+        };
+        let reopened_image = reopened.as_ref().map(|doc| doc.layers[0].surface().unwrap());
         let mut selected = 0;
+        let mut clear = 0;
         for y in 150..215 {
             for x in 50..130 {
                 if outline.pixel(x, y)[0] == 1.0 {
@@ -118,10 +133,15 @@ fn indexed_type_paints_only_opaque_palette_colors_and_keeps_the_document_palette
                     selected += 1;
                 } else {
                     assert_eq!(image.pixel(x, y), prior.pixel(x, y));
+                    clear += 1;
+                }
+                if let Some(reopened_image) = reopened_image {
+                    assert_eq!(reopened_image.rgba(x, y), image.rgba(x, y), "Indexed PSD pixel at ({x}, {y})");
                 }
             }
         }
         assert!(selected > 100, "the real glyphs were selected");
+        assert!(clear > 0, "the samples include the transparent pixels outside the glyphs");
         if palette.colors.len() == 1 {
             assert!(image == prior, "a transparency-only palette leaves the raster untouched");
         }
