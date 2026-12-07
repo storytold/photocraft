@@ -739,11 +739,94 @@ fn enable(s: &mut Session, p: &Value) -> Result<Value> {
 /// Symmetry Off: no symmetry, one Symmetry Path state. The symmetry paths stay, as plain rows.
 fn disable(s: &mut Session) -> Result<Value> {
     let before = s.active().and_then(|st| st.symmetry.clone());
-    symmetry_step(s, SYMMETRY_PATH, before, None, |doc| {
+    symmetry_step(s, SYMMETRY_PATH, before.clone(), None, |doc| {
         deactivate(doc);
         Ok(())
     })?;
+    // Last Used Symmetry brings this one back where it was (#17379).
+    if let (Some(symmetry), Some(st)) = (before, s.active_mut()) {
+        st.last_symmetry = Some(symmetry);
+    }
     Ok(json!({"enabled": false}))
+}
+
+/// The symmetry Last Used Symmetry would bring back: the one Symmetry Off last turned off, while
+/// none is on. One taken from a path mirrors across that path as it is now, as Make Symmetry Path
+/// does; a path that is gone, or gives no axis any more, has nothing to come back to.
+fn last_used(s: &Session) -> std::result::Result<PaintingSymmetry, String> {
+    let st = s.active().ok_or("no document open")?;
+    if st.symmetry.is_some() {
+        return Err("a painting symmetry is already on".into());
+    }
+    let last = st.last_symmetry.as_ref().ok_or("no last used painting symmetry")?;
+    let gone = |name: &str| format!("the symmetry path `{name}` is gone");
+    let saved = |name: &str| st.doc.paths.iter().find(|named| named.name == name).and_then(|named| symmetry_of_path(named).ok()).ok_or_else(|| gone(name));
+    match last {
+        PaintingSymmetry::Preset(_, None) => Ok(last.clone()),
+        PaintingSymmetry::Preset(_, Some(bound)) => saved(bound),
+        // `"work"` and `"layer"` name the work path and the path of the layer the axis was taken
+        // from, never a saved path of that name.
+        PaintingSymmetry::Path(axis) if axis.source == "work" || axis.source == "layer" => {
+            let path = source_path(s, &axis.source, axis.layer).map_err(|_| gone(&axis.source))?;
+            let sampled = SymmetryAxis::from_path(axis.source.clone(), &path).map_err(|_| gone(&axis.source))?;
+            Ok(PaintingSymmetry::Path(SymmetryAxis { layer: axis.layer, ..sampled }))
+        }
+        PaintingSymmetry::Path(axis) => saved(&axis.source),
+    }
+}
+
+/// Last Used Symmetry: the symmetry Symmetry Off last turned off is on again, without a transform
+/// box, one Symmetry Path state; the saved path it came from is the active symmetry path again.
+fn restore_last_used(s: &mut Session) -> Result<Value> {
+    let symmetry = last_used(s).map_err(EngineError::Other)?;
+    let result = symmetry.inspect();
+    let path = match &symmetry {
+        PaintingSymmetry::Path(axis) if axis.source != "work" && axis.source != "layer" => Some(axis.source.clone()),
+        _ => symmetry.bound_path().map(str::to_owned),
+    };
+    symmetry_step(s, SYMMETRY_PATH, None, Some(symmetry), |doc| {
+        deactivate(doc);
+        if let Some(named) = doc.paths.iter_mut().find(|named| path.as_deref() == Some(named.name.as_str())) {
+            let preset = named.symmetry.take().and_then(|sym| sym.preset);
+            named.symmetry = Some(PathSymmetry { preset, active: true });
+        }
+        Ok(())
+    })?;
+    // Last Used Symmetry shows the axis again (#17380).
+    if let Some(st) = s.active_mut() {
+        st.symmetry_hidden = false;
+    }
+    Ok(result)
+}
+
+/// Hide Symmetry / Show Symmetry: `hidden` sets it, no value toggles. Only the axis on the canvas
+/// goes; strokes still mirror, and no history state is added (#17380).
+fn hide(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    if st.symmetry.is_none() {
+        return Err(EngineError::Other("no active painting symmetry".into()));
+    }
+    let hidden = match p.get("hidden") {
+        None | Some(Value::Null) => !st.symmetry_hidden,
+        Some(v) => v.as_bool().ok_or_else(|| EngineError::Other("`hidden` must be true or false".into()))?,
+    };
+    st.symmetry_hidden = hidden;
+    Ok(json!({"hidden": hidden}))
+}
+
+/// Rename Path or Save Path gave the path `from` ("work" for the Work Path) the name `to`: the
+/// symmetry remembered for Last Used Symmetry follows it ([`rename_source`] moves the one in
+/// force). `"layer"` names the active layer's path, not a saved path of that name, so a rename
+/// from or to it leaves the remembered source alone.
+pub(crate) fn rename_last_used(st: &mut DocState, from: &str, to: &str) {
+    if from == "layer" || to == "layer" {
+        return;
+    }
+    match st.last_symmetry.as_mut() {
+        Some(PaintingSymmetry::Path(axis)) if axis.source == from => axis.source = to.to_owned(),
+        Some(PaintingSymmetry::Preset(_, Some(bound))) if bound == from => *bound = to.to_owned(),
+        _ => {}
+    }
 }
 
 /// Before Delete Path: the history state it starts from and the symmetry in force, when the path
@@ -809,6 +892,26 @@ pub fn specs() -> Vec<CommandSpec> {
             params: "{}",
             enabled: |s| s.active().filter(|st| st.symmetry.is_some()).map(|_| ()).ok_or_else(|| "no active painting symmetry".into()),
             run: |s, _| disable(s),
+            journal: true,
+        },
+        CommandSpec {
+            id: "paint.symmetryLastUsed",
+            label: "Last Used Symmetry",
+            menu: &[],
+            shortcut: None,
+            params: "{} — turn back on the symmetry Disable Painting Symmetry last turned off, where it was",
+            enabled: |s| last_used(s).map(drop),
+            run: |s, _| restore_last_used(s),
+            journal: true,
+        },
+        CommandSpec {
+            id: "paint.symmetryHide",
+            label: "Hide Symmetry",
+            menu: &[],
+            shortcut: None,
+            params: "{\"hidden\":bool?} — hide (true) or show (false) the painting symmetry's axis on the canvas; strokes still mirror. No value toggles",
+            enabled: |s| s.active().filter(|st| st.symmetry.is_some()).map(|_| ()).ok_or_else(|| "no active painting symmetry".into()),
+            run: hide,
             journal: true,
         },
     ]
@@ -887,3 +990,7 @@ mod preset_tests;
 
 #[cfg(test)]
 mod history_tests;
+
+#[cfg(test)]
+#[path = "symmetry_last_used_tests.rs"]
+mod last_used_tests;
