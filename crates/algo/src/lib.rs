@@ -1480,43 +1480,19 @@ fn apply_tiled_with_impl(
         }
         _ => None,
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    let preview_grid = match (params, preview_scale, extent) {
-        (FilterParams::SmartSharpen { amount, radius, reduce_noise }, Some(scale), Some(extent)) => {
-            sharpen::preview::shared::Grid::prepare(surface, area, extent, *radius, scale, ctl)
-                .map(|grid| (grid, sharpen::smart_combine(*amount, *reduce_noise)))
-        }
-        _ => None,
-    };
-    // Wide exact sharpening needs the same horizontal row on both sides of a
-    // tile boundary. Taller stripes share that work within the same output budget.
-    #[cfg(not(target_arch = "wasm32"))]
-    let stripe = match (params, extent) {
-        (FilterParams::SmartSharpen { amount, radius, reduce_noise }, Some(extent))
-            if quality == ApplyQuality::Exact && fmt.alpha && fmt.channels() == 4 && tile == auto_tile(params, bounds) =>
-        {
-            sharpen::exact::stripe::Plan::new(*radius, area, extent).map(|plan| (plan, sharpen::smart_combine(*amount, *reduce_noise)))
-        }
-        _ => None,
-    };
     let (step_x, step_y) = (tile, tile);
     #[cfg(not(target_arch = "wasm32"))]
-    let (step_x, step_y) = if stripe.is_some() {
-        let width = sharpen::exact::stripe::WIDTH;
-        (width, tile * tile / width)
-    } else {
-        (step_x, step_y)
-    };
-    let mut tiles = Vec::new();
-    let mut y = area.y0;
-    while y < area.y1 {
-        let mut x = area.x0;
-        while x < area.x1 {
-            tiles.push(Rect::new(x, y, x.saturating_add(step_x).min(area.x1), y.saturating_add(step_y).min(area.y1)));
-            x = x.saturating_add(step_x);
+    let sharpen = match (params, extent) {
+        (FilterParams::SmartSharpen { amount, radius, reduce_noise }, Some(extent)) => {
+            let exact_auto_tiles = quality == ApplyQuality::Exact && tile == auto_tile(params, bounds);
+            sharpen::prepared::Prepared::new(surface, area, extent, *radius, preview_scale, exact_auto_tiles, ctl)
+                .map(|plan| (plan, sharpen::smart_combine(*amount, *reduce_noise)))
         }
-        y = y.saturating_add(step_y);
-    }
+        _ => None,
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let (step_x, step_y) = sharpen.as_ref().map_or((step_x, step_y), |(plan, _)| plan.tile_size(tile));
+    let tiles = output_tiles(area, step_x, step_y);
     // Tiles finished so far, for progress reported per tile (from any worker thread).
     let finished = std::sync::atomic::AtomicUsize::new(0);
     let total = tiles.len().max(1);
@@ -1547,20 +1523,15 @@ fn apply_tiled_with_impl(
         };
         let prepared = match *params {
             #[cfg(not(target_arch = "wasm32"))]
-            FilterParams::SmartSharpen { .. } if stripe.is_some() || preview_grid.is_some() => {
-                let result = if let Some((plan, combine)) = &stripe {
-                    plan.run(surface, *t, ctl, combine)
-                } else {
-                    preview_grid.as_ref().and_then(|(grid, combine)| {
-                        let src = Image::read(surface, *t);
-                        grid.render(&src, *t, fmt.alpha, ctl, combine).map(|data| (src, data))
-                    })
-                };
-                if result.is_none() {
-                    return (*t, TileData::Samples(Vec::new()));
+            FilterParams::SmartSharpen { .. } => match &sharpen {
+                Some((plan, combine)) => {
+                    let Some(tile) = plan.render(surface, *t, ctl, combine) else {
+                        return (*t, TileData::Samples(Vec::new()));
+                    };
+                    Some(tile)
                 }
-                result
-            }
+                None => None,
+            },
             FilterParams::Crystallize { cell_size, seed } => pixelate::cells::tile(surface, *t, &ctx, cell_size, seed, None, extent),
             FilterParams::Pointillize { cell_size, seed, background } => pixelate::cells::tile(surface, *t, &ctx, cell_size, seed, Some(background), extent),
             _ => None,
@@ -1663,6 +1634,20 @@ fn apply_tiled_with_impl(
     out.prune();
     ctl.progress(1.0);
     Some(out)
+}
+
+fn output_tiles(area: Rect, step_x: i32, step_y: i32) -> Vec<Rect> {
+    let mut tiles = Vec::new();
+    let mut y = area.y0;
+    while y < area.y1 {
+        let mut x = area.x0;
+        while x < area.x1 {
+            tiles.push(Rect::new(x, y, x.saturating_add(step_x).min(area.x1), y.saturating_add(step_y).min(area.y1)));
+            x = x.saturating_add(step_x);
+        }
+        y = y.saturating_add(step_y);
+    }
+    tiles
 }
 
 /// [`apply_tiled_with`] for the blurs run as box passes ([`blur::box_widths`]): the whole area at

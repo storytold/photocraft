@@ -13,6 +13,9 @@ pub(crate) mod preview;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod fft;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod prepared;
+
 #[cfg(test)]
 mod tests;
 
