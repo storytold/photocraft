@@ -48,7 +48,7 @@ impl PhotocraftApp {
     pub(crate) fn home_screen_up(&mut self) -> bool {
         let opening = !self.jobs.opens.is_empty();
         let n = self.session.documents().len();
-        !opening && self.ui.chrome.shows_home(n, self.session.prefs().general.auto_show_home_screen)
+        !opening && self.ui.chrome.shows_home(n, self.session.documents_generation(), self.session.prefs().general.auto_show_home_screen)
     }
 
     /// Shared logic body. A wrapping host owns the final reset tail after its own work.

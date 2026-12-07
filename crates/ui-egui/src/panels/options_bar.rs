@@ -303,7 +303,7 @@ enum LeadEvent {
 fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let documents = app.session.documents().len();
     let auto = app.session.prefs().general.auto_show_home_screen;
-    let on = app.ui.chrome.shows_home(documents, auto);
+    let on = app.ui.chrome.shows_home(documents, app.session.documents_generation(), auto);
     let mut sent = Vec::new();
     let props = LeadProps {
         home_on: on,
