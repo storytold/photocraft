@@ -253,6 +253,9 @@ mod tabs_tests;
 #[cfg(test)]
 #[path = "screen_mode_floating_documents_tests.rs"]
 mod screen_mode_floating_documents_tests;
+#[cfg(test)]
+#[path = "zoom_resize_windows_menu_zoom_tests.rs"]
+mod zoom_resize_windows_menu_zoom_tests;
 
 #[cfg(test)]
 mod canvas_settle_trials;
