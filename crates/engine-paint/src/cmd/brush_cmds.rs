@@ -786,10 +786,14 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
             crate::pixel_fill::blend_color_mask(surf, bounds, color, picked, &coverage, mode, opacity, lock)?;
             // A blend mode the fill keeps (Difference, Screen, …) can leave the table: snap what
             // changed afterwards, as a stroke does. Locked transparency keeps each pixel's alpha,
-            // as Edit › Fill does.
+            // as Edit › Fill does, and picks its colour from the paintable entries only: the
+            // transparent entry's stored RGB is not a paint colour.
             if let (Some(table), Some(pre)) = (&table, &pre) {
-                if lock {
-                    crate::pixel_fill::keep_in_color_table(table, pre, surf, bounds, true);
+                let paintable: Vec<[u8; 3]> =
+                    table.colors.iter().enumerate().filter(|(i, _)| table.transparent.is_none_or(|t| usize::from(t) != *i)).map(|(_, c)| *c).collect();
+                if lock && !paintable.is_empty() {
+                    let paintable = photocraft_doc::ColorTable { colors: paintable, transparent: None };
+                    crate::pixel_fill::keep_in_color_table(&paintable, pre, surf, bounds, true);
                 } else {
                     keep_in_color_table(table, pre, surf, bounds);
                 }
