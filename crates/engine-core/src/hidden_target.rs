@@ -17,6 +17,9 @@ pub const HIDDEN: &str = "Could not complete your request because the target lay
 /// The Art History Brush's own alert text (#12638).
 pub const ART_HISTORY_HIDDEN: &str = "Could not use the art history brush because the target layer is hidden.";
 
+/// The Background Eraser's layer alert (#18095).
+pub const BACKGROUND_ERASER_HIDDEN: &str = "Could not use the background eraser because the target layer is hidden.";
+
 /// The Eraser cannot edit an ordinary alpha channel with its eye turned off (#17707).
 pub const ERASER_ALPHA_HIDDEN: &str = "Could not use the eraser because the target channel is hidden.";
 
@@ -112,10 +115,30 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if id == "layer.translate" && matches!(crate::commands::explicit_layer(s, &params), Ok(None)) && st.selected_layers().len() > 1 {
         return None;
     }
-    let layer = crate::commands::layer_param(s, &params).ok()?;
+    let layer = st.doc.layer(crate::commands::layer_param(s, &params).ok()?)?;
+    if shown(&st.doc, layer.id) {
+        return None;
+    }
     // The Art History Brush's text was measured on a layer's pixels only.
-    let why = if id == "paint.artHistoryBrush" && target == Target::Pixels { ART_HISTORY_HIDDEN } else { HIDDEN };
-    (st.doc.layer(layer).is_some() && !shown(&st.doc, layer)).then_some(why)
+    Some(match id {
+        "paint.artHistoryBrush" if target == Target::Pixels => ART_HISTORY_HIDDEN,
+        "paint.backgroundEraser" if background_eraser_hidden_is_measured(&st.doc, layer, target) => BACKGROUND_ERASER_HIDDEN,
+        _ => HIDDEN,
+    })
+}
+
+/// A filter mask and the unmeasured colour modes keep the ordinary hidden-layer error.
+fn background_eraser_hidden_is_measured(doc: &Document, layer: &photocraft_doc::Layer, target: Target) -> bool {
+    use photocraft_doc::{ColorMode, LayerContent};
+    if doc.depth == photocraft_color::SampleType::F32 {
+        return false;
+    }
+    match (&layer.content, target) {
+        (LayerContent::Raster(_), Target::Pixels) => true,
+        (LayerContent::Raster(_), Target::Mask) => matches!(doc.mode, ColorMode::Rgb | ColorMode::Lab | ColorMode::Grayscale),
+        (LayerContent::Adjustment(_) | LayerContent::Group(_), Target::Pixels | Target::Mask) => doc.mode == ColorMode::Rgb,
+        _ => false,
+    }
 }
 
 /// Why `paint.gradient` with `params` (its `target` filled in) can't draw into a pixel layer's mask (#18637): the layer is
