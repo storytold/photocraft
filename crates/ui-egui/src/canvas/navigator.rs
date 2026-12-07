@@ -17,7 +17,11 @@ const NAVIGATOR_SETTLE_MS: f64 = 200.0;
 /// of document `idx` and catches up on release: each step of the drag is a new preview, and a
 /// thumbnail composite of the whole document per step makes painting lag on large images.
 pub(super) fn navigator_waits_for_drag(app: &PhotocraftApp, idx: usize) -> bool {
-    crate::move_ui::showing(app) || crate::patch_preview::showing(app) || crate::cam_preview::showing(app) || live_stroke(app, idx).is_some()
+    crate::move_ui::showing(app)
+        || crate::patch_preview::showing(app)
+        || crate::cam_preview::showing(app)
+        || crate::cam_preview::drag_showing(app)
+        || live_stroke(app, idx).is_some()
 }
 
 /// The Navigator panel's image of document `idx`. With the CPU canvas that is the canvas texture
@@ -74,7 +78,9 @@ pub fn navigator_texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
         app.session.documents().get(idx).map(|st| (std::sync::Arc::downgrade(&st.doc), st.doc.id, st.revision, st.damage_from(), st.last_damage))?;
     let (doc, preview_key) = display_doc(app, idx);
     let (display, display_key) = canvas_display(app, &doc, None);
-    let preview_key = preview_key ^ display_key;
+    // A tile that fails to read and recovers keeps the snapshot and its revision: the picture and its partial updates
+    // follow the scratch read-error generation too (`crate::scratch_reads`).
+    let preview_key = crate::scratch_reads::with(preview_key ^ display_key);
     let cached = app.navigator_textures.get(&id).cloned();
     if let Some((r, p, _, t)) = &cached
         && r.ptr_eq(&snapshot)

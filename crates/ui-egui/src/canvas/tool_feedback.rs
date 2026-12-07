@@ -25,6 +25,7 @@ pub fn is_selection_tool(tool: Tool) -> bool {
             | Tool::MagneticLasso
             | Tool::MagicWand
             | Tool::QuickSelection
+            | Tool::SelectionBrush
             | Tool::ObjectSelection
     )
 }
@@ -35,8 +36,9 @@ pub fn is_selection_tool(tool: Tool) -> bool {
 /// Subtract or Intersect is kept (#1106).
 pub fn selection_op(tool: Tool, bar: u8, mods: Mods, has_selection: bool) -> SelectionOperation {
     match tool {
-        // Quick Selection always adds (⌥ subtracts), like Photoshop's after the first stroke.
-        Tool::QuickSelection => {
+        // Quick Selection always adds (⌥ subtracts), like Photoshop's after the first stroke; the
+        // Selection Brush has no New mode either (#20339).
+        Tool::QuickSelection | Tool::SelectionBrush => {
             if mods.alt {
                 SelectionOperation::Subtract
             } else {
@@ -102,7 +104,7 @@ mod tests {
         assert!(has_selection(&app), "nothing cached: scanned");
         assert_eq!(selection_op(Tool::Lasso, 0, ALT, has_selection(&app)), SelectionOperation::Subtract);
         let st = app.session.active().unwrap();
-        let (key, fingerprint) = (u64::MAX - st.doc.id.0, st.doc.selection.as_ref().unwrap().generation());
+        let (key, fingerprint) = (u64::MAX - st.doc.id.0, crate::app::thumbs::bounds_revision(st.doc.selection.as_ref().unwrap()));
         // An empty box cached for this very selection is believed, so nothing is scanned.
         app.bounds_cache.insert(key, (fingerprint, photocraft_geom::Rect::EMPTY));
         assert!(!has_selection(&app), "the cached bounds are used");

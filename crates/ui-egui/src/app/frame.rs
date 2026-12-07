@@ -1,6 +1,6 @@
 use super::{
     PhotocraftApp, canvas, discard_ui, gpu_canvas, gpu_status, i18n, jobs_ui, last_brush, monitor_status, native_menu, notices, paint_mouse, panels, prefs_ui,
-    screen_picker, shortcuts, smart_svg_ui, tool_memory, transform_tool, type_tool, updates_ui, view_cmds, work_area,
+    screen_picker, shortcuts, smart_svg_ui, tool_memory, transform_tool, type_tool, updates_ui, view_cmds,
 };
 use craft::ui::contract::Bind;
 use craft::ui::runtime::env::WindowKey;
@@ -150,6 +150,13 @@ impl PhotocraftApp {
         }
         self.last_frame_time = now;
         self.sync_views();
+        crate::brush_picker::note_recent(self);
+        // A selection gone by any route puts the Selection Brush's bar back on Add (#16848).
+        crate::retouch_ui::settle_selection_brush_mode(self);
+        // An Enter that asked for the Selection Brush's Opacity field lapses with the tool (#20341).
+        if self.ui.tool != crate::state::Tool::SelectionBrush {
+            self.ui.focus_selection_brush_opacity = false;
+        }
         crate::memory_warning::tick(self, now);
         self.check_gpu(ctx);
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
@@ -169,12 +176,11 @@ impl PhotocraftApp {
         transform_tool::end_if_left(self);
         prefs_ui::tick(self, ctx, std::time::Instant::now());
         updates_ui::tick(self);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::text::installed_fonts::tick(self, ctx);
         monitor_status::poll_frame(self, ctx, frame);
         // Control requests and persisted preferences can change the language in this frame.
         i18n::sync_context(ctx, &self.session.prefs().interface.language);
-        // A window bigger than its display (1440 × 900 on 1366 × 768) runs under the taskbar:
-        // maximize it into the work area once (#315).
-        work_area::fit_window(ctx);
         // The runtime's close path, which asks PhotoCraft when the window was asked to close.
         craft::ui::shell::embed::logic(ctx, || discard_ui::close_decision(self));
         // A component refused its input (a zoom field turning a Tab or Alt away, a dialog field):
@@ -214,8 +220,9 @@ impl PhotocraftApp {
         self.queue_web_places();
         // Finder double-click / Open With / Dock drops (macOS open-documents events).
         self.drain_os_events(ctx);
-        // The main window's file drops reach `open_dropped` through the document area's drop
-        // target, and the runtime repaints while files hover.
+        // The main window's file drops reach `open_dropped` through the tab strip's drop target, or
+        // the document area's window-wide one (`canvas::window_drop`), and the runtime repaints
+        // while files hover.
         crate::file_open::log_drag_over(ctx, ctx.input(|i| i.raw.hovered_files.len()));
         self.place_next_dropped(ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -241,8 +248,6 @@ impl PhotocraftApp {
         // A pass whose input carries an injected step acts for the automation client.
         self.automation_input = WindowHost::of(&ctx).injected_pass();
         self.hover_layer = None;
-        // The contextual task bar reports itself again if this frame draws it (#10890).
-        self.ui.task_bar_shown = None;
         i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
         let t0 = gpu_canvas::now_ms();
         self.perf.stage.ui_start(t0, frame.info().cpu_usage);
@@ -300,6 +305,7 @@ impl PhotocraftApp {
     /// The frame's UI, between `ui_start` and `finish_frame`.
     fn ui_body(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let home_escape_blocked = canvas::start_screen::home_escape_blocked(self, &ctx);
         // Each painting tool keeps its own brush (#218), so switch the active tool's brush in
         // before anything this frame reads it (the cursor, the options bar, a stroke).
         paint_mouse::sync_tool_brush(self);
@@ -314,18 +320,28 @@ impl PhotocraftApp {
         let home = self.home_screen_up();
         let panels_on = &self.ui.panels;
         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
+        let shell_status = status_bar && !home && panels::status_bar::uses_shell_slot(self);
         let window_title = panels::title_bar::window_title(self);
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
         // to the view after the pass.
         let mut mode = self.ui.view.screen_mode;
+        // Read before the shell can leave Standard this pass: a maximized window is restored before it goes full screen.
+        if mode == craft::ui::shell::ScreenMode::Standard {
+            let (full_screen, maximized) = ctx.input(|i| (i.viewport().fullscreen, i.viewport().maximized));
+            if let (Some(false), Some(maximized)) = (full_screen, maximized) {
+                self.standard_maximized = maximized;
+            }
+        }
         // The body is the dock layout whose canvas panel draws the document area, or Home.
         AppShell::new(WindowKey::main())
             .window_title(window_title)
             .screen_mode(Bind::bound(&mut mode))
-            .title_bar_if(menu_bar, |ui, _cx, app| panels::region_versions::show_title_bar(app, ui))
-            .options_bar(options_bar && !home, |ui, _cx, app| panels::region_versions::show_options_bar(app, ui))
-            .status(status_bar && !home, |ui, _cx, app| panels::status_bar(app, ui))
+            .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
+            .options_bar(options_bar && !home, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
+            .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
+                // The body runs every pass; the dock's columns and the document area replay while their versions hold.
+                canvas::document_area::each_pass(app, ui.ctx());
                 if home {
                     canvas::document_area(app, ui);
                 } else {
@@ -354,7 +370,9 @@ impl PhotocraftApp {
         screen_picker::show(self, ui);
         smart_svg_ui::poll(self, &ctx);
         // Esc and the view keys read the window's intents last, once every UI above had its chance at Esc.
-        crate::shortcuts::escape_keys(self, &ctx);
+        if !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked) {
+            crate::shortcuts::escape_keys(self, &ctx);
+        }
         // A device lost while drawing this frame: switch to the CPU canvas before the next one.
         gpu_status::check(self, &ctx);
         // The tool's brush (settings and tip references) is remembered the same way. Like the
@@ -367,5 +385,48 @@ impl PhotocraftApp {
         view_cmds::persist(self, &ctx);
         self.automation_input = false;
         native_menu::sync(self, &ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PhotocraftApp;
+    use crate::theme::AppTheme;
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use serde_json::json;
+
+    fn options_height(harness: &Harness<'_, Box<PhotocraftApp>>) -> f32 {
+        // The shell's region contains the tool controls' own Options group.
+        harness.query_all_by_role_and_label(Role::Group, "Options").next().expect("the shell options region").rect().height()
+    }
+
+    #[test]
+    fn the_narrow_options_bar_preference_compacts_actions_at_the_normal_height() {
+        for theme in [AppTheme::studio(), AppTheme::pro()] {
+            let theme_id = theme.id().as_str().to_owned();
+            let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+                PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+                let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
+                app.set_theme(&cc.egui_ctx, theme);
+                app.run("file.new", json!({"width": 200, "height": 160, "background": "white"})).unwrap();
+                app.ui.tool = crate::state::Tool::RectMarquee;
+                app
+            });
+            h.run_steps(5);
+            assert_eq!(h.state().ui.theme.id().as_str(), theme_id);
+            let action_width = |h: &Harness<'_, Box<PhotocraftApp>>| h.get_by_role_and_label(Role::Button, "Select and Mask…").rect().width();
+            let height = options_height(&h);
+            let width = action_width(&h);
+            h.state_mut().run("prefs.set", json!({"path": "workspace.enableNarrowOptionsBar", "value": true})).unwrap();
+            h.run_steps(5);
+            assert_eq!(options_height(&h), height, "{theme_id}: the bar keeps its height");
+            assert!(action_width(&h) < width, "{theme_id}: the icon action is narrower");
+            h.state_mut().run("prefs.set", json!({"path": "workspace.enableNarrowOptionsBar", "value": false})).unwrap();
+            h.run_steps(5);
+            assert_eq!(options_height(&h), height, "{theme_id}");
+            assert_eq!(action_width(&h), width, "{theme_id}: the text button comes back");
+        }
     }
 }

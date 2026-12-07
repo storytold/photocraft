@@ -144,8 +144,8 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
     let doc = &st.doc;
     let view = &st.channel_view;
     let mask_view = photocraft_engine::mask_view_cmds::current(st).map(|v| v.mode);
-    let mode = doc.pixel_format().mode;
-    let colors = mode.color_channels();
+    let mode = channel_cmds::display_mode(doc);
+    let colors = doc.pixel_format().mode.color_channels();
     let quick = doc.quick_mask.is_some();
     let masked = st.active_layer.and_then(|id| doc.layer(id)).filter(|l| l.mask.is_some());
     let mask_targeted = mask_row_targeted(masked.is_some(), app.ui.mask_target, view.target, quick);
@@ -153,8 +153,9 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
     // Multichannel images are their ink channels only (no composite or colour rows).
     let multichannel = doc.mode == photocraft_doc::ColorMode::Multichannel;
     let mut keys = if multichannel { Vec::new() } else { vec![Row::Composite] };
-    if colors > 1 && !multichannel {
-        keys.extend((0..colors).map(Row::Color));
+    let names = channel_cmds::color_names(mode);
+    if names.len() > 1 && !multichannel {
+        keys.extend((0..names.len()).map(Row::Color));
     }
     if masked.is_some() {
         keys.push(Row::LayerMask);
@@ -437,8 +438,8 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     channels::panel_rows()
 }
 
-/// The state of each command of the set: the framework's rule over the rows, with Merge Channels… waiting for
-/// enough grayscale documents of one size.
+/// The state of each command of the set: the framework's rule over the rows, with engine
+/// preconditions for New Channel… and Merge Channels….
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     let merge = crate::menus::is_enabled(app, "channel.merge");
     let rows = rows(app);
@@ -451,6 +452,7 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
         .into_iter()
         .map(|(command, state)| {
             let state = match command {
+                ChannelsCommands::NewChannel => CommandState::new().enabled(app.session.is_enabled(crate::channel_options_ui::NEW_CHANNEL)),
                 ChannelsCommands::MergeChannels => CommandState::new().enabled(merge),
                 ChannelsCommands::Duplicate if composite_of_several || several_targeted => CommandState::new().enabled(false),
                 _ => state,
@@ -484,7 +486,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
         }
         return true;
     }
-    let mods = craft::ui::runtime::pointer::frame(ctx).mods;
+    let mods = craft::ui::runtime::pointer::mods(ctx);
     if let Some(event) = command.event(&rows(app), mods) {
         apply(app, ctx, event);
     }
@@ -493,3 +495,11 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "channels_indexed_rows_tests.rs"]
+mod channels_indexed_rows_tests;
+
+#[cfg(test)]
+#[path = "channels_multichannel_thumbnail_tests.rs"]
+mod channels_multichannel_thumbnail_tests;

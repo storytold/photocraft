@@ -21,15 +21,38 @@ cargo nextest run --archive-file "$NEXTEST_ARCHIVE_FILE" --workspace-remap . --e
 xtask=("$archive/target/debug/xtask" ci tests --from "$archive" --shard "$GATE_SHARD")
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) xtask=("$archive/target/debug/xtask.exe" ci tests --from "$archive" --shard "$GATE_SHARD") ;; esac
 
+# The gate builds the real-file corpus tests in (PHOTOCRAFT_CORPUS_TESTS=1, xtask's CORPUS_FEATURES):
+# they fail when the corpus is missing, so a shard fetches it first (pinned commits, sha256-verified).
+if [[ "${PHOTOCRAFT_CORPUS_TESTS:-}" = 1 ]]; then
+  "${xtask[0]}" corpus --all
+fi
+
 case "${1:-}" in
   "") exec "${xtask[@]}" ;;
   --gpu-shard)
-    if [ "$GATE_SHARDS" -lt 2 ]; then
+    if [[ "$GATE_SHARDS" -lt 2 ]]; then
       echo "::error::--gpu-shard needs at least two shards, got $GATE_SHARDS"
       exit 1
     fi
-    if [ "$GATE_SHARD" = 1 ]; then
-      exec python3 scripts/ci-gpu-lavapipe.py "${xtask[@]}" --gpu
+    if [[ "$GATE_SHARD" = 1 ]]; then
+      shopt -s nullglob
+      icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+      if [[ ${#icds[@]} -eq 0 ]]; then
+        echo '::error::Install mesa-vulkan-drivers and libvulkan1 before this check' >&2
+        exit 1
+      fi
+      # Keep the executable and argument construction in this launcher. Python only checks the log.
+      printf -v icd_list '%s:' "${icds[@]}"
+      if WGPU_BACKEND=vulkan VK_ICD_FILENAMES="${icd_list%:}" "${xtask[@]}" --gpu 2>&1 |
+          python3 scripts/ci-gpu-lavapipe.py; then
+        exit 0
+      else
+        statuses=("${PIPESTATUS[@]}")
+        if [[ ${statuses[0]} -ne 0 ]]; then
+          exit "${statuses[0]}"
+        fi
+        exit "${statuses[1]}"
+      fi
     fi
     exec "${xtask[@]}" --no-gpu
     ;;
