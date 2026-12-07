@@ -4,8 +4,8 @@
 
 ## 5.7 — 2026-12-07 — hook на edit_with и свойства слоя дельтами
 
-- Ветка `collab/adapter`, коммит `c9be007e9f`: engine-side observation hook и
-  поля слоя дельтами. `Session::add_edit_observer`/`clear_edit_observers`
+- Ветка `collab/adapter`, голова `797b983863` (`c9be007e9f` + docs-уточнения):
+  engine-side observation hook и поля слоя дельтами. `Session::add_edit_observer`/`clear_edit_observers`
   (`EditObserver` в `engine-core/src/lib.rs`) получает метку и пару
   `&Arc<Document>` до/после; `edit_with` вызывает наблюдателей после
   публикации (`session/execute.rs:359`).
