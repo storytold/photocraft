@@ -287,26 +287,34 @@ fn ident_char(c: u8) -> bool {
 }
 
 /// Field accesses in one source file: every `.ident` and every `a.b` pair.
-#[derive(Default)]
-pub struct Accesses {
-    singles: BTreeSet<String>,
-    pairs: BTreeSet<String>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Accesses<'a> {
+    singles: BTreeSet<&'a str>,
+    pairs: BTreeSet<&'a str>,
     mentions_prefs: bool,
 }
 
-pub fn accesses(src: &str) -> Accesses {
+impl<'a> Accesses<'a> {
+    fn merge(&mut self, other: &Self) {
+        self.singles.extend(other.singles.iter().copied());
+        self.pairs.extend(other.pairs.iter().copied());
+        self.mentions_prefs |= other.mentions_prefs;
+    }
+}
+
+pub fn accesses(src: &str) -> Accesses<'_> {
     let b = src.as_bytes();
     let mut a = Accesses { mentions_prefs: src.contains("prefs"), ..Default::default() };
     for (i, &c) in b.iter().enumerate() {
         if c != b'.' {
             continue;
         }
-        let end = b.iter().skip(i + 1).take_while(|&&x| ident_char(x)).count();
+        let end = b[i + 1..].iter().take_while(|&&x| ident_char(x)).count();
         let Some(name) = src.get(i + 1..i + 1 + end).filter(|n| n.bytes().next().is_some_and(|x| x.is_ascii_alphabetic() || x == b'_')) else { continue };
-        a.singles.insert(name.to_string());
-        let start = b.iter().take(i).rev().take_while(|&&x| ident_char(x)).count();
-        if let Some(prev) = src.get(i - start..i).filter(|p| !p.is_empty()) {
-            a.pairs.insert(format!("{prev}.{name}"));
+        a.singles.insert(name);
+        let start = b[..i].iter().rev().take_while(|&&x| ident_char(x)).count();
+        if start != 0 {
+            a.pairs.insert(&src[i - start..i + 1 + end]);
         }
     }
     a
@@ -316,11 +324,14 @@ pub fn accesses(src: &str) -> Accesses {
 /// in the same file (a section bound to a variable first). Top-level fields: `.field` in a file
 /// that mentions `prefs`. Generic names (`enabled`) can be counted as read by accident, never
 /// the other way round, so the count is a lower bound.
-pub fn is_read(f: &PrefField, files: &[Accesses]) -> bool {
-    let reads = |a: &Accesses, s: &str, name: &str| a.pairs.contains(&format!("{s}.{name}")) || (a.singles.contains(s) && a.singles.contains(name));
-    files.iter().any(|a| match &f.section {
-        Some(s) => reads(a, s, &f.field) || f.helpers.iter().any(|m| reads(a, s, m)),
-        None => a.mentions_prefs && a.singles.contains(&f.field),
+pub fn is_read(f: &PrefField, files: &[Accesses<'_>]) -> bool {
+    let Some(section) = f.section.as_deref() else {
+        return files.iter().any(|a| a.mentions_prefs && a.singles.contains(f.field.as_str()));
+    };
+    let names: Vec<_> = std::iter::once(&f.field).chain(f.helpers.iter()).map(|name| (name.as_str(), format!("{section}.{name}"))).collect();
+    files.iter().any(|a| {
+        let section_accessed = a.singles.contains(section);
+        names.iter().any(|(name, pair)| a.pairs.contains(pair.as_str()) || (section_accessed && a.singles.contains(*name)))
     })
 }
 
@@ -388,15 +399,24 @@ fn audit_sources(root: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// Each `foo.rs` that has a `foo/` directory, joined with every file under it, so a module split
-/// into child files still counts `.section` and `.field` as being in the same file.
-fn split_modules(sources: &[(PathBuf, String)]) -> Vec<String> {
-    sources
+/// Combine accesses from each `foo.rs` and the files under its `foo/` directory, so a section
+/// in one file and a field in another count as a read. A newline between files cannot form a
+/// field access, so combining scanned sets gives the same result as scanning joined source.
+fn split_module_accesses<'a>(files: &[(&Path, Accesses<'a>)]) -> Vec<Accesses<'a>> {
+    files
         .iter()
-        .filter_map(|(path, src)| {
+        .filter_map(|(path, parent)| {
             let dir = path.with_extension("");
-            let children: Vec<&str> = sources.iter().filter(|(p, _)| p.starts_with(&dir)).map(|(_, s)| s.as_str()).collect();
-            (!children.is_empty()).then(|| [src.as_str()].into_iter().chain(children).collect::<Vec<_>>().join("\n"))
+            // The source paths are sorted by component, so descendants occupy one range.
+            let first = files.partition_point(|(path, _)| *path < dir.as_path());
+            let mut children = files[first..].iter().take_while(|(path, _)| path.starts_with(&dir));
+            let (_, first_child) = children.next()?;
+            let mut module = parent.clone();
+            module.merge(first_child);
+            for (_, child) in children {
+                module.merge(child);
+            }
+            Some(module)
         })
         .collect()
 }
@@ -409,9 +429,10 @@ pub fn prefs_audit(root: &Path) -> Result<(usize, Vec<String>), String> {
         return Err(format!("{PREFS_RS}: no `pub struct Preferences` fields found (did the struct move?)"));
     }
     let sources = audit_sources(root);
-    let mut files: Vec<Accesses> = sources.iter().map(|(_, s)| accesses(s)).collect();
-    files.extend(split_modules(&sources).iter().map(|s| accesses(s)));
-    files.push(accesses(&session_code(&strip_tests(&src))));
+    let scanned: Vec<_> = sources.iter().map(|(p, s)| (p.as_path(), accesses(s))).collect();
+    let modules = split_module_accesses(&scanned);
+    let session = session_code(&strip_tests(&src));
+    let files: Vec<_> = scanned.into_iter().map(|(_, a)| a).chain(modules).chain([accesses(&session)]).collect();
     let unread: Vec<String> = fields.iter().filter(|f| !is_read(f, &files)).map(PrefField::path).collect();
     Ok((fields.len(), unread))
 }
@@ -925,6 +946,27 @@ cc  c.psd
         assert!(a.contains("5 runs (median p50"));
         inp.baseline = Some(base(2.0, json!({"contended": true, "cores": 3})));
         assert!(render(&inp).contains("(load 2.00 on 3 cores)"), "a baseline recorded with --allow-contended");
+    }
+
+    #[test]
+    fn split_module_accesses_match_the_joined_sources() {
+        let parent = "s.prefs.type_; dangling.";
+        let child = "separate; t.font_preview; t.font_options()";
+        let nested = "prefs.other; t.preview_size";
+        let sibling = "t.unrelated";
+        let sources =
+            [("a/prefs_view/panel/options.rs", nested), ("a/prefs_view/panel.rs", child), ("a/prefs_view.rs", parent), ("a/prefs_view_sibling.rs", sibling)];
+        let mut scanned: Vec<_> = sources.into_iter().map(|(path, src)| (Path::new(path), accesses(src))).collect();
+        scanned.sort_by_key(|(p, _)| *p);
+
+        let modules = split_module_accesses(&scanned);
+        let expected_panel = format!("{child}\n{nested}");
+        let expected_parent = format!("{parent}\n{nested}\n{child}");
+        assert_eq!(modules, [accesses(&expected_panel), accesses(&expected_parent)]);
+        let field = PrefField { section: Some("type_".into()), field: "font_preview".into(), helpers: BTreeSet::new() };
+        assert!(is_read(&field, &modules));
+        let unrelated = PrefField { field: "unrelated".into(), ..field };
+        assert!(!is_read(&unrelated, &modules));
     }
 
     #[test]
