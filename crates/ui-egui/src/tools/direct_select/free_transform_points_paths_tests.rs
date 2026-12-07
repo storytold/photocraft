@@ -404,3 +404,28 @@ fn new_layer_waits_for_the_live_shape_question_of_the_box_commit() {
     assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
     assert_eq!(sorted(anchors(&shape(&app, layer).0, 0)), vec![[550.0, 50.0], [570.0, 220.0], [750.0, 200.0], [770.0, 70.0]], "the box's transform");
 }
+
+/// While the box commit's live-shape question is open, a command run directly (a script, the
+/// control channel, MCP) that would change the document is refused with the question's reason,
+/// so Yes still finds the document it asked about and applies the box's transform. A view command
+/// still runs.
+#[test]
+fn a_command_waits_while_the_live_shape_question_is_open() {
+    let (mut app, layer) = shape_app();
+    select_two_shape_corners(&mut app, layer);
+    let before = steps(&app);
+    let layers = app.session.active().unwrap().doc.layers.len();
+    open_box(&mut app);
+    nudge_box(&mut app);
+    commit_box(&mut app);
+    let id = question(&app).expect("the live-shape question");
+    let err = app.run("layer.new.layer", json!({})).expect_err("New Layer waits for the answer");
+    assert_eq!(err, "Answer the open question first.");
+    assert_eq!((app.session.active().unwrap().doc.layers.len(), steps(&app)), (layers, before), "no new layer, no step");
+    app.run("view.zoomIn", json!({})).expect("a view command still runs");
+    assert_eq!(question(&app), Some(id), "the question stays open");
+    answer(&mut app, id, true);
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
+    assert_eq!(sorted(anchors(&shape(&app, layer).0, 0)), vec![[550.0, 50.0], [570.0, 220.0], [750.0, 200.0], [770.0, 70.0]], "the box's transform");
+    app.run("layer.new.layer", json!({})).expect("New Layer runs once the question is answered");
+}

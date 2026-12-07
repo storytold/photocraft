@@ -62,6 +62,36 @@ pub(crate) fn open_question(app: &PhotocraftApp) -> Option<DialogId> {
     alerts::prompt_tagged::<LiveShapeAsk>(app)
 }
 
+/// Why command `id` can't run now: the live-shape question is open and `id` is an engine command
+/// that may change the document. Yes applies only to the document as it was asked, so a command run
+/// meanwhile (a script, the control channel) would leave the answer with nothing to apply. What the
+/// open dialog's menu gate lets through (zoom and fit) and the queries still run.
+pub(crate) fn refusal(app: &PhotocraftApp, id: &str) -> Option<String> {
+    open_question(app)?;
+    let spec = photocraft_engine::commands::find(id)?;
+    if query(id, spec.journal) || crate::menus::allows(app, &craft::keymap::CommandRef::new(id)) {
+        return None;
+    }
+    Some(tl!("Answer the open question first.").into())
+}
+
+/// Whether `id` only reads: an unjournaled command named as a query. A command not known to be one
+/// waits for the answer, so a new command that edits can't slip through.
+fn query(id: &str, journal: bool) -> bool {
+    const READS: &[&str] = &[
+        "document.pixel",
+        "document.sampleColor",
+        "layer.pickAt",
+        "type.hitTest",
+        "type.fonts",
+        "file.printers",
+        "file.print.printers",
+        "layer.layerStyle.defaultFor",
+        "edit.installedProfiles",
+    ];
+    !journal && (READS.contains(&id) || id.rsplit('.').next().is_some_and(|last| matches!(last, "list" | "info" | "get" | "inspect")))
+}
+
 /// The one question of the family; true when it is open or was already.
 fn open(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str, params: &Value) -> bool {
     open_dialog(app, r, title, command, params).is_some()
