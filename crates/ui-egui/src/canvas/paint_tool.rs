@@ -603,11 +603,15 @@ impl CanvasTool for PaintTool<'_> {
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
         let stroking = self.state.stroke.is_some();
         self.scope.with_app(|app| {
-            // The Selection Brush's plain Enter (#20341): ignored during a stroke, else it puts the
-            // keyboard in the options bar's Opacity field with the value selected.
-            if app.ui.tool == Tool::SelectionBrush && matches!(key, ToolKey::Submit) && cx.mods == Mods::NONE {
+            // The Selection Brush's and the Brush's plain Enter (#20341, #17611): ignored during a
+            // stroke, else it puts the keyboard in the options bar's Opacity field with the value
+            // selected.
+            if matches!(app.ui.tool, Tool::SelectionBrush | Tool::Brush) && matches!(key, ToolKey::Submit) && cx.mods == Mods::NONE {
                 if !stroking {
-                    app.ui.focus_selection_brush_opacity = true;
+                    match app.ui.tool {
+                        Tool::Brush => app.ui.focus_brush_opacity = true,
+                        _ => app.ui.focus_selection_brush_opacity = true,
+                    }
                     craft::ui::runtime::frame::request_repaint(app.ctx());
                 }
                 return true;
