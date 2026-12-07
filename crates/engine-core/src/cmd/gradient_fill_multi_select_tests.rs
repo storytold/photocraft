@@ -128,3 +128,20 @@ fn selected_layers_in_a_group_and_at_the_root_keep_the_fill_above_the_active_lay
     drag(&mut s);
     assert_eq!(order(&s), ["Background", "Lower", "Gradient Fill 1", "Group"]);
 }
+
+/// A selection that includes a Lock All layer keeps the placement above the active layer: the fill
+/// does not go above the locked layer, even when that one is the topmost selected.
+#[test]
+fn a_selection_with_a_lock_all_layer_keeps_the_fill_above_the_active_layer() {
+    let mut s = session(8);
+    let lower = id(s.execute("layer.new.layer", json!({"name": "Lower"})).unwrap());
+    let upper = id(s.execute("layer.new.layer", json!({"name": "Upper"})).unwrap());
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
+    select_two_lower_active(&mut s, upper, lower);
+    assert!(s.active().and_then(super::create_anchor).is_none(), "no anchor on a Lock All layer");
+
+    let fill = drag(&mut s);
+    assert_eq!(order(&s), ["Background", "Lower", "Gradient Fill 1", "Upper", "Top"]);
+    assert_only_selected(&s, fill);
+}

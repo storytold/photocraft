@@ -363,8 +363,13 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
 
 /// The layer `gradient.fill.create` puts its new layer above when that isn't the active layer:
 /// the topmost of several selected layers (#17516). `None` for one selected layer, and for a
-/// selection with a group or a layer inside a group (not measured), which keep the active layer.
+/// selection with a group or a layer inside a group (not measured), which keep the active layer,
+/// and for one that includes a layer with Lock All, which keeps it too (the fill would otherwise go
+/// above that locked layer).
 pub fn create_anchor(st: &crate::DocState) -> Option<LayerId> {
+    if st.selected_layers().iter().any(|id| st.doc.layer(*id).is_some_and(|l| l.locks.all)) {
+        return None;
+    }
     crate::layer_place::topmost_ungrouped_selection(&st.doc, st.selected_layers())
 }
 
