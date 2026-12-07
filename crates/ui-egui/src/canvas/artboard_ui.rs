@@ -46,44 +46,42 @@ fn covers_rect(target: photocraft_geom::Rect, rects: &[photocraft_geom::Rect]) -
     if rects.is_empty() || target.is_empty() {
         return false;
     }
-    let mut xs = Vec::with_capacity(rects.len() * 2 + 2);
-    let mut ys = Vec::with_capacity(rects.len() * 2 + 2);
+    // Sweep vertical slabs and merge their clipped y-intervals. This avoids
+    // scanning every rectangle for every cell of a two-dimensional grid.
+    let clipped: Vec<_> = rects.iter().map(|r| r.intersect(&target)).filter(|r| !r.is_empty()).collect();
+    if clipped.is_empty() {
+        return false;
+    }
+    let mut xs = Vec::with_capacity(clipped.len() * 2 + 2);
     xs.extend([target.x0, target.x1]);
-    ys.extend([target.y0, target.y1]);
-    for r in rects {
-        let r = r.intersect(&target);
-        if !r.is_empty() {
-            xs.push(r.x0);
-            xs.push(r.x1);
-            ys.push(r.y0);
-            ys.push(r.y1);
-        }
+    for r in &clipped {
+        xs.extend([r.x0, r.x1]);
     }
     xs.sort_unstable();
     xs.dedup();
-    ys.sort_unstable();
-    ys.dedup();
+    let mut intervals = Vec::with_capacity(clipped.len());
     xs.windows(2).all(|xw| {
-        ys.windows(2).all(|yw| {
-            let cell = photocraft_geom::Rect::new(xw[0], yw[0], xw[1], yw[1]);
-            rects.iter().any(|r| r.contains_rect(&cell))
-        })
+        intervals.clear();
+        intervals.extend(clipped.iter().filter(|r| r.x0 <= xw[0] && r.x1 >= xw[1]).map(|r| (r.y0, r.y1)));
+        intervals.sort_unstable();
+        let mut covered_to = target.y0;
+        for &(y0, y1) in &intervals {
+            if y0 > covered_to {
+                return false;
+            }
+            covered_to = covered_to.max(y1);
+            if covered_to >= target.y1 {
+                return true;
+            }
+        }
+        false
     })
 }
 
-/// Whether a layer carries pixel-backed content (`Raster`, `Smart`, or a group containing one).
-fn has_pixel_content(layer: &Layer) -> bool {
-    match &layer.content {
-        LayerContent::Raster(_) | LayerContent::Smart(_) => true,
-        LayerContent::Group(g) if g.artboard.is_none() => g.children.iter().any(|c| c.visible && has_pixel_content(c)),
-        _ => false,
-    }
-}
-
-/// Inspects a layer whose `composite_bounds` span `canvas` (`bounds.contains_rect(&canvas)`),
+/// Inspects a layer (including partially bounded groups),
 /// returning `Some(true)` if it opens the canvas, `Some(false)` if it keeps the pasteboard, or
 /// `None` if it does neither; any visible sub-canvas pixel bounds when a group leaves gaps on
-/// `canvas` are appended to `fallback_regions`.
+/// `canvas` are appended to `fallback_rects`.
 fn canvas_wide_layer_state(layer: &Layer, canvas: photocraft_geom::Rect, fallback_rects: &mut Vec<photocraft_geom::Rect>) -> Option<bool> {
     let Some(bounds) = photocraft_compose::composite_bounds(layer, canvas) else {
         return Some(false);
@@ -95,9 +93,6 @@ fn canvas_wide_layer_state(layer: &Layer, canvas: photocraft_geom::Rect, fallbac
         LayerContent::Fill(_) => bounds.contains_rect(&canvas).then_some(false),
         LayerContent::Raster(_) | LayerContent::Smart(_) => bounds.contains_rect(&canvas).then_some(true),
         LayerContent::Group(g) if g.artboard.is_none() => {
-            if !bounds.contains_rect(&canvas) {
-                return None;
-            }
             let mut state = None;
             let mut pixel_rects = Vec::new();
             let mut local_rects = Vec::new();
@@ -108,6 +103,7 @@ fn canvas_wide_layer_state(layer: &Layer, canvas: photocraft_geom::Rect, fallbac
              -> bool {
                 let covered = covers_rect(canvas, pixel_rects);
                 if covered {
+                    local_rects.clear();
                     tile_rects.clear();
                 } else {
                     local_rects.append(tile_rects);
@@ -118,7 +114,14 @@ fn canvas_wide_layer_state(layer: &Layer, canvas: photocraft_geom::Rect, fallbac
             for child in g.children.iter().filter(|c| c.visible) {
                 let mut child_rects = Vec::new();
                 if let Some(child_state) = canvas_wide_layer_state(child, canvas, &mut child_rects) {
-                    let _ = flush_tiles(&mut pixel_rects, &mut local_rects, &mut tile_rects);
+                    if child_state {
+                        // Full-canvas pixels hide every lower loose region.
+                        pixel_rects.clear();
+                        local_rects.clear();
+                        tile_rects.clear();
+                    } else {
+                        let _ = flush_tiles(&mut pixel_rects, &mut local_rects, &mut tile_rects);
+                    }
                     state = Some(child_state);
                     local_rects.extend(child_rects);
                     continue;
@@ -131,7 +134,7 @@ fn canvas_wide_layer_state(layer: &Layer, canvas: photocraft_geom::Rect, fallbac
                 if let Some(child_bounds) = photocraft_compose::composite_bounds(child, canvas)
                     && !child_bounds.is_empty()
                     && !child_bounds.contains_rect(&canvas)
-                    && has_pixel_content(child)
+                    && matches!(&child.content, LayerContent::Raster(_) | LayerContent::Smart(_))
                 {
                     pixel_rects.push(child_bounds);
                     tile_rects.push(child_bounds);

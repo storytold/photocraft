@@ -240,3 +240,35 @@ fn nested_and_grouped_loose_pixels_stay_uncovered_under_closing_fill() {
         "nested plus sibling quadrants completing canvas keep pasteboard under closing fill"
     );
 }
+
+#[test]
+fn partially_bounded_nested_group_does_not_cover_its_gaps() {
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 200, 200]})).unwrap();
+    let mut doc = (*session.active().unwrap().doc).clone();
+    let mut top_left = Layer::raster("Top Left", doc.pixel_format());
+    top_left.surface_mut().unwrap().fill_rect(PixelRect::new(0, 0, 100, 150), &[1.0, 0.0, 0.0, 1.0]);
+    let mut bottom_right = Layer::raster("Bottom Right", doc.pixel_format());
+    bottom_right.surface_mut().unwrap().fill_rect(PixelRect::new(100, 150, 200, 300), &[1.0, 0.0, 0.0, 1.0]);
+    let mut right = Layer::raster("Right", doc.pixel_format());
+    right.surface_mut().unwrap().fill_rect(PixelRect::new(200, 0, 400, 300), &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(Layer::group("Outer", vec![Layer::group("Partial", vec![top_left, bottom_right]), right]));
+    assert!(!in_pasteboard(&doc, Point::new(50.0, 75.0)));
+    assert!(in_pasteboard(&doc, Point::new(150.0, 75.0)), "a nested group's bounding box must not count as filled");
+}
+
+#[test]
+fn full_canvas_pixels_discard_hidden_loose_regions_before_closing_fill() {
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 200, 200]})).unwrap();
+    let mut doc = (*session.active().unwrap().doc).clone();
+    let mut loose = Layer::raster("Loose", doc.pixel_format());
+    loose.surface_mut().unwrap().fill_rect(PixelRect::new(20, 20, 120, 120), &[1.0, 0.0, 0.0, 1.0]);
+    let mut full = Layer::raster("Full", doc.pixel_format());
+    full.surface_mut().unwrap().fill_rect(doc.bounds(), &[0.0, 0.0, 1.0, 1.0]);
+    let fill = Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::rgb(0.0, 1.0, 0.0))));
+    doc.layers.push(Layer::group("Stacked", vec![loose, full, fill]));
+    assert!(in_pasteboard(&doc, Point::new(70.0, 70.0)), "loose pixels hidden by full-canvas pixels must not reopen the pasteboard");
+}
