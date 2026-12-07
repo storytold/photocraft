@@ -56,6 +56,7 @@ mod steps_make;
 mod steps_measurement;
 mod steps_mode_change;
 mod steps_path;
+mod steps_perspective_crop;
 mod steps_perspective_warp;
 mod steps_type_path;
 
@@ -85,6 +86,8 @@ use events::{EVENTS, event_and_descriptor, event_for};
 use fields::Mapped;
 use files::{load, save};
 pub use menu_item::{MENU_ITEM, menu_item_command, menu_item_commands, menu_item_needs_settings};
+pub(crate) use steps_content_aware::caf_remembered;
+pub use steps_content_aware::{CAF_CUSTOM_AREA_NOT_REMEMBERED, CAF_WORKSPACE_PREFS};
 #[cfg(test)]
 use steps_doc::crop_from;
 pub(crate) use steps_gallery::RECORDED_EVENT;
@@ -94,6 +97,7 @@ use steps_image::{apply_image_from, transform_to};
 use steps_layer::quick_mask_ref;
 #[cfg(test)]
 use steps_make::make_from;
+pub(crate) use steps_perspective_crop::{CROP_EXPORT_CENTER, CROP_MAX_RESOLUTION, CROP_SOURCE, crop_playback_params};
 #[cfg(test)]
 use tables::{blend_label, blend_ps, channel_ref};
 
@@ -198,6 +202,9 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+mod caf_action_values_tests;
+
+#[cfg(test)]
 mod layer_props_tests;
 
 #[cfg(test)]
@@ -232,6 +239,9 @@ mod artboard_section_tests;
 
 #[cfg(test)]
 mod fade_step_tests;
+
+#[cfg(test)]
+mod perspective_crop_step_tests;
 
 #[cfg(test)]
 #[path = "atn_cmds/canvas_size_default_anchor_tests.rs"]

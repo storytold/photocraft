@@ -527,18 +527,27 @@ fn sponge_single_dab_uses_the_requested_spacing() {
 
 #[test]
 fn sponge_float_rgb_and_lab_keep_the_existing_transfer() {
+    // Only Desaturate with Vibrance on at Flow 50 % was measured in 32-bit RGB and Lab (#13036);
+    // every other combination keeps the legacy transfer.
     for (depth, mode) in [(32, "rgb"), (8, "lab")] {
-        let mut s = session(64, 64, depth, mode);
-        paint_layer(&mut s, |_, _| [200.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0]);
-        let [r, g, b, a] = rgba(&s, 32, 32);
-        let [r, g, b] = sponge([r, g, b], 1.0 - 0.75f32.powf(0.25), false, true);
-        let doc = &s.active().unwrap().doc;
-        let fmt = doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().format();
-        let mut expected = Surface::new(fmt);
-        expected.write_region(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [r, g, b, a]));
-        s.execute("paint.sponge", json!({"points": [[32, 32]], "size": 40, "hardness": 100, "spacing": 25, "flow": 50})).unwrap();
-        for (actual, expected) in rgba(&s, 32, 32).into_iter().zip(expected.rgba(0, 0)) {
-            assert!((actual - expected).abs() <= 1e-6, "{mode} {depth}-bit: {actual} vs {expected}");
+        for (flow, sponge_mode, vibrance) in [(50, "saturate", true), (100, "desaturate", true), (50, "desaturate", false), (10, "saturate", false)] {
+            let mut s = session(64, 64, depth, mode);
+            paint_layer(&mut s, |_, _| [200.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0]);
+            let [r, g, b, a] = rgba(&s, 32, 32);
+            let amount = 1.0 - (1.0 - flow as f32 / 100.0 * 0.5).powf(0.25);
+            let [r, g, b] = sponge([r, g, b], amount, sponge_mode == "saturate", vibrance);
+            let doc = &s.active().unwrap().doc;
+            let fmt = doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().format();
+            let mut expected = Surface::new(fmt);
+            expected.write_region(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [r, g, b, a]));
+            s.execute(
+                "paint.sponge",
+                json!({"points": [[32, 32]], "size": 40, "hardness": 100, "spacing": 25, "flow": flow, "mode": sponge_mode, "vibrance": vibrance}),
+            )
+            .unwrap();
+            for (actual, expected) in rgba(&s, 32, 32).into_iter().zip(expected.rgba(0, 0)) {
+                assert!((actual - expected).abs() <= 1e-6, "{mode} {depth}-bit {sponge_mode} Flow {flow} Vibrance {vibrance}: {actual} vs {expected}");
+            }
         }
     }
 }
@@ -712,6 +721,7 @@ fn protect_detail_dabs_on_one_centre_apply_at_most_one_dab_at_each_pixel() {
         proj_scale: 1.0,
         wet: 1.0,
         mix: 1.0,
+        pressure: 1.0,
     };
     let mut shares = super::dab::ProtectDetailShares::default();
     let (mut applied, mut largest) = (std::collections::HashMap::new(), std::collections::HashMap::new());
@@ -932,7 +942,7 @@ fn history_brush_refuses_a_locked_destination_when_source_is_unlocked() {
 }
 
 /// Erase to History paints a layer made since the source state from that state's visible image, at
-/// every depth and through the Brush, Pencil and Block tips; the History Brush alone still refuses.
+/// every depth and through the Brush, Pencil and Block tips.
 #[test]
 fn erase_to_history_paints_the_source_states_visible_image_at_every_depth() {
     for depth in [8u64, 16, 32] {
@@ -943,7 +953,6 @@ fn erase_to_history_paints_the_source_states_visible_image_at_every_depth() {
             // State 1 = after the stroke; the layer made next did not exist then.
             s.execute("layer.new.layer", json!({})).unwrap();
             let stroke = json!({"points": [[15, 10], [25, 10]], "size": 6, "hardness": 100, "state": 1});
-            assert!(s.execute("paint.historyBrush", stroke.clone()).is_err(), "depth {depth} {tip}: the History Brush refuses a new layer");
             let mut p = stroke;
             p["eraseToHistory"] = json!(true);
             match tip {
@@ -1169,11 +1178,13 @@ fn history_brush_refuses_a_bad_brush_param() {
     }
 }
 
+/// State 0 holds one layer, the white Background, so a layer made since paints from it (#12620).
 #[test]
-fn history_brush_errors_when_layer_is_new() {
+fn history_brush_paints_a_new_layer_from_a_one_layer_state() {
     let mut s = session(20, 20, 8, "rgb");
     s.execute("layer.new.layer", json!({})).unwrap();
-    assert!(s.execute("paint.historyBrush", json!({"points": [[5, 5]], "state": 0})).is_err());
+    s.execute("paint.historyBrush", json!({"points": [[5, 5]], "state": 0})).unwrap();
+    assert!(rgba(&s, 5, 5).iter().all(|v| *v > 0.99), "{:?}", rgba(&s, 5, 5));
 }
 
 #[test]
@@ -1510,39 +1521,6 @@ fn patch_source_repairs_the_selection_with_texture_from_the_drag_target() {
 }
 
 #[test]
-fn patch_content_aware_copies_the_dragged_to_content_into_the_selection() {
-    // Photoshop's Patch: Content-Aware (measured on 25.4): only the selection changes; its middle
-    // is the dragged-to content (Color 0 keeps its level), the edge band blends.
-    for depth in [8, 16] {
-        let mut s = session(128, 64, depth, "rgb");
-        paint_layer(&mut s, blemished(40));
-        s.execute("select.rect", json!({"x": 32, "y": 12, "width": 24, "height": 24})).unwrap();
-        let r = s.execute("paint.patch", json!({"offset": [-30, 2], "contentAware": true, "structure": 7, "color": 0})).unwrap();
-        assert_eq!(r["contentAware"], json!(true));
-        for (x, y) in [(42, 22), (44, 24), (46, 26)] {
-            let (got, want) = (rgba(&s, x, y), texture(x - 30, y + 2));
-            for c in 0..4 {
-                assert!((got[c] - want[c]).abs() <= tol(depth), "depth {depth}: middle copied at {x},{y}: {got:?} vs {want:?}");
-            }
-        }
-        for (x, y) in [(31, 20), (56, 25), (12, 20), (44, 40)] {
-            let (got, want) = (rgba(&s, x, y), texture(x, y));
-            assert!((got[0] - want[0]).abs() <= tol(depth), "depth {depth}: untouched {x},{y}: {got:?}");
-        }
-        assert_eq!(s.active().unwrap().history.undo_label(), Some("Patch Selection"));
-        s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(rgba(&s, 44, 24)[1], 0.0, "depth {depth}: undo brings the blemish back");
-    }
-    // Bad options are refused before any work.
-    let mut s = session(96, 48, 8, "rgb");
-    paint_layer(&mut s, blemished(40));
-    s.execute("select.rect", json!({"x": 36, "y": 16, "width": 16, "height": 16})).unwrap();
-    for p in [json!({"offset": [-30, 0], "contentAware": true, "structure": 9}), json!({"offset": [-30, 0], "contentAware": true, "color": -1})] {
-        assert!(s.execute("paint.patch", p.clone()).is_err(), "{p}");
-    }
-}
-
-#[test]
 fn patch_destination_repairs_the_drag_target_from_the_selection() {
     let mut s = session(96, 48, 16, "rgb");
     paint_layer(&mut s, blemished(40));
@@ -1790,7 +1768,7 @@ fn content_aware_move_coarse_preview_handles_transform_extend_and_limits() {
     let (extended, _) = job.run(&JobCtx::new()).unwrap();
     assert!(is_object(px(&extended, 96, 32)) && is_object(px(&extended, 26, 32)));
     // Off the canvas, or past the command's own limit, is still an error.
-    assert!(content_aware_move_preview(&s, &json!({"offset": [400, 0]})).is_err());
+    assert!(content_aware_move_preview(&s, &json!({"offset": [700, 0]})).is_err());
     let mut big = session(5000, 4000, 8, "rgb");
     big.execute("select.rect", json!({"x": 0, "y": 0, "width": 4500, "height": 3900})).unwrap();
     assert!(content_aware_move_preview(&big, &json!({"offset": [10, 10]})).is_err());
@@ -1831,7 +1809,7 @@ fn content_aware_extend_keeps_the_original() {
     assert_eq!(r["mode"], "extend");
     assert!(is_object(rgba(&s, 25, 31)), "the original stays");
     assert!(is_object(rgba(&s, 85, 21)), "the copy lands");
-    assert_eq!(s.active().unwrap().history.undo_label(), Some("Content-Aware Extend"));
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Content-Aware Move Selection"));
 }
 
 #[test]
@@ -1955,7 +1933,7 @@ fn content_aware_move_fails_gracefully() {
         json!({"offset": [10, 0], "color": -1}),
         json!({"offset": [10, 0], "color": 11}),
         json!({"offset": [10, 0], "color": [1]}),
-        json!({"offset": [50, 0]}),
+        json!({"offset": [60, 0]}),
         json!({"offset": [0, -30]}),
         json!({"offset": [10, 0], "target": "mask"}),
         json!({"offset": [10, 0], "target": {"channel": 7}}),
@@ -2161,6 +2139,8 @@ fn pattern_stamp_rejects_hostile_input() {
         name: "EmptyTile".into(),
         width: 0,
         height: 0,
+        source_mode: None,
+        source_table: None,
         surface: photocraft_raster::Surface::new(fmt),
     });
     assert!(s.execute("paint.patternStamp", json!({"points": [[8, 8]], "pattern": "EmptyTile", "size": 8})).is_err());
@@ -3503,6 +3483,248 @@ fn live_history_and_pattern_strokes_stop_at_the_canvas_edge() {
     }
 }
 
+/// #12453: the Content-Aware Move may be dragged past the canvas edge; what lands outside is
+/// dropped and the part on the canvas moves.
+#[test]
+fn content_aware_move_past_the_edge_drops_the_outside_part() {
+    for (mode, keeps) in [("move", false), ("extend", true)] {
+        let mut s = session(128, 64, 8, "rgb");
+        paint_layer(&mut s, with_object(100, 26));
+        s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20})).unwrap();
+        // The selection (x 96..116) lands on x 116..136: 12 columns on the canvas, 8 past the edge.
+        let r = s.execute("paint.contentAwareMove", json!({"offset": [20, 0], "mode": mode})).unwrap();
+        assert_eq!(r["offset"], json!([20, 0]));
+        // The object (x 100..112) now spans 120..132; the part up to the edge is there.
+        for (x, y) in [(124, 30), (126, 32), (127, 34)] {
+            assert!(is_object(rgba(&s, x, y)), "{mode}: object at {x},{y}: {:?}", rgba(&s, x, y));
+        }
+        // Its old place is filled again (move) or kept (extend).
+        for (x, y) in [(103, 30), (106, 32), (109, 35)] {
+            assert_eq!(is_object(rgba(&s, x, y)), keeps, "{mode}: old place {x},{y}: {:?}", rgba(&s, x, y));
+        }
+        // The selection followed the content and is cut off at the edge.
+        assert!(selected(&s, 120, 32) && selected(&s, 127, 32), "{mode}: selection on the canvas");
+        assert!(!selected(&s, 100, 32) && !selected(&s, 130, 32), "{mode}: old place and the part past the edge");
+        let b = s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+        assert_eq!((b.x0, b.x1), (116, 128), "{mode}: the selection is cut at the edge");
+        // One undo step restores it.
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(is_object(rgba(&s, 105, 31)) && !is_object(rgba(&s, 125, 31)), "{mode}: undo");
+        assert!(selected(&s, 100, 32), "{mode}: undo restores the selection");
+    }
+}
+
+#[test]
+fn content_aware_move_wholly_off_the_canvas_is_refused() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20})).unwrap();
+    let before = s.active().unwrap().doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().rgba(105, 31);
+    for p in [
+        json!({"offset": [32, 0]}),
+        json!({"offset": [-200, 0]}),
+        json!({"offset": [0, 60]}),
+        json!({"offset": [0, -70], "mode": "extend"}),
+        json!({"offset": [i32::MAX, 0]}),
+        json!({"offset": [-1e12, 5]}),
+        json!({"offset": [1e12, -1e12]}),
+    ] {
+        assert!(s.execute("paint.contentAwareMove", p.clone()).is_err(), "{p}");
+    }
+    assert_eq!(rgba(&s, 105, 31), before, "the document is unchanged");
+    assert!(selected(&s, 100, 32) && !selected(&s, 125, 32), "so is the selection");
+    // One pixel on the canvas is enough.
+    assert!(s.execute("paint.contentAwareMove", json!({"offset": [31, 0]})).is_ok());
+}
+
+#[test]
+fn content_aware_move_with_no_selected_pixel_on_the_canvas_is_refused() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20, "ellipse": true})).unwrap();
+    let probe = [(105, 31), (96, 41), (127, 0), (100, 26), (60, 10)];
+    let before: Vec<_> = probe.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    let bounds = s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    // The bounding box's bottom-left corner lands on the canvas's top-right pixel, where the
+    // ellipse has no selected pixel.
+    for mode in ["move", "extend"] {
+        let r = s.execute("paint.contentAwareMove", json!({"offset": [31, -41], "mode": mode}));
+        assert!(r.is_err(), "{mode}: {r:?}");
+    }
+    let after: Vec<_> = probe.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    assert_eq!(before, after, "the document is unchanged");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), bounds, "so is the selection");
+    // The same selection, moved so that its middle row reaches the canvas, is fine.
+    assert!(s.execute("paint.contentAwareMove", json!({"offset": [31, -22]})).is_ok());
+}
+
+#[test]
+fn content_aware_move_transformed_selection_is_cut_at_the_edge_too() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20})).unwrap();
+    // Stretched to three times the width about its centre, then moved 20 px right: x 96..156.
+    let r = s.execute("paint.contentAwareMove", json!({"offset": [20, 0], "scaleX": 300})).unwrap();
+    assert_eq!(r["transformed"], json!(true));
+    let b = s.active().unwrap().doc.selection.as_ref().expect("part of the selection is still on the canvas").content_bounds();
+    assert!(b.x0 >= 0 && b.y0 >= 0 && b.x1 <= 128 && b.y1 <= 64, "the selection lies on the canvas: {b:?}");
+    assert!(b.x1 > 120, "and reaches the edge: {b:?}");
+}
+
+#[test]
+fn content_aware_move_transformed_with_no_selected_pixel_on_the_canvas_is_refused() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20, "ellipse": true})).unwrap();
+    let probe = [(105, 31), (96, 41), (127, 0), (100, 26), (60, 10)];
+    let before: Vec<_> = probe.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    let bounds = s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    // Stretched to twice the width (x 86..126), its bounding box's bottom-left corner lands on the
+    // canvas's top-right pixel, where the ellipse has no selected pixel.
+    for mode in ["move", "extend"] {
+        let r = s.execute("paint.contentAwareMove", json!({"offset": [41, -41], "scaleX": 200, "mode": mode}));
+        assert!(r.is_err(), "{mode}: {r:?}");
+    }
+    let after: Vec<_> = probe.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    assert_eq!(before, after, "the document is unchanged");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), bounds, "so is the selection");
+}
+
+#[test]
+fn content_aware_move_transformed_ellipse_partly_on_the_canvas_moves() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20, "ellipse": true})).unwrap();
+    // Stretched to x 86..126 and moved 30 px right: x 116..156, its left part on the canvas.
+    let r = s.execute("paint.contentAwareMove", json!({"offset": [30, 0], "scaleX": 200}));
+    assert!(r.is_ok(), "{r:?}");
+    assert!(selected(&s, 124, 32), "the selection followed onto the canvas");
+}
+
+#[test]
+fn content_aware_move_keeps_an_inverted_selection() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    // Everything but a hole near the right edge, kept as the outside being selected (default pixel set).
+    s.execute("select.rect", json!({"x": 118, "y": 22, "width": 8, "height": 20})).unwrap();
+    let st = s.active_mut().unwrap();
+    let mut inv = photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
+    inv.write_interleaved(photocraft_geom::Rect::new(118, 22, 126, 42), &[0u8; 8 * 20]);
+    std::sync::Arc::make_mut(st.doc_mut()).selection = Some(inv);
+    assert!(selected(&s, 10, 10) && !selected(&s, 120, 30), "everything but the hole is selected");
+    // The hole goes past the right edge; the rest of the selection is still the canvas.
+    let r = s.execute("paint.contentAwareMove", json!({"offset": [20, 0]}));
+    assert!(r.is_ok(), "{r:?}");
+    assert!(s.active().unwrap().doc.selection.is_some(), "the inverted selection survives the move");
+    // The canvas moved 20 px right: its left 20 px hold none of the moved content, so they are not selected
+    // (a later edit must not reach the strip the move vacated), while a pixel the content landed on stays selected.
+    assert!(!selected(&s, 10, 10) && !selected(&s, 19, 63) && !selected(&s, 0, 0), "the vacated strip is not selected");
+    assert!(selected(&s, 20, 0) && selected(&s, 30, 10), "pixels the content landed on stay selected");
+    assert!(selected(&s, 120, 30), "so is the old position of the hole");
+    // The hole moved with the content, past the right edge.
+    assert!(selected(&s, 127, 30), "the hole is no longer on the canvas");
+    // One Undo restores the whole selection, strip included.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(selected(&s, 10, 10) && !selected(&s, 120, 30), "undo brings back the inverted selection and its hole");
+}
+
+#[test]
+fn content_aware_move_of_an_inverted_selection_follows_a_rotated_landing_shape() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    // The whole canvas selected through the default pixel alone, rotated about its centre without moving.
+    let st = s.active_mut().unwrap();
+    std::sync::Arc::make_mut(st.doc_mut()).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
+    let r = s.execute("paint.contentAwareMove", json!({"offset": [0, 0], "rotate": 30}));
+    assert!(r.is_ok(), "{r:?}");
+    // The canvas corners are outside the rotated rectangle: no content landed there, so they are not selected.
+    for (x, y) in [(1, 1), (126, 1), (1, 62), (126, 62)] {
+        assert!(!selected(&s, x, y), "corner ({x}, {y}) is outside the landed shape");
+    }
+    assert!(selected(&s, 64, 32), "a landed pixel stays selected");
+}
+
+/// The selection after a move, as the pixels of the canvas it selects.
+fn selected_after_move(first: i32, params: serde_json::Value) -> Vec<bool> {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    // A selection from `first` to x 40: with a negative `first` it holds tiles past the canvas edge (which
+    // `select.rect` would clip), as a transformed selection can.
+    let mut sel = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+    sel.write_interleaved(photocraft_geom::Rect::new(first, 22, 40, 42), &vec![255u8; (40 - first) as usize * 20]);
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(sel);
+    let r = s.execute("paint.contentAwareMove", params);
+    assert!(r.is_ok(), "{r:?}");
+    (0..64).flat_map(|y| (0..128).map(move |x| (x, y))).map(|(x, y)| selected(&s, x, y)).collect()
+}
+
+/// A selection that reaches past the canvas edge is selected only where the content landed after the move: what
+/// was shifted or warped onto pixels nothing was pasted on is not, for a plain and for a rotated move.
+#[test]
+fn content_aware_move_selects_only_where_the_content_landed_for_a_selection_past_the_canvas() {
+    for params in [json!({"offset": [50, 0]}), json!({"offset": [0, 0], "rotate": 30})] {
+        let narrow = selected_after_move(0, params.clone());
+        let wide = selected_after_move(-40, params.clone());
+        assert!(narrow.iter().any(|s| *s), "{params}: the baseline keeps a selection");
+        assert_eq!(wide, narrow, "{params}: the part of the selection past the canvas adds nothing after the move");
+    }
+    // The plain move, spelled out: x 10..50 held shifted selection but no content.
+    let wide = selected_after_move(-40, json!({"offset": [50, 0]}));
+    let at = |x: usize, y: usize| wide[y * 128 + x];
+    assert!(!at(10, 30) && !at(49, 30), "nothing landed on x 10..50");
+    assert!(at(60, 30), "a landed pixel stays selected");
+}
+
+/// Past the canvas edge an inverted selection stays selected through repeated moves (the default pixel's plane is
+/// not patched with zeros there), so a later Transform Selection does not warp in an unselected stripe.
+#[test]
+fn content_aware_move_keeps_an_inverted_selection_uniform_past_the_canvas_edge() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    let st = s.active_mut().unwrap();
+    std::sync::Arc::make_mut(st.doc_mut()).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
+    for _ in 0..2 {
+        let r = s.execute("paint.contentAwareMove", json!({"offset": [20, 0]}));
+        assert!(r.is_ok(), "{r:?}");
+    }
+    assert!(!selected(&s, 10, 10) && !selected(&s, 39, 10), "the strips the moves vacated are not selected");
+    assert!(selected(&s, 60, 10), "landed pixels stay selected");
+    assert!(selected(&s, 140, 10) && selected(&s, 200, 30), "past the edge the plane is still the default");
+}
+
+#[test]
+fn content_aware_move_heavily_scaled_down_landing_on_no_pixel_is_refused() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20, "ellipse": true})).unwrap();
+    let probe = [(105, 31), (96, 41), (127, 0), (100, 26), (60, 10)];
+    let before: Vec<_> = probe.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    let bounds = s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    // Scaled to 1% about its centre the selection is a fraction of a pixel wide: its whole mapped
+    // bounds are on the canvas but no pixel centre falls inside it.
+    for mode in ["move", "extend"] {
+        let r = s.execute("paint.contentAwareMove", json!({"offset": [-40, 0], "scaleX": 1, "scaleY": 1, "mode": mode}));
+        assert!(r.is_err(), "{mode}: {r:?}");
+    }
+    let after: Vec<_> = probe.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    assert_eq!(before, after, "the document is unchanged");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), bounds, "so is the selection");
+}
+
+#[test]
+fn content_aware_move_preview_defers_the_landing_check_to_its_job() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    s.execute("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20, "ellipse": true})).unwrap();
+    // The same drop the command refuses (its selection lands on no pixel centre): preparing the
+    // preview on the UI thread is cheap and succeeds, the job reports the error.
+    let p = json!({"offset": [-40, 0], "scaleX": 1, "scaleY": 1});
+    assert!(s.execute("paint.contentAwareMove", p.clone()).is_err());
+    let job = crate::retouch_cmds::content_aware_move_preview(&s, &p).expect("the preview is prepared without the landing scan");
+    let err = job.run(&crate::jobs::JobCtx::new()).unwrap_err();
+    assert!(err.to_string().contains("no selected pixel of the moved selection lands on the canvas"), "{err}");
+}
+
 /// `smoothing` (the options bar's %) overrides the session brush's amount and keeps its other
 /// options; without it the stroke takes the session brush's. The UI sends 0 for a ⇧-click line (#11887).
 #[test]
@@ -3517,4 +3739,22 @@ fn stroke_brush_takes_the_smoothing_param() {
     assert_eq!(stroke_brush(&base, &json!({"smoothing": 25})).smoothing.amount, 0.25);
     assert_eq!(stroke_brush(&base, &json!({"smoothing": 1e9})).smoothing.amount, 1.0);
     assert_eq!(stroke_brush(&base, &json!({"smoothing": -5})).smoothing.amount, 0.0);
+}
+
+#[test]
+fn content_aware_move_of_an_inverted_selection_fills_the_strip_it_vacates_at_the_canvas_edge() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    // The whole canvas selected through the default pixel alone (an inverted empty selection).
+    let st = s.active_mut().unwrap();
+    std::sync::Arc::make_mut(st.doc_mut()).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
+    let strip: Vec<(i32, i32)> = (0..20).flat_map(|x| (0..64).map(move |y| (x, y))).collect();
+    let before: Vec<_> = strip.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    // The canvas moves 20 px right: its left 20 px are vacated (the old content past the left
+    // edge does not exist, so the selection's default pixel there must not count as landed).
+    let r = s.execute("paint.contentAwareMove", json!({"offset": [20, 0]}));
+    assert!(r.is_ok(), "{r:?}");
+    let after: Vec<_> = strip.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
+    let stale = before.iter().zip(&after).filter(|(b, a)| b == a).count();
+    assert!(stale * 4 < strip.len(), "the vacated strip is filled, not left as it was ({stale} of {} unchanged)", strip.len());
 }

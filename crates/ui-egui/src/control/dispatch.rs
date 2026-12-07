@@ -49,7 +49,7 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
     Some(match req.method.as_str() {
         "ui.context.choose" => context_choose(app, ctx, &req.params),
         "engine.execute" | "ui.menu.invoke" => execute_command(app, ctx, req),
-        "engine.commands" => Reply::from_result(app.run("command.list", json!({}))),
+        "engine.commands" => Reply::from_result(engine_commands(app)),
         // Background jobs (#210): running ones with progress, then the last few that ended.
         "jobs.list" => Reply::from_result(app.session.execute("jobs.list", json!({})).map_err(|e| e.to_string())),
         "jobs.cancel" => jobs_cancel(app, &req.params),
@@ -61,6 +61,27 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
         "ui.inspect" => ok(inspect(app, ctx)),
         _ => return None,
     })
+}
+
+fn engine_commands(app: &mut PhotocraftApp) -> std::result::Result<Value, String> {
+    let mut commands = app.run("command.list", json!({}))?;
+    // Free Transform opens an editor session, so its current availability comes from the shell.
+    let Some(&(id, label, menu, shortcut)) = crate::menus::UI_COMMANDS.iter().find(|command| command.0 == "edit.freeTransform") else {
+        return Ok(commands);
+    };
+    if let Some(rows) = commands.as_array_mut() {
+        let enabled = crate::menus::is_enabled(app, id);
+        let reason =
+            (!enabled).then(|| crate::enable_rules::refusal(app, id, &Value::Null).unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id)));
+        let row = json!({"id": id, "label": label, "menu": menu, "shortcut": shortcut, "params": "{}",
+            "enabled": enabled, "disabledReason": reason, "needsDocument": app.session.active().is_none()});
+        if let Some(existing) = rows.iter_mut().find(|entry| entry["id"] == id) {
+            *existing = row;
+        } else {
+            rows.push(row);
+        }
+    }
+    Ok(commands)
 }
 
 /// The menu rows as `ui.menu.list` reports them: one flat entry per row, its menu path in `path`.
@@ -97,6 +118,11 @@ fn context_choose(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Re
     use crate::canvas_tool_menu::MenuKind;
     let Some(id) = str_param(p, "id") else { return err("missing `id`") };
     let Some(menu) = app.ui.canvas_tool_menu.as_ref() else { return err("no canvas context menu is open") };
+    // A menu opened on another document closes, and its row runs nowhere (#12359).
+    if !crate::canvas_tool_menu::opened_here(app, menu) {
+        app.ui.canvas_tool_menu = None;
+        return err("the canvas context menu was opened on another document; it is now closed");
+    }
     if matches!(menu.kind, MenuKind::BrushMode { .. }) {
         return mode_menu_choose(app, id);
     }
@@ -151,6 +177,9 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     if !continuation && !crate::menus::allows(app, &CommandRef::new(id)) {
         return err("command is unavailable while a modal dialog is open");
     }
+    if req.method == "ui.menu.invoke" && id == "view.zoomOut" && crate::menus::zoom_out_at_minimum(app) {
+        return err("Zoom Out is unavailable at the document's minimum zoom");
+    }
     if let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(id, &params)
     {
@@ -161,11 +190,17 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     // result). `ui.menu.invoke` behaves like a menu click, so it may open the dialog.
     if req.method == "engine.execute" && photocraft_engine::commands::find(id).is_some() {
         return run_waiting(app, wait, |app| {
-            // These bypass `menus::invoke`: a Type box drag in progress applies its box first.
-            crate::type_box_preview::end_drag(app);
+            // These bypass `menus::invoke`: apply a live Type box first unless only its view changes.
+            if id != photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND {
+                crate::type_box_preview::end_drag(app);
+            }
+            let revealed = (id == "layer.select").then(|| crate::layer_reveal::mark(app));
             let previous = std::mem::replace(&mut app.programmatic_playback, true);
             let result = app.run(id, params);
             app.programmatic_playback = previous;
+            if let Some(revealed) = revealed {
+                crate::layer_reveal::file(app, revealed);
+            }
             result
         });
     }
@@ -205,6 +240,11 @@ fn shell_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
     Some(match req.method.as_str() {
         "ui.set" => ui_set(app, ctx, p),
         "ui.window.open" => {
+            // A modal dialog acts on the document it opened for: switching documents under it would apply its
+            // result to the wrong one (#13165).
+            if app.dialog_open() {
+                return Some(err("ui.window.open is unavailable while a modal dialog is open; close the dialog first"));
+            }
             if let Some(d) = u64_param(p, "document")
                 && !app.session.set_active(d as usize)
             {
@@ -290,7 +330,9 @@ fn screenshot(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply 
     // (modals, popups) have settled (craft-automation's screenshot queue).
     let token = app.ui.alloc_id();
     ctx.request_repaint();
-    Reply::screenshot(token, path, viewport)
+    let mut params = craft::automation::screenshot::ScreenshotParams::default();
+    params.path = path;
+    Reply::screenshot(token, params, viewport)
 }
 
 /// `ui.notice.post {title, lines?, tone?}`: shows a notice in the named tone and replies its id.
@@ -343,6 +385,7 @@ struct UiSet {
     /// The suite theme to show and whether it is the dark one.
     theme: Option<(craft::theme::ThemeId, bool)>,
     brush: BrushSet,
+    selection_brush: Option<SelectionBrushSet>,
     /// The workspace edits of `panels`, `dockTabs`, `dock` and `dockWidth`, run as one atomic list.
     workspace: Vec<Action<String>>,
 }
@@ -355,6 +398,7 @@ impl UiSet {
         let view = ViewSet::parse(app, p)?;
         let theme = theme_param(app, p)?;
         let brush = BrushSet::parse(app, p)?;
+        let selection_brush = SelectionBrushSet::parse(app, p)?;
         // A refused `dock.order` or `dock.heights` refuses the whole request.
         let mut workspace = crate::panel_docking::legacy_actions(app, panels.panels_legacy.as_ref(), panels.dock_tabs.as_ref(), p.get("dock"))?;
         if let Some(total) = panels.dock_width {
@@ -366,7 +410,7 @@ impl UiSet {
         }
         // The whole list is checked on a clone of the workspace, so `apply` cannot refuse it.
         crate::panel_docking::check(app, &workspace)?;
-        Ok(Self { tools, crop, panels, view, theme, brush, workspace })
+        Ok(Self { tools, crop, panels, view, theme, brush, selection_brush, workspace })
     }
 
     /// Apply (nothing but the frame selection and the final `brushSize` command can fail; the workspace list was checked).
@@ -383,6 +427,9 @@ impl UiSet {
         let note = self.theme.and_then(|(id, dark)| app.pick_theme(ctx, &id, dark));
         self.panels.apply_color(app);
         self.view.apply(app);
+        if let Some(selection_brush) = &self.selection_brush {
+            selection_brush.apply(app)?;
+        }
         self.brush.apply(app)?;
         Ok(note.map_or(Value::Null, |note| json!({"note": note})))
     }
@@ -399,6 +446,7 @@ fn theme_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<Option<(cr
 // -- tools: stroke, tool, gradient, eyedropper, Content-Aware Move, tile grid, layer filter, marquee --
 
 struct ToolSet {
+    use_aligned_rendering: Option<bool>,
     gradient_blend: Option<photocraft_color::BlendMode>,
     shape_stroke: Option<Option<photocraft_doc::ShapeStroke>>,
     frame_shape: Option<String>,
@@ -425,6 +473,7 @@ impl ToolSet {
     fn parse(app: &PhotocraftApp, p: &Value) -> std::result::Result<Self, String> {
         let (marquee_style, marquee_size) = marquee_params(app, p)?;
         Ok(Self {
+            use_aligned_rendering: bool_field(p, "useAlignedRendering")?,
             gradient_blend: gradient_blend_param(p)?,
             shape_stroke: shape_stroke_param(app, p)?,
             frame_shape: frame_shape_param(p)?,
@@ -484,6 +533,9 @@ impl ToolSet {
             // sets the new tool's size.
             crate::paint_mouse::sync_tool_brush(app);
         }
+        if let Some(value) = self.use_aligned_rendering {
+            app.ui.tool_options.align_edges = value;
+        }
         self.apply_gradient_and_trace(app);
         let eyedropper = &mut app.ui.tool_options.eyedropper;
         if let Some(size) = self.eyedropper_size {
@@ -526,6 +578,7 @@ impl ToolSet {
         let gradient_before = app.ui.tool_options.clone();
         if let Some(mode) = self.gradient_blend {
             app.ui.tool_options.gradient_blend_mode = mode;
+            app.ui.tool_options.gradient_behind = false;
         }
         if let Some(v) = &self.stroke_trace {
             app.stroke_trace.set(v);
@@ -696,9 +749,11 @@ impl CropSet {
             let show = parse_like(&crop.guide_show, v, || "cropOverlayShow must be one of auto, always, never".to_string())?;
             writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_show = show));
         }
+        // Up to the Golden Spiral's eight (#17672); a guide with fewer starts over when it shows.
+        let orientations = CropGuide::ALL.iter().map(|g| g.orientations()).max().unwrap_or(1);
         match uint_field(p, "cropOverlayOrientation")? {
-            Some(o) if o < 4 => writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_orientation = o as u8)),
-            Some(_) => return Err("cropOverlayOrientation must be 0, 1, 2 or 3".into()),
+            Some(o) if o < u64::from(orientations) => writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_orientation = o as u8)),
+            Some(_) => return Err(format!("cropOverlayOrientation must be 0 to {}", orientations - 1)),
             None => {}
         }
         // The Crop tool's Fill (#3823): "background" (Background (default), or Transparent
@@ -708,6 +763,12 @@ impl CropSet {
                 return Err("cropFill must be \"background\" or \"contentAware\"".into());
             }
             let fill = parse_like(&crop.fill, v, || "cropFill must be \"background\" or \"contentAware\"".to_string())?;
+            // Greyed in the bar for the active layer (#17686): refused here too, with the bar's reason.
+            if fill == craft::draw::ui::crop::CropFill::ContentAware
+                && let Some(reason) = crate::crop_ui::content_aware_unavailable(app)
+            {
+                return Err(reason);
+            }
             writes.push(Box::new(move |app| app.ui.tool_options.crop.fill = fill));
         }
         // The Crop tool's gear menu: Show Cropped Area and the shield (#1919).
@@ -799,7 +860,9 @@ impl PanelSet {
         writes.extend(preset_browsers_param(app, p)?);
         // The toolbar's width in tool columns: its dock column's steps, from one to the cells of its grid.
         if let Some(columns) = uint_field(p, "toolbarColumns")? {
-            let most = crate::panels::toolbar::cells(app);
+            // With the "…" slot hidden and every tool in the extras the grid has no cell of its own
+            // (#14622); one column is still a width the channel can set.
+            let most = crate::panels::toolbar::cells(app).max(1);
             let steps = u16::try_from(columns).ok().filter(|steps| (1..=most).contains(&usize::from(*steps)));
             let steps = steps.ok_or_else(|| format!("toolbarColumns must be 1 to {most}"))?;
             writes.push(Box::new(move |app| {
@@ -992,7 +1055,7 @@ impl ViewSet {
         }
         if let Some(z) = self.zoom {
             let size = app.session.documents().get(i).map_or(Size::ZERO, |st| Size::new(f64::from(st.doc.size.width), f64::from(st.doc.size.height)));
-            app.ui.views[i].zoom = craft::behavior::canvas::ZoomLadder::clamp(z, size) as f32;
+            app.ui.views[i].zoom = craft::behavior::canvas::ZoomScheme::PHOTOSHOP.clamp(z, size) as f32;
             app.ui.views[i].clear_pending();
         }
         if let Some(c) = self.center {
@@ -1141,6 +1204,105 @@ fn brush_size_param(p: &Value) -> std::result::Result<Option<f64>, String> {
     Ok(Some(size))
 }
 
+// -- the Selection Brush's options bar (#16848) --
+
+/// `selectionBrush`: any of `mode` (`add`, `subtract`), `opacity` (1-100), `size` (1-5000 px),
+/// `hardness` (0-100 %) and `overlayColor` (an Overlay Option colour id such as `magenta`), the
+/// controls of the tool's options bar. Subtract needs a selection, as the
+/// bar's greyed button does. Opacity, Size and Hardness are the tool's own brush, set also while
+/// another tool is active; numbers are whole, as the bar's fields hold them.
+struct SelectionBrushSet {
+    subtract: Option<bool>,
+    opacity: Option<f32>,
+    size: Option<f32>,
+    hardness: Option<f32>,
+    overlay: Option<crate::state::SelectionOverlayColor>,
+}
+
+impl SelectionBrushSet {
+    const FIELDS: [&'static str; 5] = ["mode", "opacity", "size", "hardness", "overlayColor"];
+
+    fn parse(app: &PhotocraftApp, p: &Value) -> std::result::Result<Option<Self>, String> {
+        let Some(v) = p.get("selectionBrush") else { return Ok(None) };
+        let o = v.as_object().ok_or_else(|| "selectionBrush must be an object of mode, opacity, size, hardness and overlayColor".to_string())?;
+        if let Some(key) = o.keys().find(|k| !Self::FIELDS.contains(&k.as_str())) {
+            return Err(format!("unknown selectionBrush field `{key}` (fields: {})", Self::FIELDS.join(", ")));
+        }
+        let subtract = match o.get("mode").map(Value::as_str) {
+            None => None,
+            Some(Some("add")) => Some(false),
+            Some(Some("subtract")) => Some(true),
+            Some(_) => return Err("selectionBrush.mode must be \"add\" or \"subtract\"".into()),
+        };
+        if subtract == Some(true) && !crate::tool_feedback::has_selection(app) {
+            return Err("selectionBrush.mode \"subtract\" needs a selection; without one the options bar's Subtract is greyed".into());
+        }
+        let number = |key: &str, range: std::ops::RangeInclusive<f64>| -> std::result::Result<Option<f32>, String> {
+            let Some(v) = o.get(key) else { return Ok(None) };
+            v.as_f64()
+                .filter(|n| range.contains(n))
+                .map(|n| Some(n.round() as f32))
+                .ok_or_else(|| format!("selectionBrush.{key} must be a number from {} to {}", range.start(), range.end()))
+        };
+        use crate::state::SelectionOverlayColor;
+        let overlay = match o.get("overlayColor") {
+            None => None,
+            Some(v) => Some(SelectionOverlayColor::ALL.into_iter().find(|c| v.as_str() == Some(c.id())).ok_or_else(|| {
+                let ids: Vec<&str> = SelectionOverlayColor::ALL.iter().map(|c| c.id()).collect();
+                format!("selectionBrush.overlayColor must be one of {}", ids.join(", "))
+            })?),
+        };
+        Ok(Some(Self {
+            subtract,
+            opacity: number("opacity", 1.0..=100.0)?,
+            size: number("size", 1.0..=5000.0)?,
+            hardness: number("hardness", 0.0..=100.0)?,
+            overlay,
+        }))
+    }
+
+    fn apply(&self, app: &mut PhotocraftApp) -> std::result::Result<(), String> {
+        if let Some(subtract) = self.subtract {
+            app.ui.tool_options.selection_brush_subtract = subtract;
+        }
+        if let Some(overlay) = self.overlay {
+            app.ui.tool_options.selection_brush_overlay = overlay;
+        }
+        let set = |b: &mut photocraft_engine::BrushSettings| {
+            if let Some(size) = self.size {
+                b.size = size;
+            }
+            if let Some(hardness) = self.hardness {
+                b.hardness = hardness / 100.0;
+            }
+            if let Some(opacity) = self.opacity {
+                b.opacity = opacity / 100.0;
+            }
+        };
+        if self.size.is_none() && self.hardness.is_none() && self.opacity.is_none() {
+            return Ok(());
+        }
+        // The live brush is the Selection Brush's: edit it as the bar does, one journaled command.
+        if app.ui.brush_tool == Tool::SelectionBrush {
+            let before = (*app.session.tools.brush).clone();
+            let mut after = before.clone();
+            set(&mut after);
+            crate::brush_panel::commit_keyed(app, &before, &after, None);
+            return Ok(());
+        }
+        // Another tool's brush is live: the Selection Brush's own waits in `tool_brushes`.
+        let current = (*app.session.tools.brush).clone();
+        let brushes = &mut app.ui.tool_brushes;
+        if !brushes.iter().any(|(t, _)| *t == Tool::SelectionBrush) {
+            brushes.push((Tool::SelectionBrush, crate::paint_mouse::fresh_brush(Tool::SelectionBrush, &current)));
+        }
+        if let Some((_, brush)) = brushes.iter_mut().find(|(t, _)| *t == Tool::SelectionBrush) {
+            set(brush);
+        }
+        Ok(())
+    }
+}
+
 // ---- dialogs ----
 
 /// Every `ui.dialog.*` method: `control::dialogs::method` resolves the hosted dialog by its id or `"top"`. The
@@ -1183,7 +1345,13 @@ enum PointerKind {
     Down,
     Move,
     Up,
+    /// Rest at the event's document point without changing the button: holds and timed tools (Zoom's
+    /// press-and-hold) advance for `wait` seconds of wall time.
+    Wait,
 }
+
+/// Seconds an event's `wait` may rest; matches the framework synthetic move's rest ceiling.
+const POINTER_WAIT_MAX: f64 = 10.0;
 
 /// One validated `ui.pointer` event: document point, pressure, and the simulated pen's tilt and rotation in degrees.
 struct PointerStep {
@@ -1193,6 +1361,8 @@ struct PointerStep {
     pressure: f32,
     tilt: [f32; 2],
     rotation: f32,
+    /// Seconds the pointer rests at this point after the event (or as the whole `wait` event).
+    wait: f64,
 }
 
 struct ParsedPointer {
@@ -1207,7 +1377,11 @@ struct ParsedPointer {
 /// its next pass and the reply does not wait for that. The tool host families own every interception (dialog
 /// pickers, Color Range, the preview locator, context menus, Move transform controls). The host takes the
 /// whole queue on its next pass; a held Space is queued with the events (`hold`, then `let_go`), so it is down for
-/// exactly the events between them.
+/// exactly the events between them. An event's `wait` (or a `kind: "wait"` event) rests the pointer at that
+/// document point for that many seconds so timed tools (Zoom press-and-hold) advance while the button stays down.
+///
+/// The exception: with a Color Picker as the top dialog its press and drag steps sample at the request, here, so the
+/// events never reach the window's input, where the dialog's own controls would take them (#16747).
 fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     // Every field and event is validated before the first event is queued, so a rejected call
     // changes nothing (#2449).
@@ -1244,6 +1418,36 @@ fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     }) {
         return err(format!("events[{i}] is too far off the canvas: the point must be finite"));
     }
+    // #16747: with a Color Picker as the top dialog, whose canvas eyedropper it arms as top, a primary
+    // `down` and the `move`s of its drag sample the composite at their document points into the picker's
+    // new colour - the same pick a press on the canvas runs through the dialog tool - and the tool
+    // underneath is not driven. Nothing is queued for the window either: the dialog's modal layer sits
+    // over the canvas, so the picker's own controls would take the synthetic events as clicks. A gesture
+    // the canvas is already running keeps its tool to its release (the picker's pick begins at the next press).
+    if button == PointerButton::Primary
+        && !ToolHost::in_gesture(ctx, canvas)
+        && crate::dialogs::canvas_input::armed(app) == Some(crate::dialogs::canvas_input::DialogPick::Color)
+    {
+        let mut held = false;
+        for step in &parsed.events {
+            match step.kind {
+                PointerKind::Down => {
+                    held = true;
+                    crate::dialogs::canvas_input::pick_color(app, [step.x, step.y]);
+                }
+                PointerKind::Move if held => {
+                    crate::dialogs::canvas_input::pick_color(app, [step.x, step.y]);
+                }
+                // A release ends the gesture without sampling (as the dialog tool's release does), and a
+                // move before any press is a hover: the picker's pipette samples neither. A wait rests
+                // without sampling.
+                PointerKind::Up => held = false,
+                PointerKind::Move | PointerKind::Wait => {}
+            }
+        }
+        ctx.request_repaint();
+        return ok(json!({"status": app.ui.status}));
+    }
     let mods = tool_mods(modifiers_from(&parsed.modifiers));
     // Space held: the Crop tool moves the frame being drawn, a marquee, lasso or shape being drawn moves
     // instead of growing. Like a modifier flag, it may be top-level or grouped under "modifiers"; it is a held key
@@ -1252,8 +1456,23 @@ fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     if space {
         ToolHost::inject(ctx, canvas, ToolInput::hold(Key::Space));
     }
+    // The pen's reading a rest keeps: the last press or move's, so a held pressure-sensitive tool goes on as pressed.
+    let mut pen = None;
     for step in &parsed.events {
-        ToolHost::inject(ctx, canvas, tool_input(&view, step, button, mods));
+        match step.kind {
+            PointerKind::Wait => {
+                ToolHost::inject(ctx, canvas, rest_input(&view, step, pen.unwrap_or_else(|| pen_sample(step)), mods));
+            }
+            _ => {
+                if matches!(step.kind, PointerKind::Down | PointerKind::Move) {
+                    pen = Some(pen_sample(step));
+                }
+                ToolHost::inject(ctx, canvas, tool_input(&view, step, button, mods));
+                if step.wait > 0.0 {
+                    ToolHost::inject(ctx, canvas, rest_input(&view, step, pen.unwrap_or_else(|| pen_sample(step)), mods));
+                }
+            }
+        }
     }
     if space {
         ToolHost::inject(ctx, canvas, ToolInput::let_go(Key::Space));
@@ -1270,14 +1489,28 @@ fn tool_mods(m: egui::Modifiers) -> Mods {
 /// The tool host's input for one step: the document point on the canvas's screen, with the pen's reading.
 fn tool_input(view: &CanvasView, step: &PointerStep, button: PointerButton, mods: Mods) -> ToolInput {
     let at = view.to_screen(Point::new(step.x, step.y));
-    let mut sample = PointerSample::new(step.pressure);
-    sample.tilt = step.tilt.map(f32::to_radians);
-    sample.rotation = step.rotation.to_radians();
+    let sample = pen_sample(step);
     match step.kind {
         PointerKind::Down => ToolInput::down(button, at).mods(mods).sample(sample),
         PointerKind::Move => ToolInput::moved(at).mods(mods).sample(sample),
         PointerKind::Up => ToolInput::up(at).mods(mods),
+        PointerKind::Wait => rest_input(view, step, sample, mods),
     }
+}
+
+/// The simulated pen's reading of one step: pressure, and tilt and rotation in radians.
+fn pen_sample(step: &PointerStep) -> PointerSample {
+    let mut sample = PointerSample::new(step.pressure);
+    sample.tilt = step.tilt.map(f32::to_radians);
+    sample.rotation = step.rotation.to_radians();
+    sample
+}
+
+/// A resting move at the step's document point with the pen's reading `pen`: the button state from earlier downs
+/// stays held, and a pressure-sensitive tool repeats at the pressure it was pressed with.
+fn rest_input(view: &CanvasView, step: &PointerStep, pen: PointerSample, mods: Mods) -> ToolInput {
+    let at = view.to_screen(Point::new(step.x, step.y));
+    ToolInput::moved(at).mods(mods).sample(pen).rest(step.wait)
 }
 
 fn parse_pointer(p: &Value) -> std::result::Result<ParsedPointer, String> {
@@ -1298,19 +1531,21 @@ fn parse_pointer(p: &Value) -> std::result::Result<ParsedPointer, String> {
 
 fn parse_pointer_event(i: usize, e: &Value) -> std::result::Result<PointerStep, String> {
     let name = format!("events[{i}]");
-    let e = input_object(e, Some(&name), &["kind", "x", "y", "pressure", "tiltX", "tiltY", "rotation"])?;
+    let e = input_object(e, Some(&name), &["kind", "x", "y", "pressure", "tiltX", "tiltY", "rotation", "wait"])?;
     let num = |k: &str, range| input_number(&e, k, &format!("{name}.{k}"), range);
     let (x, y) = (num("x", None)?.unwrap_or(0.0), num("y", None)?.unwrap_or(0.0));
     let pressure = num("pressure", Some((0.0, 1.0)))?.unwrap_or(1.0) as f32;
-    let kind = match input_choice(&e, "kind", &format!("{name}.kind"), &["down", "move", "up"])?.unwrap_or("move") {
+    let kind = match input_choice(&e, "kind", &format!("{name}.kind"), &["down", "move", "up", "wait"])?.unwrap_or("move") {
         "down" => PointerKind::Down,
         "up" => PointerKind::Up,
+        "wait" => PointerKind::Wait,
         _ => PointerKind::Move,
     };
     let degrees = |k: &str, range| num(k, Some(range)).map(|v| v.map_or(0.0, |v| v as f32));
     let tilt = [degrees("tiltX", (-90.0, 90.0))?, degrees("tiltY", (-90.0, 90.0))?];
     let rotation = degrees("rotation", (0.0, 360.0))?;
-    Ok(PointerStep { kind, x, y, pressure, tilt, rotation })
+    let wait = num("wait", Some((0.0, POINTER_WAIT_MAX)))?.unwrap_or(0.0);
+    Ok(PointerStep { kind, x, y, pressure, tilt, rotation, wait })
 }
 
 // ---- the application: open, save, quit ----

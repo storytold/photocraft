@@ -18,6 +18,47 @@ fn close(a: [f32; 4], b: [f32; 4]) -> bool {
 }
 
 #[test]
+fn partial_cmyk_fill_blends_native_inks_and_alpha() {
+    let inks = [0.6_f32, 0.4, 0.4, 1.0];
+    let initial = [0.1_f32, 0.2, 0.3, 0.0];
+    for depth in [8, 16, 32] {
+        for alpha in [0.0_f32, 0.5, 1.0] {
+            for preserve in [false, true] {
+                let mut s = crate::session();
+                s.execute("file.new", json!({"width": 4, "height": 4, "mode": "cmyk", "depth": depth, "background": "transparent"})).unwrap();
+                s.edit("seed", |doc, _| {
+                    let surf = doc.layers[0].surface_mut().unwrap();
+                    surf.write_pixel(1, 1, &[initial[0], initial[1], initial[2], initial[3], alpha]);
+                    let mut selection = Surface::new(photocraft_color::PixelFormat::GRAY8);
+                    selection.write_pixel(1, 1, &[0.5]);
+                    doc.selection = Some(selection);
+                    Ok(())
+                })
+                .unwrap();
+                let before = s.active().unwrap().doc.layers[0].surface().unwrap().read_region(Rect::new(1, 1, 2, 2));
+                s.execute(CMD, json!({"contents": "color", "color": [0.0, 0.0, 0.0], "colorCmyk": inks, "opacity": 50, "preserveTransparency": preserve}))
+                    .unwrap();
+                let got = s.active().unwrap().doc.layers[0].surface().unwrap().read_region(Rect::new(1, 1, 2, 2));
+                let coverage = (128.0_f32 / 255.0) * 0.5;
+                let out_alpha = coverage + before[4] * (1.0 - coverage);
+                let weight = if preserve { coverage } else { coverage / out_alpha };
+                let tolerance = if depth == 8 { 0.005 } else { 0.0001 };
+                for i in 0..4 {
+                    let expected = before[i] * (1.0 - weight) + inks[i] * weight;
+                    // Preserving fully transparent pixels leaves them untouched.
+                    if !preserve || before[4] > 0.0 {
+                        assert!((got[i] - expected).abs() < tolerance, "depth {depth}, alpha {alpha}, preserve {preserve}: {got:?}");
+                    }
+                }
+                assert!((got[4] - if preserve { before[4] } else { out_alpha }).abs() < tolerance);
+                assert!(s.undo());
+                assert_eq!(s.active().unwrap().doc.layers[0].surface().unwrap().read_region(Rect::new(1, 1, 2, 2)), before);
+            }
+        }
+    }
+}
+
+#[test]
 fn history_fill_reads_only_the_selection_inside_the_canvas() {
     let mut s = session();
     s.edit("selection", |doc, _| {
@@ -126,7 +167,7 @@ fn history_pattern_and_content_aware() {
     // History: back to state 1 (after the white fill).
     s.execute(CMD, json!({"contents": "history", "state": 1})).unwrap();
     assert_eq!(px(&s, 5, 5), [1.0; 4]);
-    // The default source is the oldest state: the empty layer.
+    // The default source is the open snapshot, the document as opened (the empty layer; #12845).
     s.execute(CMD, json!({"contents": "history"})).unwrap();
     assert_eq!(px(&s, 5, 5)[3], 0.0);
     assert!(s.execute(CMD, json!({"contents": "history", "state": 999})).is_err());
@@ -323,6 +364,59 @@ fn unselected_tiles_stay_shared() {
             assert_ne!(before.read_region(r), after.read_region(r), "{cmd} changed the selected corner {r:?}");
         }
         s.execute("select.deselect", json!({})).unwrap();
+    }
+}
+
+/// A surface of `fmt` whose every sample over `r` differs from its neighbours' (deterministic).
+fn noise(fmt: photocraft_color::PixelFormat, r: Rect, seed: u32) -> Surface {
+    let n = fmt.channels();
+    let mut px = Vec::with_capacity(r.width() as usize * r.height() as usize * n);
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            for c in 0..n as u32 {
+                let h = (x as u32).wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663) ^ (c + seed).wrapping_mul(83_492_791);
+                px.push((h % 1001) as f32 / 1000.0);
+            }
+        }
+    }
+    let mut s = Surface::new(fmt);
+    s.write_region(r, &px);
+    s
+}
+
+/// #9332: Fill › History reads the history state a tile at a time, with the same result as
+/// reading the whole selected area first, at each depth, through a soft selection, in a blend
+/// mode at part opacity.
+#[test]
+fn history_fill_per_tile_matches_the_area_buffer() {
+    for depth in [8, 16, 32] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 700, "height": 520, "depth": depth, "background": "white"})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let fmt = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().format();
+        s.edit("noise", |doc, _| {
+            *doc.layer_mut(id).unwrap().surface_mut().unwrap() = noise(fmt, Rect::new(0, 0, 700, 520), 4);
+            Ok(())
+        })
+        .unwrap();
+        let state = s.active().unwrap().history.past_len();
+        s.execute(CMD, json!({"color": "#c04020"})).unwrap();
+        s.execute("select.rect", json!({"x": 41, "y": 19, "width": 590, "height": 470, "ellipse": true, "feather": 12})).unwrap();
+        let st = s.active().unwrap();
+        let sel = st.doc.selection.clone().unwrap();
+        let area = sel.content_bounds().intersect(&st.doc.bounds());
+        let source = crate::history_source::paint_source(st, &json!({"state": state}), CMD).unwrap();
+        let mut px = vec![[0.0f32; 4]; area.width() as usize * area.height() as usize];
+        source.layer(id).unwrap().surface().unwrap().read_rgba_into(area, &mut px);
+        let mut expected = st.doc.layer(id).unwrap().surface().unwrap().clone();
+        let b = Blend { mode: BlendMode::Multiply, opacity: 0.6, keep_alpha: false, restore: true, threshold: false };
+        blend_into(&mut expected, area, &Source::Pixels(area, px), Some(&sel), b).unwrap();
+
+        s.execute(CMD, json!({"contents": "history", "state": state, "mode": "multiply", "opacity": 60})).unwrap();
+        let got = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().clone();
+        let all = Rect::new(0, 0, 700, 520);
+        assert_eq!(got.read_region(all), expected.read_region(all), "{depth}-bit");
     }
 }
 

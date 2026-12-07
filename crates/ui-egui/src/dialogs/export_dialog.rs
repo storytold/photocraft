@@ -21,6 +21,7 @@ use craft::ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
 use craft::ui::runtime::requests::PathKind;
 use photocraft_doc::{ColorMode, Document, LayerId};
 use serde_json::{Map, Value, json};
+use unicode_normalization::UnicodeNormalization;
 
 use photocraft_engine::export_preset_cmds::{DEFAULT_RESAMPLE, export_resample};
 
@@ -379,8 +380,7 @@ pub fn quick_export_layer_png(app: &mut PhotocraftApp, layer: LayerId) -> Result
     pick_and_export(app, f)
 }
 
-/// Export each selected layer separately, with one destination prompt for the batch.
-/// The chosen path names the first file; subsequent files have numbered sibling names.
+/// Export each selected layer or group to its own PNG, named after the source.
 pub fn quick_export_selected_layers_png(app: &mut PhotocraftApp) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let layers = st.selected_layers();
@@ -393,26 +393,54 @@ pub fn quick_export_selected_layers_png(app: &mut PhotocraftApp) -> Result<Value
     // Capture all sources before showing the dialog: changing selection or document while it
     // is open cannot change which layers get exported.
     let docs = exportable_layers(&st.doc, layers)?;
-    let suggested = format!("{}.png", export_name(&st.doc.name));
-    app.pick_export(&suggested, move |app, path| {
-        if !path.to_ascii_lowercase().ends_with(".png") {
-            return Err("Quick Export as PNG writes .png files".into());
-        }
-        let paths = batch_paths(&path, &docs);
-        let mut exported = Vec::new();
-        for (doc, path) in docs.iter().zip(paths) {
-            crate::app::ensure_memory_to_save(doc, &path)?;
-            let export = app.services.export.as_ref().ok_or("no exporter configured")?;
-            let (bytes, warnings) = export(doc, &path, &ExportSettings { xmp_all: false, ..Default::default() })?;
-            let write = app.services.write.as_mut().ok_or("no writer configured")?;
-            write(&path, &bytes)?;
-            crate::notices::io_warnings(app, &format!("Exported {}", crate::file_open::display_name(&path)), &warnings);
-            exported.push(json!({"path": path, "bytes": bytes.len(), "warnings": warnings}));
-        }
-        app.ui.status = format!("Exported {} PNG files", exported.len());
-        app.ui.status_error = false;
-        Ok(json!({"files": exported}))
+    if let [only] = docs.as_slice() {
+        let suggested = layer_export_suggestion(&only.name, "png");
+        return app.pick_export(&suggested, move |app, path| {
+            if !path.to_ascii_lowercase().ends_with(".png") {
+                return Err("Quick Export as PNG writes .png files".into());
+            }
+            write_quick_pngs(app, &docs, [path], false)
+        });
+    }
+    let names = layer_file_names(&docs, "png");
+    #[cfg(target_arch = "wasm32")]
+    return write_quick_pngs(app, &docs, names, false);
+    #[cfg(not(target_arch = "wasm32"))]
+    app.pick_export_folder(move |app, dir| {
+        let dir = std::path::Path::new(&dir);
+        // When a file already exists, a numbered alternative must also leave every other
+        // selected layer's name available. Resolve each path just before writing it so names
+        // the file system treats as aliases also get distinct destinations.
+        let reserved: std::collections::HashSet<_> = names.iter().flat_map(|name| export_name_keys(name)).collect();
+        let paths = names.iter().map(|name| {
+            let stem = name.strip_suffix(".png").unwrap_or(name);
+            unused_export_path(dir, stem, "png", |candidate| export_name_keys(candidate).iter().any(|key| reserved.contains(key)))
+                .to_string_lossy()
+                .into_owned()
+        });
+        write_quick_pngs(app, &docs, paths, true)
     })
+}
+
+fn write_quick_pngs(app: &mut PhotocraftApp, docs: &[Document], paths: impl IntoIterator<Item = String>, new_files_only: bool) -> Result<Value, String> {
+    let mut exported = Vec::new();
+    for (doc, path) in docs.iter().zip(paths) {
+        crate::app::ensure_memory_to_save(doc, &path)?;
+        let export = app.services.export.as_ref().ok_or("no exporter configured")?;
+        let (bytes, warnings) = export(doc, &path, &ExportSettings { xmp_all: false, ..Default::default() })?;
+        // A file may have appeared at a generated path while the encoder was running.
+        let write = if new_files_only {
+            app.services.write_new.as_mut().ok_or("no exclusive export writer configured")?
+        } else {
+            app.services.write.as_mut().ok_or("no writer configured")?
+        };
+        write(&path, &bytes)?;
+        crate::notices::io_warnings(app, &format!("Exported {}", crate::file_open::display_name(&path)), &warnings);
+        exported.push(json!({"path": path, "bytes": bytes.len(), "warnings": warnings}));
+    }
+    app.ui.status = format!("Exported {} PNG files", exported.len());
+    app.ui.status_error = false;
+    Ok(json!({"files": exported}))
 }
 
 /// The first 80 characters of `name`, each control character and each character a file name
@@ -435,6 +463,26 @@ fn layer_export_name(name: &str) -> String {
     if name.chars().all(|c| c.is_whitespace() || c == '.') { "layer".into() } else { name }
 }
 
+fn layer_export_suggestion(name: &str, ext: &str) -> String {
+    generated_export_name(&layer_export_name(&stem_of(name)), ext, None)
+}
+
+/// Leave room within a 255-byte filename component for the atomic writer's temporary suffix.
+const MAX_GENERATED_EXPORT_NAME_BYTES: usize = 200;
+
+fn generated_export_name(stem: &str, ext: &str, number: Option<u64>) -> String {
+    let suffix = number.map_or_else(String::new, |number| format!("-{number}"));
+    let limit = MAX_GENERATED_EXPORT_NAME_BYTES.saturating_sub(ext.len()).saturating_sub(1 + suffix.len());
+    let name_at = |limit| {
+        let stem = stem.get(..stem.floor_char_boundary(limit)).unwrap_or_default();
+        let stem = if stem.chars().all(|c| c.is_whitespace() || c == '.') { "layer" } else { stem };
+        photocraft_engine::file_cmds::portable_device_name(format!("{stem}{suffix}.{ext}"))
+    };
+    let name = name_at(limit);
+    // Truncation can expose a Windows device name. Its escape adds one byte.
+    if name.len() > MAX_GENERATED_EXPORT_NAME_BYTES { name_at(limit.saturating_sub(1)) } else { name }
+}
+
 /// The files a multi-layer export writes: the chosen path, then numbered siblings named after
 /// each layer, in the chosen path's format.
 fn batch_paths(path: &str, docs: &[Document]) -> Vec<String> {
@@ -448,25 +496,34 @@ fn batch_paths(path: &str, docs: &[Document]) -> Vec<String> {
             if i == 0 {
                 return path.to_string();
             }
-            let name = export_name(&doc.name);
-            let candidate = parent.join(format!("{stem}-{}-{name}.{ext}", i + 1));
+            let numbered = format!("{stem}-{}-{}", i + 1, export_name(&doc.name));
             // The first file's overwrite is handled by the Save dialog; never overwrite sibling
             // files silently on desktop. Downloads on the web are named by the browser.
             #[cfg(not(target_arch = "wasm32"))]
-            let candidate = {
-                let mut candidate = candidate;
-                let mut suffix = 1u64;
-                // A name any entry occupies is taken, a symlink (even a dangling one) included: the writer
-                // follows links, so one planted here would redirect the export.
-                while candidate.symlink_metadata().is_ok() {
-                    candidate = parent.join(format!("{stem}-{}-{name}-{suffix}.{ext}", i + 1));
-                    suffix = suffix.saturating_add(1);
-                }
-                candidate
-            };
+            let candidate = unused_export_path(parent, &numbered, ext, |_| false);
+            #[cfg(target_arch = "wasm32")]
+            let candidate = parent.join(format!("{numbered}.{ext}"));
             candidate.to_string_lossy().into_owned()
         })
         .collect()
+}
+
+/// Keep existing entries, including links (even dangling ones), when choosing an output path.
+#[cfg(not(target_arch = "wasm32"))]
+fn unused_export_path(dir: &std::path::Path, stem: &str, ext: &str, reserved: impl Fn(&str) -> bool) -> std::path::PathBuf {
+    let candidate = dir.join(generated_export_name(stem, ext, None));
+    if candidate.symlink_metadata().is_err() {
+        return candidate;
+    }
+    let mut suffix = 1u64;
+    loop {
+        let name = generated_export_name(stem, ext, Some(suffix));
+        let candidate = dir.join(&name);
+        if !reserved(&name) && candidate.symlink_metadata().is_err() {
+            return candidate;
+        }
+        suffix = suffix.saturating_add(1);
+    }
 }
 
 /// The document a dialog exports: the whole image, or one layer (`__layer`).
@@ -539,6 +596,15 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
         session.execute("layer.flattenImage", json!({})).map_err(|e| e.to_string())?;
     }
     session.active().map(|d| (*d.doc).clone()).ok_or_else(|| "export failed".into())
+}
+
+/// Materialize the source interpretation only on the copy handed to an encoder.
+fn export_for_encoding(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>, source_profile: &Profile) -> Result<Document, String> {
+    let mut out = export_document(doc, f, max_side, source_profile)?;
+    if settings(f).embed_icc && out.icc_profile.is_none() && matches!(out.mode, ColorMode::Rgb | ColorMode::Grayscale) {
+        out.icc_profile = Some(source_profile.to_bytes());
+    }
+    Ok(out)
 }
 
 /// The exported pixel size: each side scaled and rounded on its own, never below 1 px. The
@@ -630,7 +696,7 @@ fn settings(f: &Map<String, Value>) -> ExportSettings {
 /// The preview and size estimate share a single reduced document. Resizing every layer twice is
 /// especially expensive for layered PSDs, even when the canvas itself is small.
 fn preview_proxy(doc: &Document, f: &Map<String, Value>, source_profile: &Profile) -> Result<Document, String> {
-    export_document(doc, f, Some(if s_fmt(f) == "ico" { 256 } else { 512 }), source_profile)
+    export_for_encoding(doc, f, Some(if s_fmt(f) == "ico" { 256 } else { 512 }), source_profile)
 }
 
 fn scaled_estimate(bytes: usize, doc: &Document, proxy: &Document, f: &Map<String, Value>) -> u64 {
@@ -750,7 +816,7 @@ fn exact_estimate(doc: &Document, f: &Map<String, Value>, source_profile: &Profi
     if !px.is_finite() || px > EXACT_ESTIMATE_PX {
         return None;
     }
-    let full = export_document(doc, f, None, source_profile).ok()?;
+    let full = export_for_encoding(doc, f, None, source_profile).ok()?;
     let bytes = photocraft_io::export(&full, &format!("estimate.{}", s_fmt(f)), &settings(f).io_options()).ok()?.bytes;
     u64::try_from(bytes.len()).ok()
 }
@@ -1064,8 +1130,8 @@ fn export_to(app: &mut PhotocraftApp, f: &Map<String, Value>, path: &str) -> Res
 /// A layer's name may hold characters a file name can't (#14810): `a/b:c*?` suggests `a_b_c__`.
 fn pick_and_export(app: &mut PhotocraftApp, f: Map<String, Value>) -> Result<Value, String> {
     let doc = source_document(app, &f)?;
-    let stem = if f.contains_key("__layer") { layer_export_name(&stem_of(&doc.name)) } else { stem_of(&doc.name) };
-    let suggested = format!("{stem}.{}", s_fmt(&f));
+    let ext = s_fmt(&f);
+    let suggested = if f.contains_key("__layer") { layer_export_suggestion(&doc.name, &ext) } else { format!("{}.{ext}", stem_of(&doc.name)) };
     app.pick_export(&suggested, move |app, path| export_to(app, &f, &path))
 }
 
@@ -1129,7 +1195,8 @@ fn export_sizes(app: &mut PhotocraftApp, f: &Map<String, Value>, rows: &[ScaleRo
     let mut exported = Vec::new();
     for (row, name) in rows.iter().zip(&names) {
         let path = std::path::Path::new(dir).join(name).to_string_lossy().into_owned();
-        exported.push(write_export(app, &doc, &scaled_fields(f, row.size.factor()), &path, &source_profile)?);
+        // A file can appear after the batch check, including while we encode it.
+        exported.push(write_export_file(app, &doc, &scaled_fields(f, row.size.factor()), &path, &source_profile, !cfg!(target_arch = "wasm32"))?);
     }
     let template = "Exported {n} files";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("n", &exported.len().to_string())]);
@@ -1139,11 +1206,26 @@ fn export_sizes(app: &mut PhotocraftApp, f: &Map<String, Value>, rows: &[ScaleRo
 
 /// Exports `doc` to `path` with the dialog settings `f` (Export As, and its replayed action step).
 fn write_export(app: &mut PhotocraftApp, doc: &Document, f: &Map<String, Value>, path: &str, source_profile: &Profile) -> Result<Value, String> {
-    let out = export_document(doc, f, None, source_profile)?;
+    write_export_file(app, doc, f, path, source_profile, false)
+}
+
+fn write_export_file(
+    app: &mut PhotocraftApp,
+    doc: &Document,
+    f: &Map<String, Value>,
+    path: &str,
+    source_profile: &Profile,
+    new_file_only: bool,
+) -> Result<Value, String> {
+    let out = export_for_encoding(doc, f, None, source_profile)?;
     crate::app::ensure_memory_to_save(&out, path)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
     let (bytes, warnings) = export(&out, path, &settings(f))?;
-    let write = app.services.write.as_mut().ok_or("no writer configured")?;
+    let write = if new_file_only {
+        app.services.write_new.as_mut().ok_or("no exclusive export writer configured")?
+    } else {
+        app.services.write.as_mut().ok_or("no writer configured")?
+    };
     write(path, &bytes)?;
     let template = "Exported {path} ({size})";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path), ("size", &crate::sizing::human_bytes(bytes.len() as f64))]);
@@ -1176,7 +1258,7 @@ pub(crate) fn replay(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
 /// layers are skipped (#14806). With several files on the desktop `path` is the folder the dialog
 /// asked for, and each layer is written there as `<layer name>.<ext>`, replacing a file of that
 /// name (#14808). One file is written at `path`; the web downloads each file, the first under
-/// `path` and the others named as Quick Export names a selection's files.
+/// `path` and the others under numbered names derived from that filename and their layer names.
 fn export_layers(app: &mut PhotocraftApp, f: &Map<String, Value>, ids: &[LayerId], path: &str) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let source_profile = effective_source_profile(app, &st.doc);
@@ -1214,7 +1296,7 @@ fn write_layer_file(
     source_profile: &Profile,
     path: &str,
 ) -> Result<Value, String> {
-    let out = export_document(doc, f, None, source_profile)?;
+    let out = export_for_encoding(doc, f, None, source_profile)?;
     crate::app::ensure_memory_to_save(&out, path)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
     let (bytes, warnings) = export(&out, path, settings)?;
@@ -1230,7 +1312,13 @@ fn write_layer_file(
 /// can't hold becomes `_` (`a/b:c*?` → `a_b_c__`), spaces are kept.
 fn layer_file_stem(name: &str) -> String {
     let stem: String = name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
-    if stem.chars().all(|c| c.is_whitespace() || c == '.') { "layer".into() } else { stem }
+    if stem.chars().all(|c| c.is_whitespace() || c == '.') { "layer".into() } else { photocraft_engine::file_cmds::portable_device_name(stem) }
+}
+
+/// Compare names on case- and normalization-insensitive destinations without changing the output spelling.
+fn export_name_keys(name: &str) -> [String; 2] {
+    let normalized: String = name.nfc().collect();
+    [normalized.to_uppercase().nfc().collect(), normalized.to_lowercase().nfc().collect()]
 }
 
 /// The names several layers' files get, for `docs` in document order (bottom to top). Equal
@@ -1243,19 +1331,18 @@ fn layer_file_names(docs: &[Document], ext: &str) -> Vec<String> {
     // A name is taken when its upper-cased or its lower-cased form is: upper-casing joins `σ` and `ς`
     // (Windows folds that way), lower-casing joins `K` and the Kelvin sign `K` (which APFS treats as
     // one name). Neither folding alone catches both.
-    let taken = |used: &std::collections::HashSet<String>, name: &str| used.contains(&name.to_uppercase()) || used.contains(&name.to_lowercase());
+    let taken = |used: &std::collections::HashSet<String>, name: &str| export_name_keys(name).iter().any(|key| used.contains(key));
     let mut used = std::collections::HashSet::new();
     let mut names = vec![String::new(); docs.len()];
     for (i, doc) in docs.iter().enumerate().rev() {
         let stem = layer_file_stem(&doc.name);
-        let mut name = format!("{stem}.{ext}");
+        let mut name = generated_export_name(&stem, ext, None);
         let mut n = 1u64;
         while taken(&used, &name) {
-            name = format!("{stem}-{n}.{ext}");
+            name = generated_export_name(&stem, ext, Some(n));
             n = n.saturating_add(1);
         }
-        used.insert(name.to_uppercase());
-        used.insert(name.to_lowercase());
+        used.extend(export_name_keys(&name));
         names[i] = name;
     }
     names
@@ -1311,12 +1398,42 @@ fn quick_export(app: &mut PhotocraftApp, p: Value) -> Result<Value, String> {
     Ok(r)
 }
 
+/// Can Share work on this system? Windows only for now. Other systems: add them here
+/// (and in the `#[cfg(windows)]` call below).
+pub fn share_supported() -> bool {
+    cfg!(windows)
+}
+
+/// File › Share: Quick Export's JPEG at quality 90 into a temp folder, then the Windows share window.
+pub fn share(app: &mut PhotocraftApp) -> Result<Value, String> {
+    // Checked first, so no file is written and no "Exported" shows where no window opens.
+    if !share_supported() {
+        return Err("Share is only available on Windows for now".into());
+    }
+    let name = app.session.active().ok_or("no document")?.doc.name.to_string();
+    let stem = name.rsplit_once('.').map_or(name.as_str(), |(a, _)| a);
+    let stem: String = stem.chars().map(|c| if ['\\', '/', ':', '*', '?', '"', '<', '>', '|'].contains(&c) || c.is_control() { '_' } else { c }).collect();
+    let stem = if stem.trim().is_empty() { "photocraft".to_string() } else { stem };
+    // One folder per running app, so two windows never write the same file.
+    let dir = std::env::temp_dir().join("photocraft-share").join(std::process::id().to_string());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{stem}.jpg")).to_string_lossy().into_owned();
+    let r = app.run("file.export.share", json!({"path": path}))?;
+    #[cfg(windows)]
+    robius_share::ShareSheet::new().add_file(std::path::Path::new(&path)).share().map_err(|e| e.to_string())?;
+    let template = "Exported {path}";
+    app.ui.status = crate::i18n::fmt(tl!(template), &[("path", r["path"].as_str().unwrap_or_default())]);
+    Ok(r)
+}
+
 #[cfg(test)]
 mod preserve_details_tests;
 #[cfg(test)]
 mod srgb_default_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod working_profile_tests;
 
 #[cfg(test)]
 mod jpg_progressive_tests;

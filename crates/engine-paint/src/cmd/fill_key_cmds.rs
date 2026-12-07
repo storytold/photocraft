@@ -1,6 +1,7 @@
 //! Photoshop's fill keys (#249): ⌥⌫ fills the selection (or the whole layer) with the foreground
 //! colour, ⌘⌫ with the background colour, and with ⇧ added they preserve transparency. ⌘⌥⌫ fills
-//! from history: the History Brush's source state (the oldest state still held). Photoshop
+//! from history: the History Brush's source (by default its open snapshot, the document as
+//! opened; #12845). Photoshop
 //! has no menu item for them; here they are ordinary commands with default shortcuts, so they
 //! appear in Edit › Keyboard Shortcuts (Tools) and can be rebound, recorded and driven by agents.
 //!
@@ -83,7 +84,14 @@ fn fill(s: &mut Session, p: &Value, cmd: &str, background: bool, preserve: bool)
     }
     let c = if background { s.tools.background } else { s.tools.foreground };
     q.insert("color".into(), json!([c[0], c[1], c[2], 1.0]));
-    q.insert("preserveTransparency".into(), json!(preserve));
+    q.remove("colorCmyk");
+    let role = if background { 1 } else { 0 };
+    if let Some(inks) = s.tools.picked_role_cmyk(role) {
+        q.insert("colorCmyk".into(), json!(inks));
+    }
+    // The Quick Mask has no transparency to keep, and `edit.fill` refuses the option there (#17489).
+    let quick_mask = q.get("target").and_then(Value::as_str) == Some("quickMask");
+    q.insert("preserveTransparency".into(), json!(preserve && !quick_mask));
     let edit_fill = crate::commands::find("edit.fill").ok_or_else(|| EngineError::Other("Fill is unavailable".into()))?;
     (edit_fill.run)(s, &Value::Object(q))
 }
@@ -151,7 +159,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Fill from History",
             menu: &[],
             shortcut: Some("Cmd+Alt+Backspace"),
-            params: r##"{"state":n? (default: the History Brush's source, the oldest state still held),"layer":id?,"target":"pixels"|"mask"|"quickMask"|{"channel":i}?,"preserveTransparency":bool?}"##,
+            params: r##"{"state":n? (default: the History Brush's source, by default its open snapshot - the document as opened),"layer":id?,"target":"pixels"|"mask"|"quickMask"|{"channel":i}?,"preserveTransparency":bool?}"##,
             enabled: fill_enabled,
             run: fill_history,
             journal: true,
@@ -184,6 +192,48 @@ mod tests {
     }
 
     #[test]
+    fn cmyk_color_history_preserves_inks_and_role_ambiguity() {
+        let mut s = session();
+        let a = [0.25, 0.5, 0.75, 1.0];
+        let b = [0.75, 0.5, 0.25, 1.0];
+        let cyan = [1.0, 0.0, 0.0, 0.0];
+        let magenta = [0.0, 1.0, 0.0, 0.0];
+
+        s.execute(
+            "tools.setColors",
+            json!({
+                "foreground": a,
+                "foregroundCmyk": cyan
+            }),
+        )
+        .unwrap();
+
+        s.execute(
+            "tools.setColors",
+            json!({
+                "foreground": b
+            }),
+        )
+        .unwrap();
+
+        assert_eq!(s.tools.matching_cmyk([a[0], a[1], a[2]]), Some(cyan));
+
+        s.execute(
+            "tools.setColors",
+            json!({
+                "foreground": a,
+                "foregroundCmyk": cyan,
+                "background": a,
+                "backgroundCmyk": magenta
+            }),
+        )
+        .unwrap();
+
+        assert_eq!(s.tools.picked_role_cmyk(0), Some(cyan));
+        assert_eq!(s.tools.picked_role_cmyk(1), Some(magenta));
+        assert_eq!(s.tools.matching_cmyk([a[0], a[1], a[2]]), None);
+    }
+    #[test]
     fn foreground_fills_the_layer_without_a_selection() {
         let mut s = session();
         s.execute("edit.fillForeground", json!({})).unwrap();
@@ -215,7 +265,8 @@ mod tests {
         s.execute("edit.fillForeground", json!({})).unwrap();
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 6})).unwrap();
         s.execute("edit.fillHistory", json!({})).unwrap();
-        // The oldest state (the new, transparent layer) comes back inside the selection only.
+        // The open snapshot (the new, transparent document; #12845) comes back inside the
+        // selection only.
         assert_eq!(px(&s, 1, 1)[3], 0.0);
         assert_eq!(px(&s, 6, 1), [1.0, 0.0, 0.0, 1.0]);
         // A named state, and refused ones change nothing.
@@ -321,6 +372,44 @@ mod tests {
         assert!(got.iter().zip([1.0, 0.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 0.01), "{got:?}");
     }
 
+    #[test]
+    fn foreground_and_background_with_same_rgb_fill_distinct_native_cmyk_inks() {
+        for depth in [8, 16, 32] {
+            let mut s = crate::session();
+
+            s.execute("file.new", json!({"width": 4, "height": 4, "depth": depth})).unwrap();
+            s.execute("image.mode.cmyk", json!({})).unwrap();
+
+            let foreground = [0.0, 0.0, 0.0, 1.0];
+            let background = [0.5, 0.5, 0.5, 1.0];
+
+            s.execute(
+                "tools.setColors",
+                json!({
+                    "foreground": "#000000",
+                    "background": "#000000",
+                    "foregroundCmyk": foreground,
+                    "backgroundCmyk": background
+                }),
+            )
+            .unwrap();
+
+            for (command, expected) in [("edit.fillForeground", foreground), ("edit.fillBackground", background)] {
+                s.execute(command, json!({})).unwrap();
+                let got = inks(&s);
+                assert!(got.iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.01), "{command}: expected {expected:?}, got {got:?}");
+            }
+
+            // Swapping RGB colours must also swap their native ink separations.
+            s.execute("tools.swapColors", json!({})).unwrap();
+
+            for (command, expected) in [("edit.fillForeground", background), ("edit.fillBackground", foreground)] {
+                s.execute(command, json!({})).unwrap();
+                let got = inks(&s);
+                assert!(got.iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.01), "{command} after swap: expected {expected:?}, got {got:?}");
+            }
+        }
+    }
     #[test]
     fn malformed_cmyk_pick_is_an_error_not_a_panic() {
         let mut s = session();
