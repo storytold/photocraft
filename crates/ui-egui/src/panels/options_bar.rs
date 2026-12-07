@@ -314,7 +314,7 @@ fn art_history_entries(app: &PhotocraftApp) -> Vec<Entry<PaintMode>> {
     fill::mode_entries(Tool::ArtHistoryBrush, false, false)
         .into_iter()
         .map(|entry| match entry.value() {
-            Some(PaintMode::Blend(blend)) if greyed.contains(&blend) => entry.enabled(false),
+            Some(PaintMode::Blend(blend)) if greyed.contains(blend) => entry.enabled(false),
             _ => entry,
         })
         .collect()

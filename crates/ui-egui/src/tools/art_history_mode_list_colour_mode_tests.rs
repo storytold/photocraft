@@ -54,7 +54,7 @@ fn mode_combo(h: &H) -> Option<egui_kittest::Node<'_>> {
 
 /// The rows the measured table names, plus neighbours: the list is long, so these are the rows the
 /// rule speaks about and the ones it must leave alone.
-const ROWS: [&'static str; 9] = ["Normal", "Dissolve", "Darken", "Multiply", "Lighten", "Hue", "Saturation", "Color", "Luminosity"];
+const ROWS: [&str; 9] = ["Normal", "Dissolve", "Darken", "Multiply", "Lighten", "Hue", "Saturation", "Color", "Luminosity"];
 
 /// The open list's rows for `tool` in a document of `mode` and `depth`, with each row's label and
 /// whether the accessibility tree reports it disabled.
