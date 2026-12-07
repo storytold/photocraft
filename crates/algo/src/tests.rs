@@ -344,7 +344,7 @@ fn minimum_maximum_treat_cmyk_as_ink() {
         let mut s = Surface::new(PixelFormat::new(ColorMode::Cmyk, depth, true));
         s.fill_rect(R, &[0.0, 0.0, 0.0, 0.0, 1.0]);
         s.fill_rect(Rect::new(20, 0, 21, 30), &[1.0, 0.0, 0.0, 0.0, 1.0]);
-        s.write_pixel(5, 5, &[0.0, 0.0, 0.0, 0.0, 0.0]);
+        s.write_pixel(5, 5, &[1.0, 0.0, 0.0, 0.0, 0.0]);
         for preserve in [Preserve::Squareness, Preserve::Roundness] {
             let mx = run(&s, &FilterParams::Maximum { radius: 1.0, preserve });
             for x in 17..24 {
@@ -363,11 +363,15 @@ fn minimum_maximum_treat_cmyk_as_ink() {
             assert!((mx.pixel(20, 15)[0] - 0.5).abs() <= tol, "{depth:?} {preserve:?} Maximum half-fades the line: {:?}", mx.pixel(20, 15));
             assert!(mx.pixel(19, 15)[0].abs() <= tol, "{depth:?} {preserve:?} Maximum keeps paper: {:?}", mx.pixel(19, 15));
             assert!((mx.pixel(5, 5)[4] - 0.5).abs() <= tol, "{depth:?} {preserve:?} Maximum half-grows alpha");
+            // The fringe pixel was transparent ink (C 100 %) among opaque paper: the colour blends
+            // by alpha, so the half-opaque result keeps the opaque neighbours' paper, not C 50 %.
+            assert!(mx.pixel(5, 5)[0].abs() <= tol, "{depth:?} {preserve:?} Maximum fringe colour is the opaque paper: {:?}", mx.pixel(5, 5));
             let mn = run(&s, &FilterParams::Minimum { radius: 0.5, preserve });
             for (x, want) in [(18, 0.0), (19, 0.5), (20, 1.0), (21, 0.5), (22, 0.0)] {
                 assert!((mn.pixel(x, 15)[0] - want).abs() <= tol, "{depth:?} {preserve:?} Minimum C at x {x}: {:?}", mn.pixel(x, 15));
             }
             assert!((mn.pixel(6, 5)[4] - 0.5).abs() <= tol, "{depth:?} {preserve:?} Minimum half-shrinks alpha");
+            assert!(mn.pixel(6, 5)[0].abs() <= tol, "{depth:?} {preserve:?} Minimum fringe keeps the opaque paper colour: {:?}", mn.pixel(6, 5));
         }
     }
 }
