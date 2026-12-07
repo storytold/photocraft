@@ -8,7 +8,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::canvas::document_display::{CanvasHost, shown_camera};
+use crate::canvas::document_display::{CanvasHost, active_view, shown_camera};
 
 /// The app with a 200 × 100 document at 100 % and the Navigator shown, in 60 fps steps.
 fn whole_app(animated_zoom: bool) -> Harness<'static, Box<PhotocraftApp>> {
@@ -109,9 +109,13 @@ fn navigator_preview_press_freezes_an_easing_camera_before_dragging() {
     assert!(
         (0..30).any(|_| {
             h.run_steps(1);
-            (8.05..15.95).contains(&camera(&h).0)
+            let app = h.state();
+            let displayed = active_view(app).unwrap();
+            let ppp = app.canvas_ppp();
+            let stored = (displayed.zoom * f64::from(ppp)) as f32;
+            (8.05..15.95).contains(&camera(&h).0) && displayed.zoom != craft::behavior::CanvasView::points_per_unit(f64::from(stored), ppp)
         }),
-        "the zoom must be easing when the proxy is pressed"
+        "press the proxy at an intermediate zoom that changes when stored in View"
     );
 
     let (before_zoom, before_center) = camera(&h);
@@ -128,6 +132,7 @@ fn navigator_preview_press_freezes_an_easing_camera_before_dragging() {
     assert_eq!(held_center, press_center);
 
     let moved = start + vec2(20.0, 0.0);
+    assert!(preview.contains(moved), "the drag stays inside the Navigator preview");
     h.hover_at(moved);
     h.run_steps(2);
     let (dragged_zoom, dragged_center) = camera(&h);
