@@ -120,13 +120,20 @@ impl UndoLog {
     }
 
     /// Record the step an operation left: the tiles in `change`, read from the documents before
-    /// and after it. An empty change records nothing; recording clears the actor's redo stack, as
-    /// a new edit does in any editor.
+    /// and after it. A change with no tile deltas records no pixel step, but if it is nonempty it
+    /// still clears the actor's redo stack; only a fully empty change is a no-op. Recording tiles
+    /// also clears redo, as a new edit does in any editor.
     pub fn record(&mut self, actor: Actor, op: u64, before: &Document, change: &ChangeSet, after: &Document) -> Result<(), DiffError> {
         let mut addrs: Vec<TileAddr> = change.tiles.iter().map(TileDelta::addr).collect();
         addrs.sort_unstable();
         addrs.dedup();
         if addrs.is_empty() {
+            // A structural or surface-default change has no tile inverse yet, but it is still a
+            // new edit: it invalidates redo, as any edit does. Only an actually empty change is
+            // a no-op.
+            if !change.is_empty() {
+                self.actors.entry(actor).or_default().redo.clear();
+            }
             return Ok(());
         }
         let old = images(before, &addrs)?;

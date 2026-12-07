@@ -1,9 +1,11 @@
 //! Conformance cases for the first adapter increment: tile deltas and per-actor undo.
 
-use photocraft_collab_adapter::{Actor, ApplyError, ChangeSet, Part, TileAddr, TileDelta, UndoLog, UndoRefusal, apply, diff};
-use photocraft_color::{ColorMode, SampleType};
+use photocraft_collab_adapter::{
+    Actor, ApplyError, ChangeSet, Part, SurfaceAddr, TileAddr, TileDelta, TileImage, UndoLog, UndoRefusal, apply, diff, image_fingerprint,
+};
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerId, LayerMask};
-use photocraft_geom::{Rect, Size, TileCoord};
+use photocraft_geom::{Rect, Size, TILE_SIZE, TileCoord};
 
 fn document() -> Document {
     let mut doc = Document::new("collab", Size::new(600, 600), ColorMode::Rgb, SampleType::U8);
@@ -278,4 +280,69 @@ fn apply_refuses_a_missing_layer() {
     let mut target = document();
     target.layers.retain(|l| l.id != a);
     assert_eq!(apply(&mut target, &set), Err(ApplyError::NoLayer(a)));
+}
+
+/// The fingerprint names the format, not just its byte width: `Bitmap` and `Grayscale` are both
+/// one byte per pixel, and a consumer that trusts the documented contract must see the change.
+#[test]
+fn image_fingerprint_separates_formats_of_the_same_width() {
+    let bitmap = PixelFormat::new(ColorMode::Bitmap, SampleType::U8, false);
+    let gray = PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false);
+    assert_eq!(bitmap.bytes_per_pixel(), gray.bytes_per_pixel());
+
+    let image = |format: PixelFormat| TileImage {
+        format,
+        default: vec![0; format.bytes_per_pixel()],
+        bytes: vec![0; (TILE_SIZE as usize) * (TILE_SIZE as usize) * format.bytes_per_pixel()],
+    };
+    assert_ne!(image_fingerprint(&image(bitmap)), image_fingerprint(&image(gray)));
+    // Identical images keep producing the same fingerprint.
+    assert_eq!(image_fingerprint(&image(bitmap)), image_fingerprint(&image(bitmap)));
+}
+
+/// A reset-only (surface-default) change has no tile inverse yet, but it is still an edit: it
+/// clears redo. An actually empty change stays a no-op.
+#[test]
+fn a_reset_only_change_clears_redo_but_an_empty_one_does_not() {
+    let mut doc = document();
+    let a = layer(&doc, 0);
+    let actor = Actor(1);
+    let mut log = UndoLog::default();
+    let before = doc.clone();
+    paint(&mut doc, a, 10, 10, [1.0, 0.0, 0.0, 1.0]);
+    let change = diff(&before, &doc).unwrap();
+    log.record(actor, 1, &before, &change, &doc).unwrap();
+    log.undo(actor, &mut doc).unwrap();
+    assert!(log.history(actor).unwrap().can_redo());
+
+    log.record(actor, 2, &doc, &ChangeSet::default(), &doc).unwrap();
+    assert!(log.history(actor).unwrap().can_redo());
+
+    let reset = ChangeSet { resets: vec![SurfaceAddr { layer: a, part: Part::Pixels }], ..Default::default() };
+    log.record(actor, 3, &doc, &reset, &doc).unwrap();
+    assert!(!log.history(actor).unwrap().can_redo());
+}
+
+/// A delta is all-or-nothing: when a later tile cannot be applied, the first, valid tile must
+/// not stay changed on the caller's document.
+#[test]
+fn apply_leaves_the_document_untouched_when_a_later_tile_fails() {
+    let doc = document();
+    let a = layer(&doc, 0);
+    let before = doc.clone();
+    let mut after = doc.clone();
+    paint(&mut after, a, 10, 10, [1.0, 0.0, 0.0, 1.0]);
+    let set = diff(&before, &after).unwrap();
+
+    let ghost = LayerId(9_999);
+    let format = doc.pixel_format();
+    let mut broken = set.clone();
+    broken.tiles.push(TileDelta::Replace {
+        addr: TileAddr::new(ghost, Part::Pixels, TileCoord::new(0, 0)),
+        image: TileImage { format, default: vec![0; format.bytes_per_pixel()], bytes: vec![0; (TILE_SIZE as usize) * (TILE_SIZE as usize) * format.bytes_per_pixel()] },
+    });
+
+    let mut target = before.clone();
+    assert_eq!(apply(&mut target, &broken), Err(ApplyError::NoLayer(ghost)));
+    assert_eq!(target, before);
 }

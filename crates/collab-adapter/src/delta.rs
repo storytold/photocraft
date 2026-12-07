@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use photocraft_color::PixelFormat;
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, LayerContent, LayerId};
 use photocraft_geom::TileCoord;
-use photocraft_raster::Surface;
+use photocraft_raster::{AllocationError, Surface};
 
 use crate::ids::{Part, TileAddr};
 
@@ -114,6 +114,8 @@ pub enum ApplyError {
     Shape { addr: TileAddr },
     /// A patch index lies outside the tile.
     Pixel { addr: TileAddr },
+    /// The staged copy could not allocate the tile it needs. The document is unchanged.
+    Allocation { addr: TileAddr, error: String },
 }
 
 impl std::fmt::Display for ApplyError {
@@ -128,6 +130,9 @@ impl std::fmt::Display for ApplyError {
             }
             ApplyError::Shape { addr } => write!(f, "tile {}x{} of layer {}: wrong byte length", addr.coord.tx, addr.coord.ty, addr.layer.0),
             ApplyError::Pixel { addr } => write!(f, "tile {}x{} of layer {}: pixel index outside the tile", addr.coord.tx, addr.coord.ty, addr.layer.0),
+            ApplyError::Allocation { addr, error } => {
+                write!(f, "tile {}x{} of layer {}: cannot allocate the staged tile ({error})", addr.coord.tx, addr.coord.ty, addr.layer.0)
+            }
         }
     }
 }
@@ -157,11 +162,34 @@ pub fn fingerprint(bytes: &[u8]) -> u64 {
     bytes.iter().fold(OFFSET, |h, &b| (h ^ u64::from(b)).wrapping_mul(PRIME))
 }
 
-/// The fingerprint of a tile image: its format, its default pixel and its bytes.
+/// The fingerprint of a tile image: its format identity (mode, sample, alpha), its default pixel
+/// and its bytes. Two formats can share a byte width (`Bitmap` and `Grayscale` are both one byte
+/// per pixel), so the width alone does not name the format.
 pub fn image_fingerprint(image: &TileImage) -> u64 {
     let mut h = fingerprint(&(image.format.bytes_per_pixel() as u64).to_le_bytes());
+    h ^= fingerprint(&format_tag(image.format)).rotate_left(11);
     h ^= fingerprint(&image.default).rotate_left(17);
     h ^ fingerprint(&image.bytes)
+}
+
+/// Stable identity of a pixel format, encoded without relying on `Debug` or enum ordering.
+fn format_tag(format: PixelFormat) -> [u8; 3] {
+    let mode = match format.mode {
+        ColorMode::Bitmap => 0,
+        ColorMode::Grayscale => 1,
+        ColorMode::Indexed => 2,
+        ColorMode::Rgb => 3,
+        ColorMode::Cmyk => 4,
+        ColorMode::Lab => 5,
+        ColorMode::Multichannel => 6,
+        ColorMode::Duotone => 7,
+    };
+    let sample = match format.sample {
+        SampleType::U8 => 0,
+        SampleType::U16 => 1,
+        SampleType::F32 => 2,
+    };
+    [mode, sample, format.alpha as u8]
 }
 
 fn tile_len(bpp: usize) -> usize {
@@ -320,14 +348,45 @@ fn tile_patch(a: &Surface, b: &Surface, coord: TileCoord) -> Result<Option<TileP
 
 /// Apply a delta to a document: every patch touches only its own pixels, every replace its own
 /// tile, so an unrelated layer or tile is untouched.
+///
+/// The delta lands as a whole or not at all: writes go to a staged copy, and `doc` is replaced
+/// only after every tile succeeded. The raster API asks for exactly this on transactional
+/// updates, and it also keeps `undo`/`redo` from consuming a step whose tile failed to reload
+/// after an earlier tile was already written. COW tiles make the copy cheap.
 pub fn apply(doc: &mut Document, set: &ChangeSet) -> Result<(), ApplyError> {
+    let mut staged = doc.clone();
+    apply_in_place(&mut staged, set)?;
+    *doc = staged;
+    Ok(())
+}
+
+fn apply_in_place(doc: &mut Document, set: &ChangeSet) -> Result<(), ApplyError> {
+    // Preflight every delta before the first write: a bad index, a missing layer or a tile whose
+    // scratch copy cannot be reloaded must refuse the set while the document is still untouched.
     for delta in &set.tiles {
         match delta {
-            TileDelta::Patch { addr, patch } => apply_patch(doc, *addr, patch)?,
-            TileDelta::Replace { addr, image } => apply_image(doc, *addr, image)?,
+            TileDelta::Patch { addr, patch } => preflight_patch(doc, *addr, patch)?,
+            TileDelta::Replace { addr, image } => preflight_image(doc, *addr, image)?,
+        }
+    }
+    for delta in &set.tiles {
+        match delta {
+            TileDelta::Patch { addr, patch } => write_patch(doc, *addr, patch)?,
+            TileDelta::Replace { addr, image } => write_image(doc, *addr, image)?,
         }
     }
     Ok(())
+}
+
+fn part(doc: &Document, addr: SurfaceAddr) -> Result<&Surface, ApplyError> {
+    let layer = doc.layer(addr.layer).ok_or(ApplyError::NoLayer(addr.layer))?;
+    match addr.part {
+        Part::Pixels => match &layer.content {
+            LayerContent::Raster(surface) => Ok(surface),
+            _ => Err(ApplyError::NoPart(addr)),
+        },
+        Part::Mask => layer.mask.as_ref().map(|m| &m.surface).ok_or(ApplyError::NoPart(addr)),
+    }
 }
 
 fn part_mut(doc: &mut Document, addr: SurfaceAddr) -> Result<&mut Surface, ApplyError> {
@@ -338,35 +397,67 @@ fn part_mut(doc: &mut Document, addr: SurfaceAddr) -> Result<&mut Surface, Apply
     }
 }
 
-fn apply_patch(doc: &mut Document, addr: TileAddr, patch: &TilePatch) -> Result<(), ApplyError> {
+fn check_surface(surface: &Surface, addr: SurfaceAddr, format: PixelFormat, default: &[u8]) -> Result<(), ApplyError> {
+    if surface.format() != format {
+        return Err(ApplyError::Format { addr });
+    }
+    if surface.default_bytes() != default {
+        return Err(ApplyError::Default { addr });
+    }
+    Ok(())
+}
+
+/// Force the scratch reload now, not during a write: `bytes_mut` would otherwise fall back to a
+/// temporary zero buffer when the reload fails, and the write would disappear without an error.
+fn check_tile_readable(surface: &Surface, addr: TileAddr) -> Result<(), ApplyError> {
+    if let Some(tile) = surface.tile(addr.coord) {
+        tile.try_bytes().map_err(|error| ApplyError::Storage { addr, error })?;
+    }
+    Ok(())
+}
+
+fn preflight_patch(doc: &Document, addr: TileAddr, patch: &TilePatch) -> Result<(), ApplyError> {
     let bpp = patch.format.bytes_per_pixel();
     let surface_addr = SurfaceAddr { layer: addr.layer, part: addr.part };
-    let surface = part_mut(doc, surface_addr)?;
-    if surface.format() != patch.format {
-        return Err(ApplyError::Format { addr: surface_addr });
-    }
-    if surface.default_bytes() != patch.default.as_slice() {
-        return Err(ApplyError::Default { addr: surface_addr });
-    }
-    let len = tile_len(bpp);
-    if patch.pixels.len() != patch.indices.len() * bpp {
+    let surface = part(doc, surface_addr)?;
+    check_surface(surface, surface_addr, patch.format, &patch.default)?;
+    let expected = patch.indices.len().checked_mul(bpp).ok_or(ApplyError::Shape { addr })?;
+    if patch.pixels.len() != expected {
         return Err(ApplyError::Shape { addr });
     }
-    // Validate every index before the multiply and before touching the tile: on a 32-bit target
-    // `index * bpp` can wrap, and a bad index later in the list must not leave earlier pixels
-    // written.
-    let pixels = len / bpp;
+    // Validate every index before the multiply: on a 32-bit target `index * bpp` can wrap.
+    let pixels = tile_len(bpp) / bpp;
     if patch.indices.iter().any(|&index| index as usize >= pixels) {
         return Err(ApplyError::Pixel { addr });
     }
-    let tile = surface.tile_mut(addr.coord);
-    // `bytes_mut` falls back to a temporary zero buffer when the scratch copy cannot reload;
-    // writes land there and are lost. Refuse the patch instead, so the unnamed pixels stay.
-    if let Err(error) = tile.scratch_health() {
-        return Err(ApplyError::Storage { addr, error });
+    check_tile_readable(surface, addr)
+}
+
+fn preflight_image(doc: &Document, addr: TileAddr, image: &TileImage) -> Result<(), ApplyError> {
+    let surface_addr = SurfaceAddr { layer: addr.layer, part: addr.part };
+    let surface = part(doc, surface_addr)?;
+    check_surface(surface, surface_addr, image.format, &image.default)?;
+    if image.bytes.len() != tile_len(image.format.bytes_per_pixel()) {
+        return Err(ApplyError::Shape { addr });
     }
+    check_tile_readable(surface, addr)
+}
+
+fn allocation_error(addr: TileAddr, error: AllocationError) -> ApplyError {
+    match error {
+        AllocationError::ScratchRead(error) => ApplyError::Storage { addr, error },
+        other => ApplyError::Allocation { addr, error: other.to_string() },
+    }
+}
+
+fn write_patch(doc: &mut Document, addr: TileAddr, patch: &TilePatch) -> Result<(), ApplyError> {
+    let bpp = patch.format.bytes_per_pixel();
+    let surface = part_mut(doc, SurfaceAddr { layer: addr.layer, part: addr.part })?;
+    // `try_tile_mut` loads the tile before un-sharing or allocating it, so a failed scratch read
+    // is an error rather than a write into the placeholder buffer.
+    let tile = surface.try_tile_mut(addr.coord).map_err(|error| allocation_error(addr, error))?;
     let mut bytes = tile.bytes_mut();
-    if bytes.len() != len {
+    if bytes.len() != tile_len(bpp) {
         return Err(ApplyError::Shape { addr });
     }
     for (i, &index) in patch.indices.iter().enumerate() {
@@ -376,26 +467,12 @@ fn apply_patch(doc: &mut Document, addr: TileAddr, patch: &TilePatch) -> Result<
     Ok(())
 }
 
-fn apply_image(doc: &mut Document, addr: TileAddr, image: &TileImage) -> Result<(), ApplyError> {
-    let surface_addr = SurfaceAddr { layer: addr.layer, part: addr.part };
-    let surface = part_mut(doc, surface_addr)?;
-    if surface.format() != image.format {
-        return Err(ApplyError::Format { addr: surface_addr });
-    }
-    if surface.default_bytes() != image.default.as_slice() {
-        return Err(ApplyError::Default { addr: surface_addr });
-    }
-    if image.bytes.len() != tile_len(image.format.bytes_per_pixel()) {
-        return Err(ApplyError::Shape { addr });
-    }
-    let tile = surface.tile_mut(addr.coord);
-    // Same fallback as `apply_patch`: a scratch reload failure must not accept a write that
-    // lands in the temporary zero buffer and disappears.
-    if let Err(error) = tile.scratch_health() {
-        return Err(ApplyError::Storage { addr, error });
-    }
+fn write_image(doc: &mut Document, addr: TileAddr, image: &TileImage) -> Result<(), ApplyError> {
+    let bpp = image.format.bytes_per_pixel();
+    let surface = part_mut(doc, SurfaceAddr { layer: addr.layer, part: addr.part })?;
+    let tile = surface.try_tile_mut(addr.coord).map_err(|error| allocation_error(addr, error))?;
     let mut bytes = tile.bytes_mut();
-    if bytes.len() != image.bytes.len() {
+    if bytes.len() != tile_len(bpp) {
         return Err(ApplyError::Shape { addr });
     }
     bytes.copy_from_slice(&image.bytes);
