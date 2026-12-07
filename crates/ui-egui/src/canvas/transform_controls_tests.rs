@@ -1,4 +1,4 @@
-use super::transform_controls::{ControlsPress, begin_controls, frame, frame_layers};
+use super::transform_controls::{ControlsPress, begin_controls, box_start, frame, frame_layers};
 use super::*;
 use serde_json::json;
 
@@ -257,6 +257,26 @@ fn move_transform_controls_frame_the_selection() {
     assert_eq!(corners(app.ui.transform.as_ref().unwrap().session.rect()), [60.0, 80.0, 160.0, 200.0]);
 }
 
+/// A cropped document whose only layer is the Background: a selection on it gets the box, and a
+/// press on it opens Free Transform on the selected pixels, as in the reference application. With
+/// no selection the lone Background still shows none (#11101).
+#[test]
+fn move_transform_controls_frame_a_selection_on_the_lone_background() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.run("image.crop", json!({"x": 20, "y": 10, "width": 300, "height": 250})).unwrap();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    assert_eq!(frame(&app), None, "no selection: no box on the Background");
+    app.run("select.rect", json!({"x": 60, "y": 80, "width": 100, "height": 120})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.layers.len() == 1 && doc.is_background(doc.layers[0].id), "the Background is the only layer");
+    assert_eq!(corners(frame(&app).expect("the selection is framed")), [60.0, 80.0, 160.0, 200.0]);
+    let ctx = app.ctx().clone();
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started);
+    assert_eq!(corners(app.ui.transform.as_ref().unwrap().session.rect()), [60.0, 80.0, 160.0, 200.0]);
+}
+
 /// #2585: Free Transform on a position-locked layer is refused before the box opens, with
 /// Photoshop's alert, from ⌘T and from the Move tool's transform controls alike. It used to
 /// open, preview every drag and fail only at commit.
@@ -321,4 +341,33 @@ fn the_background_among_several_joins_the_frame_and_its_handles_refuse() {
     app.session.execute("layer.select", json!({"layer": b.0, "mode": "add"})).unwrap();
     assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started);
     assert_eq!(app.ui.transform.as_ref().unwrap().layers, [a.0, b.0]);
+}
+
+/// A smart object's box keeps referencing the object's own bounds: after a rotation the Move tool's
+/// controls (and the Free Transform their press starts) sit on the turned object, while a pixel
+/// layer's box stays the upright bounds.
+#[test]
+fn move_transform_controls_follow_a_rotated_smart_object() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 200, "height": 200, "background": "transparent"})).unwrap();
+    app.session.execute("select.rect", json!({"x": 40, "y": 40, "width": 50, "height": 40})).unwrap();
+    app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    let bounds = frame(&app).unwrap();
+    let (start, state) = box_start(&mut app, bounds);
+    assert_eq!((start, state.quad), (bounds, craft::behavior::geometry::quad::BoxState::from_rect(bounds).quad), "a pixel layer's box is upright");
+
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("edit.transform", json!({"rotate": 30})).unwrap();
+    app.sync_views();
+    let bounds = frame(&app).unwrap();
+    let (start, state) = box_start(&mut app, bounds);
+    assert!((state.quad[1].y - state.quad[0].y).abs() > 1e-3, "the top edge is turned with the object");
+    assert!(start != bounds, "the frame is the object's own bounds, not the upright ones");
+    let ctx = app.ctx().clone();
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started);
+    let t = app.ui.transform.as_ref().expect("the press starts Free Transform");
+    assert_eq!((t.session.rect(), t.session.quad()), (start, state.quad), "the session opens on the box the controls showed");
 }

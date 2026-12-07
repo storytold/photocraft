@@ -39,17 +39,17 @@ fn small_tip(c: &PaintedCursor) -> Option<f32> {
 #[test]
 fn a_round_brush_tip_under_three_points_shows_at_its_size_inside_the_arms() {
     let mut h = harness(Tool::Brush);
+    let mut last = 0.0;
     for size in [1.0f32, 2.0] {
-        // Normal Brush Tip draws where a dab of this hard tip reaches half coverage, at least the framework's dot.
-        let extent = photocraft_paint::half_coverage_radius(size / 2.0, 1.0).max(PaintedCursor::SMALL_TIP_DOT);
+        // Normal Brush Tip draws a hard tip's ring just inside its edge: within the tip, at least the framework's dot,
+        // and growing with the tip rather than held at a minimum.
         let c = cursor(&mut h, size);
         let at = small_tip(&c).unwrap_or_else(|| panic!("{size} px: a small tip, not {c:?}"));
-        assert!((at - extent).abs() < 0.01, "{size} px: the tip's own radius {extent}, not {at}");
+        assert!(at >= PaintedCursor::SMALL_TIP_DOT && at <= size / 2.0 + 0.01, "{size} px: the ring lies within the tip, not at {at}");
+        assert!(at > last, "{size} px: the ring grows with the tip ({last} before, {at} now)");
+        last = at;
     }
-    // The outline Normal Brush Tip draws is the half-coverage one: a 3 px hard tip's is just under 3 points across
-    // (a small tip still), a 4 px one's just under 4.
     for size in [4.0f32, 6.0] {
-        assert!(photocraft_paint::half_coverage_radius(size / 2.0, 1.0) >= PaintedCursor::SMALL_TIP / 2.0);
         let c = cursor(&mut h, size);
         assert!(matches!(c, PaintedCursor::Circle { .. }), "{size} px keeps the circle: {c:?}");
     }
@@ -70,8 +70,8 @@ fn a_pencil_square_under_three_points_gets_the_arms_and_a_larger_one_hides_the_p
 }
 
 #[test]
-fn caps_lock_and_precise_keep_the_crosshair_for_a_small_tip() {
+fn precise_keeps_the_precise_crosshair_for_a_small_tip() {
     let mut h = harness(Tool::Brush);
     h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": "precise"})).unwrap();
-    assert_eq!(cursor(&mut h, 2.0), PaintedCursor::Crosshair);
+    assert_eq!(cursor(&mut h, 2.0), PaintedCursor::PreciseCrosshair);
 }

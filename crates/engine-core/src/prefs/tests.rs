@@ -25,6 +25,75 @@ fn session() -> Session {
 }
 
 #[test]
+fn raw_sidecar_preference_writes_treat_scalar_and_object_updates_alike() {
+    for (ignore, legacy) in [
+        (json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true}), json!({"path": "rawDefaults.writeXmpSidecars", "value": true})),
+        (
+            json!({"path": "rawDefaults", "value": {"ignoreXmpSidecars": true, "writeXmpSidecars": true}}),
+            json!({"path": "rawDefaults", "value": {"writeXmpSidecars": true}}),
+        ),
+        (
+            json!({"path": "", "value": {"rawDefaults": {"ignoreXmpSidecars": true, "writeXmpSidecars": true}}}),
+            json!({"path": "", "value": {"rawDefaults": {"writeXmpSidecars": true}}}),
+        ),
+        (
+            json!({"path": "", "value": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.writeXmpSidecars": true}}),
+            json!({"path": "", "value": {"rawDefaults.writeXmpSidecars": true}}),
+        ),
+        (
+            json!({"values": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.writeXmpSidecars": true}}),
+            json!({"values": {"rawDefaults.writeXmpSidecars": true}}),
+        ),
+    ] {
+        let mut s = crate::session();
+        s.execute("prefs.set", ignore.clone()).unwrap();
+        let ignored = &s.prefs().raw_defaults;
+        assert!(!ignored.write_xmp_sidecars && ignored.ignore_xmp_sidecars, "{ignore}");
+
+        s.execute("prefs.set", legacy.clone()).unwrap();
+        let enabled = &s.prefs().raw_defaults;
+        assert!(enabled.write_xmp_sidecars && !enabled.ignore_xmp_sidecars, "{legacy}");
+    }
+
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    s.execute("prefs.set", json!({"path": "rawDefaults", "value": {"resolution": 240}})).unwrap();
+    assert!(s.prefs().raw_defaults.ignore_xmp_sidecars);
+
+    let bad = json!({"path": "rawDefaults.writeXmpSidecars", "value": true, "values": {"rawDefaults.ignoreXmpSidecars": "invalid"}});
+    assert!(s.execute("prefs.set", bad).is_err());
+    assert!(!s.prefs().raw_defaults.write_xmp_sidecars && s.prefs().raw_defaults.ignore_xmp_sidecars);
+
+    // In a mixed request the validated explicit Ignore value is the last one written.
+    let mixed = json!({
+        "path": "rawDefaults", "value": {"ignoreXmpSidecars": true, "writeXmpSidecars": true},
+        "values": {"rawDefaults.ignoreXmpSidecars": false},
+    });
+    s.execute("prefs.set", mixed).unwrap();
+    assert!(s.prefs().raw_defaults.write_xmp_sidecars && !s.prefs().raw_defaults.ignore_xmp_sidecars);
+
+    s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    let reply = s.execute("prefs.set", json!({"path": "rawDefaults", "value": {"writeXmpSidecars": false}})).unwrap();
+    assert_eq!(reply["rawDefaults"]["ignoreXmpSidecars"], json!(false));
+    assert!(!s.prefs().raw_defaults.write_xmp_sidecars && !s.prefs().raw_defaults.ignore_xmp_sidecars);
+}
+
+#[test]
+fn resetting_either_raw_sidecar_key_restores_the_default_choice() {
+    for path in ["rawDefaults.writeXmpSidecars", "rawDefaults.ignoreXmpSidecars"] {
+        let mut s = crate::session();
+        s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+        s.execute("prefs.set", json!({"path": "rawDefaults.resolution", "value": 240})).unwrap();
+        s.execute("prefs.reset", json!({"path": path})).unwrap();
+        let raw = &s.prefs().raw_defaults;
+        let defaults = RawDefaults::default();
+        assert_eq!(raw.write_xmp_sidecars, defaults.write_xmp_sidecars, "{path}");
+        assert_eq!(raw.ignore_xmp_sidecars, defaults.ignore_xmp_sidecars, "{path}");
+        assert_eq!(raw.resolution, 240);
+    }
+}
+
+#[test]
 fn defaults_match_photoshop() {
     let p = Preferences::default();
     assert_eq!(p.performance.history_states, 50);
@@ -767,16 +836,17 @@ fn ruler_units_round_to_their_own_decimal_places() {
 }
 
 /// #2259: arrow-key nudges bundle into one History state by default, within a pause long enough
-/// for a held key's auto-repeat delay; both are Tools preferences with a validated range.
+/// for a held key's auto-repeat delay and a few seconds between taps (#18141); both are Tools
+/// preferences with a validated range.
 #[test]
 fn nudge_bundling_preferences() {
     let p = Preferences::default();
     assert!(p.tools.bundle_nudges);
-    assert_eq!(p.tools.nudge_bundle_pause_ms, 1000);
+    assert_eq!(p.tools.nudge_bundle_pause_ms, 5000);
     // Preferences saved before these existed load with the defaults.
     let old: Preferences = serde_json::from_value(json!({"tools": {"showTooltips": false}})).unwrap();
     assert!(old.tools.bundle_nudges && !old.tools.show_tooltips);
-    assert_eq!(old.tools.nudge_bundle_pause_ms, 1000);
+    assert_eq!(old.tools.nudge_bundle_pause_ms, 5000);
 
     let mut s = session();
     assert_eq!(s.execute("prefs.get", json!({"path": "tools.bundleNudges"})).unwrap(), json!(true));
@@ -794,7 +864,7 @@ fn nudge_bundling_preferences() {
     assert_eq!(s.prefs().tools.nudge_bundle_pause_ms, 10_000, "a rejected value changes nothing");
     s.execute("prefs.reset", json!({"path": "tools"})).unwrap();
     assert!(s.prefs().tools.bundle_nudges);
-    assert_eq!(s.prefs().tools.nudge_bundle_pause_ms, 1000);
+    assert_eq!(s.prefs().tools.nudge_bundle_pause_ms, 5000);
 }
 
 /// #3665: Photoshop's second default keys (F2/F3/F4, Shift+F7, Cmd++) are a command's
@@ -1248,4 +1318,21 @@ fn a_saved_control_port_turns_the_agent_connection_on() {
     assert!(!load(r#"{"integrations":{"controlPort":70000}}"#).connect_agents, "not a usable port");
     assert!(!load(r#"{"integrations":{"controlPort":7878,"connectAgents":false}}"#).connect_agents, "an explicit choice wins");
     assert!(!load("{}").connect_agents, "off by default");
+}
+
+/// #17777: the Preset row tells workflow presets apart by name, so `prefs.set` refuses a list that repeats one, by any
+/// path, and keeps what was stored; distinct names are stored.
+#[test]
+fn workflow_presets_sharing_a_name_are_refused() {
+    let same = json!([{"name": "Same", "resolution": 72}, {"name": "Same", "resolution": 240}]);
+    let distinct = json!([{"name": "Web", "resolution": 72}, {"name": "Print", "resolution": 240}]);
+    for (path, value) in [("rawDefaults.workflowPresets", same.clone()), ("rawDefaults", json!({"workflowPresets": same}))] {
+        let mut prefs = Preferences::default();
+        let err = prefs.set(path, value).expect_err(path);
+        assert!(err.contains("Same"), "{path}: the error names the repeated preset: {err}");
+        assert!(prefs.raw_defaults.workflow_presets.is_empty(), "{path}: nothing is stored");
+    }
+    let mut prefs = Preferences::default();
+    prefs.set("rawDefaults.workflowPresets", distinct).unwrap();
+    assert_eq!(prefs.raw_defaults.workflow_presets.len(), 2);
 }

@@ -8,7 +8,8 @@
 //! ([`photocraft_algo::direct`], `registration`: auto falls back to it, or ask for it). Projections: Auto, Perspective
 //! (homography), Cylindrical and Spherical (rigid motion on the cylinder / sphere, focal length
 //! from the homographies or EXIF), Collage (similarity) and Reposition (translation). The
-//! reference stays put in the planar projections.
+//! reference stays put in the planar projections. Vignette Removal estimates one radial falloff
+//! from the layers' overlaps, as Photomerge does, and divides it out of every aligned layer.
 //!
 //! Auto-Blend gives each selected layer a mask so the composite shows, per pixel, the sharpest
 //! layer (Stack Images, for focus stacking) or one layer per region with seams routed where the
@@ -21,7 +22,7 @@
 //! from focus ([`photocraft_algo::dff`]): black = the bottom layer, white = the top, so that once
 //! on a layer mask it drives Lens Blur's depth map.
 
-use photocraft_algo::panorama::Layout;
+use photocraft_algo::panorama::{Layout, Placement};
 use photocraft_algo::pyramid;
 use photocraft_algo::transform::Interp;
 use photocraft_algo::warp::warp_mesh_gray;
@@ -31,7 +32,9 @@ use photocraft_raster::{Surface, to_rgba};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
-use crate::photo_cmds::{BlendOptions, NO_DETAIL, plane_matrix, register, register_direct, seam_blend, seam_order, warp_placed};
+use crate::photo_cmds::{
+    BlendOptions, NO_DETAIL, estimate_vignette, plane_matrix, register, register_direct, remove_vignette, seam_blend, seam_order, warp_placed,
+};
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -57,6 +60,24 @@ fn two_layers(s: &Session) -> std::result::Result<(), String> {
     if selected_pixel_layers(s).len() < 2 { Err("select two or more pixel layers in the Layers panel".into()) } else { Ok(()) }
 }
 
+/// Auto-Blend's message when a type layer or a smart object is among the selected layers (#14204).
+const BLEND_UNAVAILABLE: &str = "The command \"Auto-Blend Layers\" is not currently available.";
+
+/// Whether a type layer or a smart object is among the selected layers. Auto-Blend is unavailable
+/// then, instead of quietly blending only the pixel layers; shape, adjustment and group layers in
+/// the selection were not measured and keep today's behaviour.
+fn has_type_or_smart_object(s: &Session) -> bool {
+    let Some(st) = s.active() else { return false };
+    st.selected_layers().iter().any(|id| st.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Text(_) | LayerContent::Smart(_))))
+}
+
+fn blend_enabled(s: &Session) -> std::result::Result<(), String> {
+    if has_type_or_smart_object(s) {
+        return Err(BLEND_UNAVAILABLE.into());
+    }
+    two_layers(s)
+}
+
 fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.autoAlignLayers";
     let ids = selected_pixel_layers(s);
@@ -66,6 +87,12 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     let projection = p.get("projection").and_then(Value::as_str).unwrap_or("auto");
     let layout = Layout::parse(projection)
         .ok_or_else(|| bad(cmd, format!("unknown projection `{projection}` (auto|perspective|cylindrical|spherical|collage|reposition)")))?;
+    let vignette = match p.get("vignetteRemoval") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`vignetteRemoval` must be true or false"))?,
+    };
+    // The dialog greys and clears Vignette Removal under Collage and Reposition; a script's request is ignored there too.
+    let vignette = vignette && !matches!(layout, Layout::Collage | Layout::Reposition);
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
     let reference = match p.get("reference").and_then(Value::as_u64) {
@@ -112,7 +139,7 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(l) = moves.iter().find(|&&i| pinned(&doc, ids[i])).and_then(|&i| doc.layer(ids[i])) {
         return Err(EngineError::Other(format!("Auto-Align can't move the locked layer \"{}\"", l.name)));
     }
-    let warped: Vec<(LayerId, Surface, Option<Surface>)> = moves
+    let mut warped: Vec<(LayerId, Surface, Option<Surface>)> = moves
         .iter()
         .map(|&i| {
             let pl = al.placements[i].as_ref().ok_or_else(|| EngineError::Other("Auto-Align lost a layer's placement".into()))?;
@@ -132,6 +159,47 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
             Ok((ids[i], px, mask))
         })
         .collect::<Result<_>>()?;
+    // Vignette Removal (#14197): one falloff for all the aligned layers, from their overlaps, divided out of each. The
+    // reference of a planar layout stays put but is brightened too, unless a lock keeps its pixels.
+    let size = (area.width() as usize, area.height() as usize);
+    let still = (!moves.contains(&ref_idx)).then_some(ref_idx).and_then(|i| Some((i, al.placements[i].as_ref()?)));
+    let mut falloff = None;
+    let mut reference_px = None;
+    let mut warnings: Vec<String> = Vec::new();
+    if vignette {
+        // The reference keeps its own pixels, but its placement carries the lens distortion `k1` that Geometric
+        // Distortion may fit: the estimate reads it warped by that placement, as it reads the layers that moved, and its
+        // correction measures radii in its own pixels, with no distortion.
+        let still_warped = match still {
+            Some((i, pl)) if pl.k1 != 0.0 => {
+                let b = surfs[i].content_bounds();
+                Some(if b.is_empty() { surfs[i].clone() } else { warp_placed(surfs[i], b, (0.0, 0.0), pl, (0.0, 0.0), interp)? })
+            }
+            _ => None,
+        };
+        let mut layers: Vec<(&Surface, &Placement)> = warped.iter().zip(&moves).filter_map(|((_, px, _), &i)| Some((px, al.placements[i].as_ref()?))).collect();
+        layers.extend(still.map(|(i, pl)| (still_warped.as_ref().unwrap_or(surfs[i]), pl)));
+        let v = estimate_vignette(&layers, size)?;
+        if negligible(v) {
+            warnings.push(NO_VIGNETTE.to_owned());
+        } else {
+            for ((_, px, _), &i) in warped.iter_mut().zip(&moves) {
+                if let Some(pl) = al.placements[i].as_ref() {
+                    *px = remove_vignette(px, pl, size, v);
+                }
+            }
+            if let Some((i, pl)) = still {
+                let locks = doc.effective_locks(ids[i]);
+                if locks.all || locks.pixels {
+                    warnings
+                        .push(format!("Vignette Removal left the locked reference layer \"{}\" as it was", doc.layer(ids[i]).map_or("", |l| l.name.as_str())));
+                } else {
+                    reference_px = Some((ids[i], remove_vignette(surfs[i], &Placement { k1: 0.0, ..pl.clone() }, size, v)));
+                }
+            }
+        }
+        falloff = Some(v);
+    }
     s.edit("Auto-Align Layers", |doc, _| {
         for (id, px, mask) in &warped {
             // Photoshop turns the Background into a normal layer before moving it.
@@ -143,6 +211,12 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
             if let (Some(m), Some(ms)) = (&mut l.mask, mask) {
                 m.surface = ms.clone();
             }
+        }
+        // The reference doesn't move, so a Background stays the Background.
+        if let Some((id, px)) = &reference_px
+            && let Some(surf) = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.surface_mut()
+        {
+            *surf = px.clone();
         }
         Ok(())
     })?;
@@ -161,8 +235,17 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .collect();
     Ok(
-        json!({"reference": reference.0, "layout": al.layout.name(), "registration": used, "focal": al.focal, "rms": al.rms, "aligned": aligned, "failed": failed}),
+        json!({"reference": reference.0, "layout": al.layout.name(), "registration": used, "focal": al.focal, "rms": al.rms, "aligned": aligned, "failed": failed, "vignette": falloff, "warnings": warnings}),
     )
+}
+
+/// Auto-Align's warning when Vignette Removal was asked for but the layers' overlaps show no falloff to remove.
+const NO_VIGNETTE: &str = "Vignette Removal found no vignetting to remove: the layers' overlaps don't show any (layers that nearly coincide, as in a focus or exposure bracket, can't show it)";
+
+/// Whether the falloff `log V = a·r² + b·r⁴` changes no pixel by as much as 1% out to the corners (r² = 1): what the
+/// overlaps of layers that nearly coincide leave, where the estimate stays at its prior.
+fn negligible([a, b]: [f64; 2]) -> bool {
+    (0..=10).map(|i| f64::from(i) / 10.0).all(|r2| (a * r2 + b * r2 * r2).abs() < 0.01)
 }
 
 /// The most memory Auto-Blend's working buffers may take past the canvas: a bound independent
@@ -184,6 +267,9 @@ const BLEND_BUFFERS: &str = "Auto-Blend Layers";
 
 fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.autoBlendLayers";
+    if has_type_or_smart_object(s) {
+        return Err(EngineError::Other(BLEND_UNAVAILABLE.into()));
+    }
     let ids = selected_pixel_layers(s);
     if ids.len() < 2 {
         return Err(bad(cmd, "select two or more pixel layers"));
@@ -204,8 +290,18 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     if want_depth && method != "stack" {
         return Err(bad(cmd, "`depthMap` needs `method`: stack"));
     }
+    // Fill Transparent Areas (#14211): a wrong type is an error, not "off".
+    let fill_transparent = match p.get("contentAwareFill") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => return Err(bad(cmd, "`contentAwareFill` must be a boolean")),
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc: std::sync::Arc<Document> = st.doc.clone();
+    // Its merged layer stamps the visible selected layers: refuse before the blend changes anything.
+    if fill_transparent && !ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.visible)) {
+        return Err(EngineError::Other("the selected layers are all hidden".into()));
+    }
     let mut union = Rect::EMPTY;
     let mut content_px = 0u64;
     let px_of = |r: &Rect| u64::from(r.width()) * u64::from(r.height());
@@ -328,8 +424,14 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    // Stack Images leaves the bottom layer showing everywhere, under the sharp parts of the
+    // layers above (#14212). Measured with two layers, Seamless Tones off and no masks before;
+    // the other runs keep complementary masks. Within that case the mask is white whatever the
+    // layers hold (#16725): a soft or styled top, a group, effects or Advanced Blending on the
+    // bottom, or bottom pixels past the blended area, even where that changes the composite.
+    let reveal_bottom = method == "stack" && !seamless && ids.len() == 2 && ids.iter().all(|id| doc.layer(*id).is_some_and(|l| l.mask.is_none()));
     let (new_layer, depth_layer) = s.edit(label, |doc, active| {
-        for (id, wt) in ids.iter().zip(&weights) {
+        for (i, (id, wt)) in ids.iter().zip(&weights).enumerate() {
             if doc.is_background(*id) {
                 if keep_background {
                     continue;
@@ -337,9 +439,14 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
                 crate::extra_cmds::background_to_layer_for_mask(doc, *id);
             }
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
-            let mut mask = LayerMask::hide_all();
-            mask.surface.write_region(area, wt);
-            mask.surface.prune();
+            let mask = if reveal_bottom && i == 0 {
+                LayerMask::reveal_all()
+            } else {
+                let mut mask = LayerMask::hide_all();
+                mask.surface.write_region(area, wt);
+                mask.surface.prune();
+                mask
+            };
             l.mask = Some(mask);
         }
         let mut below = top;
@@ -368,12 +475,61 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         *active = Some(nid);
         Ok((Some(nid), depth_id))
     })?;
-    Ok(json!({"method": method, "layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "blended": new_layer.map(|l| l.0), "depth": depth_layer.map(|l| l.0)}))
+    let merged = if fill_transparent { Some(fill_transparent_areas(s, &ids)?) } else { None };
+    Ok(json!({
+        "method": method,
+        "layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(),
+        "blended": new_layer.map(|l| l.0),
+        "depth": depth_layer.map(|l| l.0),
+        "merged": merged.map(|l| l.0),
+    }))
+}
+
+/// Auto-Blend's Fill Transparent Areas (#14211), after the blend: a stamp of the blended layers
+/// (`<top layer> (merged)`, selected alone, history state "Stamp Layers"), a "Trim" state (the
+/// canvas never changes, so it changes nothing) and, where the merged layer has transparent
+/// pixels, "Load Selection" of them and a Content-Aware Fill with its defaults (state "Fill"),
+/// each its own undo step. These are the registered commands, so the fill is the one
+/// `edit.contentAwareFill` makes.
+fn fill_transparent_areas(s: &mut Session, ids: &[LayerId]) -> Result<LayerId> {
+    let layers: Vec<u64> = ids.iter().map(|id| id.0).collect();
+    s.execute("layer.select", json!({"layers": layers}))?;
+    let stamped = s.execute("layer.stampDown", json!({}))?;
+    let merged = stamped.get("layer").and_then(Value::as_u64).map(LayerId).ok_or_else(|| EngineError::Other("Stamp Layers made no layer".into()))?;
+    s.edit("Trim", |_, _| Ok(()))?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let bounds = st.doc.bounds();
+    let transparent = st.doc.layer(merged).and_then(Layer::surface).is_some_and(|surf| {
+        let fmt = surf.format();
+        // A pixel the layer does not hold is transparent, so a layer short of the canvas counts too.
+        let held = surf.content_bounds();
+        // Load Selection stores the coverage as 8 bits, so an alpha that rounds to 255 selects
+        // nothing; count only what the selection will hold, or the fill finds it empty.
+        held.intersect(&bounds) != bounds || surf.read_region(bounds).chunks(fmt.channels()).any(|px| to_rgba(&fmt, px)[3] < 1.0 - 0.5 / 255.0)
+    });
+    if transparent {
+        s.execute("select.loadSelection", json!({"channel": "transparency", "layer": merged.0, "invert": true}))?;
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        if st.doc.selection.as_ref().is_none_or(|m| m.content_bounds().is_empty()) {
+            return Ok(merged);
+        }
+        // The current state's id changes when the fill adds a state, even at `max_states`,
+        // where the oldest state drops out and the count of past states stays the same.
+        let current = |s: &Session| s.active().and_then(|st| st.history.row_id(st.history.past_len()));
+        let before = current(s);
+        s.execute("edit.contentAwareFill", json!({"layer": merged.0}))?;
+        if current(s) != before
+            && let Some(st) = s.active_mut()
+        {
+            st.history.set_current_label("Fill");
+        }
+    }
+    Ok(merged)
 }
 
 macro_rules! spec {
-    ($id:literal, $label:literal, $params:literal, $run:expr) => {
-        CommandSpec { id: $id, label: $label, menu: &["Edit"], shortcut: None, params: $params, enabled: two_layers, run: $run, journal: true }
+    ($id:literal, $label:literal, $params:literal, $enabled:expr, $run:expr) => {
+        CommandSpec { id: $id, label: $label, menu: &["Edit"], shortcut: None, params: $params, enabled: $enabled, run: $run, journal: true }
     };
 }
 
@@ -382,13 +538,15 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "edit.autoAlignLayers",
             "Auto-Align Layers…",
-            r##"{"projection":"auto|perspective|cylindrical|spherical|collage|reposition","reference":layer id?=the locked selected layer, else the bottom selected layer,"geometricCorrection":bool=false,"interpolation":"bicubic|bilinear|nearest","registration":"auto|features|intensity"}"##,
+            r##"{"projection":"auto|perspective|cylindrical|spherical|collage|reposition","reference":layer id?=the locked selected layer, else the bottom selected layer,"geometricCorrection":bool=false,"vignetteRemoval":bool=false (ignored with collage and reposition),"interpolation":"bicubic|bilinear|nearest","registration":"auto|features|intensity"}"##,
+            two_layers,
             auto_align
         ),
         spec!(
             "edit.autoBlendLayers",
             "Auto-Blend Layers…",
-            r##"{"method":"panorama|stack","seamlessTones":bool=true,"haloControl":0..8=2,"depthMap":bool=false}"##,
+            r##"{"method":"panorama|stack","seamlessTones":bool=true,"haloControl":0..8=2,"depthMap":bool=false,"contentAwareFill":bool=false (Fill Transparent Areas: adds a "<top layer> (merged)" stamp of the blended layers, selected alone, and fills its transparent pixels as edit.contentAwareFill does)}"##,
+            blend_enabled,
             auto_blend
         ),
     ]
@@ -399,3 +557,9 @@ mod tests;
 
 #[cfg(test)]
 mod auto_blend_background_tests;
+
+#[cfg(test)]
+mod auto_blend_stack_bottom_mask_tests;
+
+#[cfg(test)]
+mod auto_align_vignette_tests;
