@@ -72,3 +72,28 @@ fn the_layer_items_keep_their_state() {
     quick_mask(&mut app, true);
     assert_eq!(LAYER_ITEMS.map(|id| enabled(&app, id)), outside);
 }
+
+/// `ui.menu.invoke` answers `reply` for `id`.
+fn invoke(app: &mut PhotocraftApp, id: &str) -> serde_json::Value {
+    let ctx = app.ctx().clone();
+    let (req, _rx) = ControlRequest::new("ui.menu.invoke", json!({"id": id}));
+    let Reply::Done(reply) = handle(app, &ctx, &req) else { panic!("{id}: ui.menu.invoke answers at once") };
+    reply
+}
+
+#[test]
+fn invoking_them_in_quick_mask_is_refused_and_opens_nothing() {
+    let mut app = app();
+    quick_mask(&mut app, true);
+    for id in IMAGE_SELECTIONS {
+        let reply = invoke(&mut app, id);
+        assert_eq!(reply["ok"], false, "{id}: {reply}");
+        assert!(reply["error"].as_str().is_some_and(|e| e.contains("Quick Mask")), "{id}: the reason names Quick Mask: {reply}");
+        assert!(app.framework.dialogs.open_dialogs().is_empty(), "{id}: no dialog opens");
+    }
+    // Out of Quick Mask Color Range opens its dialog again.
+    quick_mask(&mut app, false);
+    let reply = invoke(&mut app, "select.colorRange");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(!app.framework.dialogs.open_dialogs().is_empty(), "Color Range opens its dialog");
+}
