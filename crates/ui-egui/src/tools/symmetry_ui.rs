@@ -75,11 +75,11 @@ fn preset(app: &PhotocraftApp) -> Option<PresetSymmetry> {
     app.session.active()?.symmetry.as_ref()?.preset()
 }
 
-/// Whether Transform Symmetry can open: a painting tool with a preset symmetry and nothing else editing.
+/// Whether Transform Symmetry can open: a painting tool with a symmetry (straight or a path) and nothing else editing.
 pub fn can_transform(app: &PhotocraftApp) -> bool {
     matches!(app.ui.tool, Tool::Brush | Tool::Pencil | Tool::Eraser)
         && !crate::canvas::tools::in_gesture(app)
-        && preset(app).is_some()
+        && app.session.active().is_some_and(|st| st.symmetry.is_some())
         && app.ui.transform.is_none()
         && app.ui.text_edit.is_none()
         && !app.dialog_open()
@@ -88,9 +88,51 @@ pub fn can_transform(app: &PhotocraftApp) -> bool {
         && crate::jobs_ui::job_in_view(app).is_none()
 }
 
-/// Opens Transform Symmetry on the active document's preset.
+/// The reference application's alert on the first stroke of a tool that paints without symmetry (#17385).
+pub(crate) const UNSUPPORTED_TOOL_ALERT: &str = "Symmetry and Pattern Preview are not supported with this tool. The symmetry path is hidden with unsupported tools. Pattern Preview mode does not perform wrap-around with unsupported tools.";
+/// Where that alert's "Don't show again" is kept, with the app's other dialog preferences.
+pub(crate) const UNSUPPORTED_TOOL_PREF: &str = "symmetry.unsupportedTool";
+
+/// Whether a stroke of `tool` warns that symmetry is not applied. Only the Mixer Brush was measured; the other tools
+/// that paint without symmetry stay silent.
+fn warns_unsupported(tool: Tool) -> bool {
+    tool == Tool::MixerBrush
+}
+
+/// The first stroke press of a tool that cannot paint with the active symmetry, once per session: opens
+/// [`UNSUPPORTED_TOOL_ALERT`] with OK and "Don't show again" and returns true, so that press paints nothing (the
+/// reference's first stroke shows no paint). Later presses, or a box ticked before, paint without symmetry and say
+/// nothing. An Alt press that loads the Mixer Brush is not a stroke. Reset All Warning Dialogs after a ticked box brings
+/// it back in the same session.
+pub(crate) fn unsupported_tool_alert(app: &mut PhotocraftApp, tool: Tool, mods: craft::keymap::Mods) -> bool {
+    if !warns_unsupported(tool)
+        || crate::canvas::cursor_policy::alt_loads_mixer(tool, mods)
+        || (app.ui.symmetry_unsupported_warned && !crate::dialogs::alerts::restored(app, UNSUPPORTED_TOOL_PREF))
+        || app.session.active().is_none_or(|st| st.symmetry.is_none())
+    {
+        return false;
+    }
+    app.ui.symmetry_unsupported_warned = true;
+    crate::dialogs::alerts::alert_once(app, tl!(UNSUPPORTED_TOOL_ALERT), UNSUPPORTED_TOOL_PREF).is_some()
+}
+
+/// Opens Transform Symmetry: the Free Transform box over the active document's symmetry, with the
+/// transform options bar; OK commits it as one Transform Path state (#17381).
 pub fn begin(app: &mut PhotocraftApp) -> Result<(), String> {
     if !can_transform(app) {
+        return Err("no painting symmetry available to transform".into());
+    }
+    crate::transform_tool::begin_symmetry(app)
+}
+
+/// Whether the open Free Transform box is Transform Symmetry's.
+pub fn in_box(app: &PhotocraftApp) -> bool {
+    app.ui.transform.as_ref().and_then(|t| t.path.as_ref()).is_some_and(|p| p.get("symmetry").is_some())
+}
+
+/// Opens the centre and rotation handles on the active document's straight symmetry, without the box.
+pub fn begin_handles(app: &mut PhotocraftApp) -> Result<(), String> {
+    if !can_transform(app) || preset(app).is_none() {
         return Err("no preset symmetry available to transform".into());
     }
     let original = preset(app).and_then(to_framework).ok_or("no preset symmetry")?;
@@ -100,9 +142,17 @@ pub fn begin(app: &mut PhotocraftApp) -> Result<(), String> {
     Ok(())
 }
 
-/// Stores the previewed symmetry as one command and closes the session.
+/// Whether the document or its symmetry changed under the open handles (an Image Size, a stroke,
+/// an Undo): their centre and turn were taken before it and would put an old symmetry back.
+fn outdated(app: &PhotocraftApp, t: &Transform) -> bool {
+    preset(app) != from_framework(t.session.original()) || app.session.active().is_none_or(|s| !Arc::ptr_eq(&s.doc, &t.source))
+}
+
+/// Stores the previewed symmetry as one command and closes the session. Handles the document or its
+/// symmetry changed under close without storing anything.
 pub fn commit(app: &mut PhotocraftApp) {
     if let Some(t) = app.ui.symmetry_transform.take()
+        && !outdated(app, &t)
         && let Some(p) = from_framework(t.session.preview())
     {
         let _ = app.run("paint.setSymmetry", json!({"mode": p.mode.id(), "center": p.center, "rotation": p.rotation}));
@@ -134,12 +184,16 @@ fn valid(app: &PhotocraftApp, t: &Transform) -> bool {
         && app.session.active().is_some_and(|s| Arc::ptr_eq(&s.doc, &t.source))
 }
 
-/// What the painting symmetry button and its menu show: the current symmetry, the paths it can follow and which
-/// commands are open.
+/// What the painting symmetry button and its menu show: the current symmetry, the paths it can follow (for the
+/// button's description), whether a path is targeted in the Paths panel, whether the axis is hidden and which commands
+/// are open.
 #[derive(Clone, Debug, PartialEq, craft::ui::contract::MemoProps)]
 pub(crate) struct MenuInput {
     current: SymmetryChoice,
     rows: Vec<SymmetryPathRow>,
+    targeted: bool,
+    last_used: bool,
+    hidden: bool,
     can_transform: bool,
     can_set: bool,
 }
@@ -169,25 +223,73 @@ pub(crate) fn menu_input(app: &PhotocraftApp, ui: &egui::Ui) -> MenuInput {
                 .collect()
         })
         .unwrap_or_default();
-    MenuInput { current, rows, can_transform: can_transform(app), can_set: crate::menus::is_enabled(app, "paint.setSymmetry") }
+    let targeted = targeted_path(app).is_some_and(|key| rows.iter().any(|row| row.key == key));
+    MenuInput {
+        current,
+        rows,
+        targeted,
+        last_used: crate::menus::is_enabled(app, "paint.symmetryLastUsed"),
+        hidden: axis_hidden(app),
+        can_transform: can_transform(app),
+        can_set: crate::menus::is_enabled(app, "paint.setSymmetry"),
+    }
+}
+
+/// The path targeted in the Paths panel, keyed as `paint.symmetryFromPath` names it ("work", "layer" or a saved
+/// path's name): what Selected Path makes the symmetry.
+fn targeted_path(app: &PhotocraftApp) -> Option<&str> {
+    app.ui.selected_path.as_deref()
+}
+
+/// Whether the canvas leaves the active document's symmetry axis out (Hide Symmetry).
+fn axis_hidden(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.symmetry_hidden)
 }
 
 /// The painting symmetry button and its menu over `input`, shown in the options bar of the painting tools. Returns
 /// what the menu picked; [`pick`] runs it.
 pub(crate) fn show_menu(input: &MenuInput, ui: &mut egui::Ui) -> Option<SymmetryCommand> {
     let words = Env::of(ui).words::<SymmetryWords>();
-    SymmetryMenu::new(words.group.clone(), &input.current).paths(&input.rows).can_transform(input.can_transform).can_set(input.can_set).show(ui).command
+    // The reference layout: no marks, Last Used after Off, one Selected Path entry in place of a row per path, Hide
+    // Symmetry last (#17378, #17379, #17380).
+    SymmetryMenu::new(words.group.clone(), &input.current)
+        .paths(&input.rows)
+        .selection_marks(false)
+        .last_used(input.last_used)
+        .selected_path(input.targeted)
+        .hidden(input.hidden)
+        .can_transform(input.can_transform)
+        .can_set(input.can_set)
+        .show(ui)
+        .command
 }
 
 /// Runs what the menu picked. The one place a symmetry command is mapped to the app's commands.
 pub(crate) fn pick(app: &mut PhotocraftApp, ctx: &egui::Context, command: SymmetryCommand) {
+    // A box still over the symmetry being replaced frames what is no longer there.
+    if in_box(app) && command != SymmetryCommand::Transform {
+        crate::transform_tool::cancel(app);
+    }
     let result = match command {
         SymmetryCommand::Off => app.run("paint.symmetryDisable", json!({})),
+        // A chosen type is placed as a New Symmetry Path state and opens in the transform box at once; Enter and
+        // Escape both leave it where it was placed (#17381).
         SymmetryCommand::Mode(m) => match mode_from_framework(m) {
-            Some(mode) => app.run("paint.setSymmetry", json!({"mode": mode.id()})),
+            Some(mode) => app.run("paint.setSymmetry", json!({"mode": mode.id(), "history": true})).and_then(|v| {
+                if can_transform(app) {
+                    begin(app)?;
+                }
+                Ok(v)
+            }),
             None => return,
         },
         SymmetryCommand::FromPath(key) => app.run("paint.symmetryFromPath", json!({"name": key})),
+        SymmetryCommand::SelectedPath => match targeted_path(app).map(str::to_owned) {
+            Some(key) => app.run("paint.symmetryFromPath", json!({"name": key})),
+            None => Err("no path is targeted in the Paths panel".into()),
+        },
+        SymmetryCommand::LastUsed => app.run("paint.symmetryLastUsed", json!({})),
+        SymmetryCommand::ToggleHidden => app.run("paint.symmetryHide", json!({})),
         SymmetryCommand::Transform => crate::menus::invoke(app, ctx, "ui.symmetryTransform", json!({})),
         _ => return,
     };
@@ -207,8 +309,13 @@ pub fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rec
         return;
     };
     let page = Size::new(f64::from(st.doc.size.width), f64::from(st.doc.size.height));
+    if app.ui.symmetry_transform.as_ref().is_some_and(|t| app.session.active_index() == Some(t.document) && outdated(app, t)) {
+        cancel(app);
+    }
     let session = app.ui.symmetry_transform.as_ref().filter(|t| app.session.active_index() == Some(t.document)).map(|t| t.session.preview());
     if let Some(mut preview) = session {
+        // An open session shows its axis and handles even while Hide Symmetry is on: the overlay draws the handles the
+        // drag moves. Once it ends, the hidden axis stays hidden.
         SymmetryOverlay::new(words.group.clone(), &preview, page).editing(true).show_at(ui, at);
         let out = SymmetryHandles::new(words.center.clone(), Bind::bound(&mut preview), page).session().show_at(ui, at);
         if let Some(t) = &mut app.ui.symmetry_transform {
@@ -221,11 +328,19 @@ pub fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rec
         } else if out.discard {
             cancel(app);
         }
-    } else if matches!(app.ui.tool, Tool::Brush | Tool::Pencil | Tool::Eraser)
-        && let Some(symmetry) = preset(app).and_then(to_framework)
-    {
+    } else if let Some(symmetry) = shown_guides(app) {
         SymmetryOverlay::new(words.group.clone(), &symmetry, page).show_at(ui, at);
     }
+}
+
+/// The symmetry whose guides the canvas shows outside a Transform Symmetry session: the active document's preset while
+/// a painting tool is picked and no Transform Symmetry box frames it, unless Hide Symmetry hid them (strokes still
+/// mirror).
+pub(crate) fn shown_guides(app: &PhotocraftApp) -> Option<Symmetry> {
+    if !matches!(app.ui.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) || in_box(app) || axis_hidden(app) {
+        return None;
+    }
+    preset(app).and_then(to_framework)
 }
 
 /// The canvas tool over a session taken out of the app for the pass, while it belongs to the active document. The
@@ -247,3 +362,15 @@ pub fn finish_tool(app: &mut PhotocraftApp, events: Vec<SymmetryEvent>) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "symmetry_transform_box_tests.rs"]
+mod transform_box_tests;
+
+#[cfg(test)]
+#[path = "symmetry_menu_layout_tests.rs"]
+mod menu_layout_tests;
+
+#[cfg(test)]
+#[path = "symmetry_hide_tests.rs"]
+mod hide_tests;
