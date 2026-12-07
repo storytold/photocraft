@@ -161,7 +161,6 @@ fn gradient_mask_refusal(s: &Session, params: &Value) -> Option<&'static str> {
         None
     }
 }
-}
 
 /// Why `paint.colorReplacement` with `params` (its `target` filled in) can't recolour its target
 /// (#17782): the tool works on a pixel layer's full colour composite only, not on some of its
