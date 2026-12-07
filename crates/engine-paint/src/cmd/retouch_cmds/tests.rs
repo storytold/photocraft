@@ -469,7 +469,9 @@ fn sponge_reduces_and_increases_saturation() {
         let s0 = sat(rgba(&s, 10, 10));
         s.execute("paint.sponge", json!({"points": [[2, 10], [38, 10]], "size": 8, "hardness": 100})).unwrap();
         let s1 = sat(rgba(&s, 10, 10));
-        assert!(s1 < s0 * 0.8, "depth {depth}: {s0} → {s1}");
+        // One stroke stops at the measured build-up limit (#12974), so the old 20 % floor no longer
+        // holds; `sponge_build_up_tests` pins that limit. The direction stays the same.
+        assert!(s1 < s0, "depth {depth}: {s0} → {s1}");
         s.execute("paint.sponge", json!({"points": [[2, 3], [38, 3]], "size": 4, "hardness": 100, "mode": "saturate", "vibrance": false})).unwrap();
         assert!(sat(rgba(&s, 10, 3)) > s0);
     }
