@@ -123,3 +123,33 @@ fn dissolve_is_not_remapped_in_bitmap_or_indexed() {
     let c = rgba(&s, 20, 10);
     assert!(c[0] > 0.9 && c[2] < 0.1, "Indexed Dissolve paints red over blue, got {c:?}");
 }
+
+/// Indexed, blue with a red and a black corner tile: Multiply red on blue gives black, which the
+/// table holds, so a stroke that keeps Multiply is told apart from one that paints as Threshold.
+fn indexed_blue_red_black() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 20, "background": "white"})).unwrap();
+    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    for (x, color) in [(0, "#ff0000"), (2, "#000000")] {
+        s.execute("select.rect", json!({"x": x, "y": 0, "width": 2, "height": 2, "antiAlias": false})).unwrap();
+        s.execute("edit.fill", json!({"color": color})).unwrap();
+    }
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": false})).unwrap();
+    s
+}
+
+#[test]
+fn the_remap_is_the_brushs_only() {
+    // Brush Multiply paints as Threshold: red.
+    let mut s = indexed_blue_red_black();
+    stroke_hard(&mut s, "#ff0000", "multiply");
+    let c = rgba(&s, 20, 10);
+    assert!(c[0] > 0.9 && c[2] < 0.1, "Brush Multiply paints red, got {c:?}");
+
+    // The Pencil is not part of #17604 and keeps Multiply: red on blue darkens to black.
+    let mut s = indexed_blue_red_black();
+    s.execute("paint.pencil", json!({"points": [[4, 10], [36, 10]], "size": 8, "color": "#ff0000", "mode": "multiply"})).unwrap();
+    let c = rgba(&s, 20, 10);
+    assert!(c[0] < 0.1 && c[2] < 0.1, "Pencil Multiply keeps its mode, got {c:?}");
+}

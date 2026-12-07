@@ -424,7 +424,7 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
 fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     use photocraft_color::{ColorMode, SampleType, convert::rgb_to_gray};
 
-    let mut brush = pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p, doc_color_mode(s)), p)?;
+    let mut brush = pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)?;
     let block = flag(p, "block", false);
     if block {
         brush.smoothing.enabled = false;
@@ -602,10 +602,7 @@ fn clear_mode(p: &Value) -> bool {
 /// Applies the options-bar blend `mode` to a brush. `"mode"` accepts any blend-mode name
 /// (normal|multiply|screen|…), or `behind` to paint beneath existing pixels, or `clear` to erase with the brush. The Eraser has no blend mode in
 /// Photoshop, so it is forced to Normal.
-///
-/// In Indexed Color, Multiply / Darken / Behind (greyed in the Mode list but still settable by
-/// command) paint as Threshold. In Bitmap, Multiply does the same (#17604).
-fn with_blend_mode(mut b: BrushSettings, p: &Value, doc_mode: photocraft_color::ColorMode) -> BrushSettings {
+fn with_blend_mode(mut b: BrushSettings, p: &Value) -> BrushSettings {
     b.erase |= clear_mode(p);
     if b.erase {
         b.mode = photocraft_color::BlendMode::Normal;
@@ -616,6 +613,18 @@ fn with_blend_mode(mut b: BrushSettings, p: &Value, doc_mode: photocraft_color::
     } else if let Some(m) = p.get("mode").and_then(Value::as_str).and_then(crate::commands::parse_blend) {
         b.mode = m;
         b.behind = false;
+    }
+    b
+}
+
+/// [`with_blend_mode`] for the Brush: in Indexed Color, Multiply / Darken / Behind (greyed in the
+/// Mode list but still settable by command) paint as Threshold; in Bitmap, Multiply does the same
+/// (#17604), on layer pixels only (masks and channels are gray). The Pencil is not measured and
+/// keeps its mode.
+fn with_brush_blend_mode(b: BrushSettings, p: &Value, doc_mode: photocraft_color::ColorMode) -> BrushSettings {
+    let mut b = with_blend_mode(b, p);
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return b;
     }
     let mode_name = p.get("mode").and_then(Value::as_str).unwrap_or("");
     let as_threshold = match doc_mode {
@@ -667,7 +676,7 @@ fn spacing_warning(brush: &BrushSettings, pts: &[StrokePoint]) -> Option<(f64, S
 /// dab only, the result also has the dab `pitch` in pixels and `warnings` saying so (#8389).
 pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.stroke")?;
-    let brush = mask_gray_in_doc(s, p, with_blend_mode(resolve_brush(s, p, "paint.stroke")?, p, doc_color_mode(s)));
+    let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, "paint.stroke")?, p, doc_color_mode(s)));
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Brush Tool" };
     if flag(p, "fill", false) {
         return fill_region(s, p, label, brush, pts);
@@ -833,7 +842,7 @@ impl LiveStroke {
             "paint.pencil" => true,
             other => return Err(bad(other, "live strokes are `paint.stroke` or `paint.pencil`")),
         };
-        let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_blend_mode(resolve_brush(s, p, cmd)?, p, doc_color_mode(s))) };
+        let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, cmd)?, p, doc_color_mode(s))) };
         let (seed, fg) = (brush.seed, brush.color);
         let (layer, mut brush, zoom) = stroke_target(s, p, brush)?;
         let st = s.active().ok_or(EngineError::NoDocument)?;
