@@ -422,7 +422,7 @@ fn equivalent_history_view(mut before: Fill, mut after: Fill) -> bool {
 
 /// A single actual property change gets a descriptive name even when a Properties commit
 /// carries unchanged stop arrays/defaults. Multiple changes and other gestures keep the generic name.
-fn edit_history_label(before: &Fill, after: &Fill, radial_only: Option<&Fill>) -> &'static str {
+fn edit_history_label(before: &Fill, after: &Fill, style_only: Option<&Fill>) -> &'static str {
     let mut before = source_view(before);
     let after = source_view(after);
     let (Fill::Gradient { style: old_style, reverse: old_reverse, .. }, Fill::Gradient { style: new_style, reverse: new_reverse, .. }) = (&before, &after)
@@ -430,7 +430,7 @@ fn edit_history_label(before: &Fill, after: &Fill, radial_only: Option<&Fill>) -
         return EDIT_HISTORY;
     };
     if old_style != new_style {
-        return if *new_style == GradientStyle::Radial && radial_only.is_some_and(|expected| equivalent_history_view(source_view(expected), after)) {
+        return if style_only.is_some_and(|expected| equivalent_history_view(source_view(expected), after)) {
             "Change gradient fill style"
         } else {
             EDIT_HISTORY
@@ -504,12 +504,8 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
             gesture.label()
         } else {
             // A style change preserves the placed handles, which also changes stored geometry.
-            let radial_only = if style_param(SET, p)? == Some(GradientStyle::Radial) {
-                apply_set(&layer, &fill, canvas, &json!({"style":"radial"}), fg, bg).ok()
-            } else {
-                None
-            };
-            edit_history_label(&fill, &new, radial_only.as_ref())
+            let style_only = style_param(SET, p)?.and_then(|style| apply_set(&layer, &fill, canvas, &json!({"style":style_name(style)}), fg, bg).ok());
+            edit_history_label(&fill, &new, style_only.as_ref())
         };
         replace_fill(s, id, label, new)?;
     }

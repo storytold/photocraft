@@ -33,6 +33,23 @@ fn radial_and_both_reversal_directions_have_distinct_history_and_exact_restore()
 }
 
 #[test]
+fn all_style_only_transitions_have_style_history_and_exact_restore() {
+    let styles = ["linear", "radial", "angle", "reflected", "diamond"];
+    for from in styles {
+        for to in styles {
+            if from == to {
+                continue;
+            }
+            let mut s = gradient();
+            s.execute(SET, json!({"style":from})).unwrap();
+            roundtrip(&mut s, SET, json!({"style":to}), "Change gradient fill style");
+            // A style change with another actual property change still needs the generic label.
+            roundtrip(&mut s, SET, json!({"style":from,"reverse":true}), "Edit Gradient Fill");
+        }
+    }
+}
+
+#[test]
 fn stop_commands_name_color_and_opacity_with_exact_restore() {
     let mut s = gradient();
     roundtrip(&mut s, STOP, json!({"action":"color","index":0,"color":"#41a078"}), "Change gradient stop color");
@@ -62,13 +79,10 @@ fn named_preset_selection_uses_its_canonical_fill_history_path() {
 }
 
 #[test]
-fn multi_property_method_geometry_and_other_style_edits_keep_generic_history() {
+fn multi_property_method_and_geometry_edits_keep_generic_history() {
     for params in [
         json!({"style":"radial","reverse":true}),
         json!({"method":"perceptual"}),
-        json!({"style":"angle"}),
-        json!({"style":"reflected"}),
-        json!({"style":"diamond"}),
         json!({"midpoints":[0.3]}),
         json!({"from":[10,5],"to":[54,33]}),
         json!({"stops":[[0,"#853f5e"],[1,"#2d9eb1"]]}),
