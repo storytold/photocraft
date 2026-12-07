@@ -134,6 +134,32 @@ fn only_zip_channels_pay_for_a_whole_plane() {
 }
 
 #[test]
+fn a_band_read_from_the_source_pays_for_its_encoded_bytes() {
+    let source = |len: u64| Some(craft_psd::Stored { source: craft_psd::Source::new(vec![0; 4]), offset: 0, len });
+    let channel = |compression, stored| craft_psd::layer::ChannelData { stored, ..craft_psd::layer::ChannelData::new(0, compression, Vec::new()) };
+    let input = |compression, stored, psb| band_input_bytes(Some(&channel(Some(compression), stored)), 256, 4000, psb);
+    assert_eq!(input(Compression::Rle, None, false), 0, "a band in memory is borrowed");
+    assert_eq!(input(Compression::Rle, source(10_000_000), false), 10_000_000, "the channel's length bounds the span");
+    // Rows padded to the largest byte count a PSD row can declare.
+    assert_eq!(input(Compression::Rle, source(1 << 30), false), 256 * u64::from(u16::MAX));
+    assert_eq!(input(Compression::Rle, source(1 << 30), true), 1 << 30, "a PSB row count is a u32");
+    assert_eq!(input(Compression::Raw, source(1 << 30), false), 256 * 4000);
+    assert_eq!(input(Compression::Zip, source(1 << 30), false), 0, "a ZIP channel pays its whole plane instead");
+    assert_eq!(band_input_bytes(None, 256, 4000, false), 0);
+}
+
+#[test]
+fn a_mask_left_in_the_source_pays_for_its_encoded_band() {
+    let bytes = testgen::small(Version::Psd, Compression::Rle).to_bytes().unwrap();
+    let mut file = PsdFile::from_source(craft_psd::Source::new(bytes)).unwrap();
+    let craft_psd::layer::MaskData::Mask(mask) = &mut file.layers_mut()[0].mask else { panic!("fixture needs a parsed mask") };
+    mask.rect = Rect::from_xywh(0, 0, 4000, 4000);
+    let stored = file.layers()[0].channel(CHANNEL_USER_MASK).and_then(|c| c.stored.as_ref()).expect("the mask is left in the source").len;
+    let band = 4000 * TILE_SIZE as u64 * 7 + 4001 * 8;
+    assert_eq!(super::estimate(&file).unwrap().workspace_bytes, band + stored.min(TILE_SIZE as u64 * u64::from(u16::MAX)));
+}
+
+#[test]
 fn a_zip_mask_pays_for_its_whole_plane() {
     let mask = |compression| {
         let mut file = testgen::small(Version::Psd, compression);

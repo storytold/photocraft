@@ -137,6 +137,21 @@ fn whole_plane_bytes(channel: Option<&ChannelData>, plane: u64) -> u64 {
     }
 }
 
+/// Encoded bytes a band of `rows` rows reads in for `channel` when they are still in the source:
+/// the decoder copies the band's span out of the source before decoding it. In memory the band is
+/// borrowed. An RLE row's byte count is a `u16` in a PSD and a `u32` in a PSB, so padded rows can
+/// make the span far larger than the decoded band; the channel's own length bounds it.
+fn band_input_bytes(channel: Option<&ChannelData>, rows: u64, row_bytes: u64, psb: bool) -> u64 {
+    let Some((c, stored)) = channel.and_then(|c| Some((c, c.stored.as_ref()?))) else {
+        return 0;
+    };
+    match c.compression {
+        Some(Compression::Raw) => rows.saturating_mul(row_bytes).min(stored.len),
+        Some(Compression::Rle) => rows.saturating_mul(if psb { u64::from(u32::MAX) } else { u64::from(u16::MAX) }).min(stored.len),
+        _ => 0,
+    }
+}
+
 fn is_zip(channel: &ChannelData) -> bool {
     matches!(channel.compression, Some(Compression::Zip | Compression::ZipPrediction))
 }
@@ -186,6 +201,7 @@ pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
     let h = &file.header;
     h.validate()?;
     let sample = u64::from(h.depth.div_ceil(8));
+    let psb = h.version.is_psb();
     let cc = match h.color_mode {
         // Unknown modes use the RGB fallback, including its alpha channel.
         craft_psd::ColorMode::Unknown(_) => 3,
@@ -208,8 +224,12 @@ pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
                 // Only ZIP channels inflate, so only they need the inflate scratch.
                 let zip = ids().filter(|&id| rec.channel(id).is_some_and(is_zip)).count() as u64;
                 let scratch = if zip == 0 { 0 } else { inflate_scratch(plane, zip)? };
+                // Every channel's band is decoded at once, each with its encoded input.
                 let workspace = ids().try_fold(band.checked_add(scratch).ok_or_else(overflow)?, |sum, id| {
-                    sum.checked_add(whole_plane_bytes(rec.channel(id), plane)).ok_or_else(overflow)
+                    let channel = rec.channel(id);
+                    sum.checked_add(whole_plane_bytes(channel, plane))
+                        .and_then(|sum| sum.checked_add(band_input_bytes(channel, band_rows, w as u64 * sample, psb)))
+                        .ok_or_else(overflow)
                 })?;
                 // RLE row indexes live beside decoded planes.
                 budget.scratch(workspace.checked_add(mul(hh as u64 + 1, (cc + 1) * 8)?).ok_or_else(overflow)?);
@@ -223,7 +243,10 @@ pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
                     budget.surface(rect, 1, sample)?;
                     // The layer's ZIP decoders have been dropped before record_mask runs.
                     let pixels = mul(w as u64, hh as u64)?;
-                    let band = mul(mul(w as u64, (hh as u64).min(TILE_SIZE as u64))?, sample * 3 + 4)?;
+                    let band_rows = (hh as u64).min(TILE_SIZE as u64);
+                    let band = mul(mul(w as u64, band_rows)?, sample * 3 + 4)?
+                        .checked_add(band_input_bytes(rec.channel(id), band_rows, w as u64 * sample, psb))
+                        .ok_or_else(overflow)?;
                     let plane = mul(pixels, sample)?;
                     // A ZIP mask is inflated whole, with the inflate scratch beside it; an RLE one
                     // keeps its row index (the layer's RLE row indexes are charged likewise).
