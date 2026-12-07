@@ -23,6 +23,9 @@ pub enum GradientStyle {
     Angle,
     Reflected,
     Diamond,
+    /// Follows the distance to a gradient stroke's outer border over the stroke's width (Stroke
+    /// only: every other gradient treats it as Linear).
+    ShapeBurst,
 }
 
 /// A gradient: colour stops plus transparency stops (both at `0..=1`).

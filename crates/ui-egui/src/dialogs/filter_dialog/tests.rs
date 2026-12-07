@@ -701,9 +701,9 @@ fn match_color_refuses_a_changed_destination_without_closing() {
         assert_eq!(app.session.active_index(), Some(index), "refusal does not navigate");
         assert_eq!(app.session.documents().iter().map(|st| st.history.past_len()).collect::<Vec<_>>(), steps);
     };
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 0}));
+    assert!(app.session.set_active(0));
     refuse(&mut app, 0);
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 1}));
+    assert!(app.session.set_active(1));
     app.session.select_layer(other).unwrap();
     refuse(&mut app, 1);
 
@@ -788,7 +788,7 @@ fn match_color_after_source_change(change: &str) {
         "{change}: ordinary edits are modal-blocked"
     );
     if change == "delete-layer" {
-        match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 1}));
+        assert!(app.session.set_active(1));
         assert_eq!(app.session.active_index(), Some(1), "{change}");
     }
     if change == "delete-layer" {
@@ -812,7 +812,7 @@ fn match_color_after_source_change(change: &str) {
         assert!(ok(&mut app, child), "{change}: the nested command is confirmed");
     }
     let target_index = app.session.documents().iter().position(|st| st.doc.id == target_id).unwrap();
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": target_index}));
+    assert!(app.session.set_active(target_index));
     assert_eq!(app.session.active().unwrap().doc.id, target_id, "{change}");
     if change == "delete-layer" {
         assert!(app.session.documents()[1].doc.layer(reference_id).is_none(), "the supported nested command really deleted the selected source layer");
@@ -2043,14 +2043,14 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
         app.run("select.deselect", json!({})).unwrap();
     }
     let ctx = app.ctx().clone();
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 0}));
+    assert!(app.session.set_active(0));
     let id = open(&mut app, LENS_BLUR).unwrap();
     passes(&mut app, 2);
     set(&mut app, id, "depthMap", json!("channel:1"));
     passes(&mut app, 2);
     let steps: Vec<_> = app.session.documents().iter().map(|st| st.history.past_len()).collect();
 
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 1}));
+    assert!(app.session.set_active(1));
     assert!(crate::canvas::ensure_filter_preview(&mut app, 1, &ctx).is_none(), "no preview with the other document's channel");
     assert!(!ok(&mut app, id), "OK is refused and the dialog stays open");
     assert_eq!(app.session.documents().iter().map(|st| st.history.past_len()).collect::<Vec<_>>(), steps, "nothing was blurred");
@@ -2058,7 +2058,7 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
     let opened = crate::dialogs::params::captured(&app, LENS_BLUR);
     assert!(validate_lens_blur_document(&app, LENS_BLUR, &opened, Some("transparency")).is_ok());
 
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 0}));
+    assert!(app.session.set_active(0));
     assert!(ok(&mut app, id), "on the document it opened on, the channel is accepted");
     assert_eq!(app.session.documents()[0].history.past_len(), steps[0] + 1, "Lens Blur ran on the first document");
     assert_eq!(app.session.documents()[1].history.past_len(), steps[1], "the second document is untouched");
