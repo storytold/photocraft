@@ -150,7 +150,8 @@ pub(crate) fn wants_wrap(preference: bool, seen: f32, before: &View, after: &Vie
 }
 
 /// Whether `view` is waiting for Fit or Fill Screen, which size the image to the window and not the
-/// window to the image.
+/// window to the image. This counts the first fit a new view is placed with (`ViewRequest::Place`) too: a new window
+/// records its zoom on its first pass and is not wrapped, since Float in Window sized it (#16892).
 pub(crate) fn sizes_to_window(view: &View) -> bool {
     view.asks(craft::ui::canvas::ViewCommands::FitOnScreen) || view.asks(craft::ui::canvas::ViewCommands::FillScreen)
 }
