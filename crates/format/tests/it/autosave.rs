@@ -55,13 +55,16 @@ fn background_save_outcomes_report_failure_then_recovery() {
     // Not dropped on a failure: dropping joins the worker, which waits for a write in progress,
     // so a stuck write would hold the test past its own bound until nextest kills it.
     let saver = std::mem::ManuallyDrop::new(Autosaver::new(&blocked, "doc"));
-    let doc = Arc::new(rich_doc(ColorMode::Rgb, SampleType::U8));
+    let mut doc = Document::new("Autosave retry", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+    layer.surface_mut().unwrap().write_pixel(3, 4, &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
+    let doc = Arc::new(doc);
     saver.request_checked(doc.clone(), 7, None, SaveOptions::default()).unwrap();
 
-    // The bound only turns a worker that never reports into a failure instead of a hang. A real
-    // write flushes every tile to disk and took over 30 s on a busy Windows CI runner (normally
-    // 2-3 s), so it is generous, and still under the 10 minutes after which nextest's `ci`
-    // profile kills a test.
+    // The bound turns a worker that never reports into a failure instead of a hang. Writes still
+    // flush to disk. The old rich fixture took over 30 s on a busy Windows runner, so keep the
+    // generous deadline below the nextest CI profile's 10-minute limit.
     const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
     let receive = |saver: &Autosaver| {
         let deadline = std::time::Instant::now() + PATIENCE;
@@ -83,8 +86,9 @@ fn background_save_outcomes_report_failure_then_recovery() {
     let (revision, result) = receive(&saver);
     assert_eq!(revision, 7);
     result.unwrap();
-    assert_eq!(list_recovery(&blocked).len(), 1);
-    assert_eq!(recover(&list_recovery(&blocked)[0]).unwrap(), *doc);
+    let entries = list_recovery(&blocked);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(recover(&entries[0]).unwrap(), *doc);
     drop(std::mem::ManuallyDrop::into_inner(saver));
     std::fs::remove_dir_all(root).unwrap();
 }
