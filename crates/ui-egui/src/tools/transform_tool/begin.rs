@@ -50,6 +50,44 @@ fn placed_session(app: &PhotocraftApp, source: [f64; 4], quad: [[f64; 2]; 4], al
     configured(app, TransformSession::with_state(frame_of(source), placed_state(quad)), allow, true)
 }
 
+/// The "Don't show again" preference of the smart-filter notice.
+pub(crate) const SMART_FILTERS_PREF: &str = "edit.freeTransform.smartFilters";
+/// The smart-filter notice over one smart object.
+pub(crate) const SMART_FILTERS_ONE: &str = "This layer has smart filters. They are applied again to the result when you commit the transform.";
+/// The smart-filter notice over several layers or a group, one or more of the layers it moves filtered.
+pub(crate) const SMART_FILTERS_SEVERAL: &str =
+    "Some of the layers you are transforming have smart filters. They are applied again to the result when you commit the transform.";
+
+/// Tells, with OK and "Don't show again", that the smart filters of the smart objects the box over
+/// `ids` moves are applied again on commit, when one of them has any (#17909). A group counts the
+/// layers in it. The notice adds no History step. A box opened by a press that is still held (a drag on
+/// the Move tool's transform controls, the Frame tool) gets it when the button is let go
+/// ([`show_held_notice`]), so the modal does not open in the middle of the drag.
+fn warn_smart_filters(app: &mut PhotocraftApp, ctx: &egui::Context, doc: &Document, ids: &[LayerId]) {
+    if !photocraft_engine::transform_cmds::smart_filtered_among(doc, ids) {
+        return;
+    }
+    let one = matches!(ids, [id] if doc.layer(*id).is_some_and(|l| !l.is_group()));
+    let message = if one { SMART_FILTERS_ONE } else { SMART_FILTERS_SEVERAL };
+    if ctx.input(|i| i.pointer.any_down()) {
+        app.held_notice = Some(message);
+    } else {
+        let _ = crate::dialogs::alerts::info_once(app, tl!(message), SMART_FILTERS_PREF);
+    }
+}
+
+/// Shows the smart-filter notice [`warn_smart_filters`] held back while the press that opened the box was down, once
+/// no button is down, if the box is still open or still preparing; a box the drag already closed drops it.
+pub(crate) fn show_held_notice(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if app.held_notice.is_none() || ctx.input(|i| i.pointer.any_down()) {
+        return;
+    }
+    let Some(message) = app.held_notice.take() else { return };
+    if app.ui.transform.is_some() || app.transform_preparing.is_some() {
+        let _ = crate::dialogs::alerts::info_once(app, tl!(message), SMART_FILTERS_PREF);
+    }
+}
+
 /// The Frame tool's entry: [`begin`] with the session marked to commit when the press that opened it is released.
 pub fn begin_from_frame(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     begin(app, ctx)?;
@@ -104,6 +142,9 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     let b = photocraft_engine::transform_cmds::transform_frame(&doc, layer);
     if b.is_empty() {
         return Err("Could not transform: the layer is empty".into());
+    }
+    if !frame_only {
+        warn_smart_filters(app, ctx, &doc, &[id]);
     }
     crate::type_tool::commit(app);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
@@ -334,6 +375,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     if b.is_empty() {
         return Err("Could not transform: the layers are empty".into());
     }
+    warn_smart_filters(app, ctx, &doc, &ids);
     crate::type_tool::commit(app);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     let session = app.ui.alloc_id();
@@ -498,6 +540,8 @@ pub fn begin_placed(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), 
 /// Edit › Content-Aware Scale (#3096): a scale-only box over `region` of the active pixel layer
 /// (the selection's bounds, else the layer's content), cleared under the box as the command
 /// clears it. OK runs `edit.contentAwareScale` (cas_transform.rs) instead of `edit.transform`.
+/// The box's right-click menu is the Free Transform list with every entry greyed
+/// ([`cas_transform::context_menu`](crate::cas_transform::context_menu), #16733).
 pub(crate) fn begin_content_aware(
     app: &mut PhotocraftApp,
     ctx: &egui::Context,

@@ -444,6 +444,22 @@ pub fn has(lang: Lang, s: &str) -> bool {
     lang.i18n().get(lang.lang, "", s).is_some()
 }
 
+/// Builds what the first frame reads from the catalogs ahead of it: the index, the rows of
+/// `language` (the `interface.language` preference) and the names the language menu lists. The
+/// desktop app runs it on a background thread while its window opens ([`crate::warm`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn warm(language: &str) {
+    let lang = Lang::from_pref(language);
+    let _ = tr(lang, "File");
+    let framework = framework_i18n();
+    for l in framework.languages() {
+        let _ = framework.name(l);
+    }
+    if let Some(l) = framework.from_code(lang.code()) {
+        let _ = framework.t(l, "File");
+    }
+}
+
 /// Translate an English UI string into the current language ([`tr`] with [`current`]).
 pub fn t(s: &str) -> &str {
     tr(current(), s)

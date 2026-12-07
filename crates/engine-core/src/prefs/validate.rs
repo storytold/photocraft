@@ -78,6 +78,16 @@ pub(super) fn check_gridline_range(grid: &super::GuidesGridAndSlices) -> std::re
     Ok(())
 }
 
+/// The Preset row tells workflow presets apart by name, so a list may hold each name once (#17777).
+pub(super) fn check_workflow_presets(presets: &[super::RawWorkflowPreset]) -> std::result::Result<(), String> {
+    for (i, preset) in presets.iter().enumerate() {
+        if presets[..i].iter().any(|p| p.name == preset.name) {
+            return Err(format!("`rawDefaults.workflowPresets` names `{}` more than once; give each preset its own name", preset.name));
+        }
+    }
+    Ok(())
+}
+
 /// Whether a graphics adapter called `name` is the one `performance.gpuAdapter` (`wanted`) asks
 /// for: every whitespace-separated word of `wanted` appears in the name, ignoring case ("nvidia",
 /// "arc a370m"). An empty `wanted` matches nothing. Startup and Preferences share this.
@@ -180,6 +190,7 @@ pub fn is_color(path: &str) -> bool {
             | "sliceColor"
             | "canvasCustomColor"
             | "brushPreviewColor"
+            | "brushLeashColor"
             | "gamutWarningColor"
             | "customLight"
             | "customDark"
@@ -264,6 +275,13 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
     }
     if matches!(path, "performance.renderingMode" | "performance.memoryUsagePercent") && v.is_null() {
         return Ok(()); // Legacy policy, resolved from useGpu and gpuBackend.
+    }
+    if path == "rawDefaults.colorSpace" {
+        return v
+            .as_str()
+            .and_then(RawColorSpace::parse)
+            .map(|_| ())
+            .ok_or_else(|| format!("`{path}` must be a built-in space ({}) or installed:<profile path>", RawColorSpace::NAMES.join("|")));
     }
     if let Some(c) = choices(path) {
         let s = v.as_str().ok_or_else(|| format!("`{path}` must be one of {}", c.join("|")))?;
