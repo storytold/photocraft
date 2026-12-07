@@ -41,6 +41,10 @@ pub(crate) struct PaintResize {
     resize: BrushResize,
     /// Numbers the drags: the `coalesce` key of one drag's `tools.setBrush` calls.
     key: u64,
+    /// Whether the running resize was started with Ctrl as well as Alt (the primary-button chord).
+    needs_ctrl: bool,
+    /// The screen point of the last movement the resize took: where it ends when the chord is let go.
+    last: Option<egui::Pos2>,
     /// The Color Replacement Tolerance when the drag began, put back as it was on a cancel (#17760).
     start_tolerance: Option<f32>,
     /// The exact starting opacity, restored on cancel only if the drag changed it.
@@ -139,6 +143,8 @@ impl PaintResize {
             return false;
         }
         self.key += 1;
+        self.needs_ctrl = pointer.button == PointerButton::Primary;
+        self.last = Some(pointer.pos);
         self.start_tolerance = levels_tolerance(app).then_some(tolerance);
         self.start_opacity = brush.opacity;
         self.opacity_changed = false;
@@ -146,17 +152,43 @@ impl PaintResize {
         true
     }
 
+    /// Whether `mods` still hold the chord the resize started with: Alt, and Ctrl too for the primary-button chord
+    /// (#17616). Letting go of either ends the resize.
+    fn chord_held(&self, mods: Mods) -> bool {
+        mods.alt && (!self.needs_ctrl || mods.ctrl)
+    }
+
+    /// Ends the resize where its last movement left it, keeping the values reached: the chord was let go.
+    fn end_at_last(&mut self, app: &mut PhotocraftApp, cx: &mut ToolContext<'_>) {
+        let Some(space) = cx.space() else { return };
+        let step = match self.last.take() {
+            Some(at) => self.resize.finish(&space.view, at),
+            None => self.resize.cancel(),
+        };
+        self.apply(app, step);
+    }
+
     /// The pointer moved during a resize. Applies only the movement this call carries: a pass without pointer input
     /// does not call it, so a second pass in a frame sets nothing again.
     pub(crate) fn drag(&mut self, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if !self.chord_held(pointer.mods) {
+            self.end_at_last(app, cx);
+            return;
+        }
         let Some(space) = cx.space() else { return };
         let step = self.resize.track(&space.view, pointer.pos);
+        self.last = Some(pointer.pos);
         self.apply(app, step);
         self.hud(app, cx);
     }
 
     /// The button came up: the last values stay.
     pub(crate) fn release(&mut self, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if !self.chord_held(pointer.mods) {
+            self.end_at_last(app, cx);
+            return;
+        }
+        self.last = None;
         let Some(space) = cx.space() else { return };
         let step = self.resize.finish(&space.view, pointer.pos);
         self.apply(app, step);
@@ -299,6 +331,10 @@ mod art_history_opacity_row_tests;
 #[cfg(test)]
 #[path = "brush_resize_color_replacement_tolerance_tests.rs"]
 mod color_replacement_tolerance_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_alt_release_tests.rs"]
+mod brush_resize_alt_release_tests;
 
 #[cfg(test)]
 #[path = "../brush_resize_hardness_rate_tests.rs"]
