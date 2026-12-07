@@ -256,13 +256,17 @@ pub(crate) fn composite_clipped_individually_with<A: BufferAlloc>(
     if clip.len() != n {
         return Ok(());
     }
+    // A fully covered result never mixes with the previous backdrop.
+    let needs_mix = clip.iter().any(|&k| k < 1.0);
     for c in clipped.iter().filter(|c| c.visible) {
-        let before = alloc.clone(backdrop)?;
+        let before = needs_mix.then(|| alloc.clone(backdrop)).transpose()?;
         let t = knockout_target_with(c, floor.as_ref(), rect, cx, Scope { root: false, ..scope }, alloc)?;
         crate::composite::composite_layer_with(c, &[], backdrop, cx, t.as_deref(), scope, alloc)?;
-        for ((p, b), k) in backdrop.px.iter_mut().zip(&before.px).zip(&clip) {
-            if *k < 1.0 {
-                *p = mix(*b, *p, k.max(0.0));
+        if let Some(before) = before {
+            for ((p, b), k) in backdrop.px.iter_mut().zip(&before.px).zip(&clip) {
+                if *k < 1.0 {
+                    *p = mix(*b, *p, k.max(0.0));
+                }
             }
         }
     }

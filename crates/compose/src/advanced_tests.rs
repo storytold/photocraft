@@ -221,6 +221,17 @@ fn blend_clipped_layers_individually() {
         d.layers[1].opacity = 0.5;
         // Base at 50 %: (.75, .5, .5); the multiply then mixes in at 50 %: (.375, .25, .5).
         check(&d, 2, 2, [0.375, 0.25, 0.5, 1.0], "half-opacity base");
+
+        let mut opaque = solid(&d, "opaque base", full(&d), RED);
+        opaque.blend = BlendMode::Screen;
+        opaque.advanced.blend_clipped = false;
+        d.layers[1] = opaque;
+        let mut top = solid(&d, "top clip", full(&d), GREEN);
+        top.clipped = true;
+        top.blend = BlendMode::Screen;
+        d.layers.push(top);
+        // The opaque base lets both clipped layers act on the result of the prior layer.
+        check(&d, 9, 2, [0.0, 1.0, 0.5, 1.0], "opaque base with two clipped layers");
     }
 }
 
