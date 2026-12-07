@@ -692,7 +692,7 @@ fn an_addressed_layer_or_mask_is_its_own_preview_session() {
 #[test]
 fn legacy_brightness_contrast_previews_at_full_size_only_where_it_pivots_at_the_mean() {
     use photocraft_engine::channel_cmds::ChannelTarget;
-    let case = |legacy: bool, target: Option<ChannelTarget>| {
+    let case = |legacy: bool, target: Option<ChannelTarget>, more: &[usize]| {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.background_jobs = false;
         app.run("file.new", json!({"width": 2400, "height": 2200})).unwrap();
@@ -701,7 +701,9 @@ fn legacy_brightness_contrast_previews_at_full_size_only_where_it_pivots_at_the_
                 app.session.execute("select.all", json!({})).unwrap();
                 app.session.execute("select.saveSelection", json!({})).unwrap();
             }
-            app.session.active_mut().expect("a document").channel_view.target = target;
+            let view = &mut app.session.active_mut().expect("a document").channel_view;
+            view.target = target;
+            view.selected_colors = more.to_vec();
         }
         let id = crate::adjust_dialog::open(&mut app, "image.adjustments.brightnessContrast").unwrap();
         let mut params = crate::adjust_dialog::open_params(&app).unwrap();
@@ -714,13 +716,18 @@ fn legacy_brightness_contrast_previews_at_full_size_only_where_it_pivots_at_the_
         let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("a preview");
         (k, direct)
     };
-    let (k, direct) = case(true, None);
+    let (k, direct) = case(true, None, &[]);
     assert_eq!((k, direct > 1), (1, true), "legacy on the pixels: the mean pivot needs every pixel");
-    let (k, direct) = case(true, Some(ChannelTarget::VectorMask));
+    let (k, direct) = case(true, Some(ChannelTarget::VectorMask), &[]);
     assert_eq!((k, direct > 1), (1, true), "a vector-mask target edits the pixels too");
-    let (k, direct) = case(true, Some(ChannelTarget::Alpha(0)));
+    let (k, direct) = case(true, Some(ChannelTarget::Alpha(0)), &[]);
     assert!(direct > 1, "big enough for a proxy");
     assert_eq!(k, direct, "an alpha channel keeps the fixed pivot and the proxy");
-    let (k, direct) = case(false, None);
+    for more in [&[][..], &[1][..]] {
+        let (k, direct) = case(true, Some(ChannelTarget::Color(0)), more);
+        assert!(direct > 1);
+        assert_eq!(k, direct, "colour channels {more:?} keep the fixed pivot and the proxy");
+    }
+    let (k, direct) = case(false, None, &[]);
     assert_eq!(k, direct, "the fixed pivot keeps the proxy");
 }

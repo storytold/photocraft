@@ -261,7 +261,7 @@ pub(crate) fn pivots_at_mean_luma(doc: &Document, target: LayerId, kind: &str, p
 
 /// Whether the command about to run for Brightness/Contrast `kind` with `params` on document `idx`
 /// pivots at the mean luma of `target`'s pixels: [`pivots_at_mean_luma`], and the engine, after the
-/// panel's and the session's target routing, leaves it on the layer's pixels (not a mask, an alpha
+/// panel's and the session's target routing, leaves it on the layer's pixels (not a colour channel, a mask, an alpha
 /// channel or the Quick Mask). A vector-mask target or a stale alpha index route to the pixels.
 pub(crate) fn mean_pivot_command(app: &PhotocraftApp, idx: usize, target: LayerId, kind: &str, params: &Value) -> bool {
     let Some(st) = app.session.documents().get(idx) else { return false };
@@ -270,7 +270,9 @@ pub(crate) fn mean_pivot_command(app: &PhotocraftApp, idx: usize, target: LayerI
     }
     let id = format!("image.adjustments.{kind}");
     let routed = photocraft_engine::channel_cmds::inject_target(&app.session, &id, app.with_mask_target(&id, params.clone()));
-    photocraft_engine::channel_cmds::gray_target(&routed).is_none()
+    // `destructive_adjust` sends colour channels (one or several) to `color_channels::adjust`, with the
+    // fixed pivot, before it looks at a mask or gray channel.
+    matches!(photocraft_engine::color_channels::target(&app.session, &routed), Ok(None)) && photocraft_engine::channel_cmds::gray_target(&routed).is_none()
 }
 
 /// Whether the layer path can draw `doc` cheaply on this app's canvas.

@@ -797,6 +797,19 @@ fn legacy_brightness_contrast_previews_through_the_command() {
         assert!(!on_layer(&mut app, 0), "{target:?}: the mean-luma pivot isn't the layer's");
         assert_eq!(app.render_path.current(doc), Some(&crate::render_path::CpuReason::AdjustPreview("Use Legacy pivots at the mean luma")), "{target:?}");
     }
+    // One colour channel, or several, keep the fixed pivot (`color_channels::adjust`): no mean-luma reason.
+    for (target, more) in
+        [(photocraft_engine::channel_cmds::ChannelTarget::Color(0), vec![]), (photocraft_engine::channel_cmds::ChannelTarget::Color(0), vec![1])]
+    {
+        let mut app = open(SampleType::U8, true);
+        if let Some(st) = app.session.active_mut() {
+            st.channel_view.target = target;
+            st.channel_view.selected_colors = more.clone();
+        }
+        let doc = app.session.active().unwrap().doc.id.0;
+        assert!(!on_layer(&mut app, 0));
+        assert_eq!(app.render_path.current(doc), None, "{target:?} + {more:?}: the fixed pivot");
+    }
     // An alpha-channel target keeps the fixed pivot and its by-design proxy: no fallback reason.
     let mut app = open(SampleType::U8, true);
     app.session.execute("select.all", json!({})).unwrap();

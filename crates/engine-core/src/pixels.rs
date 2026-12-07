@@ -140,6 +140,7 @@ pub fn legacy_contrast_pivot(s: &Surface, adj: &Adjustment, selection: Option<&S
     // Bounds: a pixel adds at most weight * luma = (65535 * 255) * (255 * 100) < 2^39, and a tile
     // holds at most TILE_SIZE^2 = 2^16 pixels (TILE_SIZE is 256), so a tile's u64 sums stay
     // below 2^55. Only the cross-tile reduce widens to u128 and checks.
+    const _: () = assert!(TILE_SIZE <= 256);
     let (sum, count) = rects
         .into_par_iter()
         .map(|tr| {
