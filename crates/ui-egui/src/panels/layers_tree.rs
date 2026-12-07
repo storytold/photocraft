@@ -869,8 +869,9 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let mut out =
                 commands(crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, tree.doc().mode), target.on_selection);
             if !short_background {
-                out.push(Entry::separator());
-                out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
+                let at =
+                    out.iter().position(|entry| entry.value().is_some_and(|value| value == "layer.selectLinkedLayers")).map_or(out.len(), |index| index + 1);
+                out.insert(at, Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
             if !target.on_selection
                 && let LayerContent::Text(text) = &l.content
