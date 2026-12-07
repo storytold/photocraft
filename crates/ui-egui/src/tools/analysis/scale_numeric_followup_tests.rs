@@ -81,9 +81,9 @@ fn logical_length_commit_uses_the_readouts_half_even_ties_and_keeps_untouched_va
         values.set("units", "cm");
         let committed = super::committed_logical_length(length, Some(1.0));
         assert_eq!(committed, expected);
-        assert_eq!(super::scale_readout(&values, '.'), format!("1 pixel(s) = {committed:.4} cm"));
+        assert_eq!(super::scale_readout(&values, '.', "pixels"), format!("1 pixel(s) = {committed:.4} cm"));
         let comma = format!("{committed:.4}").replace('.', ",");
-        assert_eq!(super::scale_readout(&values, ','), format!("1 pixel(s) = {comma} cm"));
+        assert_eq!(super::scale_readout(&values, ',', "pixels"), format!("1 pixel(s) = {comma} cm"));
         assert_eq!(super::committed_logical_length(length, Some(length)), length, "an untouched scripted tie is not rounded");
     }
     for length in [0.0, -0.03125, 10001.123456] {
