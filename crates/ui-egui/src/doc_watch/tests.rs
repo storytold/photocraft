@@ -167,3 +167,67 @@ fn a_relative_path_is_not_watched() {
     frames(&mut app);
     assert!(app.doc_watch.files.is_empty(), "{:?}", app.doc_watch.files);
 }
+
+/// An app in which automation opened the 16×12 `art.png` of a new folder's `in` folder.
+fn automation_app() -> (Box<PhotocraftApp>, tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("in")).unwrap();
+    let file = dir.path().join("in").join("art.png").to_string_lossy().into_owned();
+    std::fs::write(&file, png(16, 12)).unwrap();
+    let on_disk = file.clone();
+    let services = Services {
+        import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
+            photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+        })),
+        automation_read: Some(Box::new(move |_: &str| {
+            Ok(crate::AutomationReadResult {
+                name: "art.png".into(),
+                bytes: std::fs::read(&on_disk).map_err(|e| e.to_string())?,
+                save_path: Some(on_disk.clone()),
+            })
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.doc_watch.inline();
+    let ctx = app.ctx().clone();
+    let (request, _reply) = crate::control::ControlRequest::new("app.open", json!({"path": "in/art.png"}));
+    assert!(matches!(crate::control::handle(&mut app, &ctx, &request), crate::control::Reply::Done(_)), "app.open answers at once");
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some(file.as_str()), "the document keeps its full path");
+    frames(&mut app);
+    (app, dir, file)
+}
+
+/// Makes `link` lead to the folder `to`: a symbolic link, or a junction on Windows, which needs
+/// no privilege.
+fn redirect(link: &std::path::Path, to: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(to).output().unwrap().status.success());
+}
+
+// A document automation opened is watched like any other.
+#[test]
+fn a_document_automation_opened_reloads() {
+    let (mut app, _dir, file) = automation_app();
+    write_elsewhere(&file, &png(40, 12));
+    frames(&mut app);
+    assert_eq!(width(&app), 40);
+}
+
+// It was read through the automation read authority, and a reload reads with the desktop's own
+// access: once its path leads to another file (here its folder became a link to a folder
+// outside), nothing is read, and the status bar says so.
+#[test]
+fn a_document_automation_opened_is_not_reloaded_through_a_link() {
+    let (mut app, dir, file) = automation_app();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("art.png"), png(64, 12)).unwrap();
+    std::fs::rename(dir.path().join("in"), dir.path().join("was-in")).unwrap();
+    redirect(&dir.path().join("in"), outside.path());
+    write_elsewhere(&file, &png(80, 12));
+    frames(&mut app);
+    assert_eq!(width(&app), 16, "the file outside is not read");
+    assert!(app.ui.status.contains("link"), "the status bar says why: {}", app.ui.status);
+}

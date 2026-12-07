@@ -16,9 +16,12 @@
 //! - **Not while busy:** nothing is applied while a dialog or a file picker is open, a pointer
 //!   button is down or was let go this frame, a stroke is still being painted, text is being
 //!   edited, or a background job (a save among them) runs; the next frame after looks again.
-//! - **Only a file named by its full path** is watched. A document that automation opened by a
-//!   path relative to its read root names nothing outside automation, so it is not watched (a
-//!   file of that name in the working directory is another file).
+//! - **A document automation opened** (`app.open`) was read through the automation read
+//!   authority, and a reload reads its file with the desktop's own access. So it is reloaded
+//!   only while its path still leads to the file it led to when it was opened: if the file, or
+//!   a folder above it, was replaced by a link since, nothing is read and the status bar says so.
+//! - **A path that is not a full one** is not watched: relative to an automation root, it
+//!   names no file of the desktop's.
 //!
 //! The web build has no files, so this module is desktop only.
 
@@ -52,6 +55,9 @@ pub(crate) struct DocWatch {
     checking: HashMap<u64, (Changed<u64>, DiskCheck)>,
     /// Changes waiting for their document, which has unsaved changes, to come to the front.
     ask: HashMap<u64, Changed<u64>>,
+    /// The documents automation opened, each with where its path led on disk then (links
+    /// resolved; `None` when that couldn't be told): reloaded only while it still leads there.
+    automation: HashMap<u64, Option<PathBuf>>,
 }
 
 impl Default for DocWatch {
@@ -63,13 +69,40 @@ impl Default for DocWatch {
                 ctx.request_repaint();
             }
         });
-        Self { ctx, watch: FileWatch::new(wake), listed: Vec::new(), files: Vec::new(), untold: false, checking: HashMap::new(), ask: HashMap::new() }
+        Self {
+            ctx,
+            watch: FileWatch::new(wake),
+            listed: Vec::new(),
+            files: Vec::new(),
+            untold: false,
+            checking: HashMap::new(),
+            ask: HashMap::new(),
+            automation: HashMap::new(),
+        }
     }
 }
 
 impl DocWatch {
-    /// PhotoCraft just read or wrote `doc`'s file at `path`: that version is not a change.
+    /// Automation opened `doc` through its read authority, and the document keeps `path`, the
+    /// file it was just read from: that version is not a change (the open itself recorded only
+    /// the path automation asked for, which is relative to its root).
+    pub(crate) fn opened_by_automation(&mut self, doc: DocId, path: Option<&str>) {
+        self.automation.insert(doc.0, None);
+        if let Some(path) = path {
+            self.known_now(doc, path);
+        }
+    }
+
+    /// PhotoCraft just read or wrote `doc`'s file at `path`: that version is not a change. A
+    /// path that is not a full one is not looked at.
     pub(crate) fn known_now(&mut self, doc: DocId, path: &str) {
+        if !Path::new(path).is_absolute() {
+            return;
+        }
+        // A file PhotoCraft itself wrote for a document automation opened is where it leads now.
+        if let Some(led) = self.automation.get_mut(&doc.0) {
+            *led = std::fs::canonicalize(path).ok();
+        }
         self.watch.known_now(doc.0, Path::new(path));
         self.untold = true;
         self.checking.remove(&doc.0);
@@ -107,6 +140,8 @@ impl PhotocraftApp {
     /// Each frame: tells the watcher which files to watch and acts on the versions it found.
     pub(crate) fn tick_doc_watch(&mut self, ctx: &egui::Context) {
         let _ = self.doc_watch.ctx.get_or_init(|| ctx.clone());
+        let open: Vec<u64> = self.session.documents().iter().map(|d| d.doc.id.0).collect();
+        self.doc_watch.automation.retain(|id, _| open.contains(id));
         // A full path only: one relative to an automation read root names no file of the desktop's.
         let listed: Vec<(u64, String)> =
             self.session.documents().iter().filter_map(|d| Some((d.doc.id.0, d.path.clone()?))).filter(|(_, path)| Path::new(path).is_absolute()).collect();
@@ -170,11 +205,23 @@ impl PhotocraftApp {
         uses && FileStamp::at(&change.path) == Some(change.stamp)
     }
 
+    /// Whether `change` is of a document automation opened whose path no longer leads to the
+    /// file it led to then: the file, or a folder above it, was replaced by a link.
+    fn led_elsewhere(&self, change: &Changed<u64>) -> bool {
+        self.doc_watch.automation.get(&change.key).is_some_and(|led| led.is_none() || std::fs::canonicalize(&change.path).ok() != *led)
+    }
+
     /// The comparison of a new version answered: reload its document, or ask first when it has
     /// unsaved changes.
     fn file_compared(&mut self, change: Changed<u64>, differs: bool) {
         // The bytes the document was read from or saved as (a `touch`, a sync tool): no change.
         if !differs || !self.still_the_files(&change) {
+            return;
+        }
+        if self.led_elsewhere(&change) {
+            let name = crate::file_open::display_name(&change.path.to_string_lossy());
+            self.ui.status = crate::i18n::fmt(tl!("{name} was replaced by a link to another file and is not reloaded"), &[("name", name.as_str())]);
+            self.ui.status_error = true;
             return;
         }
         let Some(st) = self.session.documents().iter().find(|d| d.doc.id.0 == change.key) else { return };
@@ -188,7 +235,7 @@ impl PhotocraftApp {
     /// Reads `doc`'s file again, as File › Revert does: one undoable step, and the document is
     /// unmodified after it. A file that can't be read leaves the document as it is and says why.
     fn reload_changed(&mut self, doc: DocId, change: &Changed<u64>) {
-        if !self.still_the_files(change) {
+        if !self.still_the_files(change) || self.led_elsewhere(change) {
             return;
         }
         let path = change.path.to_string_lossy().into_owned();
