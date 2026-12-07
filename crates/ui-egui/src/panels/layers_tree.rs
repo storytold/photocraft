@@ -662,7 +662,15 @@ impl LayerTree for PhotoLayers {
                     LayerThumbKind::FrameContent => self.layer(&key.layer).and_then(Layer::children).and_then(|c| c.first()),
                     _ => self.layer(&key.layer),
                 };
-                source.map_or(area, |l| crate::app::layer_thumb_frame(l, area, key.contents == ThumbContents::LayerBounds))
+                // A frame's pixel content is drawn at the frame's place (`PhotoThumbs::render`), so it takes that shape.
+                let frame_place = (key.kind == LayerThumbKind::FrameContent && source.is_some_and(|l| l.surface().is_some()))
+                    .then(|| self.layer(&key.layer).and_then(|l| l.frame.as_ref()).map(|f| f.bounds()))
+                    .flatten()
+                    .filter(|r| !r.is_empty());
+                match frame_place {
+                    Some(place) => place,
+                    None => source.map_or(area, |l| crate::app::layer_thumb_frame(l, area, key.contents == ThumbContents::LayerBounds)),
+                }
             }
             // The masks show the whole canvas.
             _ => doc.bounds(),

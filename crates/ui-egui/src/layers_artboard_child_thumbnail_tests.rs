@@ -103,3 +103,24 @@ fn a_gradient_fill_keeps_a_square_thumbnail_on_a_wide_canvas() {
     assert_eq!(aspect(gradient), Some(craft::ui::list::ThumbAspect::SQUARE), "the square gradient preview");
     assert_ne!(aspect(photocraft_doc::LayerId(pixel)), aspect(gradient), "a pixel layer keeps the wide canvas shape");
 }
+
+/// A frame's content is drawn at the frame's place, so its thumbnail slot takes the frame's shape, not
+/// the content's or the canvas's, with Layer Bounds clipping on or off.
+#[test]
+fn a_frame_content_thumbnail_takes_the_frame_shape() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 100, "background": "white"})).unwrap();
+    let content = app.run("layer.new.layer", json!({"name": "Wide"})).unwrap()["layer"].as_u64().unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 40, "width": 400, "height": 20})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let frame = app.run("layer.new.frame", json!({"x": 100, "y": 0, "width": 100, "height": 100})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.frame.setContent", json!({"layer": frame, "content": content})).unwrap();
+    let st = app.session.active().unwrap();
+    let tree = PhotoLayers::new(&app, st, &app.ui.layer_filter, false, None);
+    let square = crate::app::thumb_aspect_of(photocraft_geom::Rect::new(100, 0, 200, 100));
+    for contents in [ThumbContents::EntireDocument, ThumbContents::LayerBounds] {
+        let aspect = tree.thumb_aspect(&LayerThumb::frame_content(photocraft_doc::LayerId(frame), contents));
+        assert_eq!(aspect, Some(square), "the frame's square place at {contents:?}");
+    }
+}
