@@ -103,9 +103,11 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
         return Ok(false);
     }
     let action = if show { Action::open(owned.clone(), None) } else { Action::close(owned.clone()) };
+    // During the dock pass `apply` only queues the action, so the workspace it makes tells where the panel opens.
+    let (next, _) = planned(app, std::slice::from_ref(&action))?;
     apply(app, vec![action])?;
     // A panel that opened into a column of icons shows in its flyout.
-    if show && app.ui.docking.layout().opens_in_flyout(&owned) {
+    if show && next.layout().opens_in_flyout(&owned) {
         app.ui.flyout = Some(owned);
     }
     Ok(show)

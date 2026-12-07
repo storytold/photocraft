@@ -68,7 +68,8 @@ fn a_custom_layout_keeps_the_panels_apart() {
     assert!(is_shown(&app, "brushes"));
 }
 
-/// The button right of the Brushes panel's Size field switches the shared group to Brush Settings.
+/// The button right of the Brushes panel's Size field switches the shared group to Brush Settings. The click runs in
+/// the dock pass, as on screen: Brushes is an icon of the Essentials column, so Brush Settings must take its flyout.
 #[test]
 fn the_button_right_of_size_switches_to_brush_settings() {
     use crate::app::framework::BuildApp;
@@ -77,13 +78,14 @@ fn the_button_right_of_size_switches_to_brush_settings() {
 
     let mut app = app();
     invoke(&mut app, "window.panel.brushes", json!({}));
-    assert!(is_front(&app, "brushes") && !is_shown(&app, "brushSettings"));
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(400.0, 700.0)).with_step_dt(1.0 / 60.0).build_app(
+    assert_eq!(app.ui.flyout.as_deref(), Some("brushes"), "Brushes opens in its flyout");
+    assert!(!is_shown(&app, "brushSettings"));
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_app(
         |ui, app: &mut PhotocraftApp| {
             if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            (crate::panels::registry::entry("brushes").expect("the Brushes panel").body)(app, ui);
+            crate::panel_docking::show(app, ui, false);
         },
         app,
     );
@@ -93,8 +95,9 @@ fn the_button_right_of_size_switches_to_brush_settings() {
     let button = h.get_by_label("Brush Settings…");
     assert!(button.rect().min.x >= size.max.x - 1.0, "the button is right of Size: {size:?} / {:?}", button.rect());
     button.click();
-    h.run_steps(3);
+    h.run_steps(4);
     let app = h.state();
-    assert!(is_shown(app, "brushSettings") && is_front(app, "brushSettings"), "the button brings Brush Settings forward");
     assert_eq!(probe::group_of(app, "brushes"), vec!["brushes".to_owned(), "brushSettings".to_owned()], "in the Brushes group");
+    assert_eq!(app.ui.flyout.as_deref(), Some("brushSettings"), "the flyout switches to Brush Settings");
+    assert!(is_front(app, "brushSettings") && !is_front(app, "brushes"), "Brush Settings is in front");
 }
