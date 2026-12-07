@@ -157,7 +157,8 @@ impl TextEditorHost for LayerHost<'_> {
             (0.0, -(12.0 * g.l.px_per_pt.max(1.0)), 3.0)
         } else if let Some(ln) = upstream.and_then(|i| g.l.lines.get(i)) {
             // At a soft wrap the offset ends this line and starts the next: an upstream caret is at this one's end.
-            (ln.x1, ln.baseline - ln.ascent, ln.baseline + ln.descent)
+            let baseline = ln.baseline - g.l.caret_shift(byte);
+            (ln.x1, baseline - ln.ascent, baseline + ln.descent)
         } else {
             g.l.caret(byte)
         };
@@ -180,7 +181,8 @@ impl TextEditorHost for LayerHost<'_> {
                 x1 = x1.max(ln.x1 + (ln.ascent + ln.descent) * 0.25);
                 x0 = x0.min(ln.x1);
             }
-            let (top, bot) = (ln.baseline - ln.ascent, ln.baseline + ln.descent);
+            let baseline = ln.baseline - g.l.range_shift(a.max(ln.range.start)..b.min(ln.range.end));
+            let (top, bot) = (baseline - ln.ascent, baseline + ln.descent);
             let quad = |p: f32, q: f32| [g.at(p, top), g.at(q, top), g.at(q, bot), g.at(p, bot)];
             if let Some(w) = &g.warp {
                 // On a path each glyph turns on its own; glyphs past the path's end are not drawn, so neither is their highlight.
@@ -207,7 +209,7 @@ impl TextEditorHost for LayerHost<'_> {
             if x0 >= x1 {
                 continue;
             }
-            let y = ln.baseline + ln.descent * 0.5;
+            let y = ln.baseline - g.l.range_shift(a.max(ln.range.start)..b.min(ln.range.end)) + ln.descent * 0.5;
             // On a path the run is cut into short pieces so the line bends with it.
             let n = if g.warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
             for i in 0..n {
