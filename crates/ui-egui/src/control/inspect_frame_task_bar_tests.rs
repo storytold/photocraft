@@ -41,30 +41,24 @@ fn assert_frame_bar(h: &mut AppHarness, variant: &str, buttons: &[&str]) -> [f32
     assert_eq!(bar["variant"], variant);
     assert_eq!(bar["buttons"], json!(buttons));
 
-    let widget = h
-        .query_all_by_role_and_label(Role::Group, "Frame")
-        .find(|group| group.query_by_label(buttons[0]).is_some())
-        .expect("the rendered Frame task bar group");
     let (more, actions) = buttons.split_last().expect("the Frame bar has a More menu");
-    for &button in actions {
-        assert!(widget.query_by_role_and_label(Role::Button, button).is_some(), "{button} is in the rendered bar");
-    }
-    let rect = widget.rect();
-    assert!(rect.is_finite() && rect.is_positive());
-    let popup_details = |node: egui_kittest::Node<'_>| {
-        let access = node.accesskit_node();
-        (access.role(), node.rect(), access.has_popup())
-    };
-    // The popup trigger can sit outside the group's AccessKit subtree.
-    assert!(
-        h.query_all_by_role_and_label(Role::Button, more)
-            .any(|button| rect.contains(button.rect().center()) && button.accesskit_node().has_popup() == Some(HasPopup::Menu)),
-        "{more} opens a menu from inside the rendered bar\nFrame group rect: {rect:?}\nInspector rect: {}\n\
-         Exact-label matches (role, rect, popup) in the Frame group: {:?}\nExact-label matches in the viewport: {:?}",
-        bar["rect"],
-        widget.query_all_by_label(more).map(popup_details).collect::<Vec<_>>(),
-        h.query_all_by_label(more).map(popup_details).collect::<Vec<_>>()
-    );
+    let menus: Vec<_> = h
+        .query_all_by_role_and_label(Role::Button, more)
+        .filter(|button| button.accesskit_node().has_popup() == Some(HasPopup::Menu))
+        .map(|button| button.rect())
+        .collect();
+    let groups: Vec<_> = h
+        .query_all_by_role_and_label(Role::Group, "Frame")
+        .filter(|group| actions.iter().all(|&button| group.query_by_role_and_label(Role::Button, button).is_some()))
+        .map(|group| group.rect())
+        .collect();
+    // Properties also has a Frame group with the image action. Only the contextual bar
+    // surrounds the More options button, which can be outside its accessibility subtree.
+    let rect = groups
+        .iter()
+        .copied()
+        .find(|group| group.is_finite() && group.is_positive() && menus.iter().any(|menu| group.contains(menu.center())))
+        .unwrap_or_else(|| panic!("no rendered Frame group surrounds its More menu: groups={groups:?}, menus={menus:?}"));
     let inspected: [f32; 4] = serde_json::from_value(bar["rect"].clone()).unwrap();
     assert_eq!(inspected, [rect.min.x, rect.min.y, rect.max.x, rect.max.y]);
     inspected
