@@ -199,7 +199,7 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
 
 /// The brush Angle cell, as the Background Eraser's: whole degrees -180..180 over the tool's own
 /// brush (the shell swaps one in per tool), so it is the angle the Brush Settings panel shows.
-fn brush_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
+pub(super) fn brush_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     let before = (*app.session.tools.brush).clone();
     let mut brush = before.clone();
     let out = number(tl!("Angle"), Bind::bound(&mut brush.angle), -180.0..=180.0)
