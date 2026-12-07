@@ -551,7 +551,12 @@ impl CanvasTool for PaintTool<'_> {
                 // The release point snaps like the press did, so a click that never moved adds no
                 // second point: it paints its one dab.
                 let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
-                if stroke.points.last().is_none_or(|p| p[0] != x || p[1] != y) {
+                // The connected Selection Brush click already has an anchor and the press.
+                // Keep that endpoint for the same small movement ignored by the drag path.
+                let connected_click = stroke.tool == Tool::SelectionBrush && stroke.line && stroke.points.len() == 2;
+                let append_release =
+                    stroke.points.last().is_none_or(|p| if connected_click { (p[0] - x).abs() + (p[1] - y).abs() > 0.25 } else { p[0] != x || p[1] != y });
+                if append_release {
                     let pressure = stroke.points.last().map_or(1.0, |p| p[2]);
                     stroke.points.push([x, y, pressure]);
                     app.stylus.record_point();

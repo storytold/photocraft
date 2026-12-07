@@ -116,7 +116,8 @@ fn a_connected_click_reaches_the_endpoint_in_preview_and_commit_at_each_zoom() {
         let shown = preview.selection().to_interleaved(edge);
         assert!((preview.selection().content_bounds().x1 - 552).abs() <= 1, "preview at zoom {zoom}");
 
-        up(&mut app, endpoint, Modifiers::SHIFT);
+        // This release survives the screen-coordinate round trip but is below the drag threshold.
+        up(&mut app, (endpoint.0 + 0.05, endpoint.1), Modifiers::SHIFT);
         let state = app.session.active().unwrap();
         let selection = state.doc.selection.as_ref().unwrap();
         assert_eq!(state.history.past_len(), steps + 1, "one selection edit at zoom {zoom}");
