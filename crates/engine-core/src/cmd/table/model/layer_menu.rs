@@ -487,6 +487,8 @@ fn placement() -> Vec<CommandSpec> {
 
 /// Applies layer.setProps to its target layers as one history step.
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
+    let indexed = s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed);
+    refuse_locks_in_indexed(indexed, p)?;
     let ids = prop_targets(s, p)?;
     if ids.len() > 1 && p.get("name").is_some() {
         return Err(bad("layer.setProps", "`name` renames one layer, not several"));
@@ -584,6 +586,15 @@ fn apply_props(l: &mut Layer, p: &Value, opacity: Option<f32>, fill: Option<f32>
     apply_clip_and_locks(l, p)
 }
 
+/// An Indexed Color document takes no layer locks: its Lock row is greyed, and setting a lock by
+/// script fails as "not currently available", as in the reference application (#17606).
+fn refuse_locks_in_indexed(indexed: bool, p: &Value) -> Result<()> {
+    if indexed && (p.get("locks").is_some() || p.get("locked").is_some()) {
+        return Err(EngineError::Disabled("layer.setProps".into(), "Layer locks are not currently available in Indexed Color mode".into()));
+    }
+    Ok(())
+}
+
 /// Sets the requested clipping, channel and lock flags on one layer.
 fn apply_clip_and_locks(l: &mut Layer, p: &Value) -> Result<()> {
     if let Some(v) = p.get("clipped").and_then(Value::as_bool) {
@@ -626,3 +637,7 @@ fn set_locks(l: &mut Layer, m: &serde_json::Map<String, Value>) -> Result<()> {
 #[cfg(test)]
 #[path = "delete_group_only_clip_tests.rs"]
 mod delete_group_only_clip_tests;
+
+#[cfg(test)]
+#[path = "../../layer_indexed_lock_tests.rs"]
+mod layer_indexed_lock_tests;
