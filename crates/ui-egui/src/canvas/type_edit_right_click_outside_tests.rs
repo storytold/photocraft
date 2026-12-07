@@ -100,11 +100,15 @@ fn a_plain_right_click_inside_the_transformed_paragraph_box_keeps_the_editor_ope
 
 #[test]
 fn modified_right_clicks_and_keyboard_context_keep_the_live_edit() {
-    for (mods, layer_menu) in [(Modifiers::SHIFT, false), (Modifiers::ALT, false), (Modifiers::CTRL, !cfg!(target_os = "macos")), (Modifiers::COMMAND, true)] {
+    for mods in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::CTRL, Modifiers::COMMAND] {
         let (mut app, layer, history) = editing_app(false);
+        // On macOS a bare Control key is distinct from the logical Command modifier.
+        if mods == Modifiers::CTRL {
+            testing::on_a_mac(&app);
+        }
         testing::secondary_click(&mut app, ON_IMAGE, mods);
         let menu = app.ui.canvas_tool_menu.as_ref().map(|menu| &menu.kind);
-        if layer_menu {
+        if mods == Modifiers::COMMAND {
             let background = app.session.active().unwrap().doc.background().unwrap().id.0;
             assert!(matches!(menu, Some(MenuKind::Layers { layers, .. }) if layers.iter().any(|(id, _)| *id == background)), "{mods:?}: {menu:?}");
         } else {
