@@ -122,11 +122,15 @@ pub fn commit(app: &mut PhotocraftApp) {
         }
         // Free Transform Points on a live shape's path turns it into a regular path: the same
         // question Direct Selection's drags ask first (#16902). Its Yes runs this transform; its No
-        // changes nothing. The box closes either way.
+        // changes nothing. The box closes either way. Another question already open means this one
+        // can't be asked: the box stays, so the transform isn't dropped unasked.
         if crate::vector_ui::free_transform_point_anchors(&p).is_some()
             && let Some(layer) = layer_path_target(&p)
-            && crate::dialogs::live_shape_prompt::ask_edit(app, crate::direct_select::PathRef::Layer(layer), "path.transform", &p)
+            && let Some(asked) = crate::dialogs::live_shape_prompt::ask_edit_dialog(app, crate::direct_select::PathRef::Layer(layer), "path.transform", &p)
         {
+            if asked.is_err() {
+                keep_open(app, t, preview, tl!("Answer the open question first.").into());
+            }
             return;
         }
         if let Err(e) = app.run(if symmetry { "paint.transformSymmetry" } else { "path.transform" }, p) {

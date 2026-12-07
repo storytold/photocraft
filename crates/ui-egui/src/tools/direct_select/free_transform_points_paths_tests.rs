@@ -357,3 +357,50 @@ fn transform_points_preset_errors_while_another_question_is_open() {
     assert!(question(&app).is_none(), "the live-shape question was not asked");
     assert_eq!(app.framework.dialogs.get::<craft::ui::dialog::StandardPrompt>().map(craft::ui::dialog::StackDialog::id), Some(other));
 }
+
+/// Another question is open when the box on a live shape commits: its own question can't be asked,
+/// so the box stays open with the reason instead of closing with the transform dropped. Once the
+/// other question is answered, the commit asks and Yes applies the box's transform.
+#[test]
+fn box_commit_on_a_live_shape_keeps_the_box_while_another_question_is_open() {
+    let (mut app, layer) = shape_app();
+    let (held, _) = shape(&app, layer);
+    select_two_shape_corners(&mut app, layer);
+    let before = steps(&app);
+    open_box(&mut app);
+    nudge_box(&mut app);
+    let other = alerts::open_prompt(&mut app, craft::ui::dialog::StandardPrompt::custom("Another question?".to_owned())).expect("no question was open");
+    crate::transform_tool::commit(&mut app);
+    assert!(app.ui.transform.is_some(), "the box stays open");
+    assert_eq!(app.ui.status, "Answer the open question first.");
+    assert!(question(&app).is_none(), "the live-shape question was not asked");
+    assert_eq!((shape(&app, layer), steps(&app)), ((held, true), before), "nothing moved");
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.cancel_by_id(&ctx, other);
+    commit_box(&mut app);
+    let id = question(&app).expect("the live-shape question");
+    answer(&mut app, id, true);
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
+    assert_eq!(sorted(anchors(&shape(&app, layer).0, 0)), vec![[550.0, 50.0], [570.0, 220.0], [750.0, 200.0], [770.0, 70.0]], "the box's transform");
+}
+
+/// New Layer while the box is open on a live shape commits it first (#5667); the commit's
+/// live-shape question waits for an answer, so New Layer doesn't run, and Yes still applies the
+/// box's transform (a new layer meanwhile would have made the question's transform stale).
+#[test]
+fn new_layer_waits_for_the_live_shape_question_of_the_box_commit() {
+    let (mut app, layer) = shape_app();
+    select_two_shape_corners(&mut app, layer);
+    let before = steps(&app);
+    let layers = app.session.active().unwrap().doc.layers.len();
+    open_box(&mut app);
+    nudge_box(&mut app);
+    let err = app.run("layer.new.layer", json!({})).expect_err("New Layer waits for the answer");
+    assert_eq!(err, "Answer the open question first.");
+    assert!(app.ui.transform.is_none(), "the box closed into the question");
+    assert_eq!((app.session.active().unwrap().doc.layers.len(), steps(&app)), (layers, before), "no new layer, no step");
+    let id = question(&app).expect("the live-shape question");
+    answer(&mut app, id, true);
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
+    assert_eq!(sorted(anchors(&shape(&app, layer).0, 0)), vec![[550.0, 50.0], [570.0, 220.0], [750.0, 200.0], [770.0, 70.0]], "the box's transform");
+}

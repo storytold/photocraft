@@ -57,6 +57,11 @@ pub(crate) fn ask_edit_dialog(app: &mut PhotocraftApp, r: PathRef, command: &'st
     open_dialog(app, r, "Direct Selection", command, params)
 }
 
+/// The live-shape question, when it is open.
+pub(crate) fn open_question(app: &PhotocraftApp) -> Option<DialogId> {
+    alerts::prompt_tagged::<LiveShapeAsk>(app)
+}
+
 /// The one question of the family; true when it is open or was already.
 fn open(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str, params: &Value) -> bool {
     open_dialog(app, r, title, command, params).is_some()
