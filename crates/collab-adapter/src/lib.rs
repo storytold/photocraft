@@ -45,13 +45,17 @@
 //! `Session::edit_with` is `pub(crate)`, so the adapter cannot subscribe to it. The engine instead
 //! exposes `Session::add_edit_observer`, a callback that receives the edit label and the before
 //! and after `Arc<Document>` pair the history already keeps. Wiring `diff` into that callback
-//! gives every edit — a command, a public `edit`, or a finished background job — the same pair
-//! without opening the session's command surface.
+//! gives every write through the seam — a command, a public `edit`, a finished background job —
+//! the same pair without opening the session's command surface. The callback names no actor: the
+//! live-session layer records the actor when it submits the operation and selects that actor's
+//! log when the operation completes.
 //!
-//! `timeline.*` and video layers are **outside v1**: `with_timeline` stores and syncs frames and
-//! replaces the document directly instead of going through `edit_with`, so no observer sees it.
-//! The adapter carries pixels, masks and layer fields; a future timeline increment needs its own
-//! seam rather than widening `edit_with`.
+//! Writes that bypass `edit_with` are **outside v1**: `with_timeline` (`timeline.*`) stores and
+//! syncs frames and replaces the document directly, and `set_vars` (`image.variables.*`) replaces
+//! it for variable configuration; history restore, History Options, Analysis and selection
+//! restores also write outside the seam. No observer sees them. The adapter carries pixels, masks
+//! and layer fields; a future increment for any of those needs its own seam rather than widening
+//! `edit_with`.
 
 pub mod delta;
 pub mod ids;

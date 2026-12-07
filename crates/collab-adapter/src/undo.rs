@@ -3,8 +3,11 @@
 //! `photocraft-ops` keeps whole-document snapshots so one person can step back through everything
 //! they did. A live session needs the other order: the step that undoes actor A must not undo
 //! actor B (TASK §6, ADR-0010). This log keeps a stack per actor and the before/after image of
-//! every tile a step touched; undo builds the inverse delta, checks that the tiles are still the
-//! ones the step left, and hands the delta back to the session as a new operation.
+//! every tile a step touched; undo builds the inverse delta, checks that the tiles still hold the
+//! values the step left, and hands the delta back to the session as a new operation. The v1 check
+//! compares values, not provenance: another actor that changes a pixel and then restores the same
+//! value is not detected (the per-pixel version that would catch it is a follow-up, like the
+//! shared contract's operation provenance).
 
 use std::collections::BTreeMap;
 
@@ -67,8 +70,9 @@ impl ActorHistory {
 pub enum UndoRefusal {
     /// This actor has nothing to undo or redo.
     Empty,
-    /// Another actor changed the tile after the step; ADR-0010 §3 asks for a partial refusal, not
-    /// a silent overwrite.
+    /// The tile no longer holds the value the step left; ADR-0010 §3 asks for a partial refusal,
+    /// not a silent overwrite. The check compares values, so an intervening change that restored
+    /// the same value is not detected in v1.
     Conflict { addr: TileAddr },
     /// Another actor changed the layer field after the step. Undo refuses that field instead of
     /// overwriting the newer value.
@@ -221,9 +225,11 @@ enum Side {
     After,
 }
 
-/// Every pixel the step changed must still hold the value its side names, or another actor has
-/// touched those pixels since (ADR-0010 §3). Pixels the step did not touch do not matter: another
-/// actor may paint the rest of the same tile and this step still undoes.
+/// Every pixel the step changed must still hold the value its side names, or another actor left a
+/// different value there since (ADR-0010 §3). Pixels the step did not touch do not matter: another
+/// actor may paint the rest of the same tile and this step still undoes. Value equality cannot see
+/// an edit that changed a pixel and restored the same value; the per-pixel provenance that would
+/// is a documented v1 limitation.
 fn verify(doc: &Document, step: &UndoStep, side: Side) -> Result<(), UndoRefusal> {
     let property_side = match side {
         Side::Before => PropertySide::Before,
