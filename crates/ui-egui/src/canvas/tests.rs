@@ -1163,6 +1163,85 @@ mod gpu_tests {
     use super::*;
 
     #[test]
+    fn adjustment_previews_refresh_newly_visible_pixels() {
+        let _gpu = photocraft_testkit::gpu_lock();
+        let rs = std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(crate::gpu_canvas::wgpu_setup(), Default::default()));
+        let rs = match rs {
+            Ok(rs) => rs,
+            Err(error) => {
+                if std::env::var_os("PHOTOCRAFT_REQUIRE_GPU_TESTS").is_some() {
+                    std::panic::resume_unwind(error);
+                }
+                eprintln!("skipping adjustment viewport regression: no GPU adapter");
+                return;
+            }
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.set_wgpu(rs);
+        let gpu = app.gpu.clone().unwrap();
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width":96, "height":64, "background":"white"})).unwrap();
+        app.run("edit.fill", json!({"color":"#c0c0c0"})).unwrap();
+        app.run("select.rect", json!({"x":8, "y":8, "width":80, "height":48})).unwrap();
+        let doc = app.session.active().unwrap().doc.clone();
+        let bounds = doc.bounds();
+        let left = DRect::new(16, 16, 32, 48);
+        let right = DRect::new(64, 16, 80, 48);
+        let read = || gpu.read_texels(doc.id.0).unwrap().2;
+        let first = 32 * 96 + 24;
+        let second = 32 * 96 + 72;
+        let outside = 32 * 96 + 3;
+
+        for properties in [false, true] {
+            let layer = properties.then(|| {
+                app.run("layer.newAdjustmentLayer.hueSaturation", json!({})).unwrap();
+                app.session.active().unwrap().active_layer.unwrap()
+            });
+            assert!(ensure_gpu(&mut app, &ctx, 0, bounds, None));
+            let original = read();
+            let state = app.session.active().unwrap();
+            let before = (state.revision, state.history.past_len());
+            let dialog = (!properties).then(|| {
+                let id = crate::adjust_dialog::open(&mut app, "image.adjustments.hueSaturation").unwrap();
+                crate::dialogs::testing::show(&mut app);
+                id
+            });
+            let red = json!({"colorize":true, "hue":0, "saturation":65, "lightness":-15});
+            if let Some(id) = dialog {
+                assert!(crate::adjust_dialog::apply_params(&mut app, id, &red));
+            } else {
+                app.live_adjust = Some((layer.unwrap(), red));
+            }
+
+            assert!(ensure_gpu(&mut app, &ctx, 0, left, None));
+            let visible = read();
+            assert!(visible[first][0] > visible[first][1], "Colorize shows red in the first view");
+            assert_eq!(visible[second], original[second], "the preview leaves unvisited pixels alone");
+            assert!(ensure_gpu(&mut app, &ctx, 0, right, None));
+            let panned = read();
+            assert_eq!(panned[second], visible[first], "the same preview catches up when the view pans");
+            app.perf.last_refresh_px = 0;
+            assert!(ensure_gpu(&mut app, &ctx, 0, right, None));
+            assert_eq!(app.perf.last_refresh_px, 0, "an unchanged view reuses its preview");
+
+            assert!(ensure_gpu(&mut app, &ctx, 0, bounds, None));
+            let expanded = read();
+            assert_eq!(expanded[32 * 96 + 48], visible[first], "zooming out catches up the gap between views");
+            assert_eq!(expanded[outside], original[outside], "pixels outside the selection stay unchanged");
+
+            if let Some(id) = dialog {
+                crate::dialogs::testing::cancel(&mut app, id).unwrap();
+            } else {
+                app.live_adjust = None;
+            }
+            assert!(ensure_gpu(&mut app, &ctx, 0, right, None));
+            assert_eq!(read(), original, "cancelling restores previously previewed pixels outside the current view");
+            let state = app.session.active().unwrap();
+            assert_eq!((state.revision, state.history.past_len()), before);
+        }
+    }
+
+    #[test]
     fn gpu_display_luts_are_per_display() {
         let _gpu = photocraft_testkit::gpu_lock();
         let Ok(rs) = std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(crate::gpu_canvas::wgpu_setup(), Default::default())) else {

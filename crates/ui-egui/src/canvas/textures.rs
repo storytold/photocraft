@@ -295,6 +295,7 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     let blend_visible = if app.ui.view.pattern_preview { doc.bounds() } else { visible };
     // The texture is shared by every display: only what it stores counts, not the monitor.
     let display_key = texture_key(display.as_deref(), &doc);
+    let preview_key = raw_key ^ display_key;
     let seen = app.canvases.get(&(id, GPU_OUTPUT)).map(|c| (c.revision, c.preview_key));
     let damage_start = crate::gpu_canvas::now_ms();
     let mut damage = seen.and_then(|seen| damage_since(app, idx, seen, (revision, raw_key), display_key, last_damage));
@@ -302,19 +303,19 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
         damage = Some(crate::blend_preview::clip_damage(app, id, revision, raw_key, region, blend_visible));
     }
     app.perf.stage.damage_ms += crate::gpu_canvas::now_ms() - damage_start;
-    // To an adjustment dialog's preview: only what the view shows now (the rest as it moves there).
+    // Mark coverage only when the preview changes. An unchanged preview must let the
+    // catch-up below compare the new viewport with the pixels already composited.
     if damage.is_some()
-        && let Some(r) = seen.filter(|s| s.0 == revision).and_then(|s| crate::adjust_preview::switch_region(app, id, revision, s.1 ^ display_key, raw_key))
+        && let Some((_, key)) = seen.filter(|&(rev, key)| rev == revision && key != preview_key)
     {
-        damage = Some(crate::adjust_preview::switch_damage(app, raw_key, r, visible));
+        let from = key ^ display_key;
+        if let Some(r) = crate::adjust_preview::switch_region(app, id, revision, from, raw_key) {
+            damage = Some(crate::adjust_preview::switch_damage(app, raw_key, r, visible));
+        }
+        if let Some(r) = crate::adjust_preview::live_switch_region(app, id, revision, from, raw_key) {
+            damage = Some(crate::adjust_preview::live_switch_damage(app, raw_key, r, visible));
+        }
     }
-    // The same for a Properties-panel drag's previews.
-    if damage.is_some()
-        && let Some(r) = seen.filter(|s| s.0 == revision).and_then(|s| crate::adjust_preview::live_switch_region(app, id, revision, s.1 ^ display_key, raw_key))
-    {
-        damage = Some(crate::adjust_preview::live_switch_damage(app, raw_key, r, visible));
-    }
-    let preview_key = raw_key ^ display_key;
     // The Navigator may draw this texture while it holds the plain document or a drag preview
     // that updates the full texture (not an adjustment preview composited only where the view is).
     if raw_key == 0 || navigator_waits_for_drag(app, idx) {
