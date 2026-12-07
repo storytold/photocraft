@@ -785,9 +785,14 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
             let pre = table.as_ref().map(|_| surf.clone());
             crate::pixel_fill::blend_color_mask(surf, bounds, color, picked, &coverage, mode, opacity, lock)?;
             // A blend mode the fill keeps (Difference, Screen, …) can leave the table: snap what
-            // changed afterwards, as a stroke does.
+            // changed afterwards, as a stroke does. Locked transparency keeps each pixel's alpha,
+            // as Edit › Fill does.
             if let (Some(table), Some(pre)) = (&table, &pre) {
-                keep_in_color_table(table, pre, surf, bounds);
+                if lock {
+                    crate::pixel_fill::keep_in_color_table(table, pre, surf, bounds, true);
+                } else {
+                    keep_in_color_table(table, pre, surf, bounds);
+                }
             }
             Ok(bounds)
         })

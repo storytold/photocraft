@@ -287,3 +287,37 @@ fn indexed_fill_with_a_kept_mode_stays_in_the_table() {
         assert!(in_table, "pixel {x} is {c:?}");
     }
 }
+
+/// With locked transparency an Indexed fill recolours a partly transparent pixel and keeps its
+/// alpha, also when the table has a transparent entry that would take a mostly clear pixel.
+#[test]
+fn locked_indexed_fill_keeps_partial_alpha() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4, "antiAlias": false})).unwrap();
+    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none", "transparency": true})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("faint square", |doc, _| {
+        let fmt = doc.pixel_format();
+        doc.layer_mut(id)
+            .unwrap()
+            .surface_mut()
+            .unwrap()
+            .fill_rect(photocraft_geom::Rect::new(30, 30, 50, 50), &photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 1.0, 0.25]));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
+    s.execute(
+        "paint.stroke",
+        json!({"points": [[20, 20], [60, 20], [60, 60], [20, 60]], "fill": true, "opacity": 1.0, "hardness": 1.0, "size": 20, "color": "#ff0000"}),
+    )
+    .unwrap();
+    let st = s.active().unwrap();
+    let c = st.doc.layer(id).unwrap().surface().unwrap().rgba(40, 40);
+    assert!(c[3] > 0.0 && c[3] < 0.5, "the pixel keeps its partial alpha: {c:?}");
+    assert!(c[0] > 0.9 && c[1] < 0.1, "and turns red: {c:?}");
+}
