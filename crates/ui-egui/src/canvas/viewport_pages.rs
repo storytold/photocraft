@@ -776,6 +776,38 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_waiting_for_a_worker_is_not_settled() {
+        let mut stream = holding(&[]);
+        let wanted = [page(4, 0, 0)];
+        let id = wanted[0];
+        let epoch = stream.epoch(id);
+        stream.uploaded(&done(id, epoch, false, 4), 100, true);
+
+        stream.view(1, &wanted);
+        stream.update(&wanted, true, |_, _, exact, _, _| {
+            assert!(exact, "the preview needs its exact replacement");
+            false
+        });
+        assert!(!stream.busy());
+        assert_eq!(stream.stats.ready, stream.stats.wanted);
+        assert!(!stream.settled());
+
+        let mut started = Vec::new();
+        stream.view(1, &wanted);
+        stream.update(&wanted, true, recorder(&mut started));
+        assert_eq!(started.len(), 1);
+        assert_eq!((started[0].0, started[0].1, started[0].2), (id, epoch, true));
+        stream.tx.send(done(id, epoch, true, 4)).unwrap();
+        stream.view(1, &wanted);
+        stream.update(&wanted, true, |_, _, _, _, _| panic!("nothing left to render"));
+        assert!(!stream.settled(), "the exact result has not been uploaded yet");
+        let uploads = stream.take_uploads(&wanted, 16);
+        assert_eq!(uploads.len(), 1);
+        stream.uploaded(&uploads[0], 100, true);
+        assert!(stream.settled());
+    }
+
+    #[test]
     fn factor_keeps_a_texel_at_most_one_screen_pixel() {
         assert_eq!(factor(4.0), 1);
         assert_eq!(factor(1.0), 1);

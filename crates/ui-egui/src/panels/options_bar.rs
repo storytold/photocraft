@@ -109,9 +109,22 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(ending) = &ending {
         bar = bar.commit_cancel(ending.commit.clone(), ending.cancel.clone());
     }
-    bar = bar.trailing(|ui, _| right_end(ui, searching, &workspaces, &mut ends));
+    // Share sits in the bar's end group, left of Search and the workspace switcher. The group never touches
+    // `app`; it only records the click, which is handled after the bar is shown.
+    // Systems where Share can't work don't get the button.
+    let share_enabled = app.session.active().is_some();
+    let mut share_clicked = false;
+    bar = bar.trailing(|ui, _| {
+        if crate::export_dialog::share_supported() {
+            share_button(ui, share_enabled, &mut share_clicked);
+        }
+        right_end(ui, searching, &workspaces, &mut ends);
+    });
     // A value control of the bar takes the wheel without a click, as the Mode dropdown and the fields did.
     let shown = bar.show(ui, |ui, _| with_env(ui, |set| set.wheel = Some(WheelScope::Free), |ui| body(app, ui)));
+    if share_clicked && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.export.shareJpg", json!({})) {
+        app.ui.status = e;
+    }
     if let Some(ending) = ending {
         answer(app, ui, tool, ending.end, &shown.output);
     }
@@ -162,6 +175,17 @@ fn run_menu_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
     }
 }
 
+/// The Share button for the bar's end group: it only records the click.
+fn share_button(ui: &mut egui::Ui, enabled: bool, clicked: &mut bool) {
+    ui.add_enabled_ui(enabled, |ui| {
+        let label = "Share";
+        let share = ToggleButton::new(tl!(label), Bind::given(false)).icon(IconId::new("share")).icon_only().tooltip(tl!(label).to_owned()).show(ui);
+        if share.value().is_some() {
+            *clicked = true;
+        }
+    });
+}
+
 /// Runs the ending the bar's commit or cancel button asked for.
 fn answer(app: &mut PhotocraftApp, ui: &egui::Ui, tool: Tool, end: End, out: &BarOutput) {
     match end {
@@ -193,6 +217,11 @@ fn answer(app: &mut PhotocraftApp, ui: &egui::Ui, tool: Tool, end: End, out: &Ba
 /// The bar's members in order: Home, the tool icon, then the active tool's options.
 fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     lead(app, ui);
+    // A Layer Style page a drag on the image edits says so (#14985).
+    if let Some(h) = crate::dialogs::canvas_input::drag_hint(app) {
+        crate::option_cells::hint(ui, h);
+        return;
+    }
     if app.ui.transform.is_some() {
         crate::transform_tool::options_bar(app, ui);
         return;
@@ -205,6 +234,11 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     }
     let tool = app.ui.tool;
+    // The Edit Toolbar pseudo-tool has no options: its icon in the lead, then a note saying so (#17833).
+    if tool == Tool::EditToolbar {
+        crate::option_cells::hint(ui, tl!("This tool has no options."));
+        return;
+    }
     // The bar shows the active tool's brush: switch it in before drawing, so a tool change swaps the brush with it
     // (Photoshop keeps one per tool).
     crate::paint_mouse::sync_tool_brush(app);
@@ -212,7 +246,11 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         || tool == Tool::QuickSelection
     {
         crate::brush_picker::show_field(ui, app, true);
-        crate::brush_picker::settings_toggle(ui, app);
+        if tool == Tool::Healing {
+            crate::brush_picker::clone_source_toggle(ui, app);
+        } else {
+            crate::brush_picker::settings_toggle(ui, app);
+        }
         Divider::vertical().show(ui);
     }
     if matches!(tool, Tool::CloneStamp | Tool::PatternStamp | Tool::HistoryBrush | Tool::Healing | Tool::ArtHistoryBrush) {

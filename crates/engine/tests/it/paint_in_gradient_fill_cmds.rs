@@ -17,8 +17,11 @@ fn layer_count(s: &Session) -> usize {
 
 const STYLES: [&str; 5] = ["linear", "radial", "angle", "reflected", "diamond"];
 
-/// Pixel parity: a live gradient composites exactly like painting the same drag.
-fn parity(depth: u32, background: &str, extra: Value, select: bool, tol: f32) {
+/// Pixel parity: a live gradient composites exactly like painting the same drag. A live fill
+/// uses the Smooth method (#12006): with `smooth` the painted drag uses it too; without, the fill
+/// is set to Classic and the drag paints straight stops (the painted Smooth gradient takes each
+/// stop's own opacity, which a fill's transparency ramp doesn't follow).
+fn parity(depth: u32, background: &str, extra: Value, select: bool, tol: f32, smooth: bool) {
     for style in STYLES {
         for (from, to) in [([10.0, 9.0], [34.0, 22.0]), ([30.0, 16.0], [22.0, 3.0])] {
             let mut p = json!({"from": from, "to": to, "style": style});
@@ -42,8 +45,15 @@ fn parity(depth: u32, background: &str, extra: Value, select: bool, tol: f32) {
                     let d = if matches!(style, "linear" | "reflected") { -0.5 } else { -1.0 };
                     p["from"] = json!([from[0] + d, from[1] + d]);
                     p["to"] = json!([to[0] + d, to[1] + d]);
+                    if smooth {
+                        p["method"] = json!("smooth");
+                        p["smoothness"] = json!(0);
+                    }
                 }
                 s.execute(if live { CREATE } else { "paint.gradient" }, p).unwrap();
+                if live && !smooth {
+                    s.execute(SET, json!({"method": "classic"})).unwrap();
+                }
                 photocraft_compose::flatten(&s.active().unwrap().doc)
             };
             let (classic, live) = (run(false), run(true));
@@ -61,11 +71,11 @@ fn parity(depth: u32, background: &str, extra: Value, select: bool, tol: f32) {
 #[test]
 fn live_gradient_renders_like_the_classic_gradient() {
     let stops = json!({"stops": [[0, "#ff2000"], [0.4, "#20c040"], [1, "#1010e0"]], "dither": false});
-    parity(32, "transparent", stops.clone(), false, 1e-4);
-    parity(8, "transparent", stops.clone(), false, 0.51 / 255.0);
-    parity(8, "white", json!({"stops": [[0, "#ff2000"], [1, "#1010e0"]], "reverse": true, "dither": true}), true, 1.01 / 255.0);
-    parity(16, "transparent", json!({"gradient": "Foreground to Transparent", "dither": true}), false, 1.01 / 255.0);
-    parity(32, "transparent", json!({"gradient": "Black, White", "transparency": [[0, 65], [1, 0]], "dither": false}), false, 1e-4);
+    parity(32, "transparent", stops.clone(), false, 1e-4, true);
+    parity(8, "transparent", stops.clone(), false, 0.51 / 255.0, true);
+    parity(8, "white", json!({"stops": [[0, "#ff2000"], [1, "#1010e0"]], "reverse": true, "dither": true}), true, 1.01 / 255.0, true);
+    parity(16, "transparent", json!({"gradient": "Foreground to Transparent", "dither": true}), false, 1.01 / 255.0, false);
+    parity(32, "transparent", json!({"gradient": "Black, White", "transparency": [[0, 65], [1, 0]], "dither": false}), false, 1e-4, false);
 }
 
 #[test]
