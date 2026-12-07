@@ -325,7 +325,14 @@ pub(crate) fn follow_restored_document(st: &mut DocState) {
         return;
     }
     let symmetry = match st.symmetry.as_ref().and_then(PaintingSymmetry::path_source) {
-        Some("work") => st.doc.work_path.as_ref().and_then(|path| SymmetryAxis::from_path("work".into(), path).ok()).map(PaintingSymmetry::Path),
+        // With no work path to mirror across, the active symmetry path is the one, as on opening.
+        Some("work") => st
+            .doc
+            .work_path
+            .as_ref()
+            .and_then(|path| SymmetryAxis::from_path("work".into(), path).ok())
+            .map(PaintingSymmetry::Path)
+            .or_else(|| active_in(&st.doc)),
         _ => active_in(&st.doc),
     };
     let before = std::mem::replace(&mut st.symmetry, symmetry);
