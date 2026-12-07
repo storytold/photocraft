@@ -957,7 +957,7 @@ async fn doc_exports_and_data_set_import_are_capability_scoped() {
     assert_eq!(clash.is_error, Some(true), "{}", text(&clash));
     assert_eq!(std::fs::read_dir(root.join("clash")).unwrap().count(), 0);
     // A CSV from the read root.
-    std::fs::write(root.join("sets.csv"), "show\ntrue\n").unwrap();
+    std::fs::write(root.join("sets.csv"), "Data Set,show\none,true\n").unwrap();
     let imported = call(&client, "doc_import_data_sets", json!({"path": "sets.csv"})).await;
     assert_ne!(imported.is_error, Some(true), "{}", text(&imported));
     assert_eq!(json_of(&imported)["imported"], 1, "{}", text(&imported));

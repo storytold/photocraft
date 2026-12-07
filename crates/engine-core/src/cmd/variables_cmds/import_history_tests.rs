@@ -56,8 +56,8 @@ fn import_records_one_step_and_undo_redo_restore_only_data_sets() {
     let history_len = session.active().unwrap().history.past_len();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sets.csv");
-    std::fs::write(&path, "Headline,Badge\nImported,True\nAlternate,False\n").unwrap();
-    let imported = session.execute(IMPORT, json!({"path": path})).unwrap();
+    std::fs::write(&path, "DataSet,Headline,Badge\nNew,Imported,True\nOther,Alternate,False\n").unwrap();
+    let imported = session.execute(IMPORT, json!({"path": path, "useFirstColumnForNames": true})).unwrap();
     assert_eq!(imported, json!({"imported": 2}));
 
     let state = session.active().unwrap();
@@ -66,10 +66,10 @@ fn import_records_one_step_and_undo_redo_restore_only_data_sets() {
     assert_eq!(state.layer_target(), target);
     let after = state.doc.clone();
     let listed = session.execute("variables.list", json!({})).unwrap();
-    assert_eq!(listed["dataSets"][0]["name"], "Data Set 1");
+    assert_eq!(listed["dataSets"][0]["name"], "New");
     assert_eq!(listed["dataSets"][0]["values"][0]["value"], "Imported");
     assert_eq!(listed["dataSets"][0]["values"][1]["value"], true);
-    assert_eq!(listed["dataSets"][1]["name"], "Data Set 2");
+    assert_eq!(listed["dataSets"][1]["name"], "Other");
     let mut expected = (*before).clone();
     expected.variables.data_sets = after.variables.data_sets.clone();
     assert_eq!(*after, expected, "import leaves the canvas, layers and variable definitions as they were");

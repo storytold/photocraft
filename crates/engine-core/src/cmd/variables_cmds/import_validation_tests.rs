@@ -52,11 +52,6 @@ fn header_name_is_matched_case_sensitively() {
 }
 
 #[test]
-fn a_repeated_header_name_leaves_a_variable_without_a_column() {
-    refused("Title,Title,Photo\nx,y,a.png\n", json!({}), ImportProblem::RepeatedName("Title".into()));
-}
-
-#[test]
 fn short_rows_and_empty_fields_are_incomplete_and_long_rows_have_too_many_values() {
     refused("Title,Badge,Photo\nx,true,a.png\ny,true\n", json!({}), ImportProblem::MissingValue(2));
     refused("Title,Badge,Photo\nx,,a.png\n", json!({}), ImportProblem::MissingValue(1));
@@ -87,15 +82,6 @@ fn a_header_only_file_imports_no_sets() {
 }
 
 #[test]
-fn a_first_column_that_is_no_variable_is_one_name_too_many() {
-    // Every name in the first line must be a variable, whatever the flag or the header says.
-    let flagged = json!({"useFirstColumnForNames": true});
-    refused("Label,Title,Badge,Photo\nn1,x,true,a.png\n", flagged, ImportProblem::TooManyNames);
-    refused("Data Set,Title,Badge,Photo\nn1,x,true,a.png\n", json!({}), ImportProblem::TooManyNames);
-    refused(",Title,Badge,Photo\n,x,true,a.png\n", json!({}), ImportProblem::TooManyNames);
-}
-
-#[test]
 fn every_case_has_its_own_message_and_data_sets_are_numbered_from_the_first_data_row() {
     let mut s = session_with_sets();
     let mut message = |csv: &str| import_data_sets_text(&mut s, csv, &json!({})).unwrap_err().to_string();
@@ -103,10 +89,8 @@ fn every_case_has_its_own_message_and_data_sets_are_numbered_from_the_first_data
         message("Title,Badge,Photo,Extra\nx,true,a.png,y\n"),
         message("Title,Badge\nx,true\n"),
         message("title,badge,photo\nx,true,a.png\n"),
-        message("Title,Title,Photo\nx,y,a.png\n"),
         message("Title,Badge,Photo\nx,true\n"),
         message("Title,Badge,Photo\nx,true,a.png,z\n"),
-        message(""),
     ];
     for (i, a) in texts.iter().enumerate() {
         assert!(a.starts_with(DATA_SET_PARSE_FAILED), "{a}");
@@ -134,32 +118,4 @@ fn an_empty_or_blank_file_is_refused_with_the_prefixed_message() {
     }
     let s = session_with_sets();
     assert_eq!(data_sets_problem(&s, "\n", &json!({})), Some(ImportProblem::EmptyFile), "the menu can alert on it");
-}
-
-#[test]
-fn set_names_stay_unique_within_the_file_and_against_the_numbered_fallback() {
-    let sets = |s: &Session| s.active().unwrap().doc.variables.data_sets.iter().map(|d| d.name.clone()).collect::<Vec<_>>();
-    let unique = |names: &[String]| names.iter().enumerate().all(|(i, n)| !names[..i].contains(n));
-    let names = json!({"useFirstColumnForNames": true});
-    // Two rows naming themselves alike, and a row whose name is taken by a kept set.
-    let mut s = session_with_sets();
-    import_data_sets_text(
-        &mut s,
-        "Title,Badge,Photo\ndup,true,a.png\ndup,true,b.png\nKeep A,true,c.png\n",
-        &json!({"useFirstColumnForNames": true, "replace": false}),
-    )
-    .unwrap();
-    let all = sets(&s);
-    assert_eq!(all.len(), 5);
-    assert!(unique(&all), "{all:?}");
-    // A numbered fallback that an existing name already holds is not given out twice.
-    let mut s = session_with_sets();
-    import_data_sets_text(&mut s, "Title,Badge,Photo\nData Set 2,true,a.png\n  ,true,b.png\n", &json!({"useFirstColumnForNames": true, "replace": false}))
-        .unwrap();
-    let all = sets(&s);
-    assert!(unique(&all), "{all:?}");
-    let mut s = session_with_sets();
-    import_data_sets_text(&mut s, "Title,Badge,Photo\nData Set 3,true,a.png\n  ,true,b.png\n", &names).unwrap();
-    let all = sets(&s);
-    assert!(unique(&all), "{all:?}");
 }

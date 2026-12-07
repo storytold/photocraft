@@ -39,17 +39,16 @@ fn sets(s: &Session) -> Vec<(String, Option<String>)> {
 const NAMED: &str = "Title,Badge\nAlpha,x\nBeta,y\nGamma,z\n";
 
 #[test]
-fn flag_off_numbers_the_sets_and_a_first_column_that_is_no_variable_is_refused() {
+fn flag_off_numbers_the_sets_and_an_empty_header_cell_is_no_name_column() {
     let mut s = session_with_variables();
     import_data_sets_text(&mut s, NAMED, &json!({})).unwrap();
     let names: Vec<_> = sets(&s).into_iter().map(|(n, _)| n).collect();
     assert_eq!(names, ["Data Set 1", "Data Set 2", "Data Set 3"]);
 
-    // A first header cell that is empty or `DataSet` is no variable, so it is one name too many.
+    // A first header cell that is empty or `DataSet` does not turn column 1 into names.
     for header in [",Title,Badge", "DataSet,Title,Badge"] {
-        let e = import_data_sets_text(&mut s, &format!("{header}\nn1,Alpha,x\n"), &json!({})).unwrap_err().to_string();
-        assert!(e.starts_with(DATA_SET_PARSE_FAILED), "{header:?}: {e}");
-        assert_eq!(sets(&s).len(), 3, "{header:?} leaves the sets as they were");
+        import_data_sets_text(&mut s, &format!("{header}\nn1,Alpha,x\n"), &json!({})).unwrap();
+        assert_eq!(sets(&s), [("Data Set 1".to_string(), Some("Alpha".to_string()))], "{header:?}");
     }
 }
 
@@ -75,7 +74,7 @@ fn used_name_falls_back_to_its_position_with_its_values() {
 }
 
 #[test]
-fn blank_first_column_value_is_numbered() {
+fn empty_first_column_value_is_numbered() {
     let mut s = session_with_variables();
     import_data_sets_text(&mut s, "Title,Badge\n  ,x\n", &json!({"useFirstColumnForNames": true})).unwrap();
     assert_eq!(sets(&s)[0].0, "Data Set 1");

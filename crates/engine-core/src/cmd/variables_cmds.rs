@@ -442,6 +442,13 @@ impl From<EngineError> for ReadError {
     }
 }
 
+/// Whether a first header cell that is no variable labels the column of set names, as `DataSet`
+/// (any case, spaces ignored) or nothing does.
+fn labels_name_column(cell: &str) -> bool {
+    let squeezed: String = cell.chars().filter(|c| !c.is_whitespace()).collect();
+    squeezed.is_empty() || squeezed.eq_ignore_ascii_case("dataset")
+}
+
 /// The data sets `text` holds, checked against `vars` as a whole before anything is built on
 /// them: a file that does not fit is refused and nothing of it is used (#13923).
 fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Result<Vec<DataSet>, ReadError> {
@@ -455,27 +462,26 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
     };
     let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(if header_line.contains('\t') { b'\t' } else { b',' });
     let header = split_csv(header_line, delim);
-    // Every name in the first line is a variable, one column each: a first column of set names
-    // that is no variable is not a special case, so it is refused like any unknown name.
-    let named = &header[..];
+    // A first column that is no variable only holds the sets' names when its header labels it as
+    // such (`DataSet`, or nothing), as before; one that is a variable feeds it. Every other name
+    // in the first line is a variable, one column each.
+    let first_is_variable = header.first().is_some_and(|h| vars.def(h).is_some());
+    let name_only = !first_is_variable && header.first().is_some_and(|h| labels_name_column(h));
+    let start = usize::from(name_only);
+    let named = header.get(start..).unwrap_or(&[]);
     if named.len() > vars.defs.len() {
         return Err(ImportProblem::TooManyNames.into());
     }
     if named.len() < vars.defs.len() {
         return Err(ImportProblem::TooFewNames.into());
     }
-    for (i, name) in named.iter().enumerate() {
-        // Names match case-sensitively; a name used twice leaves a variable without a column.
+    for name in named {
+        // Names match case-sensitively.
         if vars.def(name).is_none() {
             return Err(ImportProblem::UnknownName(name.clone()).into());
         }
-        if named.iter().take(i).any(|seen| seen == name) {
-            return Err(ImportProblem::RepeatedName(name.clone()).into());
-        }
     }
     let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
-    // Names taken so far, from before the import and from earlier rows, so no two sets share one.
-    let mut taken: std::collections::HashSet<String> = kept.iter().map(|d| d.name.clone()).collect();
     let mut sets = Vec::new();
     for (row, record) in records.enumerate() {
         let cells = split_csv(record, delim);
@@ -483,23 +489,18 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
         if cells.len() > header.len() {
             return Err(ImportProblem::ExtraValues(place).into());
         }
-        if cells.len() < header.len() || cells.iter().any(String::is_empty) {
+        if cells.len() < header.len() || cells.iter().skip(start).any(String::is_empty) {
             return Err(ImportProblem::MissingValue(place).into());
         }
-        // "Data Set N" counts places in the list after the import, so appended sets continue it;
-        // a number a name already took is skipped.
-        let numbered = || {
-            let free = (kept.len() + place..).map(|n| format!("Data Set {n}")).find(|n| !taken.contains(n));
-            free.unwrap_or_default()
-        };
+        // "Data Set N" counts places in the list after the import, so appended sets continue it.
+        let numbered = || format!("Data Set {}", kept.len() + row + 1);
         let name = if first_column_names {
-            cells.first().filter(|c| !c.trim().is_empty() && !taken.contains(*c)).cloned().unwrap_or_else(numbered)
+            cells.first().filter(|c| !c.trim().is_empty() && !kept.iter().any(|d| d.name == **c)).cloned().unwrap_or_else(numbered)
         } else {
             numbered()
         };
-        taken.insert(name.clone());
         let mut values = Vec::new();
-        for (var, cell) in named.iter().zip(cells.iter()) {
+        for (var, cell) in named.iter().zip(cells.iter().skip(start)) {
             let Some(def) = vars.def(var) else { continue };
             let value = match def.kind {
                 VarKind::Visibility => VarValue::Visibility(cell.trim().eq_ignore_ascii_case("true")),
@@ -528,8 +529,6 @@ pub enum ImportProblem {
     TooFewNames,
     /// A name in the first line is not a variable of the document.
     UnknownName(String),
-    /// A name appears twice in the first line.
-    RepeatedName(String),
     /// A data set (a data row, counted from 1, the first line not counted) lacks a value or has an empty one.
     MissingValue(usize),
     /// A data set (data row) has more values than the first line has names.
@@ -545,7 +544,6 @@ impl ImportProblem {
             Self::TooManyNames => ("The first line lists more names than the document has variables.", vec![]),
             Self::TooFewNames => ("The first line lists fewer names than the document has variables.", vec![]),
             Self::UnknownName(name) => ("'{name}' in the first line is not a variable in this document.", vec![("name", name.clone())]),
-            Self::RepeatedName(name) => ("The first line names '{name}' more than once.", vec![("name", name.clone())]),
             Self::MissingValue(set) => ("Data set {set} lacks a value for at least one variable.", vec![("set", set.to_string())]),
             Self::ExtraValues(set) => ("Data set {set} has more values than the first line has names.", vec![("set", set.to_string())]),
         }
