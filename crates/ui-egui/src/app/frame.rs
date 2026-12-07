@@ -104,7 +104,7 @@ impl PhotocraftApp {
                 ctx.request_repaint();
             } else if splash.should_render(now) {
                 splash.show(ctx, ui);
-                if let Some(files) = canvas::window_drop::take(ui, ctx.content_rect()) {
+                if let Some(files) = canvas::take_window_drop(ui, ctx.content_rect()) {
                     self.pending_splash_drops.push(files);
                 }
                 if splash.dismissed {
@@ -355,7 +355,7 @@ impl PhotocraftApp {
                 if !app.pending_splash_drops.is_empty() {
                     let ctx = ui.ctx().clone();
                     for files in std::mem::take(&mut app.pending_splash_drops) {
-                        canvas::window_drop::open(app, &ctx, files);
+                        canvas::open_window_drop(app, &ctx, files);
                     }
                 }
                 notices::show(app, ui);

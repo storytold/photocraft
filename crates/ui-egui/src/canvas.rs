@@ -77,7 +77,7 @@ pub(crate) mod tools;
 mod transform_controls;
 pub(crate) use transform_controls::PlacedBoxMemo;
 pub(crate) mod viewport_pages;
-pub(crate) mod window_drop;
+mod window_drop;
 
 pub(crate) use cursor_policy::alt_samples;
 pub(crate) use display::GPU_OUTPUT;
@@ -128,6 +128,7 @@ pub(crate) use tools::selection::floating_outline;
 pub(crate) use transform_controls::frame as transform_controls_frame;
 #[cfg(test)]
 pub(crate) use transform_controls::layer_edges;
+pub(crate) use window_drop::{open as open_window_drop, take as take_window_drop};
 
 /// One document view's cached display state.
 #[derive(Default)]
