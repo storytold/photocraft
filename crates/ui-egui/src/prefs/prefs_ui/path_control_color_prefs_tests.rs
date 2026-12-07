@@ -113,16 +113,19 @@ fn defaults_show_default_and_one_pixel_and_keep_the_gears_theme_line() {
 #[test]
 fn the_pages_colour_and_width_reach_the_gear_and_the_preview() {
     let mut h = window();
-    let before = preview_name(&h);
+    assert_eq!(preview_name(&h), "Path preview: Default, 1 px");
     pick(&mut h, PATH, "Light Red");
     type_width(&mut h, "3");
-    assert_ne!(preview_name(&h), before, "the preview follows the draft");
+    // The named colour and the width are in the preview's own label, not only in its image hash.
+    assert_eq!(preview_name(&h), "Path preview: Light Red, 3 px", "the preview follows the draft");
     assert!(h.state().ui.tool_options.path_options.color.is_none(), "nothing reaches the gear before Apply");
     apply_window(h.state_mut()).unwrap();
     h.run_steps(3);
     let gear = h.state().ui.tool_options.path_options;
-    assert_eq!(gear.color, PathOptionsColor::LightRed.rgb());
-    assert!(gear.thickness.is_some_and(|t| t > 2.0));
+    // The gear's colour and thickness pinned as measured values, not through the page's own constants.
+    assert_eq!(gear.color, Some([0xff, 0x4a, 0x4a]));
+    assert_eq!(gear.thickness, Some(3.0));
+    assert_eq!(preview_name(&h), "Path preview: Light Red, 3 px", "the applied page still draws the preview");
 
     // Back to 1 px gives the gear its theme line again.
     pick(&mut h, WIDTH, "1 px");
@@ -228,14 +231,34 @@ fn prefs_set_takes_the_three_keys_and_refuses_what_the_page_cannot_hold() {
 #[test]
 fn prefs_set_reaches_the_gear_and_persists() {
     use photocraft_engine::prefs::SavedPrefsExt as _;
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("prefs.set", json!({"values": {"guidesGridAndSlices.pathOptionsColor": "green", "guidesGridAndSlices.pathOptionsWidth": 4}})).unwrap();
-    crate::state::ToolOptions::sync_path_options(&mut app);
-    let gear = app.ui.tool_options.path_options;
-    assert_eq!(gear.color, PathOptionsColor::Green.rgb());
-    assert!(gear.thickness.is_some_and(|t| t > 3.0));
-    let saved = app.session.prefs_to_json();
+    let mut h = window();
+    // The frame link, not a hand call: the same every-frame path the app runs (#18995).
+    h.state_mut().run("prefs.set", json!({"values": {"guidesGridAndSlices.pathOptionsColor": "green", "guidesGridAndSlices.pathOptionsWidth": 4}})).unwrap();
+    h.run_steps(4);
+    let gear = h.state().ui.tool_options.path_options;
+    assert_eq!(gear.color, Some([0x4a, 0xff, 0x4a]));
+    assert_eq!(gear.thickness, Some(4.0));
+    assert_eq!((shown(&h, PATH), shown(&h, WIDTH)), ("Green".into(), "4 px".into()), "the page shows the set values");
+    let saved = h.state().session.prefs_to_json();
     let mut restored = photocraft_engine::Session::new();
     restored.load_prefs_json(&saved).unwrap();
-    assert_eq!(restored.prefs().guides_grid_and_slices, app.session.prefs().guides_grid_and_slices);
+    assert_eq!(restored.prefs().guides_grid_and_slices, h.state().session.prefs().guides_grid_and_slices);
+}
+
+#[test]
+fn a_reset_of_the_page_resets_the_path_tools_gear_too() {
+    // Page › gear is one setting (#18995), so resetting the section also puts Default and 1 px back on
+    // the path tools' gear. Intended, and pinned here so a later change cannot move it silently.
+    let mut h = window();
+    pick(&mut h, PATH, "Light Red");
+    pick(&mut h, WIDTH, "2 px");
+    apply_window(h.state_mut()).unwrap();
+    h.run_steps(3);
+    let set = h.state().ui.tool_options.path_options;
+    assert_eq!((set.color, set.thickness), (Some([0xff, 0x4a, 0x4a]), Some(2.0)), "the page set the gear first");
+    h.state_mut().run("prefs.reset", json!({"path": "guidesGridAndSlices"})).unwrap();
+    h.run_steps(4);
+    let gear = h.state().ui.tool_options.path_options;
+    assert_eq!((gear.color, gear.thickness), (None, None), "the reset page pushes Default and 1 px onto the gear");
+    assert_eq!((shown(&h, PATH), shown(&h, WIDTH)), ("Default".into(), "1 px".into()));
 }
