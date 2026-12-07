@@ -65,7 +65,14 @@ fn stale_or_unaddressable_saved_path_selection_warns_once_without_selecting_anot
 fn pending_open_preserves_the_exact_handoff_until_final_admission() {
     let mut app = imported(&["Selected"], 0);
     let id = app.session.active().unwrap().doc.id;
-    app.jobs.opens.push(crate::jobs_ui::OpenTab { job: photocraft_engine::jobs::JobId(99), name: "pending.xcf".into(), path: None, slot: None, order: None });
+    app.jobs.opens.push(crate::jobs_ui::OpenTab {
+        job: photocraft_engine::jobs::JobId(99),
+        name: "pending.xcf".into(),
+        path: None,
+        error_source: None,
+        slot: None,
+        order: None,
+    });
     app.sync_views();
     assert!(app.ui.selected_path.is_none());
     let state = app.session.active_mut().unwrap();
