@@ -83,3 +83,23 @@ fn layers_outside_artboards_keep_the_document_shape_and_layer_bounds_works_insid
     let aspect = tree.thumb_aspect(&LayerThumb::pixels(layer_id(app, "Half"), ThumbContents::LayerBounds));
     assert_eq!(aspect, Some(crate::app::thumb_aspect_of(photocraft_geom::Rect::new(50, 300, 250, 450))), "the layer's own bounds");
 }
+
+/// A gradient fill's preview is drawn square, so its thumbnail slot stays square on a wide canvas while a pixel
+/// layer's takes the canvas shape.
+#[test]
+fn a_gradient_fill_keeps_a_square_thumbnail_on_a_wide_canvas() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 100, "background": "white"})).unwrap();
+    let pixel = app.run("layer.new.layer", json!({"name": "Pix"})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.newFillLayer.gradient", json!({})).unwrap();
+    let gradient = app.session.active().unwrap().active_layer.unwrap();
+    assert!(matches!(
+        app.session.active().unwrap().doc.layer(gradient).map(|l| &l.content),
+        Some(photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Gradient { .. }))
+    ));
+    let st = app.session.active().unwrap();
+    let tree = PhotoLayers::new(&app, st, &app.ui.layer_filter, false, None);
+    let aspect = |id| tree.thumb_aspect(&LayerThumb::pixels(id, ThumbContents::EntireDocument));
+    assert_eq!(aspect(gradient), Some(craft::ui::list::ThumbAspect::SQUARE), "the square gradient preview");
+    assert_ne!(aspect(photocraft_doc::LayerId(pixel)), aspect(gradient), "a pixel layer keeps the wide canvas shape");
+}

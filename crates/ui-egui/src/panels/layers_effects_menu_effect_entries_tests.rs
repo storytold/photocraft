@@ -133,6 +133,23 @@ fn an_effect_entry_opens_layer_style_on_the_layer() {
     assert_eq!(crate::layer_style::open_layer(&app), Some(styled));
 }
 
+/// From the `fx` badge or the Effects row of a layer that is not active, an effect entry and Blending Options… open Layer
+/// Style on the clicked layer, not on the active one.
+#[test]
+fn effect_entries_open_layer_style_on_the_clicked_layer_when_another_is_active() {
+    for command in ["layer.layerStyle.innerGlow", "layer.layerStyle.blendingOptions"] {
+        for target in [badge, effects_row] {
+            let (mut app, plain, styled) = styled();
+            let ctx = app.ctx().clone();
+            app.run("layer.select", json!({"layer": styled.0, "mode": "replace"})).unwrap();
+            app.run("layer.select", json!({"layer": plain.0, "mode": "toggle"})).unwrap();
+            assert_eq!(app.session.active().unwrap().active_layer, Some(plain), "the other layer is active");
+            apply_layers_events(&mut app, &ctx, vec![LayersEvent::menu(target(styled), command.to_string())]);
+            assert_eq!(crate::layer_style::open_layer(&app), Some(styled), "{command}: the clicked layer");
+        }
+    }
+}
+
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn harness() -> H {

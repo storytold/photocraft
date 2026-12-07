@@ -321,7 +321,9 @@ fn export_supported_document(
         resources,
         layer_info,
         layer_info_placement: placement,
-        global_layer_mask: (has_layers || !global_blocks.is_empty()).then(|| global_layer_mask(doc)),
+        // A document without layers still keeps its mask display options; one written flat by its
+        // mode (Bitmap) has no masks to show them on and keeps its shape.
+        global_layer_mask: (has_layers || !global_blocks.is_empty() || (doc.layers.is_empty() && doc.mask_overlay.is_some())).then(|| global_layer_mask(doc)),
         global_blocks,
         layer_mask_trailing: Vec::new(),
         image_data,

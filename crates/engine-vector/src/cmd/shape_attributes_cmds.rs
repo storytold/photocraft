@@ -14,7 +14,7 @@ use photocraft_engine_core::CopiedShapeAttributes;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
-use crate::vector_cmds::{layer_id, refresh_shape};
+use crate::vector_cmds::{layer_id, refresh_shape, shape_attributes_paste_refusal, shape_look_locked};
 use crate::{EngineError, Result, Session};
 
 pub const COPY: &str = "layer.copyShapeAttributes";
@@ -47,21 +47,8 @@ fn paste_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
 }
 
 fn paste_enabled(s: &Session) -> std::result::Result<(), String> {
-    if s.shape_attributes_clipboard.is_none() {
-        return Err("no shape attributes have been copied".into());
-    }
     let ids = paste_targets(s, &json!({})).map_err(|e| e.to_string())?;
-    if !ids.iter().all(|id| is_shape(s, *id)) {
-        return Err("a selected layer is not a shape layer".into());
-    }
-    let d = s.active().ok_or("no document open")?;
-    if ids.iter().any(|id| locked(&d.doc, *id)) { Err("a selected shape layer is locked".into()) } else { Ok(()) }
-}
-
-/// Whether the locks keep a shape layer's fill and stroke as they are.
-fn locked(doc: &photocraft_doc::Document, id: LayerId) -> bool {
-    let locks = doc.effective_locks(id);
-    locks.all || locks.pixels
+    shape_attributes_paste_refusal(s, &ids)
 }
 
 /// The patterns of `doc` that `fills` refer to, by id.
@@ -94,6 +81,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     let CopiedShapeAttributes { fill, stroke, patterns } =
         s.shape_attributes_clipboard.clone().ok_or_else(|| EngineError::Other("no shape attributes have been copied".into()))?;
     let ids = paste_targets(s, p)?;
+    let pattern = fill.iter().chain(stroke.as_ref().map(|stroke| &stroke.paint)).any(|f| matches!(f, Fill::Pattern { .. }));
     {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         for &id in &ids {
@@ -101,7 +89,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
             if !matches!(l.content, LayerContent::Shape(_)) {
                 return Err(EngineError::Other(format!("layer {} is {} {} layer, not a shape layer", id.0, l.content.article(), l.content.kind_name())));
             }
-            if locked(&d.doc, id) {
+            if shape_look_locked(&d.doc, id) {
                 return Err(EngineError::Other(format!("shape layer {} is locked", id.0)));
             }
         }
@@ -127,7 +115,12 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
-    Ok(json!({ "layers": ids.iter().map(|id| id.0).collect::<Vec<_>>() }))
+    let mut out = json!({ "layers": ids.iter().map(|id| id.0).collect::<Vec<_>>() });
+    // The shape renderer draws no pattern yet: the layer keeps the pattern fill or stroke, but it shows empty.
+    if pattern {
+        out["warnings"] = json!(["a pattern fill or stroke on a shape layer is kept but not drawn yet"]);
+    }
+    Ok(out)
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -147,7 +140,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Paste Shape Attributes",
             menu: &[],
             shortcut: None,
-            params: r#"{"layer":id?} (no layer: every selected layer, all shape layers) → {"layers": [id…]}; puts the copied fill and stroke on them in one step"#,
+            params: r#"{"layer":id?} (no layer: every selected layer, all shape layers) → {"layers": [id…], "warnings"?: [text]}; puts the copied fill and stroke on them in one step"#,
             enabled: paste_enabled,
             run: paste,
             journal: true,

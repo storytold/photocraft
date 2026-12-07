@@ -978,7 +978,7 @@ impl AlphaChannel {
 
 /// Layer Mask Display Options: the colour and opacity of the layer mask rubylith. One setting per
 /// document, shared by all its layer masks; a PSD keeps it in its global layer mask info.
-#[derive(Clone, Copy, Debug, PartialEq, craft_ui_macros::PlainData)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct MaskOverlay {
     pub color: Color,
     /// 0..1.

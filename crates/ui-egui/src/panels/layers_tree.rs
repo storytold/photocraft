@@ -651,6 +651,10 @@ impl LayerTree for PhotoLayers {
 
     fn thumb_aspect(&self, key: &LayerThumb<LayerId>) -> Option<ThumbAspect> {
         let doc = self.doc();
+        // A gradient fill's preview is drawn square whatever the canvas shape (`gradient_ui::thumbnail_image`).
+        if key.kind == LayerThumbKind::Pixels && self.layer(&key.layer).is_some_and(|l| matches!(l.content, LayerContent::Fill(Fill::Gradient { .. }))) {
+            return Some(ThumbAspect::SQUARE);
+        }
         let shown = match key.kind {
             LayerThumbKind::Pixels | LayerThumbKind::FrameContent => {
                 let area = crate::app::layer_thumb_area(doc, key.layer);

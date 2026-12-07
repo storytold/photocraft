@@ -282,7 +282,13 @@ impl Session {
     /// brought back an older value, so a save keeps the live one. Runs before and after every
     /// command; a comparison per document when nothing changed.
     pub(crate) fn sync_mask_overlays(&mut self) {
-        for st in &mut self.docs {
+        for i in 0..self.docs.len() {
+            // A running job applies only to the document it started on: a write here would make it
+            // discard its result (a finished save would report a failure). It syncs when it ends.
+            if self.job_locks(self.docs[i].doc.id) {
+                continue;
+            }
+            let st = &mut self.docs[i];
             let o = st.mask_overlay;
             if st.mask_overlay_own && st.doc.mask_overlay != Some(o) {
                 std::sync::Arc::make_mut(st.doc_mut()).mask_overlay = Some(o);

@@ -193,6 +193,12 @@ impl Session {
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
         }
+        // A named layer takes Paste Shape Attributes whatever else is selected (the named layer is
+        // active here); the menu (no params) checks every selected layer (#18487).
+        if spec.id == "layer.pasteShapeAttributes" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            let target = self.active().and_then(|d| d.active_layer);
+            return crate::vector_cmds::shape_attributes_paste_refusal(self, target.as_slice());
+        }
         channel_cmds::mask_target_enabled(self, spec.id, params).unwrap_or_else(|| (spec.enabled)(self))
     }
 

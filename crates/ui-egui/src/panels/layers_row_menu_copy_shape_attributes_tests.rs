@@ -183,11 +183,28 @@ fn the_commands_work_headless_and_refuse_what_they_cannot_do() {
     s.execute("layer.lockLayers", json!({"all": false})).unwrap();
     let out = s.execute(PASTE, json!({"layer": plain.0})).unwrap();
     assert_eq!(out["layers"], json!([plain.0]));
+    assert!(out.get("warnings").is_none(), "a colour fill and stroke paste without a warning: {out}");
     assert_eq!(shape(&app, plain).stroke, shape(&app, stroked).stroke);
 }
 
-/// A pattern fill pasted into another document brings its pattern along, once, so the target draws the same
-/// pattern and not one of its own that shares the name.
+/// A call naming its `layer` pastes on that shape layer whatever else is selected; without `layer` the same
+/// selection, which holds a pixel layer, is refused.
+#[test]
+fn a_named_layer_takes_the_paste_whatever_else_is_selected() {
+    let Doc { mut app, stroked, plain, pixel, .. } = setup();
+    let s = &mut app.session;
+    s.execute(COPY, json!({"layer": stroked.0})).unwrap();
+    s.execute("layer.select", json!({"layers": [plain.0, pixel.0]})).unwrap();
+    let pixels = s.active().unwrap().doc.layer(pixel).unwrap().clone();
+    assert!(s.execute(PASTE, json!({})).is_err(), "the selection holds a pixel layer");
+    let out = s.execute(PASTE, json!({"layer": plain.0})).unwrap();
+    assert_eq!(out["layers"], json!([plain.0]));
+    assert_eq!(shape(&app, plain).stroke, shape(&app, stroked).stroke, "the named layer takes the stroke");
+    assert_eq!(app.session.active().unwrap().doc.layer(pixel), Some(&pixels), "the other selected layer stays");
+}
+
+/// A pattern fill pasted into another document brings its pattern along, once, so the target refers to the same
+/// pattern and not one of its own that shares the name. The result says the pattern is not drawn yet.
 #[test]
 fn a_paste_into_another_document_brings_the_fills_pattern() {
     let Doc { mut app, stroked, .. } = setup();
@@ -210,7 +227,8 @@ fn a_paste_into_another_document_brings_the_fills_pattern() {
     let target = made(s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#0000ff"})).unwrap());
     assert!(!s.active().unwrap().doc.patterns.iter().any(|p| p.id == pattern.id), "the new document lacks the pattern");
     for _ in 0..2 {
-        s.execute(PASTE, json!({"layer": target.0})).unwrap();
+        let out = s.execute(PASTE, json!({"layer": target.0})).unwrap();
+        assert!(out["warnings"].as_array().is_some_and(|w| !w.is_empty()), "a pattern the shape renderer cannot draw is reported: {out}");
     }
     let doc = &s.active().unwrap().doc;
     assert_eq!(doc.patterns.iter().filter(|p| p.id == pattern.id).count(), 1, "the pattern comes along once");

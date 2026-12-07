@@ -285,6 +285,26 @@ fn a_running_job_locks_its_document_but_not_others() {
     assert_eq!(s.documents()[0].history.past_len(), 3);
 }
 
+/// Mask display options confirmed in another document while a job runs leave the busy document
+/// alone until the job ends, so the job's result still applies.
+#[test]
+fn confirming_mask_options_elsewhere_keeps_a_running_job_valid() {
+    let mut s = session(64, 64);
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let id = gated_job(&mut s, &gate);
+    let before = s.documents()[0].history.past_len();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.options", json!({"channel": "mask", "color": "#00ff00", "opacity": 30})).unwrap();
+    gate.store(true, std::sync::atomic::Ordering::Relaxed);
+    let e = wait_event(&mut s, id);
+    assert!(matches!(e.outcome, JobOutcome::Done(_)), "{e:?}");
+    let st = &s.documents()[0];
+    assert!(st.history.past_len() > before, "the job's step applied");
+    assert_eq!(st.doc.mask_overlay, Some(st.mask_overlay), "synced once the job ended");
+}
+
 /// The Frame tool asks for a job conflict separately from a mode refusal (#13886): a running job
 /// keeps its status message, while the Bitmap/Indexed refusal stays silent.
 #[test]

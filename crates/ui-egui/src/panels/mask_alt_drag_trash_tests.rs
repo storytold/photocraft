@@ -25,7 +25,7 @@ fn masked() -> Session {
     s.execute("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
     s.execute("layer.layerMask.revealAll", json!({"layer": layer})).unwrap();
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 100})).unwrap();
-    s.execute("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#000000", "target": "mask"})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
     let path = json!({"subpaths": [{"knots": [[20, 10], [120, 10], [120, 90], [20, 90]]}]});
     s.execute("layer.vectorMask.add", json!({"layer": layer, "path": path})).unwrap();

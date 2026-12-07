@@ -54,3 +54,22 @@ fn a_file_without_the_record_leaves_it_to_the_session() {
     f.global_layer_mask = Some(GlobalLayerMask { data: lab.to_vec() });
     assert_eq!(reopen(&f).mask_overlay, None);
 }
+
+#[test]
+fn a_record_cut_before_its_kind_is_not_read() {
+    let mut f = testgen::small(Version::Psd, Compression::Raw);
+    f.global_layer_mask = Some(GlobalLayerMask { data: BLUE_60[..13].to_vec() });
+    assert!(reopen(&f).mask_overlay.is_some(), "the record through its kind byte reads");
+    f.global_layer_mask = Some(GlobalLayerMask { data: BLUE_60[..12].to_vec() });
+    assert_eq!(reopen(&f).mask_overlay, None);
+}
+
+#[test]
+fn a_document_without_layers_keeps_its_overlay() {
+    let mut d = photocraft_doc::Document::new("Flat", photocraft_doc::Size::new(2, 2), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    assert!(d.layers.is_empty() && d.metadata.psd_global_blocks.is_empty());
+    let teal = MaskOverlay { color: Color::rgb(0.0, 0.5, 0.5), opacity: 0.7 };
+    d.mask_overlay = Some(teal);
+    let back = reopen(&document_to_psd(&d).unwrap()).mask_overlay.expect("saved overlay");
+    assert!(close(back, teal), "{back:?}");
+}

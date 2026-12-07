@@ -5,7 +5,7 @@
 use craft::behavior::{EditEvent, Mixed, SelectionChange};
 use craft::keymap::Mods;
 use craft::layers::ui::panel::{
-    ActivateOn, LayerColumn, LayerDrop, LayerMove, LayerPosition, LayerSelect, LayerToggle, LayersEvent, LayersFooterAction, LayersFooterButton,
+    ActivateOn, LayerColumn, LayerDrop, LayerMove, LayerPosition, LayerSelect, LayerToggle, LayersEvent, LayersFooterAction, LayersFooterButton, MenuTarget,
 };
 use craft::layers::ui::rows::LayerPropertyEdit;
 use craft::layers::ui::tree::{LayerPart, LayerRowKey, LockKind, SubRowGroup};
@@ -379,7 +379,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             let line = crate::clip_line_ui::ClipLine { upper, release };
             actions.extend(line.commands(&doc, &format!("clip-line:{}", ctx.cumulative_pass_nr())));
         }
-        LayersEvent::Menu { target, command, .. } => menu_pick(app, ctx, &target.row, &command, actions),
+        LayersEvent::Menu { target, command, .. } => menu_pick(app, ctx, &target, &command, actions),
         _ => {}
     }
 }
@@ -646,8 +646,18 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
 }
 
 /// A pick in a row menu.
-fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRowKey<LayerId>>, command: &str, actions: &mut Vec<Action>) {
-    let layer = row.as_ref().map(|r| *r.layer());
+fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, target: &MenuTarget<LayerId>, command: &str, actions: &mut Vec<Action>) {
+    let layer = target.row.as_ref().map(|r| *r.layer());
+    // Lock Layers… in a layer or multi-selection menu opens the Lock Layers dialog, as the panel menu's entry does;
+    // only a lone group's Lock Group locks at once. Cmd+/ and the Layer menu keep the direct command.
+    if command == "layer.lockLayers" {
+        let lone_group =
+            !target.on_selection && app.session.active().and_then(|st| layer.and_then(|id| st.doc.layer(id))).is_some_and(crate::layer_menu_ui::plain_group);
+        if !lone_group {
+            crate::layers_panel_ui::open_lock_layers(app);
+            return;
+        }
+    }
     if command == layers_tree::RENAME {
         if let Some(id) = layer {
             app.layers_rename = Some(id);
@@ -684,6 +694,16 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRow
         return;
     }
     let Some(id) = layer else { return };
+    // The effects menu's Blending Options… and effect entries open Layer Style on the clicked layer, selecting it first
+    // when another layer is active, as a double-click on its effect row does.
+    if matches!(target.row, Some(LayerRowKey::Effects(..))) || target.on_effects_badge {
+        let page =
+            command.strip_prefix("layer.layerStyle.").filter(|k| *k == crate::layer_style::BLENDING || crate::layer_style::KINDS.iter().any(|(c, _)| c == k));
+        if let Some(page) = page {
+            crate::layer_style::open_for_layer(app, id, Some(page));
+            return;
+        }
+    }
     // Disable (Enable) Layer Effects: the Effects row's eye on the clicked layer, one history step (#18488).
     if command == layers_tree::EFFECTS_TOGGLE {
         let Some(on) = app.session.active().and_then(|st| st.doc.layer(id)).map(|l| l.effects.enabled) else { return };

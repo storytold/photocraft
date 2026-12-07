@@ -45,18 +45,25 @@ fn set_all(layers: &mut [Layer], expanded: bool) -> usize {
 }
 
 /// Whether any group but `skip`, at any depth, is closed: the arrow menu then offers Open Other Groups.
+/// Frames are one row that stays closed, so they are not counted.
 fn other_closed(layers: &[Layer], skip: LayerId) -> bool {
     layers.iter().any(|l| match &l.content {
+        LayerContent::Group(_) if l.frame.is_some() => false,
         LayerContent::Group(g) => (l.id != skip && !g.expanded) || other_closed(&g.children, skip),
         _ => false,
     })
 }
 
 /// Sets every group but `skip` to `expanded`, nested ones too (also those inside `skip`); `skip` keeps its state.
+/// Frames are left alone: the panel shows a frame as one row, and an open frame would let its hidden child take
+/// the selection ([`crate::layer_multi_cmds::deletion_neighbours`]).
 fn set_others(layers: &mut [Layer], skip: LayerId, expanded: bool) -> usize {
     let mut n = 0;
     for l in layers {
         let id = l.id;
+        if l.frame.is_some() {
+            continue;
+        }
         if let LayerContent::Group(g) = &mut l.content {
             if id != skip {
                 g.expanded = expanded;
@@ -217,6 +224,19 @@ mod tests {
         assert!(!expanded(&s, inner) && !expanded(&s, outer));
         assert_eq!(s.execute(ID, json!({"all": true})).unwrap()["groups"], 2);
         assert!(expanded(&s, inner) && expanded(&s, outer));
+    }
+
+    #[test]
+    fn others_leaves_frames_closed() {
+        let (mut s, inner, outer) = session();
+        let pixels = s.execute("layer.new.layer", json!({"name": "framed"})).unwrap()["layer"].as_u64().unwrap();
+        let frame = s.execute("layer.new.frameFromLayers", json!({"layer": pixels})).unwrap()["layer"].as_u64().unwrap();
+        assert!(!expanded(&s, frame), "a frame starts as one closed row");
+        s.execute(ID, json!({"layer": inner, "others": true, "expanded": true})).unwrap();
+        assert!(expanded(&s, outer) && !expanded(&s, frame), "Open Other Groups opens groups, not frames");
+        // With every real group open, the closed frame does not make the toggle open again.
+        assert_eq!(s.execute(ID, json!({"layer": outer, "others": true})).unwrap()["expanded"], false);
+        assert!(!expanded(&s, inner) && !expanded(&s, frame));
     }
 
     #[test]

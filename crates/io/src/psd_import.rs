@@ -1049,6 +1049,8 @@ fn mask_overlay(file: &PsdFile) -> Option<photocraft_doc::MaskOverlay> {
     }
     let [r, g, b, _] = m.color_components()?;
     let opacity = m.opacity().filter(|&o| o <= 100)?;
+    // The kind byte ends the required record; one cut before it is short.
+    m.kind()?;
     let c = |v: u16| f32::from(v) / 65535.0;
     Some(photocraft_doc::MaskOverlay { color: photocraft_doc::Color::rgb(c(r), c(g), c(b)), opacity: f32::from(opacity) / 100.0 })
 }

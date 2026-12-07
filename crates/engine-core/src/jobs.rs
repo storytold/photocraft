@@ -1684,6 +1684,11 @@ impl Session {
         self.jobs.running.iter().find(|r| r.doc == Some(doc)).map(Running::info)
     }
 
+    /// Whether a running job locks document `doc` ([`Self::job_on`] without building its info).
+    pub(crate) fn job_locks(&self, doc: DocId) -> bool {
+        self.jobs.running.iter().any(|r| r.doc == Some(doc))
+    }
+
     /// The running job that locks the active document, if any.
     pub fn active_job(&self) -> Option<JobInfo> {
         self.active().and_then(|st| self.job_on(st.doc.id))
@@ -2062,6 +2067,8 @@ impl Session {
             },
         };
         self.end_job_with_error(&job, outcome, error);
+        // Its document was left out while it ran.
+        self.sync_mask_overlays();
     }
 
     /// Apply a finished job's `payload` on this thread and do the command's bookkeeping, journaling

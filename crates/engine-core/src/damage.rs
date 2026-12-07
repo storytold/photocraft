@@ -391,7 +391,9 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         clipping_path,
         quick_mask: _,
         quick_mask_unselected,
-        mask_overlay,
+        // Kept outside history: the session writes its live copy into the current document, so a
+        // history state can hold an older value without the step having changed it.
+        mask_overlay: _,
         patterns: _,
         color_table: _,
         // Changes only with the layer pixels or the colour table, compared there.
@@ -420,7 +422,6 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *work_path == b.work_path
         && *clipping_path == b.clipping_path
         && *quick_mask_unselected == b.quick_mask_unselected
-        && *mask_overlay == b.mask_overlay
         && *layer_comps == b.layer_comps
         && *last_applied_comp == b.last_applied_comp
         && *last_document_state == b.last_document_state

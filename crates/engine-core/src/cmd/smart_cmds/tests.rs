@@ -241,6 +241,22 @@ fn convert_to_smart_object_nests_a_layer_that_is_already_smart() {
     assert!(matches!(nested.layers.as_slice(), [only] if matches!(only.content, LayerContent::Smart(_))), "the contents hold the old smart object");
 }
 
+/// Nesting a smart object whose contents are open would leave that document nothing to save into: refused.
+#[test]
+fn convert_to_smart_object_refuses_to_nest_a_smart_object_with_open_contents() {
+    let mut s = session(8);
+    paint(&mut s);
+    let inner = LayerId(convert(&mut s));
+    let child = s.execute("layer.smartObjects.editContents", json!({})).unwrap()["document"].as_u64().unwrap() as usize;
+    s.set_active(0);
+    let steps = s.active().unwrap().history.entries().len();
+    let err = s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap_err().to_string();
+    assert!(err.contains(SMART_CONTENTS_OPEN), "{err}");
+    assert!(s.active().unwrap().doc.layer(inner).is_some(), "the smart object stays where it was");
+    assert_eq!(s.active().unwrap().history.entries().len(), steps, "no history step");
+    assert!(commit_child(&mut s, child).unwrap(), "the open contents still save into it");
+}
+
 #[test]
 fn convert_to_smart_object_stays_enabled_for_a_selection_that_includes_a_smart_object() {
     let mut s = session(8);

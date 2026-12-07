@@ -66,6 +66,23 @@ fn the_overlay_is_no_history_step_and_undo_leaves_it() {
     assert_eq!(st.doc.mask_overlay, Some(st.mask_overlay));
 }
 
+/// Undoing a selection step taken before the overlay was confirmed brings back a history state
+/// without it, which is no edit: a saved document stays clean.
+#[test]
+fn undoing_a_selection_after_confirming_keeps_a_saved_document_clean() {
+    let mut s = crate::session();
+    new_doc(&mut s);
+    let st = s.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("channel.options", json!({"channel": "mask", "color": "#00ff00", "opacity": 30})).unwrap();
+    assert!(!s.active().unwrap().is_dirty());
+    s.execute("edit.undo", json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert!(!st.is_dirty(), "undoing a selection is no edit");
+    assert_eq!(st.doc.mask_overlay, Some(st.mask_overlay), "a save still writes the live value");
+}
+
 #[test]
 fn without_a_document_it_is_refused() {
     let mut s = crate::session();
