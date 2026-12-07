@@ -159,7 +159,12 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             match computed {
                 // The dialog still holds these exact parameters. Publish as before, including an
                 // empty result: that is how a filter which no longer applies clears the canvas.
-                Ok(computed) if finished == request => publish_filter_preview(app, idx, finished, computed.result, computed.ms, computed.fast),
+                Ok(computed) if finished == request => {
+                    publish_filter_preview(app, idx, finished, computed.result, computed.ms, computed.fast);
+                    if computed.fast {
+                        app.filter_preview_worker.first_frame_published(crate::gpu_canvas::now_ms());
+                    }
+                }
                 // Mid-drag, a frame for the value the pointer has just left is what makes the
                 // canvas follow the drag. Three things have to hold for it: it belongs to this
                 // preview (at any proxy factor: it is drawn at its own, and a radius drag can move

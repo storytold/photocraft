@@ -33,7 +33,7 @@ struct Running {
 #[derive(Default)]
 pub(crate) struct Worker {
     running: Option<Running>,
-    /// The dialog's latest request and when it was first seen (ms).
+    /// The latest request and when it was first seen or its first frame was published (ms).
     latest: Option<(FilterPreviewKey, f64)>,
 }
 
@@ -89,6 +89,14 @@ impl Worker {
         }
     }
 
+    /// Let the canvas and the mini-preview display the fast frame before refinement
+    /// competes with their compositing for worker threads.
+    pub fn first_frame_published(&mut self, now_ms: f64) {
+        if let Some((_, since)) = &mut self.latest {
+            *since = now_ms;
+        }
+    }
+
     pub fn settled(&self, now_ms: f64) -> bool {
         self.latest.as_ref().is_some_and(|(_, since)| now_ms - since >= SETTLE_MS)
     }
@@ -133,6 +141,19 @@ pub(crate) fn discard_closed(app: &mut crate::PhotocraftApp) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_first_frame_can_paint_before_a_settled_request_starts_refinement() {
+        let mut worker = Worker::default();
+        let request = key(1, 0, 32);
+        worker.supersede(&request, 0.0);
+        let first_frame = SETTLE_MS * 2.0;
+        assert!(worker.settled(first_frame));
+        worker.first_frame_published(first_frame);
+        worker.supersede(&request, first_frame);
+        assert!(!worker.settled(first_frame));
+        assert!(worker.settled(first_frame + SETTLE_MS));
+    }
 
     #[test]
     fn changing_settings_cancels_refinement_without_waiting_for_the_slider_to_settle() {
