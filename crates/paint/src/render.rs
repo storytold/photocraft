@@ -972,15 +972,17 @@ impl DabValues<'_> {
                 }
                 let c = tile.cov[ti];
                 let nv = if ceil > c { c + v * (ceil - c) } else { c };
-                if nv <= c {
-                    continue;
-                }
                 if let Some(col) = color {
-                    let k = if c < 1.0 { (nv - c) / (1.0 - c) } else { 0.0 };
+                    // The dab lies over the stroke's earlier dabs with its own strength `v`, also
+                    // where coverage is already at the ceiling: a later colour paints on top.
+                    let k = if c > 0.0 { v / (v + c * (1.0 - v)) } else { 1.0 };
                     let p = &mut tile.col[ti * nc..(ti + 1) * nc];
                     for i in 0..nc {
-                        p[i] = col[i] * k + p[i] * (1.0 - k);
+                        let under = if c > 0.0 { p[i] / c } else { 0.0 };
+                        p[i] = (under + (col[i] - under) * k) * nv;
                     }
+                } else if nv <= c {
+                    continue;
                 }
                 tile.cov[ti] = nv;
             }
