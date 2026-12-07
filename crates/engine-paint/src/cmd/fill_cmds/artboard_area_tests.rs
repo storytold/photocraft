@@ -79,3 +79,35 @@ fn a_layer_partly_outside_its_artboard_fills_the_canvas_as_before() {
     s.execute(CMD, json!({"contents": "black"})).unwrap();
     assert_eq!(painted_bounds(&s, id), Rect::new(0, 0, 600, 400));
 }
+
+#[test]
+fn overlapping_artboards_fill_the_canvas_as_before() {
+    // Overlapping boards are not measured in the reference application (#17467): today's behaviour.
+    let (mut s, id) = board_session();
+    s.execute("layer.new.artboard", json!({"rect": [200, 100, 200, 200]})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let (a, b) = (doc.layer(doc.artboard_of(id).unwrap()).unwrap().artboard().unwrap().rect, doc.artboards().last().unwrap().2.rect);
+    assert!(!a.intersect(&b).is_empty(), "the boards overlap: {a:?} {b:?}");
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    s.execute(CMD, json!({"contents": "black"})).unwrap();
+    assert_eq!(painted_bounds(&s, id), Rect::new(0, 0, 600, 400));
+}
+
+#[test]
+fn a_layer_in_a_nested_artboard_fills_the_canvas_as_before() {
+    // A board inside a board can only come from a PSD (the commands never make one); not measured.
+    let (mut s, id) = board_session();
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    let inner = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("nest", |doc, _| {
+        let g = doc.layer_mut(inner).ok_or(EngineError::NoLayer(inner))?;
+        if let photocraft_doc::LayerContent::Group(grp) = &mut g.content {
+            grp.artboard = Some(photocraft_doc::Artboard { rect: Rect::new(120, 80, 220, 180), background: Default::default(), preset: String::new() });
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    s.execute(CMD, json!({"contents": "black"})).unwrap();
+    assert_eq!(painted_bounds(&s, id), Rect::new(0, 0, 600, 400));
+}
