@@ -533,7 +533,7 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     let shift = board_shift(&clip, &d.doc, d.active_layer, p, true);
     let board = shift.map(|(_, _, b)| b);
     let selection = if !in_place && mode.is_none() && clip.source != Some(d.doc.id) && clip.layers.is_none() && clip.svg.is_none() {
-        d.doc.selection.as_ref().map(|mask| mask.content_bounds().intersect(&canvas)).filter(|bounds| !bounds.is_empty())
+        d.doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty())
     } else {
         None
     };

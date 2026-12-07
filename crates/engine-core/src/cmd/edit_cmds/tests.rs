@@ -81,6 +81,33 @@ fn ordinary_raster_paste_centers_cross_document_pixels_on_selection_without_a_ma
 }
 
 #[test]
+fn ordinary_raster_paste_centers_on_off_canvas_selection_before_clamping() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8, "background": "white"})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+
+    for (points, clamps_at_origin) in [([[200, 200], [-150, 200], [200, -150]], false), ([[100, 100], [-250, 100], [100, -250]], true)] {
+        s.execute("select.lasso", json!({"points": points, "polygonal": true})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let bounds = doc.selection.as_ref().unwrap().content_bounds();
+        assert!(bounds.x0 < 0 && bounds.y0 < 0 && !bounds.intersect(&doc.bounds()).is_empty());
+
+        let left = ((f64::from(bounds.x0) + f64::from(bounds.x1)) / 2.0 - 6.0).round() as i32;
+        let top = ((f64::from(bounds.y0) + f64::from(bounds.y1)) / 2.0 - 4.0).round() as i32;
+        assert_eq!(left < 0 && top < 0, clamps_at_origin);
+        let expected = Rect::from_xywh(left.max(0), top.max(0), 12, 8);
+
+        s.execute("edit.paste", json!({"viewportCenter": [300, 200]})).unwrap();
+        let st = s.active().unwrap();
+        let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        assert!(layer.mask.is_none());
+        assert_eq!(layer.surface().unwrap().content_bounds(), expected);
+    }
+}
+
+#[test]
 fn paste_centers_clipboard_bounds_near_coordinate_limits() {
     for origin in [i32::MAX - 512, i32::MIN + 512] {
         let clip = Clip {
