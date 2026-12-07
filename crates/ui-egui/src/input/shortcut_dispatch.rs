@@ -733,12 +733,18 @@ pub(crate) fn record_chrome_toggles(ctx: &egui::Context, toggles: &[(egui::Viewp
     }
 }
 
+/// The commands a held key's repeats run again, as its press did: the brush size and hardness steps ([ and ], with ⇧
+/// for hardness), which also step the Magnetic Lasso's width and the Move tool's rollover outline. Any other command
+/// runs on its press only, so a held ⌘N or X does it once.
+pub(crate) const REPEATS: [&str; 4] = ["tools.decreaseBrushSize", "tools.increaseBrushSize", "tools.decreaseBrushHardness", "tools.increaseBrushHardness"];
+
 /// Runs the commands the runtime's keys and surfaces fired, in the order they fired. The caller passes the
 /// commands of its own pass only (`shortcuts::handle` takes them from the framework state), so a second pass in
 /// one frame applies no command twice.
 ///
 /// Per command: the held erase key; the opacity and blend keys (their own rules); a tool letter picks its
-/// group's tool on the press and releases the spring on the key-up; every other command runs on its press only.
+/// group's tool on the press and releases the spring on the key-up; every other command runs on its press, and the
+/// [`REPEATS`] on each repeat of their held key too.
 /// A framework command goes to [`crate::app::framework::run_command`], a PhotoCraft id to [`dispatch_as`].
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[Fired]) {
     // A fired command is a command run, as `menus::invoke` counts one: many of these (the opacity and blend keys, the
@@ -798,7 +804,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             }
             continue;
         }
-        if f.phase != FirePhase::Press {
+        if f.phase != FirePhase::Press && !(f.phase == FirePhase::Repeat && REPEATS.contains(&id)) {
             continue;
         }
         run_pressed(app, ctx, f);
@@ -1058,3 +1064,7 @@ mod quick_mask_free_transform_tests;
 #[cfg(test)]
 #[path = "size_keys_during_stroke_tests.rs"]
 mod size_keys_during_stroke_tests;
+
+#[cfg(test)]
+#[path = "held_key_repeat_tests.rs"]
+mod held_key_repeat_tests;

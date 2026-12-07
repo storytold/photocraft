@@ -298,6 +298,9 @@ fn base_root() -> RootEnv {
     root.tab_toggles_chrome = true;
     // Tab in a dialog reaches its controls in order and wraps inside the dialog.
     root.dialog_tab = TabReach::Root;
+    // A held key's repeats fire its command again, so a held ] keeps growing the brush (#21267); `run_fired` runs the
+    // repeats only of the commands a repeat should step (`shortcut_dispatch::REPEATS`).
+    root.shortcuts_repeat = true;
     // The title bar keeps the arrow, also over the menu titles on it, as an OS title bar does: the default open hand
     // shows as Windows' four-way Move cursor (#16993).
     root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
