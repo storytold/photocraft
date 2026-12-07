@@ -217,3 +217,122 @@ fn a_first_view_key_serialises_as_its_document_id() {
         assert_eq!(serde_json::from_value::<ViewKey>(serde_json::to_value(key).unwrap()).unwrap(), key);
     }
 }
+
+/// The tab menu's Close on one of two views goes through the tab's guarded close: a complete Perspective Crop quad on
+/// the document keeps both views open, as it keeps the document's last tab (review of #17781). Without the quad the
+/// view closes alone.
+#[test]
+fn the_tab_menus_close_of_one_view_keeps_the_perspective_crop_guard() {
+    let mut h = six_documents();
+    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let (first, second) = w1_views(&h);
+    h.state_mut().ui.tool = crate::Tool::PerspectiveCrop;
+    h.state_mut().ui.extras.snap = false;
+    h.run_steps(4);
+    let (from, to) = (crate::canvas::testing::to_screen(h.state(), [40.0, 30.0]), crate::canvas::testing::to_screen(h.state(), [560.0, 370.0]));
+    for (at, pressed) in [(from, true), (to, true), (to, false)] {
+        h.event(egui::Event::PointerMoved(at));
+        if pressed || at == to {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert!(crate::perspective_crop_ui::quad(h.state()).is_some(), "the quad is complete");
+    let ctx = h.ctx.clone();
+    super::super::tabs::tab_item(h.state_mut(), &ctx, first, "file.close", json!({"document": 0}));
+    h.run_steps(2);
+    assert_eq!(views_of(h.state(), first.doc), [first, second], "the quad keeps both views open");
+    assert!(h.state().discard.is_none());
+
+    crate::perspective_crop_ui::cancel(h.state_mut());
+    h.run_steps(2);
+    super::super::tabs::tab_item(h.state_mut(), &ctx, first, "file.close", json!({"document": 0}));
+    h.run_steps(2);
+    assert_eq!(views_of(h.state(), first.doc), [second], "without a quad the view closes alone");
+    assert_eq!(h.state().session.documents().len(), 6);
+}
+
+/// Consolidate All to Here is enabled for one document shown in two places (review of #17781): two tabs, or a tab and
+/// the floating window of its other view.
+#[test]
+fn consolidate_all_is_enabled_for_two_views_of_one_document() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    app.sync_views();
+    let id = app.session.documents()[0].doc.id;
+    let consolidate = |app: &PhotocraftApp| super::super::tabs::tab_context_items(id, 0, 1, super::super::tabs::view_count(app), false)[0].3;
+    assert!(!consolidate(&app), "one view: nothing to consolidate");
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    assert!(consolidate(&app), "two tabs of one document");
+    let second = views_of(&app, id).into_iter().find(|key| key.view != 0).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": id.0, "view": second.view})).unwrap();
+    assert_eq!(app.ui.document_windows.floating.len(), 1);
+    assert!(consolidate(&app), "a tab and the floating window of the other view");
+}
+
+/// Scroll All Windows and Zoom All Windows (`each_other_view`) leave the view the gesture ran in, also when that is
+/// not its document's front view, and move the document's front view as one more shown view (review of #17781).
+#[test]
+fn scroll_all_skips_the_dragged_view_and_moves_the_documents_other_view() {
+    let mut h = six_documents();
+    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let (first, second) = w1_views(&h);
+    invoke(&mut h, "window.arrange.tile", json!({})).unwrap();
+    // The original is in front; the drag runs in the second view's pane.
+    super::super::document_windows::activate_view(h.state_mut(), first);
+    h.run_steps(3);
+    let center = |h: &App, key: ViewKey| view_of(h.state(), key).unwrap().center;
+    let (first_before, second_before) = (center(&h, first), center(&h, second));
+    let w2 = ViewKey::first(h.state().session.documents()[1].doc.id);
+    let w2_before = center(&h, w2);
+    let pan = craft::ui::canvas::ViewPan::new(craft::behavior::kurbo::Vec2::new(10.0, 5.0), true);
+    super::super::scroll_all_windows::follow(h.state_mut(), super::super::scroll_all_windows::Source::Main { idx: 0, view: second.view }, pan);
+    assert_eq!(center(&h, second), second_before, "the dragged view is not moved again");
+    assert_eq!(center(&h, first), [first_before[0] + 10.0, first_before[1] + 5.0], "the document's front view follows");
+    assert_eq!(center(&h, w2), [w2_before[0] + 10.0, w2_before[1] + 5.0], "another document's pane follows");
+
+    // Zoom All Windows walks the same views: each one once, the source's not at all.
+    let mut visited = Vec::new();
+    let source = super::super::scroll_all_windows::Source::Main { idx: 0, view: first.view };
+    super::super::scroll_all_windows::each_other_view(h.state_mut(), source, |doc, v| visited.push((doc, v.zoom)));
+    assert_eq!(visited.len(), 6, "the six other panes: {visited:?}");
+    assert_eq!(visited.iter().filter(|(doc, _)| *doc == Some(0)).count(), 1, "W1's second view, once: {visited:?}");
+    assert!(visited.iter().any(|(doc, zoom)| *doc == Some(0) && near(*zoom, 1.0)), "at its own zoom: {visited:?}");
+}
+
+/// While the document floats in a window of tabs (#19797), New Window opens its new view in a floating window of its
+/// own (not measured in the reference; the behaviour before #16893). A document opened while that view is in front
+/// joins its window as a tab.
+#[test]
+fn new_window_from_a_floating_window_of_tabs_floats_and_new_documents_join_it() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for name in ["A", "B"] {
+        app.run("file.new", json!({"width": 40, "height": 30, "name": name})).unwrap();
+    }
+    app.sync_views();
+    let ids: Vec<photocraft_doc::DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
+    let rect = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), vec2(300.0, 200.0));
+    app.ui.document_windows.float(&ViewKey::first(ids[0]), rect).unwrap();
+    super::super::document_windows::join_active_window(&mut app, ids[0], &[ids[1]]);
+    app.session.set_active(0);
+    assert_eq!(app.ui.document_windows.floating.len(), 1);
+    assert_eq!(app.ui.document_windows.floating[0].0.documents, [ViewKey::first(ids[0]), ViewKey::first(ids[1])], "a window of two tabs");
+
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let second = views_of(&app, ids[0]).into_iter().find(|key| key.view != 0).expect("a second view of A");
+    assert_eq!(app.ui.document_windows.floating.len(), 2, "the new view floats in a window of its own");
+    assert_eq!(app.ui.document_windows.floating[1].0.documents, [second]);
+    assert_eq!(app.ui.document_windows.floating[0].0.documents.len(), 2, "the window of tabs keeps its tabs");
+    assert_eq!(front_key(&app, 0), Some(second), "the new view is in front");
+
+    // A new document opened now joins the window of the view in front.
+    app.sync_views();
+    app.run("file.new", json!({"width": 40, "height": 30, "name": "C"})).unwrap();
+    app.sync_views();
+    let c = app.session.documents().iter().find(|st| st.doc.name == "C").unwrap().doc.id;
+    assert_eq!(app.ui.document_windows.floating[1].0.documents, [second, ViewKey::first(c)], "C joins the second view's window");
+    assert!(app.ui.document_windows.docked.iter().all(|group| group.documents.is_empty()) || app.ui.document_windows.docked.is_empty());
+}
