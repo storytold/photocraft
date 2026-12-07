@@ -414,6 +414,16 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
         stroke.pencil_auto_erase_chain = super::strokes::PencilAutoEraseChain::at_press(app, stroke.line);
     }
     stroke.history_params = crate::retouch_ui::history_params_at_press(app, tool, mods.alt);
+    // Report a refused History Brush mode at the press, before a drag or its endpoint is recorded.
+    // Keep other target refusals ahead of the mode check, as with the command.
+    if let Some(params) = &stroke.history_params
+        && let Err(error) = photocraft_engine::retouch_cmds::history_brush_mode(&app.session, params)
+        && app.session.is_enabled_with("paint.historyBrush", &json!({"target": paint_target(app)}))
+    {
+        app.ui.status = error.to_string();
+        app.ui.status_error = true;
+        return ToolAction::Done;
+    }
 
     app.trail = None;
     crate::selection_brush_preview::clear(app);
