@@ -61,7 +61,7 @@ pub(crate) const SMART_FILTERS_SEVERAL: &str =
 /// Tells, with OK and "Don't show again", that the smart filters of the smart objects the box over
 /// `ids` moves are applied again on commit, when one of them has any (#17909). A group counts the
 /// layers in it. The notice adds no History step. A box opened by a press that is still held (a drag on
-/// the Move tool's transform controls, the Frame tool) gets it when the button is let go
+/// the Move tool's transform controls) gets it when the button is let go
 /// ([`show_held_notice`]), so the modal does not open in the middle of the drag.
 fn warn_smart_filters(app: &mut PhotocraftApp, ctx: &egui::Context, doc: &Document, ids: &[LayerId]) {
     if !photocraft_engine::transform_cmds::smart_filtered_among(doc, ids) {
@@ -91,6 +91,8 @@ pub(crate) fn show_held_notice(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The Frame tool's entry: [`begin`] with the session marked to commit when the press that opened it is released.
 pub fn begin_from_frame(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     begin(app, ctx)?;
+    // A delayed preparation can outlive the Frame press. Drop its deferred notice here.
+    app.held_notice = None;
     app.ui.frame_tool.auto_transform = true;
     Ok(())
 }

@@ -327,6 +327,7 @@ fn filtered_frame_content_drag_commits_without_a_late_notice() {
     h.event(egui::Event::PointerMoved(to));
     h.step();
     assert!(h.state().ui.transform.is_some() && h.state().ui.frame_tool.auto_transform);
+    assert!(h.state().held_notice.is_none(), "a Frame drag leaves no notice to show on release");
     assert!(prompt_tagged::<AlertOnce>(h.state()).is_none(), "no notice interrupts the press");
 
     h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers });
