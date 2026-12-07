@@ -191,6 +191,46 @@ fn pointer_cmyk(
     cmyk.map(|v| v.clamp(0, 100) as u8)
 }
 
+enum GradientReadout {
+    Classic { from: [f64; 2], to: [f64; 2] },
+    Live { start: (i32, i32) },
+}
+
+fn gradient_readout(app: &PhotocraftApp, unit: Unit) -> Option<GradientReadout> {
+    use photocraft_doc::ColorMode;
+
+    let drag = &app.canvas_tools.gradient;
+    let doc = &app.session.active()?.doc;
+    if app.ui.tool != crate::state::Tool::Gradient
+        || !drag.started
+        || drag.redraw.is_some()
+        || unit != Unit::Pixels
+        || app.current_zoom() != 1.0
+        || matches!(doc.mode, ColorMode::Bitmap | ColorMode::Duotone | ColorMode::Multichannel)
+        || crate::canvas::paint_target(app).as_str() != Some("pixels")
+    {
+        return None;
+    }
+
+    let from = drag.from?.map(f64::from);
+    if crate::gradient_ui::live_mode(app) {
+        let start = (from[0].floor() as i32, from[1].floor() as i32);
+        return doc.bounds().contains(start.0, start.1).then_some(GradientReadout::Live { start });
+    }
+
+    Some(GradientReadout::Classic { from, to: drag.to.map(f64::from) })
+}
+
+fn classic_gradient_measure(app: &PhotocraftApp, from: [f64; 2], to: [f64; 2]) -> InfoMeasure {
+    let [dx, dy] = [to[0] - from[0], to[1] - from[1]];
+    // Document Y points down. A horizontal drag to the left is shown as positive 180 degrees.
+    let angle = (0.0 - dy).atan2(dx).to_degrees();
+    let env = Env::of_root(app.ctx());
+    let format = env.format();
+    let number = |value, digits| format.number_ungrouped(value, digits);
+    InfoMeasure::move_drag([number(dx, 0), number(dy, 0)], format!("{}°", number(angle, 1)), number(dx.hypot(dy), 2))
+}
+
 /// What the Info panel shows now: the colour under the pointer (RGB and CMYK, or one K row in Quick Mask), its
 /// position, the selection's or pending crop frame's size (with the Ruler tool, a drawn ruler's point and size), the
 /// document size and the Color Sampler `samplers`. A guide being dragged (#5728) shows its position on its own axis
@@ -211,7 +251,12 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
     let ruler = ruler_rows(app);
     let wh = ruler.as_ref().and_then(|r| r.size).or(crate::crop_ui::info_size(app)).or(selection);
     let guide = idx.and_then(|idx| craft::ui::canvas_controls::reading::running(app.ctx(), CanvasHost::primary(app, idx).canvas_id()));
-    let pointer = hover_pixel(app);
+    let gradient = gradient_readout(app, units.rulers);
+    let pointer = match &gradient {
+        Some(GradientReadout::Classic { .. }) => None,
+        Some(GradientReadout::Live { start }) => Some(*start),
+        None => hover_pixel(app),
+    };
     let rgba = pointer.and_then(|p| pointer_sample(app, p));
     let color = if in_quick_mask {
         // First readout: the Quick Mask channel as K. Second readout (CMYK) stays the composite under the
@@ -239,16 +284,17 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         (Some(r), _) => Some([at(0, r.point[0]), at(1, r.point[1])]),
         (None, Some(g)) if g.along == craft::behavior::Axis::Y => Some([at(0, g.position), Label::Empty]),
         (None, Some(g)) => Some([Label::Empty, at(1, g.position)]),
-        (None, None) => pointer.map(|p| [at(0, f64::from(p.0)), at(1, f64::from(p.1))]),
+        (None, None) => match &gradient {
+            Some(GradientReadout::Classic { to, .. }) => Some([at(0, to[0].floor()), at(1, to[1].floor())]),
+            _ => pointer.map(|p| [at(0, f64::from(p.0)), at(1, f64::from(p.1))]),
+        },
+    };
+    let measure = match gradient {
+        Some(GradientReadout::Classic { from, to }) => Some(classic_gradient_measure(app, from, to)),
+        _ => ruler.map(|r| r.measure),
     };
     let extent_labels = wh.map(|s| wh_readout(&units, dpi, extent, s).map(Label::from));
-    InfoReadings::new()
-        .color(color)
-        .position(position)
-        .extent(extent_labels)
-        .measure(ruler.as_ref().map(|r| r.measure.clone()))
-        .document(Some([size.width, size.height]))
-        .samplers(samplers)
+    InfoReadings::new().color(color).position(position).extent(extent_labels).measure(measure).document(Some([size.width, size.height])).samplers(samplers)
 }
 
 /// The first `N` entries of the JSON array `v` as bytes; `None` when one is missing or not a byte.
@@ -491,6 +537,10 @@ pub(crate) fn sampler_readouts(app: &mut PhotocraftApp) -> std::sync::Arc<Vec<Va
     app.info_samplers = Some((key, v.clone()));
     v
 }
+
+#[cfg(test)]
+#[path = "../gradient_info_drag_readout_tests.rs"]
+mod gradient_info_drag_readout_tests;
 
 #[cfg(test)]
 mod tests {
