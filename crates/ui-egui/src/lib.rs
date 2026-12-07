@@ -1209,6 +1209,12 @@ mod export_data_sets_missing_image_tests;
 #[cfg(test)]
 mod export_quality_tests;
 #[cfg(test)]
+mod layer_comps_to_files_destination_tests;
+#[cfg(test)]
+mod layer_comps_to_files_index_dialog_tests;
+#[cfg(test)]
+mod layer_comps_to_files_selected_tests;
+#[cfg(test)]
 mod select_and_mask_button_tests;
 #[cfg(test)]
 mod wand_tolerance_field_tests;
@@ -1258,6 +1264,9 @@ mod window_options_toggle_tests;
 mod zoom_keys_floating_active_document_tests;
 #[cfg(test)]
 mod zoom_mode_tests;
+
+#[cfg(test)]
+mod control_ui_pointer_zoom_tests;
 
 #[cfg(test)]
 mod red_eye_context_menu_tests;
