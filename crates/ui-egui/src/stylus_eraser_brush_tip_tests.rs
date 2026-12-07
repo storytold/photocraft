@@ -165,9 +165,20 @@ fn tools_page_exposes_the_default_off_preference_and_cancel_keeps_it_off() {
     let label = "Use Paintbrush Tip to Erase While Using a Stylus Eraser";
     let checkbox = h.get_by_role_and_label(Role::CheckBox, label);
     assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::False));
+    let checkbox_rect = checkbox.rect();
+    let viewport = h.ctx.viewport_rect();
+    let scroll_rects = h.query_all_by_role(Role::ScrollView).map(|node| node.rect()).collect::<Vec<_>>();
+    let layer_before = h.ctx.layer_id_at(checkbox_rect.center());
     checkbox.click();
     h.run_steps(3);
-    assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::True));
+    assert_eq!(
+        h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(),
+        Some(Toggled::True),
+        "checkbox={checkbox_rect:?}, viewport={viewport:?}, scrolls={scroll_rects:?}, layer_before={layer_before:?}, pointer_after={:?}, layer_after={:?}, checkbox_after={:?}",
+        h.ctx.input(|input| input.pointer.interact_pos()),
+        h.ctx.layer_id_at(checkbox_rect.center()),
+        h.get_by_role_and_label(Role::CheckBox, label).rect()
+    );
     assert!(!h.state().session.prefs().tools.erase_with_brush_tip_on_stylus_eraser);
     let id = h.state().framework.dialogs.open_dialogs().into_iter().find(|dialog| dialog.key.as_deref() == Some("preferences")).unwrap().id;
     let ctx = h.ctx.clone();
