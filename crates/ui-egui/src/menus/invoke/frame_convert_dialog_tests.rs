@@ -253,3 +253,37 @@ fn frame_dialog_refuses_another_document_and_accepts_the_original_again() {
         }
     }
 }
+
+/// #21724: Frame from Layers confirmed at the size it opened with records no size, so the step
+/// fits the layers it plays on and saves to .atn; a size the user typed is still recorded.
+#[test]
+fn frame_from_layers_records_its_size_only_when_changed() {
+    use photocraft_engine::actions_cmds::ActionsExt;
+
+    const FROM_LAYERS: &str = "layer.new.frameFromLayers";
+    for changed in [false, true] {
+        let (mut h, id, _) = dialog(false);
+        let ctx = h.ctx.clone();
+        crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+        h.state_mut().run("layer.rasterize.shape", json!({})).unwrap();
+        h.state_mut().run("actions.record", json!({})).unwrap();
+        let (_, action) = h.state().session.recording.target.unwrap();
+        crate::menus::invoke(h.state_mut(), &ctx, FROM_LAYERS, json!({})).unwrap();
+        h.run_steps(3);
+        if changed {
+            let id = top(h.state());
+            set(h.state_mut(), id, "width", json!(160)).unwrap();
+        }
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        h.state_mut().run("actions.stop", json!({})).unwrap();
+        let action = h.state().session.actions().list.action(action).unwrap();
+        let step = action.steps.iter().find(|step| step.command == FROM_LAYERS).unwrap();
+        if changed {
+            assert_eq!(step.params["width"].as_f64(), Some(160.0), "{}", step.params);
+            continue;
+        }
+        assert!(step.params.get("width").is_none() && step.params.get("height").is_none(), "{}", step.params);
+        photocraft_engine::atn_cmds::export("Set", &[action], &[], false).expect("the step saves to .atn");
+    }
+}

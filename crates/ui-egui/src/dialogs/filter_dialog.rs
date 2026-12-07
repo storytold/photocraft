@@ -1315,6 +1315,23 @@ pub(crate) fn with_exr_parts_source(app: &PhotocraftApp, command: &str, mut para
     params
 }
 
+/// Frame from Layers' dialog opens at the layers' bounds. A size left there is not sent, so a recorded step fits the
+/// layers it plays on and saves to .atn, which doesn't record the size (#21724).
+fn without_unchanged_frame_size(app: &PhotocraftApp, command: &str, mut params: Value) -> Value {
+    if command != "layer.new.frameFromLayers" {
+        return params;
+    }
+    let Ok((_, bounds)) = photocraft_engine::frame_cmds::from_layers_defaults(&app.session, &params) else { return params };
+    if let Some(map) = params.as_object_mut() {
+        for (key, size) in [("width", bounds.width()), ("height", bounds.height())] {
+            if map.get(key).and_then(Value::as_f64) == Some(f64::from(size)) {
+                map.remove(key);
+            }
+        }
+    }
+    params
+}
+
 /// Runs the confirmed dialog of `command`: the command with the dialog's parameters, then settles
 /// the filter preview and the playing action, and remembers the values on success.
 pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, result: ParamResult) -> Result<Value, String> {
@@ -1326,7 +1343,7 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
     let token = crate::actions::token_of(app, dialog);
-    let params = with_exr_parts_source(app, command, command_params(command, &result.fields));
+    let params = without_unchanged_frame_size(app, command, with_exr_parts_source(app, command, command_params(command, &result.fields)));
     let captured = crate::dialogs::params::captured(app, command);
     if let Err(error) = crate::actions::authorize_panel_preview(app, dialog, command, &params) {
         app.filter_preview = None;
