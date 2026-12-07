@@ -129,6 +129,14 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
     !any
 }
 
+/// Whether the Type tool's editing session is in the active document. A session records the
+/// document it was opened in (none: the active one), so an edit left open in one document does not
+/// grey commands in another.
+fn editing_here(app: &crate::PhotocraftApp) -> bool {
+    let active = app.session.active().map(|st| st.doc.id.0);
+    app.ui.text_edit.as_ref().is_some_and(|edit| edit.document.is_none_or(|d| Some(d) == active))
+}
+
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     let Some(st) = app.session.active() else { return false };
     let active = st.active_layer.and_then(|a| st.doc.layer(a));
@@ -136,7 +144,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // caret and the selected range in: Photoshop greys them while the Type tool is editing and
     // enables them again by layer kind once the edit is committed or cancelled (#18339). The other
     // Type menu entries stay enabled while editing, as they do there.
-    if matches!(id, "type.convertToParagraphText" | "type.convertToPointText") && app.ui.text_edit.is_some() {
+    if matches!(id, "type.convertToParagraphText" | "type.convertToPointText") && editing_here(app) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
