@@ -54,7 +54,7 @@ pub(crate) const TOOL_SECTIONS: &[&[&[Tool]]] = &[
     &[&[Tool::Move, Tool::Artboard]],
     &[
         &[Tool::RectMarquee, Tool::EllipseMarquee, Tool::SingleRowMarquee, Tool::SingleColumnMarquee],
-        &[Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso],
+        &[Tool::SelectionBrush, Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso],
         &[Tool::ObjectSelection, Tool::QuickSelection, Tool::MagicWand],
         &[Tool::Crop, Tool::PerspectiveCrop, Tool::Slice, Tool::SliceSelect],
         &[Tool::Frame],
@@ -315,7 +315,9 @@ fn rail<'a>(
 ) -> ToolRail<'a, Tool> {
     let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens);
     // Without the "…" slot the rail lays out its tool slots alone (#14622), the Extra Tools with it.
-    if show_more { rail.edit_toolbar(tl!("Edit Toolbar…").to_string()) } else { rail }
+    let rail = if show_more { rail.edit_toolbar(tl!("Edit Toolbar…").to_string()) } else { rail };
+    // The "…" button is drawn selected while its pseudo-tool is current (#17833).
+    if *current == Tool::EditToolbar { rail.edit_toolbar_current() } else { rail }
 }
 
 /// The footer's view: the app it reads, which its version stands for, the rail's columns, which lay its buttons
@@ -484,10 +486,14 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
     }
-    // A click on the Edit Toolbar button (not the release ending a hold, which opens its flyout, #17831), or the Edit
-    // Toolbar row of its flyout or of the Extra Tools slot's flyout.
-    if out.edit_toolbar_clicked || out.edit_toolbar_row {
-        // Customize Toolbar, as Edit › Toolbar… opens it (#14616).
+    // A click on the Edit Toolbar cell while Extra Tools is empty (not the release ending a hold, which opens its flyout,
+    // #17831) makes its pseudo-tool current and opens nothing, as in the reference application (#17833). The Edit
+    // Toolbar row of its flyout or of the Extra Tools slot's flyout opens Customize Toolbar, as Edit › Toolbar… does
+    // (#14616).
+    if out.edit_toolbar_clicked {
+        crate::tool_memory::select(app, Tool::EditToolbar);
+    }
+    if out.edit_toolbar_row {
         crate::prefs_ui::open_customize_toolbar(app);
     }
 }
@@ -605,3 +611,7 @@ mod toolbar_bitmap_swatch_tests;
 #[cfg(test)]
 #[path = "../toolbar_swatch_grey_channel_tests.rs"]
 mod toolbar_swatch_grey_channel_tests;
+
+#[cfg(test)]
+#[path = "../screen_mode_button_shift_click_tests.rs"]
+mod screen_mode_button_shift_click_tests;
