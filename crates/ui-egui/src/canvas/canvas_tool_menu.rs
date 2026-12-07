@@ -2146,7 +2146,6 @@ pub(crate) fn run(
         };
         if let Some(tool) = tool
             && !(tool == Tool::Eyedropper && request.momentary.is_none() && eyedropper_inactive_tile(app, canvas, request))
-            && !crate::paint_mouse::commit_type_on_background_click(app, tool, canvas, request)
             && let Some(view) = crate::canvas::document_display::active_view(app)
         {
             let doc = view.to_doc(request.at);

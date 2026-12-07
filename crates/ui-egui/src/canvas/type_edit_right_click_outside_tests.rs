@@ -106,11 +106,14 @@ fn modified_right_clicks_and_keyboard_context_keep_the_live_edit() {
         if mods == Modifiers::CTRL {
             testing::on_a_mac(&app);
         }
+        let before_overlay = craft::ui::runtime::overlay::top(app.ctx());
         testing::secondary_click(&mut app, ON_IMAGE, mods);
         let menu = app.ui.canvas_tool_menu.as_ref().map(|menu| &menu.kind);
         if mods == Modifiers::COMMAND {
-            let background = app.session.active().unwrap().doc.background().unwrap().id.0;
-            assert!(matches!(menu, Some(MenuKind::Layers { layers, .. }) if layers.iter().any(|(id, _)| *id == background)), "{mods:?}: {menu:?}");
+            // Command shows the full Type transform, which owns context requests over its outside regions.
+            assert!(menu.is_none(), "the app canvas menu does not replace the Type transform menu");
+            let overlay = craft::ui::runtime::overlay::top(app.ctx());
+            assert!(overlay.is_some() && overlay != before_overlay, "the Type transform opens its own context menu");
         } else {
             assert!(matches!(menu, Some(MenuKind::TypeEdit { .. })), "{mods:?}: {menu:?}");
         }
