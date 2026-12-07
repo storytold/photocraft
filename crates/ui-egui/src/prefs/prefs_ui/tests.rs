@@ -96,22 +96,19 @@ fn app_with_json_at(saved: &Value, version: Option<u32>) -> (Box<PhotocraftApp>,
 /// file the settings store imports on its first run, before it has a `config.toml`. Only the import reads values one by
 /// one and migrates a file by its version; a `config.toml` section that does not fit resets as a whole.
 fn app_with_legacy_json(saved: &Value, version: Option<u32>) -> (Box<PhotocraftApp>, Arc<MemoryFiles>) {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let mut saved = saved.clone();
     if let (Some(map), Some(version)) = (saved.as_object_mut(), version) {
         map.insert("version".into(), json!(version));
     }
-    let dir = std::env::temp_dir().join(format!("photocraft-legacy-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("preferences.json");
-    std::fs::write(&path, saved.to_string()).unwrap();
+    let path = std::path::Path::new(DIR).join(prefs::LEGACY_PREFS_FILE);
     let files = Arc::new(MemoryFiles::new());
-    let legacy = vec![craft::settings::LegacyFile { paths: vec![path], parse: prefs::parse_legacy_slots }];
+    files.put_bytes(path.clone(), serde_json::to_vec(&saved).unwrap());
+    let legacy = vec![craft::settings::LegacyFile { paths: vec![path.clone()], parse: prefs::parse_legacy_slots }];
     let options = OpenOptions::new(Location::Dir(DIR.into())).debounce(Duration::ZERO).files(files.clone()).legacy(legacy);
-    let services = crate::Services { settings: Some(SettingsStore::<prefs::SavedPrefs>::open_with(options)), ..Default::default() };
-    let app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
-    std::fs::remove_dir_all(&dir).ok();
-    (app, files)
+    let settings = SettingsStore::<prefs::SavedPrefs>::open_with(options);
+    assert_eq!(settings.1.source, craft::settings::Source::Legacy(path));
+    let services = crate::Services { settings: Some(settings), ..Default::default() };
+    (PhotocraftApp::new(photocraft_engine::Session::new(), services), files)
 }
 
 /// Writes the settings file as TOML, which has no null: nulls are left out.
@@ -614,6 +611,56 @@ fn an_old_files_shift_tool_switch_migration_is_saved_with_the_new_version() {
         let mut next = app_on(&store);
         tick(&mut next, &ctx);
         assert!(!next.session.prefs().tools.use_shift_key_for_tool_switch, "{version:?}: turned off, it stays off");
+    }
+}
+
+#[test]
+fn legacy_floating_panel_ids_allow_preferences_and_workspaces_to_save() {
+    // 0.23.1 gave the floating Properties pane this ID, outside TOML's integer range.
+    const PROPERTIES_ID: u64 = (1 << 63) | 0x5052_4f50;
+    let layout = json!({"docking": {"version": 2, "layout": {"root": {"Tabs": {"panels": ["canvas"], "active": 0}}, "floating": [
+        {"id": 1, "panels": ["history"], "active": 0, "rect": [40.0, 50.0, 220.0, 350.0]},
+        {"id": PROPERTIES_ID, "panels": ["properties"], "active": 0, "rect": [240.0, 50.0, 420.0, 350.0]}
+    ]}}});
+    let mut named = layout.clone();
+    named["docking"]["saved"] = layout["docking"]["layout"].clone();
+    let saved = json!({"panelLayout": layout, "workspaces": {"Retouch": named}});
+
+    // Check stored identities before Workspace::replace can assign fresh runtime IDs.
+    let (parsed, errors) = prefs::parse_legacy_prefs(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    let parsed_workspace = &parsed.prefs.workspaces["Retouch"]["docking"];
+    let ids = |layout: &Value| {
+        let windows = layout["floating"].as_array().unwrap();
+        assert_eq!(windows.len(), 2);
+        [windows[0]["id"].as_u64().unwrap(), windows[1]["id"].as_u64().unwrap()]
+    };
+    let imported = ids(&parsed.prefs.panel_layout["docking"]["layout"]);
+    assert_eq!(imported[0], 1, "legacy parsing preserves a valid ID");
+    assert_ne!(imported[1], imported[0]);
+    assert!(i64::try_from(imported[1]).is_ok());
+    assert_eq!(ids(&parsed_workspace["layout"]), imported);
+    assert_eq!(ids(&parsed_workspace["saved"]), imported);
+
+    let (mut app, files) = app_with_legacy_json(&saved, Some(2));
+    assert!(app.workspaces.set.saved.iter().any(|workspace| workspace.name == "Retouch"), "the legacy workspace is available on first start");
+    let ctx = egui::Context::default();
+    app.run("prefs.set", json!({"values": {"performance.historyStates": 12}})).unwrap();
+    tick(&mut app, &ctx);
+    assert_eq!(stored(&files)["performance"]["historyStates"], 12, "the imported layout must allow other settings to save");
+
+    let reopened = app_on(&files);
+    assert_eq!(reopened.session.prefs().performance.history_states, 12);
+    let original = &reopened.ui.docking;
+    let retouch = reopened.workspaces.set.saved.iter().find(|workspace| workspace.name == "Retouch").expect("the migrated named workspace survives restart");
+    for layout in [original.layout(), retouch.layout.layout()] {
+        let find = |name: &str| layout.floating.iter().find(|window| window.contains(name)).unwrap();
+        let history = find("history");
+        let properties = find("properties");
+        assert_ne!(properties.id, history.id, "floating windows must keep distinct IDs");
+        assert!(i64::try_from(history.id).is_ok() && i64::try_from(properties.id).is_ok());
+        assert_eq!(history.rect, egui::Rect::from_min_size(egui::pos2(40.0, 50.0), egui::vec2(220.0, 350.0)));
+        assert_eq!(properties.rect, egui::Rect::from_min_size(egui::pos2(240.0, 50.0), egui::vec2(420.0, 350.0)));
     }
 }
 
