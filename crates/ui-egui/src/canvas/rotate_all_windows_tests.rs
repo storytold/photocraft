@@ -176,11 +176,12 @@ fn cancelled_shared_rotation_does_not_restore_a_closed_documents_angle_into_a_ne
     app.ui.views[1].rotation = 77.0;
     let mut outcome = craft::ui::canvas::ToolHostResponse::default();
     outcome.cancelled = true;
+    let host = super::document_display::CanvasHost::main(app.session.active_index().unwrap());
     let mut tools = std::mem::take(&mut app.canvas_tools);
-    tools::after_run(&mut app, &mut tools, &outcome);
+    tools::after_run(&mut app, &mut tools, host, &outcome);
     assert_angles(&app, [-30.0, 77.0]);
     app.ui.views[1].rotation = 19.0;
-    tools::after_run(&mut app, &mut tools, &outcome);
+    tools::after_run(&mut app, &mut tools, host, &outcome);
     assert_angles(&app, [-30.0, 19.0]);
     app.canvas_tools = tools;
 }
