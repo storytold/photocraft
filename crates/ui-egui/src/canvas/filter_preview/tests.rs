@@ -731,3 +731,21 @@ fn legacy_brightness_contrast_previews_at_full_size_only_where_it_pivots_at_the_
     let (k, direct) = case(false, None, &[]);
     assert_eq!(k, direct, "the fixed pivot keeps the proxy");
 }
+
+#[test]
+fn legacy_mean_preview_uses_the_recorded_layer_when_another_layer_is_active() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 2400, "height": 2200})).unwrap();
+    let raster = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.group", json!({"name": "Other layer"})).unwrap();
+    assert_ne!(app.session.active().unwrap().active_layer, Some(raster));
+    let command = "image.adjustments.brightnessContrast";
+    let params = json!({"layer": raster.0, "legacy": true, "contrast": 40});
+    crate::adjust_dialog::open_with_params(&mut app, command, &params).expect("the recorded raster layer can be adjusted");
+    app.ui.views.get_mut(0).unwrap().zoom = 0.25;
+    let ctx = app.ctx().clone();
+    assert!(direct_filter_preview_factor(&app, &app.session.active().unwrap().doc, command, &params) > 1);
+    let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("the named raster gets a preview");
+    assert_eq!(k, 1, "the named layer needs its exact mean");
+}

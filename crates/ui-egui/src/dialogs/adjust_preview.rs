@@ -298,7 +298,8 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
         return None;
     };
     let st = app.session.documents().get(idx)?;
-    let (doc_id, revision, target) = (st.doc.id, st.revision, st.active_layer?);
+    let target = photocraft_engine::commands::layer_param(&app.session, &params).ok()?;
+    let (doc_id, revision) = (st.doc.id, st.revision);
     // Commands that target a channel (Channels panel / Quick Mask) or a layer mask keep the proxy
     // preview.
     // Legacy Brightness/Contrast on 8-bit RGB pivots at the mean luma of the pixels (#14346), which

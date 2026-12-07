@@ -55,7 +55,7 @@ fn filter_preview_view_limit(app: &PhotocraftApp, doc: &Document, k: u32) -> u32
 /// would run (`adjust_dialog::confirmed_command`). A plain dialog previews through `adjust_preview`'s layer path where
 /// that matches the command (checked before this); every other target (a mask, the Quick Mask, a channel, a mode or
 /// layer the layer path refuses) runs the command here. A compare hold shows the original, as on the layer path.
-fn adjust_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, String, serde_json::Value)> {
+pub(crate) fn adjust_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, String, serde_json::Value)> {
     let open = crate::adjust_dialog::open_value(app)?;
     let hosted = crate::adjust_dialog::hosted(app, open.id)?;
     if !hosted.is_previewing() || hosted.is_comparing() {
@@ -133,11 +133,10 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
     // Legacy Brightness/Contrast pivots at the mean luma of the pixels it adjusts: a downscaled proxy
     // would measure box-averaged pixels, so it previews at full size too (#14346).
-    // Only when the command edits the active layer's pixels (see `mean_pivot_command`).
-    let mean_pivot = st
-        .active_layer
-        .zip(cmd.strip_prefix("image.adjustments."))
-        .is_some_and(|(l, kind)| crate::dialogs::adjust_preview::mean_pivot_command(app, idx, l, kind, &params));
+    let mean_pivot = cmd.strip_prefix("image.adjustments.").is_some_and(|kind| {
+        photocraft_engine::commands::layer_param(&app.session, &params)
+            .is_ok_and(|layer| crate::dialogs::adjust_preview::mean_pivot_command(app, idx, layer, kind, &params))
+    });
     let k = if cmd == FADE || mean_pivot { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,

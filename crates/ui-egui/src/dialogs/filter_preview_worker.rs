@@ -97,14 +97,18 @@ impl Worker {
 pub(crate) fn discard_closed(app: &mut crate::PhotocraftApp) {
     use craft::ui::dialog::StackDialog as _;
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
-    // An open parameter dialog with its Preview box on keeps the preview alive; a smart filter edit also needs
+    if !app.filter_preview_worker.busy() {
+        return;
+    }
+    // Both dialog families can request the worker. A parameter dialog editing a Smart Filter must still have
     // its target, read from the value the open captured.
-    let visible = app.framework.dialogs.stack().ids().any(|id| {
-        let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return false };
-        let Some(key) = dialog.key() else { return false };
-        let captured = crate::dialogs::params::captured(app, key);
-        dialog.is_previewing() && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
-    });
+    let visible = crate::canvas::filter_preview::adjust_request(app).is_some()
+        || app.framework.dialogs.stack().ids().any(|id| {
+            let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return false };
+            let Some(key) = dialog.key() else { return false };
+            let captured = crate::dialogs::params::captured(app, key);
+            dialog.is_previewing() && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
+        });
     if !visible {
         if let Some(r) = &app.filter_preview_worker.running {
             r.job.cancel();
@@ -175,6 +179,34 @@ mod tests {
         assert_ne!(old, latest); // The canvas paints this as the drag's frame; the newest one is computed next.
         assert!(worker.start(latest.clone(), ctx, |_| Computed { result: None, ms: 1.0 }).unwrap());
         assert_eq!(finish(&mut worker).0, latest);
+    }
+
+    #[test]
+    fn an_open_adjustment_keeps_its_worker_until_preview_is_disabled() {
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+        let id = crate::adjust_dialog::open_with_params(&mut app, "image.adjustments.brightnessContrast", &json!({"legacy": true, "contrast": 40})).unwrap();
+        let ctx = app.ctx().clone();
+        let mut request = key(1, 0, 8);
+        request.dialog = id;
+        let (send_job, job) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        app.filter_preview_worker
+            .start(request, ctx.clone(), move |control| {
+                send_job.send(control.clone()).unwrap();
+                let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+                Computed { result: None, ms: 0.0 }
+            })
+            .unwrap();
+        let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        discard_closed(&mut app);
+        assert!(!job.cancelled(), "the open adjustment owns the worker");
+
+        app.framework.dialogs.set_json_field(&ctx, id, "preview", json!(false)).unwrap();
+        discard_closed(&mut app);
+        assert!(job.cancelled(), "turning off Preview releases the worker");
+        release.send(()).unwrap();
+        let _ = finish(&mut app.filter_preview_worker);
     }
 
     #[test]
