@@ -111,9 +111,12 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
             let s = app.ui.view.snap_to;
             s.guides || s.grid || s.layers || s.slices || s.document_bounds
         }
+        // The entries count views, not documents: one document in two views (New Window, #16893) has two windows to
+        // lay out, match or float.
         i if i.starts_with("window.arrange.") => arrange_command(&i["window.arrange.".len()..]).is_some_and(|command| {
             let windows = &app.ui.document_windows;
-            command.arrangement().enabled(app.session.documents().len(), windows.docked.len(), windows.floating.len())
+            let floating: usize = windows.floating.iter().map(|(group, _)| group.documents.len()).sum();
+            command.arrangement().enabled(crate::canvas::tabs::view_count(app), windows.docked.len(), floating)
         }),
         // Embedded placement reads the picker's bytes on every platform. Linked placement keeps
         // the engine's native filesystem guard because its source must remain reachable.

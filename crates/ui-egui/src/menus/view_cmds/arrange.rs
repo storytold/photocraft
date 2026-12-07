@@ -137,6 +137,16 @@ fn new_window(app: &mut PhotocraftApp, k: &str) -> Result<Value, String> {
     let front = front_key(app, idx).ok_or("no document")?;
     let size = app.session.documents().get(idx).map(|st| st.doc.size).ok_or("no document")?;
     let docked = app.ui.document_windows.docked.iter().position(|group| group.documents.contains(&front));
+    // A restored or hand-edited state may hold views numbered past `next`: the new view takes a number none holds.
+    let held: Vec<u32> = app
+        .ui
+        .document_windows
+        .docked
+        .iter()
+        .chain(app.ui.document_windows.floating.iter().map(|(group, _)| group))
+        .flat_map(|group| group.documents.iter().map(|key| key.view))
+        .collect();
+    app.ui.extra_views.reserve(held);
     let key = app.ui.extra_views.mint(front.doc);
     match docked.and_then(|g| app.ui.document_windows.docked.get_mut(g)) {
         Some(group) => {

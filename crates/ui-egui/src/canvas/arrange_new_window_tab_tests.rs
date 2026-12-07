@@ -348,3 +348,101 @@ fn only_the_front_views_pane_shows_the_contextual_task_bar() {
     let bars = h.query_all_by_label("Remove background").count();
     assert_eq!(bars, 1, "one task bar for the two W1 panes");
 }
+
+/// One open document shown in two views has two windows to arrange: 2-up and Match Zoom are enabled and work, and
+/// with one view floating, Float in Window is still enabled for the docked one (the entries count views, not
+/// documents).
+#[test]
+fn arrange_entries_count_views_with_one_document() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300, "name": "W1"})).unwrap();
+    app.sync_views();
+    let id = app.session.documents()[0].doc.id;
+    let enabled = |app: &PhotocraftApp, id: &str| crate::menus::is_enabled(app, id);
+    assert!(!enabled(&app, "window.arrange.twoUpVertical"), "one view: nothing to lay out side by side");
+    assert!(!enabled(&app, "window.arrange.matchZoom"));
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let second = views_of(&app, id).into_iter().find(|key| key.view != 0).unwrap();
+    let first = ViewKey::first(id);
+    for entry in ["window.arrange.twoUpVertical", "window.arrange.matchZoom", "window.arrange.matchAll", "window.arrange.floatInWindow"] {
+        assert!(enabled(&app, entry), "{entry} is enabled for two views of one document");
+    }
+
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.twoUpVertical", json!({})).unwrap();
+    assert_eq!(app.ui.document_windows.docked.len(), 2, "2-up gives each view a pane");
+    // The front view is the new one at 100 %; Match Zoom gives the original its zoom.
+    app.ui.views[0].zoom = 2.0;
+    app.ui.views[0].clear_pending();
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.matchZoom", json!({})).unwrap();
+    assert_eq!(front_key(&app, 0), Some(second));
+    assert!(near(view_of(&app, first).unwrap().zoom, 2.0), "the other view matches: {}", view_of(&app, first).unwrap().zoom);
+
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.consolidateAllToTabs", json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": id.0, "view": second.view})).unwrap();
+    assert_eq!(app.ui.document_windows.floating.len(), 1);
+    assert!(enabled(&app, "window.arrange.floatInWindow"), "the docked view can still float");
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": id.0, "view": first.view})).unwrap();
+    assert_eq!(app.ui.document_windows.floating.len(), 2);
+    assert!(!enabled(&app, "window.arrange.floatInWindow"), "every view floats: nothing docked is left to float");
+}
+
+/// A close of a view that is gone (its tab closed a moment before, or a stale tab menu) does nothing: it neither
+/// closes the document nor asks about it.
+#[test]
+fn closing_a_view_that_is_gone_keeps_the_document_open() {
+    let mut h = six_documents();
+    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let (first, second) = w1_views(&h);
+    let ctx = h.ctx.clone();
+    close_tab(h.state_mut(), &ctx, second);
+    h.run_steps(3);
+    assert_eq!(views_of(h.state(), first.doc), [first]);
+    // The same close again, and the tab menu's Close for the gone view.
+    close_tab(h.state_mut(), &ctx, second);
+    h.run_steps(3);
+    super::super::tabs::tab_item(h.state_mut(), &ctx, second, "file.close", json!({"document": 0}));
+    h.run_steps(3);
+    let app = h.state();
+    assert_eq!(app.session.documents().len(), 6, "W1 stays open");
+    assert!(app.discard.is_none(), "nothing asks about W1");
+    assert_eq!(views_of(app, first.doc), [first], "its remaining view stays");
+}
+
+/// Tiled, the active document's other view is a pane of its own: a context request on that pane's canvas belongs to
+/// an inactive tile, as one on another document's pane does; the front view's own pane is the active tile.
+#[test]
+fn the_active_documents_other_pane_is_an_inactive_tile() {
+    let mut h = six_documents();
+    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let (first, second) = w1_views(&h);
+    invoke(&mut h, "window.arrange.tile", json!({})).unwrap();
+    let app = h.state();
+    assert_eq!(front_key(app, 0), Some(second));
+    let canvas = |key: ViewKey| CanvasHost { view: key.view, ..CanvasHost::main(0) }.canvas_id();
+    assert_eq!(super::inactive_tiled_document(app, canvas(first)), Some(0), "the original's pane is an inactive tile");
+    assert_eq!(super::inactive_tiled_document(app, canvas(second)), None, "the front view's pane is the active tile");
+    let w2 = CanvasHost::main(1).canvas_id();
+    assert_eq!(super::inactive_tiled_document(app, w2), Some(1));
+}
+
+/// A saved state whose views were numbered before `ExtraViews::next` was kept (or with a stale `next`) gives a new
+/// view a number no view holds yet.
+#[test]
+fn a_restored_state_numbers_the_next_view_after_every_kept_view() {
+    let doc = photocraft_doc::DocId(4);
+    let saved = json!({"others": [[{"doc": 4, "view": 3}, crate::state::View::default()]], "fronts": [[4, 5]], "next": 1});
+    let mut extra: crate::state::ExtraViews = serde_json::from_value(saved).unwrap();
+    assert_eq!(extra.mint(doc).view, 6, "after views 3 and 5");
+
+    // A view only the document groups hold is not numbered again either.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    app.sync_views();
+    let id = app.session.documents()[0].doc.id;
+    let held = ViewKey { doc: id, view: 9 };
+    app.ui.document_windows.docked[0].documents.push(held);
+    let ctx = app.ctx().clone();
+    let out = crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    assert_eq!(out["view"], json!(10), "{out}");
+}

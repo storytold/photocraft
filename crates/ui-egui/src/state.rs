@@ -233,6 +233,7 @@ impl<'de> Deserialize<'de> for ViewKey {
 /// window last made active, so the Navigator, the status bar, the View menu and the tools follow the active tab; the
 /// document's other views wait here under their keys. Activating another view of a document swaps the two.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "ExtraViewsRepr")]
 pub struct ExtraViews {
     /// The views that are not their document's front view.
     #[serde(default)]
@@ -245,7 +246,34 @@ pub struct ExtraViews {
     next: u32,
 }
 
+/// `ExtraViews` as saved: a `next` written before it was kept, or edited by hand, may not be past every view it holds.
+#[derive(Deserialize)]
+struct ExtraViewsRepr {
+    #[serde(default)]
+    others: Vec<(ViewKey, View)>,
+    #[serde(default)]
+    fronts: Vec<(DocId, u32)>,
+    #[serde(default)]
+    next: u32,
+}
+
+impl From<ExtraViewsRepr> for ExtraViews {
+    fn from(repr: ExtraViewsRepr) -> Self {
+        let mut views = Self { others: repr.others, fronts: repr.fronts, next: repr.next };
+        let held: Vec<u32> = views.others.iter().map(|(key, _)| key.view).chain(views.fronts.iter().map(|(_, view)| *view)).collect();
+        views.reserve(held);
+        views
+    }
+}
+
 impl ExtraViews {
+    /// Numbers the next new view after each of `views`, so [`Self::mint`] never gives out a number a view holds.
+    pub(crate) fn reserve(&mut self, views: impl IntoIterator<Item = u32>) {
+        for view in views {
+            self.next = self.next.max(view.saturating_add(1));
+        }
+    }
+
     /// The key of document `doc`'s front view.
     pub fn front(&self, doc: DocId) -> ViewKey {
         let view = self.fronts.iter().find(|(d, _)| *d == doc).map_or(0, |(_, v)| *v);

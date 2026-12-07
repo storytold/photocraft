@@ -456,10 +456,10 @@ pub(crate) fn views_of(app: &PhotocraftApp, doc: DocId) -> Vec<ViewKey> {
 /// document's last view: closing that closes the document, which the caller does through the guarded close.
 pub(crate) fn close_view(app: &mut PhotocraftApp, key: ViewKey) -> bool {
     let views = views_of(app, key.doc);
-    let Some(other) = views.iter().copied().find(|k| *k != key) else { return false };
     if !views.contains(&key) {
         return false;
     }
+    let Some(other) = views.iter().copied().find(|k| *k != key) else { return false };
     if app.ui.extra_views.front(key.doc) == key {
         make_front(app, other);
     }

@@ -132,8 +132,12 @@ pub(super) fn close_document(app: &mut PhotocraftApp, ctx: &egui::Context, id: D
 
 /// The close affordance shared by the tab strip and a tiled document's title: one of two views of a document closes
 /// alone, leaving the document open; a document's last view closes the document through the guarded close. A
-/// complete Perspective Crop quad keeps every view of its document open.
+/// complete Perspective Crop quad keeps every view of its document open. A view no tab, pane or window holds any more
+/// (closed a moment before) closes nothing.
 pub(super) fn close_tab(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewKey) {
+    if !views_of(app, key.doc).contains(&key) {
+        return;
+    }
     if app.ui.tool == crate::Tool::PerspectiveCrop
         && app.session.active().is_some_and(|document| document.doc.id == key.doc)
         && crate::perspective_crop_ui::quad(app).is_some()
@@ -197,7 +201,8 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, id: &'static str, params: s
 fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, strip: &Response) {
     let Some((key, at)) = cx.keep::<TabMenu>().0 else { return };
     let id = key.doc;
-    let Some(index) = document_index(app, id) else {
+    // The menu goes with its view: a closed view's menu would name another view of the document, or the document.
+    let Some(index) = document_index(app, id).filter(|_| views_of(app, id).contains(&key)) else {
         cx.keep::<TabMenu>().0 = None;
         return;
     };
@@ -224,8 +229,11 @@ fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, str
 
 /// Runs the tab menu's `command` (with `params`) for the tab of the view `key`. When its document has another view,
 /// Close closes this view through the tab's guarded close ([`close_tab`]) and Move to New Window floats it; a
-/// document's last view closes through `file.close`, as the menu bar's Close does.
+/// document's last view closes through `file.close`, as the menu bar's Close does. A view that is gone runs nothing.
 pub(super) fn tab_item(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewKey, command: &'static str, params: serde_json::Value) {
+    if !views_of(app, key.doc).contains(&key) {
+        return;
+    }
     let others = views_of(app, key.doc).len() > 1;
     match command {
         "file.close" if others => close_tab(app, ctx, key),
@@ -236,7 +244,7 @@ pub(super) fn tab_item(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewKe
 
 /// How many views the tabs, panes and windows show, at least one per open document: two views of one document are two
 /// places for Consolidate All to gather.
-pub(super) fn view_count(app: &PhotocraftApp) -> usize {
+pub(crate) fn view_count(app: &PhotocraftApp) -> usize {
     let windows = &app.ui.document_windows;
     let views: usize = windows.docked.iter().chain(windows.floating.iter().map(|(group, _)| group)).map(|group| group.documents.len()).sum();
     views.max(app.session.documents().len())
