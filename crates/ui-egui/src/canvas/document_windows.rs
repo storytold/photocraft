@@ -843,7 +843,11 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     // Second views closed this pass go first, so none of them is picked as the minimised window's successor.
     for key in closed {
-        close_view(app, key);
+        // Both views of a document closed in one pass: the second is its last view by now, and closing it closes the
+        // document through the guarded close.
+        if !close_view(app, key) && views_of(app, key.doc) == [key] {
+            super::tabs::close_document(app, ui.ctx(), key.doc);
+        }
     }
     if let Some((window, minimized)) = minimized_active
         && active_key(app) == Some(minimized)

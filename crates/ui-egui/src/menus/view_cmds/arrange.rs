@@ -147,6 +147,8 @@ fn new_window(app: &mut PhotocraftApp, k: &str) -> Result<Value, String> {
             let view = View { zoom: 1.0, center: [w as f32 / 2.0, h as f32 / 2.0], doc_size: [w, h], pending: Vec::new(), ..View::default() };
             app.ui.extra_views.insert(key, view);
             make_front(app, key);
+            // The new tab is the one shown, also over an opening file's progress tab.
+            app.jobs.focus = None;
             crate::canvas::document_area::apply_arranged(app, Arranged::Windows);
         }
         None => {
