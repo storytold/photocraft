@@ -93,10 +93,15 @@ fn background_save_outcomes_report_failure_then_recovery() {
 fn repeated_autosaves_are_incremental_and_coalesced() {
     let dir = temp_dir("coalesce");
     let saver = Autosaver::new(&dir, "k");
-    let mut doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    let mut doc = Document::new("Coalesced autosave", photocraft_geom::Size::new(12, 8), ColorMode::Rgb, SampleType::U8);
+    let mut background = photocraft_doc::Layer::raster("Unchanged", doc.pixel_format());
+    background.surface_mut().unwrap().write_pixel(6, 3, &[0.0, 1.0, 0.0, 1.0]);
+    doc.layers.push(background);
+    let edits = photocraft_doc::Layer::raster("Edits", doc.pixel_format());
+    let edits_id = edits.id;
+    doc.layers.push(edits);
     for i in 0..5 {
-        let id = doc.layers[1].id;
-        doc.layer_mut(id).unwrap().surface_mut().unwrap().write_pixel(i, 0, &[1.0, 0.0, 0.0, 1.0]);
+        doc.layer_mut(edits_id).unwrap().surface_mut().unwrap().write_pixel(i, 0, &[1.0, 0.0, 0.0, 1.0]);
         saver.request(Arc::new(doc.clone()), i as u64, None, SaveOptions::default());
     }
     saver.flush().unwrap().unwrap();
