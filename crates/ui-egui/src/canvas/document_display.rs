@@ -579,9 +579,38 @@ fn layer_edge_shapes(view: &CanvasView, ppp: f32, edges: &craft::behavior::kurbo
         .collect()
 }
 
-/// The selection's marching ants.
+/// How document `idx` shows its selection outside a Selection Brush drag: where its marching ants are ([`ants_shown`];
+/// `None` hides them) and whether the Selection Brush's tint shows in their place. While the Selection Brush is active
+/// the tint replaces the ants wherever they would show (#16849).
+pub(crate) fn selection_look(app: &PhotocraftApp, idx: usize) -> (Option<(i32, i32)>, bool) {
+    let ants = ants_shown(app, idx);
+    let tinted = ants.is_some() && crate::selection_brush_preview::tints_selection(app);
+    (ants.filter(|_| !tinted), tinted)
+}
+
+/// The selection's marching ants, or the selection a Selection Brush drag will commit as a tint in their place (#20340).
+/// While the Selection Brush is active the selection itself shows as that tint, without ants (#16849).
 fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usize, label: &str) {
-    show_selection(app, ui, rect, idx, label);
+    let color = app.ui.tool_options.selection_brush_overlay;
+    // Selection Edges off hides the preview as it hides the tint the stroke leaves.
+    let edges = app.ui.view.shows(app.ui.view.show.selection_edges);
+    if edges && let Some(preview) = app.session.documents().get(idx).and_then(|st| crate::selection_brush_preview::live(app, st.doc.id)) {
+        RasterDisplay::new(format!("{label} Selection Brush preview"), &preview.source(color) as &dyn RasterSource).show_at(ui, rect);
+        return;
+    }
+    let (_, tinted) = selection_look(app, idx);
+    if !tinted {
+        show_selection(app, ui, rect, idx, label);
+        return;
+    }
+    let (dx, dy) = ants_shown(app, idx).unwrap_or_default();
+    let Some(state) = app.session.documents().get(idx) else { return };
+    let doc = &state.doc;
+    let Some(selection) = doc.selection.as_ref() else { return };
+    let tint = crate::selection_brush_preview::SelectionTint::new(selection, [doc.size.width, doc.size.height], color);
+    let display = RasterDisplay::new(format!("{label} Selection Brush overlay"), &tint as &dyn RasterSource);
+    let display = if (dx, dy) == (0, 0) { display } else { display.mapped(placement(DRect::from_xywh(dx, dy, doc.size.width, doc.size.height)), 1) };
+    display.show_at(ui, rect);
 }
 
 /// The shared selection overlay, with the same bounded and wrapped coverage the native edit commits.

@@ -110,6 +110,19 @@ fn label(text: &str) -> Label {
     Label::from(text.to_string())
 }
 
+/// The alignment toggles as (align value, icon id, tooltip), top to bottom for vertical text.
+fn align_buttons(vertical: bool) -> [(&'static str, &'static str, &'static str); 3] {
+    if vertical {
+        [
+            ("left", "text_align_top", tl!("Top align text")),
+            ("center", "text_align_middle", tl!("Center text")),
+            ("right", "text_align_bottom", tl!("Bottom align text")),
+        ]
+    } else {
+        [("left", "align_left", tl!("Left align text")), ("center", "align_center", tl!("Center text")), ("right", "align_right", tl!("Right align text"))]
+    }
+}
+
 fn type_unit(app: &PhotocraftApp) -> (f32, &'static str) {
     match app.session.prefs().units_and_rulers.type_units {
         photocraft_engine::prefs::TypeUnit::Points => (1.0, "pt"),
@@ -200,16 +213,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
             Some(t) => t.orientation == photocraft_doc::text::Orientation::Vertical,
             None => app.ui.tool.is_vertical_type(),
         };
-    let buttons = if vertical {
-        [
-            ("left", "vertical-align-top", tl!("Top align text")),
-            ("center", "vertical-align-middle", tl!("Center text")),
-            ("right", "vertical-align-bottom", tl!("Bottom align text")),
-        ]
-    } else {
-        [("left", "align-left", tl!("Left align text")), ("center", "align-center", tl!("Center text")), ("right", "align-right", tl!("Right align text"))]
-    };
-    for (align, icon, tip) in buttons {
+    for (align, icon, tip) in align_buttons(vertical) {
         let btn = ToggleButton::new(label(tip), Bind::given(shown_align == align)).icon(IconId::new(icon)).icon_only().show(ui);
         if btn.response.clicked() {
             app.ui.tool_options.type_align = align.into();
@@ -275,6 +279,17 @@ mod tests {
         // 5. Window -> Contextual Task Bar toggle off: not eligible.
         app.ui.panels.context_task_bar = false;
         assert!(!eligible(&app));
+    }
+
+    /// An unknown icon id paints an empty button, so every alignment icon must be in the set.
+    #[test]
+    fn align_button_icons_resolve() {
+        crate::icons::register();
+        for vertical in [false, true] {
+            for (_, icon, _) in align_buttons(vertical) {
+                assert!(craft::ui::primitives::has_icon(&IconId::new(icon)), "{icon} is not in the icon set");
+            }
+        }
     }
 
     /// `text_anchor` produces four corners for the active text layer.

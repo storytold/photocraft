@@ -262,6 +262,24 @@ fn solo_alpha_is_grayscale_and_colour_channels_split() {
 }
 
 #[test]
+fn selected_areas_alpha_shows_its_gray_and_colours_its_black() {
+    // #17641: a saved channel stores the gray it shows; Selected Areas colours its black (selected) areas.
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 24, "height": 16})).unwrap();
+    s.execute("channel.new", json!({"name": "Alpha 1", "indicates": "selected"})).unwrap();
+    s.execute("paint.stroke", json!({"points": [[6.5, 8.5]], "size": 5, "hardness": 1, "opacity": 1, "flow": 1, "color": "#000000"})).unwrap();
+    let shown = |s: &Session| {
+        let st = s.active().unwrap();
+        let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
+        [px[8 * 24 + 6], px[8 * 24 + 16]]
+    };
+    assert_eq!(shown(&s), [Color32::BLACK, Color32::WHITE], "on its own the channel shows the painted black");
+    s.execute("channel.setVisible", json!({"channel": "composite", "visible": true})).unwrap();
+    let [painted, untouched] = shown(&s);
+    assert!(painted.a() > 0 && untouched == Color32::TRANSPARENT, "over the composite the colour marks the black: {painted:?} {untouched:?}");
+}
+
+#[test]
 fn rgb_off_shows_alpha_quick_mask_or_the_layer_mask() {
     let mut s = session();
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();

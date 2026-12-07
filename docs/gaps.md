@@ -459,8 +459,9 @@ what an agent can't finish alone.
 ## Hardware gaps
 
 ### G12. Pen tablets and display hardware
-- **Missing:** tilt and rotation on Windows (pressure only, via WM_POINTER; no WinTab); native
-  Wayland tablet-v2 (#79; the pen does not click on GNOME 50, #2622, KDE #2297); HDR/EDR output
+- **Missing:** tilt and rotation on Windows (pressure only, via WM_POINTER; no WinTab); the native
+  Wayland pen (tablet-v2, #79) in floating document windows, and its hardware checks on GNOME
+  (#2622) and of tilt, rotation, eraser end and barrel buttons; HDR/EDR output
   (Photoshop has "Precise Color Management for HDR Display"); monitor profile detection off
   macOS and live profile changes; Touch Bar (macOS Intel only, low value); 3D mice.
 - **Detail:** [`hardware-parity.md`](hardware-parity.md).

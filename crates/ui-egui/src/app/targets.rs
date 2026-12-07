@@ -27,7 +27,7 @@ impl PhotocraftApp {
             // The Layers panel targets a vector mask: the Rotate/Flip presets turn its path
             // alone, whether it is linked or not (#12283).
             "vectorMask"
-        } else if self.layer_mask_targeted() {
+        } else if self.layer_mask_targeted_with_adjustment_fallback(id != "paint.backgroundEraser") {
             "mask"
         } else {
             return params;
@@ -68,6 +68,10 @@ impl PhotocraftApp {
     /// is an adjustment layer (no pixels of its own), or every colour channel is off and that mask
     /// is the picture. An alpha channel or Quick Mask wins, as the engine routes those itself.
     pub fn layer_mask_targeted(&self) -> bool {
+        self.layer_mask_targeted_with_adjustment_fallback(true)
+    }
+
+    fn layer_mask_targeted_with_adjustment_fallback(&self, adjustment_fallback: bool) -> bool {
         if self.filter_mask_targeted() {
             return false;
         }
@@ -86,7 +90,7 @@ impl PhotocraftApp {
         if !composite || !has_mask {
             return false;
         }
-        if self.ui.mask_target || layer_mask || adjustment_layer_active(st) {
+        if self.ui.mask_target || layer_mask || (adjustment_fallback && adjustment_layer_active(st)) {
             return true;
         }
         st.channel_view.fallback_layer_mask(&st.doc, st.active_layer).is_some()

@@ -931,7 +931,9 @@ pub enum ColorIndicates {
 
 /// An extra (alpha or spot) channel, also used for the temporary Quick Mask channel.
 ///
-/// The surface is grayscale at the document depth; white = selected (1.0), black = masked.
+/// The surface is grayscale at the document depth. A saved alpha channel stores the gray it shows:
+/// white is selected under Masked Areas, black under Selected Areas ([`Self::selection_strength`]).
+/// The Quick Mask always stores selection strength (white = selected).
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct AlphaChannel {
     pub name: String,
@@ -953,10 +955,23 @@ impl AlphaChannel {
         Self { name: name.into(), surface, spot: None, color: Self::DEFAULT_COLOR, opacity: 0.5, indicates: ColorIndicates::MaskedAreas }
     }
 
-    /// Overlay coverage (0..1, before opacity) for channel value `v`: spot channels show ink
-    /// where the channel is white, alpha channels follow [`ColorIndicates`].
+    /// Overlay coverage (0..1, before opacity) of the Quick Mask, which stores selection strength:
+    /// the colour follows [`ColorIndicates`]. Spot channels show ink where the channel is white.
     pub fn overlay_coverage(&self, v: f32) -> f32 {
         if self.spot.is_some() || self.indicates == ColorIndicates::SelectedAreas { v } else { 1.0 - v }
+    }
+
+    /// Overlay coverage (0..1, before opacity) of a saved channel, which stores the gray it shows:
+    /// the colour covers its black, the masked or the selected areas as [`ColorIndicates`] names
+    /// them. Spot channels show ink where the channel is white.
+    pub fn saved_overlay_coverage(&self, v: f32) -> f32 {
+        if self.spot.is_some() { v } else { 1.0 - v }
+    }
+
+    /// Selection strength (1 = selected) of value `v` of a saved alpha channel: black is selected
+    /// under Selected Areas. Its own inverse, so it also turns a strength into the stored gray.
+    pub fn selection_strength(&self, v: f32) -> f32 {
+        if self.spot.is_none() && self.indicates == ColorIndicates::SelectedAreas { 1.0 - v } else { v }
     }
 }
 

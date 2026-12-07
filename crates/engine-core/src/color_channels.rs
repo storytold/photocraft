@@ -1,6 +1,8 @@
 //! Selected native colour components, shared by commands and live painting.
 use std::collections::BTreeSet;
 
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_doc::LayerContent;
 use photocraft_raster::Surface;
 use serde_json::Value;
 
@@ -63,9 +65,16 @@ pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
             return Some("Select an existing pixel layer before rendering into colour channels".into());
         }
         if let Some(layer) = layer
-            && !matches!(layer.content, photocraft_doc::LayerContent::Raster(_))
+            && !matches!(layer.content, LayerContent::Raster(_))
         {
-            return Some("Rasterize the layer before editing colour channels".into());
+            // These Background Eraser targets have command-specific refusals after the
+            // hidden-layer check, matching the canvas alerts.
+            let eraser_target_refusal = id == "paint.backgroundEraser"
+                && matches!(layer.content, LayerContent::Adjustment(_) | LayerContent::Group(_))
+                && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth != SampleType::F32);
+            if !eraser_target_refusal {
+                return Some("Rasterize the layer before editing colour channels".into());
+            }
         }
     }
     if id == "image.adjustments.hdrToning" {

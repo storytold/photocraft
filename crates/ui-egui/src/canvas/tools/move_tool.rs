@@ -105,11 +105,21 @@ pub(crate) struct MoveLayerDrag {
 #[derive(Default)]
 pub(crate) struct MoveTool {
     run: Option<Run>,
-    /// Rotate View hands over drags while retaining its own click behavior.
-    pending_drag: Option<([f64; 2], Mods)>,
+    /// A press handed over and waiting for its drag: Rotate View's drags, and the Artboard tool's press on an empty
+    /// part of a board.
+    pending_drag: Option<PendingDrag>,
     /// A locked drag's guides on the canvas it ran on (its document and window, which a tab opened before it does not
     /// change), shown there until its alert closes (#19855).
     held: Option<(CanvasKey, DialogId, Vec<SnapLine>)>,
+}
+
+/// A handed-over press that becomes the Move tool's own press at its first drag.
+struct PendingDrag {
+    /// The press, in document units.
+    at: [f64; 2],
+    mods: Mods,
+    /// A double-click release resets the view's rotation: Rotate View keeps its own double-click.
+    resets_rotation: bool,
 }
 
 impl MoveTool {
@@ -121,6 +131,13 @@ impl MoveTool {
     /// Whether any Move gesture runs (a drag, the layer marquee or a refused press).
     pub(crate) fn dragging(&self) -> bool {
         self.run.is_some()
+    }
+
+    /// Takes over a press another tool handed over at `at` with `mods` held (the Artboard tool's press on an empty part
+    /// of a board, #19827): its drag starts the Move tool's press there, and a release with no drag does nothing.
+    pub(crate) fn take_over(&mut self, at: [f64; 2], mods: Mods) {
+        self.run = None;
+        self.pending_drag = Some(PendingDrag { at, mods, resets_rotation: false });
     }
 
     /// A Move press is still being handled, including a Rotate View press waiting to become a drag.
@@ -569,9 +586,11 @@ impl CanvasTool for MoveRun<'_> {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let at = space.view.to_doc(pointer.pos);
         if self.drag_only {
-            self.state.pending_drag = Some(([at.x, at.y], pointer.mods));
+            self.state.pending_drag = Some(PendingDrag { at: [at.x, at.y], mods: pointer.mods, resets_rotation: true });
             return ToolAction::Claimed;
         }
+        // A new press of its own ends any press handed over earlier.
+        self.state.pending_drag = None;
         let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
         // A double-click on type edits it, as in Photoshop (#1132): only the selected Move tool, not a ⌘ stand-in for
         // another tool, and not while a transform box is open (its double-click commits).
@@ -594,7 +613,7 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        if let Some((at, mods)) = self.state.pending_drag.take() {
+        if let Some(PendingDrag { at, mods, .. }) = self.state.pending_drag.take() {
             let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
             let (_, run) = self.scope.with_app(|app| press_at(app, at, mods, style));
             self.state.run = run;
@@ -626,9 +645,22 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        if self.state.pending_drag.take().is_some() {
-            // Rotate View's double-click still resets the view.
-            if pointer.clicks >= 2
+        // A handed-over press released away from where it was pressed moved in the pass that handed it over (the
+        // other tool took that move): it is a drag from the press to here, which the run below ends.
+        let moved_away = self.state.pending_drag.as_ref().is_some_and(|pending| {
+            !pending.resets_rotation
+                && cx.space().is_some_and(|space| {
+                    let at = space.view.to_doc(pointer.pos);
+                    (at.x - pending.at[0]).abs() > 0.0 || (at.y - pending.at[1]).abs() > 0.0
+                })
+        });
+        if moved_away {
+            self.drag(pointer, cx);
+        }
+        if let Some(pending) = self.state.pending_drag.take() {
+            // Rotate View's double-click still resets the view; a press another tool handed over does not.
+            if pending.resets_rotation
+                && pointer.clicks >= 2
                 && let Some(space) = cx.space()
             {
                 let mut view = space.view;
@@ -795,7 +827,15 @@ impl CanvasTool for MoveRun<'_> {
     /// A layer or pixel move takes every move from the press, so a move of a few pixels moves; its click is decided by
     /// [`MoveGesture::left_press`] alone.
     fn takes_every_move(&self) -> bool {
-        self.state.run.as_ref().is_some_and(|run| matches!(run.kind, Kind::Layers | Kind::Pixels) || (run.kind == Kind::LockedDrag && run.gesture.is_some()))
+        // A press another tool handed over (the Artboard tool's) is the Move tool's own press waiting for its first
+        // move, so it takes every move too; Rotate View's pending press keeps the host's drag threshold.
+        let handed_over = self.state.pending_drag.as_ref().is_some_and(|pending| !pending.resets_rotation);
+        handed_over
+            || self
+                .state
+                .run
+                .as_ref()
+                .is_some_and(|run| matches!(run.kind, Kind::Layers | Kind::Pixels) || (run.kind == Kind::LockedDrag && run.gesture.is_some()))
     }
 
     fn command_form(&self) -> ToolPath {
