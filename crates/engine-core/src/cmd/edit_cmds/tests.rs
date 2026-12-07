@@ -564,6 +564,56 @@ fn copy_and_paste_several_selected_layers() {
     assert_eq!(s.active().unwrap().doc.layers.len(), before + 1);
 }
 
+#[test]
+fn paste_selects_the_copied_layer_and_group_roots() {
+    let mut s = session();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({"name": "Spacer"})).unwrap();
+    let child = LayerId(s.execute("layer.new.layer", json!({"name": "Folder child"})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap();
+
+    s.execute("layer.select", json!({"layer": layer.0, "mode": "toggle"})).unwrap();
+    let state = s.active().unwrap();
+    assert_eq!(state.selected_layers(), &[layer, group]);
+    let original_target = state.layer_target();
+    let original_roots: Vec<_> = state.doc.layers.iter().map(|root| root.id).collect();
+    let paste_at = original_roots.iter().position(|&id| id == layer).unwrap() + 1;
+    let steps = state.history.past_len();
+
+    s.execute("edit.copy", json!({})).unwrap();
+    let response = s.execute("edit.paste", json!({})).unwrap();
+    let pasted_group = LayerId(response["layer"].as_u64().unwrap());
+    let state = s.active().unwrap();
+    let roots: Vec<_> = state.doc.layers.iter().map(|root| root.id).collect();
+    assert_eq!(roots.len(), original_roots.len() + 2);
+    let pasted_layer = roots[paste_at];
+    assert!(!original_roots.contains(&pasted_layer) && !original_roots.contains(&pasted_group));
+    let mut expected = original_roots.clone();
+    drop(expected.splice(paste_at..paste_at, [pasted_layer, pasted_group]));
+    assert_eq!(roots, expected, "pasted roots stack together above the original active layer");
+    let copied = state.doc.layer(pasted_group).unwrap().children().unwrap();
+    assert_eq!(copied.len(), 1);
+    assert_ne!(copied[0].id, child);
+    assert_eq!(state.active_layer, Some(pasted_group));
+    assert_eq!(state.selected_layers(), &[pasted_layer, pasted_group]);
+    assert_eq!(state.history.past_len(), steps + 1);
+
+    assert!(s.undo());
+    let state = s.active().unwrap();
+    assert_eq!(state.layer_target(), original_target);
+    assert_eq!(state.doc.layers.iter().map(|root| root.id).collect::<Vec<_>>(), original_roots);
+    assert!(s.redo());
+    let state = s.active().unwrap();
+    assert_eq!(state.active_layer, Some(pasted_group));
+    assert_eq!(state.selected_layers(), &[pasted_layer, pasted_group]);
+
+    s.execute("layer.select", json!({"layer": layer.0})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    let single = LayerId(s.execute("edit.paste", json!({})).unwrap()["layer"].as_u64().unwrap());
+    assert_eq!(s.active().unwrap().selected_layers(), &[single]);
+}
+
 /// #2478, #3588: several layers copied in one document paste into another, in that document's
 /// bit depth and with their own pixels, in order, as one undo step.
 #[test]
@@ -1069,18 +1119,17 @@ fn move_guide_turns_a_guide() {
     assert_eq!((g.horizontal.clone(), g.vertical.clone()), (vec![30.0, 70.0], vec![]));
 }
 
-/// #2955: the rulers' zero point is set and reset by command, undoable, and bad params are
-/// refused without touching the document.
+/// #2955: the rulers' zero point is set and reset by command, and bad params are refused without
+/// touching the document. Neither adds a history step (#19589).
 #[test]
-fn ruler_origin_is_set_reset_and_undoable() {
+fn ruler_origin_is_set_reset_and_refuses_bad_params() {
     let mut s = session();
     assert_eq!(s.active().unwrap().doc.ruler_origin, [0.0, 0.0]);
     assert_eq!(s.execute("view.setRulerOrigin", json!({"x": 40, "y": 12.5})).unwrap(), json!({"x": 40.0, "y": 12.5}));
     assert_eq!(s.active().unwrap().doc.ruler_origin, [40.0, 12.5]);
     s.execute("view.resetRulerOrigin", json!({})).unwrap();
     assert_eq!(s.active().unwrap().doc.ruler_origin, [0.0, 0.0]);
-    s.undo();
-    assert_eq!(s.active().unwrap().doc.ruler_origin, [40.0, 12.5]);
+    s.execute("view.setRulerOrigin", json!({"x": 40, "y": 12.5})).unwrap();
     for bad in [json!({}), json!({"x": 1}), json!({"x": "a", "y": 2}), json!({"x": 1e300, "y": 0}), json!({"x": -2e7, "y": 0}), json!(null), json!([1, 2])] {
         assert!(s.execute("view.setRulerOrigin", bad.clone()).is_err(), "{bad} is refused");
     }
