@@ -12,23 +12,23 @@ rust-version = "1.95"
 [workspace.dependencies]
 # The craft framework through its facade (`craft::ui::…`). The egui `[patch]` below must match
 # `craft::egui_fork::REV` (checked by `cargo xtask ci`).
-craft = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4", default-features = false }
-craft-font-catalog = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4", default-features = false }
-craft-font-manager = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4", default-features = false }
-craft-tracked = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-ui-macros = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
+craft = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f", default-features = false }
+craft-font-catalog = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f", default-features = false }
+craft-font-manager = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f", default-features = false }
+craft-tracked = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-ui-macros = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
 # internal
 photocraft-geom = { path = "crates/geom" }
 photocraft-color = { path = "crates/color" }
 photocraft-raster = { path = "crates/raster" }
 photocraft-doc = { path = "crates/doc" }
 photocraft-ops = { path = "crates/ops" }
-craft-plist = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-psd = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-photocraft-codecs = { package = "craft-image-codecs", git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-photocraft-formats = { package = "craft-file-formats", git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4", features = ["raster-codecs", "pdf", "svg", "ora", "kra", "xcf", "pdn", "raw", "psd", "affinity", "pcraft"] }
+craft-plist = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-psd = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+photocraft-codecs = { package = "craft-image-codecs", git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+photocraft-formats = { package = "craft-file-formats", git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f", features = ["raster-codecs", "pdf", "svg", "ora", "kra", "xcf", "pdn", "raw", "psd", "affinity", "pcraft"] }
 photocraft-raw = { path = "crates/raw" }
-craft-affinity = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
+craft-affinity = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
 photocraft-compose = { path = "crates/compose" }
 photocraft-gpu = { path = "crates/gpu" }
 photocraft-paint = { path = "crates/paint" }
@@ -50,38 +50,38 @@ photocraft-ipp = { path = "crates/ipp" }
 
 # external
 # ICC colour management: the shared crate (replaces crates/cms; craft-libs#779).
-craft-cms = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-print = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
+craft-cms = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-print = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
 # HEIC/HEIF: the shared decoder (replaces crates/heif; craft-libs#784).
-craft-heif = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4", features = ["raster", "write-raster"] }
-craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-jpeg = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-pcraft-format = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-pcraft-bundle = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-zip = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-ora = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-kra = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-xcf = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-pdn = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
+craft-heif = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f", features = ["raster", "write-raster"] }
+craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-jpeg = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-pcraft-format = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-pcraft-bundle = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-zip = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-ora = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-kra = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-xcf = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-pdn = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
 # Keep the shared embedded-image validation API until the framework revision includes it.
-craft-svg = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4", features = ["tree-render", "tree-render-system-fonts"] }
-craft-raw = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-tiff = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
+craft-svg = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f", features = ["tree-render", "tree-render-system-fonts"] }
+craft-raw = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-tiff = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
 # Camera-field EXIF reader/writer, shared prerequisite craft-libs#1563.
-craft-metadata = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-crs = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-develop = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-craft-develop-model = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
+craft-metadata = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-crs = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-develop = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+craft-develop-model = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
 # Interface translations: lookup, fallback, CLDR plurals and language names over the craft-i18n
 # catalogs that `crates/ui-egui/build.rs` embeds from `CRAFT_I18N_DIR` (storytold/craft-i18n, at
 # the commit in `craft-i18n.rev`). Already in the tree through craft.
-craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
+craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
 # craft-update: app-specific pretend versions apply to startup and manual checks.
-craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4", features = ["ui"] }
+craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f", features = ["ui"] }
 # Self-contained nightly profile isolation, launch protocol, and security fence.
-craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
+craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
 thiserror = "2"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
@@ -354,16 +354,16 @@ opt-level = 3
 # Keep the complete egui family and native event bridge on reviewed fork commits.
 
 [patch.crates-io]
-krilla = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-hayro = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-vello_common = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
-vello_cpu = { git = "https://github.com/storytold/craft-libs", rev = "fbac3acfeb2fa513fe91a576f8afa8b048b5d7d4" }
+krilla = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+vello_common = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
+vello_cpu = { git = "https://github.com/storytold/craft-libs", rev = "0f28f5bee0eb2f7a6f859b58988395f7fbe8464f" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "079906a4e03f06680c1e971808416a25827c6685" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "079906a4e03f06680c1e971808416a25827c6685" }
 epaint = { git = "https://github.com/storytold/egui.git", rev = "079906a4e03f06680c1e971808416a25827c6685" }
