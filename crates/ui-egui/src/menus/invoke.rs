@@ -693,7 +693,7 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
     }
 }
 
-/// `problem` in the UI language, its row or name filled in.
+/// `problem` in the UI language, its data set number or name filled in.
 fn problem_text(problem: &photocraft_engine::ImportProblem) -> String {
     use photocraft_engine::ImportProblem as P;
     match problem {
@@ -702,8 +702,8 @@ fn problem_text(problem: &photocraft_engine::ImportProblem) -> String {
         P::TooFewNames => tl!("The first line lists fewer names than the document has variables.").to_owned(),
         P::UnknownName(name) => crate::i18n::fmt(tl!("'{name}' in the first line is not a variable in this document."), &[("name", name)]),
         P::RepeatedName(name) => crate::i18n::fmt(tl!("The first line names '{name}' more than once."), &[("name", name)]),
-        P::MissingValue(row) => crate::i18n::fmt(tl!("Row {row} is missing a value."), &[("row", &row.to_string())]),
-        P::ExtraValues(row) => crate::i18n::fmt(tl!("Row {row} has more values than the first line has names."), &[("row", &row.to_string())]),
+        P::MissingValue(set) => crate::i18n::fmt(tl!("Data set {set} lacks a value for at least one variable."), &[("set", &set.to_string())]),
+        P::ExtraValues(set) => crate::i18n::fmt(tl!("Data set {set} has more values than the first line has names."), &[("set", &set.to_string())]),
     }
 }
 

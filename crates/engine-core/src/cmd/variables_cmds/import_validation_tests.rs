@@ -87,19 +87,37 @@ fn a_header_only_file_imports_no_sets() {
 }
 
 #[test]
-fn a_column_of_set_names_is_not_checked_as_a_variable() {
-    // With `useFirstColumnForNames` the first column holds names whatever its header says; without
-    // the flag a `DataSet` or empty header labels it, and a name cell may be empty.
-    for (csv, params) in [
-        ("Label,Title,Badge,Photo\nn1,x,true,a.png\n", json!({"useFirstColumnForNames": true})),
-        ("Data Set,Title,Badge,Photo\nn1,x,true,a.png\n", json!({})),
-        (",Title,Badge,Photo\n,x,true,a.png\n", json!({})),
-    ] {
-        let mut s = session_with_sets();
-        assert_eq!(import_data_sets_text(&mut s, csv, &params).unwrap(), json!({"imported": 1}), "{csv:?}");
+fn a_first_column_that_is_no_variable_is_one_name_too_many() {
+    // Every name in the first line must be a variable, whatever the flag or the header says.
+    let flagged = json!({"useFirstColumnForNames": true});
+    refused("Label,Title,Badge,Photo\nn1,x,true,a.png\n", flagged, ImportProblem::TooManyNames);
+    refused("Data Set,Title,Badge,Photo\nn1,x,true,a.png\n", json!({}), ImportProblem::TooManyNames);
+    refused(",Title,Badge,Photo\n,x,true,a.png\n", json!({}), ImportProblem::TooManyNames);
+}
+
+#[test]
+fn every_case_has_its_own_message_and_data_sets_are_numbered_from_the_first_data_row() {
+    let mut s = session_with_sets();
+    let mut message = |csv: &str| import_data_sets_text(&mut s, csv, &json!({})).unwrap_err().to_string();
+    let texts = [
+        message("Title,Badge,Photo,Extra\nx,true,a.png,y\n"),
+        message("Title,Badge\nx,true\n"),
+        message("title,badge,photo\nx,true,a.png\n"),
+        message("Title,Title,Photo\nx,y,a.png\n"),
+        message("Title,Badge,Photo\nx,true\n"),
+        message("Title,Badge,Photo\nx,true,a.png,z\n"),
+        message(""),
+    ];
+    for (i, a) in texts.iter().enumerate() {
+        assert!(a.starts_with(DATA_SET_PARSE_FAILED), "{a}");
+        assert!(texts[..i].iter().all(|b| b != a), "two cases share one message: {a}");
     }
-    // Without the flag an unlabelled extra column is still one name too many.
-    refused("Label,Title,Badge,Photo\nn1,x,true,a.png\n", json!({}), ImportProblem::TooManyNames);
+    // The header is not counted and blank lines are not data sets: the short one is the third.
+    let short = message("Title,Badge,Photo\nx,true,a.png\n\ny,true,b.png\nz,true\n");
+    assert!(short.contains('3') && !short.to_lowercase().contains("row"), "{short}");
+    // A long row is numbered the same way: the first data set is 1, not 2.
+    let long = message("Title,Badge,Photo\nx,true,a.png,q\n");
+    assert!(long.contains('1') && !long.contains('2'), "{long}");
 }
 
 #[test]
@@ -127,7 +145,7 @@ fn set_names_stay_unique_within_the_file_and_against_the_numbered_fallback() {
     let mut s = session_with_sets();
     import_data_sets_text(
         &mut s,
-        "Label,Title,Badge,Photo\ndup,x,true,a.png\ndup,y,true,b.png\nKeep A,z,true,c.png\n",
+        "Title,Badge,Photo\ndup,true,a.png\ndup,true,b.png\nKeep A,true,c.png\n",
         &json!({"useFirstColumnForNames": true, "replace": false}),
     )
     .unwrap();
@@ -136,16 +154,12 @@ fn set_names_stay_unique_within_the_file_and_against_the_numbered_fallback() {
     assert!(unique(&all), "{all:?}");
     // A numbered fallback that an existing name already holds is not given out twice.
     let mut s = session_with_sets();
-    import_data_sets_text(
-        &mut s,
-        "Label,Title,Badge,Photo\nData Set 2,x,true,a.png\n,y,true,b.png\n",
-        &json!({"useFirstColumnForNames": true, "replace": false}),
-    )
-    .unwrap();
+    import_data_sets_text(&mut s, "Title,Badge,Photo\nData Set 2,true,a.png\n  ,true,b.png\n", &json!({"useFirstColumnForNames": true, "replace": false}))
+        .unwrap();
     let all = sets(&s);
     assert!(unique(&all), "{all:?}");
     let mut s = session_with_sets();
-    import_data_sets_text(&mut s, "Label,Title,Badge,Photo\nData Set 3,x,true,a.png\n,y,true,b.png\n", &names).unwrap();
+    import_data_sets_text(&mut s, "Title,Badge,Photo\nData Set 3,true,a.png\n  ,true,b.png\n", &names).unwrap();
     let all = sets(&s);
     assert!(unique(&all), "{all:?}");
 }

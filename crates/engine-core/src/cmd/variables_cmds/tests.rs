@@ -147,15 +147,15 @@ fn csv_import_and_apply() {
     .unwrap();
     let dir = tmp("csv");
     let csv = format!("{dir}/sets.csv");
-    std::fs::write(&csv, "DataSet,showBadge,headline\nrow-on,true,On Sale\nrow-off,false,Sold Out\n").unwrap();
-    let r = s.execute("file.import.variableDataSets", json!({"path": csv, "useFirstColumnForNames": true})).unwrap();
+    std::fs::write(&csv, "showBadge,headline\ntrue,On Sale\nfalse,Sold Out\n").unwrap();
+    let r = s.execute("file.import.variableDataSets", json!({"path": csv})).unwrap();
     assert_eq!(r["imported"], 2);
 
-    s.execute("image.applyDataSet", json!({"name": "row-off"})).unwrap();
+    s.execute("image.applyDataSet", json!({"index": 1})).unwrap();
     assert!(!doc(&s).layer(badge).unwrap().visible);
     assert_eq!(text_of(&s, title), "Sold Out");
 
-    s.execute("image.applyDataSet", json!({"name": "row-on"})).unwrap();
+    s.execute("image.applyDataSet", json!({"index": 0})).unwrap();
     assert!(doc(&s).layer(badge).unwrap().visible);
     assert_eq!(text_of(&s, title), "On Sale");
 }
@@ -165,7 +165,7 @@ fn csv_import_ignores_utf8_bom() {
     let dir = tmp("csv-bom");
     let csv = format!("{dir}/sets.csv");
 
-    // BOM before the `DataSet` name column: sets keep their names.
+    // BOM before the first variable column: the variable is still imported.
     let (mut s, _p, badge, title) = session();
     s.execute(
         "image.variables.define",
@@ -175,10 +175,10 @@ fn csv_import_ignores_utf8_bom() {
         ]}),
     )
     .unwrap();
-    std::fs::write(&csv, "\u{feff}DataSet,showBadge,headline\nrow-on,true,On Sale\n").unwrap();
-    let r = s.execute("file.import.variableDataSets", json!({"path": csv, "useFirstColumnForNames": true})).unwrap();
+    std::fs::write(&csv, "\u{feff}showBadge,headline\ntrue,On Sale\n").unwrap();
+    let r = s.execute("file.import.variableDataSets", json!({"path": csv})).unwrap();
     assert_eq!(r["imported"], 1);
-    s.execute("image.applyDataSet", json!({"name": "row-on"})).unwrap();
+    s.execute("image.applyDataSet", json!({"index": 0})).unwrap();
     assert!(doc(&s).layer(badge).unwrap().visible);
     assert_eq!(text_of(&s, title), "On Sale");
 
@@ -223,25 +223,23 @@ fn csv_import_preserves_unicode_headers_names_and_text() {
         let text = "Café, Привет; 日本語\t👩‍🎨 e\u{301} \"quoted\"";
         std::fs::write(
             &csv,
-            format!(
-                "DataSet{delimiter}показать{delimiter}заголовок café\r\nНабор 日本語{delimiter}true{delimiter}Café\r\n\"Строка \"\"été\"\"\"{delimiter}false{delimiter}\"{}\"\r\n",
-                text.replace('"', "\"\"")
-            ),
+            format!("заголовок café{delimiter}показать\r\n\"Набор 日本語, été\"{delimiter}true\r\n\"{}\"{delimiter}false\r\n", text.replace('"', "\"\"")),
         )
         .unwrap();
         let r = s.execute("file.import.variableDataSets", json!({"path": csv, "delimiter": delimiter, "useFirstColumnForNames": true})).unwrap();
         assert_eq!(r["imported"], 2);
         let rows = s.execute("variables.list", json!({})).unwrap();
-        assert_eq!(rows["dataSets"][0]["name"], "Набор 日本語");
-        assert_eq!(rows["dataSets"][0]["values"][1]["variable"], "заголовок café");
-        assert_eq!(rows["dataSets"][1]["values"][1]["value"], text);
-        s.execute("image.applyDataSet", json!({"name": "Набор 日本語"})).unwrap();
-        assert_eq!(text_of(&s, title), "Café");
-        s.execute("image.applyDataSet", json!({"name": "Строка \"été\""})).unwrap();
+        // The first column is the variable `заголовок café`; its value names each set.
+        assert_eq!(rows["dataSets"][0]["name"], "Набор 日本語, été");
+        assert_eq!(rows["dataSets"][0]["values"][0]["variable"], "заголовок café");
+        assert_eq!(rows["dataSets"][1]["values"][0]["value"], text);
+        s.execute("image.applyDataSet", json!({"name": "Набор 日本語, été"})).unwrap();
+        assert_eq!(text_of(&s, title), "Набор 日本語, été");
+        s.execute("image.applyDataSet", json!({"name": text})).unwrap();
         assert_eq!(text_of(&s, title), text);
         assert!(!doc(&s).layer(badge).unwrap().visible);
         assert!(s.undo());
-        assert_eq!(text_of(&s, title), "Café");
+        assert_eq!(text_of(&s, title), "Набор 日本語, été");
         assert!(doc(&s).layer(badge).unwrap().visible);
         assert!(s.redo());
         assert_eq!(text_of(&s, title), text);
@@ -266,14 +264,13 @@ fn csv_multiline_values_apply_persist_and_export_as_two_data_sets() {
         let csv = format!("{dir}/sets.csv");
         // Blank physical lines inside a quoted field are data; blank records between rows are
         // ignored. The last quoted field ends at EOF, without a final record terminator.
-        std::fs::write(&csv, format!("DataSet,showBadge,headline{ending}one,true,\"{}\"{ending}{ending}two,false,\"{second}\"", first.replace('"', "\"\"")))
-            .unwrap();
-        let result = s.execute("file.import.variableDataSets", json!({"path": csv, "useFirstColumnForNames": true})).unwrap();
+        std::fs::write(&csv, format!("showBadge,headline{ending}true,\"{}\"{ending}{ending}false,\"{second}\"", first.replace('"', "\"\""))).unwrap();
+        let result = s.execute("file.import.variableDataSets", json!({"path": csv})).unwrap();
         assert_eq!(result["imported"], 2, "{suffix}");
         let rows = s.execute("variables.list", json!({})).unwrap();
         assert_eq!(rows["dataSets"][0]["values"][1]["value"], first);
         assert_eq!(rows["dataSets"][1]["values"][1]["value"], second);
-        for (name, text, visible) in [("one", &first, true), ("two", &second, false)] {
+        for (name, text, visible) in [("Data Set 1", &first, true), ("Data Set 2", &second, false)] {
             s.execute("image.applyDataSet", json!({"name": name})).unwrap();
             assert_eq!(text_of(&s, title), *text);
             assert_eq!(doc(&s).layer(badge).unwrap().visible, visible);
@@ -285,7 +282,7 @@ fn csv_multiline_values_apply_persist_and_export_as_two_data_sets() {
         crate::file_cmds::open_bytes_as(&mut reopened, "multiline.pcraft", &std::fs::read(&native).unwrap(), None, Some(native)).unwrap();
         assert_eq!(doc(&reopened).variables, doc(&s).variables);
         assert_eq!(text_of(&reopened, title), second);
-        reopened.execute("image.applyDataSet", json!({"name": "one"})).unwrap();
+        reopened.execute("image.applyDataSet", json!({"name": "Data Set 1"})).unwrap();
         assert_eq!(text_of(&reopened, title), first);
         let before_export = doc(&reopened).clone();
         let out = reopened.execute("file.export.dataSetsAsFiles", json!({"dir": format!("{dir}/out")})).unwrap();
@@ -318,9 +315,13 @@ fn csv_multiline_values_apply_persist_and_export_as_two_data_sets() {
 fn csv_multiline_default_names_count_logical_nonblank_records() {
     let dir = tmp("multiline-default-names");
     let csv = format!("{dir}/sets.csv");
-    for (header, first, second) in [("headline", "\"first\n\nline\"", "\"second\""), ("DataSet,headline", ",\"first\n\nline\"", ",\"second\"")] {
-        let (mut s, _, _, title) = session();
-        s.execute("image.variables.define", json!({"defs": [{"name": "headline", "layer": title.0, "type": "textReplacement"}]})).unwrap();
+    for (header, first, second) in [("headline", "\"first\n\nline\"", "\"second\""), ("headline,showBadge", "\"first\n\nline\",true", "\"second\",false")] {
+        let (mut s, _, badge, title) = session();
+        let mut defs = vec![json!({"name": "headline", "layer": title.0, "type": "textReplacement"})];
+        if header.contains("showBadge") {
+            defs.push(json!({"name": "showBadge", "layer": badge.0, "type": "visibility"}));
+        }
+        s.execute("image.variables.define", json!({"defs": defs})).unwrap();
         std::fs::write(&csv, format!("\n \t\n{header}\n\n{first}\n \n{second}")).unwrap();
         assert_eq!(s.execute("file.import.variableDataSets", json!({"path": csv})).unwrap()["imported"], 2);
         let rows = s.execute("variables.list", json!({})).unwrap();
@@ -342,11 +343,11 @@ fn csv_import_preserves_unicode_pixel_paths() {
     let bytes = photocraft_io::export(&src.active().unwrap().doc, "png", &photocraft_io::ExportOptions::default()).unwrap().bytes;
     std::fs::write(&png, bytes).unwrap();
     s.execute("image.variables.define", json!({"defs": [{"name": "фото", "layer": photo.0, "type": "pixelReplacement", "method": "conform"}]})).unwrap();
-    std::fs::write(&csv, format!("DataSet,фото\nсиний,\"{png}\"\n")).unwrap();
-    s.execute("file.import.variableDataSets", json!({"path": csv, "useFirstColumnForNames": true})).unwrap();
+    std::fs::write(&csv, format!("фото\n\"{png}\"\n")).unwrap();
+    s.execute("file.import.variableDataSets", json!({"path": csv})).unwrap();
     let rows = s.execute("variables.list", json!({})).unwrap();
     assert_eq!(rows["dataSets"][0]["values"][0]["value"], png);
-    s.execute("image.applyDataSet", json!({"name": "синий"})).unwrap();
+    s.execute("image.applyDataSet", json!({"index": 0})).unwrap();
     let pixel = doc(&s).layer(photo).unwrap().surface().unwrap().pixel(32, 24);
     assert_eq!(pixel, vec![0.0, 0.0, 1.0, 1.0]);
 }
