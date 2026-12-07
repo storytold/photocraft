@@ -57,6 +57,18 @@ fn delete_anchor_cursor_follows_hits_and_modifiers_on_the_real_canvas() {
     }
 }
 
+// On non-Mac platforms the shared modifier adapter maps physical Ctrl to the command modifier.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn ctrl_over_an_anchor_or_segment_shows_the_black_arrow() {
+    let mut h = path();
+    for mods in [Modifiers::CTRL, Modifiers { ctrl: true, command: true, ..Modifiers::NONE }] {
+        for point in [[160.0, 60.0], [110.0, 60.0]] {
+            assert_eq!(cursor(&mut h, point, mods), Some(Cursor::Painted(PaintedCursor::arrow(false))), "{mods:?}, {point:?}");
+        }
+    }
+}
+
 #[test]
 fn untargeted_paths_and_locked_shapes_show_the_white_arrow() {
     let mut h = path();
@@ -64,7 +76,12 @@ fn untargeted_paths_and_locked_shapes_show_the_white_arrow() {
     for point in [[160.0, 60.0], [110.0, 60.0], [320.0, 250.0]] {
         assert_eq!(cursor(&mut h, point, Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::arrow(true))));
     }
-    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [40, 40, 120, 100]})).unwrap();
+    let shape = h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [40, 40, 120, 100]})).unwrap()["layer"].as_u64().unwrap();
+    h.state_mut().run("layer.select", json!({"layer": shape})).unwrap();
+    assert!(
+        matches!(cursor(&mut h, [40.0, 40.0], Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::Tool { icon, badge: Some(CursorBadge::Subtract), .. })) if icon == ToolIcon::Pen.icon()),
+        "the same anchor is an editable targeted hit before locking"
+    );
     h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
     assert_eq!(cursor(&mut h, [40.0, 40.0], Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::arrow(true))));
 }
