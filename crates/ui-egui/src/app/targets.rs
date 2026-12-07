@@ -24,7 +24,7 @@ impl PhotocraftApp {
             // The Layers panel targets a vector mask: the Rotate/Flip presets turn its path
             // alone, whether it is linked or not (#12283).
             "vectorMask"
-        } else if self.layer_mask_targeted() {
+        } else if self.layer_mask_targeted_with_adjustment_fallback(id != "paint.backgroundEraser") {
             "mask"
         } else {
             return params;
@@ -65,6 +65,10 @@ impl PhotocraftApp {
     /// is an adjustment layer (no pixels of its own), or every colour channel is off and that mask
     /// is the picture. An alpha channel or Quick Mask wins, as the engine routes those itself.
     pub fn layer_mask_targeted(&self) -> bool {
+        self.layer_mask_targeted_with_adjustment_fallback(true)
+    }
+
+    fn layer_mask_targeted_with_adjustment_fallback(&self, adjustment_fallback: bool) -> bool {
         let Some(st) = self.session.active() else { return false };
         if photocraft_engine::mask_view_cmds::editing(st).is_some_and(|v| v.filter) {
             return false;
@@ -80,7 +84,7 @@ impl PhotocraftApp {
         if !composite || !has_mask {
             return false;
         }
-        if self.ui.mask_target || layer_mask || adjustment_layer_active(st) {
+        if self.ui.mask_target || layer_mask || (adjustment_fallback && adjustment_layer_active(st)) {
             return true;
         }
         let colors_off = st.channel_view.visible_colors(photocraft_engine::channel_cmds::color_count(&st.doc)) == 0;
@@ -191,6 +195,19 @@ impl PhotocraftApp {
                     self.ui.vector_mask_target = true;
                     self.ui.mask_target = false;
                 }
+                // Quick Mask takes over from the pixel layer's mask. Drop the previous thumbnail
+                // target as its swatches are put away, so it can't take over again on exit.
+                None if self.ui.mask_target
+                    && self.session.tools.mask_targeted
+                    && channel == ChannelTarget::Composite
+                    && st.doc.quick_mask.is_some()
+                    && st
+                        .active_layer
+                        .and_then(|id| st.doc.layer(id))
+                        .is_some_and(|layer| matches!(layer.content, photocraft_doc::LayerContent::Raster(_))) =>
+                {
+                    self.ui.mask_target = false;
+                }
                 None => {}
             }
             if self.ui.mask_target || self.ui.vector_mask_target {
@@ -214,7 +231,8 @@ impl PhotocraftApp {
             self.ui.filter_mask_target = None;
         }
         let mask = self.layer_mask_targeted() || self.filter_mask_targeted();
-        self.session.tools.target_mask(mask);
+        self.session.set_tools_mask_target(mask);
+        self.session.sync_tools_quick_mask();
     }
 }
 

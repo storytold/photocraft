@@ -28,6 +28,31 @@ pub fn gradient_style(s: &str) -> GradientStyle {
     }
 }
 
+/// A gradient stroke's style name: the five of [`gradient_style`] plus `shapeburst`, which runs the
+/// gradient across the stroke's width. `None` for any other name, which the stroke commands
+/// refuse ([`check_stroke_style`]) instead of drawing Linear.
+fn stroke_gradient_style(s: &str) -> Option<GradientStyle> {
+    match s.to_ascii_lowercase().as_str() {
+        "linear" => Some(GradientStyle::Linear),
+        "radial" => Some(GradientStyle::Radial),
+        "angle" => Some(GradientStyle::Angle),
+        "reflected" => Some(GradientStyle::Reflected),
+        "diamond" => Some(GradientStyle::Diamond),
+        "shapeburst" => Some(GradientStyle::ShapeBurst),
+        _ => None,
+    }
+}
+
+/// `Err` when a stroke's `style` is not a gradient style name.
+fn check_stroke_style(p: &Value, cmd: &str) -> Result<()> {
+    match p.get("style").and_then(Value::as_str) {
+        Some(name) if stroke_gradient_style(name).is_none() => {
+            Err(bad(cmd, format!("unknown stroke gradient style {name:?} (linear, radial, angle, reflected, diamond or shapeburst)")))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn f(p: &Value, k: &str, d: f32) -> f32 {
     p.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32)
 }
@@ -159,12 +184,14 @@ pub fn effect_defaults(kind: &str) -> Value {
             json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "spread": 0, "size": 7, "range": 50, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "innerGlow" => {
-            json!({"blend": "Screen", "opacity": 75, "color": "#ffffbe", "technique": "softer", "source": "edge", "choke": 0, "size": 5, "range": 50, "contour": "Linear", "antiAlias": false, "noise": 0})
+            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "source": "edge", "choke": 0, "size": 7, "range": 50, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "stroke" => json!({"size": 1, "position": "inside", "blend": "Normal", "opacity": 100, "overprint": false, "color": "#000000"}),
         "colorOverlay" => json!({"blend": "Normal", "color": "#ff0000", "opacity": 100}),
         "gradientOverlay" => {
-            json!({"blend": "Normal", "opacity": 100, "from": "#000000", "to": "#ffffff", "reverse": false, "style": "linear", "angle": 90, "scale": 100, "method": "custom"})
+            // The reference application's "Gray, White" with the Smooth method (#14900). The page
+            // edits the stop list; From/To name the same ends for callers that read them.
+            json!({"blend": "Normal", "opacity": 100, "from": "#d7d7d7", "to": "#ffffff", "stops": [[0, "#d7d7d7"], [1, "#ffffff"]], "reverse": false, "style": "linear", "angle": 90, "scale": 100, "method": "smooth", "smoothness": 100})
         }
         "patternOverlay" => json!({"blend": "Normal", "opacity": 100, "pattern": "", "angle": 0, "scale": 100, "link": true}),
         "bevelEmboss" => {
@@ -553,6 +580,12 @@ pub fn contour_to_shc_all(list: &[&Contour]) -> Result<Vec<u8>> {
     craft_psd::shc::write(&file).map_err(|e| EngineError::Other(format!("can't write the contour: {e}")))
 }
 
+/// A Gradient Overlay with `Gradient::default()` (black to white, straight stops) and no recorded
+/// method: what a command that names its own colours or stops starts from.
+fn blank_gradient_overlay() -> Effect {
+    Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient: Gradient::default(), dither: false, interpolation: None }
+}
+
 /// An effect of `kind` with its factory settings (before params are applied).
 fn fresh_effect(kind: &str) -> Option<Effect> {
     let shadow = |inner: bool| Shadow {
@@ -568,15 +601,13 @@ fn fresh_effect(kind: &str) -> Option<Effect> {
         noise: 0.0,
         knocks_out: !inner,
     };
-    // The two glows share their shape, but not their factory values: the Outer Glow starts at
-    // the reference application's white 35 % Size 7 (#14944), the Inner Glow at today's values
-    // until #14917 measures its own.
-    let glow = |inner: bool| Glow {
-        common: FxCommon::new(BlendMode::Screen, if inner { 0.75 } else { 0.35 }),
-        paint: FxPaint::Color(if inner { Color::rgb(1.0, 1.0, 190.0 / 255.0) } else { Color::WHITE }),
+    // Both glows start at the reference application's white 35 % Size 7 (#14944, #14917).
+    let glow = || Glow {
+        common: FxCommon::new(BlendMode::Screen, 0.35),
+        paint: FxPaint::Color(Color::WHITE),
         technique: GlowTechnique::Softer,
         spread: 0.0,
-        size: if inner { 5.0 } else { 7.0 },
+        size: 7.0,
         contour: Contour::Linear,
         anti_alias: false,
         range: 0.5,
@@ -587,8 +618,8 @@ fn fresh_effect(kind: &str) -> Option<Effect> {
     Some(match kind {
         "dropShadow" => Effect::DropShadow(shadow(false)),
         "innerShadow" => Effect::InnerShadow(shadow(true)),
-        "outerGlow" => Effect::OuterGlow(glow(false)),
-        "innerGlow" => Effect::InnerGlow(glow(true)),
+        "outerGlow" => Effect::OuterGlow(glow()),
+        "innerGlow" => Effect::InnerGlow(glow()),
         "stroke" => Effect::Stroke(StrokeFx {
             common: FxCommon::new(BlendMode::Normal, 1.0),
             size: 1.0,
@@ -598,7 +629,10 @@ fn fresh_effect(kind: &str) -> Option<Effect> {
         }),
         "colorOverlay" => Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(1.0, 0.0, 0.0) },
         "gradientOverlay" => {
-            Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient: Gradient::default(), dither: false, interpolation: None }
+            // The factory values carry the recorded Smooth method, so build them like the page does.
+            let mut fx = blank_gradient_overlay();
+            overlay_effect(&mut fx, &effect_defaults(kind));
+            fx
         }
         "patternOverlay" => Effect::PatternOverlay {
             common: FxCommon::new(BlendMode::Normal, 1.0),
@@ -811,10 +845,15 @@ fn overlay_stroke(s: &mut StrokeFx, p: &Value) {
         };
     }
     overlay_bool(p, "overprint", &mut s.overprint);
+    let style = p.get("style").and_then(Value::as_str).and_then(stroke_gradient_style);
     if p.get("from").is_some() || p.get("stops").is_some() {
-        s.paint = FxPaint::Gradient(gradient(p));
+        let mut g = gradient(p);
+        g.style = style.unwrap_or(g.style);
+        s.paint = FxPaint::Gradient(g);
     } else if let Some(c) = color_of(p, "color") {
         s.paint = FxPaint::Color(c);
+    } else if let (FxPaint::Gradient(g), Some(style)) = (&mut s.paint, style) {
+        g.style = style;
     }
 }
 
@@ -859,6 +898,19 @@ fn overlay_satin(s: &mut Satin, p: &Value) {
     }
     overlay_contour(p, "contour", &mut s.contour);
     overlay_bool(p, "antiAlias", &mut s.anti_alias);
+}
+
+/// Edit commands use the page's ranges. Preset construction keeps the stored values.
+fn clamp_satin_edit(fx: &mut Effect, opening: Option<[f32; 3]>) {
+    let Effect::Satin(satin) = fx else { return };
+    let [angle, distance, size] = opening.map_or([None; 3], |values| values.map(Some));
+    for (value, before, lo, hi) in [(&mut satin.angle, angle, -360.0, 360.0), (&mut satin.distance, distance, 1.0, 250.0), (&mut satin.size, size, 0.0, 250.0)]
+    {
+        // A dialog can send its displayed value back unchanged alongside a PSD snapshot.
+        if before != Some(*value) {
+            *value = value.clamp(lo, hi);
+        }
+    }
 }
 
 fn overlay_bevel(bv: &mut Bevel, p: &Value) {
@@ -974,7 +1026,10 @@ pub fn overlay_effect(fx: &mut Effect, p: &Value) {
 /// spread, range in percent; sizes in px; angles in degrees).
 pub fn effect_from_params(kind: &str, p: &Value) -> Option<Effect> {
     crate::commands::check_f32_values("layer.layerStyle", p).ok()?;
-    let mut fx = fresh_effect(kind)?;
+    // A Gradient Overlay given its own colours or stops keeps today's straight stops unless the
+    // params pick a method; only the factory one (#14900) starts from the Smooth grey to white.
+    let mut fx =
+        if kind == "gradientOverlay" && ["from", "to", "stops"].iter().any(|k| p.get(k).is_some()) { blank_gradient_overlay() } else { fresh_effect(kind)? };
     overlay_effect(&mut fx, p);
     Some(fx)
 }
@@ -998,6 +1053,13 @@ pub fn kind_of(e: &Effect) -> &'static str {
 fn same_kind(a: &Effect, b: &Effect) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
 }
+
+/// Kinds a layer can hold several of, as the Layer Style dialog's "+" adds them (PSD keeps them
+/// in a `…Multi` list). The other kinds have one instance per layer.
+pub(crate) fn allows_several(e: &Effect) -> bool {
+    matches!(e, Effect::Stroke(_) | Effect::DropShadow(_) | Effect::InnerShadow(_) | Effect::ColorOverlay { .. } | Effect::GradientOverlay { .. })
+}
+
 /// Upper bound on the effects one `layer.layerStyle.replace` call accepts, so an
 /// automation mistake can't ask for an unbounded document change.
 const MAX_EFFECTS: usize = 256;
@@ -1040,19 +1102,30 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                     {
                         o.remove("stops");
                     }
-                    if opacity_stops_param(&params, CMD).ok().flatten().as_ref() == Some(&gradient.opacity_stops)
+                    let opacity = interpolation.as_ref().filter(|s| !s.opacity_stops.is_empty()).map_or(&gradient.opacity_stops, |s| &s.opacity_stops);
+                    if opacity_stops_param(&params, CMD).ok().flatten().as_ref() == Some(opacity)
                         && let Some(o) = params.as_object_mut()
                     {
                         o.remove("opacityStops");
                     }
                 }
                 check_gradient_params(&params, CMD)?;
+                if kind == "stroke" {
+                    check_stroke_style(&params, CMD)?;
+                }
+                let opening = if let Effect::Satin(satin) = &fx { Some([satin.angle, satin.distance, satin.size]) } else { None };
                 overlay_effect(&mut fx, &params);
+                clamp_satin_edit(&mut fx, opening);
                 fx
             }
             None => {
                 check_gradient_params(&params, CMD)?;
-                effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?
+                if kind == "stroke" {
+                    check_stroke_style(&params, CMD)?;
+                }
+                let mut fx = effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?;
+                clamp_satin_edit(&mut fx, None);
+                fx
             }
         };
         let (fx, pat) = crate::pattern_cmds::resolve_effect(s, fx)?;
@@ -1108,7 +1181,11 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
 fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     crate::commands::check_f32_values(&format!("layer.layerStyle.{kind}"), p)?;
     check_gradient_params(p, &format!("layer.layerStyle.{kind}"))?;
-    let fx = effect_from_params(kind, p).ok_or_else(|| EngineError::Other(format!("unknown effect {kind}")))?;
+    if kind == "stroke" {
+        check_stroke_style(p, &format!("layer.layerStyle.{kind}"))?;
+    }
+    let mut fx = effect_from_params(kind, p).ok_or_else(|| EngineError::Other(format!("unknown effect {kind}")))?;
+    clamp_satin_edit(&mut fx, None);
     let (fx, pattern) = crate::pattern_cmds::resolve_effect(s, fx)?;
     let label = format!("Layer Style: {}", fx.label());
     let add = b(p, "add", false);
@@ -1212,7 +1289,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "innerGlow",
             "Inner Glow…",
-            r##"{"color":"#rrggbb","opacity":0..100=75,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"color":"#rrggbb","opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "stroke",
@@ -1321,10 +1398,17 @@ fn delete_effect(s: &mut Session, p: &Value, effect: &Value) -> Result<Value> {
 }
 
 #[cfg(test)]
+mod gradient_overlay_defaults_tests;
+#[cfg(test)]
 mod satin_defaults_tests;
+#[cfg(test)]
+mod satin_ranges_tests;
 
 #[cfg(test)]
 mod outer_glow_defaults_tests;
+
+#[cfg(test)]
+mod inner_glow_defaults_tests;
 
 #[cfg(test)]
 mod inner_shadow_ranges_tests;

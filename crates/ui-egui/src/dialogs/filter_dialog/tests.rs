@@ -79,6 +79,39 @@ fn top_dialog(app: &PhotocraftApp) -> DialogId {
 }
 
 #[test]
+fn open_exr_parts_shows_import_warnings_after_confirmation() -> Result<(), String> {
+    use photocraft_codecs::{ChannelLayout, Format, Image, SampleType};
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let image = Image::from_f32(1, 1, ChannelLayout::Rgb, &[0.25, 0.5, 0.75]).map_err(|e| e.to_string())?;
+    let warning = "16-bit float samples are stored as 32-bit float";
+    for (name, depth, warns) in [("half.exr", SampleType::F16, true), ("full.exr", SampleType::F32, false)] {
+        let path = dir.path().join(name);
+        let image = image.convert(ChannelLayout::Rgb, depth);
+        let bytes = photocraft_codecs::encode(&image, Format::OpenExr, &Default::default()).map_err(|e| e.to_string())?;
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+
+        let mut app = new_app();
+        let ctx = app.ctx().clone();
+        let path = path.to_str().ok_or("EXR fixture path is not UTF-8")?;
+        crate::menus::invoke(&mut app, &ctx, "file.openExrParts", json!({"path": path}))?;
+        let id = top_dialog(&app);
+        assert!(try_set(&mut app, id, "path", json!("another.exr")).is_err(), "the selected file is read-only");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (_, params) = crate::control::dialogs::hosted_command(&app, id).ok_or("missing command for EXR Parts dialog")?;
+            assert_eq!(params["path"], path, "authorization sees the same source as confirmation");
+        }
+        assert!(ok(&mut app, id), "{name}: the form closes after opening");
+        let doc = &app.session.active().ok_or_else(|| format!("{name}: Open EXR Parts did not open a document: {}", app.ui.status))?.doc;
+        assert_eq!(doc.depth, photocraft_color::SampleType::F32);
+        assert_eq!(app.ui.status.contains(warning), warns, "{name}");
+        assert_eq!(app.ui.notices.iter().filter(|notice| notice.lines.iter().any(|line| line == warning)).count(), usize::from(warns), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
 fn color_settings_working_spaces_list_installed_profiles_of_their_space() {
     // #6323: a press condition installed in the system can be the CMYK working space, as in
     // Photoshop's Color Settings; each working-space menu lists only profiles of its space.
@@ -100,12 +133,27 @@ fn color_settings_working_spaces_list_installed_profiles_of_their_space() {
     let paths = |key: &str| rows::installed_choices("edit.colorSettings", key, &installed).into_iter().map(|(path, _)| path).collect::<Vec<_>>();
     assert_eq!(paths("workingCmyk"), ["gracol.icc"]);
     assert_eq!(paths("workingRgb"), ["monitor.icc"]);
+    assert_eq!(paths("monitorProfile"), ["monitor.icc"]);
     assert_eq!(paths("workingGray"), ["gray.icc"]);
     assert!(paths("policyCmyk").is_empty() && paths("intent").is_empty());
     assert_eq!(rows::installed_choices("edit.colorSettings", "workingCmyk", &installed)[0].1, "GRACOL.ICC", "listed by description");
     // The profile dialogs keep listing every destination profile.
     assert_eq!(rows::installed_choices("edit.convertToProfile", "profile", &installed).len(), 5);
     assert!(rows::installed_choices("filter.blur.gaussianBlur", "profile", &installed).is_empty());
+}
+
+#[test]
+fn load_selects_a_working_space_only_when_photoshop_would() {
+    assert!(offers_profile_load("edit.colorSettings") && offers_profile_load("view.proofSetup"));
+    assert!(!offers_profile_load("edit.assignProfile") && !offers_profile_load("filter.blur.gaussianBlur"));
+    assert_eq!(imported_profile_field("edit.colorSettings", "rgb", "input"), None);
+    assert_eq!(imported_profile_field("edit.colorSettings", "rgb", "output"), None);
+    assert_eq!(imported_profile_field("edit.colorSettings", "rgb", "display"), Some("workingRgb"));
+    assert_eq!(imported_profile_field("edit.colorSettings", "rgb", "colorSpace"), Some("workingRgb"));
+    assert_eq!(imported_profile_field("edit.colorSettings", "cmyk", "output"), Some("workingCmyk"));
+    assert_eq!(imported_profile_field("edit.colorSettings", "gray", "output"), Some("workingGray"));
+    assert_eq!(imported_profile_field("view.proofSetup", "rgb", "input"), Some("profile"));
+    assert_eq!(imported_profile_field("edit.convertToProfile", "cmyk", "output"), None);
 }
 
 #[test]
@@ -255,6 +303,26 @@ fn layer_id_params_stay_out_of_the_dialog() {
     assert!(!fields_of(&app, id).contains("reference"), "no reference field");
 }
 
+#[test]
+fn convert_to_shape_dialog_only_offers_tolerance() {
+    const CMD: &str = "select.convertToShape";
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 40, "height": 40})).unwrap();
+    app.run("select.rect", json!({"x": 8, "y": 10, "width": 18, "height": 20})).unwrap();
+    let spec = photocraft_engine::commands::find(CMD).unwrap().params;
+    let rows = params(&mut app, CMD, spec);
+    assert_eq!(rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), ["tolerance"]);
+
+    let layers = app.session.active().unwrap().doc.layers.len();
+    let id = open(&mut app, CMD).expect("Convert to Shape opens with a selection");
+    set(&mut app, id, "tolerance", json!(1.5));
+    assert!(ok(&mut app, id));
+    let state = app.session.active().unwrap();
+    assert_eq!(state.doc.layers.len(), layers + 1);
+    let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
+    assert!(matches!(layer.content, photocraft_doc::LayerContent::Shape(_)));
+}
+
 /// Layer › Layer Style › Global Light (#3054): the dialog opens with the active document's
 /// shared lighting, keeps it on an unchanged OK, never takes a stale remembered value, tracks
 /// document switching, applies edits and leaves the document alone on Cancel.
@@ -263,6 +331,8 @@ fn global_light_dialog_reflects_active_document_light() {
     const CMD: &str = "layer.layerStyle.globalLight";
     let mut app = new_app();
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    // A document holding only the Background greys Global Light (#14681).
+    app.run("layer.new.layer", json!({})).unwrap();
     let doc1_id = app.session.active().unwrap().doc.id;
     let light = |app: &PhotocraftApp| {
         let gl = app.session.active().unwrap().doc.global_light;
@@ -304,6 +374,8 @@ fn global_light_dialog_reflects_active_document_light() {
 
     // 5. Each document opens the dialog at its own light.
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    // A document holding only the Background greys Global Light (#14681).
+    app.run("layer.new.layer", json!({})).unwrap();
     let doc2_id = app.session.active().unwrap().doc.id;
     assert_ne!(doc1_id, doc2_id);
     app.run(CMD, json!({"angle": -45.0, "altitude": 15.0})).unwrap();
@@ -629,9 +701,9 @@ fn match_color_refuses_a_changed_destination_without_closing() {
         assert_eq!(app.session.active_index(), Some(index), "refusal does not navigate");
         assert_eq!(app.session.documents().iter().map(|st| st.history.past_len()).collect::<Vec<_>>(), steps);
     };
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 0}));
+    assert!(app.session.set_active(0));
     refuse(&mut app, 0);
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 1}));
+    assert!(app.session.set_active(1));
     app.session.select_layer(other).unwrap();
     refuse(&mut app, 1);
 
@@ -716,7 +788,7 @@ fn match_color_after_source_change(change: &str) {
         "{change}: ordinary edits are modal-blocked"
     );
     if change == "delete-layer" {
-        match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 1}));
+        assert!(app.session.set_active(1));
         assert_eq!(app.session.active_index(), Some(1), "{change}");
     }
     if change == "delete-layer" {
@@ -740,7 +812,7 @@ fn match_color_after_source_change(change: &str) {
         assert!(ok(&mut app, child), "{change}: the nested command is confirmed");
     }
     let target_index = app.session.documents().iter().position(|st| st.doc.id == target_id).unwrap();
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": target_index}));
+    assert!(app.session.set_active(target_index));
     assert_eq!(app.session.active().unwrap().doc.id, target_id, "{change}");
     if change == "delete-layer" {
         assert!(app.session.documents()[1].doc.layer(reference_id).is_none(), "the supported nested command really deleted the selected source layer");
@@ -1140,6 +1212,78 @@ fn proxy_previews_scale_only_lengths() {
     // Tree's and Picture Frame's sizes are relative, not pixels (and not shown as "px").
     assert!(!is_pixel_param_of("filter.render.tree", "size") && !is_pixel_param_of("filter.render.pictureFrame", "size"));
     assert!(is_pixel_param_of("filter.stylize.extrude", "size"));
+}
+
+#[test]
+fn median_preview_retains_a_stripe_that_the_applied_median_keeps() {
+    let mut doc = Document::with_background(
+        "Median stripe",
+        photocraft_doc::Size::new(48, 48),
+        photocraft_doc::ColorMode::Rgb,
+        photocraft_doc::SampleType::U8,
+        photocraft_doc::Color::BLACK,
+    );
+    let layer = doc.layers[0].id;
+    doc.layers[0].surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(21, 0, 28, 48), &[1.0, 1.0, 1.0, 1.0]);
+    let command = "filter.noise.median";
+    let params = json!({"radius": 6.0});
+    let k = median_preview_factor(&params, 4);
+    assert_eq!(k, 3);
+    let center = |factor| {
+        let filtered = preview_document(&doc, Some(layer), command, &params, factor).unwrap();
+        let at = 24 / factor as i32;
+        filtered.layers[0].surface().unwrap().rgba(at, at)[0]
+    };
+    assert_eq!(center(1), 1.0, "applying Median keeps the stripe");
+    assert_eq!(center(k), center(1), "the selected proxy keeps it too");
+    assert_eq!(center(4), 0.0, "the old proxy removes the stripe");
+    assert_eq!(median_preview_factor(&json!({"radius": 500.0}), 4), 4);
+    assert_eq!(median_preview_factor(&json!({}), 4), 1);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn median_proxy_preserves_radius_under_the_final_canvas_view_limit() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.preview_test_area_multiplier = 33_000;
+    app.ui.views[0].zoom = 0.25;
+    let doc = &app.session.active().unwrap().doc;
+    let limit = crate::proxy::app_factor(&app, doc);
+    assert_eq!(limit, 6);
+    assert_eq!(crate::proxy::view_factor(limit, app.current_zoom(), crate::proxy::planning_area(&app, doc)), 4);
+    let params = json!({"radius": 18.0});
+    assert_eq!(median_preview_factor(&params, limit), 6);
+    assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, doc, "filter.noise.median", &params), 3);
+}
+
+#[test]
+fn median_in_a_smart_filter_stack_keeps_the_existing_proxy_plan() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.noise.median", json!({"radius": 6.0})).unwrap();
+    app.session.execute("filter.blur.gaussianBlur", json!({"radius": 12.0})).unwrap();
+    app.preview_test_area_multiplier = 12_000;
+    app.ui.views[0].zoom = 0.25;
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let filters = st
+        .doc
+        .layer(layer)
+        .and_then(|layer| match &layer.content {
+            photocraft_doc::LayerContent::Smart(object) => Some(&object.smart_filters),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(filters.len(), 2);
+    let index = filters.iter().position(|filter| filter.command == "filter.noise.median").unwrap();
+    let params = json!({"layer": layer.0, "index": index, "params": {"radius": 6.0}});
+    assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, &st.doc, "layer.smartFilter.setParams", &params), 4);
+    let direct = json!({"layer": layer.0, "radius": 6.0});
+    assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, &st.doc, "filter.noise.median", &direct), 4);
 }
 
 /// #218: Warp Text renders the type again from the layer model, which a reduced proxy doesn't
@@ -1899,14 +2043,14 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
         app.run("select.deselect", json!({})).unwrap();
     }
     let ctx = app.ctx().clone();
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 0}));
+    assert!(app.session.set_active(0));
     let id = open(&mut app, LENS_BLUR).unwrap();
     passes(&mut app, 2);
     set(&mut app, id, "depthMap", json!("channel:1"));
     passes(&mut app, 2);
     let steps: Vec<_> = app.session.documents().iter().map(|st| st.history.past_len()).collect();
 
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 1}));
+    assert!(app.session.set_active(1));
     assert!(crate::canvas::ensure_filter_preview(&mut app, 1, &ctx).is_none(), "no preview with the other document's channel");
     assert!(!ok(&mut app, id), "OK is refused and the dialog stays open");
     assert_eq!(app.session.documents().iter().map(|st| st.history.past_len()).collect::<Vec<_>>(), steps, "nothing was blurred");
@@ -1914,8 +2058,11 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
     let opened = crate::dialogs::params::captured(&app, LENS_BLUR);
     assert!(validate_lens_blur_document(&app, LENS_BLUR, &opened, Some("transparency")).is_ok());
 
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 0}));
+    assert!(app.session.set_active(0));
     assert!(ok(&mut app, id), "on the document it opened on, the channel is accepted");
     assert_eq!(app.session.documents()[0].history.past_len(), steps[0] + 1, "Lens Blur ran on the first document");
     assert_eq!(app.session.documents()[1].history.past_len(), steps[1], "the second document is untouched");
 }
+
+#[path = "lens_correction_defaults_tests.rs"]
+mod lens_correction_defaults_tests;

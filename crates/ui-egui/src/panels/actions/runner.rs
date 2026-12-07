@@ -89,30 +89,20 @@ pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> Result<Value, Str
 /// A Conditional step: test its condition as the engine does, then play the branch it picks
 /// like a Play Action step (inside the same `budget`), so the branch's steps keep their pacing, step
 /// dialogs and Stop messages. The result is the engine command's, with the branch's `paused` or
-/// `stopped`. Malformed params go to the engine command, which refuses them with its own error.
+/// `stopped`. Branch selection and scope validation use the engine's planner.
 fn conditional(app: &mut PhotocraftApp, p: &Value, budget: &mut PlaybackBudget) -> Result<Value, String> {
-    let branch = |key: &str| match p.get(key) {
-        None | Some(Value::Null) => Some(None),
-        Some(Value::String(n)) => Some(Some(n.clone()).filter(|n| !n.trim().is_empty())),
-        Some(_) => None,
-    };
-    let (Some(condition), Some(then), Some(otherwise)) = (p.get("if").and_then(Value::as_str), branch("then"), branch("else")) else {
-        return app.session.execute("actions.conditional", p.clone()).map_err(|e| e.to_string());
-    };
-    let Ok(holds) = photocraft_engine::actions_edit_cmds::evaluate(&app.session, condition) else {
-        return app.session.execute("actions.conditional", p.clone()).map_err(|e| e.to_string());
-    };
-    let played = if holds { then } else { otherwise };
-    let mut out = json!({"if": condition, "holds": holds, "played": played});
-    if let Some(name) = played {
-        let r = play_owned(app, &json!({"action": name}), None, &[], budget)?;
+    let (holds, target) = photocraft_engine::actions_edit_cmds::conditional_playback(&app.session, p).map_err(|e| e.to_string())?;
+    let mut out = json!({"if": p["if"], "holds": holds, "played": null});
+    if let Some(params) = target {
+        let r = play_owned(app, &params, None, &[], budget)?;
         for key in ["failed", "paused", "stopped"] {
             if let Some(v) = r.get(key) {
                 out[key] = v.clone();
             }
         }
         out["ran"] = r.get("ran").cloned().unwrap_or(json!(0));
-        out["action"] = json!(name);
+        out["action"] = r["action"].clone();
+        out["played"] = r["action"].clone();
     }
     Ok(out)
 }
@@ -168,7 +158,9 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &str, from: usize, id: &str,
 /// Route playback and Record Again to the same settings editor used by the command. A sizing
 /// command opens on `values`; the other editors take theirs from [`open_recorded_editor`].
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
-    if crate::sizing::is_sizing(command) {
+    if command == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_recorded_editor(app, &label_of(command), values)
+    } else if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
     } else if crate::filter_dialog::has_dialog(command)
         || crate::adjust_dialog::has_dialog(command)
@@ -199,6 +191,9 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         // opening the generic step editor over them.
         Err(Some(reason)) => return Err(reason),
         Err(None) => {}
+    }
+    if id == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_recorded_values(&mut values);
     }
     let dialog = open_step_editor(app, id, &values)?;
     if !crate::sizing::is_sizing(id) {
@@ -772,10 +767,24 @@ pub(crate) fn report_play(app: &mut PhotocraftApp, v: &Value) {
     };
     let step = failed.get("step").and_then(Value::as_u64).unwrap_or(0);
     let id = failed.get("id").and_then(Value::as_str).unwrap_or("");
-    let error = failed.get("error").and_then(Value::as_str).unwrap_or("");
+    let error = step_error(failed.get("error").and_then(Value::as_str).unwrap_or(""));
     let template = "Step {step} ({id}) failed: {error}";
-    app.ui.status = crate::i18n::fmt(tl!(template), &[("step", &(step + 1).to_string()), ("id", id), ("error", error)]);
+    app.ui.status = crate::i18n::fmt(tl!(template), &[("step", &(step + 1).to_string()), ("id", id), ("error", &error)]);
     app.ui.status_error = true;
+}
+
+/// A failed step's `error` in the UI language when the engine's message is one the shell spells out, otherwise as the
+/// engine gave it. Automation clients keep the engine's English.
+fn step_error(error: &str) -> std::borrow::Cow<'_, str> {
+    if error.ends_with(photocraft_engine::atn_cmds::CAF_CUSTOM_AREA_NOT_REMEMBERED) {
+        // The engine's text, as a literal the translation coverage report collects (#14254).
+        return tl!(
+            "This step plays with the remembered Content-Aware Fill settings, and their Custom sampling area isn't remembered. Fill once with Auto or Rectangular sampling in Content-Aware Fill, then play it again."
+        )
+        .into();
+    }
+    // The refusals the status bar spells out (Global Light's Background-only reason, #14681).
+    crate::app::translated_refusal(error).map_or(error.into(), Into::into)
 }
 
 /// Resume the recording a paused call suspended and journal that call, once.
@@ -1131,19 +1140,27 @@ pub(crate) fn spelling_change(app: &mut PhotocraftApp, params: Value) -> Result<
 }
 
 /// Check Spelling's Done for the action paused at its step: the action continues when the document
-/// it was playing on is still the active one, and otherwise ends there with the reason in the
-/// status bar. Returns `Ok` when nothing failed.
+/// it was playing on is still the active one and no action of the paused call changed
+/// ([`played_changed`]), and otherwise ends there with the reason in the status bar. Returns `Ok`
+/// when nothing failed.
 pub(crate) fn resume_spelling(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
-    let Some((from, doc)) = app.paused_playbacks.paused.get(&token).map(|p| (p.from, p.doc)) else {
+    let Some((from, doc, changed)) = app.paused_playbacks.paused.get(&token).map(|p| (p.from, p.doc, played_changed(p, &app.session))) else {
         return resume(app, token);
     };
-    if doc.is_none() || doc == app.session.active().map(|d| d.doc.id) {
+    if !changed && (doc.is_none() || doc == app.session.active().map(|d| d.doc.id)) {
         return resume(app, token);
     }
     abandoned(app, token);
-    let error = "the active document changed while Check Spelling was open";
+    let error = if changed { "the paused action changed while Check Spelling was open" } else { "the active document changed while Check Spelling was open" };
     report_play(app, &json!({"failed": {"step": from.saturating_sub(1), "id": "edit.checkSpelling", "error": error}}));
     Err(error.into())
+}
+
+/// Whether an action of the paused call was edited, deleted or replaced by a new one of the same
+/// name since it paused, compared as [`resume`] compares them.
+fn played_changed(paused: &PausedPlayback, session: &photocraft_engine::Session) -> bool {
+    let list = session.actions().list.actions();
+    paused.played.iter().any(|played| list.iter().find(|action| action.name == played.name) != Some(played))
 }
 
 /// A step dialog confirmed (or a paced wait over): continue the playback `token` names after it.

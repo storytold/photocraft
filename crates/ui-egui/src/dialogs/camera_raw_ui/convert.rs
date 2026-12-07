@@ -12,14 +12,7 @@ use serde_json::json;
 /// Camera Raw Defaults › Sharpen For: output sharpening, folded into the Camera Raw step `rest`
 /// as the workflow's Sharpen For is. Returns what it applied.
 pub(super) fn output_sharpening(d: &photocraft_engine::prefs::RawDefaults, rest: &mut CameraRaw) -> Vec<&'static str> {
-    match d.sharpen_for.preset() {
-        Some((amount, radius)) if rest.sharpen_amount == 0.0 => {
-            rest.sharpen_amount = amount;
-            rest.sharpen_radius = radius;
-            vec!["sharpenFor"]
-        }
-        _ => Vec::new(),
-    }
+    if d.apply_output_sharpening(rest) { vec!["sharpenFor"] } else { Vec::new() }
 }
 
 /// The Camera Raw Defaults [`apply_raw_conversions`] applies. Resolution is not among them: the
@@ -46,8 +39,14 @@ pub(super) fn raw_conversions(d: &photocraft_engine::prefs::RawDefaults) -> Vec<
 pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &photocraft_engine::prefs::RawDefaults) -> Result<(), String> {
     app.session.set_active(index);
     for step in raw_conversions(d) {
+        if step == "colorSpace" {
+            let notice = photocraft_engine::file_cmds::apply_raw_color_space(&mut app.session, &d.color_space).map_err(|e| e.to_string())?;
+            if let Some(notice) = notice {
+                crate::notices::post(app, tl!("RAW color profile unavailable"), vec![notice.into()], crate::notices::Tone::Neutral, None);
+            }
+            continue;
+        }
         let (id, params) = match step {
-            "colorSpace" => ("edit.convertToProfile", json!({"profile": d.color_space.profile_id(), "intent": "relative"})),
             "bitDepth" => ("image.mode.bits8", json!({})),
             _ => ("layer.smartObjects.convertToSmartObject", json!({})),
         };

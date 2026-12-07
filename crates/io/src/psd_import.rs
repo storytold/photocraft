@@ -65,9 +65,9 @@ pub(crate) struct Ctx<'a> {
     pub txt2: Option<photocraft_text::engine_data::Value>,
     /// Smart-filter caches from the global `FEid`/`FXid` blocks (filter masks, by placed id).
     pub filter_effects: Vec<craft_psd::filter_effects::FilterEffectsItem>,
-    /// Filter masks already decoded, by placed id: every layer of a source reads the same item, and
-    /// a surface clones by sharing its tiles.
-    pub filter_masks: std::collections::HashMap<String, Option<LayerMask>>,
+    /// Filter-mask pixels decoded once per placed id. Each layer applies its own switches to a
+    /// surface clone, sharing tile storage even when its enabled/linked state differs.
+    pub filter_masks: std::collections::HashMap<String, Option<Surface>>,
     /// The same for the unfiltered pixels the mask mixes back in.
     pub unfiltered: std::collections::HashMap<String, Option<Surface>>,
     /// Pixel bytes retained in [`Self::unfiltered`], held under [`MAX_UNFILTERED_BYTES`].
@@ -404,21 +404,23 @@ impl Ctx<'_> {
 
     /// The filter mask of the smart object whose `placed` id is `placed`, from the `FEid` cache:
     /// document coordinates, white beyond its bounds (`filterMaskExtendWithWhite`). An all-white
-    /// mask is no mask.
+    /// mask with default enabled/unlinked switches is no mask.
     fn filter_mask(&mut self, placed: &str, stack: &crate::smart_map::FilterStack, name: &str) -> Option<LayerMask> {
-        if let Some(done) = self.filter_masks.get(placed) {
-            return done.clone();
-        }
-        let item = self.filter_effects.iter().find(|i| i.id == placed)?;
-        let mask = match crate::smart_map::mask_from_item(item, self.mask_fmt.sample, stack) {
-            Ok(m) => m,
-            Err(e) => {
-                self.warn(format!("layer \"{name}\": {e}; the filter mask was ignored"));
-                None
-            }
+        let surface = if let Some(done) = self.filter_masks.get(placed) {
+            done.clone()
+        } else {
+            let item = self.filter_effects.iter().find(|i| i.id == placed);
+            let surface = match item.map(|item| crate::smart_map::mask_surface_from_item(item, self.mask_fmt.sample)).transpose() {
+                Ok(surface) => surface.flatten(),
+                Err(e) => {
+                    self.warn(format!("layer \"{name}\": {e}; the filter mask was ignored"));
+                    None
+                }
+            };
+            self.filter_masks.insert(placed.to_string(), surface.clone());
+            surface
         };
-        self.filter_masks.insert(placed.to_string(), mask.clone());
-        mask
+        crate::smart_map::mask_from_surface(surface, self.mask_fmt.sample, stack)
     }
 
     fn apply_common(&mut self, l: &mut Layer, rec: &LayerRecord, blend_override: Option<craft_psd::BlendMode>) {
@@ -695,7 +697,8 @@ impl Ctx<'_> {
         // ones (`FEid`) back in through it; our smart objects hold the mixed result.
         let stored = self.record_surface(rec, name);
         let shown = stack.enabled && stack.filters.iter().any(|f| f.visible);
-        let cache = match (&placed, filter_mask.as_ref().filter(|m| m.enabled && shown)) {
+        // A pruned white mask leaves the stored filtered pixels unchanged and needs no source.
+        let cache = match (&placed, filter_mask.as_ref().filter(|m| m.enabled && shown && m.surface.tile_count() != 0)) {
             (Some(p), Some(m)) => {
                 let unfiltered = match self.unfiltered.get(&p.placed) {
                     Some(done) => done.clone(),
@@ -1208,6 +1211,7 @@ fn read_initial_metadata(
                     name: String::from_utf8_lossy(&resource.name).into_owned(),
                     path,
                     psd_raw: Some(Arc::new(resource.data.clone())),
+                    symmetry: None,
                 }),
                 None => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
             },
@@ -1596,6 +1600,46 @@ fn import_flattened(
         Err(_) if matches!(merged, Some(Err(_))) => {}
         Err(error) => cx.warn_unreadable_data(format!("the image could not be read: {error}")),
     }
+    if h.color_mode == PsdMode::Indexed && cx.fatal_error.is_none() {
+        import_indexed_quick_mask(file, merged, sizes, canvas, doc, cx);
+    }
+}
+
+/// The Quick Mask of an Indexed file: the extra channel resource 1022 names, past the index
+/// plane, with its DisplayInfo record (colour, opacity, kind). Other extra channels of these
+/// files are not read.
+fn import_indexed_quick_mask(
+    file: &PsdFile,
+    merged: &Option<craft_psd::Result<Vec<u8>>>,
+    sizes: Option<(usize, usize)>,
+    canvas: Rect,
+    doc: &mut Document,
+    cx: &mut Ctx<'_>,
+) {
+    let (Some(r), Some(Ok(all)), Some((_, plane))) = (file.resource(crate::channel_map::QUICK_MASK_INFO), merged, sizes) else { return };
+    let Some(&[hi, lo]) = r.data.get(..2) else { return };
+    let idx = usize::from(u16::from_be_bytes([hi, lo]));
+    if idx < 1 || idx >= usize::from(file.header.channels) || file.header.depth != 8 {
+        return;
+    }
+    let Some(p) = merged_plane(all, idx, plane) else {
+        return cx.warn_unreadable_data(format!("merged extra channel {idx} is incomplete and was not imported"));
+    };
+    let mut s = Surface::new(cx.mask_fmt);
+    if let Err(error) = s.try_write_interleaved(canvas, p) {
+        return cx.allocation_failed(format!("extra channel {idx}: {error}"));
+    }
+    s.prune();
+    let name = file.alpha_channel_names().get(idx - 1).cloned().unwrap_or_else(|| "Quick Mask".into());
+    let mut channel = [AlphaChannel::new(name, s)];
+    if let Some(r) = file.resource(crate::channel_map::DISPLAY_INFO) {
+        crate::channel_map::apply_display_info(&r.data, true, idx - 1, &mut channel);
+    } else if let Some(r) = file.resource(crate::channel_map::DISPLAY_INFO_OLD) {
+        crate::channel_map::apply_display_info(&r.data, false, idx - 1, &mut channel);
+    }
+    let [mut channel] = channel;
+    channel.spot = None;
+    doc.quick_mask = Some(channel);
 }
 
 /// Spot inks whose DisplayInfo colour is in a space PhotoCraft doesn't read take their colour

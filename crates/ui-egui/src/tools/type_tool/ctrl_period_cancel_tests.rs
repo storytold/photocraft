@@ -103,6 +103,10 @@ fn shift_command_period_still_increases_the_type_size() {
     let mut app = new_app(Tool::Type);
     type_new(&mut app, "AB");
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    // Select the text: with a bare caret ⇧⌘. styles only the next typed characters (#17903).
+    if let Some(ed) = app.ui.text_edit.as_mut() {
+        (ed.anchor, ed.caret) = (0, 2);
+    }
     let before = size_of(&app, id);
     let app = press(app, egui::Key::Period, Modifiers::COMMAND | Modifiers::SHIFT);
     assert!(app.ui.text_edit.is_some(), "still editing");
