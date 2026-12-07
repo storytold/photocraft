@@ -149,3 +149,55 @@ fn redoing_the_exit_targets_the_ink_again() {
     assert!(s.active().unwrap().doc.quick_mask.is_none());
     assert_eq!(view(&s).target, ink);
 }
+
+/// Redo of Enter Quick Mask saves the ink targeted after the undo and keeps the eyes set then
+/// (#20748).
+#[test]
+fn redoing_the_enter_keeps_the_target_and_eyes_picked_after_undo() {
+    let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    assert!(s.undo());
+    s.execute("channel.target", json!({"channel": "Yellow"})).unwrap();
+    s.execute("channel.setVisible", json!({"channel": "Magenta", "visible": false})).unwrap();
+    let picked = view(&s);
+    assert!(s.redo());
+    assert_eq!(view(&s).target, ChannelTarget::Composite, "painting goes to the Quick Mask");
+    assert_eq!(view(&s).alpha_visible, picked.alpha_visible, "eyes kept");
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(view(&s).target, picked.target, "the ink picked after the undo");
+}
+
+/// Quick Mask entered from the composite, undone, an ink targeted, then redone: painting goes to
+/// the Quick Mask, not the ink, and leaving targets the ink again.
+#[test]
+fn redoing_an_enter_from_the_composite_saves_the_ink_picked_after_undo() {
+    let mut s = multichannel();
+    assert_eq!(view(&s).target, ChannelTarget::Composite);
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    assert!(s.undo());
+    s.execute("channel.target", json!({"channel": "Yellow"})).unwrap();
+    let ink = view(&s).target;
+    assert!(s.redo());
+    assert!(s.active().unwrap().doc.quick_mask.is_some());
+    assert_eq!(view(&s).target, ChannelTarget::Composite, "painting goes to the Quick Mask");
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(view(&s).target, ink, "the ink picked after the undo");
+}
+
+/// Quick Mask entered and left from the composite, both undone, an ink targeted, both redone:
+/// the redone exit targets the ink the redone entry saved.
+#[test]
+fn redoing_an_exit_from_the_composite_targets_the_ink_picked_after_undo() {
+    let mut s = multichannel();
+    assert_eq!(view(&s).target, ChannelTarget::Composite);
+    quick_mask_round_trip(&mut s);
+    assert!(s.undo());
+    assert!(s.undo());
+    s.execute("channel.target", json!({"channel": "Yellow"})).unwrap();
+    let ink = view(&s).target;
+    assert!(s.redo());
+    assert!(s.redo());
+    assert!(s.active().unwrap().doc.quick_mask.is_none());
+    assert_eq!(view(&s).target, ink, "the ink picked after the undo");
+}

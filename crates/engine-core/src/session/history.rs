@@ -98,8 +98,9 @@ impl Session {
                 let damage = crate::damage::step_damage(&st.doc, &d);
                 let before = std::mem::replace(st.doc_mut(), d);
                 let keep_clean = st.keeps_clean(&before);
-                restore_target(st, layers);
+                // Before `restore_target` checks the view against the redone channels.
                 channel_cmds::restore_view_after_redo(st, left);
+                restore_target(st, layers);
                 crate::symmetry_cmds::clear_symmetry_after_redo(st);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
