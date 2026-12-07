@@ -270,6 +270,9 @@ async fn tool_schemas_pass_strict_validators() {
     for k in ["kind", "x", "y", "pressure"] {
         assert!(event["properties"][k].is_object(), "ui_pointer event field {k}: {event}");
     }
+    // #19482: `wait` and `kind: "wait"` are how an agent holds a timed tool (Zoom press-and-hold).
+    assert!(event["properties"]["wait"].is_object(), "ui_pointer event field wait: {event}");
+    assert!(event["properties"]["kind"].to_string().contains("\"wait\""), "ui_pointer kind lists wait: {event}");
     let step = &schema("command_batch")["properties"]["steps"]["items"];
     assert!(step["properties"]["id"]["description"].as_str().is_some_and(|d| d.contains("layer.new.layer")), "{step}");
     client.cancel().await.unwrap();
