@@ -285,6 +285,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         open.state.selected = section.to_string();
         return;
     }
+    super::fields::raw_workflow_presets::forget_prompt(app.ctx());
     let doc = match SettingsDocument::new(PrefPages::of(app.session.prefs())) {
         Ok(doc) => doc,
         Err(error) => {

@@ -46,11 +46,17 @@ fn rect(r: egui::accesskit::Rect) -> egui::Rect {
     egui::Rect::from_min_max(egui::pos2(r.x0 as f32, r.y0 as f32), egui::pos2(r.x1 as f32, r.y1 as f32))
 }
 
+/// Whether `r` is shown in the scrolling `pane`: a node scrolled out of its view reports bounds of no area on the
+/// view's edge.
+fn shown_in(pane: egui::Rect, r: egui::Rect) -> bool {
+    r.height() > 0.0 && pane.contains(r.center())
+}
+
 fn scroll_to(h: &mut H, label: &str) {
     let pane = h.get_by_role_and_label(Role::Group, "Data Points").rect();
     h.hover_at(pane.center());
     for _ in 0..24 {
-        if h.query_all_by_label(label).max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).is_some_and(|node| pane.contains(node.rect().center())) {
+        if h.query_all_by_label(label).max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).is_some_and(|node| shown_in(pane, node.rect())) {
             return;
         }
         h.event(egui::Event::MouseWheel {
@@ -85,7 +91,7 @@ fn every_check_box_draws_its_name_under_the_correct_group_heading() {
     assert_eq!(names, expected, "every data point has a named box in list order");
 
     // At the top and bottom of the scroll area, each visible name is drawn beside its box.
-    for b in boxes.iter().filter(|b| pane.contains(b.rect.center())) {
+    for b in boxes.iter().filter(|b| shown_in(pane, b.rect)) {
         let text = b.text.unwrap_or_else(|| panic!("{:?} draws no name", b.name));
         assert!(text.left() >= b.rect.right() - 0.5 && text.top() < b.rect.bottom() && text.bottom() > b.rect.top());
     }
@@ -97,10 +103,10 @@ fn every_check_box_draws_its_name_under_the_correct_group_heading() {
         assert!(heading.bottom() <= first.top() + 0.5, "{title}: the heading is above its checkboxes");
         remaining = rest;
     }
-    assert!(!pane.contains(boxes.last().unwrap().rect.center()), "the last group needs scrolling");
+    assert!(!shown_in(pane, boxes.last().unwrap().rect), "the last group needs scrolling");
     scroll_to(&mut h, "Count");
     let box_at_bottom = h.query_all_by_role_and_label(Role::CheckBox, "Count").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap();
-    assert!(pane.contains(box_at_bottom.rect().center()), "the last Count can be reached");
+    assert!(shown_in(pane, box_at_bottom.rect()), "the last Count can be reached");
     let node = box_at_bottom.accesskit_node();
     let label = node.labelled_by().find(|label| label.role() == Role::Label && label.value().as_deref() == Some("Count")).and_then(|node| node.bounding_box());
     assert!(label.is_some(), "the last Count draws its name");
