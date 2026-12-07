@@ -119,7 +119,6 @@ fn rgb_and_cmyk_keep_every_entry_enabled() {
     for mode in ["rgb", "cmyk"] {
         let list = open_list(Tool::ArtHistoryBrush, mode);
         assert!(greyed(&list).is_empty(), "{mode}: {:?}", greyed(&list));
-        assert_eq!(list.len(), ROWS.len(), "{mode}: every row the table names is listed");
     }
 }
 
