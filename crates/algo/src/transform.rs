@@ -746,6 +746,14 @@ fn sample_cached_crop_keys(
     Ok(())
 }
 
+/// A Keys kernel can reach content even when its centre misses the direct sampler's one-pixel margin.
+/// This is a conservative support check: span generation and the unchanged edge coverage still decide each weight.
+fn crop_keys_overlap(keys: CropKeys, position: [f64; 2], scale: [f64; 2], content: Rect) -> bool {
+    let [u, v] = position;
+    let [rx, ry] = [keys.reach(scale[0]), keys.reach(scale[1])];
+    u + rx >= f64::from(content.x0) && v + ry >= f64::from(content.y0) && u - rx < f64::from(content.x1) && v - ry < f64::from(content.y1)
+}
+
 /// A cancelled `ctl` skips the remaining tiles; the caller discards the result.
 #[allow(clippy::too_many_arguments)] // one argument per warp mode; every entry point passes its own
 fn warp(
@@ -951,7 +959,11 @@ fn warp(
                 let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
                 let (u, v) = (u - 0.5, v - 0.5);
                 let crop = if crop_bilinear { crop_bilinear_plan(&inv, x, y, src_rect)? } else { None };
-                if crop.is_none() && (u < src_rect.x0 as f64 - 1.0 || v < src_rect.y0 as f64 - 1.0 || u > src_rect.x1 as f64 || v > src_rect.y1 as f64) {
+                let overlaps = match crop_keys {
+                    Some(keys) => crop_keys_overlap(keys, [u, v], [sx, sy], src_rect),
+                    None => !(u < src_rect.x0 as f64 - 1.0 || v < src_rect.y0 as f64 - 1.0 || u > src_rect.x1 as f64 || v > src_rect.y1 as f64),
+                };
+                if crop.is_none() && !overlaps {
                     continue;
                 }
                 if let Some(plan) = crop {

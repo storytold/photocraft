@@ -109,3 +109,25 @@ fn canvas_and_method_keep_legacy_depth_and_edge_policies_independent() {
         }
     }
 }
+
+#[test]
+fn sparse_keys_footprints_keep_the_impulse_without_changing_content_edge_coverage() {
+    let canvas = Rect::new(0, 0, 64, 64);
+    let clip = Rect::new(0, 0, 16, 16);
+    let h = Homography([0.25, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 1.0]);
+    for method in [Resample::BicubicSmoother, Resample::BicubicSharper] {
+        for coordinate in [1, 3] {
+            let content = Rect::new(coordinate, coordinate, coordinate + 1, coordinate + 1);
+            let mut source = Surface::new(PixelFormat::RGBA8);
+            source.fill_rect(content, &[1.0; 4]);
+            let actual = warp_surface_clipped_for_crop_method_in_canvas(&source, content, &h, method, clip, canvas).unwrap();
+            assert!(actual.rgba(0, 0)[3] > 0.0, "{method:?}: content at {coordinate} intersects the Keys footprint");
+            if coordinate == 1 {
+                assert!((actual.rgba(0, 0)[3] - 64.0 / 255.0).abs() < 1e-6, "existing clamped content-edge coverage stays unchanged");
+            }
+            let outside = Rect::new(8, 8, 16, 16);
+            let empty = warp_surface_clipped_for_crop_method_in_canvas(&source, content, &h, method, outside, canvas).unwrap();
+            assert!(empty.read_region(outside).iter().all(|value| *value == 0.0), "a crop outside the footprint stays transparent");
+        }
+    }
+}
