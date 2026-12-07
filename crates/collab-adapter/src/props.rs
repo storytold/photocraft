@@ -294,7 +294,7 @@ fn reorder(doc: &mut Document, parent: Option<LayerId>, before: &[LayerId], afte
         return Err(ApplyError::Order { parent });
     }
     let siblings = siblings_mut(doc, parent).ok_or(ApplyError::Order { parent })?;
-    let mut by_id: HashMap<LayerId, Layer> = std::mem::replace(siblings, Vec::new()).into_iter().map(|layer| (layer.id, layer)).collect();
+    let mut by_id: HashMap<LayerId, Layer> = std::mem::take(siblings).into_iter().map(|layer| (layer.id, layer)).collect();
     if by_id.len() != after.len() {
         return Err(ApplyError::Order { parent });
     }
