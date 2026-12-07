@@ -117,7 +117,9 @@ fn preset_drops_map_through_the_ruler_inset() {
     assert!(rect.contains(centre));
     assert!(!rect.contains(pos2(rect.left() - 4.0, centre.y)), "the ruler strip is no drop target");
     let doc = crate::canvas::document_display::doc_point_at(&app, centre).expect("the canvas centre is on the document");
-    assert!((doc.x - 32.0).abs() < 1.0 && (doc.y - 24.0).abs() < 1.0, "the canvas centre is the document centre: {doc:?}");
+    // The point the canvas shows there, through the rect inside the rulers it draws with.
+    let shown = crate::canvas::testing::view(&app).expect("the canvas shows the document").to_doc(centre);
+    assert!((doc.x - shown.x).abs() < 0.5 && (doc.y - shown.y).abs() < 0.5, "the drop maps as the canvas draws: {doc:?}, {shown:?}");
 }
 
 /// Runs one egui pass of `ctx` with `f`.
