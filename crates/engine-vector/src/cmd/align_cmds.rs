@@ -354,10 +354,10 @@ fn place_aligned(doc: &mut Document, cmd: &str, ids: &[LayerId], placed: &[Layer
         for id in placed {
             let Some(l) = doc.layer_mut(*id) else { continue };
             if let Some(surf) = l.surface_mut() {
-                *surf = translate_surface(surf, extra.0, extra.1);
+                *surf = translate_checked(surf, extra)?;
             }
             if let Some(m) = &mut l.mask {
-                m.surface = translate_surface(&m.surface, extra.0, extra.1);
+                m.surface = translate_checked(&m.surface, extra)?;
             }
             // The rest of the layer moves with its pixels, as `translate_doc` moves it for the
             // canvas origin: a vector mask, and a video layer's stored frames (the displayed
@@ -367,7 +367,7 @@ fn place_aligned(doc: &mut Document, cmd: &str, ids: &[LayerId], placed: &[Layer
             }
             if let Some(v) = &mut l.video {
                 for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
-                    *frame = translate_surface(frame, extra.0, extra.1);
+                    *frame = translate_checked(frame, extra)?;
                 }
             }
         }
@@ -392,6 +392,21 @@ fn place_aligned(doc: &mut Document, cmd: &str, ids: &[LayerId], placed: &[Layer
         }
     }
     Ok(())
+}
+
+/// `surf` moved by `by`, refused when its pixels would leave the i32 plane (a mask or stored video
+/// frame can hold pixels anywhere); the margin of a tile keeps the tile arithmetic inside it too.
+fn translate_checked(surf: &Surface, by: (i32, i32)) -> Result<Surface> {
+    let b = surf.content_bounds();
+    if !b.is_empty() {
+        let m = photocraft_geom::TILE_SIZE;
+        let fits =
+            |lo: i32, hi: i32, d: i32| lo.checked_add(d).and_then(|v| v.checked_sub(m)).is_some() && hi.checked_add(d).and_then(|v| v.checked_add(m)).is_some();
+        if !fits(b.x0, b.x1, by.0) || !fits(b.y0, b.y1, by.1) {
+            return Err(EngineError::Other("Auto-Align's placement would move pixels out of range; the document was not changed".into()));
+        }
+    }
+    Ok(translate_surface(surf, by.0, by.1))
 }
 
 /// The bytes per pixel of the white border a growing canvas gives the Background: nothing for a

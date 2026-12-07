@@ -400,3 +400,43 @@ fn the_border_allocation_check_skips_a_selected_background() {
     assert_eq!(border_bytes_per_px(doc, &[bg, shift]), 0, "a selected Background gets no border");
     assert_eq!(border_bytes_per_px(doc, &[shift]), 4 * doc.layer(bg).unwrap().surface().unwrap().channels() as u64);
 }
+
+/// A placed layer's mask surface or stored video frame can hold pixels anywhere on the plane; the move by the
+/// placement must refuse them past the i32 range, not overflow (a debug-build panic before), and change nothing.
+#[test]
+fn placed_masks_and_video_frames_near_the_i32_limits_refuse_instead_of_overflowing() {
+    for what in ["mask", "video frame"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+        let a = new_layer(&mut s, "A");
+        paint(&mut s, a, Rect::new(100, 75, 300, 225), |x, y| tex(x - 100, y - 75));
+        let b = new_layer(&mut s, "B");
+        paint(&mut s, b, Rect::new(130, 100, 330, 250), |x, y| tex(x - 130, y - 100));
+        s.edit("far pixels", |doc, _| {
+            for id in [a, b] {
+                let l = doc.layer_mut(id).unwrap();
+                let mut far = l.surface().unwrap().clone();
+                let fmt = far.format();
+                let r = Rect::new(i32::MIN + 8, i32::MIN + 8, i32::MIN + 16, i32::MIN + 16);
+                let px: Vec<_> = (0..64).flat_map(|_| photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 0.0, 1.0])).collect();
+                far.write_region(r, &px);
+                if what == "mask" {
+                    let mut m = photocraft_doc::LayerMask::reveal_all();
+                    m.surface = far;
+                    l.mask = Some(m);
+                } else {
+                    let frame = l.surface().unwrap().clone();
+                    l.video = Some(photocraft_doc::VideoData::new(vec![frame, far], 30.0));
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        select(&mut s, &[a, b]);
+        let steps = s.active().unwrap().history.past_len();
+        let err = s.execute("edit.autoAlignLayers", json!({"projection": "reposition"}));
+        assert!(err.is_err(), "{what}: refused");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{what}: no history step");
+        assert_eq!(bounds(&s, a), Rect::new(100, 75, 300, 225), "{what}: layer untouched");
+    }
+}
