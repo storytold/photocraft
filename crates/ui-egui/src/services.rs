@@ -493,6 +493,10 @@ pub type CapsLockFn = Box<dyn FnMut() -> bool>;
 /// Called once per frame; `None` when the window is decorated or the platform needs no fixing.
 pub type WindowFrameFn = Box<dyn FnMut()>;
 
+/// Corrects the window state eframe has just put in its storage, given whether the window was maximized in Standard
+/// Screen Mode. Called on each of eframe's saves.
+pub type SaveWindowFn = Box<dyn FnMut(&mut dyn eframe::Storage, bool)>;
+
 /// Whether the physical primary mouse button is down now, read from the OS. A move of a floating document window by
 /// its title bar runs in the OS (its hit test answers the caption), so the app never sees the press or the release;
 /// the button going up ends the move (#16415).
@@ -507,9 +511,11 @@ pub type PenEndFn = Box<dyn Fn() -> Option<bool> + Send + Sync>;
 /// Runs once when the app leaves ([`Services::at_exit`]).
 pub type AtExitFn = Box<dyn FnOnce()>;
 
-/// Polls the platform's optional WinTab packet queue into the app's stylus feed (Windows), with
-/// whether the app window is focused (to re-assert WinTab overlap priority on activation).
-pub type TabletPollFn = Box<dyn FnMut(bool)>;
+/// Polls the platform's tablet reader before each frame's input is processed: the optional WinTab
+/// packet queue into the app's stylus feed (Windows; it reads whether the window is focused, to
+/// re-assert WinTab overlap priority on activation), or the Wayland tablet reader's pen moves and
+/// presses into the frame's input events (Linux).
+pub type TabletPollFn = Box<dyn FnMut(&egui::Context, &mut egui::RawInput)>;
 
 /// Platform services injected by the app binary (file dialogs, codecs), keeping this crate free of
 /// I/O dependencies.
@@ -652,6 +658,9 @@ pub struct Services {
     /// (Windows custom title bar, #2246). Called once per frame; `None` when the window is
     /// decorated or the platform needs no fixing.
     pub window_frame: Option<WindowFrameFn>,
+    /// Keeps full screen out of the saved window state, so every launch opens in Standard Screen Mode's window
+    /// (desktop, #19901). `None` where eframe saves no window.
+    pub save_window: Option<SaveWindowFn>,
     /// Physical right mouse button or pen barrel button currently down.
     pub right_button_down: Option<RightButtonDownFn>,
     /// Physical primary mouse button currently down (Windows): ends an OS move of a floating document window.
@@ -659,7 +668,8 @@ pub struct Services {
     /// Which end of the pen is in use, where the platform reports it outside the stylus feed
     /// (Windows: the feed carries no pen samples there). Read for the eraser-end tool switch.
     pub pen_end: Option<PenEndFn>,
-    /// WinTab packet poll (Windows with Windows Ink disabled; see `photocraft_tablet::wintab`).
+    /// Tablet poll: WinTab packets (Windows with Windows Ink disabled; see
+    /// `photocraft_tablet::wintab`) or the Wayland tablet reader (`photocraft_tablet::wayland`).
     pub tablet_poll: Option<TabletPollFn>,
     /// The persistent brush preset store, loading in the background (desktop; see
     /// `photocraft_engine::preset_store`). Attached to the session once it arrives; without

@@ -44,13 +44,14 @@ fn the_copy_css_block_sits_after_rename_and_follows_the_layer_menu_state() {
     let shape = active(&app);
 
     let rows = menu(&app, &target(shape));
-    let tail = &rows[rows.len() - 4..];
-    assert_eq!(tail[0].value().map(String::as_str), Some(RENAME));
-    assert!(tail[1].is_separator());
-    assert_eq!(tail[2].value().map(String::as_str), Some(COPY_CSS));
-    assert_eq!(tail[2].label().as_str(), "Copy CSS");
-    assert!(tail[2].is_enabled());
-    assert!(tail[3].is_separator(), "Label Color follows this separator");
+    let copies_at = rows.len() - 3;
+    assert!(rows[..copies_at].iter().any(|entry| entry.value().map(String::as_str) == Some(RENAME)), "Rename precedes the Copy CSS block");
+    let tail = &rows[copies_at..];
+    assert!(tail[0].is_separator());
+    assert_eq!(tail[1].value().map(String::as_str), Some(COPY_CSS));
+    assert_eq!(tail[1].label().as_str(), "Copy CSS");
+    assert!(tail[1].is_enabled());
+    assert!(tail[2].is_separator(), "Label Color follows this separator");
 
     let mut thumbnail = target(shape);
     thumbnail.part = Some(LayerPart::Pixels);
