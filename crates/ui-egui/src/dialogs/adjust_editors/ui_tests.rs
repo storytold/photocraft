@@ -613,9 +613,21 @@ fn black_white_presets_apply_the_authored_weights_and_keep_tint() {
     ] {
         let history = history_len(&h);
         h.get_by_role_and_label(Role::ComboBox, "Preset").click();
-        h.run_steps(3);
+        for _ in 0..3 {
+            h.run_steps(1);
+            if h.query_by_role_and_label(Role::ListBoxOption, name).is_some() {
+                break;
+            }
+        }
         h.get_by_role_and_label(Role::ListBoxOption, name).click();
-        h.run_steps(4);
+        for _ in 0..4 {
+            h.run_steps(1);
+            let shows_preset =
+                h.query_by_role_and_label(Role::ComboBox, "Preset").is_some_and(|preset| preset.accesskit_node().value().as_deref() == Some(name));
+            if shows_preset && history_len(&h) == history + 1 && h.state().live_adjust.is_none() {
+                break;
+            }
+        }
 
         let (_, applied) = layer(&h);
         let Adjustment::BlackWhite { weights, tint } = applied else { panic!("{applied:?}") };
