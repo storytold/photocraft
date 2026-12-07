@@ -770,6 +770,7 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             continue;
         }
         if p.is_null()
+            || id == "layer.new.frameFromLayers"
             || (id == crate::new_layer_ui::COMMAND && crate::new_layer_ui::from_footer_request(&p))
             || id == "layer.newFillLayer.solidColor"
             || id == photocraft_engine::pattern_fill_cmds::CREATE
