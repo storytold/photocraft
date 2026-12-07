@@ -4,7 +4,7 @@
 use super::*;
 
 /// A deterministic textured RGB image: a gradient with scattered squares.
-fn scene(w: usize, h: usize) -> Vec<[f32; 4]> {
+pub(super) fn scene(w: usize, h: usize) -> Vec<[f32; 4]> {
     let mut z = 7u64;
     let mut rnd = || {
         z = z.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
