@@ -86,6 +86,14 @@ impl PhotocraftApp {
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
+        // A new symmetry ends the sessions that frame the one it replaced, so their move can't land
+        // on it: the handles and a Transform Symmetry box. A command that fails keeps them.
+        if r.is_ok() && matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable" | "paint.symmetryLastUsed") {
+            self.ui.symmetry_transform = None;
+            if crate::symmetry_ui::in_box(self) {
+                transform_tool::cancel(self);
+            }
+        }
         // A command that took the selection away puts the Selection Brush's bar back on Add at once, so a later
         // step of the same action that selects again doesn't find Subtract left on (#16848).
         if selected && !crate::tool_feedback::has_selection(self) {
@@ -101,9 +109,6 @@ impl PhotocraftApp {
         crate::panels::apply_data_set_ui::end_preview(self);
         if !vector_ui::cancel_stale(self) {
             return Err(self.ui.status.clone());
-        }
-        if matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable") {
-            self.ui.symmetry_transform = None;
         }
         let clip_read = std::mem::take(&mut self.clip_read_for_paste);
         if self.automation_input
