@@ -79,7 +79,7 @@ fn readout_labels(app: &mut PhotocraftApp) -> Vec<String> {
         .readout
         .map(|r| r.rows.into_iter().map(|(label, _)| label.as_str().to_owned()).collect())
         .unwrap_or_default();
-    crate::canvas::tool_event_response(app, ToolEvent::Up { x: 100.0, y: 50.0 }, mods);
+    testing::release(app, [100.0, 50.0], mods);
     rows
 }
 
