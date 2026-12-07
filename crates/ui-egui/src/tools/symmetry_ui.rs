@@ -102,11 +102,12 @@ fn warns_unsupported(tool: Tool) -> bool {
 /// The first stroke press of a tool that cannot paint with the active symmetry, once per session: opens
 /// [`UNSUPPORTED_TOOL_ALERT`] with OK and "Don't show again" and returns true, so that press paints nothing (the
 /// reference's first stroke shows no paint). Later presses, or a box ticked before, paint without symmetry and say
-/// nothing. An Alt press that loads the Mixer Brush is not a stroke.
+/// nothing. An Alt press that loads the Mixer Brush is not a stroke. Reset All Warning Dialogs after a ticked box brings
+/// it back in the same session.
 pub(crate) fn unsupported_tool_alert(app: &mut PhotocraftApp, tool: Tool, mods: craft::keymap::Mods) -> bool {
     if !warns_unsupported(tool)
         || crate::canvas::cursor_policy::alt_loads_mixer(tool, mods)
-        || app.ui.symmetry_unsupported_warned
+        || (app.ui.symmetry_unsupported_warned && !crate::dialogs::alerts::restored(app, UNSUPPORTED_TOOL_PREF))
         || app.session.active().is_none_or(|st| st.symmetry.is_none())
     {
         return false;

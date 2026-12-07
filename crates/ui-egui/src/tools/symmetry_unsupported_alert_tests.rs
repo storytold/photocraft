@@ -176,3 +176,26 @@ fn the_alert_shows_ok_and_dont_show_again_and_a_ticked_box_persists_until_reset(
     stroke(&mut reset);
     assert_eq!(symmetry_alerts(&reset), 1, "back after the reset");
 }
+
+#[test]
+fn reset_all_warning_dialogs_brings_the_alert_back_in_the_same_session() {
+    let mut app = app(Tool::MixerBrush, true);
+    stroke(&mut app);
+    let id = alerts(&app)[0];
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "skip", json!(true)).unwrap();
+    confirm(&mut app, id);
+    stroke(&mut app);
+    assert!(alerts(&app).is_empty(), "a ticked box: no alert");
+
+    app.run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    stroke(&mut app);
+    assert_eq!(symmetry_alerts(&app), 1, "back after the reset, without a restart");
+    // The frame's restore step ticks the box once and drops the reset's mark; unticked, it is shown once more only.
+    crate::dialogs::alerts::feed_restored_warning(&mut app, &ctx);
+    let id = alerts(&app)[0];
+    app.framework.dialogs.set_json_field(&ctx, id, "skip", json!(false)).unwrap();
+    confirm(&mut app, id);
+    stroke(&mut app);
+    assert!(alerts(&app).is_empty(), "shown once again, then quiet for the rest of the session");
+}
