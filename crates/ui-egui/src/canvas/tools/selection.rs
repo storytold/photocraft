@@ -25,6 +25,12 @@ use crate::canvas::document_display::CanvasHost;
 use crate::magnetic_lasso_ui::{self, PcEdges};
 use crate::state::Tool;
 
+/// The snap targets of the selection tools, as in the reference application: a drawn rectangle or ellipse marquee's
+/// corners snap to guides, the grid, the document's centre and the selection, but not to other layers' edges and
+/// centres or the canvas edge (#16862); a dragged selection outline snaps to guides, the grid and the canvas edges but
+/// not to other layers' edges or centres (#16863). The Magnetic Lasso drags no selection.
+const SNAP: SelectSnap = SelectSnap::PHOTOSHOP;
+
 /// The state of every selection tool, kept across passes in `CanvasTools`.
 pub(crate) struct SelectionTools {
     /// The Rectangular, Elliptical, Single Row and Single Column Marquees.
@@ -47,10 +53,16 @@ pub(crate) struct SelectionTools {
 
 impl Default for SelectionTools {
     fn default() -> Self {
+        let mut marquee = MarqueeTool::new(MarqueeKind::Rectangle);
+        marquee.snapping(SNAP);
+        let mut lasso = LassoTool::new();
+        lasso.snapping(SNAP);
+        let mut polygon = PolygonLassoTool::new();
+        polygon.snapping(SNAP);
         Self {
-            marquee: drawing_marquee(),
-            lasso: LassoTool::new(),
-            polygon: PolygonLassoTool::new(),
+            marquee,
+            lasso,
+            polygon,
             // PLAN: assumed `PcEdges: Default` (tools-w64).
             magnetic: MagneticLassoTool::new(PcEdges::default()),
             wand: WandState::default(),
@@ -59,17 +71,6 @@ impl Default for SelectionTools {
             rectangle: RectangleState::default(),
         }
     }
-}
-
-/// The Marquees' tool: a drawn rectangle or ellipse's corners snap to guides, the grid, the document's centre and the
-/// selection, but not to other layers' edges and centres or the canvas edge, as in the reference application (#16862).
-/// A dragged selection keeps snapping to every kind.
-fn drawing_marquee() -> MarqueeTool {
-    let mut snap = SelectSnap::ALL;
-    snap.draw = SelectSnap::PHOTOSHOP.draw;
-    let mut marquee = MarqueeTool::new(MarqueeKind::Rectangle);
-    marquee.snapping(snap);
-    marquee
 }
 
 impl SelectionTools {
@@ -151,7 +152,9 @@ pub(crate) struct InsideSelectionDrag {
 
 impl Default for InsideSelectionDrag {
     fn default() -> Self {
-        Self { marquee: MarqueeTool::new(MarqueeKind::Rectangle), active: false, lock_prompted: false }
+        let mut marquee = MarqueeTool::new(MarqueeKind::Rectangle);
+        marquee.snapping(SNAP);
+        Self { marquee, active: false, lock_prompted: false }
     }
 }
 
@@ -662,7 +665,12 @@ impl CanvasTool for SelectionPass<'_> {
         self.with(|t| t.paint(draw, cx));
     }
 
+    /// The Magic Wand's cursor asks its marquee over the selection, which needs the state mutably.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        if self.which == Which::Wand {
+            let mut guard = self.state.borrow_mut();
+            return WandPass { state: &mut guard.wand, probe: &self.probe, bar: self.bar }.wand_cursor(cx);
+        }
         self.with(|t| t.cursor(cx))
     }
 
@@ -712,7 +720,28 @@ impl WandPass<'_> {
         }
         drag_kind(self.probe, at, pointer.mods, self.bar, PressRule::Drags)
     }
+
+    /// The Magic Wand's cursor (#16817). Over a selection a press would drag, and while that drag runs, it is the
+    /// marquee's move cursor, the one every selection tool shows there (#12572). Otherwise it is the toolbar's wand with
+    /// the hotspot at its tip, badged "+", "−" or "×" for Shift, Alt or both when there is a selection to combine with;
+    /// Precise Other Cursors or Caps Lock give the crosshair. The options bar's mode alone adds no badge: that case was
+    /// not measured and keeps its unbadged cursor.
+    fn wand_cursor(&mut self, cx: &ToolContext<'_>) -> Cursor {
+        let over = cx.pointer.as_ref().is_some_and(|pointer| cx.space().is_some_and(|space| self.drag_kind(pointer, space.view.to_doc(pointer.pos)).is_some()));
+        if self.state.drag.active() || over {
+            return self.state.drag.cursor(self.probe, cx);
+        }
+        if cx.precise() {
+            return Cursor::Painted(PaintedCursor::Crosshair);
+        }
+        let badge = if self.probe.has_selection() { SelectionOperation::resolve(SelectionOperation::New, cx.mods, true).badge() } else { None };
+        Cursor::Painted(PaintedCursor::tool(crate::icons::tool_icon(Tool::MagicWand), WAND_HOTSPOT, badge))
+    }
 }
+
+/// The Magic Wand icon's point that sits on the pointer, in its 24-unit box: the wand's tip, at the upper right of the
+/// default set's `wand_sparkles` glyph.
+pub(crate) const WAND_HOTSPOT: egui::Vec2 = egui::vec2(20.5, 3.5);
 
 impl CanvasTool for WandPass<'_> {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
@@ -803,7 +832,18 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 Tool::SingleColumnMarquee => (params["line"], params["antiAlias"]) = (json!("column"), json!(false)),
                 _ => {}
             }
-            run(app, "select.rect", params);
+            match app.run("select.rect", params) {
+                Ok(reply) if ellipse && reply.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true) => {
+                    // The engine checks the final combined mask once; the warning keeps both
+                    // that selection and its already committed History state.
+                    crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
+                }
+                Err(error) => {
+                    app.ui.status = error;
+                    app.ui.status_error = true;
+                }
+                _ => {}
+            }
         }
         SelectionShape::Polygon(points) => {
             let points: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
@@ -827,6 +867,10 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "../../marquee_half_selected_warning_tests.rs"]
+mod marquee_half_selected_warning_tests;
 
 /// Turns what the selection tools reported during the run into engine commands, in order. Each tool's events are
 /// taken once, so a second pass in the same frame finds nothing left to run.
@@ -1012,6 +1056,14 @@ mod single_line_marquee_intersect_empty_tests;
 #[cfg(test)]
 #[path = "selection_duplicate_history_tests.rs"]
 mod selection_duplicate_history_tests;
+
+#[cfg(test)]
+#[path = "../magic_wand_cursor_tests.rs"]
+mod magic_wand_cursor_tests;
+
+#[cfg(test)]
+#[path = "lasso_straight_segment_cursor_tests.rs"]
+mod lasso_straight_segment_cursor_tests;
 
 #[cfg(test)]
 mod tests {
