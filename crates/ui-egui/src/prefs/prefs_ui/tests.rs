@@ -1124,7 +1124,8 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
             let d = d();
             assert_eq!((o.feather, o.tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
             assert_eq!((o.crop.guide_orientation, o.fill_opacity, o.magnetic.width), (d.crop.guide_orientation, 1.0, 256.0));
-            assert_eq!((o.pattern_stamp_angle, o.marquee_width), (-180.0, 999.0));
+            let ratio_top = *craft::ui::bars::ConstraintFields::RATIO_RANGE.end() as f32;
+            assert_eq!((o.pattern_stamp_angle, o.marquee_width), (-180.0, ratio_top), "a ratio is cut to the Fixed Ratio top");
             assert_eq!(o.magic_wand_sample_size, d.magic_wand_sample_size, "a size the wand refuses takes the default");
             assert_eq!(o.shape_stroke, d.shape_stroke, "an invalid stroke style takes the default");
         },
@@ -2015,6 +2016,31 @@ fn preferences_steps_pages_with_prev_and_next_and_has_no_apply() {
     h.run_steps(2);
     assert_ne!(shown_page(h.state()), next, "Prev on the first page wraps to the last, not the second");
     assert_ne!(shown_page(h.state()), "general");
+}
+
+#[test]
+fn null_tool_options_still_restores_colors_and_per_tool_brushes() {
+    use crate::Tool;
+    let (mut app, store) = app_with_store();
+    app.session.tools.foreground = [0.2, 0.4, 0.6, 1.0];
+    app.session.tools.background = [0.9, 0.7, 0.3, 1.0];
+    app.ui.tool = Tool::Eraser;
+    app.session.tools.brush.size = 77.0;
+    app.ui.tool_brushes.push((Tool::Eraser, (*app.session.tools.brush).clone()));
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+
+    let saved = stored(&store);
+    assert!(saved["toolOptions"].is_null(), "toolOptions stays null: {saved}");
+
+    let restored = app_on(&store);
+    assert!(restored.session.prefs().tool_options.is_null());
+    assert_eq!(restored.session.tools.foreground, [0.2, 0.4, 0.6, 1.0]);
+    assert_eq!(restored.session.tools.background, [0.9, 0.7, 0.3, 1.0]);
+    assert!(
+        restored.ui.tool_brushes.iter().any(|(tool, brush)| *tool == Tool::Eraser && (brush.size - 77.0).abs() < f32::EPSILON),
+        "per-tool brush restores even when tool_options is null: {:?}",
+        restored.ui.tool_brushes
+    );
 }
 
 /// #18833: Memory Usage Percent keeps its label whole, on one line, after the Preferences window is made wider. The
