@@ -2018,6 +2018,31 @@ fn preferences_steps_pages_with_prev_and_next_and_has_no_apply() {
     assert_ne!(shown_page(h.state()), "general");
 }
 
+#[test]
+fn null_tool_options_still_restores_colors_and_per_tool_brushes() {
+    use crate::Tool;
+    let (mut app, store) = app_with_store();
+    app.session.tools.foreground = [0.2, 0.4, 0.6, 1.0];
+    app.session.tools.background = [0.9, 0.7, 0.3, 1.0];
+    app.ui.tool = Tool::Eraser;
+    app.session.tools.brush.size = 77.0;
+    app.ui.tool_brushes.push((Tool::Eraser, (*app.session.tools.brush).clone()));
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+
+    let saved = stored(&store);
+    assert!(saved["toolOptions"].is_null(), "toolOptions stays null: {saved}");
+
+    let restored = app_on(&store);
+    assert!(restored.session.prefs().tool_options.is_null());
+    assert_eq!(restored.session.tools.foreground, [0.2, 0.4, 0.6, 1.0]);
+    assert_eq!(restored.session.tools.background, [0.9, 0.7, 0.3, 1.0]);
+    assert!(
+        restored.ui.tool_brushes.iter().any(|(tool, brush)| *tool == Tool::Eraser && (brush.size - 77.0).abs() < f32::EPSILON),
+        "per-tool brush restores even when tool_options is null: {:?}",
+        restored.ui.tool_brushes
+    );
+}
+
 /// #18833: Memory Usage Percent keeps its label whole, on one line, after the Preferences window is made wider. The
 /// check box went into the control column of the label column without room for its label, which then broke one
 /// letter per line and was clipped to the row: only "M" showed.
