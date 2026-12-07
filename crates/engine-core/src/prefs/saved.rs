@@ -177,6 +177,18 @@ pub fn read_saved(dir: Option<&std::path::Path>) -> SavedPrefs {
     craft::settings::SettingsStore::read(&store_options(dir)).0
 }
 
+/// Takes the session's form of the preset libraries as what `store` loaded (#20819): a file an
+/// older version wrote spells out the built-in libraries, which the session leaves out. Only the
+/// store's value and merge base change; nothing is written. The file takes the new form at its
+/// next save, and as the left-out libraries are then in neither this store's base nor its value,
+/// that save leaves alone a library another instance changed meanwhile, whenever it saved.
+/// Returns whether the form differed.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn settle_loaded(store: &mut craft::settings::SettingsStore<SavedPrefs>, session: &Session) -> bool {
+    let presets = session.saved_prefs().presets;
+    store.update_loaded(|p| p.presets = presets)
+}
+
 /// A value the load reset, in the form the settings store reports it: the dotted key path as the
 /// section, the value the file held as the message.
 pub fn reset_value(bad: &InvalidPref) -> craft::settings::SectionError {
@@ -248,7 +260,11 @@ impl SavedPrefsExt for Session {
     }
 
     fn saved_prefs(&self) -> SavedPrefs {
-        SavedPrefs { prefs: self.prefs().clone(), color_settings: self.color().settings.clone(), presets: self.presets().to_json(self) }
+        // As the file holds them, without nulls (`strip_nulls`): otherwise the store, which loaded
+        // them from the file, never finds them equal and every launch rewrites the file.
+        let mut presets = self.presets().to_saved_json(self);
+        strip_nulls(&mut presets);
+        SavedPrefs { prefs: self.prefs().clone(), color_settings: self.color().settings.clone(), presets }
     }
 
     fn set_saved_prefs(&mut self, saved: SavedPrefs) -> Vec<InvalidPref> {
@@ -276,7 +292,7 @@ impl SavedPrefsExt for Session {
         photocraft_compose::psblend::set_text_gamma(self.color().settings.text_gamma());
         photocraft_compose::multichannel::set_spot_dot_gain(self.color().settings.spot_dot_gain);
         self.prefs.edit(|p| *p = prefs);
-        self.load_presets_json(presets);
+        self.load_saved_presets_json(presets);
         self.apply_prefs();
         invalid
     }
