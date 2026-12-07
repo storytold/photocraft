@@ -205,6 +205,12 @@ impl Tool {
     }
 
     fn change(&mut self, button: Button, pressed: bool) {
+        // A button released before the first position has no place to click, even if motion
+        // or another press arrives before the next frame.
+        if !pressed && self.pos.is_none() {
+            self.changes.retain(|&(b, _)| b != button);
+            return;
+        }
         // A press comes with a move, so a tap with no motion still reads the contact's pressure.
         if button == Button::Primary && pressed {
             self.moved = true;
@@ -417,6 +423,34 @@ mod tests {
         run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Down, ToolEvent::Frame]);
         run(&mut tool, &[ToolEvent::Up, ToolEvent::Frame]);
         let a = run(&mut tool, &[ToolEvent::Motion { x: 3.0, y: 4.0 }, ToolEvent::Frame]);
+        assert!(matches!(a.as_slice(), [Action::Move { .. }]), "{a:?}");
+    }
+
+    #[test]
+    fn contacts_released_before_first_motion_are_not_replayed() {
+        for starts_again in [false, true] {
+            let mut tool = pen();
+            assert!(run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Down, ToolEvent::Frame]).is_empty());
+            assert!(run(&mut tool, &[ToolEvent::Up]).is_empty());
+            if starts_again {
+                assert!(run(&mut tool, &[ToolEvent::Down, ToolEvent::Frame]).is_empty());
+            }
+            let a = run(&mut tool, &[ToolEvent::Motion { x: 3.0, y: 4.0 }, ToolEvent::Frame]);
+            if starts_again {
+                assert!(matches!(a.as_slice(), [Action::Move { .. }, Action::Button { button: Button::Primary, pressed: true }]), "{a:?}");
+            } else {
+                assert!(matches!(a.as_slice(), [Action::Move { .. }]), "{a:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn barrel_button_released_before_first_motion_is_not_replayed() {
+        let mut tool = pen();
+        assert!(
+            run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Button { code: BTN_STYLUS, pressed: true }, ToolEvent::Frame]).is_empty()
+        );
+        let a = run(&mut tool, &[ToolEvent::Button { code: BTN_STYLUS, pressed: false }, ToolEvent::Motion { x: 3.0, y: 4.0 }, ToolEvent::Frame]);
         assert!(matches!(a.as_slice(), [Action::Move { .. }]), "{a:?}");
     }
 
