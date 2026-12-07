@@ -16,7 +16,7 @@ use craft::ui::contract::{Bind, Props, Show, ShowContainer};
 use craft::ui::primitives::Checker;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, FocusTarget};
-use craft::ui::runtime::overlay::{self, OpenFilter};
+use craft::ui::runtime::overlay::{self, Rank};
 use craft::ui::style::DataColor;
 use egui::{Color32, Pos2, Rect};
 
@@ -37,6 +37,20 @@ mod hand_scroll_all_windows_tests;
 #[cfg(test)]
 pub(crate) fn free_transform_focus_trace_id() -> egui::Id {
     egui::Id::unique("trace-free-transform-focus")
+}
+
+fn overlay_blocks_transform_focus(ctx: &egui::Context) -> bool {
+    let Some(top) = overlay::top(ctx) else { return false };
+    let Some(mut root) = overlay::entry(ctx, top) else { return true };
+    while let Some(parent) = root.parent.and_then(|id| overlay::entry(ctx, id)).filter(|entry| !entry.exiting) {
+        root = parent;
+    }
+    // A plain floating task bar or panel has a focus scope, but only takes keys inside it.
+    // The stack orders families by their highest rank, so a Window/Toast-only family at
+    // the top rules out a live popup or modal above the document.
+    overlay::family(ctx, root.id)
+        .into_iter()
+        .any(|id| overlay::entry(ctx, id).is_none_or(|entry| !entry.exiting && !matches!(entry.rank, Rank::Window | Rank::Toast)))
 }
 
 impl View {
@@ -510,12 +524,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     #[cfg(test)]
     if trace_focus && app.ui.transform.as_ref().is_some_and(|transform| transform.canvas_focus_pending) {
         eprintln!(
-            "canvas={:?}, measuring={measuring}, primary={primary}, active={:?}, idx={idx}, dialog={}, popup={}, key_overlay={}, egui_focus={:?}",
+            "canvas={:?}, measuring={measuring}, primary={primary}, active={:?}, idx={idx}, dialog={}, popup={}, blocking_overlay={}, top={:?}, egui_focus={:?}",
             canvas_output.response.id,
             app.session.active_index(),
             app.dialog_open(),
             ctx.any_popup_open(),
-            overlay::any_open(ctx, OpenFilter::Keys),
+            overlay_blocks_transform_focus(ctx),
+            overlay::top(ctx).and_then(|id| overlay::entry(ctx, id)).map(|entry| (entry.id, entry.rank)),
             ctx.memory(|memory| memory.focused()),
         );
     }
@@ -525,7 +540,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         && app.ui.transform.as_ref().is_some_and(|transform| transform.canvas_focus_pending)
         && !app.dialog_open()
         && !ctx.any_popup_open()
-        && !overlay::any_open(ctx, OpenFilter::Keys)
+        && !overlay_blocks_transform_focus(ctx)
     {
         let canvas = canvas_output.response.id;
         let focused = focus::focused_rec(ctx);
@@ -533,7 +548,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         if trace_focus {
             eprintln!("canvas focus gate accepted: registered={:?}", focused.as_ref().map(|rec| (rec.stop.id, focus::takes_letters(&rec.stop.keys))));
         }
-        if focused.is_some_and(|rec| rec.stop.id != canvas && !focus::takes_letters(&rec.stop.keys)) {
+        if !ctx.text_edit_focused() && focused.is_some_and(|rec| rec.stop.id != canvas && !focus::takes_letters(&rec.stop.keys)) {
             focus::request(ctx, FocusTarget::Id(canvas));
             #[cfg(test)]
             if trace_focus {
