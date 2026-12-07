@@ -145,6 +145,41 @@ fn renaming_a_saved_path_from_or_to_layer_leaves_the_layer_symmetry_alone() {
 
     s.execute("path.set", json!({"name": "Axis", "path": {"subpaths": [{"knots": [[10, 10], [10, 200]]}]}})).unwrap();
     s.execute("paint.symmetryFromPath", json!({"name": "Axis"})).unwrap();
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
     s.execute("path.rename", json!({"name": "Axis", "to": "layer"})).unwrap();
-    assert_eq!(symmetry(&s).as_ref().and_then(PaintingSymmetry::path_source), Some("Axis"), "not turned into the layer sentinel");
+    assert!(!s.is_enabled(LAST_USED), "not turned into the active layer's path: `Axis` is gone");
+}
+
+#[test]
+fn last_used_is_a_symmetry_path_state_that_makes_its_path_active_again() {
+    let mut s = session();
+    s.execute("paint.setSymmetry", json!({"mode": "vertical", "history": true})).unwrap();
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+    let active = |s: &Session| s.active().unwrap().doc.paths.iter().any(|p| p.symmetry.as_ref().is_some_and(|sym| sym.active));
+    assert!(!active(&s));
+
+    s.execute(LAST_USED, json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.history.undo_label().as_deref(), Some(super::SYMMETRY_PATH));
+    assert!(active(&s), "the type's path is the active symmetry path again");
+    assert_eq!(symmetry(&s).as_ref().and_then(PaintingSymmetry::bound_path), Some("Vertical Symmetry 1"));
+
+    assert!(s.undo());
+    assert!(symmetry(&s).is_none() && !active(&s), "Undo turns it off again");
+    assert!(s.is_enabled(LAST_USED));
+}
+
+#[test]
+fn last_used_mirrors_across_the_path_as_it_is_now() {
+    let mut s = session();
+    s.execute("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"knots": [[100, 50], [100, 250]]}]}})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    let before = symmetry(&s).unwrap();
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+    s.execute("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"knots": [[300, 50], [300, 250]]}]}})).unwrap();
+
+    s.execute(LAST_USED, json!({})).unwrap();
+    let stroke = [StrokePoint::new(200.0, 100.0, 1.0)];
+    let mirrored = symmetry(&s).unwrap().reflected_passes(&stroke);
+    assert_ne!(mirrored, before.reflected_passes(&stroke), "across the edited path, not the axis it had");
 }
