@@ -142,6 +142,10 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let tenth = (value * 10.0).round() / 10.0;
     let value = if tenth as f32 == stored { tenth } else { value };
     let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
+    // The value the running edit started from, for an operator before grouped digits (`*1,000`): `other_mark_entry`
+    // runs outside the codec, which keeps that operand to itself. A new edit starts from the stored value.
+    let start_id = ui.id().with("feather-edit-start");
+    let start = ui.data(|data| data.get_temp::<f64>(start_id)).unwrap_or(value);
     let shown = Field::new(caption.clone())
         .side(SideLabel::new().scrub(true))
         .id_salt("feather")
@@ -152,12 +156,23 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 .step(0.1)
                 .commit_decimals(1)
                 .unit_kind(UnitKind::Pixels)
-                .codec(NumberCodec::new(reader.clone(), 1).fixed().or_parse(other_mark_entry(reader.clone(), other)))
+                .codec(NumberCodec::new(reader.clone(), 1).fixed().or_parse(other_mark_entry(reader.clone(), other, Some(start))))
                 .scrub_by_label()
                 .show(ui)
         })
         .inner;
-    let Some(shown) = shown else { return };
+    let Some(shown) = shown else {
+        ui.data_mut(|data| data.remove::<f64>(start_id));
+        return;
+    };
+    let editing = shown.edit.response.has_focus() && !shown.edit.submitted && !shown.edit.escaped && !shown.edit.text_lost_focus;
+    ui.data_mut(|data| {
+        if editing {
+            data.insert_temp(start_id, start);
+        } else {
+            data.remove::<f64>(start_id);
+        }
+    });
     // A value outside 0 to 1000 is clamped without an alert, as in the reference application (#19768).
     if let Some(next) = shown.value().copied().flatten() {
         app.ui.tool_options.feather = next as f32;
@@ -183,21 +198,22 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// What Feather reads when `reader` refuses text holding `other`, the other decimal mark, as the reference application
 /// does (#19768): marks that each sit after a digit and before exactly three digits group thousands (`1,000` in a dot
 /// region, `1.000` in a comma region); any other use makes the entry 0 (`2,5` in a dot region, `2.5` in a comma
-/// region). Text that does not read as a number either way stays refused.
-fn other_mark_entry(reader: Reader, other: char) -> impl Fn(&str) -> Option<f64> + Send + Sync + 'static {
+/// region). Text that does not read as a number either way stays refused. Spaces don't count, as the reader drops
+/// them (`1, 000` groups), and an operator acts on `start`, the value the edit started from (`*1,000`).
+fn other_mark_entry(reader: Reader, other: char, start: Option<f64>) -> impl Fn(&str) -> Option<f64> + Send + Sync + 'static {
     let grouped = reader.clone().group(other);
     move |text| {
         if !text.contains(other) {
             return None;
         }
-        let chars: Vec<char> = text.chars().collect();
+        let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
         let groups = chars.iter().enumerate().filter(|(_, c)| **c == other).all(|(at, _)| {
             let after_digit = at.checked_sub(1).and_then(|before| chars.get(before)).is_some_and(char::is_ascii_digit);
             let digits = chars.iter().skip(at.saturating_add(1)).take_while(|c| c.is_ascii_digit()).count();
             after_digit && digits == 3
         });
         if groups {
-            return grouped.read(text, None).ok();
+            return grouped.read(text, start).ok();
         }
         let decimal = reader.decimal_separator().to_string();
         reader.read(&text.replace(other, &decimal), None).is_ok().then_some(0.0)

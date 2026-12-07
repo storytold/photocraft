@@ -135,3 +135,33 @@ fn unmeasured_letters_keep_the_previous_value_and_the_alert() {
         assert!(alert.is_some_and(|message| message.contains("previous value was kept")), "{locale}: `abc` keeps its alert");
     }
 }
+
+/// Not measured in the reference application. The field drops spaces before it reads, so `1, 000` reads as `1,000`
+/// (1000 px, as on main in a dot region).
+#[test]
+fn a_space_after_the_thousands_mark_is_dropped() {
+    check(DOT, Tool::RectMarquee, "1, 000", 1000.0);
+    check(COMMA, Tool::RectMarquee, "1. 000", 1000.0);
+}
+
+/// Not measured in the reference application. Grouped digits after an operator act on the value the edit started
+/// from, as main read `*1,000` in a dot region (500 px from 0.5 px).
+#[test]
+fn an_operator_before_grouped_digits_acts_on_the_starting_value() {
+    for (locale, start, text, expected) in [(DOT, "0.5", "*1,000", 500.0), (COMMA, "0,5", "*1.000", 500.0), (DOT, "500", "/1,000", 0.5)] {
+        let (mut f, app) = rig(locale, Tool::RectMarquee);
+        type_value(&mut f, start);
+        type_value(&mut f, text);
+        assert!((feather(&app) - expected).abs() < 0.0001, "{locale}: `{text}` from {start} gave {} px, expected {expected} px", feather(&app));
+        assert!(alert(&app).is_none(), "{locale}: `{text}` raised an alert: {:?}", alert(&app));
+    }
+}
+
+/// `50 %` with a space reads as 50 px, as `50%` does. The reference application was not measured with the space; the
+/// field drops spaces before it reads units, so this pins that reading.
+#[test]
+fn a_percent_sign_after_a_space_reads_as_pixels() {
+    for locale in [DOT, COMMA] {
+        check(locale, Tool::RectMarquee, "50 %", 50.0);
+    }
+}
