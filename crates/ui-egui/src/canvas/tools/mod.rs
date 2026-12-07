@@ -33,6 +33,7 @@ use craft::ui::runtime::{keys, pointer};
 
 use super::document_display::{self, CanvasHost};
 use super::scroll_all_windows::{self, Source};
+use super::zoom_all_windows;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -777,7 +778,11 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     tools.zoom.options = navigation;
     tools.zoom.options.scrubby_zoom = app.ui.tool_options.zoom_scrubby;
     let smart = super::snap_ui::smart_guide_color(app);
-    let mut response = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| tool_host.smart_guide_color(smart).run(ui, out, selected));
+    // A Zoom tool held by its key (spring-loaded) zooms only its own view: Zoom All Windows is the selected tool's.
+    let temporary = crate::spring_tools::holds(app, tool);
+    let mut response = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
+        tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected)
+    });
     // The autoscroll moves the view the pass ended with; the caller copies the response's view into its own.
     if let (Some(scroll), Some(space)) = (response.scroll, out.space.as_ref()) {
         let size = app.session.documents().get(host.idx).map(|state| Size::new(f64::from(state.doc.size.width), f64::from(state.doc.size.height)));
@@ -843,11 +848,17 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, respon
     crate::slice_ui::drain(app, &mut tools.slice, response);
     retouch::drain(app, &mut tools.retouch, response);
     crate::perspective_crop_ui::drain(app, &mut tools.perspective, response);
-    if let Some(pan) = response.pan {
-        let host = app.session.active_index().map(CanvasHost::main);
+    if response.pan.is_some() || response.zoom_step.is_some() {
+        // Tools run on the document's own canvas, which may be a floating document window.
+        let host = app.session.active_index().map(|idx| CanvasHost::primary(app, idx));
         if let Some(host) = host {
             let source = host.window.map_or(Source::Main(host.idx), Source::Window);
-            scroll_all_windows::follow(app, source, pan);
+            if let Some(pan) = response.pan {
+                scroll_all_windows::follow(app, source, pan);
+            }
+            if let Some(step) = response.zoom_step {
+                zoom_all_windows::follow(app, source, step);
+            }
         }
     }
     // PLAN: the sheet sends `response.ignored_press` under Blur Gallery to the momentary Zoom (p01 §2.2 dialog row); the

@@ -43,7 +43,7 @@ pub fn follow(app: &mut PhotocraftApp, source: Source, pan: ViewPan) {
     if !(delta[0].is_finite() && delta[1].is_finite()) || delta == [0.0, 0.0] {
         return;
     }
-    let place = |v: &mut View| {
+    each_other_view(app, source, |_, v| {
         let c = [v.center[0] + delta[0], v.center[1] + delta[1]];
         if c[0].is_finite() && c[1].is_finite() {
             v.zoom_animating = false;
@@ -51,7 +51,20 @@ pub fn follow(app: &mut PhotocraftApp, source: Source, pan: ViewPan) {
             v.clear_pending();
             v.center = c;
         }
-    };
+    });
+}
+
+/// Calls `place` once for every shown view except the one `source` shows, with the index of the
+/// document the view shows (`None` when the window's document is not found): the main window's
+/// document or its Arrange tiles, unless Home or an open-file card hides them, and the document
+/// windows. Documents in hidden tabs are left out. Shared by Scroll All Windows and the Zoom tool's
+/// Zoom All Windows (`zoom_all_windows.rs`).
+pub(crate) fn each_other_view(app: &mut PhotocraftApp, source: Source, mut place: impl FnMut(Option<usize>, &mut View)) {
+    // The documents whose own view is the source's or has been placed: each is placed once.
+    let mut moved = Vec::new();
+    if let Source::Main(d) = source {
+        moved.push(d);
+    }
     if !main_canvas_hidden(app) {
         // The main window shows the arranged tiles, or else a docked document alone.
         let shown: Vec<usize> = match crate::canvas::arranged_cells(app, app.last_canvas_rect) {
@@ -59,10 +72,11 @@ pub fn follow(app: &mut PhotocraftApp, source: Source, pan: ViewPan) {
             None => super::tabs::main_canvas_document(app).into_iter().collect(),
         };
         for d in shown {
-            if source != Source::Main(d)
+            if !moved.contains(&d)
                 && let Some(v) = app.ui.views.get_mut(d)
             {
-                place(v);
+                moved.push(d);
+                place(Some(d), v);
             }
         }
     }
@@ -76,7 +90,6 @@ pub fn follow(app: &mut PhotocraftApp, source: Source, pan: ViewPan) {
         .iter()
         .map(|(g, _)| (g.id, g.shown.or_else(|| g.documents.first().copied()).and_then(|d| super::tabs::document_index(app, d))))
         .collect();
-    let mut moved = Vec::new();
     if let Source::Window(id) = source
         && !app.ui.window_views.contains_key(&id)
         && let Some((_, Some(doc))) = floating.iter().find(|(w, _)| *w == id)
@@ -88,11 +101,11 @@ pub fn follow(app: &mut PhotocraftApp, source: Source, pan: ViewPan) {
             continue;
         }
         if let Some(v) = app.ui.window_views.get_mut(&id) {
-            place(v);
+            place(doc, v);
         } else if let Some(doc) = doc.filter(|d| !moved.contains(d)) {
             moved.push(doc);
             if let Some(v) = app.ui.views.get_mut(doc) {
-                place(v);
+                place(Some(doc), v);
             }
         }
     }
