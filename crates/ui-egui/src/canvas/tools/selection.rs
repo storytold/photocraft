@@ -790,6 +790,11 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             }
         }
         SelectionShape::Polygon(points) => {
+            // A Polygonal Lasso outline closed on fewer than 3 vertices encloses nothing and `select.lasso` refuses
+            // it: commit nothing and report no error.
+            if tool == Tool::PolygonLasso && points.len() < 3 {
+                return;
+            }
             let points: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
             // The Patch and Content-Aware Move tools have no Feather in their options bar.
             let feather = if matches!(tool, Tool::Patch | Tool::ContentAwareMove) { 0.0 } else { feather };

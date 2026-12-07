@@ -176,6 +176,24 @@ fn two_vertices(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     assert!(h.state().canvas_tools.selection.outline_open());
 }
 
+/// A double-click on the second vertex closes a two-vertex outline: it encloses nothing, so the selection stays, no
+/// step is recorded and the status bar shows no error.
+#[test]
+fn closing_two_vertices_records_nothing_and_reports_no_error() {
+    let mut h = harness();
+    h.state_mut().run("select.rect", json!({"x": 200, "y": 150, "width": 100, "height": 100})).unwrap();
+    let before = steps(h.state());
+    click(&mut h, 50.0, 50.0, Modifiers::NONE);
+    h.run_steps(30);
+    click(&mut h, 150.0, 50.0, Modifiers::NONE);
+    click(&mut h, 150.0, 50.0, Modifiers::NONE);
+    h.run_steps(2);
+    assert!(!h.state().canvas_tools.selection.outline_open(), "the outline is closed");
+    assert_eq!(bounds(h.state()), Some(Rect::new(200, 150, 300, 250)), "the selection stays");
+    assert_eq!(steps(h.state()), before, "nothing was recorded");
+    assert!(!h.state().ui.status_error, "no error: {:?}", h.state().ui.status);
+}
+
 /// A held temporary tool (Space is the Hand, ⌘ the Move tool) doesn't change the selected tool, so
 /// the polygon being drawn stays.
 #[test]
