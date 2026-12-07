@@ -34,7 +34,7 @@ fn app(ppp: f32) -> H {
 }
 
 fn caption(h: &H) -> Pos2 {
-    h.get_by_role_and_label(Role::Label, "Angle").rect().center()
+    h.get_by_role_and_label(Role::Label, "Rotation Angle").rect().center()
 }
 
 fn hold_drag(h: &mut H, from: Pos2, dx: f32, mods: Modifiers) {
@@ -108,18 +108,21 @@ fn shift_scrubs_tenfold_and_both_signed_bounds_survive_commit() {
 }
 
 #[test]
-fn angle_body_typing_keeps_fractional_values_and_the_signed_endpoint() {
+fn angle_body_typing_rounds_degrees_and_keeps_the_signed_endpoint() {
     let mut h = app(1.0);
     let history = h.state().session.active().unwrap().history.past_len();
-    for (text, expected) in [("12.5", 12.5), ("-180", -180.0), ("180", 180.0)] {
-        h.get_by_role_and_label(Role::SpinButton, "Angle").click();
+    h.state_mut().ui.views[1].rotation = 12.5;
+    h.run_steps(4);
+    assert_eq!(angle(&h), 12.5, "displaying the angle does not quantize a fractional canvas turn");
+    for (text, expected) in [("12.5", 13.0), ("-180", -180.0), ("180", 180.0)] {
+        h.get_by_role_and_label(Role::SpinButton, "Rotation Angle").click();
         h.run_steps(2);
         h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
         h.event(Event::Text(text.to_owned()));
         h.run_steps(2);
         h.key_press(Key::Enter);
         h.run_steps(4);
-        assert_eq!(angle(&h), expected, "this change adds no whole-degree typing rule");
+        assert_eq!(angle(&h), expected, "typed values follow the official whole-degree field policy without folding -180");
     }
     assert_eq!(h.state().session.active().unwrap().history.past_len(), history);
 }

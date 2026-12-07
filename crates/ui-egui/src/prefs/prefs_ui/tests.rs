@@ -570,6 +570,29 @@ fn a_wrongly_typed_value_resets_only_itself_and_is_repaired_on_disk() {
     assert_eq!(next.session.prefs().file_handling.autosave_minutes, 5);
 }
 
+/// Another instance saves a change after this one opened a spelled-out file (#20819) with a
+/// wrongly typed value; the repair of that value saves this instance's settings, and the other
+/// instance's change survives it and comes back into the session.
+#[test]
+fn a_repair_after_launch_keeps_another_instances_change() {
+    use photocraft_engine::presets::PresetsExt;
+    let fresh = photocraft_engine::Session::new();
+    let spelled_out = fresh.presets().to_json(&fresh)["tool_presets"].clone();
+    let files = Arc::new(MemoryFiles::new());
+    let saved = json!({"fileHandling": {"recentFileCount": "ten"}, "presets": {"tool_presets": spelled_out}});
+    seed(&files, &saved, Some(<prefs::SavedPrefs as Settings>::SCHEMA_VERSION));
+    let services = services_on(&files);
+    let other = OpenOptions::new(Location::Dir(DIR.into())).debounce(Duration::ZERO).files(files.clone());
+    let mut other = SettingsStore::<prefs::SavedPrefs>::open_with(other).0;
+    other.update(|p| p.prefs.performance.history_states = 33);
+    other.flush().unwrap();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    tick(&mut app, &egui::Context::default());
+    assert_eq!(stored(&files)["performance"]["historyStates"], 33, "the repair's save keeps the other instance's change");
+    assert_eq!(stored(&files)["fileHandling"]["recentFileCount"], 20, "and repairs the bad value");
+    assert_eq!(app.session.prefs().performance.history_states, 33, "the session takes the merged change in");
+}
+
 #[test]
 fn an_old_files_shift_tool_switch_migration_is_saved_with_the_new_version() {
     // #5647: a file before version 2 loads with Use Shift Key for Tool Switch on. Saving

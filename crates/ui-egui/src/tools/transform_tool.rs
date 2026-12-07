@@ -24,6 +24,8 @@ use crate::state::{FreeTransform, MadeLayer, SessionWarp, Tool};
 
 mod begin;
 pub(crate) use begin::video_layer_to_convert;
+#[cfg(test)]
+pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 mod commit;
 mod draw;
 mod options_bar;
@@ -34,6 +36,7 @@ pub(crate) use begin::begin_content_aware;
 pub(crate) use begin::moving_layers;
 #[cfg(test)]
 pub(crate) use begin::moving_texel;
+pub(crate) use begin::show_held_notice;
 pub use begin::{
     WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_warp, enter_warp, leave_warp, warps_active_layer, warps_type,
 };
