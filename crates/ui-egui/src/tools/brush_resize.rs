@@ -46,6 +46,8 @@ pub(crate) struct PaintResize {
     /// The exact starting opacity, restored on cancel only if the drag changed it.
     start_opacity: f32,
     opacity_changed: bool,
+    /// Whether this drag has set the brush yet: a later step back to the start values then puts them back.
+    applied: bool,
 }
 
 /// Tools that have a brush the gesture can resize: every painting tool, Quick Selection and the Selection Brush.
@@ -58,9 +60,11 @@ fn applies(app: &PhotocraftApp) -> bool {
     !crate::eraser_ui::block_mode(app, app.ui.tool) && brushlike(app.ui.tool)
 }
 
-/// Whether "Vary Round Brush Hardness on HUD" is on: the vertical movement takes the hardness, else the opacity.
+/// Whether the vertical movement takes the hardness, else the opacity: "Vary Round Brush Hardness on HUD" is on and
+/// the tip is round. The Brush's sampled tip has no hardness to vary, so it takes the opacity either way (#17617).
 fn varies_hardness(app: &PhotocraftApp) -> bool {
-    app.session.prefs().tools.vary_round_brush_hardness_on_hud
+    let sampled_brush = app.ui.tool == Tool::Brush && app.session.tools.brush.tip.bitmap().is_some();
+    app.session.prefs().tools.vary_round_brush_hardness_on_hud && !sampled_brush
 }
 
 /// Whether the level row is the Color Replacement Tolerance: the tool has no opacity, and the reference's "Opacity"
@@ -83,6 +87,9 @@ fn options(app: &PhotocraftApp) -> BrushResizeOptions {
     // Preferences ▸ Cursors ▸ Brush Preview colour; red, as in Photoshop, when it is unreadable.
     let [r, g, b] =
         crate::color_picker_ui::parse_hex(&app.session.prefs().cursors.brush_preview_color).map_or([255, 0, 0], |c| c.map(|v| (v * 255.0).round() as u8));
+    // The Brush judges each movement on its own and clamps the vertical value as it goes (#17614); the other tools'
+    // drags were not measured and keep measuring from the press.
+    let options = options.step_by_axis(app.ui.tool == Tool::Brush);
     options.tint(DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, TINT_ALPHA)))
 }
 
@@ -142,6 +149,7 @@ impl PaintResize {
         self.start_tolerance = levels_tolerance(app).then_some(tolerance);
         self.start_opacity = brush.opacity;
         self.opacity_changed = false;
+        self.applied = false;
         self.hud(app, cx);
         true
     }
@@ -190,7 +198,7 @@ impl PaintResize {
                 // This tool has no opacity: the reference shows its Tolerance, including 0 and 100 % (#18053).
                 Tool::BackgroundEraser => Some(f64::from(app.ui.tool_options.bg_tolerance)),
                 Tool::ArtHistoryBrush => Some(stored_opacity),
-                // A sampled tip's readout is #17617's, so only the round tip gets the row (#16792, #17736).
+                // Only the round tip gets the row (#16792, #17736): a sampled Brush tip has no Hardness row (#17617).
                 Tool::Brush | Tool::MixerBrush => brush.tip.bitmap().is_none().then_some(stored_opacity),
                 _ => None,
             };
@@ -223,9 +231,14 @@ impl PaintResize {
     fn apply(&mut self, app: &mut PhotocraftApp, step: Option<ResizeStep>) {
         let Some(step) = step else { return };
         let cancel = step.phase == GesturePhase::Cancel;
-        if !step.changed && !cancel {
+        // A step back to the start values (`changed` false) puts them back as a cancel does, once the drag has set
+        // anything (#17614: a drag back to the press point returns to the start); before that it has nothing to set.
+        let back = !step.changed && !cancel;
+        if back && !self.applied {
             return;
         }
+        self.applied = true;
+        let restore = cancel || back;
         let vary = varies_hardness(app);
         let tolerance = !vary && self.start_tolerance.is_some();
         let size = step.dimensions.diameter.round() as f32;
@@ -238,12 +251,12 @@ impl PaintResize {
             after.hardness = level;
         } else if tolerance {
             // A cancel puts back the exact Tolerance, which the start level rounded to a whole percent.
-            let start = self.start_tolerance.filter(|_| cancel);
+            let start = self.start_tolerance.filter(|_| restore);
             app.ui.tool_options.cr_tolerance = start.unwrap_or(level * 100.0);
-        } else if !cancel && !app.session.prefs().tools.disable_brush_opacity_on_hud {
+        } else if !restore && !app.session.prefs().tools.disable_brush_opacity_on_hud {
             after.opacity = level;
         }
-        if cancel && self.opacity_changed {
+        if restore && self.opacity_changed {
             after.opacity = self.start_opacity;
         }
         // #17618: the HUD opacity drag can reach 0 % while `tools.setBrush` keeps its 1 % floor for
@@ -314,3 +327,11 @@ mod brush_resize_opacity_zero_tests;
 #[cfg(test)]
 #[path = "eraser_block_mode_resize_tests.rs"]
 mod eraser_block_mode_resize_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_axis_tests.rs"]
+mod brush_resize_axis_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_sampled_tip_tests.rs"]
+mod brush_resize_sampled_tip_tests;
