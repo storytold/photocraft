@@ -190,6 +190,25 @@ fn a_planted_link_is_replaced_not_followed() {
     assert_eq!(image(link.to_str().unwrap()).0, 40);
 }
 
+/// A link planted at the file name derived from the document's name (no artboards, `dir` given) is
+/// replaced, never written through.
+#[cfg(unix)]
+#[test]
+fn a_planted_link_at_a_derived_name_is_replaced_not_followed() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "name": "photo"})).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim.png");
+    std::fs::write(&victim, b"victim").unwrap();
+    let link = tmp.path().join("photo.png");
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+    s.execute("file.export.quickExport", json!({"dir": tmp.path().to_str().unwrap()})).unwrap();
+    assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
+    assert!(!link.symlink_metadata().unwrap().file_type().is_symlink());
+    assert_eq!(image(link.to_str().unwrap()).0, 8);
+}
+
 /// The byte total counts every file, WebP included.
 #[test]
 fn webp_boards_count_in_the_byte_total() {

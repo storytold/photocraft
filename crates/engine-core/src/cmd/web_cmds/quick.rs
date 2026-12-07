@@ -124,6 +124,8 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     if d.doc.has_artboards() {
         return quick_export_artboards(s, path, dir, fmt);
     }
+    // A name Quick Export derived (from `dir` or the document's location) isn't one the user typed.
+    let derived = path.is_none();
     let path = match (path, dir) {
         (Some(v), _) => v,
         (None, Some(dir)) => {
@@ -147,6 +149,10 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let fmt = format_of(&path, fmt, cmd)?;
     let doc = d.doc.clone();
+    // A link planted at a derived name is replaced, never written through, as for a board's file.
+    if derived {
+        remove_link(&path)?;
+    }
     let r = write_quick(s, &doc, &fmt, &path)?;
     crate::automate_cmds::fire_event(s, "export");
     Ok(r)
