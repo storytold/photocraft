@@ -366,6 +366,9 @@ struct Preflight<'a, 'x> {
     rotate_view_stand_in: bool,
     /// Perspective Crop with nothing pending gives a primary ⌘ press to Move; with ⌥ as well it still draws its box.
     perspective_stand_in: bool,
+    /// The selected tool's own family tool takes the press: no dialog pick, open Free Transform or symmetry session
+    /// stands in for it, so a press is a stroke attempt of the selected tool.
+    own_tool: bool,
 }
 
 impl CanvasTool for Preflight<'_, '_> {
@@ -509,7 +512,7 @@ impl Preflight<'_, '_> {
                 || crate::rasterize_prompt::intercept(app, tool, at[0], at[1], pressure)
                 || refuse_group(app, tool)
                 || crate::retouch_ui::clone_stamp_without_source(app, tool)
-                || crate::symmetry_ui::unsupported_tool_alert(app, tool, mods)
+                || (self.own_tool && crate::symmetry_ui::unsupported_tool_alert(app, tool, mods))
         })
     }
 }
@@ -703,6 +706,7 @@ fn with_rig<R>(
             alt_stand_in,
             rotate_view_stand_in,
             perspective_stand_in,
+            own_tool: !dialog_picked && !transform_picked && !symmetry_picked,
         };
         let mut tool_host = ToolHost::new().momentary(momentary);
         if let Some(mover) = command_t.as_mut() {
