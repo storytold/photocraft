@@ -63,7 +63,8 @@ pub fn overlay_centres_on_corner(frame: Rect) -> bool {
 /// is every overlay on a frame with an odd width or height ([`overlay_centres_on_corner`]).
 pub fn overlay_gradient_layout(style: GradientStyle, angle: f32, scale: f32, offset: (f32, f32), frame: Rect) -> (f32, f32, (f32, f32)) {
     let shared = gradient_layout(style, angle, scale, offset, frame);
-    if style != GradientStyle::Linear || scale == 1.0 || !scale.is_finite() || !overlay_centres_on_corner(frame) {
+    // Shape Burst reads as Linear outside a stroke, so its overlay is laid out as one.
+    if !matches!(style, GradientStyle::Linear | GradientStyle::ShapeBurst) || scale == 1.0 || !scale.is_finite() || !overlay_centres_on_corner(frame) {
         return shared;
     }
     let Some(g) = Grid::new(style, angle, offset, frame) else { return shared };

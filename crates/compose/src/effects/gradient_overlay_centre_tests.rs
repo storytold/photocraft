@@ -175,6 +175,22 @@ fn scaled_reflected_overlay_keeps_todays_layout() {
     }
 }
 
+/// A Shape Burst overlay reads as Linear (it follows an outline only in a stroke), so a scaled one
+/// is laid out as the scaled Linear overlay.
+#[test]
+fn scaled_shape_burst_overlay_is_laid_out_as_linear() {
+    let frame = Rect::new(100, 75, 300, 225);
+    for scale in [0.1, 0.5, 1.0, 1.5] {
+        for angle in [90.0, 30.0, -45.0] {
+            assert_eq!(
+                crate::fill_layout::overlay_gradient_layout(GradientStyle::ShapeBurst, angle, scale, (0.0, 0.0), frame),
+                crate::fill_layout::overlay_gradient_layout(GradientStyle::Linear, angle, scale, (0.0, 0.0), frame),
+                "scale {scale} angle {angle}"
+            );
+        }
+    }
+}
+
 /// Gradient fills and gradient strokes share `gradient_t` and keep sampling the pixel centre: a
 /// Radial one stays symmetric about the frame's centre line.
 #[test]
