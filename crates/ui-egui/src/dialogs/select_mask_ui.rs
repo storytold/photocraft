@@ -23,7 +23,7 @@ use craft::imaging::ui::select_mask::{
 };
 use craft::imaging::ui::wide_angle::PreviewDone;
 use craft::ui::canvas::RasterSource;
-use craft::ui::dialog::{DialogId, HostedWorkspace};
+use craft::ui::dialog::{DialogId, DialogResult, HostedWorkspace};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::pending::Job as PendingJob;
 use photocraft_doc::{Document, LayerId};
@@ -156,6 +156,8 @@ pub(crate) struct PcSelectMaskSource {
     display: Option<Arc<photocraft_engine::display_color::CanvasDisplay>>,
     image: Arc<SharedPicture>,
     shared: Arc<Shared>,
+    /// A held OK ran `select.refineEdge` ([`run_held_ok`]), so the result the workspace closes with is not run again.
+    held_ok_ran: AtomicBool,
 }
 
 impl PcSelectMaskSource {
@@ -179,7 +181,7 @@ impl PcSelectMaskSource {
             error: Mutex::new(None),
             last_request: Mutex::new(None),
         });
-        PcSelectMaskSource { doc, revision, layer, target_mask, k, display, image, shared }
+        PcSelectMaskSource { doc, revision, layer, target_mask, k, display, image, shared, held_ok_ran: AtomicBool::new(false) }
     }
 
     /// The source over the active document as it is now.
@@ -357,8 +359,23 @@ pub(crate) fn stale(app: &PhotocraftApp) -> Option<&'static str> {
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(id) = app.select_mask_target.as_ref().map(|t| t.0) else { return };
     if !app.framework.dialogs.is_open::<Hosted>() {
-        // Finished: OK ran its command when it was held, so the result carries nothing more to do.
-        let _ = app.framework.dialogs.take::<Hosted>();
+        // Finished. A held OK already ran its command; the workspace's own OK button closes it without holding, so
+        // its result runs the command here (#21541).
+        let result = app.framework.dialogs.take::<Hosted>();
+        let ran = source(app).is_some_and(|s| s.held_ok_ran.load(Ordering::Acquire));
+        if let Some(DialogResult::Ok(done)) = result
+            && !ran
+        {
+            match stale(app) {
+                Some(why) => {
+                    app.ui.status = why.into();
+                    app.ui.status_error = true;
+                }
+                None => {
+                    let _ = run_ok(app, &done.command);
+                }
+            }
+        }
         app.select_mask_target = None;
         return;
     }
@@ -406,15 +423,26 @@ fn follow_revision(app: &mut PhotocraftApp, id: DialogId) {
 /// is lost.
 fn run_held_ok(app: &mut PhotocraftApp, id: DialogId) {
     let Some(done) = app.framework.dialogs.get_mut_by_id::<Hosted>(id).and_then(Hosted::take_ok) else { return };
-    let target_mask = source(app).is_some_and(|s| s.target_mask);
-    let answer = app.run(CMD, command_params(&done.command, target_mask));
-    if let Err(e) = &answer {
-        app.ui.status = e.clone();
-        app.ui.status_error = true;
+    let answer = run_ok(app, &done.command);
+    if answer.is_ok()
+        && let Some(s) = source(app)
+    {
+        s.held_ok_ran.store(true, Ordering::Release);
     }
     if let Some(hosted) = app.framework.dialogs.get_mut_by_id::<Hosted>(id) {
         hosted.answer_ok(answer.map(|_| ()).map_err(Into::into));
     }
+}
+
+/// Runs `select.refineEdge` for OK's `command`; a failure goes to the status bar.
+fn run_ok(app: &mut PhotocraftApp, command: &SelectMaskCommand) -> Result<Value, String> {
+    let target_mask = source(app).is_some_and(|s| s.target_mask);
+    let answer = app.run(CMD, command_params(command, target_mask));
+    if let Err(e) = &answer {
+        app.ui.status = e.clone();
+        app.ui.status_error = true;
+    }
+    answer
 }
 
 /// `e` (document coordinates) on the copy reduced by `k`: points, sizes and rectangles scale by
