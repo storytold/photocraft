@@ -289,7 +289,10 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
     }
     if let Some(c) = choices(path) {
         let s = v.as_str().ok_or_else(|| format!("`{path}` must be one of {}", c.join("|")))?;
-        if !c.contains(&s) {
+        // #18995: the page stores a path colour no entry names as `custom`, so prefs.set has to take the value
+        // the app itself saved. The dropdown keeps listing `PathOptionsColor::listed()`, the measured ten.
+        let stored_only = path == "guidesGridAndSlices.pathOptionsColor" && s == PathOptionsColor::Custom.name();
+        if !c.contains(&s) && !stored_only {
             return Err(format!("`{path}` must be one of {} (got `{s}`)", c.join("|")));
         }
     }

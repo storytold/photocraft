@@ -168,6 +168,22 @@ fn a_gear_colour_no_entry_has_survives_the_page_until_an_entry_is_picked() {
 }
 
 #[test]
+fn the_stored_custom_colour_round_trips_through_prefs_set() {
+    let mut h = window();
+    // A gear colour no Path Options entry has: the sync stores it on the page as `custom`.
+    h.state_mut().ui.tool_options.path_options.color = Some([0x12, 0x34, 0x56]);
+    h.run_steps(6);
+    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_color, PathOptionsColor::Custom);
+    // Feed the page's own saved value back through the command: what the app writes, prefs.set must take.
+    let stored = h.state_mut().run("prefs.get", json!({"path": "guidesGridAndSlices.pathOptionsColor"})).unwrap();
+    assert_eq!(stored, json!("custom"));
+    h.state_mut().run("prefs.set", json!({"path": "guidesGridAndSlices.pathOptionsColor", "value": stored.clone()})).unwrap();
+    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_color, PathOptionsColor::Custom, "the value sticks");
+    // The measured dropdown still offers no Custom entry.
+    assert_eq!(options(&mut h, PATH), ["Default", "Light Blue", "Light Red", "Green", "Medium Blue", "Yellow", "Magenta", "Cyan", "Light Gray", "Black"]);
+}
+
+#[test]
 fn prefs_set_takes_the_three_keys_and_refuses_what_the_page_cannot_hold() {
     let mut session = photocraft_engine::Session::new();
     let values = json!({"values": {
@@ -183,7 +199,6 @@ fn prefs_set_takes_the_three_keys_and_refuses_what_the_page_cannot_hold() {
     let (lo, hi) = PathOptionsSettings::THICKNESS_RANGE.into_inner();
     assert_eq!(photocraft_engine::prefs::range("guidesGridAndSlices.pathOptionsWidth"), Some((f64::from(lo), f64::from(hi))));
     for (key, value) in [
-        ("pathOptionsColor", json!("custom")),
         ("pathOptionsColor", json!("purple")),
         ("pathOptionsWidth", json!(f64::from(hi) + 1.0)),
         ("pathOptionsWidth", json!(f64::from(lo) / 2.0)),
