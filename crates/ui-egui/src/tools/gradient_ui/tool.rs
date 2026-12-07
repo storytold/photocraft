@@ -143,7 +143,11 @@ impl CanvasTool for StopSampler<'_> {
         self.scope.with_app(|app| {
             // Do not reinterpret a saved stop index after a layer, document or ramp change during the gesture.
             let valid = super::live_overlay::sample_target(app).is_some_and(|current| {
-                current.document == target.document && current.layer == target.layer && current.fill == target.fill && current.index == target.index
+                current.document == target.document
+                    && current.layer == target.layer
+                    && current.layer_changes == target.layer_changes
+                    && current.fill == target.fill
+                    && current.index == target.index
             });
             if !valid {
                 return;

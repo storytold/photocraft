@@ -219,6 +219,29 @@ fn switching_document_during_sampling_cannot_edit_either_fill() {
 }
 
 #[test]
+fn switching_away_and_back_during_sampling_cancels_without_a_history_edit() {
+    let mut app = setup(true);
+    let gradient = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let other = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.select", json!({"layer": gradient.0})).unwrap();
+    frame(&mut app);
+    let (before, old, fg) = (past(&app), get(&mut app), app.session.tools.foreground);
+    let label = app.session.active().unwrap().history.undo_label().map(str::to_owned);
+    assert_ne!(stop_rgb(&app), expected(&mut app, PICK), "a sample would change the stop");
+    press(&mut app, STOP, ALT);
+    let changes = app.session.active_layer_changes();
+    app.run("layer.select", json!({"layer": other.0})).unwrap();
+    app.run("layer.select", json!({"layer": gradient.0})).unwrap();
+    assert_ne!(app.session.active_layer_changes(), changes, "the real selection commands record a round trip");
+    release(&mut app, PICK, ALT);
+    assert_eq!(get(&mut app), old);
+    assert_eq!(past(&app), before);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), label.as_deref());
+    assert_eq!(app.session.tools.foreground, fg);
+}
+
+#[test]
 fn no_fill_layer_keeps_the_foreground_eyedropper() {
     for classic in [false, true] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

@@ -29,6 +29,8 @@ struct Selection {
 pub(super) struct SampleTarget {
     pub document: u64,
     pub layer: LayerId,
+    /// Invalidates a gesture even when layer selection returns to the same layer before release.
+    pub layer_changes: u64,
     pub fill: Fill,
     pub index: usize,
 }
@@ -51,7 +53,7 @@ pub(super) fn sample_target(app: &PhotocraftApp) -> Option<SampleTarget> {
     }
     let StopRef::Color(index) = selected.stop? else { return None };
     stops::of_fill(fill).color.get(index)?;
-    Some(SampleTarget { document, layer: layer.id, fill: fill.clone(), index })
+    Some(SampleTarget { document, layer: layer.id, layer_changes: app.session.active_layer_changes(), fill: fill.clone(), index })
 }
 
 /// Keep the selected stop after this gesture's own colour command, without accepting unrelated fill changes.
