@@ -198,6 +198,7 @@ impl PaintResize {
     /// other cancel) puts back the values the resize started from. The drag already wrote each step
     /// into the brush, so Escape only drops the gesture.
     pub(crate) fn cancel(&mut self, app: &mut PhotocraftApp, reason: CancelReason) {
+        self.last = None;
         let step = self.resize.cancel();
         if reason == CancelReason::Escape {
             return;
