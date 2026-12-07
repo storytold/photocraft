@@ -56,20 +56,40 @@ pub fn load(app: &mut PhotocraftApp) {
     }
 }
 
-/// Takes the store's values into the session and reports what its load found: a damaged file
-/// moved aside on the status line; the values reset to defaults, from either source, come back.
+/// Takes the store's values into the session and reports damage or a file too large to load.
+/// Returns the values reset to defaults, from either source.
 #[cfg(not(target_arch = "wasm32"))]
 fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
     let Some((store, report)) = app.services.settings.as_mut() else { return Vec::new() };
     let saved = store.get().clone();
     let mut reset = report.section_errors.clone();
     let moved = report.broken_moved_to.clone();
+    let oversized = matches!(
+        report.read_only.as_ref(),
+        Some(craft::settings::ReadOnlyReason::Unreadable(error)) if error.kind() == std::io::ErrorKind::FileTooLarge
+    );
     reset.extend(app.session.set_saved_prefs(saved).iter().map(prefs::reset_value));
     photocraft_engine::prefs::settle_loaded(store, &app.session);
     if let Some(moved) = moved {
         let template = "Preferences were reset: {error}";
         let error = format!("the settings file was damaged and was kept as {}", moved.display());
         app.ui.status = crate::i18n::fmt(tl!(template), &[("error", &error)]);
+    }
+    if oversized {
+        let id = crate::notices::post(
+            app,
+            "Preferences file is too large",
+            vec![
+                "PhotoCraft is using default settings. Saving preferences and presets is disabled for this session.".into(),
+                "Quit PhotoCraft and move config.toml out of the settings folder, keeping it as a backup. Reopen PhotoCraft to start with a fresh settings file."
+                    .into(),
+            ],
+            crate::notices::Tone::Bad,
+            None,
+        );
+        if let Some(notice) = app.ui.notices.iter_mut().find(|notice| notice.id == id) {
+            notice.sticky = true;
+        }
     }
     reset
 }

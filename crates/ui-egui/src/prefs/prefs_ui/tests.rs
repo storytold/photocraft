@@ -537,6 +537,40 @@ fn appearance_size_row_keeps_comfortable_and_shares_it_with_the_suite() {
 
 // --- the settings store -------------------------------------------------------------------------------------------
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn oversized_settings_warn_at_startup_and_preserve_the_file() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use std::io::Read as _;
+
+    let folder = tempfile::tempdir().unwrap();
+    let settings_dir = folder.path().to_path_buf();
+    let path = settings_dir.join("config.toml");
+    let length = craft::settings::store::MAX_CONFIG_BYTES + 1;
+    std::fs::write(&path, b"original").unwrap();
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(length).unwrap();
+
+    let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let options = OpenOptions::new(Location::Dir(settings_dir));
+        let services = crate::Services { settings: Some(SettingsStore::<prefs::SavedPrefs>::open_with(options)), ..Default::default() };
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services)
+    });
+    harness.run_steps(4);
+    let alert = harness
+        .query_all_by_role(egui::accesskit::Role::Status)
+        .find(|node| node.accesskit_node().label().is_some_and(|label| label.contains("Preferences file is too large")))
+        .expect("the read-only settings warning is announced at launch");
+    assert_eq!(alert.accesskit_node().live(), egui::accesskit::Live::Assertive);
+    assert!(alert.accesskit_node().label().unwrap().contains("Saving preferences and presets is disabled"));
+
+    let mut file = std::fs::File::open(path).unwrap();
+    assert_eq!(file.metadata().unwrap().len(), length);
+    let mut prefix = [0; 8];
+    file.read_exact(&mut prefix).unwrap();
+    assert_eq!(&prefix, b"original");
+}
+
 #[test]
 fn a_wrongly_typed_value_resets_only_itself_and_is_repaired_on_disk() {
     // #6611: one bad value used to reset every preference, on every launch.
