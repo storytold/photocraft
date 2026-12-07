@@ -7,6 +7,7 @@ use craft::behavior::CanvasView;
 use craft::ui::canvas::AppPaint;
 
 use super::display::{LiveProposal, hdr_preview, sync_display_lut};
+use super::document_display::CanvasHost;
 use super::filter_preview::{ensure_adjust_proxy, ensure_filter_preview, ensure_proxy_preview, filter_preview_display_doc};
 use super::textures::{ensure_gpu, preview_bounds, redraw_focus};
 use super::{Document, PhotocraftApp, viewport_pages};
@@ -16,10 +17,13 @@ use photocraft_geom::Rect as DRect;
 #[cfg(test)]
 mod tests;
 
-/// What [`gpu_picture`] chooses from: document `idx` as a canvas shows it.
+/// What [`gpu_picture`] chooses from: document `host.idx` as the canvas `host` shows it.
 pub(crate) struct GpuRequest<'a> {
     pub ctx: &'a egui::Context,
-    pub idx: usize,
+    /// The canvas: its id keys the GPU view and the viewport pages it wants, so two canvases of one document in one
+    /// viewport (two panes of its views, #16893, or a floating window on the fallback layer beside the main canvas)
+    /// keep a view each.
+    pub host: CanvasHost,
     pub doc: &'a Arc<Document>,
     /// The display the canvas is on (`None`: the main window's).
     pub output: Option<u32>,
@@ -61,11 +65,17 @@ pub(crate) struct GpuPicture {
     bounds: DRect,
 }
 
-/// The GPU canvas's picture of document `req.idx`, after bringing its texture up to date this pass: a live preview
+/// The GPU canvas's view key for `what` (a live preview, viewport pages or the texture set) drawn on the canvas `host`:
+/// one per canvas, so two canvases of one document never share a camera, wherever they draw.
+fn view_key(what: &'static str, host: CanvasHost) -> u64 {
+    egui::Id::unique((what, host.canvas_id())).value()
+}
+
+/// The GPU canvas's picture of document `req.host.idx`, after bringing its texture up to date this pass: a live preview
 /// when one is shown, else the viewport pages when the document's texture set does not fit, else its texture set.
 /// `None` when the GPU canvas cannot show it (no GPU canvas, a device fault), and the CPU canvas draws it.
 pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Option<GpuPicture> {
-    let (ctx, idx, doc, output) = (req.ctx, req.idx, req.doc, req.output);
+    let (ctx, idx, doc, output) = (req.ctx, req.host.idx, req.doc, req.output);
     let doc_size = [doc.size.width, doc.size.height];
     let base = |doc_key: u64, size: [u32; 2], view_key: u64, display: u8, hdr: Option<[f32; 2]>| ViewParams {
         doc: doc_key,
@@ -90,23 +100,23 @@ pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Opti
         let reduced = [doc.size.width.div_ceil(k), doc.size.height.div_ceil(k)];
         let shown = filter_preview_display_doc(app, doc, key);
         let display = sync_display_lut(app, &shown, key, output);
-        let view_key = egui::Id::unique(("pc-canvas-proxy", ctx.viewport_id(), idx)).value();
+        let view_key = view_key("pc-canvas-proxy", req.host);
         let params = base(key, preview_size, view_key, display, hdr_preview(app, doc));
         let growth = [(preview_size[0] as f32 - reduced[0] as f32) / 2.0, (preview_size[1] as f32 - reduced[1] as f32) / 2.0];
         let bounds = preview_bounds(doc.size, photocraft_geom::Size::new(preview_size[0], preview_size[1]), k);
         return Some(GpuPicture { params, shows: Shows::Preview, k, growth, bounds });
     }
     let plain = |params: ViewParams, shows: Shows| GpuPicture { params, shows, k: 1, growth: [0.0, 0.0], bounds: doc.bounds() };
-    if viewport_pages::show(app, ctx, idx, req.view, req.zoom, req.live) {
+    if viewport_pages::show(app, ctx, idx, req.host.canvas_id().value(), req.view, req.zoom, req.live) {
         app.perf.gpu = true;
         let key = viewport_pages::stream_key(doc.id.0);
-        let view_key = egui::Id::unique(("pc-canvas-pages", ctx.viewport_id(), doc.id.0)).value();
+        let view_key = view_key("pc-canvas-pages", req.host);
         let display = sync_display_lut(app, doc, key, output);
         return Some(plain(base(key, doc_size, view_key, display, hdr_preview(app, doc)), Shows::Pages));
     }
     if ensure_gpu(app, ctx, idx, redraw_focus(req.target, req.view), req.live) {
         app.perf.gpu = true;
-        let view_key = egui::Id::unique(("pc-canvas", ctx.viewport_id(), idx)).value();
+        let view_key = view_key("pc-canvas", req.host);
         let display = sync_display_lut(app, doc, doc.id.0, output);
         return Some(plain(base(doc.id.0, doc_size, view_key, display, hdr_preview(app, doc)), Shows::Document));
     }
