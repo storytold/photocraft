@@ -203,7 +203,7 @@ fn escape_commits_with_the_live_strokes_seed_like_a_release() {
         let mut app = app();
         app.run(
             "tools.setBrush",
-            json!({"brush": {"size": 30.0, "hardness": 0.3, "opacity": 1.0, "scattering": {"enabled": true}, "smoothing": {"amount": 0.0}}}),
+            json!({"brush": {"size": 30.0, "hardness": 0.3, "opacity": 1.0, "scattering": {"enabled": true, "scatter": {"jitter": 1.0}}, "smoothing": {"amount": 0.0}}}),
         )
         .unwrap();
         press(&mut app, [30.0, 70.0], NONE);

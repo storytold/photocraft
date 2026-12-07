@@ -168,6 +168,15 @@ impl PaintResize {
         self.apply(app, step);
     }
 
+    /// Every pass of a running resize: letting go of the chord ends it even with the pointer still. Before the press
+    /// leaves the click distance the host hands the tool pointer moves only, so a modifier change alone reaches no
+    /// `drag` (#17616).
+    pub(crate) fn each_pass(&mut self, app: &mut PhotocraftApp, cx: &mut ToolContext<'_>) {
+        if self.resize.active() && !self.chord_held(cx.mods) {
+            self.end_at_last(app, cx);
+        }
+    }
+
     /// The pointer moved during a resize. Applies only the movement this call carries: a pass without pointer input
     /// does not call it, so a second pass in a frame sets nothing again.
     pub(crate) fn drag(&mut self, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {

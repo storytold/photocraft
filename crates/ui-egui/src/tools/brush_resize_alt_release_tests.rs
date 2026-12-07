@@ -161,3 +161,33 @@ fn letting_go_of_alt_without_moving_ends_the_resize() {
     assert!(!painted_since(&a, journal), "no stroke");
     assert!(!a.brush_resize.active(), "the resize ended");
 }
+
+/// Letting go of Alt before the pointer has moved at all ends the resize too: the change of the modifiers is the only
+/// input (a key, no pointer event), and pressing Alt again and dragging then changes nothing.
+#[test]
+fn letting_go_of_alt_before_any_move_ends_the_resize() {
+    let mut a = app();
+    let start = hardness(&a);
+    let (steps, journal) = (history(&a), a.session.journal.len());
+    testing::shown(&mut a);
+    let host = WindowHost::of(&testing::ctx(&a));
+    let points: Vec<_> = (0..=4).map(|k| testing::to_screen(&a, [200.0, 100.0 + 25.0 * f64::from(k)])).collect();
+    host.inject_click(egui::ViewportId::ROOT, points[0], PointerButton::Secondary, 1, mods_of(ALT), true);
+    settle(&mut a, &host);
+    assert!(a.brush_resize.active(), "the press starts the resize");
+    // Alt comes up and goes down again with no pointer event: an unbound key carries the modifier change.
+    host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::F19, mods_of(NONE), false);
+    settle(&mut a, &host);
+    assert!(!a.brush_resize.active(), "the resize ends as Alt comes up");
+    host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::F19, mods_of(ALT), true);
+    settle(&mut a, &host);
+    for p in &points[1..=4] {
+        host.inject_move(egui::ViewportId::ROOT, *p, mods_of(ALT), 0.0);
+        settle(&mut a, &host);
+    }
+    host.inject_release(egui::ViewportId::ROOT, Some(points[4]), Released::Button(PointerButton::Secondary));
+    settle(&mut a, &host);
+    assert!((hardness(&a) - start).abs() < 1e-6, "the drag after Alt came back changes nothing: {} vs {start}", hardness(&a));
+    assert_eq!(history(&a), steps, "no History state");
+    assert!(!painted_since(&a, journal), "no stroke");
+}
