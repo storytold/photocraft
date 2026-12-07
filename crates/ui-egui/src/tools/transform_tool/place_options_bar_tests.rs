@@ -77,7 +77,8 @@ fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
 /// What the bar shows, as the accessibility tree reads it.
 #[derive(Debug, PartialEq)]
 struct Bar {
-    skew: bool,
+    skew_h: bool,
+    skew_v: bool,
     interpolation: bool,
     /// `Some(enabled)` when the Anti-alias checkbox is there.
     anti_alias: Option<bool>,
@@ -88,7 +89,8 @@ struct Bar {
 fn bar(h: &Harness<'static, Box<PhotocraftApp>>) -> Bar {
     let anti_alias = h.query_by_role_and_label(Role::CheckBox, ANTI_ALIAS);
     Bar {
-        skew: h.query_by_label(SKEW_H).is_some() && h.query_by_label(SKEW_V).is_some(),
+        skew_h: h.query_by_label(SKEW_H).is_some(),
+        skew_v: h.query_by_label(SKEW_V).is_some(),
         interpolation: h.query_by_label(INTERPOLATION).is_some(),
         anti_alias: anti_alias.as_ref().map(|n| !n.accesskit_node().is_disabled()),
         anti_alias_checked: anti_alias.is_some_and(|n| n.accesskit_node().toggled() == Some(Toggled::True)),
@@ -96,7 +98,7 @@ fn bar(h: &Harness<'static, Box<PhotocraftApp>>) -> Bar {
     }
 }
 
-const FREE_TRANSFORM: Bar = Bar { skew: true, interpolation: true, anti_alias: None, anti_alias_checked: false, show_reference: false };
+const FREE_TRANSFORM: Bar = Bar { skew_h: true, skew_v: true, interpolation: true, anti_alias: None, anti_alias_checked: false, show_reference: false };
 
 /// The place bar: reference point on, Anti-alias in place of skew and Interpolation; greyed for a
 /// raster source, live and checked for a PDF (embedded or linked).
@@ -108,7 +110,11 @@ fn placing_shows_the_place_bar() {
         begin_placed(&mut app, &ctx).unwrap();
         assert!(app.ui.transform.as_ref().unwrap().session.reference_point(), "{source:?}: the session shows the reference point");
         let h = harness(app);
-        assert_eq!(bar(&h), Bar { skew: false, interpolation: false, anti_alias: Some(live), anti_alias_checked: true, show_reference: true }, "{source:?}");
+        assert_eq!(
+            bar(&h),
+            Bar { skew_h: false, skew_v: false, interpolation: false, anti_alias: Some(live), anti_alias_checked: true, show_reference: true },
+            "{source:?}"
+        );
     }
 }
 
