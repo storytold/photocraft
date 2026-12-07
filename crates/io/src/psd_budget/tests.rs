@@ -93,12 +93,13 @@ fn one_layer(w: u32, h: u32, compression: Compression) -> PsdMemoryEstimate {
 }
 
 /// The workspace `estimate` should charge an 8-bit RGBA layer: one band of `band_height` rows
-/// (planes + interleave + float pixels), the inflate scratch, `zip_planes` whole planes and the
-/// RLE row indexes.
+/// (planes + interleave + float pixels), the inflate scratch of its `zip_planes` ZIP channels,
+/// their whole planes and the RLE row indexes.
 fn expected_layer_workspace(w: u64, h: u64, zip_planes: u64) -> u64 {
     let rows = (crate::psd_import::band_height((w * 4) as usize) as u64).min(h);
     let plane = w * h;
-    w * rows * 4 * 7 + inflate_scratch(plane, 4).unwrap() + zip_planes * plane + (h + 1) * 4 * 8
+    let scratch = if zip_planes == 0 { 0 } else { inflate_scratch(plane, zip_planes).unwrap() };
+    w * rows * 4 * 7 + scratch + zip_planes * plane + (h + 1) * 4 * 8
 }
 
 #[test]
@@ -143,10 +144,11 @@ fn a_zip_mask_pays_for_its_whole_plane() {
         }
         super::estimate(&file).unwrap().workspace_bytes
     };
-    // One tile row of planes + interleave + float pixels, plus the inflate scratch.
-    let band = 4000 * TILE_SIZE as u64 * 7 + inflate_scratch(4000 * 4000, 1).unwrap();
-    assert_eq!(mask(Compression::Rle), band);
-    assert_eq!(mask(Compression::Zip), band + 4000 * 4000);
+    // One tile row of planes + interleave + float pixels; an RLE mask adds its row index, a ZIP
+    // one its whole plane and the inflate scratch.
+    let band = 4000 * TILE_SIZE as u64 * 7;
+    assert_eq!(mask(Compression::Rle), band + 4001 * 8);
+    assert_eq!(mask(Compression::Zip), band + 4000 * 4000 + inflate_scratch(4000 * 4000, 1).unwrap());
 }
 
 #[test]
