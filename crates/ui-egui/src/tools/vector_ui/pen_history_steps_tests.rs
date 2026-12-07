@@ -403,3 +403,80 @@ fn the_options_bar_row_follows_each_path_ingredient_on_its_own() {
     h.run();
     assert_eq!(enabled(&h), [true, true], "the path being drawn is the one the row works from");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Edits of the path being drawn, each a step of its own (not measured in the reference): ⌘Z takes back exactly that
+// edit, and the path and the draft stay the same.
+
+fn cmd_z(app: &mut PhotocraftApp) {
+    testing::key(app, Key::Z, Modifiers::COMMAND);
+}
+
+/// The anchors of the Work Path's subpaths with their outgoing handles.
+fn with_handles(app: &PhotocraftApp) -> Vec<Vec<([f64; 2], [f64; 2])>> {
+    work(app).map_or_else(Vec::new, |p| {
+        p.subpaths.iter().map(|s| s.knots.iter().map(|k| ([k.anchor.x, k.anchor.y], [k.out_ctrl.x, k.out_ctrl.y])).collect()).collect()
+    })
+}
+
+#[test]
+fn cmd_z_from_the_keyboard_takes_back_every_click_down_to_the_first() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        let mut app = self::app();
+        app.ui.tool_options.vector_mode = mode;
+        let before = steps(&app).len();
+        triangle(&mut app);
+        for left in [2, 1] {
+            cmd_z(&mut app);
+            assert_eq!(draft_len(&app), Some(left), "{mode:?}: one click back");
+        }
+        cmd_z(&mut app);
+        assert_eq!(steps(&app).len(), before, "{mode:?}: the first click goes too");
+        assert_eq!(draft_len(&app), None, "{mode:?}: nothing left being drawn");
+        assert!(work(&app).is_none(), "{mode:?}: and no Work Path");
+    }
+}
+
+#[test]
+fn a_cmd_drag_of_the_last_anchors_handle_moves_it_as_one_step_and_drawing_goes_on() {
+    let mut app = self::app();
+    let before = steps(&app).len();
+    click(&mut app, TRIANGLE[0]);
+    click(&mut app, TRIANGLE[1]);
+    drag(&mut app, TRIANGLE[2], [160.0, 120.0], Modifiers::NONE);
+    drag(&mut app, [160.0, 120.0], [160.0, 160.0], Modifiers::COMMAND);
+    assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point", "Drag Direction Point"]);
+    assert_eq!(with_handles(&app)[0][2], ([120.0, 120.0], [160.0, 160.0]), "the handle moved in the path");
+    assert!(app.ui.pen.is_some(), "the path is still being drawn: a press on its handle is not a press off it");
+    cmd_z(&mut app);
+    assert_eq!(with_handles(&app)[0][2], ([120.0, 120.0], [160.0, 120.0]), "⌘Z puts the handle back");
+    assert_eq!(app.ui.pen.as_ref().map(|p| [p.draft.knots[2].out_ctrl.x, p.draft.knots[2].out_ctrl.y]), Some([160.0, 120.0]), "in the draft too");
+    click(&mut app, [60.0, 160.0]);
+    assert_eq!(with_handles(&app)[0].len(), 4, "and drawing goes on from the last anchor");
+}
+
+#[test]
+fn backspace_removes_the_last_anchor_as_one_step_and_cmd_z_puts_it_back() {
+    let mut app = self::app();
+    let before = steps(&app).len();
+    triangle(&mut app);
+    key(&mut app, Key::Backspace);
+    assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point", "Delete Anchor Point"]);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [120.0, 20.0]])], "gone from the path, not only the draft");
+    cmd_z(&mut app);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, TRIANGLE.to_vec())]);
+    assert_eq!(draft_len(&app), Some(3), "the draft has it back and drawing goes on");
+}
+
+#[test]
+fn a_click_on_a_segment_adds_an_anchor_as_one_step_and_cmd_z_takes_it_back() {
+    let mut app = self::app();
+    let before = steps(&app).len();
+    triangle(&mut app);
+    click(&mut app, [70.0, 20.0]);
+    assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point", "Add Anchor Point"]);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [70.0, 20.0], [120.0, 20.0], [120.0, 120.0]])]);
+    cmd_z(&mut app);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, TRIANGLE.to_vec())]);
+    assert_eq!(draft_len(&app), Some(3), "the path and the draft agree");
+}
