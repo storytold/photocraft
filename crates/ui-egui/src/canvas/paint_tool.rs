@@ -64,6 +64,9 @@ pub(crate) struct PaintStroke {
     pub(crate) line: bool,
     /// A confirmed Background Eraser Shift-click begun with a mouse or trackpad.
     pub(crate) background_mouse_line: bool,
+    /// The pointer's last constrained position in the drag, also when the move was too small to add
+    /// a point: Escape ends the stroke there, as a release would (#17608).
+    pub(crate) pointer_at: Option<[f64; 2]>,
 }
 
 impl PaintStroke {
@@ -83,6 +86,7 @@ impl PaintStroke {
             constrain: None,
             line: false,
             background_mouse_line: false,
+            pointer_at: None,
         }
     }
 
@@ -493,6 +497,7 @@ impl CanvasTool for PaintTool<'_> {
             let zoom = app.point_zoom();
             let start = stroke.constraint_start();
             let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
+            stroke.pointer_at = Some([x, y]);
             let moved = stroke.points.last().is_none_or(|p| (p[0] - x).abs() + (p[1] - y).abs() > 0.25);
             if moved || hold_due(app, now_ms) {
                 push_point(app, stroke, [x, y]);
@@ -572,13 +577,33 @@ impl CanvasTool for PaintTool<'_> {
         let Self { scope, state } = self;
         scope.with_app(|app| {
             // Escape ends a Selection Brush stroke where it is and keeps it: what was painted up to the
-            // key is one step, and the rest of the drag paints nothing (#20341). Other strokes drop.
+            // key is one step, and the rest of the drag paints nothing (#20341). Escape during a mouse Brush
+            // stroke keeps it too, as if the button were released there (#17608): pen strokes and Airbrush
+            // (Build-up) were not measured and keep the discard, as do Mixer Brush and the other cancel reasons.
+            let keep_brush = app.stylus.feed.get().is_none() && !app.session.tools.brush.build_up;
             match state.stroke.take() {
                 Some(stroke) if reason == CancelReason::Escape && stroke.tool == Tool::SelectionBrush => {
                     state.background_connection = None;
                     super::strokes::finish(app, stroke);
                     app.trail = None;
                     crate::selection_brush_preview::clear(app);
+                }
+                // As `release` ends it. A Brush ⇧-click already holds its connecting point in the stroke's
+                // points (`background_connection` is only the Background Eraser's), and the live stroke stays
+                // for `finish`, whose commit reads its seed.
+                Some(mut stroke) if reason == CancelReason::Escape && stroke.tool == Tool::Brush && keep_brush => {
+                    state.background_connection = None;
+                    // The release adds the pointer's end point when the last move was too small for one.
+                    if let Some([x, y]) = stroke.pointer_at {
+                        let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
+                        if stroke.points.last().is_none_or(|p| p[0] != x || p[1] != y) {
+                            let pressure = stroke.points.last().map_or(1.0, |p| p[2]);
+                            stroke.points.push([x, y, pressure]);
+                            app.stylus.record_point();
+                        }
+                    }
+                    super::strokes::finish(app, stroke);
+                    app.trail = None;
                 }
                 stroke => {
                     state.stroke = stroke;
@@ -706,3 +731,7 @@ mod color_hud_pasteboard_tests;
 #[cfg(test)]
 #[path = "../selection_brush_keys_tests.rs"]
 mod selection_brush_keys_tests;
+
+#[cfg(test)]
+#[path = "brush_escape_keeps_stroke_tests.rs"]
+mod brush_escape_keeps_stroke_tests;
