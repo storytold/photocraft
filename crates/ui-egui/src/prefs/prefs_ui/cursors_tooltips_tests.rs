@@ -24,7 +24,8 @@ const CONTROLS: [(&str, Option<Role>, &str); 11] = [
 ];
 
 fn harness(show_tooltips: bool) -> H {
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
+    // These tests wait for tooltips, so the virtual clock can advance 50 ms per frame.
+    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_step_dt(0.05).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.background_jobs = false;
@@ -51,9 +52,10 @@ fn hover(h: &mut H, (group, role, label): (&str, Option<Role>, &str)) -> (Option
         (node.rect().center(), node.accesskit_node().description())
     };
     h.hover_at(egui::pos2(5.0, 995.0));
-    h.run_steps(10);
+    h.run_steps(4);
     h.hover_at(center);
-    h.run_steps(45);
+    // Leave at least 600 ms after hover settles, with time for the tooltip to appear.
+    h.run_steps(17);
     (description, tips(h))
 }
 
