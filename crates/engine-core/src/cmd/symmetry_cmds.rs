@@ -4,7 +4,7 @@
 use photocraft_doc::{LayerContent, vector::Path};
 use photocraft_paint::{
     StrokePoint,
-    symmetry::{MAX_COORDINATE, PresetSymmetry, SymmetryMode},
+    symmetry::{self, MAX_COORDINATE, PresetSymmetry, SymmetryMode},
 };
 use serde_json::{Value, json};
 
@@ -55,6 +55,7 @@ impl PaintingSymmetry {
     pub fn inspect(&self) -> Value {
         match self {
             Self::Path(axis) => json!({"mode":"path", "source":axis.source, "segments":axis.segments.len()}),
+            Self::Preset(p) if p.has_axes() => json!({"mode":p.mode.id(), "center":p.center, "rotation":p.rotation, "axes":p.axes}),
             Self::Preset(p) => json!({"mode":p.mode.id(), "center":p.center, "rotation":p.rotation}),
         }
     }
@@ -82,7 +83,10 @@ impl PaintingSymmetry {
                 // A non-uniform Image Size leaves a turned dual preset's two axes non-perpendicular,
                 // which it can't represent: the new axes split the difference, each turned off its
                 // mapped axis by the same angle. Maps that keep right angles give no difference.
-                if let Some(&second) = directions.get(1) {
+                // Radial's and Mandala's further axes are not perpendicular: they follow the first.
+                if p.mode == SymmetryMode::Dual
+                    && let Some(&second) = directions.get(1)
+                {
                     let off = (mapped(second) - axis - std::f64::consts::FRAC_PI_2).rem_euclid(std::f64::consts::PI);
                     let off = if off > std::f64::consts::FRAC_PI_2 { off - std::f64::consts::PI } else { off };
                     axis += off / 2.0;
@@ -99,7 +103,15 @@ impl PaintingSymmetry {
 }
 
 fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
-    let fail = || EngineError::Other("symmetry requires a valid mode, a finite [x,y] centre and a finite rotation".into());
+    let fail = || {
+        EngineError::Other(format!(
+            "symmetry requires a valid mode, a finite [x,y] centre, a finite rotation, and {}..={} radial or {}..={} mandala segments",
+            symmetry::RADIAL_SEGMENTS.start(),
+            symmetry::RADIAL_SEGMENTS.end(),
+            symmetry::MANDALA_AXES.start(),
+            symmetry::MANDALA_AXES.end()
+        ))
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let mode = p.get("mode").and_then(Value::as_str).and_then(SymmetryMode::from_id).ok_or_else(fail)?;
     let center = match p.get("center") {
@@ -117,10 +129,19 @@ fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
     // Only an unturned preset starts on the canvas diagonal: that is the start the issue measured.
     // A caller that names a turn — Transform Symmetry sends its preview back through here — keeps
     // the turn it was given, so the canvas angle is never added a second time.
-    let preset = match rotation_given {
+    let mut preset = match rotation_given {
         true => PresetSymmetry::new(mode, center, rotation).ok_or_else(fail)?,
         false => PresetSymmetry::for_canvas(mode, center, 0.0, [st.doc.size.width, st.doc.size.height]).ok_or_else(fail)?,
     };
+    if preset.has_axes() {
+        // Re-picking Radial or Mandala without a count keeps the document's current one.
+        let current = st.symmetry.as_ref().and_then(PaintingSymmetry::preset).filter(|c| c.mode == mode).map(|c| c.axes);
+        let axes = match p.get("axes") {
+            None => current.unwrap_or(preset.axes),
+            Some(v) => v.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or_else(fail)?,
+        };
+        preset = preset.with_axes(axes).ok_or_else(fail)?;
+    }
     let symmetry = PaintingSymmetry::Preset(preset);
     let result = symmetry.inspect();
     s.active_mut().ok_or(EngineError::NoDocument)?.symmetry = Some(symmetry);
@@ -276,7 +297,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Set Painting Symmetry",
             menu: &[],
             shortcut: None,
-            params: r#"{"mode":"vertical|horizontal|dual|diagonal","center":[x,y]?,"rotation":degrees?} (With no rotation, Diagonal uses an axis through the chosen center, parallel to the canvas diagonal. For Diagonal, an explicit rotation is an offset from the fixed 45° axis, so 0 gives 45°.)"#,
+            params: r#"{"mode":"vertical|horizontal|dual|diagonal|radial|mandala","center":[x,y]?,"rotation":degrees?,"axes":segments?} (With no rotation, Diagonal uses an axis through the chosen center, parallel to the canvas diagonal. For Diagonal, an explicit rotation is an offset from the fixed 45° axis, so 0 gives 45°. axes is the Segment Count: radial 2..=12 (default 5) paints that many turned copies, mandala 3..=10 (default 3) twice as many, each turn also mirrored.)"#,
             enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             run: set_preset,
             journal: true,

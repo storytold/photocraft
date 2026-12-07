@@ -1,4 +1,5 @@
-//! Painting symmetry on the framework: the menu, the guides, the transform session and its tool.
+//! Painting symmetry on the framework: the menu, the Radial and Mandala Segment Count dialogs, the guides, the
+//! transform session and its tool.
 use crate::{PhotocraftApp, state::Tool};
 use craft::behavior::kurbo::{Point, Size};
 use craft::draw::ui::symmetry::{
@@ -6,8 +7,11 @@ use craft::draw::ui::symmetry::{
     SymmetryTool, SymmetryTransform, SymmetryWords,
 };
 use craft::ui::contract::{Bind, Show as _};
+use craft::ui::dialog::DialogId;
 use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::Env;
+use craft::ui::value_drag::SliderScale;
 use photocraft_doc::Document;
 use photocraft_paint::symmetry::{PresetSymmetry, SymmetryMode};
 use serde::{Serialize, Serializer, ser::SerializeStruct};
@@ -50,6 +54,8 @@ fn mode_to_framework(mode: SymmetryMode) -> FwMode {
         SymmetryMode::Horizontal => FwMode::Horizontal,
         SymmetryMode::Dual => FwMode::Dual,
         SymmetryMode::Diagonal => FwMode::Diagonal,
+        SymmetryMode::Radial => FwMode::Radial,
+        SymmetryMode::Mandala => FwMode::Mandala,
     }
 }
 
@@ -59,16 +65,27 @@ fn mode_from_framework(mode: FwMode) -> Option<SymmetryMode> {
         FwMode::Horizontal => Some(SymmetryMode::Horizontal),
         FwMode::Dual => Some(SymmetryMode::Dual),
         FwMode::Diagonal => Some(SymmetryMode::Diagonal),
+        FwMode::Radial => Some(SymmetryMode::Radial),
+        FwMode::Mandala => Some(SymmetryMode::Mandala),
         _ => None,
     }
 }
 
 fn to_framework(p: PresetSymmetry) -> Option<Symmetry> {
-    Symmetry::new(mode_to_framework(p.mode), Point::new(p.center[0], p.center[1]), p.rotation)
+    Symmetry::new(mode_to_framework(p.mode), Point::new(p.center[0], p.center[1]), p.rotation)?.with_count(p.axes)
 }
 
 fn from_framework(s: Symmetry) -> Option<PresetSymmetry> {
-    PresetSymmetry::new(mode_from_framework(s.mode)?, [s.center.x, s.center.y], s.rotation)
+    PresetSymmetry::new(mode_from_framework(s.mode)?, [s.center.x, s.center.y], s.rotation)?.with_axes(s.count)
+}
+
+/// `paint.setSymmetry` params that recreate `p` exactly, with Radial's and Mandala's segment count.
+fn params(p: PresetSymmetry) -> serde_json::Value {
+    let mut v = json!({"mode": p.mode.id(), "center": p.center, "rotation": p.rotation});
+    if p.has_axes() {
+        v["axes"] = json!(p.axes);
+    }
+    v
 }
 
 fn preset(app: &PhotocraftApp) -> Option<PresetSymmetry> {
@@ -105,7 +122,7 @@ pub fn commit(app: &mut PhotocraftApp) {
     if let Some(t) = app.ui.symmetry_transform.take()
         && let Some(p) = from_framework(t.session.preview())
     {
-        let _ = app.run("paint.setSymmetry", json!({"mode": p.mode.id(), "center": p.center, "rotation": p.rotation}));
+        let _ = app.run("paint.setSymmetry", params(p));
     }
 }
 
@@ -184,6 +201,10 @@ pub(crate) fn pick(app: &mut PhotocraftApp, ctx: &egui::Context, command: Symmet
     let result = match command {
         SymmetryCommand::Off => app.run("paint.symmetryDisable", json!({})),
         SymmetryCommand::Mode(m) => match mode_from_framework(m) {
+            Some(mode) if mode.axes_range().is_some() => {
+                open_segments(app, mode);
+                return;
+            }
             Some(mode) => app.run("paint.setSymmetry", json!({"mode": mode.id()})),
             None => return,
         },
@@ -194,6 +215,44 @@ pub(crate) fn pick(app: &mut PhotocraftApp, ctx: &egui::Context, command: Symmet
     if let Err(e) = result {
         app.ui.status = e;
     }
+}
+
+/// The Radial Symmetry dialog's key.
+pub(crate) const RADIAL_DIALOG: &str = "paint.symmetryRadial";
+/// The Mandala Symmetry dialog's key.
+pub(crate) const MANDALA_DIALOG: &str = "paint.symmetryMandala";
+/// The Segment Count row's key.
+const SEGMENTS: &str = "segments";
+
+/// Whether the hosted dialog with `key` is the Radial or Mandala Symmetry dialog.
+pub(crate) fn owns_segments(key: &str) -> bool {
+    matches!(key, RADIAL_DIALOG | MANDALA_DIALOG)
+}
+
+/// Opens the Radial Symmetry or Mandala Symmetry dialog: one "Segment Count:" row, a whole-number field over a
+/// slider, Radial 2 to 12 and Mandala 3 to 10. It opens at the mode's default every time (Radial 5, Mandala 3), as
+/// the reference application does: the count is not remembered. A typed count past the range becomes the closest end
+/// with the range alert. OK sets the symmetry with that count; Cancel and Escape change nothing. `None` for a straight
+/// mode, which has no count.
+pub(crate) fn open_segments(app: &mut PhotocraftApp, mode: SymmetryMode) -> Option<DialogId> {
+    let range = mode.axes_range()?;
+    let (key, title) = match mode {
+        SymmetryMode::Radial => (RADIAL_DIALOG, tl!("Radial Symmetry")),
+        _ => (MANDALA_DIALOG, tl!("Mandala Symmetry")),
+    };
+    let (low, high, default) = (f64::from(*range.start()), f64::from(*range.end()), f64::from(mode.default_axes()));
+    Some(crate::dialogs::params::open_param_unsaved(app, key, DialogFields::new(), json!({"mode": mode.id()}), move |fields: &mut DialogFields| {
+        let row = Param::new(SEGMENTS, tl!("Segment Count:"), ParamKind::range(low, high, default, SliderScale::Linear)).decimals(0).opens_with(default);
+        ParamDialog::command(key, title, vec![row]).values(Bind::bound(fields)).layout(ParamLayout::Stacked)
+    }))
+}
+
+/// OK in a Segment Count dialog: sets the dialog's mode with the count; an engine refusal goes to the status line.
+pub(crate) fn run_segments(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+    let mode = crate::dialogs::params::captured(app, &result.key).get("mode").cloned().unwrap_or(serde_json::Value::Null);
+    let count = result.fields.int(SEGMENTS);
+    let outcome = app.run("paint.setSymmetry", json!({"mode": mode, "axes": count}));
+    crate::dialogs::alerts::report(app, outcome);
 }
 
 /// The guides and, in a session, the handles, inside the canvas body at `at`. A session whose window lost focus is
@@ -247,3 +306,7 @@ pub fn finish_tool(app: &mut PhotocraftApp, events: Vec<SymmetryEvent>) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "symmetry_segment_dialog_tests.rs"]
+mod segment_dialog_tests;
