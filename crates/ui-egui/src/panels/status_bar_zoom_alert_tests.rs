@@ -97,12 +97,15 @@ fn an_out_of_range_zoom_applies_the_nearest_end_and_opens_the_number_alert() {
 }
 
 #[test]
-fn an_end_typed_exactly_or_a_non_number_opens_no_alert() {
+fn an_end_typed_exactly_a_ratio_or_a_non_number_opens_no_alert() {
     let mut h = harness();
     let (zoom, shown) = enter(&mut h, "12800");
     assert!(close(zoom, 128.0) && shown.is_empty(), "12800: {zoom} {shown:?}");
     let (zoom, shown) = enter(&mut h, "250");
     assert!(close(zoom, 2.5) && shown.is_empty(), "250: {zoom} {shown:?}");
+    // #16784: a ratio typed with a colon is the zoom a / b x 100 %.
+    let (zoom, shown) = enter(&mut h, "1:2");
+    assert!(close(zoom, 0.5) && shown.is_empty(), "1:2: {zoom} {shown:?}");
     let (zoom, shown) = enter(&mut h, "abc");
-    assert!(close(zoom, 2.5) && shown.is_empty(), "abc changes nothing: {zoom} {shown:?}");
+    assert!(close(zoom, 0.5) && shown.is_empty(), "abc changes nothing: {zoom} {shown:?}");
 }
