@@ -191,6 +191,13 @@ pub fn check_steps(p: &Value) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Starting value in stored points for a relative leading step.
+pub fn leading_step_base(style: &CharStyle, auto_leading: f32) -> f32 {
+    let auto = if auto_leading.is_finite() && auto_leading > 0.0 { auto_leading } else { ParagraphStyle::default().auto_leading };
+    let base = style.leading_pt.unwrap_or(auto * style.size_pt);
+    if base.is_finite() { base } else { 0.0 }
+}
+
 /// Relative character steps (Photoshop's ⌥↑/↓ leading, ⇧⌥↑/↓ baseline shift and ⌥←/→ tracking
 /// over a selection): every character moves from its own value, so mixed values keep their
 /// differences. Auto leading starts from the value layout uses, the paragraph's auto-leading
@@ -226,10 +233,7 @@ fn step_char_metrics(t: &mut TextLayer, a: usize, b: usize, p: &Value) -> bool {
     for (pa, pb, auto) in pieces {
         style_range(t, pa, pb, &|st| {
             if let Some(by) = leading_by {
-                let auto = if auto.is_finite() && auto > 0.0 { auto } else { default_auto };
-                let base = st.leading_pt.unwrap_or(auto * st.size_pt);
-                let base = if base.is_finite() { base } else { 0.0 };
-                st.leading_pt = Some((base + by).clamp(LEADING_MIN_PT, LEADING_MAX_PT));
+                st.leading_pt = Some((leading_step_base(st, auto) + by).clamp(LEADING_MIN_PT, LEADING_MAX_PT));
             }
             if let Some(by) = shift_by {
                 let base = if st.baseline_shift_pt.is_finite() { st.baseline_shift_pt } else { 0.0 };
@@ -984,6 +988,24 @@ pub fn new_text_layer(s: &Session, p: &Value, cmd: &str) -> Result<TextLayer> {
     Ok(t)
 }
 
+/// Whether `type.create` can run: a document is open, and its colour mode keeps type layers
+/// (#17921). The reference application makes no type layer in Indexed Color, Bitmap and
+/// Multichannel documents by any route it was measured with, so the command (and its menu entry,
+/// action steps and MCP calls) is refused there with the mode's name, as Layer › New's other
+/// entries are ([`crate::edit_cmds::layer_new_mode_enabled`]). Duotone was not measured and keeps
+/// today's behaviour.
+///
+/// The Type tools are the exception: they edit and show their text on a working layer in these
+/// modes too, and their commit decides what it becomes ([`commits_as_selection`]). They set
+/// [`Session::type_tool_working_layer`] while their gesture makes that layer, which nothing a
+/// command, action or automation request sends can do.
+fn type_create_enabled(s: &Session) -> std::result::Result<(), String> {
+    if s.type_tool_working_layer {
+        return has_doc(s);
+    }
+    crate::edit_cmds::layer_new_mode_enabled(s)
+}
+
 /// The name of the history state a new horizontal type layer makes: what `type.create` records
 /// (vertical text is "New Vertical Type Layer", #12058), and what the
 /// Type tool's commit keeps in the modes [`commits_as_selection`] names (#12041).
@@ -1004,19 +1026,25 @@ pub const NEW_TYPE_LAYER_LABEL: &str = "New Type Layer";
 ///   both into the selection, as they do today: there the user asked for one.
 ///
 /// The check belongs to the Type tool's commit (the Type Mask tools' `type.createSelection` with
-/// `removeLayer`, which it already runs for `ed.mask`) and *not* to the `type.create` command, even
-/// though a colour-mode check there is what looks simplest:
-/// - `type.create` is the primitive the tools build the layer they edit and show on canvas with
-///   (`pointer_up` in `ui-egui`), and Preferences > Type > "Fill new type layers with placeholder
-///   text" (on by default) already gives that first call non-empty text. Branching there would make
-///   the click produce a selection and no layer, so there would be nothing to type into - while the
-///   reference application still lets you click and type in these modes and shows the text while
-///   editing. Only its commit differs.
-/// - `type.create` is also what automation, actions and a script's new text layer go through, and
-///   the measured difference is the tool's.
+/// `removeLayer`, which it already runs for `ed.mask`): the tools make the layer they edit and show
+/// on canvas when the click lands (`pointer_up` in `ui-egui`), and the reference application still
+/// lets you click and type in these modes and shows the text while editing; only its commit
+/// differs. `type.create` itself is refused in these modes (#17921); the tools make their working
+/// layer past that refusal with [`Session::type_tool_working_layer`].
 pub fn commits_as_selection(mode: ColorMode, t: &TextLayer) -> bool {
     let measured = matches!(t.shape, TextShape::Point) && t.orientation == Orientation::Horizontal;
     measured && matches!(mode, ColorMode::Indexed | ColorMode::Bitmap)
+}
+
+/// Whether committing the Type-tool text on working layer `layer` leaves no type layer in a
+/// Multichannel document (#17919): the glyphs are printed as 100 % ink, anti-aliased, into every
+/// active ink channel and their outline is selected. Only the measured case qualifies: horizontal
+/// point text in an 8-bit document whose channels [`crate::multichannel_cmds::active_inks`] can
+/// name. Paragraph and vertical text, 16-bit documents and other targets keep their type layer.
+/// The Type tool then runs `type.createSelection` with `removeLayer` and `fillInks`.
+pub fn commits_as_ink_fill(st: &crate::DocState, layer: LayerId) -> bool {
+    let Some(LayerContent::Text(t)) = st.doc.layer(layer).map(|l| &l.content) else { return false };
+    matches!(t.shape, TextShape::Point) && t.orientation == Orientation::Horizontal && crate::multichannel_cmds::active_inks(st, Some(layer)).is_some()
 }
 
 /// Name the step the Type tool's commit made in such a document (#12041). The commit runs the Type
@@ -1045,8 +1073,8 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal", …character keys: "font","size":pt=12,"color",…}"##,
-            enabled: has_doc,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
                 let mut t = new_text_layer(s, p, "type.create")?;
@@ -1054,17 +1082,26 @@ pub fn specs() -> Vec<CommandSpec> {
                 let name = given.clone().unwrap_or_else(|| layer_name(&t.text));
                 // The reference application names new vertical text after its tool (#12058).
                 let label = if t.orientation == Orientation::Vertical { "New Vertical Type Layer" } else { NEW_TYPE_LAYER_LABEL };
+                let top = if p.get("aboveSelected").and_then(Value::as_bool) == Some(true) && matches!(&t.shape, TextShape::Point) {
+                    s.active().and_then(|st| crate::layer_place::topmost_ungrouped_selection(&st.doc, st.selected_layers()))
+                } else {
+                    None
+                };
                 let id = s.edit(label, |doc, active| {
                     refresh(doc, &mut t);
-                    let id = crate::layer_place::insert_new(doc, *active, Layer::new(name, LayerContent::Text(t)), crate::layer_place::Place::AutoEditable);
+                    let anchor = top.or(*active);
+                    let id = crate::layer_place::insert_new(doc, anchor, Layer::new(name, LayerContent::Text(t)), crate::layer_place::Place::AutoEditable);
                     *active = Some(id);
                     Ok(id)
                 })?;
                 if let Some(given) = given {
                     note_typed_name(s, id, &given);
                 }
-                let bounds = s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.surface()).map(|c| c.content_bounds());
-                let mut out = json!({ "layer": id.0, "bounds": bounds.map(|r| [r.x0, r.y0, r.x1, r.y1]) });
+                let bounds = s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.surface()).map(|c| {
+                    let r = c.content_bounds();
+                    [r.x0, r.y0, r.x1, r.y1]
+                });
+                let mut out = json!({ "layer": id.0, "bounds": bounds, "boundsLTRB": bounds });
                 if let Some(LayerContent::Text(t)) = s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
                     let warnings = crate::type_extra_cmds::missing_font_warnings_for_layer(t);
                     if !warnings.is_empty() {

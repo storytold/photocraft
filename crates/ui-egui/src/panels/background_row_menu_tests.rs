@@ -78,7 +78,8 @@ fn other_rows_have_no_layer_from_background() {
     assert!(!offers(&menu(&app, active(&app))), "a group");
 }
 
-/// Picking the entry converts the Background in the same History step as Layer › New › Layer from Background…
+/// Picking the entry opens the New Layer dialog, whose OK converts the Background in the same History step as
+/// Layer › New › Layer from Background…
 #[test]
 fn picking_the_entry_converts_the_background_like_the_layer_menu() {
     let mut app = setup();
@@ -87,6 +88,10 @@ fn picking_the_entry_converts_the_background_like_the_layer_menu() {
     let ctx = app.ctx().clone();
     let pick = LayersEvent::menu(MenuTarget::new(Some(LayerRowKey::Layer(bg))), FROM_BACKGROUND);
     crate::panels::layers_events::apply_layers_events(&mut app, &ctx, vec![pick]);
+    // It asks with the New Layer dialog first, as the Layer menu entry does (#14819).
+    assert!(background(&app).is_some(), "nothing converts until OK");
+    let dialog = crate::new_layer_ui::testing::top(&app);
+    crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
     assert_eq!(background(&app), None, "the Background became a normal layer");
     assert!(!offers(&menu(&app, bg)), "and its row no longer offers the entry");
 
@@ -94,6 +99,8 @@ fn picking_the_entry_converts_the_background_like_the_layer_menu() {
     let menu_bg = background(&menu_app).unwrap();
     menu_app.run("layer.select", json!({"layer": menu_bg.0, "mode": "replace"})).unwrap();
     crate::menus::invoke(&mut menu_app, &ctx, FROM_BACKGROUND, json!({})).unwrap();
+    let dialog = crate::new_layer_ui::testing::top(&menu_app);
+    crate::dialogs::confirm(&mut menu_app, &ctx, dialog).unwrap();
     assert_eq!(background(&menu_app), None);
     assert_eq!(last_step(&app), last_step(&menu_app), "the same History step as the Layer menu");
 }

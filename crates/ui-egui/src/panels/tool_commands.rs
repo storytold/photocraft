@@ -9,7 +9,7 @@ use photocraft_engine::prefs::ToolbarCustomization;
 use super::toolbar::layout_sections;
 use crate::state::Tool;
 
-/// Selecting a tool, as a command: the rail's buttons and the Edit Toolbar drawer's rows run it, and the application
+/// Selecting a tool, as a command: the rail's buttons run it, and the application
 /// routes a fired one to `tool_memory::select`. A tool's letter is the command's default key and its group, so the rail's tooltips and the menus show it; the
 /// tools of one letter cycle through `shortcut_dispatch::run_fired`, and the Shift+letter step is `tool_shortcuts`'s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
@@ -27,6 +27,8 @@ pub(crate) enum ToolCommand {
     SingleRowMarquee,
     #[command(label = "Single Column Marquee Tool", icon = "marquee_column", kind = "tool", group = "tools", alias = "tools.select.singleColumnMarquee")]
     SingleColumnMarquee,
+    #[command(label = "Selection Brush Tool", icon = "selection-brush", kind = "tool", group = "L", default = "L", alias = "tools.select.selectionBrush")]
+    SelectionBrush,
     #[command(label = "Lasso Tool", icon = "lasso", kind = "tool", group = "L", default = "L", alias = "tools.select.lasso")]
     Lasso,
     #[command(label = "Polygonal Lasso Tool", icon = "pentagon", kind = "tool", group = "L", default = "L", alias = "tools.select.polygonLasso")]
@@ -169,6 +171,9 @@ pub(crate) enum ToolCommand {
     SliceSelect,
     #[command(label = "Frame Tool", icon = "frame_placeholder", kind = "tool", group = "K", default = "K", alias = "tools.select.frame")]
     Frame,
+    /// The Edit Toolbar pseudo-tool (#17833): no letter, no slot of its own.
+    #[command(label = "Edit Toolbar", icon = "more", kind = "tool", group = "tools", alias = "tools.select.editToolbar")]
+    EditToolbar,
 }
 
 /// The command that selects `tool`.
@@ -180,6 +185,7 @@ pub(crate) fn command_of(tool: Tool) -> ToolCommand {
         Tool::EllipseMarquee => ToolCommand::EllipseMarquee,
         Tool::SingleRowMarquee => ToolCommand::SingleRowMarquee,
         Tool::SingleColumnMarquee => ToolCommand::SingleColumnMarquee,
+        Tool::SelectionBrush => ToolCommand::SelectionBrush,
         Tool::Lasso => ToolCommand::Lasso,
         Tool::PolygonLasso => ToolCommand::PolygonLasso,
         Tool::MagneticLasso => ToolCommand::MagneticLasso,
@@ -244,6 +250,7 @@ pub(crate) fn command_of(tool: Tool) -> ToolCommand {
         Tool::Slice => ToolCommand::Slice,
         Tool::SliceSelect => ToolCommand::SliceSelect,
         Tool::Frame => ToolCommand::Frame,
+        Tool::EditToolbar => ToolCommand::EditToolbar,
     }
 }
 
@@ -256,6 +263,7 @@ pub(crate) fn tool_of(command: ToolCommand) -> Tool {
         ToolCommand::EllipseMarquee => Tool::EllipseMarquee,
         ToolCommand::SingleRowMarquee => Tool::SingleRowMarquee,
         ToolCommand::SingleColumnMarquee => Tool::SingleColumnMarquee,
+        ToolCommand::SelectionBrush => Tool::SelectionBrush,
         ToolCommand::Lasso => Tool::Lasso,
         ToolCommand::PolygonLasso => Tool::PolygonLasso,
         ToolCommand::MagneticLasso => Tool::MagneticLasso,
@@ -320,6 +328,7 @@ pub(crate) fn tool_of(command: ToolCommand) -> Tool {
         ToolCommand::Slice => Tool::Slice,
         ToolCommand::SliceSelect => Tool::SliceSelect,
         ToolCommand::Frame => Tool::Frame,
+        ToolCommand::EditToolbar => Tool::EditToolbar,
     }
 }
 
@@ -348,12 +357,23 @@ pub(crate) fn slots(toolbar: &ToolbarCustomization) -> Vec<ToolSlot<Tool>> {
 ///
 /// [`PrefsStore::catalog_rev`]: photocraft_engine::prefs::PrefsStore::catalog_rev
 ///
-/// It also holds the rail's remembered tools, written only when they change, so the rail's key stays while they do.
+/// It also holds the rail's remembered tools, written only when they change, so the rail's key stays while they do, and
+/// the Extra Tools slot of the same revision.
 #[derive(Default)]
-pub(crate) struct ToolbarSlots(std::cell::RefCell<Option<(u64, RailSlots)>>, std::cell::RefCell<Option<Remembered>>);
+pub(crate) struct ToolbarSlots(
+    std::cell::RefCell<Option<(u64, RailSlots)>>,
+    std::cell::RefCell<Option<Remembered>>,
+    std::cell::RefCell<Option<(u64, RailExtras)>>,
+);
 
 /// The rail's slots, shared by the readers of one catalog revision.
 pub(crate) type RailSlots = std::sync::Arc<Tracked<Vec<ToolSlot<Tool>>>>;
+
+/// The Extra Tools slot, shared by the readers of one catalog revision.
+pub(crate) type RailExtras = std::sync::Arc<Tracked<ToolSlot<Tool>>>;
+
+/// The id of the Extra Tools slot, which keys its last-used tool: past every id [`slots`] gives.
+pub(crate) const EXTRAS_SLOT: SlotId = SlotId::MAX - 1;
 
 /// The tool each slot showed last, as the rail reads it.
 pub(crate) type Remembered = std::sync::Arc<Tracked<LastUsed<Tool>>>;
@@ -372,6 +392,22 @@ impl ToolbarSlots {
         }
     }
 
+    /// The Extra Tools slot of `prefs`' toolbar layout: its extra tools in order ([`extra_tools`]).
+    ///
+    /// [`extra_tools`]: super::toolbar::extra_tools
+    pub(crate) fn extras(&self, prefs: &photocraft_engine::prefs::PrefsStore) -> RailExtras {
+        let mut held = self.2.borrow_mut();
+        match &*held {
+            Some((rev, extras)) if *rev == prefs.catalog_rev() => extras.clone(),
+            _ => {
+                let tools = super::toolbar::extra_tools(&prefs.get().toolbar).into_iter().map(rail_tool).collect();
+                let built: RailExtras = std::sync::Arc::new(Tracked::new(ToolSlot::new(EXTRAS_SLOT, tools)));
+                *held = Some((prefs.catalog_rev(), built.clone()));
+                built
+            }
+        }
+    }
+
     /// `now` as the rail reads it: the held value while it is equal, a new one when it changed.
     pub(crate) fn remembered(&self, now: LastUsed<Tool>) -> Remembered {
         let mut held = self.1.borrow_mut();
@@ -380,11 +416,6 @@ impl ToolbarSlots {
             _ => held.insert(std::sync::Arc::new(Tracked::new(now))).clone(),
         }
     }
-}
-
-/// `slots` as the group layout `edit.toolbar {"toolbar": ..}` stores: one list of `Tool` names per slot.
-pub(crate) fn saved_groups(slots: &[ToolSlot<Tool>]) -> serde_json::Value {
-    slots.iter().map(|slot| slot.tools.iter().map(|tool| format!("{:?}", tool.id)).collect::<Vec<String>>()).collect()
 }
 
 #[cfg(test)]

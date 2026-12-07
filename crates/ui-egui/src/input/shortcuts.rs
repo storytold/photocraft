@@ -167,24 +167,31 @@ fn plain_copy(e: &egui::Event, mods: Modifiers) -> bool {
 ///
 /// With text selected in a label ([`label_text_selected`]) ⌘C copies the text; ⌘X and ⌘V stay
 /// the document's.
+///
+/// Every press made here comes with its release: egui-winit sends none for a key it turned into a
+/// clipboard event, and a letter left down reads as held, so its next press would be a repeat that
+/// runs no shortcut (C picked no Crop tool after a copy, V no Move tool after a paste).
 pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInput) {
     let text_selected = label_text_selected(ctx);
     let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+    let release = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers };
     if cfg!(target_os = "linux") {
-        raw.events.retain_mut(|e| {
-            let egui::Event::Key { key: Key::Insert, pressed: true, modifiers: m, .. } = *e else { return true };
+        let mut out = Vec::with_capacity(raw.events.len());
+        for e in raw.events.drain(..) {
+            let egui::Event::Key { key: Key::Insert, pressed: true, modifiers: m, .. } = e else {
+                out.push(e);
+                continue;
+            };
             match (m.ctrl, m.shift) {
-                (true, false) => *e = egui::Event::Copy,
+                (true, false) => out.push(egui::Event::Copy),
                 // Text fields need the clipboard text: egui-winit reads it and sends a Paste event.
-                (false, true) if typing => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-                    return false;
-                }
-                (false, true) => *e = press(Key::V, Modifiers::COMMAND),
-                _ => {}
+                (false, true) if typing => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+                // The Insert release that follows is no V release.
+                (false, true) => out.extend([press(Key::V, Modifiers::COMMAND), release(Key::V, Modifiers::COMMAND)]),
+                _ => out.push(e),
             }
-            true
-        });
+        }
+        raw.events = out;
     }
     if typing {
         // A text field copies and pastes on egui's Copy / Cut / Paste events, which egui-winit
@@ -243,7 +250,7 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
                 });
             }
             if unpaired.take_if(|k| *k == key).is_none() {
-                out.push(press(key, held));
+                out.extend([press(key, held), release(key, held)]);
             }
             continue;
         }
@@ -287,6 +294,10 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
                     && !had_press
                 {
                     out.push(press(Key::V, held));
+                    // A V release follows as `e`; an Insert release is none.
+                    if *key == Key::Insert {
+                        out.push(release(Key::V, held));
+                    }
                 }
             }
             _ => {}
@@ -364,8 +375,13 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
         return;
     }
-    // The Brush leaves the selection alone on an idle Esc, as the reference application does (#17609).
-    if !esc_taken && app.ui.tool != Tool::Brush && app.session.active().is_some_and(|st| st.doc.selection.is_some()) && crate::window_keys::take_escape(ctx) {
+    // The Brush and the Selection Brush leave the selection alone on an idle Esc, as the reference
+    // application does (#17609, #20341).
+    if !esc_taken
+        && !matches!(app.ui.tool, Tool::Brush | Tool::SelectionBrush)
+        && app.session.active().is_some_and(|st| st.doc.selection.is_some())
+        && crate::window_keys::take_escape(ctx)
+    {
         if let Err(e) = app.run("select.deselect", json!({})) {
             app.ui.status = e;
             app.ui.status_error = true;

@@ -48,13 +48,29 @@ impl Serialize for SavedPrefs {
 
 impl craft::settings::Settings for SavedPrefs {
     const APP_ID: &'static str = "photocraft";
-    const SCHEMA_VERSION: u32 = 1;
+    const SCHEMA_VERSION: u32 = 2;
+
+    fn migrate(from: u32, doc: &mut craft::settings::DocumentMut) -> Result<(), craft::settings::MigrateError> {
+        if from == 1
+            && let Some(options) = doc.get_mut("toolOptions").and_then(|v| v.as_table_like_mut())
+        {
+            let flat = options.remove("transform_reference_point");
+            let nested = options.get_mut("transform").and_then(|v| v.as_table_like_mut()).and_then(|v| v.remove("showReferencePoint"));
+            let legacy = nested.filter(|v| v.as_bool().is_some()).or_else(|| flat.filter(|v| v.as_bool().is_some()));
+            if let Some(legacy) = legacy
+                && doc.get("tools").is_none_or(|tools| tools.is_table_like() && tools.get("showReferencePoint").is_none())
+            {
+                doc["tools"]["showReferencePoint"] = legacy;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Reads a `preferences.json` written by [`SavedPrefsExt::prefs_to_json`] (the file before
 /// `config.toml`), with its migrations: the old shift-key default, the single-theme preference,
-/// the `sr` catalog and the renamed command ids. Missing keys keep their defaults and unknown keys
-/// are ignored, so files from older and newer versions load. A value of the wrong type (a
+/// the `sr` catalog, the renamed command ids and the transform reference point. Missing keys
+/// keep their defaults and unknown keys are ignored. A value of the wrong type (a
 /// hand-edited `"recentFileCount": "ten"`) keeps its default and everything else still loads
 /// (#6611); the returned list names those values. Only text that isn't a JSON object fails as a
 /// whole.
@@ -94,6 +110,7 @@ pub fn parse_prefs_json(s: &str) -> std::result::Result<(SavedPrefs, Vec<Invalid
     if let Some(integrations) = v.get_mut("integrations") {
         migrate_integrations(integrations);
     }
+    migrate_reference_point(&mut v);
     remap_command_ids(&mut v);
     let color = v.as_object_mut().and_then(|m| m.remove("colorSettings"));
     let presets = v.as_object_mut().and_then(|m| m.remove("presets")).unwrap_or(Value::Null);
@@ -101,6 +118,21 @@ pub fn parse_prefs_json(s: &str) -> std::result::Result<(SavedPrefs, Vec<Invalid
     let prefs: Preferences = read_lenient(v, &[], &mut invalid);
     let color_settings = color.map(|c| read_lenient(c, &["colorSettings"], &mut invalid)).unwrap_or_default();
     Ok((SavedPrefs { prefs, color_settings, presets }, invalid))
+}
+
+/// The transform bar's remembered visibility became a Tools preference. A file that already
+/// has the preference keeps its value, including an explicit false.
+fn migrate_reference_point(v: &mut Value) {
+    let Some(prefs) = v.as_object_mut() else { return };
+    let Some(options) = prefs.get_mut("toolOptions").and_then(Value::as_object_mut) else { return };
+    let flat = options.remove("transform_reference_point");
+    let nested = options.get_mut("transform").and_then(Value::as_object_mut).and_then(|v| v.remove("showReferencePoint"));
+    let legacy = nested.filter(Value::is_boolean).or_else(|| flat.filter(Value::is_boolean));
+    if let Some(legacy) = legacy
+        && let Some(tools) = prefs.entry("tools").or_insert_with(|| json!({})).as_object_mut()
+    {
+        tools.entry("showReferencePoint").or_insert(legacy);
+    }
 }
 
 /// [`parse_prefs_json`] as the settings store's legacy import calls it
@@ -143,6 +175,18 @@ pub fn store_options(dir: Option<&std::path::Path>) -> craft::settings::OpenOpti
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_saved(dir: Option<&std::path::Path>) -> SavedPrefs {
     craft::settings::SettingsStore::read(&store_options(dir)).0
+}
+
+/// Takes the session's form of the preset libraries as what `store` loaded (#20819): a file an
+/// older version wrote spells out the built-in libraries, which the session leaves out. Only the
+/// store's value and merge base change; nothing is written. The file takes the new form at its
+/// next save, and as the left-out libraries are then in neither this store's base nor its value,
+/// that save leaves alone a library another instance changed meanwhile, whenever it saved.
+/// Returns whether the form differed.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn settle_loaded(store: &mut craft::settings::SettingsStore<SavedPrefs>, session: &Session) -> bool {
+    let presets = session.saved_prefs().presets;
+    store.update_loaded(|p| p.presets = presets)
 }
 
 /// A value the load reset, in the form the settings store reports it: the dotted key path as the
@@ -210,11 +254,17 @@ impl SavedPrefsExt for Session {
     fn load_prefs_json(&mut self, s: &str) -> std::result::Result<Vec<InvalidPref>, String> {
         let (saved, mut invalid) = parse_prefs_json(s)?;
         invalid.extend(self.set_saved_prefs(saved));
+        // Loading the preferences is the launch: the settings read only then take effect (#14319).
+        self.prefs.launch();
         Ok(invalid)
     }
 
     fn saved_prefs(&self) -> SavedPrefs {
-        SavedPrefs { prefs: self.prefs().clone(), color_settings: self.color().settings.clone(), presets: self.presets().to_json(self) }
+        // As the file holds them, without nulls (`strip_nulls`): otherwise the store, which loaded
+        // them from the file, never finds them equal and every launch rewrites the file.
+        let mut presets = self.presets().to_saved_json(self);
+        strip_nulls(&mut presets);
+        SavedPrefs { prefs: self.prefs().clone(), color_settings: self.color().settings.clone(), presets }
     }
 
     fn set_saved_prefs(&mut self, saved: SavedPrefs) -> Vec<InvalidPref> {
@@ -245,7 +295,7 @@ impl SavedPrefsExt for Session {
         photocraft_compose::psblend::set_text_gamma(self.color().settings.text_gamma());
         photocraft_compose::multichannel::set_spot_dot_gain(self.color().settings.spot_dot_gain);
         self.prefs.edit(|p| *p = prefs);
-        self.load_presets_json(presets);
+        self.load_saved_presets_json(presets);
         self.apply_prefs();
         invalid
     }
@@ -310,15 +360,15 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
                 for (k2, v2) in v.as_object().into_iter().flatten() {
                     let p2 = format!("{p}.{k2}");
                     if applies(&p2, v2) {
-                        next.set(&p2, v2.clone())?;
+                        next.set_inner(&p2, v2.clone(), true)?;
                     }
                 }
             } else if applies(&p, v) {
-                next.set(&p, v.clone())?;
+                next.set_inner(&p, v.clone(), true)?;
             }
         }
     } else {
-        next.set(path, value)?;
+        next.set_inner(path, value, true)?;
     }
     if next.actions.create_single_history_state != s.prefs().actions.create_single_history_state && crate::action_history::history_policy_in_use(s) {
         return Err("cannot change action history settings during playback".into());
