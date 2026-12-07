@@ -1,11 +1,16 @@
 //! Content hashes of installed LUTs, so installing the same LUTs twice (a pack and its parent
 //! folder, or a pack downloaded again) can be noticed. Each pack keeps its hashes in a hidden
 //! `.hashes` file written at install time; packs installed without one are hashed once, on demand.
+//!
+//! Each line of the file is `hash, size, modification time, path`. A stored hash is used only
+//! while the file still has that size and time, so a LUT edited in place is hashed again. When
+//! the size or the time cannot be read the hash is not trusted either.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::time::UNIX_EPOCH;
 
 use super::{LutLibrary, MAX_LUT_BYTES, collect};
 
@@ -15,14 +20,39 @@ pub(super) fn hash_bytes(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
+/// What tells an edited file from the one that was hashed: `(size, modification time in
+/// nanoseconds since the Unix epoch)`. `None` when either cannot be read.
+type Stamp = (u64, u128);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos()))
+}
+
+/// Keep `hashes` (`(content hash, path in the pack)`) next to the LUTs in `dir`, each with its
+/// file's stamp. A file without a stamp is left out, which makes the sidecar stale.
 pub(super) fn write_sidecar(dir: &Path, hashes: &[(String, String)]) {
-    let text: String = hashes.iter().map(|(h, f)| format!("{h}\t{f}\n")).collect();
+    let text: String = hashes
+        .iter()
+        .filter_map(|(h, f)| {
+            let (len, mtime) = stamp(&f.split('/').fold(dir.to_path_buf(), |p, part| p.join(part)))?;
+            Some(format!("{h}\t{len}\t{mtime}\t{f}\n"))
+        })
+        .collect();
     let _ = super::write_atomic(&dir.join(HASH_FILE), text.as_bytes());
 }
 
-fn read_sidecar(dir: &Path) -> Option<Vec<(String, String)>> {
+/// `(hash, stamp, path)` per line; `None` when there is no sidecar or a line is not in this form
+/// (an earlier build wrote `hash, path`).
+fn read_sidecar(dir: &Path) -> Option<Vec<(String, Stamp, String)>> {
     let text = fs::read_to_string(dir.join(HASH_FILE)).ok()?;
-    Some(text.lines().filter_map(|l| l.split_once('\t')).map(|(h, f)| (h.to_string(), f.to_string())).collect())
+    text.lines()
+        .map(|line| {
+            let mut parts = line.splitn(4, '\t');
+            let (hash, len, mtime, file) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+            Some((hash.to_string(), (len.parse().ok()?, mtime.parse().ok()?), file.to_string()))
+        })
+        .collect()
 }
 
 /// The content of a LUT file, or why it cannot be used: unreadable, or larger than
@@ -46,11 +76,12 @@ pub(super) fn read_bounded(path: &Path) -> Option<Vec<u8>> {
     read_capped(path).ok()
 }
 
-/// Pack-relative paths of the LUTs in `dir` that can have a hash (not over [`MAX_LUT_BYTES`]), so
-/// an oversize file does not make the sidecar look stale and force a rebuild on every scan.
-fn hashable(dir: &Path) -> HashSet<String> {
-    let Ok(found) = collect(dir) else { return HashSet::new() };
-    found.iter().filter(|f| fs::metadata(&f.path).is_ok_and(|m| m.len() <= MAX_LUT_BYTES)).map(|f| f.rel.join("/")).collect()
+/// Pack-relative paths, with their stamps, of the LUTs in `dir` that can have a hash (not over
+/// [`MAX_LUT_BYTES`]), so an oversize file does not make the sidecar look stale and force a
+/// rebuild on every scan.
+fn hashable(dir: &Path) -> HashMap<String, Option<Stamp>> {
+    let Ok(found) = collect(dir) else { return HashMap::new() };
+    found.iter().filter(|f| fs::metadata(&f.path).is_ok_and(|m| m.len() <= MAX_LUT_BYTES)).map(|f| (f.rel.join("/"), stamp(&f.path))).collect()
 }
 
 /// Hash every LUT in `dir` (pack-relative paths) and keep the result next to them. Files over
@@ -62,13 +93,21 @@ fn rebuild(dir: &Path) -> Vec<(String, String)> {
     hashes
 }
 
+/// `(content hash, path in the pack)` of every LUT in the pack in `dir`: the stored hashes while
+/// they describe exactly the files that are there, each unchanged since it was hashed, else
+/// hashed again. Duplicate detection and the redundant-pack scan both read hashes through this.
+fn current_hashes(dir: &Path) -> Vec<(String, String)> {
+    let present = hashable(dir);
+    let fresh = read_sidecar(dir).filter(|stored| stored.len() == present.len() && stored.iter().all(|(_, at, f)| present.get(f) == Some(&Some(*at))));
+    match fresh {
+        Some(stored) => stored.into_iter().map(|(h, _, f)| (h, f)).collect(),
+        None => rebuild(dir),
+    }
+}
+
 /// `(content hashes, deepest folder level)` of the pack in `dir`.
 fn pack_hashes(dir: &Path) -> (HashSet<String>, usize) {
-    let present = hashable(dir);
-    let mut hashes = read_sidecar(dir).unwrap_or_default();
-    if hashes.len() != present.len() || hashes.iter().any(|(_, f)| !present.contains(f)) {
-        hashes = rebuild(dir);
-    }
+    let hashes = current_hashes(dir);
     let depth = hashes.iter().map(|(_, f)| f.matches('/').count()).max().unwrap_or(0);
     (hashes.into_iter().map(|(h, _)| h).collect(), depth)
 }
@@ -109,14 +148,7 @@ impl LutLibrary {
             if name.starts_with('.') || exclude == Some(name.as_str()) || !entry.file_type().is_ok_and(|k| k.is_dir()) {
                 continue;
             }
-            let dir = entry.path();
-            let present = hashable(&dir);
-            let mut hashes = read_sidecar(&dir).unwrap_or_default();
-            // A pack edited by hand (or installed by an older build) no longer matches its sidecar.
-            if hashes.len() != present.len() || hashes.iter().any(|(_, f)| !present.contains(f)) {
-                hashes = rebuild(&dir);
-            }
-            for (hash, file) in hashes {
+            for (hash, file) in current_hashes(&entry.path()) {
                 out.entry(hash).or_insert_with(|| (name.clone(), file));
             }
         }
@@ -164,8 +196,15 @@ mod tests {
         assert_eq!(read_sidecar(&dir).map(|h| h.len()), Some(1));
         // And that sidecar is not stale, so it is not rebuilt on the next scan.
         assert_eq!(pack_hashes(&dir).0.len(), 1);
-        fs::write(dir.join(HASH_FILE), "abc\tsmall.cube\n").unwrap();
+        let (len, mtime) = stamp(&dir.join("small.cube")).unwrap();
+        fs::write(dir.join(HASH_FILE), format!("abc\t{len}\t{mtime}\tsmall.cube\n")).unwrap();
         assert!(pack_hashes(&dir).0.contains("abc"));
+        // A stored hash is dropped once its file no longer has the size it was hashed at.
+        fs::write(dir.join("small.cube"), b"TITLE \"longer\"\n").unwrap();
+        assert!(!pack_hashes(&dir).0.contains("abc"));
+        // So is one written without a size and time (an earlier build's sidecar).
+        fs::write(dir.join(HASH_FILE), "abc\tsmall.cube\n").unwrap();
+        assert!(!pack_hashes(&dir).0.contains("abc"));
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -190,6 +190,8 @@ pub fn browser(app: &mut PhotocraftApp, ui: &mut Ui, layer: LayerId, cur: &Curre
         redundant: &redundant,
     };
     let rows = src.rows();
+    // The rows may have moved since the cursor was stored (a LUT was starred, a pack installed).
+    cursor.reconcile(&rows, &src);
     let applied_key: Option<String> = match cur.look {
         "none" => Some("none".into()),
         "custom" => lib.and_then(|l| id_of(l, &loaded)).map(|id| format!("lut:{id}")),

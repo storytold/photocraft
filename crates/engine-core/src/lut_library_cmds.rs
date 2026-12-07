@@ -67,10 +67,17 @@ fn install_pack(s: &mut Session, p: &Value) -> Result<Value> {
         false,
         move |ctx| {
             let lib = LutLibrary::new(root);
-            lib.install_with(std::path::Path::new(&path), &opts, &mut |f, msg| {
-                ctx.progress(f, msg);
-                !ctx.cancelled()
-            })
+            // The job commits right before the pack is swapped in, so a cancel either stops the
+            // install with the library untouched or comes too late and the pack is reported.
+            lib.install_committing(
+                std::path::Path::new(&path),
+                &opts,
+                &mut |f, msg| {
+                    ctx.progress(f, msg);
+                    !ctx.cancelled()
+                },
+                &mut || ctx.commit().is_ok(),
+            )
             .map_err(|e| if ctx.cancelled() { EngineError::Cancelled } else { EngineError::Other(e) })
         },
         |s, report: InstallReport| {

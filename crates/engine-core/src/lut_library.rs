@@ -30,6 +30,7 @@ pub mod cache;
 mod hashes;
 pub mod meta;
 mod read;
+mod replace;
 mod session;
 pub mod state;
 pub use session::LutLibraryExt;
@@ -215,7 +216,7 @@ pub(crate) fn unique_suffix() -> String {
 /// The web build has no library (nothing calls this), and `process::id` is unsupported there.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn unique_suffix() -> String {
-    "0".into()
+    "0-0".into()
 }
 
 /// Write a file so a crash leaves the old or the new content, never half of one.
@@ -252,18 +253,6 @@ impl LutLibrary {
     /// Absolute path of an installed LUT.
     pub fn path_of(&self, pack: &str, file: &str) -> PathBuf {
         file.split('/').fold(self.root.join(pack), |p, part| p.join(part))
-    }
-
-    /// Remove staging directories a crashed install left behind.
-    fn remove_stale(&self) {
-        let Ok(entries) = fs::read_dir(&self.root) else { return };
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(0, |d| d.as_secs());
-            if (name.starts_with(".installing-") || name.starts_with(".replaced-")) && age > STALE_SECS {
-                let _ = fs::remove_dir_all(e.path());
-            }
-        }
     }
 
     /// Every installed pack, sorted by name, with its LUTs sorted by path. Nothing is parsed. A
@@ -322,9 +311,23 @@ impl LutLibrary {
     }
 
     /// Install LUTs from a folder or a `.zip`. `progress(fraction, message)` is called before each
-    /// file and returns `false` to cancel. The library only changes when the whole pack installed.
+    /// file and once more when all are staged, and returns `false` to cancel. The library only
+    /// changes when the whole pack installed.
     pub fn install_with(&self, src: &Path, opts: &InstallOptions, progress: &mut dyn FnMut(f32, &str) -> bool) -> Result<InstallReport, String> {
         self.install_capped(src, opts, MAX_LIBRARY_BYTES, progress)
+    }
+
+    /// [`install_with`](Self::install_with) for a caller with a point of no return (a job):
+    /// `commit` is asked once, right before the library changes, and `false` cancels the install.
+    /// After it returned `true` the pack is published whatever `progress` says.
+    pub fn install_committing(
+        &self,
+        src: &Path,
+        opts: &InstallOptions,
+        progress: &mut dyn FnMut(f32, &str) -> bool,
+        commit: &mut dyn FnMut() -> bool,
+    ) -> Result<InstallReport, String> {
+        self.install_hooked(src, opts, MAX_LIBRARY_BYTES, progress, commit)
     }
 
     /// [`install_with`](Self::install_with) with the library size limit as a parameter, so tests can
@@ -336,6 +339,17 @@ impl LutLibrary {
         cap: u64,
         progress: &mut dyn FnMut(f32, &str) -> bool,
     ) -> Result<InstallReport, String> {
+        self.install_hooked(src, opts, cap, progress, &mut || true)
+    }
+
+    fn install_hooked(
+        &self,
+        src: &Path,
+        opts: &InstallOptions,
+        cap: u64,
+        progress: &mut dyn FnMut(f32, &str) -> bool,
+        commit: &mut dyn FnMut() -> bool,
+    ) -> Result<InstallReport, String> {
         let meta = fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
         if meta.is_file() && src.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
             // Outside the library, so the extracted folder is never mistaken for part of it.
@@ -345,16 +359,23 @@ impl LutLibrary {
             // Cap the unpacking at what the library has room for, so an archive that cannot fit is
             // refused before it fills the temp directory. LUTs that install_dir later skips as
             // duplicates still count toward this early cap, so it is slightly conservative.
-            self.remove_stale();
-            let budget = self.budget_for(&self.root.join(budget::pack_name(&named, stem)), cap);
-            let result = zip::extract(src, &unzipped, budget, cap, progress).and_then(|()| self.install_dir(&unzipped, &named, cap, progress));
+            self.recover();
+            let budget = self.budget_for(&self.root.join(budget::pack_name(&named, stem)), cap)?;
+            let result = zip::extract(src, &unzipped, budget, cap, progress).and_then(|()| self.install_dir(&unzipped, &named, cap, progress, commit));
             let _ = fs::remove_dir_all(&unzipped);
             return result;
         }
-        self.install_dir(src, opts, cap, progress)
+        self.install_dir(src, opts, cap, progress, commit)
     }
 
-    fn install_dir(&self, src: &Path, opts: &InstallOptions, cap: u64, progress: &mut dyn FnMut(f32, &str) -> bool) -> Result<InstallReport, String> {
+    fn install_dir(
+        &self,
+        src: &Path,
+        opts: &InstallOptions,
+        cap: u64,
+        progress: &mut dyn FnMut(f32, &str) -> bool,
+        commit: &mut dyn FnMut() -> bool,
+    ) -> Result<InstallReport, String> {
         let meta = fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
         if !meta.is_dir() {
             return Err(format!("{}: not a folder or .zip", src.display()));
@@ -374,16 +395,17 @@ impl LutLibrary {
         if found.is_empty() {
             return Err(format!("no .cube, .3dl or .look files found in {}", src.display()));
         }
+        // Before looking for the installed pack: an interrupted replace may have to put it back.
+        self.recover();
         let dest = self.root.join(&pack);
         let replaced = dest.exists();
         if replaced && !opts.replace {
             return Err(format!("a LUT pack named `{pack}` is already installed"));
         }
         fs::create_dir_all(&self.root).map_err(|e| format!("{}: {e}", self.root.display()))?;
-        self.remove_stale();
-        let budget = self.budget_for(&dest, cap);
+        let budget = self.budget_for(&dest, cap)?;
         let known = if opts.allow_duplicates { HashMap::new() } else { self.known_hashes(Some(&pack)) };
-        let stage = self.root.join(format!(".installing-{}", unique_suffix()));
+        let stage = self.stage_dir();
         fs::create_dir_all(&stage).map_err(|e| format!("{}: {e}", stage.display()))?;
         let staged = match self.fill_stage(&found, &stage, budget, cap, &known, progress) {
             Ok(s) if !s.installed.is_empty() => s,
@@ -409,23 +431,7 @@ impl LutLibrary {
             }
         };
         hashes::write_sidecar(&stage, &staged.hashes);
-        let old = self.root.join(format!(".replaced-{}", unique_suffix()));
-        if replaced {
-            fs::rename(&dest, &old).map_err(|e| {
-                let _ = fs::remove_dir_all(&stage);
-                format!("{}: {e}", dest.display())
-            })?;
-        }
-        if let Err(e) = fs::rename(&stage, &dest) {
-            if replaced {
-                let _ = fs::rename(&old, &dest);
-            }
-            let _ = fs::remove_dir_all(&stage);
-            return Err(format!("{}: {e}", dest.display()));
-        }
-        if replaced {
-            let _ = fs::remove_dir_all(&old);
-        }
+        self.publish(&stage, &pack, replaced, commit)?;
         Ok(InstallReport { pack, installed: staged.installed, skipped: staged.skipped, duplicates: staged.duplicates, replaced })
     }
 
@@ -478,7 +484,9 @@ impl LutLibrary {
             out.hashes.push((hash, rel.clone()));
             out.installed.push(rel);
         }
-        progress(1.0, "Done");
+        if !progress(1.0, "Done") {
+            return Err("cancelled".into());
+        }
         Ok(out)
     }
 }

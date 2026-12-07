@@ -742,7 +742,7 @@ fn main() -> eframe::Result {
                 *session.print_spooler_mut() = print_portal::spooler();
             }
             // Installed LUT packs for Color Lookup; a session without the slot just has no library.
-            session.set_lut_library(services::luts_dir().map(photocraft_engine::lut_library::LutLibrary::new));
+            session.set_lut_library(services::luts_dir().map(photocraft_engine::lut_library::LutLibrary::open));
             // Before the first pass: the one install of the craft runtime must see every pass from
             // the first (R71); the app then runs on that context.
             PhotocraftApp::setup_window(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref());

@@ -193,3 +193,50 @@ fn symbolic_links_are_not_followed() {
     let r = go(&lib, &src, Some("p"), true).unwrap();
     assert_eq!(r.installed, vec!["real.cube"]);
 }
+
+#[test]
+fn a_cancel_after_the_last_file_or_at_the_commit_point_publishes_nothing() {
+    let src = temp("late-cancel-src");
+    put(&src, "a.cube", &cube(3));
+    let lib = LutLibrary::new(temp("late-cancel-lib"));
+    go(&lib, &src, Some("p"), true).unwrap();
+    put(&src, "b.cube", &cube(4));
+
+    // The answer to the final progress call counts too.
+    let e = lib.install(&src, Some("p"), true, &mut |f, _| f < 1.0).unwrap_err();
+    assert_eq!(e, "cancelled");
+    let opts = InstallOptions { pack: Some("p".into()), ..InstallOptions::default() };
+    let e = lib.install_committing(&src, &opts, &mut |_, _| true, &mut || false).unwrap_err();
+    assert_eq!(e, "cancelled");
+    assert_eq!(lib.list().unwrap()[0].luts.len(), 1, "the installed pack is the old one");
+    assert!(fs::read_dir(lib.root()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with('.')), "nothing is left staged");
+
+    // Once committed, the pack is published.
+    let r = lib.install_committing(&src, &opts, &mut |_, _| true, &mut || true).unwrap();
+    assert_eq!((r.replaced, lib.list().unwrap()[0].luts.len()), (true, 2));
+}
+
+#[test]
+fn a_replaced_pack_left_by_an_interrupted_install_is_put_back() {
+    let src = temp("recover-src");
+    put(&src, "a.cube", &cube(3));
+    let lib = LutLibrary::new(temp("recover-lib"));
+    go(&lib, &src, Some("My-Pack"), true).unwrap();
+    // The install stopped between moving the old pack away and publishing the new one.
+    let backup = lib.root().join(".replaced-123-456-My-Pack");
+    fs::rename(lib.root().join("My-Pack"), &backup).unwrap();
+    assert!(lib.list().unwrap().is_empty());
+
+    let other = temp("recover-other");
+    put(&other, "b.cube", &cube(4));
+    go(&lib, &other, Some("other"), true).unwrap();
+    let names: Vec<String> = lib.list().unwrap().into_iter().map(|p| p.name).collect();
+    assert_eq!(names, ["My-Pack", "other"]);
+    assert!(!backup.exists());
+
+    // A backup whose pack is installed again is only a leftover, and goes.
+    fs::create_dir_all(backup.join("x")).unwrap();
+    LutLibrary::open(lib.root());
+    assert!(!backup.exists());
+    assert_eq!(lib.list().unwrap().len(), 2);
+}

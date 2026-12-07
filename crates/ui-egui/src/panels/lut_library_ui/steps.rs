@@ -33,6 +33,31 @@ pub(super) struct Cursor {
     pub(super) row: usize,
 }
 
+/// The row `key` is on now: `row` when it is still there, else the nearest row with that key (the
+/// rows above changed, for example a Favorites or Recent entry was added), else `None`.
+fn relocate(keys: &[Option<String>], key: &str, row: usize) -> Option<usize> {
+    let has = |i: &usize| keys.get(*i).and_then(Option::as_deref) == Some(key);
+    if has(&row) {
+        return Some(row);
+    }
+    (0..keys.len()).filter(has).min_by_key(|i| i.abs_diff(row))
+}
+
+impl Cursor {
+    /// Follow the cursor's LUT to the row it is on in this frame's `rows`, or drop the cursor when
+    /// the LUT is no longer listed. Call it before anything reads `row`.
+    pub(super) fn reconcile(&mut self, rows: &[Row], src: &Source) {
+        if self.key.is_empty() {
+            return;
+        }
+        let keys: Vec<Option<String>> = rows.iter().map(|r| src.key_of(r)).collect();
+        match relocate(&keys, &self.key, self.row) {
+            Some(row) => self.row = row,
+            None => self.key.clear(),
+        }
+    }
+}
+
 /// Up / Down move `cursor` through the LUTs, Enter picks its LUT, Esc drops it. Returns the pick
 /// and the row to scroll to.
 pub(super) fn keys(
@@ -93,5 +118,28 @@ pub(super) fn show_preview(app: &mut PhotocraftApp, ui: &Ui, layer: LayerId, pre
             app.live_adjust = None;
         }
         ui.ctx().data_mut(|d| d.insert_temp(key, (0u64, 0u64)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relocate;
+
+    fn keys(names: &[&str]) -> Vec<Option<String>> {
+        names.iter().map(|n| (!n.is_empty()).then(|| (*n).to_string())).collect()
+    }
+
+    #[test]
+    fn the_cursor_follows_its_lut_when_rows_are_added_above_it() {
+        let before = keys(&["none", "", "", "a", "b", "c", "d"]);
+        assert_eq!(relocate(&before, "c", 5), Some(5));
+        // Starring `a` adds a Favorites header and a second row for `a` above the pack.
+        let after = keys(&["none", "", "a", "", "", "a", "b", "c", "d"]);
+        assert_eq!(after[5].as_deref(), Some("a"), "the old row now holds another LUT");
+        assert_eq!(relocate(&after, "c", 5), Some(7));
+        // A LUT listed twice keeps the cursor on the row nearest to where it was.
+        let starred = keys(&["none", "", "c", "", "", "a", "b", "c", "d"]);
+        assert_eq!(relocate(&starred, "c", 5), Some(7));
+        assert_eq!(relocate(&after, "gone", 5), None);
     }
 }

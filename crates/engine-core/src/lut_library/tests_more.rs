@@ -247,3 +247,17 @@ fn recent_is_capped_and_hand_deleted_files_are_pruned() {
     lib.prune_state();
     assert!(!lib.recent().iter().any(|r| r == "p/l15.cube"));
 }
+
+#[test]
+fn a_lut_edited_in_place_no_longer_hides_its_original() {
+    let src = temp("edited-src");
+    put(&src, "warm.cube", &write_cube(&LutFile::identity(3).unwrap()));
+    let lib = LutLibrary::new(temp("edited-lib"));
+    go(&lib, &src, Some("a")).unwrap();
+    assert!(go(&lib, &src, Some("b")).unwrap_err().contains("already installed"));
+    // The installed file becomes another table; its name and the pack's file list stay the same.
+    put(&lib.root().join("a"), "warm.cube", &write_cube(&LutFile::identity(4).unwrap()));
+    let r = go(&lib, &src, Some("b")).unwrap();
+    assert_eq!((r.installed.len(), r.duplicates.len()), (1, 0));
+    assert!(lib.redundant_packs().is_empty());
+}
