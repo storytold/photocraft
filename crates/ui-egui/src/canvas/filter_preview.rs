@@ -153,39 +153,45 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     // running for an older value is cancelled.
     #[cfg(not(target_arch = "wasm32"))]
     if app.background_jobs {
-        app.filter_preview_worker.supersede(&request, crate::gpu_canvas::now_ms());
+        let now = crate::gpu_canvas::now_ms();
+        app.filter_preview_worker.supersede(&request, now);
         if let Some((finished, computed)) = app.filter_preview_worker.poll() {
             match computed {
                 // The dialog still holds these exact parameters. Publish as before, including an
                 // empty result: that is how a filter which no longer applies clears the canvas.
-                Ok(computed) if finished == request => publish_filter_preview(app, idx, finished, computed.result, computed.ms),
+                Ok(computed) if finished == request => publish_filter_preview(app, idx, finished, computed.result, computed.ms, computed.fast),
                 // Mid-drag, a frame for the value the pointer has just left is what makes the
                 // canvas follow the drag. Three things have to hold for it: it belongs to this
                 // preview (at any proxy factor: it is drawn at its own, and a radius drag can move
                 // the factor, #10474), it has a frame to show (an empty one would blank a good
-                // preview), and it must not displace a frame that is already exact for the dialog,
+                // preview), and it must not displace a frame that already shows the current settings,
                 // which is what a slider dragged out and back would otherwise make the canvas do.
                 Ok(computed) if same_target(app, &finished) && computed.result.is_some() && !app.filter_preview.as_ref().is_some_and(|p| p.key == request) => {
-                    publish_filter_preview(app, idx, finished, computed.result, computed.ms);
+                    publish_filter_preview(app, idx, finished, computed.result, computed.ms, computed.fast);
                 }
                 Ok(_) => {}
                 // Errors stay on the exact request: a value the pointer has already dragged past
                 // must not raise a notice, and a still one will raise it when it is recomputed.
                 Err(error) if finished == request => {
-                    app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: finished, result: None, committing: false });
+                    app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: finished, result: None, fast: false, committing: false });
                     crate::notices::error(app, error);
                 }
                 Err(_) => {}
             }
         }
-        let fresh = app.filter_preview.as_ref().is_some_and(|p| p.key == request);
-        if !fresh && !app.filter_preview_worker.busy() {
+        let current = app.filter_preview.as_ref().filter(|p| p.key == request);
+        let refining = current.is_some_and(|p| p.fast);
+        let wait_to_refine = refining && !app.filter_preview_worker.settled(now);
+        if (current.is_none() || refining) && !wait_to_refine && !app.filter_preview_worker.busy() {
+            let fast = !refining && can_preview_fast(app, &request);
             let doc = app.session.documents().get(idx)?.doc.clone();
             let documents: Vec<_> = app.session.documents().iter().map(|d| d.doc.clone()).collect();
             let color = app.session.color().settings.clone();
             let task = request.clone();
             let fade = fade_job(app, &task);
-            if let Err(error) = app.filter_preview_worker.start(request.clone(), ctx.clone(), move |cancel| {
+            if let Err(error) = app.filter_preview_worker.start(request.clone(), ctx.clone(), refining, move |cancel| {
+                let draft = fast.then(|| cancel.for_fast_filter_preview());
+                let cancel = draft.as_ref().unwrap_or(cancel);
                 let t0 = crate::gpu_canvas::now_ms();
                 let result = match fade {
                     Some(fade) => fade.and_then(|f| f.render().ok()),
@@ -202,17 +208,18 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                         Some(task.tool_colors),
                     ),
                 }
+                .filter(|_| !cancel.cancelled())
                 .map(|doc| {
                     let buffer = photocraft_compose::flatten(&doc);
                     (std::sync::Arc::new(doc), buffer)
                 });
-                crate::dialogs::filter_preview_worker::Computed { result, ms: crate::gpu_canvas::now_ms() - t0 }
+                crate::dialogs::filter_preview_worker::Computed { fast: fast && result.is_some(), result, ms: crate::gpu_canvas::now_ms() - t0 }
             }) {
-                app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request.clone(), result: None, committing: false });
+                app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request.clone(), result: None, fast: false, committing: false });
                 crate::notices::error(app, error);
             }
         }
-        if app.filter_preview_worker.busy() {
+        if app.filter_preview_worker.busy() || wait_to_refine {
             craft::ui::runtime::frame::request_repaint_after(ctx, std::time::Duration::from_millis(16).as_secs_f64());
         }
         let preview = app.filter_preview.as_ref()?;
@@ -251,11 +258,31 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             let buffer = photocraft_compose::flatten(&doc);
             (std::sync::Arc::new(doc), buffer)
         });
-        publish_filter_preview(app, idx, request, computed, crate::gpu_canvas::now_ms() - t0);
+        publish_filter_preview(app, idx, request, computed, crate::gpu_canvas::now_ms() - t0, false);
     }
     let preview = app.filter_preview.as_ref()?;
     let result = preview.result.as_ref()?;
     Some((preview.key.k, key, [result.size.width, result.size.height]))
+}
+
+/// Start with a detail-preserving frame only when the preview would otherwise need
+/// to process a large raster at full resolution. The user can disable the proxy
+/// in Performance preferences. Other targets keep their ordinary full preview.
+#[cfg(not(target_arch = "wasm32"))]
+fn can_preview_fast(app: &PhotocraftApp, request: &crate::filter_dialog::FilterPreviewKey) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    request.k == 1
+        && request.target == photocraft_engine::channel_cmds::ChannelTarget::Composite
+        && request.params.get("target").is_none()
+        && st.doc.quick_mask.is_none()
+        && st.doc.mode == photocraft_color::ColorMode::Rgb
+        && st.doc.depth != photocraft_color::SampleType::F32
+        && crate::proxy::app_factor(app, &st.doc) > 1
+        && photocraft_engine::commands::layer_param(&app.session, &request.params)
+            .ok()
+            .and_then(|id| st.doc.layer(id))
+            .is_some_and(|layer| matches!(layer.content, LayerContent::Raster(_)))
+        && photocraft_engine::filters::params_for(&request.command, &request.params).is_some_and(|filter| filter.supports_fast_preview())
 }
 
 const FADE: &str = "edit.fade";
@@ -302,6 +329,7 @@ fn publish_filter_preview(
     request: crate::filter_dialog::FilterPreviewKey,
     computed: Option<(std::sync::Arc<photocraft_doc::Document>, photocraft_compose::Buffer)>,
     ms: f64,
+    fast: bool,
 ) {
     let result = computed.and_then(|(result, buffer)| {
         let t0 = crate::gpu_canvas::now_ms();
@@ -313,10 +341,11 @@ fn publish_filter_preview(
         if let Some(gpu) = app.gpu.as_ref() {
             gpu.upload_buffer_full(request.doc.0 ^ (1u64 << 61), &texture_buffer(display.as_deref(), &buffer), doc.depth);
         }
-        app.perf.record("filter-preview", result.size.area(), ms, crate::gpu_canvas::now_ms() - t0);
+        let refresh = if fast { "filter-preview-fast" } else { "filter-preview" };
+        app.perf.record(refresh, result.size.area(), ms, crate::gpu_canvas::now_ms() - t0);
         Some(result)
     });
-    app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result, committing: false });
+    app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result, fast, committing: false });
 }
 
 /// The document whose colour management the canvas texture under `key` is shown through: a filter

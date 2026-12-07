@@ -247,6 +247,51 @@ fn smart_sharpen_keeps_selected_pixels_identical_to_the_original_kernel() {
 }
 
 #[test]
+fn fast_smart_sharpen_keeps_full_resolution_detail_and_matches_the_exact_preview_closely() {
+    let area = Rect::new(-19, -8, 524, 35);
+    let format = PixelFormat::RGBA8;
+    let mut surface = Surface::new(format);
+    for y in area.y0..area.y1 {
+        let row: Vec<_> = (area.x0..area.x1)
+            .flat_map(|x| {
+                let step = if x < 185 { 0.44 } else { 0.55 };
+                let detail = if (x + y).rem_euclid(2) == 0 { 0.01 } else { -0.01 };
+                let alpha = if x < 45 {
+                    0.0
+                } else if x < 340 {
+                    0.5
+                } else {
+                    1.0
+                };
+                [step + detail, step, step - detail, alpha]
+            })
+            .collect();
+        surface.write_region(Rect::new(area.x0, y, area.x1, y + 1), &row);
+    }
+    // The partial selection edges and the change in coverage straddle output tiles.
+    let mut selection = Surface::new(PixelFormat::GRAY8);
+    selection.fill_rect(Rect::new(41, area.y0, 508, area.y1), &[0.5]);
+    selection.fill_rect(Rect::new(120, area.y0, 465, area.y1), &[1.0]);
+    let original = surface.to_interleaved(area);
+    for radius in [16.0, 40.0, 64.0] {
+        let params = crate::FilterParams::SmartSharpen { amount: 500.0, radius, reduce_noise: 35.0 };
+        let exact = crate::try_apply_in_with(&surface, &params, area, area, Some(&selection), area, &Interrupt::NONE).unwrap().to_interleaved(area);
+        let fast = crate::try_apply_preview_in_with(&surface, &params, area, area, Some(&selection), area, &Interrupt::NONE).unwrap().to_interleaved(area);
+        assert_ne!(fast, original);
+        assert_eq!(fast.len(), exact.len());
+        for ((fast, exact), original) in fast.chunks_exact(4).zip(exact.chunks_exact(4)).zip(original.chunks_exact(4)) {
+            assert_eq!(fast[3], exact[3]);
+            for channel in 0..3 {
+                assert!(fast[channel].abs_diff(exact[channel]) <= 2, "radius {radius}: {fast:?} vs {exact:?}");
+            }
+            if exact[0].abs_diff(exact[1]) > original[0].abs_diff(original[1]) + 2 {
+                assert!((fast[0] > fast[1]) == (original[0] > original[1]), "the one-pixel detail was lost");
+            }
+        }
+    }
+}
+
+#[test]
 fn smart_sharpen_cancels_a_stale_preview_before_finishing_its_tile() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
     let area = Rect::new(0, 0, 64, 64);
@@ -400,7 +445,8 @@ fn unsharp_performance() {
         let tile = crate::auto_tile(&p, area);
         let before = || apply_reference(&surface, &p, area, area, None, Some(area), tile);
         // Isolate the streamed exact path from the new adaptive FFT dispatcher.
-        let after = || crate::apply_tiled_with_impl(&surface, &p, area, area, None, tile, Some(area), &Interrupt::NONE, false).unwrap();
+        let after =
+            || crate::apply_tiled_with_impl(&surface, &p, area, area, None, tile, Some(area), &Interrupt::NONE, crate::ApplyQuality::Reference).unwrap();
         if measure != "paired" {
             let f = if measure == "reference" { &before as &dyn Fn() -> Surface } else { &after as &dyn Fn() -> Surface };
             let mut times = Vec::new();

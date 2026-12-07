@@ -3,6 +3,7 @@
 //! slider moves, the running preview finishes, so the canvas keeps updating during the drag;
 //! once the dialog's values have settled, a preview still running for older ones is cancelled
 //! ([`Worker::supersede`]) so a slow one (Gaussian Blur at 1000 px) doesn't hold up the last.
+//! A refinement after an interactive first frame yields immediately to a newer request.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -13,6 +14,7 @@ use crate::filter_dialog::FilterPreviewKey;
 pub(crate) struct Computed {
     pub result: Option<(std::sync::Arc<photocraft_doc::Document>, photocraft_compose::Buffer)>,
     pub ms: f64,
+    pub fast: bool,
 }
 
 /// How long the dialog's values must stay unchanged before a stale preview is cancelled. Shorter
@@ -25,6 +27,7 @@ struct Running {
     key: FilterPreviewKey,
     rx: Receiver<Result<Computed, String>>,
     job: JobCtx,
+    refining: bool,
 }
 
 #[derive(Default)]
@@ -41,7 +44,13 @@ impl Worker {
 
     /// Never wait for a previous computation and never spawn a second concurrent preview.
     /// `compute` gets the preview's cancellation context ([`Worker::supersede`]).
-    pub fn start(&mut self, key: FilterPreviewKey, ctx: egui::Context, compute: impl FnOnce(&JobCtx) -> Computed + Send + 'static) -> Result<bool, String> {
+    pub fn start(
+        &mut self,
+        key: FilterPreviewKey,
+        ctx: egui::Context,
+        refining: bool,
+        compute: impl FnOnce(&JobCtx) -> Computed + Send + 'static,
+    ) -> Result<bool, String> {
         if self.busy() {
             return Ok(false);
         }
@@ -56,7 +65,7 @@ impl Worker {
                 ctx.request_repaint();
             })
             .map_err(|e| format!("Could not start filter preview: {e}"))?;
-        self.running = Some(Running { key, rx, job });
+        self.running = Some(Running { key, rx, job, refining });
         Ok(true)
     }
 
@@ -72,14 +81,16 @@ impl Worker {
                 now_ms
             }
         };
-        if now_ms - since < SETTLE_MS {
-            return;
-        }
         if let Some(r) = &self.running
             && &r.key != latest
+            && (r.refining || now_ms - since >= SETTLE_MS)
         {
             r.job.cancel();
         }
+    }
+
+    pub fn settled(&self, now_ms: f64) -> bool {
+        self.latest.as_ref().is_some_and(|(_, since)| now_ms - since >= SETTLE_MS)
     }
 
     pub fn poll(&mut self) -> Option<(FilterPreviewKey, Result<Computed, String>)> {
@@ -88,8 +99,13 @@ impl Worker {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err("Filter preview worker disconnected".to_string()),
         };
-        let key = self.running.take()?.key;
-        Some((key, result))
+        let running = self.running.take()?;
+        // A slider can come back to the same key after cancelling its refinement.
+        // Keep its fast frame and let a new refinement finish it.
+        if running.refining && running.job.cancelled() {
+            return None;
+        }
+        Some((running.key, result))
     }
 }
 
@@ -117,6 +133,34 @@ pub(crate) fn discard_closed(app: &mut crate::PhotocraftApp) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn changing_settings_cancels_refinement_without_waiting_for_the_slider_to_settle() {
+        let ctx = egui::Context::default();
+        let old = key(1, 0, 32);
+        let next = key(1, 0, 64);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let mut worker = Worker::default();
+        worker.supersede(&old, 0.0);
+        worker
+            .start(old.clone(), ctx, true, move |_| {
+                let _ = held.recv();
+                Computed { result: None, ms: 0.0, fast: false }
+            })
+            .unwrap();
+        let control = worker.running.as_ref().unwrap().job.clone();
+        worker.supersede(&old, SETTLE_MS + 1.0);
+        assert!(!control.cancelled());
+        worker.supersede(&next, SETTLE_MS + 2.0);
+        assert!(control.cancelled());
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while worker.busy() {
+            assert!(worker.poll().is_none(), "a cancelled refinement must not replace the first frame");
+            assert!(std::time::Instant::now() < deadline, "the refinement did not stop");
+            std::thread::yield_now();
+        }
+    }
 
     fn key(dialog: u64, revision: u64, colors: u32) -> FilterPreviewKey {
         FilterPreviewKey {
@@ -153,9 +197,9 @@ mod tests {
         let (release, wait) = std::sync::mpsc::channel();
         assert!(
             worker
-                .start(key(1, 0, 8), ctx.clone(), move |_| {
+                .start(key(1, 0, 8), ctx.clone(), false, move |_| {
                     wait.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-                    Computed { result: None, ms: 0.0 }
+                    Computed { result: None, ms: 0.0, fast: false }
                 })
                 .unwrap()
         );
@@ -166,14 +210,14 @@ mod tests {
             .textures_delta
             .clear();
             assert!(worker.poll().is_none());
-            assert!(!worker.start(key(1, 0, colors), ctx.clone(), |_| panic!("queued an intermediate request")).unwrap());
+            assert!(!worker.start(key(1, 0, colors), ctx.clone(), false, |_| panic!("queued an intermediate request")).unwrap());
         }
         release.send(()).unwrap();
         let (old, result) = finish(&mut worker);
         assert!(result.is_ok());
         let latest = key(1, 0, 256);
         assert_ne!(old, latest); // The canvas paints this as the drag's frame; the newest one is computed next.
-        assert!(worker.start(latest.clone(), ctx, |_| Computed { result: None, ms: 1.0 }).unwrap());
+        assert!(worker.start(latest.clone(), ctx, false, |_| Computed { result: None, ms: 1.0, fast: false }).unwrap());
         assert_eq!(finish(&mut worker).0, latest);
     }
 
@@ -191,10 +235,10 @@ mod tests {
     #[test]
     fn escaped_panic_is_an_error_and_worker_can_be_reused() {
         let mut worker = Worker::default();
-        worker.start(key(1, 0, 64), Default::default(), |_| panic!("synthetic preview failure")).unwrap();
+        worker.start(key(1, 0, 64), Default::default(), false, |_| panic!("synthetic preview failure")).unwrap();
         assert!(finish(&mut worker).1.is_err());
         assert!(!worker.busy());
-        worker.start(key(1, 0, 128), Default::default(), |_| Computed { result: None, ms: 0.0 }).unwrap();
+        worker.start(key(1, 0, 128), Default::default(), false, |_| Computed { result: None, ms: 0.0, fast: false }).unwrap();
         assert!(finish(&mut worker).1.is_ok());
     }
 
@@ -205,10 +249,10 @@ mod tests {
         let (send_job, job) = std::sync::mpsc::channel();
         let (release, wait) = std::sync::mpsc::channel::<()>();
         worker
-            .start(key(1, 0, 8), Default::default(), move |ctx| {
+            .start(key(1, 0, 8), Default::default(), false, move |ctx| {
                 send_job.send(ctx.clone()).unwrap();
                 let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
-                Computed { result: None, ms: 0.0 }
+                Computed { result: None, ms: 0.0, fast: false }
             })
             .unwrap();
         let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -229,9 +273,9 @@ mod tests {
         // A running preview for the settled request itself is never cancelled.
         let (send_job, job) = std::sync::mpsc::channel();
         worker
-            .start(key(1, 0, 128), Default::default(), move |ctx| {
+            .start(key(1, 0, 128), Default::default(), false, move |ctx| {
                 send_job.send(ctx.clone()).unwrap();
-                Computed { result: None, ms: 0.0 }
+                Computed { result: None, ms: 0.0, fast: false }
             })
             .unwrap();
         let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();

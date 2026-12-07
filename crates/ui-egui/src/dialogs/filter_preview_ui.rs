@@ -52,10 +52,12 @@ fn filtered_preview(
     doc: photocraft_doc::DocId,
     previewed: &str,
     previewing: bool,
-) -> Option<(FilterPreviewKey, std::sync::Arc<Document>)> {
+) -> Option<(FilterPreviewKey, std::sync::Arc<Document>, bool)> {
     let preview = app.filter_preview.as_ref()?;
     let key = &preview.key;
-    (previewing && key.dialog == id && key.doc == doc && key.command == previewed).then(|| preview.result.clone().map(|result| (key.clone(), result))).flatten()
+    (previewing && key.dialog == id && key.doc == doc && key.command == previewed)
+        .then(|| preview.result.clone().map(|result| (key.clone(), result, preview.fast)))
+        .flatten()
 }
 
 /// The proxy factor of the picture the dialog shows: the filtered key's when it exists, else the request's.
@@ -63,7 +65,7 @@ fn filtered_preview(
 /// with the view's zoom, and a pane that sized its textures from the uncapped factor built a proxy the canvas never
 /// asked for, then rebuilt it the moment the first result arrived, shifting the pane's mapping for a frame.
 fn picture_factor(app: &PhotocraftApp, id: DialogId, dialog: &HostedParamDialog, doc: &Document, subject: &Subject) -> u32 {
-    filtered_preview(app, id, doc.id, &subject.previewed, dialog.is_previewing()).map(|(key, _)| key.k).unwrap_or_else(|| {
+    filtered_preview(app, id, doc.id, &subject.previewed, dialog.is_previewing()).map(|(key, _, _)| key.k).unwrap_or_else(|| {
         if subject.command == subject.previewed {
             crate::canvas::filter_preview::direct_filter_preview_factor(app, doc, &subject.command, &subject.params)
         } else {
@@ -115,8 +117,8 @@ fn picture(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Option<Opt
     }
     // Filtered proxy: rebuilt whenever the worker publishes a new result.
     match &filtered {
-        Some((key, filtered_doc)) => {
-            let fkey = TexKey::Filtered(key.clone());
+        Some((key, filtered_doc, fast)) => {
+            let fkey = TexKey::Filtered(key.clone(), *fast);
             if cache.filtered.as_ref().map(|c| &c.key) != Some(&fkey) {
                 let tex = upload(ctx, app, "filter-preview-filtered", filtered_doc);
                 cache.filtered = Some(CachedTex { key: fkey, tex, size: [filtered_doc.size.width, filtered_doc.size.height] });
@@ -209,7 +211,7 @@ pub(crate) fn texture_factor(w: u32, h: u32, max_side: usize) -> u32 {
 /// What a cached texture was built from, so it is rebuilt only when its source changes.
 #[derive(Clone, PartialEq)]
 enum TexKey {
-    Filtered(FilterPreviewKey),
+    Filtered(FilterPreviewKey, bool),
     Original(photocraft_doc::DocId, u64, u32),
 }
 

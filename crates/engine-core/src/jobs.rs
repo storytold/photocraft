@@ -92,6 +92,7 @@ pub struct JobId(pub u64);
 #[derive(Clone, Default)]
 pub struct JobCtx {
     shared: Arc<Shared>,
+    fast_filter_preview: bool,
 }
 
 #[derive(Default)]
@@ -150,6 +151,16 @@ impl std::fmt::Debug for JobCtx {
 impl JobCtx {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A context for an interactive filter's first frame. It shares cancellation with
+    /// the caller. Normal command jobs and the full preview use the default context.
+    pub fn for_fast_filter_preview(&self) -> Self {
+        Self { shared: self.shared.clone(), fast_filter_preview: true }
+    }
+
+    pub(crate) fn fast_filter_preview(&self) -> bool {
+        self.fast_filter_preview
     }
 
     /// Report progress in `0.0..=1.0` with a short status (empty keeps the previous one).

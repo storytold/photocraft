@@ -611,6 +611,18 @@ pub enum FilterParams {
 }
 
 impl FilterParams {
+    /// Whether a full-detail interactive frame can approximate only the low frequencies.
+    pub fn supports_fast_preview(&self) -> bool {
+        self.preview_blur_scale().is_some()
+    }
+
+    fn preview_blur_scale(&self) -> Option<i32> {
+        match *self {
+            Self::SmartSharpen { radius, .. } => sharpen::preview::scale(radius),
+            _ => None,
+        }
+    }
+
     /// Pixels read outside an output tile.
     pub fn halo(&self) -> Halo {
         let g = |sigma: f32| Halo::Radius(((sigma.max(0.0) * 3.0).ceil() as i32).saturating_add(1));
@@ -1188,6 +1200,24 @@ pub fn try_apply_in_with(
         .ok_or_else(|| if ctl.cancelled() { ApplyError::Cancelled } else { ApplyError::WorkingData })
 }
 
+/// A temporary interactive frame, at full output resolution. Filters without a
+/// low-frequency approximation use the same kernel as Apply.
+pub fn try_apply_preview_in_with(
+    surface: &Surface,
+    params: &FilterParams,
+    area: Rect,
+    bounds: Rect,
+    selection: Option<&Surface>,
+    extent: Rect,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<Surface, ApplyError> {
+    if !params.supports_fast_preview() {
+        return try_apply_in_with(surface, params, area, bounds, selection, extent, ctl);
+    }
+    apply_tiled_with_impl(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent), ctl, ApplyQuality::FastPreview)
+        .ok_or_else(|| if ctl.cancelled() { ApplyError::Cancelled } else { ApplyError::WorkingData })
+}
+
 /// Keep native error dispatch shared by diagnostic and legacy optional entry points.
 fn checked_native_filter(
     surface: &Surface,
@@ -1302,7 +1332,14 @@ pub fn apply_tiled_with(
     extent: Option<Rect>,
     ctl: &photocraft_raster::Interrupt,
 ) -> Option<Surface> {
-    apply_tiled_with_impl(surface, params, area, bounds, selection, tile, extent, ctl, true)
+    apply_tiled_with_impl(surface, params, area, bounds, selection, tile, extent, ctl, ApplyQuality::Exact)
+}
+
+#[derive(PartialEq, Eq)]
+enum ApplyQuality {
+    Reference,
+    Exact,
+    FastPreview,
 }
 
 /// Map native coverage filters once so the tiled dispatcher only handles their execution.
@@ -1339,8 +1376,10 @@ fn apply_tiled_with_impl(
     tile: i32,
     extent: Option<Rect>,
     ctl: &photocraft_raster::Interrupt,
-    prepare_fast_paths: bool,
+    quality: ApplyQuality,
 ) -> Option<Surface> {
+    let prepare_fast_paths = quality != ApplyQuality::Reference;
+    let preview_scale = if quality == ApplyQuality::FastPreview { params.preview_blur_scale() } else { None };
     // Every dispatch path needs a positive step, including Motion Blur's fallback.
     let tile = tile.max(1);
     if ctl.cancelled() {
@@ -1393,7 +1432,10 @@ fn apply_tiled_with_impl(
     if ctl.cancelled() {
         return None;
     }
-    let halo = params.halo_for(bounds);
+    let halo = match (params.halo_for(bounds), preview_scale) {
+        (Halo::Radius(reach), Some(scale)) => Halo::Radius(reach.saturating_add(sharpen::preview::halo(scale))),
+        (halo, _) => halo,
+    };
     // Every windowed filter: a Filter Gallery stack sums its effects' reach, and a radius is
     // caller-supplied, so a short parameter set can ask for a huge source window per tile.
     if let Halo::Radius(reach) = halo {
@@ -1514,7 +1556,10 @@ fn apply_tiled_with_impl(
             },
             (None, None) => match *params {
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
-                FilterParams::SmartSharpen { amount, radius, reduce_noise } => sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl),
+                FilterParams::SmartSharpen { amount, radius, reduce_noise } => {
+                    let fast = preview_scale.and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, (amount, radius, reduce_noise), scale, ctl));
+                    fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
+                }
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
@@ -1725,7 +1770,7 @@ fn apply_radial_reference(
     extent: Rect,
     ctl: &photocraft_raster::Interrupt,
 ) -> Option<Surface> {
-    apply_tiled_with_impl(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent), ctl, false)
+    apply_tiled_with_impl(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent), ctl, ApplyQuality::Reference)
 }
 
 #[cfg(test)]
