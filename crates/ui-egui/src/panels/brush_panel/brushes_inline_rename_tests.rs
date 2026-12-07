@@ -32,11 +32,19 @@ fn panel() -> Harness<'static, Box<PhotocraftApp>> {
     h
 }
 
-/// A point on the name of the row whose accessible name is `label`.
-fn name_of(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> Pos2 {
-    let rect = h.query_all(egui_kittest::kittest::by().label(label)).next().unwrap_or_else(|| panic!("the `{label}` row")).rect();
-    // The name is the row's text, after the thumbnail: a point well into the row's second half is on it.
-    Pos2::new(rect.left() + rect.width() * 0.6, rect.center().y)
+/// The middle of `name` as painted in the row whose accessible name is `label`: only the name's own text renames, the
+/// blank space after a short name applies the row.
+fn name_of(h: &Harness<'_, Box<PhotocraftApp>>, label: &str, name: &str) -> Pos2 {
+    fn find(shape: &egui::Shape, name: &str, row: egui::Rect) -> Option<egui::Rect> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == name && row.contains(text.visual_bounding_rect().center()) => Some(text.visual_bounding_rect()),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, name, row)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().find_map(|clipped| find(&clipped.shape, name, row)),
+            _ => None,
+        }
+    }
+    let row = h.query_all(egui_kittest::kittest::by().label(label)).next().unwrap_or_else(|| panic!("the `{label}` row")).rect();
+    h.output().shapes.iter().find_map(|clipped| find(&clipped.shape, name, row)).unwrap_or_else(|| panic!("`{name}` is painted in its row")).center()
 }
 
 /// Two quick clicks at `at`.
@@ -79,7 +87,7 @@ fn pair(group: &str, name: &str) -> (String, String) {
 #[test]
 fn a_double_click_on_a_preset_name_renames_it_with_enter() {
     let mut h = panel();
-    let at = name_of(&h, "Alpha, 20 px");
+    let at = name_of(&h, "Alpha, 20 px", "Alpha");
     double_click(&mut h, at);
     // The whole name is selected: typing replaces it.
     type_and(&mut h, "Ink Pen", Key::Enter);
@@ -90,7 +98,7 @@ fn a_double_click_on_a_preset_name_renames_it_with_enter() {
 #[test]
 fn a_double_click_on_a_group_name_renames_the_group_with_enter() {
     let mut h = panel();
-    let at = name_of(&h, "Inks, 2 presets");
+    let at = name_of(&h, "Inks, 2 presets", "Inks");
     double_click(&mut h, at);
     type_and(&mut h, "Pens", Key::Enter);
     assert_eq!(names(&h), [pair("Pens", "Alpha"), pair("Pens", "Beta")]);
@@ -104,7 +112,7 @@ fn escape_an_empty_or_a_taken_name_keeps_the_old_name() {
     for (typed, end) in [("Ink Pen", Key::Escape), ("", Key::Enter), ("beta", Key::Enter)] {
         let mut h = panel();
         let journal = h.state().session.journal.len();
-        let at = name_of(&h, "Alpha, 20 px");
+        let at = name_of(&h, "Alpha, 20 px", "Alpha");
         double_click(&mut h, at);
         type_and(&mut h, typed, end);
         assert_eq!(names(&h), [pair("Inks", "Alpha"), pair("Inks", "Beta")], "{typed:?} then {end:?} keeps Alpha");
