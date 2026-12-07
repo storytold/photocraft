@@ -5,7 +5,7 @@ use craft::ui::runtime::commands::CommandRef;
 use photocraft_doc::BlendMode;
 use serde_json::json;
 
-use super::{PaintMode, mode_entries};
+use super::{PaintMode, disabled_modes, mode_entries};
 use crate::brush_mode_menu;
 use crate::{PhotocraftApp, state::Tool};
 
@@ -22,7 +22,7 @@ fn brush_on_a_layer_with_mask() -> Box<PhotocraftApp> {
 }
 
 fn dropdown_rows(app: &PhotocraftApp) -> Vec<(&'static str, bool)> {
-    mode_entries(brush_mode_menu::limits_layer_mask_modes(app, app.ui.tool))
+    mode_entries(&disabled_modes(&brush_mode_menu::PaintModes::of(app), brush_mode_menu::limits_layer_mask_modes(app, app.ui.tool)), false)
         .iter()
         .filter_map(|entry| entry.value().map(|mode: &PaintMode| (mode.text(), entry.is_enabled())))
         .collect()

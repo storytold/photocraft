@@ -685,7 +685,8 @@ fn reset_transform_needs_a_smart_object_and_undoes_in_one_step() {
     assert!(s.execute("layer.smartObjects.resetTransform", json!({"layer": u64::MAX})).is_err());
     assert!(s.execute("layer.smartObjects.resetTransform", json!({"layer": "nope"})).is_err());
     // A locked layer can't be moved.
-    s.execute("layer.lockLayers", json!({"layer": id, "position": true})).unwrap();
+    assert_eq!(s.active().unwrap().selected_layers(), &[LayerId(id)]);
+    s.execute("layer.lockLayers", json!({"position": true})).unwrap();
     let locked = active_smart(&s).transform;
     assert!(s.execute("layer.smartObjects.resetTransform", json!({})).is_err());
     assert_eq!(active_smart(&s).transform, locked, "the placement is left alone");
@@ -735,17 +736,25 @@ fn edit_contents_updates_the_parent() {
     let open = s.documents().len();
     let again = s.execute("layer.smartObjects.editContents", json!({})).unwrap();
     assert_eq!((again["document"].as_u64(), s.active_index(), s.documents().len()), (Some(child as u64), Some(child), open));
-    // Closing an edited contents document also commits it.
-    s.set_active(child);
-    s.edit("paint2", |doc, _| {
-        doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 46, 33), &[0.0, 0.0, 1.0, 1.0]);
-        Ok(())
-    })
-    .unwrap();
-    s.execute("file.close", json!({})).unwrap();
-    assert!(s.smart_links.is_empty());
+    // Closing an edited contents document without saving discards the edits (#17250): the "No"
+    // of the save prompt closes it with `file.close`, as does every spelling of discard.
     s.set_active(0);
-    assert_eq!(flat(&s)[(20 * W + 10) as usize], [0.0, 0.0, 1.0, 1.0]);
+    let revision = s.active().unwrap().revision;
+    for close in [json!({}), json!({"save": "discard"}), json!({"save": false})] {
+        let child = s.execute("layer.smartObjects.editContents", json!({})).unwrap()["document"].as_u64().unwrap() as usize;
+        s.edit("paint2", |doc, _| {
+            doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 46, 33), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let mut p = close.clone();
+        p["document"] = json!(child);
+        s.execute("file.close", p).unwrap();
+        assert!(s.smart_links.is_empty(), "{close}");
+        s.set_active(0);
+        assert_eq!(flat(&s)[(20 * W + 10) as usize], [1.0, 0.0, 0.0, 1.0], "{close}: the smart object keeps its saved contents");
+        assert_eq!(s.active().unwrap().revision, revision, "{close}: no Edit Contents step in the parent");
+    }
     let d = s.active().unwrap();
     assert!(matches!(d.doc.layer(LayerId(id)).unwrap().content, LayerContent::Smart(_)));
 }
@@ -1676,6 +1685,212 @@ fn set_params_replace_drops_a_shape_blur_radius_it_leaves_out() {
     assert!(params(&s).get("radius").is_none(), "replaced: {}", params(&s));
 }
 
+/// Mean absolute horizontal gradient of the first channel over `r`: high where the texture is sharp.
+fn roughness(px: &[[f32; 4]], r: Rect) -> f32 {
+    let n = ((r.x1 - r.x0 - 1) * (r.y1 - r.y0)) as f32;
+    (r.y0..r.y1)
+        .flat_map(|y| (r.x0..r.x1 - 1).map(move |x| (x, y)))
+        .map(|(x, y)| (px[(y * W + x) as usize][0] - px[(y * W + x + 1) as usize][0]).abs())
+        .sum::<f32>()
+        / n
+}
+
+/// A Blur Gallery pin is a fraction of the smart object, so moving the object (which re-renders
+/// the filter from the source) moves the blur with it instead of leaving it on the canvas. Two pins
+/// of different strengths, so a pin that stayed on the canvas would show: the blurred and the sharp
+/// region differ before the move, and both move with the object.
+#[test]
+fn blur_gallery_pins_move_with_the_smart_object() {
+    let mut s = session(8);
+    paint(&mut s);
+    let id = convert(&mut s);
+    s.execute("filter.blurGallery.fieldBlur", json!({"pins": [{"x": 0.25, "y": 0.25, "blur": 12.0}, {"x": 0.75, "y": 0.75, "blur": 0.0}]})).unwrap();
+    let before = flat(&s);
+    // The object spans (0,5)-(40,38): the strong pin sits near (10,13), the weak one near (30,29).
+    let (strong, weak) = (Rect::new(6, 9, 15, 18), Rect::new(26, 25, 35, 34));
+    assert!(roughness(&before, weak) > roughness(&before, strong) * 1.5, "the regions must differ before the move");
+    s.execute("edit.transform", json!({"layer": id, "matrix": [1, 0, 0, 1, 8, 6], "interpolation": "nearest"})).unwrap();
+    let after = flat(&s);
+    for y in 18..30 {
+        for x in 14..30 {
+            let (a, b) = (before[(y * W + x) as usize], after[((y + 6) * W + x + 8) as usize]);
+            assert!((0..4).all(|c| (a[c] - b[c]).abs() < 0.02), "at {x},{y}: {a:?} vs {b:?}");
+        }
+    }
+    let moved = |r: Rect| Rect::new(r.x0 + 8, r.y0 + 6, r.x1 + 8, r.y1 + 6);
+    assert!(roughness(&after, moved(weak)) > roughness(&after, moved(strong)) * 1.5, "and after it, at the object's new place");
+}
+
+/// A Blur Gallery filter records the space its pins are fractions of: the object for a new one (unless the caller said
+/// otherwise), so a later reading doesn't depend on a default that could change.
+#[test]
+fn a_new_blur_gallery_filter_records_the_space_of_its_pins() {
+    let mut s = session(8);
+    paint(&mut s);
+    convert(&mut s);
+    s.execute("filter.blurGallery.fieldBlur", json!({"pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]})).unwrap();
+    s.execute("filter.blurGallery.fieldBlur", json!({"pinSpace": "canvas", "pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+    let filters = &active_smart(&s).smart_filters;
+    assert_eq!(filters[0].params[PIN_SPACE], json!(PIN_SPACE_OBJECT));
+    assert_eq!(filters[1].params[PIN_SPACE], json!("canvas"), "a choice made is kept");
+    assert!(filters[2].params.get(PIN_SPACE).is_none(), "other filters record none");
+}
+
+/// A Blur Gallery filter saved before pins followed the object (no `pinSpace`) keeps its canvas fractions: the object
+/// sits in the lower half of the canvas, so the same tilt-shift sharpens the canvas centre when recorded without the
+/// space and the object's centre when recorded with it.
+#[test]
+fn a_blur_gallery_filter_without_a_pin_space_keeps_canvas_fractions() {
+    let mut s = session(8);
+    let block = Rect::new(0, 24, W, H);
+    s.edit("setup", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        let mut data = Vec::new();
+        for y in block.y0..block.y1 {
+            for x in block.x0..block.x1 {
+                let v = if (x + y) % 2 == 0 { 0.0 } else { 1.0 };
+                data.extend(photocraft_raster::from_rgba(&fmt, [v, v, v, 1.0]));
+            }
+        }
+        surf.write_region(block, &data);
+        Ok(())
+    })
+    .unwrap();
+    convert(&mut s);
+    let tilt = json!({"centerX": 0.5, "centerY": 0.5, "blur": 10.0, "focus": 0.2, "transition": 0.3});
+    s.execute("filter.blurGallery.tiltShift", tilt.clone()).unwrap();
+    assert_eq!(active_smart(&s).smart_filters[0].params[PIN_SPACE], json!(PIN_SPACE_OBJECT));
+    let sharp = |px: &[[f32; 4]], y: i32| (0..W - 1).map(|x| (px[(y * W + x) as usize][1] - px[(y * W + x + 1) as usize][1]).abs()).sum::<f32>();
+    let object = flat(&s);
+    // Rows 25 (the top of the object: the canvas centre is row 24), 36 (the object's centre) and 46 (its bottom).
+    assert!(sharp(&object, 36) > sharp(&object, 25) * 2.0 && sharp(&object, 36) > sharp(&object, 46) * 2.0, "object fractions");
+    // The same record without the space, as an earlier version saved it (the record never had one): canvas fractions.
+    s.edit("an earlier record", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        let LayerContent::Smart(sm) = &mut layer.content else { panic!("a smart object") };
+        sm.smart_filters[0].params.as_object_mut().unwrap().remove(PIN_SPACE);
+        Ok(())
+    })
+    .unwrap();
+    // Editing another setting merges into the record, which keeps having no space.
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"blur": 10.0}})).unwrap();
+    assert!(active_smart(&s).smart_filters[0].params.get(PIN_SPACE).is_none());
+    let legacy = flat(&s);
+    assert!(sharp(&legacy, 25) > sharp(&legacy, 36) && sharp(&legacy, 25) > sharp(&legacy, 46) * 2.0, "canvas fractions: {}", sharp(&legacy, 25));
+}
+
+/// Replacing a Blur Gallery filter's params without naming a space keeps the space it was recorded in, as an editor
+/// holding the settings may not know it; one that names a space sets it.
+#[test]
+fn replacing_a_blur_gallery_filters_params_keeps_its_pin_space() {
+    let mut s = session(8);
+    paint(&mut s);
+    convert(&mut s);
+    let pins = json!({"pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]});
+    s.execute("filter.blurGallery.fieldBlur", pins.clone()).unwrap();
+    s.execute("filter.blurGallery.fieldBlur", json!({"pinSpace": "canvas", "pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]})).unwrap();
+    for index in 0..2 {
+        s.execute("layer.smartFilter.setParams", json!({"index": index, "params": pins.clone(), "replace": true})).unwrap();
+    }
+    let filters = active_smart(&s).smart_filters;
+    assert_eq!(filters[0].params[PIN_SPACE], json!(PIN_SPACE_OBJECT), "an object-space filter stays so");
+    assert_eq!(filters[1].params[PIN_SPACE], json!("canvas"), "and a canvas-space one");
+    s.execute(
+        "layer.smartFilter.setParams",
+        json!({"index": 0, "params": {"pinSpace": "canvas", "pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]}, "replace": true}),
+    )
+    .unwrap();
+    assert_eq!(active_smart(&s).smart_filters[0].params[PIN_SPACE], json!("canvas"), "a space named is taken");
+}
+
+/// A filter applied to a Smart Object whose source can't be rendered works on the pixels it has, with the canvas (or
+/// the selection) as its bounds: its pins are recorded as fractions of that, not of the object.
+#[test]
+fn a_blur_gallery_filter_on_an_unrenderable_source_records_the_canvas() {
+    let mut s = session(8);
+    paint(&mut s);
+    let id = convert(&mut s);
+    s.edit("source gone", |doc, _| {
+        smart_mut(doc, LayerId(id))?.source = SmartSource::Linked { path: "/no/such/source.pcraft".into() };
+        Ok(())
+    })
+    .unwrap();
+    s.execute("filter.blurGallery.fieldBlur", json!({"pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]})).unwrap();
+    assert_eq!(active_smart(&s).smart_filters[0].params[PIN_SPACE], json!("canvas"));
+}
+
+/// On a source that can't be rendered a Blur Gallery filter's pins are fractions of the canvas whatever the selection
+/// is: inside the selection the pixels equal those of the same filter applied with no selection.
+#[test]
+fn an_unrenderable_blur_gallery_filter_puts_its_pins_on_the_canvas_whatever_the_selection() {
+    let pins = json!({"pins": [{"x": 0.25, "y": 0.25, "blur": 12.0}, {"x": 0.75, "y": 0.75, "blur": 0.0}]});
+    let run = |selected: bool| {
+        let mut s = session(8);
+        paint(&mut s);
+        let id = convert(&mut s);
+        s.edit("source gone", |doc, _| {
+            smart_mut(doc, LayerId(id))?.source = SmartSource::Linked { path: "/no/such/source.pcraft".into() };
+            Ok(())
+        })
+        .unwrap();
+        if selected {
+            s.execute("select.rect", json!({"x": 6, "y": 8, "width": 20, "height": 20})).unwrap();
+        }
+        s.execute("filter.blurGallery.fieldBlur", pins.clone()).unwrap();
+        flat(&s)
+    };
+    let (with, without) = (run(true), run(false));
+    // The same document before any filter, to see that the blur did something inside the selection.
+    let unfiltered = {
+        let mut s = session(8);
+        paint(&mut s);
+        convert(&mut s);
+        flat(&s)
+    };
+    let mut changed = 0;
+    for y in 8..28 {
+        for x in 6..26 {
+            let i = (y * W + x) as usize;
+            assert!((0..4).all(|c| (with[i][c] - without[i][c]).abs() < 0.02), "at {x},{y}: {:?} vs {:?}", with[i], without[i]);
+            if (0..4).any(|c| (with[i][c] - unfiltered[i][c]).abs() > 0.02) {
+                changed += 1;
+            }
+        }
+    }
+    assert!(changed > 0, "the filter changed pixels inside the selection");
+}
+
+/// A tilt-shift's centre is a fraction of the object: for an object in the lower part of a taller
+/// canvas the sharp band sits at the object's vertical centre, not the canvas's.
+#[test]
+fn blur_gallery_pins_are_fractions_of_the_object() {
+    let mut s = session(8);
+    let block = Rect::new(0, 24, W, H);
+    s.edit("setup", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        let mut data = Vec::new();
+        for y in block.y0..block.y1 {
+            for x in block.x0..block.x1 {
+                let v = if (x + y) % 2 == 0 { 0.0 } else { 1.0 };
+                data.extend(photocraft_raster::from_rgba(&fmt, [v, v, v, 1.0]));
+            }
+        }
+        surf.write_region(block, &data);
+        Ok(())
+    })
+    .unwrap();
+    convert(&mut s);
+    s.execute("filter.blurGallery.tiltShift", json!({"centerX": 0.5, "centerY": 0.5, "blur": 10.0, "focus": 0.2, "transition": 0.3})).unwrap();
+    let px = flat(&s);
+    // Mean absolute horizontal gradient per row: high where the checkerboard is still sharp.
+    let sharp = |y: i32| (0..W - 1).map(|x| (px[(y * W + x) as usize][1] - px[(y * W + x + 1) as usize][1]).abs()).sum::<f32>();
+    let (centre, top, bottom) = (sharp(36), sharp(25), sharp(46));
+    assert!(centre > top * 2.0 && centre > bottom * 2.0, "rows: top {top}, centre {centre}, bottom {bottom}");
+}
+
 /// A smart filter re-renders from its params alone, without the document's alpha channels (#7400): Lens Blur refuses an
 /// alpha channel as its depth on a Smart Object, both when it is applied and when a recorded filter's params are edited
 /// (merged or replaced), and the refused edit changes neither the filter nor the history.
@@ -1702,4 +1917,30 @@ fn lens_blur_smart_filter_refuses_an_alpha_channel_depth_on_edit() {
     // Sources that need no channel stay editable.
     s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"depthMap": "none"}})).unwrap();
     assert_eq!(active_smart(&s).smart_filters[0].params["depthMap"], json!("none"));
+}
+
+/// The box Free Transform and the Move tool's controls show on a smart object: the source rect's
+/// corners where the placement puts them. Turned with the object; absent for a warped object and
+/// for a pixel layer, whose box stays upright.
+#[test]
+fn placed_box_is_the_source_rect_through_the_placement() {
+    let mut s = session(8);
+    paint(&mut s);
+    let pixels = s.active().unwrap();
+    assert!(placed_box(&pixels.doc, pixels.doc.layer(pixels.active_layer.unwrap()).unwrap()).is_none(), "a pixel layer has no placed box");
+    let id = convert(&mut s);
+    s.execute("edit.transform", json!({"layer": id, "scaleX": 50, "scaleY": 50, "rotate": 30})).unwrap();
+    let d = s.active().unwrap();
+    let layer = d.doc.layer(LayerId(id)).unwrap();
+    let (source, quad) = placed_box(&d.doc, layer).expect("a rotated smart object has a placed box");
+    let h = placement(&active_smart(&s));
+    let corners = [(source[0], source[1]), (source[2], source[1]), (source[2], source[3]), (source[0], source[3])];
+    for (corner, got) in corners.iter().zip(quad) {
+        let want = h.apply(corner.0, corner.1);
+        assert!((want.0 - got[0]).abs() < 1e-9 && (want.1 - got[1]).abs() < 1e-9, "{corner:?} lands on {want:?}, not {got:?}");
+    }
+    assert!((quad[1][1] - quad[0][1]).abs() > 1e-3, "the top edge is turned with the object");
+    s.execute("edit.transform.warp", json!({"style": "arc", "bend": 30})).unwrap();
+    let d = s.active().unwrap();
+    assert!(placed_box(&d.doc, d.doc.layer(LayerId(id)).unwrap()).is_none(), "a warped object keeps the warp's own box");
 }
