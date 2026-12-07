@@ -276,3 +276,34 @@ fn a_symmetry_path_edited_into_no_axis_ends_the_symmetry_and_is_no_longer_active
     assert!(s.execute("path.rename", json!({"name": "Path 1", "to": "layer"})).is_err());
     assert_eq!(in_force(&s).as_deref(), Some("path:Path 1"));
 }
+
+#[test]
+fn a_snapshot_brings_back_the_symmetry_of_the_paths_it_restores() {
+    let mut s = session();
+    choose(&mut s, "vertical");
+    s.execute("history.newSnapshot", json!({})).unwrap();
+    s.execute("path.rename", json!({"name": "Vertical Symmetry 1", "to": "Axis"})).unwrap();
+    s.execute("history.selectSnapshot", json!({"snapshot": 1})).unwrap();
+    let st = s.active().unwrap();
+    let named = st.doc.paths.iter().find(|p| p.name == "Vertical Symmetry 1").unwrap();
+    assert!(crate::symmetry_cmds::is_symmetry_of(st.symmetry.as_ref(), named), "the restored row is the symmetry in force");
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().symmetry.as_ref().and_then(PaintingSymmetry::bound_path), Some("Axis"), "undo puts the renamed binding back");
+
+    // A tool setting stays what it is.
+    s.execute("paint.setSymmetry", json!({"mode": "horizontal"})).unwrap();
+    s.execute("history.selectSnapshot", json!({"snapshot": 1})).unwrap();
+    assert_eq!(in_force(&s).as_deref(), Some("horizontal"));
+}
+
+#[test]
+fn a_path_edited_into_no_axis_is_no_longer_active_even_under_a_tool_setting() {
+    let mut s = session();
+    choose(&mut s, "vertical");
+    s.execute("paint.setSymmetry", json!({"mode": "horizontal"})).unwrap();
+    s.execute("path.set", json!({"name": "Vertical Symmetry 1", "path": {"subpaths": [{"closed": false, "knots": [[10, 10], [10, 10]]}]}})).unwrap();
+    assert_eq!(symmetry_paths(&s), [("Vertical Symmetry 1".to_owned(), false)]);
+    assert_eq!(in_force(&s).as_deref(), Some("horizontal"), "the tool setting stays");
+    assert!(s.undo());
+    assert_eq!(symmetry_paths(&s), [("Vertical Symmetry 1".to_owned(), true)]);
+}

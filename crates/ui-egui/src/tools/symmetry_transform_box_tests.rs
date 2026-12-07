@@ -124,3 +124,16 @@ fn a_failed_replacement_keeps_the_box() {
     crate::transform_tool::commit(&mut app);
     assert_eq!(preset(&app).map(|p| p.center[0]), Some(70.0), "its move still lands");
 }
+
+/// Handles opened before an Image Size don't put the old centre back: they close without storing.
+#[test]
+fn handles_opened_before_image_size_store_nothing() {
+    let mut app = app();
+    app.run("paint.setSymmetry", json!({"mode": "vertical"})).unwrap();
+    begin_handles(&mut app).unwrap();
+    app.run("image.imageSize", json!({"width": 200, "height": 80})).unwrap();
+    let resized = preset(&app).expect("a symmetry").center;
+    commit(&mut app);
+    assert!(!is_open(&app));
+    assert_eq!(preset(&app).map(|p| p.center), Some(resized), "the resized symmetry stays");
+}

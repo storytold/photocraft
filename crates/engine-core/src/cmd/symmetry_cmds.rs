@@ -311,6 +311,27 @@ pub(crate) fn follow_path_edit(s: &mut Session, name: &str) {
     edit_moved(st, before);
 }
 
+/// After a step brought a whole earlier document back (a snapshot): a symmetry taken from the
+/// document's paths is the one the paths it brought back give, as when the document is opened, or
+/// none. A symmetry set as a tool setting, or taken from a layer's path, stays. The state the step
+/// made keeps it, so Undo puts the one before back.
+pub(crate) fn follow_restored_document(st: &mut DocState) {
+    let taken_from_paths = match &st.symmetry {
+        Some(PaintingSymmetry::Preset(_, bound)) => bound.is_some(),
+        Some(PaintingSymmetry::Path(axis)) => axis.layer.is_none() && axis.source != "layer",
+        None => true,
+    };
+    if !taken_from_paths {
+        return;
+    }
+    let symmetry = match st.symmetry.as_ref().and_then(PaintingSymmetry::path_source) {
+        Some("work") => st.doc.work_path.as_ref().and_then(|path| SymmetryAxis::from_path("work".into(), path).ok()).map(PaintingSymmetry::Path),
+        _ => active_in(&st.doc),
+    };
+    let before = std::mem::replace(&mut st.symmetry, symmetry);
+    edit_moved(st, before);
+}
+
 /// After the path symmetry's source `from` was renamed (or the work path saved) as `to`: the
 /// symmetry names its source by the new name. The state the rename made keeps it.
 pub(crate) fn rename_source(s: &mut Session, from: &str, to: &str) {

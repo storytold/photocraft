@@ -114,9 +114,17 @@ pub fn begin_handles(app: &mut PhotocraftApp) -> Result<(), String> {
     Ok(())
 }
 
-/// Stores the previewed symmetry as one command and closes the session.
+/// Whether the document or its symmetry changed under the open handles (an Image Size, a stroke,
+/// an Undo): their centre and turn were taken before it and would put an old symmetry back.
+fn outdated(app: &PhotocraftApp, t: &Transform) -> bool {
+    preset(app) != from_framework(t.session.original()) || app.session.active().is_none_or(|s| !Arc::ptr_eq(&s.doc, &t.source))
+}
+
+/// Stores the previewed symmetry as one command and closes the session. Handles the document or its
+/// symmetry changed under close without storing anything.
 pub fn commit(app: &mut PhotocraftApp) {
     if let Some(t) = app.ui.symmetry_transform.take()
+        && !outdated(app, &t)
         && let Some(p) = from_framework(t.session.preview())
     {
         let _ = app.run("paint.setSymmetry", json!({"mode": p.mode.id(), "center": p.center, "rotation": p.rotation}));
@@ -232,6 +240,9 @@ pub fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rec
         return;
     };
     let page = Size::new(f64::from(st.doc.size.width), f64::from(st.doc.size.height));
+    if app.ui.symmetry_transform.as_ref().is_some_and(|t| app.session.active_index() == Some(t.document) && outdated(app, t)) {
+        cancel(app);
+    }
     let session = app.ui.symmetry_transform.as_ref().filter(|t| app.session.active_index() == Some(t.document)).map(|t| t.session.preview());
     if let Some(mut preview) = session {
         SymmetryOverlay::new(words.group.clone(), &preview, page).editing(true).show_at(ui, at);

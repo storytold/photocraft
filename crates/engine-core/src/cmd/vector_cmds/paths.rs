@@ -132,9 +132,9 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
             match doc.paths.iter_mut().find(|q| q.name == n) {
                 Some(q) => {
                     q.path = merge(Some(&q.path), path)?;
-                    // A symmetry path edited into one that gives no symmetry ends the symmetry, and
-                    // is no longer the active one.
-                    if follows
+                    // A symmetry path edited into one that gives no symmetry is no longer the active one,
+                    // whether or not its symmetry is in force: it has none to give.
+                    if q.symmetry.as_ref().is_some_and(|sym| sym.active)
                         && !crate::symmetry_cmds::gives_symmetry(q)
                         && let Some(sym) = q.symmetry.as_mut()
                     {
