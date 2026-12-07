@@ -278,18 +278,30 @@ mod tests {
                             continue;
                         }
                         let px = render(fmt, w, h, seed, (BLACK, WHITE), None);
-                        let v: Vec<f32> = px.chunks_exact(fmt.channels()).map(|p| p[0]).collect();
-                        let n = v.len() as f32;
-                        let at = |level: f32| v.iter().filter(|&&t| (t * top).round() == level).count() as f32 / n;
+                        let pixels = px.chunks_exact(fmt.channels());
+                        let n = pixels.len() as f32;
+                        let (mut black, mut white, mut outer) = (0, 0, 0);
+                        let (mut lo, mut hi, mut sum) = (1.0f32, 0.0f32, 0.0f32);
+                        for pixel in pixels {
+                            let value = pixel[0];
+                            let level = (value * top).round();
+                            black += usize::from(level == 0.0);
+                            white += usize::from(level == top);
+                            outer += usize::from(!(0.125..0.875).contains(&value));
+                            lo = lo.min(value);
+                            hi = hi.max(value);
+                            sum += value;
+                        }
+
                         let case = format!("{mode:?} {depth:?} {w}×{h} seed {seed}");
-                        assert!(at(0.0) < 1e-4 && at(top) < 1e-4, "{case}: clipped {} black, {} white", at(0.0), at(top));
-                        let (lo, hi) = v.iter().fold((1.0f32, 0.0f32), |(a, b), &t| (a.min(t), b.max(t)));
+                        let (black, white) = (black as f32 / n, white as f32 / n);
+                        assert!(black < 1e-4 && white < 1e-4, "{case}: clipped {black} black, {white} white");
                         assert!(hi - lo > 0.7, "{case}: spans only {lo}..{hi}");
                         // Only a few big cells on a long, thin canvas, so its mean wanders more.
-                        let mean = v.iter().sum::<f32>() / n;
+                        let mean = sum / n;
                         assert!((0.35..0.65).contains(&mean), "{case}: mean {mean}");
                         // A flat histogram would put a quarter of the pixels in the outer eighths.
-                        let outer = v.iter().filter(|t| !(0.125..0.875).contains(*t)).count() as f32 / n;
+                        let outer = outer as f32 / n;
                         assert!(outer < 0.12, "{case}: {outer} in the outer eighths");
                     }
                 }
