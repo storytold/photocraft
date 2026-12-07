@@ -279,7 +279,7 @@ fn fast_smart_sharpen_keeps_full_resolution_detail_and_matches_the_exact_preview
         let fast = crate::try_apply_preview_in_with(&surface, &params, area, area, Some(&selection), area, &Interrupt::NONE).unwrap().to_interleaved(area);
         assert_ne!(fast, original);
         assert_eq!(fast.len(), exact.len());
-        for ((fast, exact), original) in fast.chunks_exact(4).zip(exact.chunks_exact(4)).zip(original.chunks_exact(4)) {
+        for ((fast, exact), original) in fast.as_chunks::<4>().0.iter().zip(exact.as_chunks::<4>().0).zip(original.as_chunks::<4>().0) {
             assert_eq!(fast[3], exact[3]);
             for channel in 0..3 {
                 assert!(fast[channel].abs_diff(exact[channel]) <= 2, "radius {radius}: {fast:?} vs {exact:?}");
