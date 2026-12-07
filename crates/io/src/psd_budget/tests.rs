@@ -145,6 +145,8 @@ fn a_band_read_from_the_source_pays_for_its_encoded_bytes() {
     assert_eq!(input(Compression::Rle, source(1 << 30), true), 1 << 30, "a PSB row count is a u32");
     assert_eq!(input(Compression::Raw, source(1 << 30), false), 256 * 4000);
     assert_eq!(input(Compression::Zip, source(1 << 30), false), 0, "a ZIP channel pays its whole plane instead");
+    assert_eq!(input(Compression::Unknown(9), source(1 << 30), false), 1 << 30, "read in whole before it is refused");
+    assert_eq!(input(Compression::Unknown(9), None, false), 0);
     assert_eq!(band_input_bytes(None, 256, 4000, false), 0);
 }
 

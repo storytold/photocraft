@@ -140,7 +140,8 @@ fn whole_plane_bytes(channel: Option<&ChannelData>, plane: u64) -> u64 {
 /// Encoded bytes a band of `rows` rows reads in for `channel` when they are still in the source:
 /// the decoder copies the band's span out of the source before decoding it. In memory the band is
 /// borrowed. An RLE row's byte count is a `u16` in a PSD and a `u32` in a PSB, so padded rows can
-/// make the span far larger than the decoded band; the channel's own length bounds it.
+/// make the span far larger than the decoded band; the channel's own length bounds it. A channel of
+/// an unknown method is read in whole before the decoder refuses it.
 fn band_input_bytes(channel: Option<&ChannelData>, rows: u64, row_bytes: u64, psb: bool) -> u64 {
     let Some((c, stored)) = channel.and_then(|c| Some((c, c.stored.as_ref()?))) else {
         return 0;
@@ -148,6 +149,7 @@ fn band_input_bytes(channel: Option<&ChannelData>, rows: u64, row_bytes: u64, ps
     match c.compression {
         Some(Compression::Raw) => rows.saturating_mul(row_bytes).min(stored.len),
         Some(Compression::Rle) => rows.saturating_mul(if psb { u64::from(u32::MAX) } else { u64::from(u16::MAX) }).min(stored.len),
+        Some(Compression::Unknown(_)) => stored.len,
         _ => 0,
     }
 }
