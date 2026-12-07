@@ -32,15 +32,35 @@
 //! a new operation; the document's own snapshot history (`photocraft-ops`) is not used for this
 //! and is not changed.
 //!
-//! The first increment covers pixels and masks. Layer properties, structure, presence, transport
-//! and commit are listed in `docs/collab/adapters.md`.
+//! Layer fields travel as [`props::PropertyDelta`]: a visibility toggle, a rename, an opacity or
+//! blend change, locks and the sibling order of the root or a group. The delta carries the value
+//! before and after the operation, so [`delta::apply`] can refuse a field another actor changed
+//! first and [`undo::UndoLog`] can check each field before reverting it.
+//!
+//! The first two increments cover pixels, masks and those six layer fields. Structure, presence,
+//! transport and commit are listed in `docs/collab/adapters.md`.
+//!
+//! ## The engine hook
+//!
+//! `Session::edit_with` is `pub(crate)`, so the adapter cannot subscribe to it. The engine instead
+//! exposes `Session::add_edit_observer`, a callback that receives the edit label and the before
+//! and after `Arc<Document>` pair the history already keeps. Wiring `diff` into that callback
+//! gives every edit — a command, a public `edit`, or a finished background job — the same pair
+//! without opening the session's command surface.
+//!
+//! `timeline.*` and video layers are **outside v1**: `with_timeline` stores and syncs frames and
+//! replaces the document directly instead of going through `edit_with`, so no observer sees it.
+//! The adapter carries pixels, masks and layer fields; a future timeline increment needs its own
+//! seam rather than widening `edit_with`.
 
 pub mod delta;
 pub mod ids;
+pub mod props;
 pub mod undo;
 
 pub use delta::{
     ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, TilePatch, apply, diff, fingerprint, image_fingerprint, tile_fingerprint, tile_image,
 };
 pub use ids::{Part, TileAddr};
+pub use props::{LayerOrder, PropertyDelta, PropertyKind, PropertySide, order_of};
 pub use undo::{Actor, ActorHistory, UndoLog, UndoRefusal, UndoStep};

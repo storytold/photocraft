@@ -234,6 +234,21 @@ impl Session {
         self.prefs().history_options.make_layer_visibility_changes_undoable
     }
 
+    /// Observe every completed edit with the label and the document before and after it.
+    ///
+    /// The callback is what lets a live-session adapter diff an edit without opening the
+    /// session's command surface: `edit_with` is `pub(crate)`, but the adapter only needs the
+    /// snapshots the history already keeps. Observers run after the edit is published, in
+    /// registration order; they must not panic.
+    pub fn add_edit_observer(&mut self, observer: crate::EditObserver) {
+        self.edit_observers.push(observer);
+    }
+
+    /// Drop every edit observer (the live session ended, or the adapter is being replaced).
+    pub fn clear_edit_observers(&mut self) {
+        self.edit_observers.clear();
+    }
+
     /// [`Self::edit`], recording a history state only when `record` is set. An unrecorded change
     /// still marks the document modified and leaves the redo states alone.
     pub(crate) fn edit_with<R>(&mut self, label: &str, record: bool, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
@@ -342,6 +357,16 @@ impl Session {
         if damage.is_none_or(|d| !d.is_empty()) {
             for edited in &crate::registry::hooks().pixels_edited {
                 edited(self);
+            }
+        }
+        // The live-session adapter sees the same pair the history does, after every other stage
+        // has finished. Timeline writes do not pass through here (see `timeline_cmds`), so they
+        // are not observed.
+        if !self.edit_observers.is_empty()
+            && let Some(after) = self.active().map(|st| Arc::clone(&st.doc))
+        {
+            for observer in &self.edit_observers {
+                observer(label, &before, &after);
             }
         }
         Ok(r)

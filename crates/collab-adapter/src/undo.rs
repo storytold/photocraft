@@ -12,6 +12,7 @@ use photocraft_doc::Document;
 
 use crate::delta::{ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, apply, changed_indices, image_patch, images, tile_image};
 use crate::ids::TileAddr;
+use crate::props::{PropertyDelta, PropertyKind, PropertySide};
 
 /// One participant, as the server names it (`sub` from the JWT, ADR-0008 §7). The adapter does
 /// not invent identity: the caller passes the actor the session was authenticated as.
@@ -28,12 +29,16 @@ pub struct TileStep {
     pub changed: Vec<u32>,
 }
 
-/// One undoable step: the operation it came from and every tile it touched.
+/// One undoable step: the operation it came from, every tile it touched and every field it
+/// changed.
 #[derive(Clone, Debug, Default)]
 pub struct UndoStep {
     /// The session operation number the step was recorded from, for the journal and for audit.
     pub op: u64,
     pub tiles: Vec<TileStep>,
+    /// Field values with the same before/after pair the operation carried. Undo swaps them and
+    /// checks each field against the state the step left.
+    pub properties: Vec<PropertyDelta>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -65,6 +70,11 @@ pub enum UndoRefusal {
     /// Another actor changed the tile after the step; ADR-0010 §3 asks for a partial refusal, not
     /// a silent overwrite.
     Conflict { addr: TileAddr },
+    /// Another actor changed the layer field after the step. Undo refuses that field instead of
+    /// overwriting the newer value.
+    PropertyConflict { layer: photocraft_doc::LayerId, property: PropertyKind },
+    /// Another actor reordered the same group's siblings after the step.
+    OrderConflict { parent: Option<photocraft_doc::LayerId> },
     /// A tile's pixels could not be read (scratch disk failure), so the check cannot be made.
     Unreadable(String),
     /// The document no longer has the layer or surface the step touched.
@@ -76,6 +86,13 @@ impl std::fmt::Display for UndoRefusal {
         match self {
             UndoRefusal::Empty => write!(f, "nothing to undo"),
             UndoRefusal::Conflict { addr } => write!(f, "tile {}x{} of layer {} changed after the step", addr.coord.tx, addr.coord.ty, addr.layer.0),
+            UndoRefusal::PropertyConflict { layer, property } => {
+                write!(f, "layer {}: {} changed after the step", layer.0, property.name())
+            }
+            UndoRefusal::OrderConflict { parent } => match parent {
+                Some(id) => write!(f, "the layer order of group {} changed after the step", id.0),
+                None => write!(f, "the root layer order changed after the step"),
+            },
             UndoRefusal::Unreadable(why) => write!(f, "tile pixels unreadable: {why}"),
             UndoRefusal::Apply(why) => write!(f, "cannot apply the inverse: {why}"),
         }
@@ -127,28 +144,31 @@ impl UndoLog {
         let mut addrs: Vec<TileAddr> = change.tiles.iter().map(TileDelta::addr).collect();
         addrs.sort_unstable();
         addrs.dedup();
-        if addrs.is_empty() {
-            // A structural or surface-default change has no tile inverse yet, but it is still a
-            // new edit: it invalidates redo, as any edit does. Only an actually empty change is
-            // a no-op.
+        let tiles: Vec<TileStep> = if addrs.is_empty() {
+            Vec::new()
+        } else {
+            let old = images(before, &addrs)?;
+            let new = images(after, &addrs)?;
+            old.into_iter()
+                .zip(new)
+                .map(|((addr, before), (after_addr, after))| {
+                    debug_assert_eq!(addr, after_addr);
+                    let changed = changed_indices(&before, &after);
+                    TileStep { addr, before, after, changed }
+                })
+                .collect()
+        };
+        if tiles.is_empty() && change.properties.is_empty() {
+            // A structural or surface-default change has no inverse yet, but it is still a new
+            // edit: it invalidates redo, as any edit does. Only an actually empty change is a
+            // no-op.
             if !change.is_empty() {
                 self.actors.entry(actor).or_default().redo.clear();
             }
             return Ok(());
         }
-        let old = images(before, &addrs)?;
-        let new = images(after, &addrs)?;
-        let tiles = old
-            .into_iter()
-            .zip(new)
-            .map(|((addr, before), (after_addr, after))| {
-                debug_assert_eq!(addr, after_addr);
-                let changed = changed_indices(&before, &after);
-                TileStep { addr, before, after, changed }
-            })
-            .collect();
         let history = self.actors.entry(actor).or_default();
-        history.undo.push(UndoStep { op, tiles });
+        history.undo.push(UndoStep { op, tiles, properties: change.properties.clone() });
         history.redo.clear();
         let over = history.undo.len().saturating_sub(self.max_steps);
         if over > 0 {
@@ -205,6 +225,24 @@ enum Side {
 /// touched those pixels since (ADR-0010 §3). Pixels the step did not touch do not matter: another
 /// actor may paint the rest of the same tile and this step still undoes.
 fn verify(doc: &Document, step: &UndoStep, side: Side) -> Result<(), UndoRefusal> {
+    let property_side = match side {
+        Side::Before => PropertySide::Before,
+        Side::After => PropertySide::After,
+    };
+    // Fields are checked before any tile is read or written: a property conflict must not leave
+    // half the step reverted.
+    for property in &step.properties {
+        if property.matches(doc, property_side) {
+            continue;
+        }
+        return Err(match property {
+            PropertyDelta::Order { parent, .. } => UndoRefusal::OrderConflict { parent: *parent },
+            _ => UndoRefusal::PropertyConflict {
+                layer: property.layer().unwrap_or(photocraft_doc::LayerId(0)),
+                property: property.kind(),
+            },
+        });
+    }
     for tile in &step.tiles {
         if tile.changed.is_empty() {
             continue;
@@ -263,6 +301,7 @@ fn inverse(step: &UndoStep, side: Side) -> ChangeSet {
                 TileDelta::Patch { addr: tile.addr, patch: image_patch(image, &tile.changed) }
             })
             .collect(),
+        properties: step.properties.iter().map(PropertyDelta::swapped).collect(),
         ..Default::default()
     }
 }

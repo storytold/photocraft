@@ -8,6 +8,7 @@ use photocraft_geom::TileCoord;
 use photocraft_raster::{AllocationError, Surface};
 
 use crate::ids::{Part, TileAddr};
+use crate::props::{PropertyDelta, PropertyKind};
 
 /// A layer surface, without a tile coordinate yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -76,11 +77,14 @@ pub struct ChangeSet {
     /// not as tile deltas (first increment).
     pub layers_added: Vec<LayerId>,
     pub layers_removed: Vec<LayerId>,
+    /// Layer fields and sibling order. A rename, a visibility toggle or an opacity change is
+    /// kilobytes of JSON, not a tile, and its undo is checked field by field (ADR-0010 §3).
+    pub properties: Vec<PropertyDelta>,
 }
 
 impl ChangeSet {
     pub fn is_empty(&self) -> bool {
-        self.tiles.is_empty() && self.resets.is_empty() && self.layers_added.is_empty() && self.layers_removed.is_empty()
+        self.tiles.is_empty() && self.resets.is_empty() && self.layers_added.is_empty() && self.layers_removed.is_empty() && self.properties.is_empty()
     }
 }
 
@@ -107,6 +111,12 @@ pub enum ApplyError {
     Format { addr: SurfaceAddr },
     /// The surface's default pixel differs for the same reason.
     Default { addr: SurfaceAddr },
+    /// A layer field holds neither the value the operation saw nor the one it left: another actor
+    /// changed that field first.
+    PropertyConflict { layer: LayerId, property: PropertyKind },
+    /// The sibling order of a group is no longer the list the operation saw, or the operation's
+    /// own list no longer names the same layers.
+    Order { parent: Option<LayerId> },
     /// The tile's scratch copy could not be reloaded. Writing now would discard the unnamed
     /// pixels, so the delta is refused instead of landing in the temporary zero buffer.
     Storage { addr: TileAddr, error: String },
@@ -125,6 +135,13 @@ impl std::fmt::Display for ApplyError {
             ApplyError::NoPart(addr) => write!(f, "layer {} has no {:?}", addr.layer.0, addr.part),
             ApplyError::Format { addr } => write!(f, "layer {} {:?}: pixel format differs", addr.layer.0, addr.part),
             ApplyError::Default { addr } => write!(f, "layer {} {:?}: default pixel differs", addr.layer.0, addr.part),
+            ApplyError::PropertyConflict { layer, property } => {
+                write!(f, "layer {}: {} changed after the operation", layer.0, property.name())
+            }
+            ApplyError::Order { parent } => match parent {
+                Some(id) => write!(f, "the layer order of group {} changed after the operation", id.0),
+                None => write!(f, "the root layer order changed after the operation"),
+            },
             ApplyError::Storage { addr, error } => {
                 write!(f, "tile {}x{} of layer {}: scratch copy unreadable ({error})", addr.coord.tx, addr.coord.ty, addr.layer.0)
             }
@@ -250,7 +267,8 @@ fn read_image(surface: &Surface, coord: TileCoord) -> Result<Option<TileImage>, 
 }
 
 /// The delta between two documents: incremental tiles of surfaces that exist in both, resets for
-/// surfaces that appeared, disappeared or changed format, and the layer ids added or removed.
+/// surfaces that appeared, disappeared or changed format, the layer ids added or removed, and the
+/// layer fields and sibling order that changed.
 pub fn diff(before: &Document, after: &Document) -> Result<ChangeSet, DiffError> {
     let old = surfaces(before);
     let new = surfaces(after);
@@ -284,6 +302,7 @@ pub fn diff(before: &Document, after: &Document) -> Result<ChangeSet, DiffError>
             _ => set.resets.push(addr),
         }
     }
+    crate::props::diff(before, after, &mut set.properties);
     Ok(set)
 }
 
@@ -347,7 +366,9 @@ fn tile_patch(a: &Surface, b: &Surface, coord: TileCoord) -> Result<Option<TileP
 }
 
 /// Apply a delta to a document: every patch touches only its own pixels, every replace its own
-/// tile, so an unrelated layer or tile is untouched.
+/// tile, and every property its own field, so an unrelated layer or tile is untouched. A property
+/// delta whose field holds neither its before nor its after value is refused
+/// ([`ApplyError::PropertyConflict`]) rather than overwriting another actor's change.
 ///
 /// The delta lands as a whole or not at all: writes go to a staged copy, and `doc` is replaced
 /// only after every tile succeeded. The raster API asks for exactly this on transactional
@@ -361,6 +382,12 @@ pub fn apply(doc: &mut Document, set: &ChangeSet) -> Result<(), ApplyError> {
 }
 
 fn apply_in_place(doc: &mut Document, set: &ChangeSet) -> Result<(), ApplyError> {
+    // Layer fields first: they are small, and a conflict in one refuses the set before any tile is
+    // touched (the staged copy would discard the tiles anyway, but the first write is the one that
+    // can be expensive).
+    for delta in &set.properties {
+        crate::props::apply(doc, delta)?;
+    }
     // Preflight every delta before the first write: a bad index, a missing layer or a tile whose
     // scratch copy cannot be reloaded must refuse the set while the document is still untouched.
     for delta in &set.tiles {

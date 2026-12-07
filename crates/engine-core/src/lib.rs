@@ -189,6 +189,14 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
     d.active_layer.and_then(|id| d.doc.layer(id)).ok_or_else(|| "no active layer".into())
 }
 
+/// Receives every completed document edit: its label and the document before and after it.
+///
+/// The pair is what a live-session adapter diffs, and it is the only part of the session the
+/// callback sees. The snapshots are the copy-on-write ones the history already keeps, so an
+/// observer that does not clone them costs no document copy. A callback must not panic; it runs
+/// on the thread that made the edit.
+pub type EditObserver = std::sync::Arc<dyn Fn(&str, &Arc<Document>, &Arc<Document>) + Send + Sync>;
+
 #[derive(Default)]
 pub struct Session {
     /// The open documents, each in a `Tracked`: views key on its revision, which every write moves.
@@ -312,6 +320,9 @@ pub struct Session {
     /// [`photocraft_raster::spill::epoch`] when History's byte limits were last applied: a
     /// scratch disk that pauses or resumes changes the limit ([`Session::sync_scratch_state`]).
     scratch_epoch: u64,
+    /// Observers of completed edits, in registration order. A live-session adapter diffs the
+    /// before/after pair each one receives; the session's command surface stays closed.
+    edit_observers: Vec<EditObserver>,
     /// The document before the latest [`Session::edit`] of the running command, which
     /// [`Session::hint_damage`] checks a hint against. Set by `edit`, taken by `hint_damage`,
     /// dropped when the command ends. Debug and test builds only.

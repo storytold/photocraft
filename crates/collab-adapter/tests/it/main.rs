@@ -1,9 +1,10 @@
 //! Conformance cases for the first adapter increment: tile deltas and per-actor undo.
 
 use photocraft_collab_adapter::{
-    Actor, ApplyError, ChangeSet, Part, SurfaceAddr, TileAddr, TileDelta, TileImage, UndoLog, UndoRefusal, apply, diff, image_fingerprint,
+    Actor, ApplyError, ChangeSet, Part, PropertyDelta, PropertyKind, SurfaceAddr, TileAddr, TileDelta, TileImage, UndoLog, UndoRefusal, apply, diff,
+    image_fingerprint,
 };
-use photocraft_color::{ColorMode, PixelFormat, SampleType};
+use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerId, LayerMask};
 use photocraft_geom::{Rect, Size, TILE_SIZE, TileCoord};
 
@@ -345,4 +346,120 @@ fn apply_leaves_the_document_untouched_when_a_later_tile_fails() {
     let mut target = before.clone();
     assert_eq!(apply(&mut target, &broken), Err(ApplyError::NoLayer(ghost)));
     assert_eq!(target, before);
+}
+
+/// A visibility, opacity, blend, name and lock change is a property delta, not a tile: the set
+/// names exactly the fields that changed and applies them to another replica.
+#[test]
+fn diff_names_the_changed_layer_fields_and_applies_them() {
+    let doc = document();
+    let a = layer(&doc, 0);
+    let before = doc.clone();
+    let mut after = doc.clone();
+    {
+        let l = after.layer_mut(a).unwrap();
+        l.visible = false;
+        l.opacity = 0.5;
+        l.blend = BlendMode::Multiply;
+        l.name = "Renamed".into();
+        l.locks.pixels = true;
+    }
+
+    let set = diff(&before, &after).unwrap();
+    assert!(set.tiles.is_empty(), "fields do not become tiles");
+    assert_eq!(
+        set.properties.iter().map(PropertyDelta::kind).collect::<Vec<_>>(),
+        vec![PropertyKind::Visible, PropertyKind::Opacity, PropertyKind::Blend, PropertyKind::Name, PropertyKind::Locks]
+    );
+
+    let mut replica = before.clone();
+    apply(&mut replica, &set).unwrap();
+    assert!(diff(&replica, &after).unwrap().properties.is_empty());
+    // Redelivery is idempotent: the replica already holds the after state.
+    apply(&mut replica, &set).unwrap();
+}
+
+/// A field another actor changed after the operation is refused instead of overwritten.
+#[test]
+fn apply_refuses_a_field_another_actor_changed() {
+    let mut doc = document();
+    let a = layer(&doc, 0);
+    let before = doc.clone();
+    let mut first_state = doc.clone();
+    first_state.layer_mut(a).unwrap().opacity = 0.5;
+    let first = diff(&before, &first_state).unwrap();
+
+    let mut second_state = first_state.clone();
+    second_state.layer_mut(a).unwrap().opacity = 0.25;
+
+    let mut server = second_state.clone();
+    assert_eq!(
+        apply(&mut server, &first),
+        Err(ApplyError::PropertyConflict { layer: a, property: PropertyKind::Opacity })
+    );
+    assert_eq!(server, second_state, "a refused set leaves the document untouched");
+}
+
+/// Per-actor undo refuses only the field another actor changed, and keeps the step for a retry.
+#[test]
+fn undo_refuses_a_field_another_actor_changed() {
+    let mut doc = document();
+    let a = layer(&doc, 0);
+    let mut log = UndoLog::default();
+    let actor_a = Actor(1);
+    let actor_b = Actor(2);
+
+    let before_a = doc.clone();
+    doc.layer_mut(a).unwrap().opacity = 0.5;
+    let change_a = diff(&before_a, &doc).unwrap();
+    log.record(actor_a, 1, &before_a, &change_a, &doc).unwrap();
+
+    let before_b = doc.clone();
+    doc.layer_mut(a).unwrap().opacity = 0.25;
+    let change_b = diff(&before_b, &doc).unwrap();
+    log.record(actor_b, 2, &before_b, &change_b, &doc).unwrap();
+
+    let snapshot = doc.clone();
+    let refused = log.undo(actor_a, &mut doc).unwrap_err();
+    assert!(matches!(
+        refused,
+        UndoRefusal::PropertyConflict { layer, property } if layer == a && property == PropertyKind::Opacity
+    ));
+    assert_eq!(doc, snapshot);
+    assert!(log.history(actor_a).unwrap().can_undo());
+}
+
+/// Reordering siblings is one delta for the parent's list; undo restores the list and redo puts it
+/// back. Undo refuses when another actor reordered the same group after the step.
+#[test]
+fn order_delta_round_trips_and_conflicts_per_group() {
+    let mut doc = document();
+    let before = doc.clone();
+    let moved = doc.layers.remove(0);
+    doc.layers.push(moved);
+    assert_ne!(doc, before);
+
+    let change = diff(&before, &doc).unwrap();
+    assert!(change.properties.iter().any(|p| matches!(p, PropertyDelta::Order { parent: None, .. })));
+    assert_eq!(change.properties.iter().filter(|p| matches!(p, PropertyDelta::Order { .. })).count(), 1);
+
+    let mut log = UndoLog::default();
+    let actor_a = Actor(1);
+    log.record(actor_a, 1, &before, &change, &doc).unwrap();
+    log.undo(actor_a, &mut doc).unwrap();
+    assert_eq!(doc, before);
+    log.redo(actor_a, &mut doc).unwrap();
+
+    // Another actor reorders the same root, so A's step is no longer the list left behind.
+    let actor_b = Actor(2);
+    let before_b = doc.clone();
+    let (first, rest) = doc.layers.split_first_mut().unwrap();
+    std::mem::swap(first, &mut rest[0]);
+    let change_b = diff(&before_b, &doc).unwrap();
+    log.record(actor_b, 2, &before_b, &change_b, &doc).unwrap();
+    let snapshot = doc.clone();
+    let refused = log.undo(actor_a, &mut doc).unwrap_err();
+    assert!(matches!(refused, UndoRefusal::OrderConflict { parent: None }));
+    assert_eq!(doc, snapshot);
+    assert!(log.history(actor_a).unwrap().can_undo());
 }

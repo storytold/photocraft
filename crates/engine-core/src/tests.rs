@@ -1572,3 +1572,41 @@ fn the_active_layer_marker_advances_for_a_new_document_and_not_for_a_same_layer_
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     assert!(s.active_layer_changes() > before, "a new active document advances the marker");
 }
+
+#[test]
+fn edit_observers_see_the_before_and_after_pair_and_can_be_cleared() {
+    let mut s = session_with_doc();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&seen);
+    s.add_edit_observer(std::sync::Arc::new(move |label, before, after| {
+        sink.lock().unwrap().push((
+            label.to_string(),
+            before.layers[0].name.clone(),
+            after.layers[0].name.clone(),
+            Arc::ptr_eq(before, after),
+        ));
+    }));
+
+    s.edit("rename", |doc, _| {
+        doc.layers[0].name = "Renamed".into();
+        Ok(())
+    })
+    .unwrap();
+
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, "rename");
+        assert_eq!(seen[0].2, "Renamed");
+        assert_ne!(seen[0].1, seen[0].2);
+        assert!(!seen[0].3, "before and after are different snapshots");
+    }
+
+    s.clear_edit_observers();
+    s.edit("rename again", |doc, _| {
+        doc.layers[0].name = "Again".into();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1, "a cleared observer is not called");
+}
