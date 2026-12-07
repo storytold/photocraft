@@ -1183,6 +1183,8 @@ mod brush_resize_overlay_tests;
 mod stroke_timing_tests;
 
 #[cfg(test)]
+mod patch_options_bar_tests;
+#[cfg(test)]
 mod patch_reset_tool_tests;
 #[cfg(test)]
 mod patch_tool_history_names_tests;

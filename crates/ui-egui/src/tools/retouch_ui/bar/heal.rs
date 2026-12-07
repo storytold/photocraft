@@ -97,11 +97,21 @@ pub(super) fn patch(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
     crate::panels::options_bar::selection::operation_segments(app, ui, true);
     Divider::vertical().show(ui);
     let kinds = [Entry::new(false, tl!("Normal")), Entry::new(true, tl!("Content-Aware"))];
-    choose(ui, tl!("Patch"), bind_tracked!(app.ui.tool_options => patch_content_aware), &kinds, true, None);
+    choose(ui, tl!("Patch"), bind_tracked!(app.ui.tool_options => patch_content_aware), &kinds, true, Some(tl!("Choose how the Patch tool fills a selection")));
     let alert = if app.ui.tool_options.patch_content_aware {
         let (structure, color, sample_all) = bind_tracked!(app.ui.tool_options => patch_structure, patch_color, sample_all.patch);
-        let structure = number(tl!("Structure"), structure, 1.0..=7.0).whole().show(ui).out_of_range;
-        let color = number(tl!("Color"), color, 0.0..=10.0).whole().show(ui).out_of_range;
+        let structure = number(tl!("Structure"), structure, 1.0..=7.0)
+            .whole()
+            .popup_slider()
+            .tooltip(tl!("Control how closely the patch preserves edges and texture"))
+            .show(ui)
+            .out_of_range;
+        let color = number(tl!("Color"), color, 0.0..=10.0)
+            .whole()
+            .popup_slider()
+            .tooltip(tl!("Control how much the patch color adapts to its surroundings"))
+            .show(ui)
+            .out_of_range;
         check(ui, tl!("Sample All Layers"), sample_all, true, None);
         first(structure, color)
     } else {
