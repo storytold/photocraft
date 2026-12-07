@@ -212,3 +212,69 @@ fn point_type_keeps_selection_only_when_a_nested_second_image_is_present() {
     assert_eq!(after.layers[0], before.layers[0]);
     assert_eq!(after.layers[1], before.layers[1]);
 }
+
+#[test]
+fn locked_or_hidden_image_keeps_its_pixels_and_commits_only_the_selection() {
+    #[derive(Clone, Copy, Debug)]
+    enum Blocked {
+        LockedImage,
+        HiddenImage,
+        LockedGroup,
+        HiddenGroup,
+    }
+
+    for mode in ["web", "bitmap"] {
+        for blocked in [Blocked::LockedImage, Blocked::HiddenImage, Blocked::LockedGroup, Blocked::HiddenGroup] {
+            let mut s = session(mode);
+            let raster = s.active().unwrap().doc.layers[0].id;
+            s.edit("Unpaintable image", |doc, _| {
+                match blocked {
+                    Blocked::LockedImage => doc.layer_mut(raster).unwrap().locks.pixels = true,
+                    Blocked::HiddenImage => doc.layer_mut(raster).unwrap().visible = false,
+                    Blocked::LockedGroup | Blocked::HiddenGroup => {
+                        let image = doc.remove(raster).unwrap();
+                        let mut group = photocraft_doc::Layer::group("Image group", vec![image]);
+                        group.locks.all = matches!(blocked, Blocked::LockedGroup);
+                        group.visible = !matches!(blocked, Blocked::HiddenGroup);
+                        doc.layers.push(group);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+            s.execute("select.rect", json!({"x": 40, "y": 150, "width": 90, "height": 75})).unwrap();
+            let before = s.active().unwrap().doc.clone();
+            let history = s.active().unwrap().history.entries().len();
+
+            let temporary = working_text(&mut s, "#000000");
+            fill(&mut s, temporary);
+            let st = s.active().unwrap();
+            let after = st.doc.clone();
+            assert_eq!(st.history.entries().len(), history + 1);
+            assert_eq!(st.history.entries().last().unwrap(), "New Type Layer");
+            assert!(after.layer(temporary).is_none(), "{mode}, {blocked:?}");
+            assert!(after.layers == before.layers, "{mode}, {blocked:?}: keep the original layers, locks, visibility and pixels");
+            assert!(after.selection != before.selection, "{mode}, {blocked:?}: replace the prior selection");
+            assert!(!after.selection.as_ref().unwrap().content_bounds().is_empty(), "{mode}, {blocked:?}: select the glyphs");
+
+            s.execute("edit.undo", json!({})).unwrap();
+            let undone = &s.active().unwrap().doc;
+            assert!(undone.layers == before.layers && undone.selection == before.selection, "{mode}, {blocked:?}: exact undo");
+            s.execute("edit.redo", json!({})).unwrap();
+            let redone = &s.active().unwrap().doc;
+            assert!(redone.layers == after.layers && redone.selection == after.selection, "{mode}, {blocked:?}: exact redo");
+        }
+    }
+}
+
+#[test]
+fn painted_glyphs_share_binary_alpha_while_selection_only_keeps_translucency() {
+    let rendered = [[0.0, 0.0, 0.0, 0.25], [0.0, 0.0, 0.0, 0.5], [1.0, 0.0, 0.0, 0.75], [0.0, 1.0, 0.0, 1.0]];
+    let mut selection_only = rendered;
+    assert_eq!(super::glyph_coverage(&mut selection_only, false).collect::<Vec<_>>(), [0.25, 0.5, 0.75, 1.0]);
+    assert_eq!(selection_only, rendered);
+
+    let mut painted = rendered;
+    assert_eq!(super::glyph_coverage(&mut painted, true).collect::<Vec<_>>(), [0.0, 1.0, 1.0, 1.0]);
+    assert_eq!(painted, [[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]]);
+}

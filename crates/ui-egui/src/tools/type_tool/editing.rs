@@ -347,13 +347,39 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         crate::type_transform::finish(app);
     }
     crate::type_transform::reset(app);
+    let Some(pending) = app.ui.text_edit.as_ref() else { return };
+    let layer = LayerId(pending.layer);
+    let text = current_text(app, layer);
+    // #12041 / #17918: ordinary horizontal point text in Indexed Color or Bitmap projects
+    // into the glyph selection and paints only if the image permits it. Keep the editor
+    // available until that atomic command succeeds, so a refusal cannot strand a Type layer.
+    let projects_glyphs = !pending.mask
+        && pending.created
+        && text.as_ref().is_some_and(|text| !text.trim().is_empty())
+        && app
+            .session
+            .active()
+            .is_some_and(|st| text_layer(&st.doc, layer).is_some_and(|text| photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, text)));
+    if projects_glyphs
+        && let Err(error) = app.run(
+            "type.createSelection",
+            json!({"layer": pending.layer, "removeLayer": true, "operation": "new", "coalesce": pending.session.as_str(), "fillGlyphs": true}),
+        )
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+        return;
+    }
     let Some(ed) = app.ui.text_edit.take() else { return };
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
     {
         app.ui.tool = tool;
     }
-    let Some(text) = current_text(app, LayerId(ed.layer)) else { return };
+    if projects_glyphs {
+        return;
+    }
+    let Some(text) = text else { return };
     if ed.mask {
         // Type Mask: the text's glyphs replace the selection, with ⇧ or ⌥ held too, as in the
         // reference application (#12073), and the working layer goes, all in the session's one
@@ -369,32 +395,9 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         }
         return;
     }
-    // #12041: an Indexed Color or Bitmap document has no type layer to keep. The session's working
-    // layer remains available to the editor while typing. The commit turns the glyphs into the
-    // selection and removes that layer in the typing session's one "New Type Layer" history step.
-    // `photocraft_engine::type_cmds::commits_as_selection` holds the ticket's scope - the two modes
-    // and the measured horizontal point text - and why the check belongs to the commit and not to
-    // the `type.create` command. Three cases are not measured in these modes and keep today's
-    // behaviour: an edit of a layer the session did not create (`ed.created`), paragraph (box) and
-    // vertical text, whose editability a coverage mask could not give back, and a commit with no
-    // text in it, which is the empty-layer clean-up below.
-    let session_layer = LayerId(ed.layer);
-    let converts = app
-        .session
-        .active()
-        .is_some_and(|st| text_layer(&st.doc, session_layer).is_some_and(|t| photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, t)));
-    // #17919: a Multichannel document prints the glyphs into its active inks as well; the same
-    // conversion runs with `fillInks`, in the same one step.
-    let fills_inks = app.session.active().is_some_and(|st| photocraft_engine::type_cmds::commits_as_ink_fill(st, session_layer));
-    let leaves_a_selection = ed.created && !text.trim().is_empty() && (converts || fills_inks);
-    if leaves_a_selection {
-        let mut params = json!({"layer": ed.layer, "removeLayer": true, "operation": "new", "coalesce": ed.session});
-        if fills_inks {
-            params["fillInks"] = json!(true);
-        } else {
-            // Fill the image and make the selection through the same undoable commit (#17918).
-            params["fillGlyphs"] = json!(true);
-        }
+    // #17919: a Multichannel document prints the glyphs into its active inks in the same step.
+    if ed.created && !text.trim().is_empty() && app.session.active().is_some_and(|st| photocraft_engine::type_cmds::commits_as_ink_fill(st, layer)) {
+        let params = json!({"layer": ed.layer, "removeLayer": true, "operation": "new", "coalesce": ed.session, "fillInks": true});
         if let Err(e) = app.run("type.createSelection", params) {
             // The refused step left the document alone: keep today's type layer, so what was typed
             // is not lost with a selection that was never made.
@@ -402,9 +405,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
             app.ui.status_error = true;
             return;
         }
-        if fills_inks {
-            photocraft_engine::type_cmds::name_selection_commit(&mut app.session);
-        }
+        photocraft_engine::type_cmds::name_selection_commit(&mut app.session);
         return;
     }
     if text.trim().is_empty() && ed.created {

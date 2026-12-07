@@ -63,6 +63,16 @@ fn glyph_pixels(doc: &Document, t: &TextLayer) -> Result<(Vec<[f32; 4]>, Rect)> 
     Ok((px, area))
 }
 
+/// Make the selection and the paint agree on hard edges, including translucent COLR glyphs.
+fn glyph_coverage(pixels: &mut [[f32; 4]], hard_edges: bool) -> impl Iterator<Item = f32> + '_ {
+    pixels.iter_mut().map(move |[_, _, _, alpha]| {
+        if hard_edges {
+            *alpha = if *alpha >= 0.5 { 1.0 } else { 0.0 };
+        }
+        *alpha
+    })
+}
+
 /// Fill the existing image only where both the glyphs and the previous selection allow it.
 fn fill_glyphs(doc: &mut Document, target: LayerId, text_area: Rect, mut pixels: Vec<[f32; 4]>) -> Result<()> {
     let selection = doc.selection.clone();
@@ -150,12 +160,13 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     if fill && !(remove && mode == SelectionMode::Replace && crate::type_cmds::commits_as_selection(doc.mode, &t)) {
         return Err(bad("fillGlyphs requires replacing the selection from a horizontal point Type layer in Indexed Color or Bitmap and removing that layer"));
     }
-    // Fill only an unambiguous raster destination. Retained editable Type is not a destination.
+    // Count every raster before checking whether the sole image can be painted. When it
+    // cannot, keep the existing selection-only commit and remove the working layer as usual.
     let target = if fill {
         let layers = doc.walk();
         let mut images = layers.iter().filter(|(_, _, layer)| matches!(layer.content, LayerContent::Raster(_)));
         match (images.next(), images.next()) {
-            (Some((_, _, image)), None) => Some(image.id),
+            (Some((path, _, image)), None) if doc.shown_at(path) && crate::commands::check_pixels_unlocked(&doc, image.id).is_ok() => Some(image.id),
             _ => None,
         }
     } else {
@@ -164,9 +175,9 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     if target.is_some() {
         t.antialias = AntiAlias::None;
     }
-    let (pixels, text_area) = glyph_pixels(&doc, &t)?;
+    let (mut pixels, text_area) = glyph_pixels(&doc, &t)?;
     let mut mask = crate::allocation::capacity(pixels.len(), PURPOSE)?;
-    mask.extend(pixels.iter().map(|p| p[3]));
+    mask.extend(glyph_coverage(&mut pixels, target.is_some()));
     let paint = target.map(|id| (id, pixels));
     // `combine_band` builds the new selection over the text's band where running out of memory
     // aborts, and the band is no longer bounded by the canvas: check first that it fits, so a text
