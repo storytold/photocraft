@@ -902,6 +902,34 @@ fn a_reorder_that_accompanies_a_create_is_preserved() {
     assert_eq!(replica, after);
 }
 
+/// Undo of a reorder that came with a create: the inverse structure removes the created layer, and
+/// the swapped order delta must still name the ids the receiver holds after that removal.
+#[test]
+fn undo_restores_a_reorder_that_accompanied_a_create() {
+    let mut doc = document();
+    let a = layer(&doc, 0);
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let before = doc.clone();
+    let mut after = doc.clone();
+    let fresh = server_layer(&mut issuer, "Fresh", after.pixel_format());
+    after.layers.insert(0, fresh);
+    let moved = after.remove(a).unwrap();
+    after.layers.push(moved);
+
+    let set = diff(&before, &after).unwrap();
+    let mut replica = before.clone();
+    apply(&mut replica, &set).unwrap();
+    assert_eq!(replica, after);
+
+    let actor = Actor(1);
+    let mut log = UndoLog::default();
+    log.record(actor, 1, &before, &set, &after).unwrap();
+    log.undo(actor, &mut replica).unwrap();
+    assert_eq!(replica, before);
+    log.redo(actor, &mut replica).unwrap();
+    assert_eq!(replica, after);
+}
+
 /// A surface reset cannot be expressed by a sparse patch. The set is refused as a whole rather
 /// than reported as applied while the replica keeps the old default.
 #[test]

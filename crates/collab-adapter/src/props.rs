@@ -167,7 +167,7 @@ impl PropertyDelta {
             }
             Self::Order { parent, before, after } => {
                 let expected = if side == PropertySide::Before { before } else { after };
-                sibling_ids(doc, *parent).is_some_and(|ids| ids == *expected)
+                sibling_ids(doc, *parent).is_some_and(|ids| same_relative_order(&ids, expected))
             }
         }
     }
@@ -186,6 +186,16 @@ fn same_opacity(a: f32, b: f32) -> bool {
     // `==` would report two NaNs as different; a property that was never touched must not
     // conflict because of a payload bit pattern. Normal values compare by value.
     a == b || (a.is_nan() && b.is_nan())
+}
+
+/// Whether two lists place their shared ids in the same relative order. Ids that only one list has
+/// are structural (a create or a delete in the same step), not part of the reorder, so they do not
+/// make the comparison fail. This is what lets an order delta that accompanies a structural edit
+/// survive undo, after the inverse structure has removed or restored those ids.
+fn same_relative_order(current: &[LayerId], expected: &[LayerId]) -> bool {
+    let current_shared: Vec<LayerId> = current.iter().copied().filter(|id| expected.contains(id)).collect();
+    let expected_shared: Vec<LayerId> = expected.iter().copied().filter(|id| current.contains(id)).collect();
+    current_shared == expected_shared
 }
 
 /// The ordered sibling ids of `parent` (`None` = the root).
@@ -292,7 +302,10 @@ fn reorder(doc: &mut Document, parent: Option<LayerId>, before: &[LayerId], afte
     if current.as_slice() == after {
         return Ok(());
     }
-    if current.as_slice() != before {
+    // Compare the relative order of the ids the receiver still has: a create or delete carried by
+    // the same step is structural, and its id is not part of this reorder (and may already be gone
+    // when undo applies the swapped delta after the inverse structure).
+    if !same_relative_order(&current, before) {
         return Err(ApplyError::Order { parent });
     }
     let (mut a, mut b) = (before.to_vec(), after.to_vec());
@@ -301,13 +314,24 @@ fn reorder(doc: &mut Document, parent: Option<LayerId>, before: &[LayerId], afte
     if a != b {
         return Err(ApplyError::Order { parent });
     }
-    let siblings = siblings_mut(doc, parent).ok_or(ApplyError::Order { parent })?;
-    let mut by_id: HashMap<LayerId, Layer> = std::mem::take(siblings).into_iter().map(|layer| (layer.id, layer)).collect();
-    if by_id.len() != after.len() {
+    // Place the ids `after` names that the receiver holds, then keep any remaining structural ids
+    // where they are (they belong to the create/delete half of the step, not to this list).
+    let mut desired: Vec<LayerId> = after.iter().copied().filter(|id| current.contains(id)).collect();
+    for id in &current {
+        if !desired.contains(id) {
+            desired.push(*id);
+        }
+    }
+    if desired.len() != current.len() {
         return Err(ApplyError::Order { parent });
     }
-    let mut ordered = Vec::with_capacity(after.len());
-    for id in after {
+    let siblings = siblings_mut(doc, parent).ok_or(ApplyError::Order { parent })?;
+    let mut by_id: HashMap<LayerId, Layer> = std::mem::take(siblings).into_iter().map(|layer| (layer.id, layer)).collect();
+    if by_id.len() != desired.len() {
+        return Err(ApplyError::Order { parent });
+    }
+    let mut ordered = Vec::with_capacity(desired.len());
+    for id in &desired {
         ordered.push(by_id.remove(id).ok_or(ApplyError::Order { parent })?);
     }
     *siblings = ordered;
