@@ -240,6 +240,11 @@ fn shell_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
     Some(match req.method.as_str() {
         "ui.set" => ui_set(app, ctx, p),
         "ui.window.open" => {
+            // A modal dialog acts on the document it opened for: switching documents under it would apply its
+            // result to the wrong one (#13165).
+            if app.dialog_open() {
+                return Some(err("ui.window.open is unavailable while a modal dialog is open; close the dialog first"));
+            }
             if let Some(d) = u64_param(p, "document")
                 && !app.session.set_active(d as usize)
             {
@@ -380,6 +385,7 @@ struct UiSet {
     /// The suite theme to show and whether it is the dark one.
     theme: Option<(craft::theme::ThemeId, bool)>,
     brush: BrushSet,
+    selection_brush: Option<SelectionBrushSet>,
     /// The workspace edits of `panels`, `dockTabs`, `dock` and `dockWidth`, run as one atomic list.
     workspace: Vec<Action<String>>,
 }
@@ -392,6 +398,7 @@ impl UiSet {
         let view = ViewSet::parse(app, p)?;
         let theme = theme_param(app, p)?;
         let brush = BrushSet::parse(app, p)?;
+        let selection_brush = SelectionBrushSet::parse(app, p)?;
         // A refused `dock.order` or `dock.heights` refuses the whole request.
         let mut workspace = crate::panel_docking::legacy_actions(app, panels.panels_legacy.as_ref(), panels.dock_tabs.as_ref(), p.get("dock"))?;
         if let Some(total) = panels.dock_width {
@@ -403,7 +410,7 @@ impl UiSet {
         }
         // The whole list is checked on a clone of the workspace, so `apply` cannot refuse it.
         crate::panel_docking::check(app, &workspace)?;
-        Ok(Self { tools, crop, panels, view, theme, brush, workspace })
+        Ok(Self { tools, crop, panels, view, theme, brush, selection_brush, workspace })
     }
 
     /// Apply (nothing but the frame selection and the final `brushSize` command can fail; the workspace list was checked).
@@ -420,6 +427,9 @@ impl UiSet {
         let note = self.theme.and_then(|(id, dark)| app.pick_theme(ctx, &id, dark));
         self.panels.apply_color(app);
         self.view.apply(app);
+        if let Some(selection_brush) = &self.selection_brush {
+            selection_brush.apply(app)?;
+        }
         self.brush.apply(app)?;
         Ok(note.map_or(Value::Null, |note| json!({"note": note})))
     }
@@ -1192,6 +1202,105 @@ fn brush_size_param(p: &Value) -> std::result::Result<Option<f64>, String> {
         return Err(format!("brushSize must be finite and at most {} px", photocraft_paint::MAX_BRUSH_SIZE));
     }
     Ok(Some(size))
+}
+
+// -- the Selection Brush's options bar (#16848) --
+
+/// `selectionBrush`: any of `mode` (`add`, `subtract`), `opacity` (1-100), `size` (1-5000 px),
+/// `hardness` (0-100 %) and `overlayColor` (an Overlay Option colour id such as `magenta`), the
+/// controls of the tool's options bar. Subtract needs a selection, as the
+/// bar's greyed button does. Opacity, Size and Hardness are the tool's own brush, set also while
+/// another tool is active; numbers are whole, as the bar's fields hold them.
+struct SelectionBrushSet {
+    subtract: Option<bool>,
+    opacity: Option<f32>,
+    size: Option<f32>,
+    hardness: Option<f32>,
+    overlay: Option<crate::state::SelectionOverlayColor>,
+}
+
+impl SelectionBrushSet {
+    const FIELDS: [&'static str; 5] = ["mode", "opacity", "size", "hardness", "overlayColor"];
+
+    fn parse(app: &PhotocraftApp, p: &Value) -> std::result::Result<Option<Self>, String> {
+        let Some(v) = p.get("selectionBrush") else { return Ok(None) };
+        let o = v.as_object().ok_or_else(|| "selectionBrush must be an object of mode, opacity, size, hardness and overlayColor".to_string())?;
+        if let Some(key) = o.keys().find(|k| !Self::FIELDS.contains(&k.as_str())) {
+            return Err(format!("unknown selectionBrush field `{key}` (fields: {})", Self::FIELDS.join(", ")));
+        }
+        let subtract = match o.get("mode").map(Value::as_str) {
+            None => None,
+            Some(Some("add")) => Some(false),
+            Some(Some("subtract")) => Some(true),
+            Some(_) => return Err("selectionBrush.mode must be \"add\" or \"subtract\"".into()),
+        };
+        if subtract == Some(true) && !crate::tool_feedback::has_selection(app) {
+            return Err("selectionBrush.mode \"subtract\" needs a selection; without one the options bar's Subtract is greyed".into());
+        }
+        let number = |key: &str, range: std::ops::RangeInclusive<f64>| -> std::result::Result<Option<f32>, String> {
+            let Some(v) = o.get(key) else { return Ok(None) };
+            v.as_f64()
+                .filter(|n| range.contains(n))
+                .map(|n| Some(n.round() as f32))
+                .ok_or_else(|| format!("selectionBrush.{key} must be a number from {} to {}", range.start(), range.end()))
+        };
+        use crate::state::SelectionOverlayColor;
+        let overlay = match o.get("overlayColor") {
+            None => None,
+            Some(v) => Some(SelectionOverlayColor::ALL.into_iter().find(|c| v.as_str() == Some(c.id())).ok_or_else(|| {
+                let ids: Vec<&str> = SelectionOverlayColor::ALL.iter().map(|c| c.id()).collect();
+                format!("selectionBrush.overlayColor must be one of {}", ids.join(", "))
+            })?),
+        };
+        Ok(Some(Self {
+            subtract,
+            opacity: number("opacity", 1.0..=100.0)?,
+            size: number("size", 1.0..=5000.0)?,
+            hardness: number("hardness", 0.0..=100.0)?,
+            overlay,
+        }))
+    }
+
+    fn apply(&self, app: &mut PhotocraftApp) -> std::result::Result<(), String> {
+        if let Some(subtract) = self.subtract {
+            app.ui.tool_options.selection_brush_subtract = subtract;
+        }
+        if let Some(overlay) = self.overlay {
+            app.ui.tool_options.selection_brush_overlay = overlay;
+        }
+        let set = |b: &mut photocraft_engine::BrushSettings| {
+            if let Some(size) = self.size {
+                b.size = size;
+            }
+            if let Some(hardness) = self.hardness {
+                b.hardness = hardness / 100.0;
+            }
+            if let Some(opacity) = self.opacity {
+                b.opacity = opacity / 100.0;
+            }
+        };
+        if self.size.is_none() && self.hardness.is_none() && self.opacity.is_none() {
+            return Ok(());
+        }
+        // The live brush is the Selection Brush's: edit it as the bar does, one journaled command.
+        if app.ui.brush_tool == Tool::SelectionBrush {
+            let before = (*app.session.tools.brush).clone();
+            let mut after = before.clone();
+            set(&mut after);
+            crate::brush_panel::commit_keyed(app, &before, &after, None);
+            return Ok(());
+        }
+        // Another tool's brush is live: the Selection Brush's own waits in `tool_brushes`.
+        let current = (*app.session.tools.brush).clone();
+        let brushes = &mut app.ui.tool_brushes;
+        if !brushes.iter().any(|(t, _)| *t == Tool::SelectionBrush) {
+            brushes.push((Tool::SelectionBrush, crate::paint_mouse::fresh_brush(Tool::SelectionBrush, &current)));
+        }
+        if let Some((_, brush)) = brushes.iter_mut().find(|(t, _)| *t == Tool::SelectionBrush) {
+            set(brush);
+        }
+        Ok(())
+    }
 }
 
 // ---- dialogs ----

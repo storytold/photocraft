@@ -32,6 +32,7 @@ pub use cmd::pick_cmds;
 pub use cmd::redeye_cmds;
 pub use cmd::retouch_cmds;
 pub use cmd::sampler_cmds;
+pub use cmd::selection_brush_cmds;
 pub use cmd::stamp_cmds;
 pub use install::{command_tables, install, register, session};
 

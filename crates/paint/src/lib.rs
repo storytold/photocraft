@@ -520,6 +520,9 @@ mod smoothing_catch_up_default_tests;
 mod brush_texture_hard_mix_tests;
 
 #[cfg(test)]
+mod brush_dual_hard_mix_tests;
+
+#[cfg(test)]
 mod brush_texture_depth_fade_tests;
 
 #[cfg(test)]
