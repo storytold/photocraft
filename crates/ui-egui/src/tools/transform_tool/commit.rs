@@ -102,7 +102,9 @@ pub fn commit(app: &mut PhotocraftApp) {
         return;
     }
     if let Some(target) = &t.path {
-        let mut p = target.clone();
+        // Transform Symmetry's box moves the painting symmetry, not a path of the document's (#17381).
+        let symmetry = target.get("symmetry").is_some();
+        let mut p = if symmetry { json!({}) } else { target.clone() };
         match &warp {
             // The box's own frame, so a selection with no area (one anchor) still warps over the box.
             Some(w) => {
@@ -118,7 +120,7 @@ pub fn commit(app: &mut PhotocraftApp) {
                 }
             },
         }
-        if let Err(e) = app.run("path.transform", p) {
+        if let Err(e) = app.run(if symmetry { "paint.transformSymmetry" } else { "path.transform" }, p) {
             keep_open(app, t, preview, e);
         }
         return;

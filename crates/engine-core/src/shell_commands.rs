@@ -102,6 +102,7 @@ pub const TOOLS: &[(&str, &str, Option<&str>)] = &[
     ("tools.select.ellipseMarquee", "Elliptical Marquee Tool", Some("M")),
     ("tools.select.singleRowMarquee", "Single Row Marquee Tool", None),
     ("tools.select.singleColumnMarquee", "Single Column Marquee Tool", None),
+    ("tools.select.selectionBrush", "Selection Brush Tool", Some("L")),
     ("tools.select.lasso", "Lasso Tool", Some("L")),
     ("tools.select.polygonLasso", "Polygonal Lasso Tool", Some("L")),
     ("tools.select.magneticLasso", "Magnetic Lasso Tool", Some("L")),
