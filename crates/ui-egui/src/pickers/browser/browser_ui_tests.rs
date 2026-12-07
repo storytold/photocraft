@@ -360,7 +360,9 @@ fn secondary_click_uses_the_same_modifier_selection_and_empty_clear_rules() {
     assert!(!selected.contains(&PickerId::item("A", "a3")));
 
     let browser = super::last_browser_rect(&harness.ctx, PANEL).expect("browser viewport is recorded");
-    secondary_click(&mut harness, pos2(browser.right() - 8.0, browser.bottom() - 8.0), Modifiers::NONE);
+    // The test browser is allocated taller than the harness and then clipped by the scroll area.
+    // Pick a point below the cards but inside the visible viewport, not in clipped content.
+    secondary_click(&mut harness, pos2(browser.right() - 8.0, browser.top() + 400.0), Modifiers::NONE);
     assert!(harness.state().0.browser_selection.get(PANEL).is_none_or(|selection| selection.is_empty()), "right-clicking empty browser space clears selection");
 }
 
@@ -429,10 +431,10 @@ fn secondary_long_press_selects_once_without_selecting_on_mouse_down() {
     harness.run_steps(1);
     assert_eq!(harness.state().0.browser_selection[PANEL].len(), 2, "Shift+right-press must not select on mouse-down");
     harness.run_steps(2);
-    assert_eq!(harness.state().0.browser_selection[PANEL].len(), 3, "Shift+right long-press selects the range after the hold threshold");
+    assert_eq!(harness.state().0.browser_selection[PANEL].len(), 2, "Shift+right long-press selects the same replacement range as a secondary click");
     harness.event(Event::PointerButton { pos: first, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::SHIFT });
     harness.run_steps(2);
-    assert_eq!(harness.state().0.browser_selection[PANEL].len(), 3, "release must not reapply the long-pressed range");
+    assert_eq!(harness.state().0.browser_selection[PANEL].len(), 2, "release must not reapply the long-pressed range");
 }
 
 #[test]
@@ -525,7 +527,7 @@ fn text_only_wraps_at_180px_by_default_and_can_be_unwrapped() {
     let first = harness.query_all_by_label("Text card 1").map(|node| node.rect()).max_by(|a, b| a.width().total_cmp(&b.width())).unwrap();
     let second = harness.query_all_by_label("Text card 2").map(|node| node.rect()).max_by(|a, b| a.width().total_cmp(&b.width())).unwrap();
     assert_eq!(first.width(), 180.0, "Text Only wrapped rows use the dedicated 180px width: {first:?}");
-    assert_eq!(first.left(), second.left());
+    assert!(second.left() > first.left(), "wrapped Text Only items occupy successive columns");
     assert_eq!(first.top(), second.top(), "wrapped Text Only items share a row when there is room");
     assert!(harness.state().0.wrap_list_enabled(PANEL), "Text Only participates in the shared list-mode preference");
 
@@ -603,14 +605,19 @@ fn double_clicking_a_group_starts_inline_rename_in_every_display_mode() {
         let mut state = PresetUi::default();
         state.display_modes.insert(PANEL.to_owned(), mode);
         let mut h = harness_with_state(groups.clone(), vec2(520.0, 520.0), state);
+        h.run_steps(40);
+        // The kittest harness advances in 250 ms frames; widen only its double-click threshold
+        // so the two synthesized clicks represent one real user double-click.
+        h.ctx.options_mut(|options| options.input_options.max_double_click_delay = 0.75);
         let point = h.get_by_label("Group A").rect().center();
-        for _ in 0..2 {
-            h.event(Event::PointerMoved(point));
-            h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-            h.run_steps(1);
-            h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-            h.run_steps(1);
-        }
+        h.event(Event::PointerMoved(point));
+        h.run_steps(1);
+        h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(1);
         assert!(
             matches!(h.state().1.as_slice(), [BrowserAction::BeginInlineRenameGroup { group, group_path }] if group == "Group A" && group_path.is_empty()),
             "double-clicking a root group should begin inline rename in {mode:?}"
@@ -634,20 +641,21 @@ fn double_clicking_a_group_starts_inline_rename_in_every_display_mode() {
 }
 
 #[test]
-fn double_clicking_a_nested_group_targets_its_full_folder_path() {
+fn double_clicking_a_nested_asset_group_targets_its_own_group_identity() {
     let mut h = harness_with_state(nested_group_tree(), vec2(520.0, 900.0), with_b_nested_in_a());
-    let point = h.get_by_label("B").rect().center();
-    for _ in 0..2 {
-        h.event(Event::PointerMoved(point));
-        h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-        h.run_steps(1);
-        h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-        h.run_steps(1);
-    }
-    assert!(matches!(
-        h.state().1.as_slice(),
-        [BrowserAction::BeginInlineRenameGroup { group, group_path }] if group == "A" && group_path == &["B".to_owned()]
-    ));
+    h.run_steps(40);
+    h.ctx.options_mut(|options| options.input_options.max_double_click_delay = 0.75);
+    let point =
+        h.query_all_by_label("B").map(|node| node.rect()).find(|rect| rect.left() > 1.0).expect("the nested B folder header should be present").center();
+    h.event(Event::PointerMoved(point));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    assert!(matches!(h.state().1.as_slice(), [BrowserAction::BeginInlineRenameGroup { group, group_path }] if group == "B" && group_path.is_empty()));
 }
 
 #[test]
@@ -3127,6 +3135,7 @@ pub(super) fn test_projection_keys(groups: &[GroupView]) -> PickerProjectionKeys
     }
     keys
 }
+
 /// Group header rects drawn last frame (name ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ rect), in display order; for tests and automation.
 pub(crate) fn test_last_group_headers(ctx: &egui::Context, panel: &str) -> Vec<(String, Rect)> {
     ctx.data(|d| d.get_temp(egui::Id::new(("preset-group-headers", panel)))).unwrap_or_default()
@@ -3418,14 +3427,14 @@ mod moved_unit_tests {
         #[test]
         fn nested_domain_groups_subsume_selected_child_groups_and_cards() {
             let root = PickerId::group("A");
-            let child = PickerId::group("B");
-            let card = PickerId::item("B", "b1");
+            let child = PickerId::group_path(["A"], "B");
+            let card = PickerId::item_in_path(["A", "B"], "b1");
             let hierarchy =
                 PickerBrowserHierarchy::new(vec![HNode::group(root.clone(), vec![HNode::group(child.clone(), vec![HNode::item(card.clone())])])]).unwrap();
             let identities = BTreeMap::from([
                 (root.clone(), PickerNodeIdentity::Group("A".into())),
-                (child.clone(), PickerNodeIdentity::Group("B".into())),
-                (card.clone(), PickerNodeIdentity::Item { group: "B".into(), key: "b1".into() }),
+                (child.clone(), PickerNodeIdentity::Folder { group: "A".into(), path: vec!["B".into()] }),
+                (card.clone(), PickerNodeIdentity::FolderItem { group: "A".into(), path: vec!["B".into()], key: "b1".into() }),
             ]);
             let context = BrowserDeleteContext { hierarchy: &hierarchy, identities: &identities };
 

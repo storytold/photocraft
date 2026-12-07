@@ -417,13 +417,13 @@ mod tests {
     use crate::pickers::browser::asset_browser::{BrowserAction, GroupView, ItemView};
     use crate::pickers::state::PresetUi;
 
-    fn assert_standard_context_menu_template(harness: &Harness<'_>) {
+    fn assert_standard_context_menu_template(harness: &Harness<'_>, rename_label: &str, delete_label: &str) {
         let labels = [
             "Append Default Gradients…",
             "Import Gradients…",
             "Export Selected Gradients…",
-            "Rename Gradients…",
-            "Delete Gradients…",
+            rename_label,
+            delete_label,
             "New Gradient Preset…",
             "New Gradient Group…",
         ];
@@ -436,7 +436,7 @@ mod tests {
             previous_bottom = Some(rect.bottom());
         }
         let row_gap = harness.get_by_label("Import Gradients…").rect().top() - harness.get_by_label("Append Default Gradients…").rect().bottom();
-        let section_gap = harness.get_by_label("New Gradient Preset…").rect().top() - harness.get_by_label("Delete Gradients…").rect().bottom();
+        let section_gap = harness.get_by_label("New Gradient Preset…").rect().top() - harness.get_by_label(delete_label).rect().bottom();
         assert!(section_gap > row_gap, "creation actions must follow a separator");
         assert!(harness.query_by_label("Move to").is_none(), "card and group menus do not include the empty-space Move to action");
     }
@@ -599,7 +599,7 @@ mod tests {
         harness.get_by_label("Picker").click();
         harness.run_steps(2);
 
-        assert_standard_context_menu_template(&harness);
+        assert_standard_context_menu_template(&harness, "Rename Gradient…", "Delete Gradient…");
     }
 
     #[test]
@@ -659,7 +659,7 @@ mod tests {
         harness.get_by_label("Picker").click();
         harness.run_steps(2);
 
-        assert_standard_context_menu_template(&harness);
+        assert_standard_context_menu_template(&harness, "Rename Group…", "Delete Group…");
     }
 
     #[test]

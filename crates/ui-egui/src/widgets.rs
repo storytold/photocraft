@@ -1828,6 +1828,10 @@ mod tests {
         for kind in [crate::theme::ThemeKind::Studio, crate::theme::ThemeKind::ProMedium] {
             let mut h = Harness::builder().with_size(egui::vec2(260.0, 120.0)).build_ui_state(
                 |ui, state: &mut Option<(egui::Rect, f32, bool)>| {
+                    let medium_font_ready = ui.ctx().fonts(|fonts| fonts.definitions().families.contains_key(&egui::FontFamily::Name("medium".into())));
+                    if !medium_font_ready {
+                        return;
+                    }
                     let mut selected = 0;
                     let _ = super::card_ex(ui, "hover-card", &["Card"], &mut selected, false, false, |ui, _| {
                         let response = ui.button("Card hover target");

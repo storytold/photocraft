@@ -131,6 +131,12 @@ fn harness() -> (Harness<'static, PhotocraftApp>, LayerId) {
     let (r, _) = crate::control::ControlRequest::new("ui.set", json!({"dock": {"collapsed": ["color", "properties", "history", "navigator"]}}));
     crate::control::handle(h.state_mut(), &ctx, &r);
     h.run_steps(8);
+    let pattern_groups = crate::pickers::adapters::patterns::pattern_group_views(&h.state().session.patterns.items, &h.state().session.presets.pattern_groups)
+        .into_iter()
+        .map(|group| format!("compact-pattern-picker/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name)))
+        .collect::<Vec<_>>();
+    h.state_mut().ui.presets_ui.expanded_groups.extend(pattern_groups);
+    h.run_steps(2);
     (h, id)
 }
 

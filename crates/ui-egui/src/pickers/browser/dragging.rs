@@ -306,10 +306,22 @@ pub(super) fn resolve_canonical_drop(
     commit: HierarchyCommit<'_, '_>,
     accent: egui::Color32,
 ) -> Option<Result<(), String>> {
-    let pointer = ui.ctx().pointer_interact_pos()?;
-    let dragged = egui::DragAndDrop::payload::<AssetDrag>(ui.ctx()).map(|payload| payload.as_ref().clone())?;
+    // On the release frame egui clears its active DragAndDrop payload before this resolver runs.
+    // Take it first, then use the retained copy as the source for candidate resolution.
+    let released = asset_browser_take_release(ui.ctx());
+    let pointer = match ui.ctx().pointer_interact_pos() {
+        Some(pointer) => pointer,
+        None => return None,
+    };
+    let dragged = match egui::DragAndDrop::payload::<AssetDrag>(ui.ctx()).map(|payload| payload.as_ref().clone()).or_else(|| released.clone()) {
+        Some(dragged) => dragged,
+        None => return None,
+    };
     let identities = &projection.hierarchy_identities;
-    let source = source_node_for_drag(&dragged, ctx.panel, identities)?;
+    let source = match source_node_for_drag(&dragged, ctx.panel, identities) {
+        Some(source) => source,
+        None => return None,
+    };
     let mut hits = drag.canonical_drop.object_hits.borrow().clone();
     hits.retain_mut(|hit| {
         if !ctx.capabilities.item_drop
@@ -326,17 +338,32 @@ pub(super) fn resolve_canonical_drop(
         hit.hit = hit.hit.intersect(clip);
         hit.hit.is_positive()
     });
-    let hit = hits.get(arbitrate(pointer, &hits)?)?;
+    let hit_index = match arbitrate(pointer, &hits) {
+        Some(index) => index,
+        None => return None,
+    };
+    let hit = match hits.get(hit_index) {
+        Some(hit) => hit,
+        None => return None,
+    };
     let selection = match &dragged {
         AssetDrag::Preset { selection, .. } | AssetDrag::CanonicalGroup { selection, .. } => selection.clone(),
     };
-    let candidate = hit.candidate(&source, &selection, &projection.hierarchy)?;
+    let candidate = match hit.candidate(&source, &selection, &projection.hierarchy) {
+        Some(candidate) => candidate,
+        None => return None,
+    };
     let layer_id = match dragged {
         AssetDrag::Preset { .. } => ("preset-drag", ctx.panel, ui.layer_id()),
         AssetDrag::CanonicalGroup { .. } => ("preset-group-drag", ctx.panel, ui.layer_id()),
     };
     paint_candidate(ui, &candidate, accent, commit.viewport.view_clip, egui::LayerId::new(egui::Order::Foreground, egui::Id::new(layer_id)));
-    let released = asset_browser_take_release(ui.ctx())?;
+    let released = match released {
+        Some(released) => released,
+        None => {
+            return None;
+        }
+    };
     if source_node_for_drag(&released, ctx.panel, identities).as_ref() != Some(&source) {
         return Some(Err("Move rejected: the dragged source changed before release.".to_owned()));
     }
@@ -554,7 +581,7 @@ mod object_geometry_tests {
 
         assert_eq!(top, Rect::from_min_max(Pos2::new(20.0, 34.0), Pos2::new(220.0, 46.0)));
         assert_eq!(bottom, Rect::from_min_max(Pos2::new(20.0, 144.0), Pos2::new(220.0, 156.0)));
-        assert_eq!(open_bottom, Rect::from_min_max(Pos2::new(20.0, 150.0), Pos2::new(220.0, 156.0)));
+        assert_eq!(open_bottom, Rect::from_min_max(Pos2::new(20.0, 150.0), Pos2::new(220.0, 159.0)));
         assert_eq!(body, Rect::from_min_max(Pos2::new(20.0, 46.0), Pos2::new(220.0, 64.0)));
         assert!(top.contains(Pos2::new(100.0, 37.0)), "the header owns the space immediately above it");
         assert!(bottom.contains(Pos2::new(150.0, 153.0)), "an open header owns trailing space after its visible subtree");

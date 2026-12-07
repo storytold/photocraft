@@ -430,14 +430,17 @@ mod tests {
     /// Harness construction renders once before the test installs the app's named theme fonts.
     /// Skip only that uninitialized frame; subsequent assertions exercise the real panel.
     fn panel_after_font_setup(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
-        if app.ui.presets_ui.group_expansion_version == 1 && app.ui.presets_ui.expanded_groups.is_empty() {
-            app.ui
-                .presets_ui
-                .expanded_groups
-                .extend(app.session.presets.swatches.iter().map(|group| format!("{PANEL}/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name))));
-            // Test-only marker: the harness calls this helper every frame, so do not reseed after
-            // a test deliberately collapses every group.
-            app.ui.presets_ui.group_expansion_version = 2;
+        let seeded_id = egui::Id::new("swatches-test-groups-seeded");
+        let seeded = ui.ctx().data(|data| data.get_temp::<bool>(seeded_id).unwrap_or(false));
+        if !seeded {
+            if app.ui.presets_ui.expanded_groups.is_empty() {
+                app.ui.presets_ui.expanded_groups.extend(
+                    app.session.presets.swatches.iter().map(|group| format!("{PANEL}/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name))),
+                );
+            }
+            // The harness calls this helper every frame; remember the one-time test setup so
+            // tests that deliberately collapse groups are not reseeded.
+            ui.ctx().data_mut(|data| data.insert_temp(seeded_id, true));
         }
         let installed = ui.ctx().fonts(|fonts| fonts.definitions().families.contains_key(&egui::FontFamily::Name("semibold".into())));
         if installed {

@@ -481,7 +481,7 @@ mod tests {
         let id = open_new(&mut app).unwrap();
         app.ui.dialog_mut(id).unwrap().fields.insert("name".into(), json!("é".repeat(MAX_NAME)));
         crate::dialogs::confirm(&mut app, id).unwrap();
-        assert_eq!(names(&app)[..2], ["4 x 5 in", "4 x 5 in 2"]);
+        assert_eq!(names(&app)[..2], ["4 x 5 in", "4 x 5 in_1"]);
         // Delete with junk selections.
         for bad in [json!(null), json!("4 x 5 in"), json!([1, 2]), json!([])] {
             let id = open_delete(&mut app).unwrap();

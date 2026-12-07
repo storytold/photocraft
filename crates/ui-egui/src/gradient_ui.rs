@@ -1229,6 +1229,10 @@ mod tests {
     fn sidebar_transparent_preset_reaches_classic_canvas_over_existing_art() {
         use egui_kittest::{Harness, kittest::Queryable};
         let mut app = app_with_gradient("linear");
+        app.ui
+            .presets_ui
+            .expanded_groups
+            .extend(app.session.presets.gradients.iter().map(|group| format!("gradients/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name))));
         app.run("paint.gradient", json!({"from": [0, 0], "to": [199, 0], "colors": ["#ff0000", "#ff0000"]})).unwrap();
         app.run("layer.new.layer", json!({})).unwrap();
         app.ui.tool_options.gradient_classic = true;

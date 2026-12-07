@@ -791,10 +791,9 @@ fn shared_picker_right_dock_menu_follows_the_contract_and_keeps_ordinary_menus_i
     let labels = [
         "New Gradient Preset…",
         "New Gradient Group…",
-        "Rename Gradient…",
-        "Delete Gradient…",
+        "Rename Gradients…",
+        "Delete Gradients…",
         "Text Only",
-        "Tiny Thumbnail",
         "Small Thumbnail",
         "Large Thumbnail",
         "Small List",
@@ -817,7 +816,7 @@ fn shared_picker_right_dock_menu_follows_the_contract_and_keeps_ordinary_menus_i
         }
         previous_bottom = Some(rect.bottom());
     }
-    for label in ["Rename Gradient…", "Delete Gradient…"] {
+    for label in ["Rename Gradients…", "Delete Gradients…"] {
         assert!(gradients.get_by_label(label).accesskit_node().is_disabled(), "{label} is disabled without a selection");
     }
     assert!(gradients.query_by_label("Rename Group…").is_none());
@@ -843,7 +842,7 @@ fn shared_picker_right_dock_menu_follows_the_contract_and_keeps_ordinary_menus_i
 }
 
 #[test]
-fn swatches_menu_actions_update_the_shell_owned_picker_state() {
+fn swatches_menu_actions_request_a_new_preset_without_mutating_the_active_selection() {
     let mut app = app();
     app.ui.presets_ui.selected.insert("swatches".into(), "Dark Red".into());
     let mut ready = false;
@@ -860,8 +859,9 @@ fn swatches_menu_actions_update_the_shell_owned_picker_state() {
     menu.run_steps(2);
     menu.get_by_label("New Swatch Preset…").click();
     menu.run_steps(2);
-    assert_eq!(menu.state().ui.presets_ui.selected.get("swatches").map(String::as_str), Some("Color Swatch 1"));
-    assert_eq!(menu.state().ui.presets_ui.renaming.as_ref().map(|(_, name, _)| name.as_str()), Some("Color Swatch 1"));
+    assert_eq!(menu.state().ui.presets_ui.selected.get("swatches").map(String::as_str), Some("Dark Red"));
+    assert!(menu.state().ui.presets_ui.renaming.is_none());
+    assert!(menu.ctx.data(|data| data.get_temp::<bool>(egui::Id::new(("picker-new-preset-dialog", "swatches"))).unwrap_or(false)));
 }
 
 fn open_floating_panel_menu(h: &mut Harness<'static, PhotocraftApp>, panel: &str) -> egui::Rect {

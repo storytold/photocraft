@@ -933,7 +933,8 @@ mod tests {
             h.state().session.presets.gradients.iter().find(|group| &group.name == source_group).and_then(|group| group.items.first()).unwrap().name.clone();
         let source = h.get_by_label(&source_key).rect().center();
         let first_header = headers.first().unwrap().1;
-        let target = egui::pos2(first_header.center().x, first_header.top() - 5.0);
+        // Keep the drop point inside the browser clip while targeting the leading root boundary.
+        let target = egui::pos2(first_header.center().x, first_header.top() + 0.5);
 
         h.event(Event::PointerMoved(source));
         h.run_steps(1);

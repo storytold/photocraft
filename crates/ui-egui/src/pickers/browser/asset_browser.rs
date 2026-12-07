@@ -262,6 +262,7 @@ impl<'a> BrowserSink<'a> {
             && !self.state.selected.contains_key(panel)
     }
 
+    #[cfg(test)]
     fn is_legacy_item_selected(&self, panel: &str, group: &str, path: &[String], key: &str) -> bool {
         !self.has_browser_selection(panel) && self.state.is_selected_item(panel, group, path, key)
     }
@@ -1036,8 +1037,9 @@ fn prepare_browser_item_cell<'a>(
     };
     let node_id = item_node_for_identity(&item_group.name, &item.group_path, &item.key, &projection.hierarchy_identities);
     let item_depth = depth + item.group_path.len() + usize::from(!root_level);
-    let selected = node_id.as_ref().is_some_and(|id| sink.is_node_selected(ctx.panel, id))
-        || sink.is_legacy_item_selected(ctx.panel, &item_group.name, &item.group_path, &item.key);
+    // The active domain preset is not the browser's transient multi-selection. Only explicit
+    // browser selection should paint a card as selected.
+    let selected = node_id.as_ref().is_some_and(|id| sink.is_node_selected(ctx.panel, id));
     PaintedCell { item: item_ref, rect, response, node_id, depth: item_depth, selected }
 }
 
@@ -1144,7 +1146,7 @@ pub(crate) fn browser_with_root_sequence(
             // menus belong to cards and groups: right-clicking either selects it before opening
             // its menu. The Gradients browser has no blank-space context menu target; other
             // adapters retain their existing picker-level menu.
-            let empty_area = ui.interact(browser_bounds, ui.id().with(("browser-empty-area", panel)), Sense::click());
+            let empty_area = ui.interact(browser_bounds, ui.id().with(("browser-empty-area", panel)), Sense::click_and_drag());
             let empty_area_was_clicked = asset_browser_selection_clicked(&empty_area);
             if empty_area_was_clicked {
                 sink.state.clear_browser_selection(panel);

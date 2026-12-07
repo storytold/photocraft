@@ -522,6 +522,12 @@ fn persist(app: &mut PhotocraftApp, now: f64) -> Option<f64> {
         }
         Err(e) => {
             let r = &mut app.prefs_rt.save_retry;
+            // A newer preference revision is a fresh save attempt. Do not carry the previous
+            // revision's exponential backoff into it; the first failure for new data starts at
+            // the base retry interval again.
+            if r.tried_rev != rev {
+                r.failures = 0;
+            }
             r.failures = r.failures.saturating_add(1);
             (r.tried_at, r.tried_rev) = (now, rev);
             let delay = (SAVE_RETRY_S * 2f64.powi(r.failures.min(16) as i32 - 1)).min(SAVE_RETRY_MAX_S);

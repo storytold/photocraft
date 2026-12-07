@@ -1231,7 +1231,9 @@ mod tests {
     #[test]
     fn explicit_group_and_folder_disclosure_state_survives_preferences_restart() {
         let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.ui.presets_ui.group_expansion_version = 1;
+        // Version 2 represents an explicit saved expansion set. Version 1 is the legacy
+        // all-open migration path and intentionally expands every default group on restore.
+        app.ui.presets_ui.group_expansion_version = 2;
         app.ui.presets_ui.expanded_groups.extend(["patterns/Open group".into(), "brushes/Pens".into(), "brush-picker/Pens".into()]);
         app.ui.presets_ui.toggled.extend(["patterns/Open group/Closed folder".into(), "brushes/Pens/Fine".into()]);
 

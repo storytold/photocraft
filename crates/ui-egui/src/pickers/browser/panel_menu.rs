@@ -152,10 +152,9 @@ mod tests {
         let labels = [
             "New Gradient Preset…",
             "New Gradient Group…",
-            "Rename Gradient…",
-            "Delete Gradient…",
+            "Rename Gradients…",
+            "Delete Gradients…",
             "Text Only",
-            "Tiny Thumbnail",
             "Small Thumbnail",
             "Large Thumbnail",
             "Small List",
@@ -179,8 +178,8 @@ mod tests {
         let gap = |before: &str, after: &str| harness.get_by_label(after).rect().top() - harness.get_by_label(before).rect().bottom();
         let row_gap = gap("New Gradient Preset…", "New Gradient Group…");
         for (before, after) in [
-            ("New Gradient Group…", "Rename Gradient…"),
-            ("Delete Gradient…", "Text Only"),
+            ("New Gradient Group…", "Rename Gradients…"),
+            ("Delete Gradients…", "Text Only"),
             ("Large List", "Wrap List"),
             ("Wrap List", "Show Search Bar"),
             ("Show Recents", "Append Default Gradients…"),
@@ -469,10 +468,12 @@ mod tests {
                 ..Default::default()
             },
         );
+        let mut app = app;
+        app.ui.presets_ui = state;
         let mut harness = Harness::builder().with_size(vec2(640.0, 360.0)).build_ui_state(
-            |ui, (app, state): &mut (PhotocraftApp, PresetUi)| {
+            |ui, app: &mut PhotocraftApp| {
                 crate::pickers::shell::picker_menu_popup(ui, "Panel menu", egui::Vec2::ZERO, |ui| {
-                    browser_actions_menu(app, ui, state, "gradients");
+                    shared_picker_menu(app, ui, "gradients");
                 });
                 let groups = [GroupView {
                     label: String::new(),
@@ -486,7 +487,7 @@ mod tests {
                 };
                 crate::pickers::browser::popup_dialogs::show_rename_selection_dialog(ui, "gradients", &groups, &mut actions, &mut paint);
             },
-            (app, state),
+            app,
         );
         PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
         harness.run_steps(2);
@@ -504,7 +505,7 @@ mod tests {
         );
 
         assert!(harness.query_by_label("Name").is_some(), "card rename uses the popup name field");
-        assert!(harness.state().1.item_renaming.is_none(), "card rename no longer uses the old inline rename column");
+        assert!(harness.state().ui.presets_ui.item_renaming.is_none(), "card rename no longer uses the old inline rename column");
     }
 
     #[test]

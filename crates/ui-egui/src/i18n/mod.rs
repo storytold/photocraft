@@ -972,8 +972,12 @@ mod tests {
                     assert_eq!(one_other.len(), 2, "{}: plural source must be `one|other`: {src:?}", l.code);
                     let forms = (0..=1000).map(l.plural).max().unwrap_or(0) + 1;
                     assert_eq!(tr.split('|').count(), forms, "{}: {forms} plural forms expected in {src:?}", l.code);
-                    for form in tr.split('|') {
-                        let mut want = placeholders(one_other[1]);
+                    for (index, form) in tr.split('|').enumerate() {
+                        // The singular English form may have placeholders that the plural form
+                        // intentionally omits (for example, a single group name). Match each
+                        // translated form to its corresponding English source form.
+                        let source = if index == 0 { one_other[0] } else { one_other[1] };
+                        let mut want = placeholders(source);
                         let mut got = placeholders(form);
                         want.sort_unstable();
                         got.sort_unstable();

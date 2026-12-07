@@ -223,6 +223,9 @@ mod tests {
             ..Default::default()
         };
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        crate::prefs_ui::load(&mut app);
+        crate::prefs_ui::tick(&mut app, &egui::Context::default());
+        saves.set(0); // Exclude the one-time initial picker-state persistence from recovery counts.
         queue_fallback_notice(&mut app, "device unavailable");
         choose_recovery(&mut app, false).unwrap();
         assert!(!app.session.prefs().performance.use_gpu);

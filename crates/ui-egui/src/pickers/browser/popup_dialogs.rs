@@ -1059,13 +1059,16 @@ mod tests {
 
     #[test]
     fn rename_group_opens_the_shared_dialog_with_the_existing_name() {
-        let mut harness = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui(|ui| {
-            let mut actions =
-                vec![super::BrowserAction::BeginRenameSelection { targets: vec![super::super::selection::SelectionTarget::Group("Existing Group".into())] }];
-            let mut paint = |_: &egui::Ui, _: egui::Rect, _: usize, _: usize, _: super::ItemPaintState| {};
-            show_rename_selection_dialog(ui, "rename-test", &[], &mut actions, &mut paint);
-            assert!(actions.is_empty(), "the rename request is consumed by the dialog");
-        });
+        let initial =
+            vec![super::BrowserAction::BeginRenameSelection { targets: vec![super::super::selection::SelectionTarget::Group("Existing Group".into())] }];
+        let mut harness = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui_state(
+            |ui, actions: &mut Vec<super::BrowserAction>| {
+                let mut paint = |_: &egui::Ui, _: egui::Rect, _: usize, _: usize, _: super::ItemPaintState| {};
+                show_rename_selection_dialog(ui, "rename-test", &[], actions, &mut paint);
+                assert!(actions.is_empty(), "the rename request is consumed by the dialog");
+            },
+            initial,
+        );
         crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
         harness.run_steps(3);
 

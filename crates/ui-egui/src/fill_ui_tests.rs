@@ -264,6 +264,12 @@ fn the_pattern_is_picked_from_its_swatches() {
         app.run("edit.fill", json!({"color": "#2266cc"})).unwrap();
         app.run("edit.definePattern", json!({"name": "Sky", "rect": [0, 0, 8, 8]})).unwrap();
     }
+    let pattern_groups = crate::pickers::adapters::patterns::pattern_group_views(&h.state().session.patterns.items, &h.state().session.presets.pattern_groups)
+        .into_iter()
+        .map(|group| format!("compact-pattern-picker/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name)))
+        .collect::<Vec<_>>();
+    h.state_mut().ui.presets_ui.expanded_groups.extend(pattern_groups);
+    h.run_steps(2);
     let ctx = h.ctx.clone();
     let id = crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap()["dialog"].as_u64().unwrap();
     h.state_mut().ui.dialog_mut(id).unwrap().fields.insert("contents".into(), json!("pattern"));
