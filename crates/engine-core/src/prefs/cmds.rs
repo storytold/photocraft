@@ -23,6 +23,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.vectorMask.trash",
     "layer.vectorMask.replace",
     "smartObject.editContents.hint",
+    "symmetry.unsupportedTool",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
