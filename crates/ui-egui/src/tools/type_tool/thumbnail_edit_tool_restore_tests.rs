@@ -5,7 +5,7 @@ use craft::layers::ui::tree::LayerPart;
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use crate::layers_panel_nodes::{click, layer_id, name_point, thumb};
