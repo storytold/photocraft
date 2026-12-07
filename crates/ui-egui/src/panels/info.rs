@@ -511,6 +511,23 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
     hint
 }
 
+/// The Info panel hint for the Type tool (#17908): the spacebar while it is idle, and how an open
+/// text edit ends while a type layer is being edited. The other type tools (vertical, mask) are not
+/// measured and keep today's behaviour of no hint line.
+fn type_hint(app: &PhotocraftApp) -> [Option<&'static str>; 2] {
+    let spacebar = tl!("The spacebar switches to the navigation tools.");
+    if app.ui.text_edit.is_some() {
+        let commit = if cfg!(target_os = "macos") {
+            tl!("Click outside the text, or press Escape, to accept it; Command and period discard the edit.")
+        } else {
+            tl!("Click outside the text, or press Escape, to accept it; Ctrl and period discard the edit.")
+        };
+        [Some(commit), Some(spacebar)]
+    } else {
+        [Some(spacebar), None]
+    }
+}
+
 fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     use craft::ui::contract::{Politeness, Show as _, announce};
     use craft::ui::display::{Divider, Text};
@@ -533,6 +550,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx()), outline_open)
         }
         crate::state::Tool::Zoom => [zoom_hint(app, ui, zoom_hint_key), None],
+        crate::state::Tool::Type => type_hint(app),
         _ => [None, None],
     };
 
@@ -584,6 +602,10 @@ mod info_zoom_hint_limits_tests;
 #[cfg(test)]
 #[path = "../info_temporary_hand_hint_tests.rs"]
 mod info_temporary_hand_hint_tests;
+
+#[cfg(test)]
+#[path = "info_type_hint_tests.rs"]
+mod info_type_hint_tests;
 
 /// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK) they were
 /// composited for.
