@@ -281,6 +281,20 @@ fn transform_symmetry_moves_only_the_path_of_the_symmetry_in_force() {
         let step = (pair[1] - pair[0]).rem_euclid(360.0);
         assert!((step - 60.0).abs() < 1e-6, "the spokes stay 60 degrees apart: {spokes:?}");
     }
+
+    // A smaller Radial path mirrored left to right keeps its spokes, in the reverse order: it is
+    // kept as it was, not drawn anew at the default size.
+    let mut s = session();
+    s.execute("paint.setSymmetry", json!({"mode": "radial", "axes": 6, "history": true})).unwrap();
+    s.execute("paint.transformSymmetry", json!({"matrix": [0.5, 0, 0, 0.5, 200, 150]})).unwrap();
+    let small = axes(&s, "Radial Symmetry 1");
+    s.execute("paint.transformSymmetry", json!({"matrix": [-1, 0, 0, 1, 800, 0]})).unwrap();
+    let mut mirrored: Vec<Line> = small.iter().map(|ends| ends.map(|[x, y]| [800.0 - x, y])).collect();
+    for ends in &mut mirrored {
+        ends.sort_by(|p, q| p.partial_cmp(q).unwrap());
+    }
+    let after = axes(&s, "Radial Symmetry 1");
+    assert!(mirrored.iter().all(|m| after.iter().any(|a| near(*a, *m))), "the mirrored path keeps its size: {after:?} {mirrored:?}");
 }
 
 #[test]

@@ -291,18 +291,27 @@ pub(crate) fn draws(preset: &PresetSymmetry, named: &NamedPath) -> bool {
         && draws_every_axis(preset, &named.path, period)
 }
 
-/// Whether each subpath of `path` runs along the matching axis of `preset`: a non-uniform scale
-/// moves Dual's second axis and Radial's and Mandala's further spokes off the even spacing the
-/// symmetry keeps, while the first axis and the count still match.
+/// Whether the subpaths of `path` run along the axes of `preset`, in any order (a reflection keeps
+/// the axes and reverses their order): a non-uniform scale moves Dual's second axis and Radial's and
+/// Mandala's further spokes off the even spacing the symmetry keeps, while the first axis and the
+/// count still match.
 fn draws_every_axis(preset: &PresetSymmetry, path: &Path, period: f64) -> bool {
-    let directions = preset.directions();
-    path.subpaths.len() == directions.len()
-        && path.subpaths.iter().zip(directions).all(|(subpath, [dx, dy])| {
-            let (Some(a), Some(b)) = (subpath.knots.first(), subpath.knots.last()) else { return false };
-            let drawn = (b.anchor.y - a.anchor.y).atan2(b.anchor.x - a.anchor.x).to_degrees();
-            let off = (drawn - dy.atan2(dx).to_degrees()).rem_euclid(period);
-            off < 1e-6 || period - off < 1e-6
+    let along = |angle: f64, [dx, dy]: [f64; 2]| {
+        let off = (angle - dy.atan2(dx).to_degrees()).rem_euclid(period);
+        off < 1e-6 || period - off < 1e-6
+    };
+    let drawn: Option<Vec<f64>> = path
+        .subpaths
+        .iter()
+        .map(|subpath| {
+            let (a, b) = (subpath.knots.first()?.anchor, subpath.knots.last()?.anchor);
+            Some((b.y - a.y).atan2(b.x - a.x).to_degrees())
         })
+        .collect();
+    let (Some(drawn), directions) = (drawn, preset.directions()) else { return false };
+    drawn.len() == directions.len()
+        && drawn.iter().all(|&angle| directions.iter().any(|&d| along(angle, d)))
+        && directions.iter().all(|&d| drawn.iter().any(|&angle| along(angle, d)))
 }
 
 /// Whether the saved path `named` still gives a symmetry to mirror across.
