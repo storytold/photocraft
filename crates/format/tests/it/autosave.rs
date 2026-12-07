@@ -265,16 +265,24 @@ fn discard_after_flush_removes_the_entry() {
 
 #[test]
 fn new_documents_never_overwrite_surviving_entries() {
+    let snapshot = |x, mode| {
+        let mut doc = Document::new("Recovery collision", photocraft_geom::Size::new(12, 8), mode, SampleType::U8);
+        doc.id = DocId(1);
+        let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(x, 0, &[1.0; 4]);
+        doc.layers.push(layer);
+        doc
+    };
     let dir = temp_dir("collision");
     // An earlier launch (including builds that keyed entries by bare document id) left `doc-1`.
-    let old = version(1, 3, ColorMode::Rgb);
+    let old = snapshot(3, ColorMode::Rgb);
     save_once(&dir, "doc-1", old.clone());
     // A store from another launch left an entry for its own document 1 too.
-    let other = version(1, 6, ColorMode::Grayscale);
+    let other = snapshot(6, ColorMode::Grayscale);
     RecoveryStore::new(&dir).autosave(&Arc::new(other.clone()), 2, None);
     assert_eq!(list_recovery(&dir).len(), 2);
     // This launch adopts `doc-1` for its document 5, and its own new document 1 autosaves.
-    let fresh = version(1, 8, ColorMode::Rgb);
+    let fresh = snapshot(8, ColorMode::Rgb);
     {
         let mut launch = RecoveryStore::new(&dir);
         launch.adopt(5, "doc-1");
