@@ -99,7 +99,8 @@ fn history_names_and_undo_bring_back_the_active_symmetry_before_them() {
     s.execute("paint.symmetryDisable", json!({})).unwrap();
     assert_eq!(last_step(&s), "Symmetry Path");
     assert_eq!(in_force(&s), None);
-    assert!(symmetry_paths(&s).iter().all(|(_, active)| !active), "Symmetry Off leaves the paths, none active");
+    let off = [("Vertical Symmetry 1".to_owned(), false), ("Horizontal Symmetry 1".to_owned(), false)];
+    assert_eq!(symmetry_paths(&s), off, "Symmetry Off leaves the paths, none active");
     assert!(s.undo());
     assert_eq!(in_force(&s).as_deref(), Some("horizontal"), "undo of Symmetry Off brings the symmetry back");
     assert_eq!(symmetry_paths(&s).last(), Some(&("Horizontal Symmetry 1".to_owned(), true)));
@@ -171,4 +172,76 @@ fn a_document_opens_with_the_symmetry_of_its_active_symmetry_path() {
     let (before, after) = (mirror(s.active().unwrap().symmetry.as_ref()).unwrap(), mirror(reopened.symmetry.as_ref()).expect("a symmetry is in force"));
     assert!((before.x - after.x).abs() < 1e-9 && (before.y - after.y).abs() < 1e-9, "the active one mirrors as before saving: {before:?} {after:?}");
     assert_eq!(reopened.symmetry.as_ref().and_then(PaintingSymmetry::preset).map(|p| p.mode.id()), Some("vertical"));
+}
+
+/// The x where a stroke at (300, 300) mirrors to.
+fn mirror_x(s: &Session) -> Option<f64> {
+    let passes = s.active().unwrap().symmetry.as_ref()?.reflected_passes(&[StrokePoint::new(300.0, 300.0, 1.0)]);
+    Some(passes[0][0].x)
+}
+
+/// A vertical line at `x`, as `path.set` takes it.
+fn line(x: f64) -> serde_json::Value {
+    json!({"subpaths": [{"closed": false, "knots": [[x, 0], [x, 600]]}]})
+}
+
+#[test]
+fn the_symmetry_follows_its_saved_path_through_edits_renames_and_saving_the_work_path() {
+    // Editing the path the symmetry is taken from moves the symmetry; Undo puts the old axis back.
+    let mut s = session();
+    s.execute("path.set", json!({"name": "Path 1", "path": line(400.0)})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    s.execute("path.set", json!({"name": "Path 1", "path": line(350.0)})).unwrap();
+    assert_eq!(mirror_x(&s), Some(400.0), "strokes mirror across the edited path");
+    assert!(s.undo());
+    assert_eq!(mirror_x(&s), Some(500.0), "undo puts the old axis back");
+
+    // A type's path edited by hand: the symmetry it stands for moves with it.
+    let mut s = session();
+    choose(&mut s, "vertical");
+    s.execute("path.set", json!({"name": "Vertical Symmetry 1", "path": line(350.0)})).unwrap();
+    assert_eq!(mirror_x(&s), Some(400.0));
+
+    // A renamed source keeps the symmetry, and deleting it under its new name turns symmetry off.
+    let mut s = session();
+    s.execute("path.set", json!({"name": "Path 1", "path": line(400.0)})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    s.execute("path.rename", json!({"name": "Path 1", "to": "Axis"})).unwrap();
+    assert_eq!(in_force(&s).as_deref(), Some("path:Axis"));
+    assert!(s.undo());
+    assert_eq!(in_force(&s).as_deref(), Some("path:Path 1"), "undo of the rename names the old path again");
+    assert!(s.redo());
+    s.execute("path.delete", json!({"name": "Axis"})).unwrap();
+    assert_eq!(in_force(&s), None);
+
+    // Saving the work path the symmetry is taken from makes the saved path the active symmetry,
+    // which the document then opens with.
+    let mut s = session();
+    s.execute("path.set", json!({"name": "work", "path": line(400.0)})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+    s.execute("path.rename", json!({"name": "work", "to": "Saved"})).unwrap();
+    assert_eq!(in_force(&s).as_deref(), Some("path:Saved"));
+    assert_eq!(symmetry_paths(&s), [("Saved".to_owned(), true)]);
+    let reopened = crate::DocState::new((*s.active().unwrap().doc).clone(), None);
+    assert_eq!(reopened.symmetry, s.active().unwrap().symmetry, "the document opens with the saved path's symmetry");
+}
+
+#[test]
+fn transform_symmetry_moves_only_the_path_of_the_symmetry_in_force() {
+    // A tool setting replaced the Vertical path's symmetry: the box moves the setting, not the path.
+    let mut s = session();
+    choose(&mut s, "vertical");
+    s.execute("paint.setSymmetry", json!({"mode": "horizontal"})).unwrap();
+    let vertical = axes(&s, "Vertical Symmetry 1");
+    s.execute("paint.transformSymmetry", json!({"matrix": [1, 0, 0, 1, 0, 50]})).unwrap();
+    assert_eq!(axes(&s, "Vertical Symmetry 1"), vertical, "the path of a symmetry not in force stays put");
+
+    // A shear of a Dual path: the path is drawn anew from the squared-up symmetry.
+    let mut s = session();
+    choose(&mut s, "dual");
+    s.execute("paint.transformSymmetry", json!({"matrix": [1, 0, 0.5, 1, 0, 0]})).unwrap();
+    let st = s.active().unwrap();
+    let named = st.doc.paths.iter().find(|p| p.name == "Dual Axis Symmetry 1").unwrap();
+    // The row's own symmetry, which the document reopens with, is the one in force.
+    assert!(crate::symmetry_cmds::is_symmetry_of(st.symmetry.as_ref(), named), "the sheared path still is the symmetry in force");
 }

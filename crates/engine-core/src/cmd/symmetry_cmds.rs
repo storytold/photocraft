@@ -244,10 +244,47 @@ pub(crate) fn active_in(doc: &Document) -> Option<PaintingSymmetry> {
 }
 
 /// No path of `doc` is the active symmetry any more; they stay symmetry paths.
-fn deactivate(doc: &mut Document) {
+pub(crate) fn deactivate(doc: &mut Document) {
     for sym in doc.paths.iter_mut().filter_map(|p| p.symmetry.as_mut()) {
         sym.active = false;
     }
+}
+
+/// Before an edit of the path `name` (`"work"`, or a saved path's name): whether that path is the
+/// painting symmetry in force, which the edited path then gives ([`follow_path_edit`]).
+pub(crate) fn follows_path(s: &Session, name: &str) -> bool {
+    let Some(st) = s.active() else { return false };
+    let symmetry = st.symmetry.as_ref();
+    if name == "work" {
+        return symmetry.and_then(PaintingSymmetry::path_source) == Some("work");
+    }
+    st.doc.paths.iter().any(|named| named.name == name && is_symmetry_of(symmetry, named))
+}
+
+/// After an edit of the path `name` that was the painting symmetry: the symmetry follows the edited
+/// path, or ends when the path no longer gives one. The state the edit made keeps it, so Undo puts
+/// the old axis back.
+pub(crate) fn follow_path_edit(s: &mut Session, name: &str) {
+    let Some(st) = s.active_mut() else { return };
+    let symmetry = match name {
+        "work" => st.doc.work_path.as_ref().and_then(|path| SymmetryAxis::from_path("work".into(), path).ok()).map(PaintingSymmetry::Path),
+        _ => st.doc.paths.iter().find(|named| named.name == name).and_then(|named| symmetry_of_path(named).ok()),
+    };
+    let before = std::mem::replace(&mut st.symmetry, symmetry);
+    edit_moved(st, before);
+}
+
+/// After the path symmetry's source `from` was renamed (or the work path saved) as `to`: the
+/// symmetry names its source by the new name. The state the rename made keeps it.
+pub(crate) fn rename_source(s: &mut Session, from: &str, to: &str) {
+    let Some(st) = s.active_mut() else { return };
+    let Some(PaintingSymmetry::Path(axis)) = &st.symmetry else { return };
+    if axis.source != from {
+        return;
+    }
+    let before = st.symmetry.clone();
+    st.symmetry = Some(PaintingSymmetry::Path(SymmetryAxis { source: to.to_owned(), ..axis.clone() }));
+    edit_moved(st, before);
 }
 
 /// Records `label` as a history state that changes the symmetry from `before` to `after` and the
@@ -261,6 +298,7 @@ fn symmetry_step(
 ) -> Result<()> {
     let from = s.active().and_then(|st| st.history.row_id(st.history.past_len()));
     s.edit(label, |doc, _| change(doc))?;
+    crate::action_history::note_symmetry_step(s);
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.symmetry = after.clone();
     remember_step(st, from, before, after);
@@ -270,10 +308,10 @@ fn symmetry_step(
 /// A step from the state `from` to the current one changed the symmetry from `before` to `after`:
 /// each of the two states keeps its symmetry, which any move through the history to it brings back
 /// ([`restore_state_symmetry`]). A coalesced step (`from` is the current state) keeps the
-/// symmetry the state it merged into started from. The entries of states history no longer holds
-/// are dropped.
+/// symmetry the state it merged into started from. The entries of states that can't come back
+/// any more are dropped; a state a rollback or Undo of Clear History can still bring back keeps its.
 pub(crate) fn remember_step(st: &mut DocState, from: Option<u64>, before: Option<PaintingSymmetry>, after: Option<PaintingSymmetry>) {
-    let held: std::collections::HashSet<u64> = st.history.row_ids().collect();
+    let held: std::collections::HashSet<u64> = st.history.kept_ids().collect();
     st.state_symmetry.retain(|(id, _)| held.contains(id));
     let to = st.history.row_id(st.history.past_len());
     for (id, symmetry) in [(from, before), (to, after)] {
@@ -391,9 +429,11 @@ fn preset_map(p: &Value, center: [f64; 2]) -> Result<photocraft_geom::Affine> {
         .ok_or_else(|| bad("degenerate quad"))?;
     let [cx, cy] = center;
     let (ox, oy) = h.apply(cx, cy);
-    let (xx, xy) = h.apply(cx + 1.0, cy);
-    let (yx, yy) = h.apply(cx, cy + 1.0);
-    let m = [xx - ox, xy - oy, yx - ox, yy - oy];
+    // The linear part is the box map's Jacobian at the centre: a projective map bends unit steps,
+    // but a line through the centre leaves it along the Jacobian's image of its direction.
+    let [h0, h1, _, h3, h4, _, h6, h7, h8] = h.0;
+    let w = h6 * cx + h7 * cy + h8;
+    let m = [(h0 - ox * h6) / w, (h3 - oy * h6) / w, (h1 - ox * h7) / w, (h4 - oy * h7) / w];
     let m = [m[0], m[1], m[2], m[3], ox - m[0] * cx - m[2] * cy, oy - m[1] * cx - m[3] * cy];
     m.iter().all(|v| v.is_finite()).then_some(photocraft_geom::Affine { m }).ok_or_else(|| bad("degenerate quad"))
 }
@@ -407,12 +447,36 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     match &before {
         PaintingSymmetry::Preset(preset) => {
             let map = preset_map(p, preset.center)?;
+            // An axis the map takes to a point has no direction left to mirror across.
+            let [m0, m1, m2, m3, _, _] = map.m;
+            if preset.directions().iter().any(|&[dx, dy]| (m0 * dx + m2 * dy).hypot(m1 * dx + m3 * dy) <= 1e-9) {
+                return Err(EngineError::Other("the transform would collapse the symmetry's axes".into()));
+            }
             let after = before.transform(&map).ok_or_else(|| EngineError::Other("the symmetry would leave the coordinate limits".into()))?;
+            let moved = after.preset().ok_or_else(|| EngineError::Other("the symmetry would leave the coordinate limits".into()))?;
             let result = after.inspect();
-            // The active symmetry path moves with it, so the Paths panel shows where the axes went.
-            symmetry_step(s, TRANSFORM_PATH, Some(before), Some(after), |doc| {
-                for named in doc.paths.iter_mut().filter(|p| p.symmetry.as_ref().is_some_and(|sym| sym.active)) {
+            // The symmetry path that is this symmetry moves with it, so the Paths panel shows where
+            // the axes went. A path marked active that a tool setting replaced stays where it is.
+            // When the map leaves the drawn axes off the symmetry's (a shear or uneven stretch of
+            // two axes, which the symmetry fits square again), the path is drawn anew from it.
+            let st = s.active().ok_or(EngineError::NoDocument)?;
+            let canvas = [st.doc.size.width, st.doc.size.height];
+            let path = match st.doc.paths.iter().position(|named| is_symmetry_of(Some(&before), named)) {
+                Some(i) => {
+                    let mut named = st.doc.paths[i].clone();
                     named.path = named.path.transform(&map);
+                    if !is_symmetry_of(Some(&after), &named) {
+                        named.path = preset_path(&moved, canvas).ok_or_else(|| EngineError::Other("the symmetry's axes would miss the canvas".into()))?;
+                    }
+                    Some((i, named.path))
+                }
+                None => None,
+            };
+            symmetry_step(s, TRANSFORM_PATH, Some(before), Some(after), |doc| {
+                if let Some((i, path)) = path
+                    && let Some(named) = doc.paths.get_mut(i)
+                {
+                    named.path = path;
                 }
                 Ok(())
             })?;
@@ -438,12 +502,15 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
                 fields.insert("layer".into(), json!(id.0));
                 fields.insert("vectorMask".into(), json!(!shape));
             }
-            s.execute("path.transform", q)?;
-            let sampled = source_path(s, &source, layer).and_then(|path| SymmetryAxis::from_path(source.clone(), &path));
+            // A move that leaves no axis to sample is taken back whole: the document, its history
+            // (a move coalesced into the step before keeps that step) and the journal entry.
+            let checkpoint = crate::analysis_cmds::Checkpoint::of(s)?;
+            let sampled =
+                s.execute("path.transform", q).and_then(|_| source_path(s, &source, layer)).and_then(|path| SymmetryAxis::from_path(source.clone(), &path));
             let axis = match sampled.map(|axis| SymmetryAxis { layer, ..axis }) {
                 Ok(axis) => axis,
                 Err(e) => {
-                    s.rollback();
+                    checkpoint.restore(s)?;
                     return Err(e);
                 }
             };

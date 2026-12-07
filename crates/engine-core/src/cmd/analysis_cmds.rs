@@ -167,74 +167,104 @@ fn set_quiet(s: &mut Session, f: impl FnOnce(&mut Document)) -> Result<()> {
     Ok(())
 }
 
+/// The active document as a command found it, to put back whole when a later part of the command
+/// fails: the document, its history with the symmetry its states keep, the layer and channel
+/// targets, coalescing, view state a step may move, and the journal, so an action being recorded
+/// does not replay an edit that was taken back.
+pub(crate) struct Checkpoint {
+    before: Arc<Document>,
+    history: crate::symmetry_cmds::SavedHistory,
+    prior: photocraft_ops::LayerTarget,
+    anchor: Option<photocraft_doc::LayerId>,
+    channel_view: crate::channel_cmds::ChannelView,
+    coalesce: Option<String>,
+    was_clean: bool,
+    journal: usize,
+    samplers: Vec<[f64; 2]>,
+    symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+}
+
+impl Checkpoint {
+    pub(crate) fn of(s: &Session) -> Result<Self> {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        Ok(Self {
+            before: st.doc.clone(),
+            // The history comes back whole, with the symmetry its states keep: the inner steps can
+            // evict or discard states that come back with it.
+            history: crate::symmetry_cmds::SavedHistory::of(st),
+            prior: st.layer_target(),
+            // An inner command may select a layer that disappears when the compound rolls back.
+            // Selection, channel targeting and coalescing must roll back with the document (#4975).
+            anchor: st.layer_anchor,
+            channel_view: st.channel_view.clone(),
+            coalesce: st.coalesce.clone(),
+            was_clean: !st.is_dirty(),
+            journal: s.journal.len(),
+            // Color Sampler points are view state a step may move (crop, rotation): roll them back
+            // too, so a failed second step can't leave them pinned to pixels the restored document
+            // no longer has. So is the painting symmetry, which a rotation moves with the pixels.
+            samplers: st.color_samplers.clone(),
+            symmetry: st.symmetry.clone(),
+        })
+    }
+
+    /// Puts the document back as [`Self::of`] found it.
+    pub(crate) fn restore(self, s: &mut Session) -> Result<()> {
+        s.journal.truncate(self.journal);
+        let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+        self.history.restore(st);
+        let failed = std::mem::replace(st.doc_mut(), self.before);
+        st.set_active_layer(self.prior.active);
+        *st.selection_mut() = self.prior.selected;
+        st.layer_anchor = self.anchor;
+        st.channel_view = self.channel_view;
+        st.coalesce = self.coalesce;
+        st.color_samplers = self.samplers;
+        st.symmetry = self.symmetry;
+        st.revision += 1;
+        st.record_unknown_damage();
+        // A failed compound does not make an otherwise untouched document dirty.
+        if self.was_clean {
+            st.saved_revision = st.revision;
+        }
+        // This revision's damage; `Session::dispatch` reports the command's whole span (nothing,
+        // when the inner commands had changed pixels and the restore took them back).
+        st.last_damage = crate::layer_multi_cmds::step_damage(&failed, &st.doc);
+        st.record_damage();
+        // The app-wide tool colours/mask mode follow the restored channel target.
+        s.sync_tools_mask_target();
+        Ok(())
+    }
+}
+
 /// Run several commands as one history step labelled `label`. On failure the document goes back
 /// as it was and the journal forgets the commands `f` ran, so an action being recorded does not
 /// replay an edit that was taken back.
 pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
     crate::actions_cmds::before_action_edit(s);
-    let st = s.active().ok_or(EngineError::NoDocument)?;
-    // The history comes back whole, on success and on failure, with the symmetry its states keep:
-    // the inner steps can evict or discard states that come back with it.
-    let (before, history, prior) = (st.doc.clone(), crate::symmetry_cmds::SavedHistory::of(st), st.layer_target());
-    // An inner command may select a layer that disappears when the compound rolls back.
-    // Selection, channel targeting and coalescing must roll back with the document (#4975).
-    let anchor = st.layer_anchor;
-    let channel_view = st.channel_view.clone();
-    let coalesce = st.coalesce.clone();
-    let was_clean = !st.is_dirty();
-    let journal = s.journal.len();
-    // Color Sampler points are view state a step may move (crop, rotation): roll them back too, so
-    // a failed second step can't leave them pinned to pixels the restored document no longer has.
-    let samplers = st.color_samplers.clone();
-    // So is the painting symmetry, which a rotation moves with the pixels.
-    let symmetry = st.symmetry.clone();
+    let checkpoint = Checkpoint::of(s)?;
     let r = f(s);
-    if r.is_err() {
-        s.journal.truncate(journal);
-    }
+    let v = match r {
+        Ok(v) => v,
+        Err(e) => {
+            checkpoint.restore(s)?;
+            return Err(e);
+        }
+    };
+    let Checkpoint { before, history, prior, symmetry, .. } = checkpoint;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     history.restore(st);
     let from = st.history.row_id(st.history.past_len());
-    let result = match r {
-        Ok(v) => {
-            // As in `Session::edit`: undo targets what was selected just before the step (#1356).
-            st.history.set_current_layers(prior);
-            st.history.record(label, before.clone(), st.layer_target());
-            let changes = crate::visibility_changes(&before, &st.doc);
-            st.history.add_current_visibility(&changes);
-            st.trim_history();
-            st.coalesce = None;
-            // The inner steps' states are gone: the one step keeps the symmetry they left.
-            crate::symmetry_cmds::state_made(st, from, symmetry);
-            Ok(v)
-        }
-        Err(e) => {
-            let failed = std::mem::replace(st.doc_mut(), before);
-            st.set_active_layer(prior.active);
-            *st.selection_mut() = prior.selected;
-            st.layer_anchor = anchor;
-            st.channel_view = channel_view;
-            st.coalesce = coalesce;
-            st.color_samplers = samplers;
-            st.symmetry = symmetry;
-            st.revision += 1;
-            st.record_unknown_damage();
-            // A failed compound does not make an otherwise untouched document dirty.
-            if was_clean {
-                st.saved_revision = st.revision;
-            }
-            // This revision's damage; `Session::dispatch` reports the command's whole span (nothing,
-            // when the inner commands had changed pixels and the restore took them back).
-            st.last_damage = crate::layer_multi_cmds::step_damage(&failed, &st.doc);
-            st.record_damage();
-            Err(e)
-        }
-    };
-    if result.is_err() {
-        // The app-wide tool colours/mask mode follow the restored channel target.
-        s.sync_tools_mask_target();
-    }
-    result
+    // As in `Session::edit`: undo targets what was selected just before the step (#1356).
+    st.history.set_current_layers(prior);
+    st.history.record(label, before.clone(), st.layer_target());
+    let changes = crate::visibility_changes(&before, &st.doc);
+    st.history.add_current_visibility(&changes);
+    st.trim_history();
+    st.coalesce = None;
+    // The inner steps' states are gone: the one step keeps the symmetry they left.
+    crate::symmetry_cmds::state_made(st, from, symmetry);
+    Ok(v)
 }
 
 /// Current time as ISO 8601 UTC (`2026-10-01T12:34:56Z`); empty on the web (no clock).

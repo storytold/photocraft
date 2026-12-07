@@ -28,6 +28,8 @@ enum Step {
     /// A compound step whose recorded inner edit (a new work path) is followed by a failure: the
     /// compound rolls back. Test-only: no command fails after a recorded inner edit on demand.
     FailedCompound,
+    /// Takes back the latest recorded step, as a compound command whose later part failed does.
+    Rollback,
     /// The history keeps at most this many states.
     MaxStates(usize),
     Undo,
@@ -155,6 +157,11 @@ fn every_history_move_brings_back_the_symmetry_of_the_state_it_reaches() {
                 Expect(Some(("vertical", 90.0))),
             ],
         ),
+        // The edit evicts the oldest state (no symmetry), which the rollback brings back with its own.
+        (
+            "a rollback brings back an evicted state's symmetry",
+            &[MaxStates(2), Vertical, Move(20.0, None), Other, Rollback, Undo, Expect(Some(("vertical", 50.0))), Undo, Expect(None)],
+        ),
         // The inner edit discards the x70 redo state, which comes back when the compound fails.
         (
             "a failed compound keeps the redo state's symmetry",
@@ -217,6 +224,7 @@ fn run(steps: &[Step]) -> std::result::Result<(), String> {
                 s.active_mut().ok_or("no document")?.history.max_states = n;
                 Ok(())
             }
+            Rollback => s.rollback().then_some(()).ok_or_else(|| "nothing to roll back".to_owned()),
             Undo => s.undo().then_some(()).ok_or_else(|| "nothing to undo".to_owned()),
             Redo => s.redo().then_some(()).ok_or_else(|| "nothing to redo".to_owned()),
             Select(row) => s.execute("history.selectState", json!({"state": row})).map(drop).map_err(|e| e.to_string()),
@@ -296,4 +304,73 @@ fn the_box_commits_every_kind_of_move_and_frames_an_off_canvas_symmetry() {
         st.symmetry != before && st.symmetry == Some(PaintingSymmetry::Path(warped)),
         "a Warp box bends the path symmetry, which mirrors across the bent path"
     );
+}
+
+/// A box move that would leave the symmetry without an axis is refused and takes nothing back: not
+/// the document, not the move it would have coalesced into, and no journal entry an action being
+/// recorded could replay.
+#[test]
+fn a_collapsing_box_move_is_refused_and_keeps_what_came_before() {
+    let collapse = |key: Option<&str>| {
+        let mut p = json!({"matrix": [0, 0, 0, 0, 50, 40]});
+        if let Some(key) = key {
+            p["coalesce"] = json!(key);
+        }
+        p
+    };
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 80})).unwrap();
+    s.execute("paint.setSymmetry", json!({"mode": "vertical", "history": true})).unwrap();
+    let (doc, journal) = (s.active().unwrap().doc.clone(), s.journal.len());
+    assert!(s.execute("paint.transformSymmetry", collapse(None)).is_err(), "a straight symmetry's axis can't collapse");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc) && s.journal.len() == journal);
+    s.execute("paint.transformSymmetry", json!({"matrix": [0, 0, 0, 1, 0, 0]})).unwrap();
+    assert_eq!(now(&s), Some(("vertical".to_owned(), 0.0)), "squashing across a vertical axis keeps it");
+
+    let work_x = |s: &Session| s.active().unwrap().doc.work_path.as_ref().unwrap().control_bounds().unwrap().0;
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"knots": [[30, 0], [30, 80]]}]}})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+    s.execute("paint.transformSymmetry", json!({"translateX": 10, "coalesce": "k"})).unwrap();
+    let (rows, journal) = (s.active().unwrap().history.entries(), s.journal.len());
+    assert!(s.execute("paint.transformSymmetry", collapse(Some("k"))).is_err());
+    assert_eq!(work_x(&s), 40.0, "the move the failed one coalesced into stays");
+    assert_eq!((s.active().unwrap().history.entries(), s.journal.len()), (rows, journal), "no state and no journal entry is left");
+    assert!(s.undo());
+    assert_eq!(work_x(&s), 30.0);
+}
+
+/// A Perspective box turns an axis through the symmetry's centre as the box turns a line through
+/// that point: along the box map's own image of the line there, not its image of unit steps.
+#[test]
+fn a_perspective_box_turns_the_axes_as_the_box_does_at_the_centre() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    s.execute("paint.setSymmetry", json!({"mode": "diagonal", "center": [50, 50], "rotation": 0, "history": true})).unwrap();
+    let rect = [0.0, 0.0, 100.0, 100.0];
+    let quad = [[0.0, 0.0], [100.0, 0.0], [60.0, 90.0], [10.0, 70.0]];
+    s.execute("paint.transformSymmetry", json!({"rect": rect, "quad": quad})).unwrap();
+    let [dx, dy] = s.active().unwrap().symmetry.as_ref().unwrap().preset().unwrap().directions()[0];
+    // Where the box takes two points just either side of the centre on the 45° axis.
+    let h = photocraft_algo::transform::Homography::rect_to_quad(rect, quad).unwrap();
+    let e = 1e-4;
+    let (a, b) = (h.apply(50.0 - e, 50.0 - e), h.apply(50.0 + e, 50.0 + e));
+    let want = (b.1 - a.1).atan2(b.0 - a.0);
+    let turn = (dy.atan2(dx) - want).rem_euclid(std::f64::consts::PI);
+    assert!(turn.min(std::f64::consts::PI - turn) < 1e-6, "the axis follows the box's image of it: {dx},{dy} vs {want}");
+}
+
+/// An action whose only step turns a work-path symmetry off is one state, and Undo of it brings the
+/// symmetry back.
+#[test]
+fn an_action_that_only_turns_symmetry_off_is_a_state_undo_takes_back() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 80})).unwrap();
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"knots": [[30, 0], [30, 80]]}]}})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+    s.actions_mut().list.push(Action::new("Off", vec![ActionStep::new("paint.symmetryDisable", json!({}))])).unwrap();
+    s.execute("actions.play", json!({"action": "Off"})).unwrap();
+    assert!(s.active().unwrap().symmetry.is_none());
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().symmetry.as_ref().and_then(PaintingSymmetry::path_source), Some("work"));
 }

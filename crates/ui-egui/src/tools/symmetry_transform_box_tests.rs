@@ -95,3 +95,19 @@ fn transform_symmetry_opens_the_same_box_for_a_straight_and_a_path_symmetry() {
     assert!(app.session.undo());
     assert!((mirror_x(&app, 40.0) - before).abs() < 1e-9, "undo puts the path symmetry back");
 }
+
+/// Make Symmetry Path on a Paths row replaces the symmetry an open box frames: the box closes, so
+/// its move never lands on the new symmetry's path.
+#[test]
+fn replacing_the_symmetry_closes_its_open_box() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"knots": [[30, 0], [30, 80]]}]}})).unwrap();
+    pick(&mut app, &ctx, SymmetryCommand::Mode(FwMode::Vertical));
+    move_box(&mut app, 20.0);
+    app.run("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+    assert!(app.ui.transform.is_none(), "the box of the replaced symmetry is gone");
+    crate::transform_tool::commit(&mut app);
+    let x = app.session.active().unwrap().doc.work_path.as_ref().unwrap().control_bounds().unwrap().0;
+    assert_eq!(x, 30.0, "the new symmetry's path stays where it was");
+}

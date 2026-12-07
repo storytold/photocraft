@@ -145,6 +145,13 @@ pub(crate) const DISABLE_SYMMETRY_PATH: &str = "paint.symmetryDisable";
 fn is_active_symmetry(st: &photocraft_engine::DocState, key: &PathRef) -> bool {
     match key {
         PathRef::Saved(i) => st.doc.paths.get(*i).is_some_and(|p| photocraft_engine::symmetry_cmds::is_symmetry_of(st.symmetry.as_ref(), p)),
+        // A layer's path is the symmetry only on the layer it was taken from.
+        PathRef::Layer(id) => match st.symmetry.as_ref() {
+            Some(photocraft_engine::symmetry_cmds::PaintingSymmetry::Path(axis)) if axis.source == "layer" => {
+                axis.layer.or(st.active_layer) == Some(photocraft_doc::LayerId(*id))
+            }
+            _ => false,
+        },
         _ => name_of(&st.doc, key).is_some_and(|name| st.symmetry.as_ref().and_then(|sym| sym.path_source()) == Some(name.as_str())),
     }
 }

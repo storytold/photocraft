@@ -104,6 +104,11 @@ impl PhotocraftApp {
         }
         if matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable") {
             self.ui.symmetry_transform = None;
+            // A Transform Symmetry box frames the symmetry being replaced: its map must not move
+            // the new one.
+            if crate::symmetry_ui::in_box(self) {
+                transform_tool::cancel(self);
+            }
         }
         let clip_read = std::mem::take(&mut self.clip_read_for_paste);
         if self.automation_input

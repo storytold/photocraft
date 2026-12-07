@@ -42,6 +42,9 @@ pub(crate) struct ActionHistory {
     pub name: String,
     external: bool,
     before: Vec<BeforeDocument>,
+    /// A step of the action changed the symmetry as a history state of its own (Symmetry Off),
+    /// which the action's one state then stands for even when the document stays as it was.
+    symmetry_step: bool,
 }
 
 /// Active playback and retained dialog continuations keep their chosen history policy.
@@ -52,7 +55,14 @@ pub(crate) fn history_policy_in_use(s: &Session) -> bool {
 /// The outer play owns one lazy scope; nested plays share its document snapshots.
 pub(crate) fn begin(s: &mut Session, name: &str) {
     if s.action_history.is_none() && s.prefs().actions.create_single_history_state {
-        s.action_history = Some(ActionHistory { name: name.into(), external: false, before: Vec::new() });
+        s.action_history = Some(ActionHistory { name: name.into(), external: false, before: Vec::new(), symmetry_step: false });
+    }
+}
+
+/// A step of the playing action recorded a symmetry change as a history state.
+pub(crate) fn note_symmetry_step(s: &mut Session) {
+    if let Some(group) = &mut s.action_history {
+        group.symmetry_step = true;
     }
 }
 
@@ -140,7 +150,11 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         history.max_states = st.history.max_states;
         history.max_bytes = st.history.max_bytes;
         history.non_linear = st.history.non_linear;
-        if st.doc.as_ref() == before.doc.as_ref() {
+        // A step that changed only the symmetry (Symmetry Off from the work path) made a state of
+        // its own, which Undo takes back: the action keeps one too. A symmetry set as a tool
+        // setting made no state, and the action makes none for it.
+        let symmetry_step = group.symmetry_step && st.symmetry != before.symmetry;
+        if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step {
             *st.doc_mut() = before.doc.clone();
             st.coalesce = before.coalesce.clone();
             if before.clean && st.saved_revision == before.saved_revision {
@@ -471,7 +485,7 @@ mod tests {
             let continuation = ActionHistoryContinuation::capture(&mut s);
             // An independently owned parent scope must never be taken, even for a paused
             // per-step action whose policy is now protected from changes.
-            s.action_history = Some(ActionHistory { name: "Parent".into(), external: true, before: Vec::new() });
+            s.action_history = Some(ActionHistory { name: "Parent".into(), external: true, before: Vec::new(), symmetry_step: false });
             let before = s.active().unwrap().doc.clone();
             let rows = s.active().unwrap().history.entries();
             assert!(continuation.suspend_after_edit(&mut s).is_err());

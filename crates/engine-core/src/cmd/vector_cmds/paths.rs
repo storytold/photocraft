@@ -104,6 +104,9 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     let append = p.get("op").and_then(Value::as_str).map(|o| op_from(o).ok_or_else(|| bad(CMD, format!("unknown op `{o}`")))).transpose()?;
     let label = pen_history_name(p, CMD, if is_work(name.as_deref()) { "Work Path" } else { "Save Path" })?;
+    // Editing the path the painting symmetry is taken from moves the symmetry with it.
+    let source = if is_work(name.as_deref()) { "work".to_owned() } else { name.clone().unwrap_or_default() };
+    let follows = crate::symmetry_cmds::follows_path(s, &source);
     s.edit(label, |doc, _| {
         let merge = |old: Option<&Path>, new: Path| -> Result<Path> {
             let merged = match (old, append) {
@@ -135,6 +138,9 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
+    if follows {
+        crate::symmetry_cmds::follow_path_edit(s, &source);
+    }
     let path = resolve_path(s, name.as_deref())?;
     Ok(json!({ "name": name.unwrap_or_else(|| "work".into()), "path": path_json(&path) }))
 }
@@ -457,6 +463,10 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if is_work(Some(&to)) {
         return Err(bad(CMD, "`to` cannot name the work path"));
     }
+    // The painting symmetry taken from the path keeps it under its new name; a saved work path
+    // becomes the active symmetry path.
+    let source = if is_work(name.as_deref()) { "work".to_owned() } else { name.clone().unwrap_or_default() };
+    let follows = crate::symmetry_cmds::follows_path(s, &source);
     s.edit(if is_work(name.as_deref()) { "Save Path" } else { "Rename Path" }, |doc, _| {
         if doc.paths.iter().any(|q| q.name == to) {
             return Err(EngineError::Other(format!("a path named \"{to}\" already exists")));
@@ -464,7 +474,11 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
         if is_work(name.as_deref()) {
             // Photoshop: saving the work path turns it into a named path.
             let path = doc.work_path.take().ok_or_else(|| EngineError::Other("no work path".into()))?;
-            doc.paths.push(NamedPath { name: to.clone(), path, psd_raw: None, symmetry: None });
+            let symmetry = follows.then(|| {
+                crate::symmetry_cmds::deactivate(doc);
+                photocraft_doc::PathSymmetry { preset: None, active: true }
+            });
+            doc.paths.push(NamedPath { name: to.clone(), path, psd_raw: None, symmetry });
             return Ok(());
         }
         let n = name.clone().unwrap_or_default();
@@ -477,6 +491,9 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
+    if follows {
+        crate::symmetry_cmds::rename_source(s, &source, &to);
+    }
     Ok(json!({ "name": to }))
 }
 
