@@ -506,6 +506,10 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if follows {
         crate::symmetry_cmds::rename_source(s, &source, &to);
     }
+    // The symmetry remembered for Last Used Symmetry follows the new name too.
+    if let Some(st) = s.active_mut() {
+        crate::symmetry_cmds::rename_last_used(st, &source, &to);
+    }
     Ok(json!({ "name": to }))
 }
 
