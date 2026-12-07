@@ -403,6 +403,7 @@ fn the_command_stand_in_rule_is_the_table() {
         Tool::EllipseMarquee,
         Tool::SingleRowMarquee,
         Tool::SingleColumnMarquee,
+        Tool::SelectionBrush,
         Tool::Lasso,
         Tool::PolygonLasso,
         Tool::MagneticLasso,

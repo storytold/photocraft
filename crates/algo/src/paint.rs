@@ -334,11 +334,14 @@ pub fn bucket_fill_inks(
     }
     let img = crate::selection::rgba8_image(s, area);
     // #17733 measured unlocked RGB at 8 bits and at exact 8-bit alpha steps in 16 bits.
-    // Keep the previous alpha band for every other mode, depth and locked-transparency fill.
+    // Keep the previous alpha band for every other mode and depth, and for the semi-transparent
+    // seeds and pixels of a locked fill, which were not measured either.
     let alpha = match (s.format().mode, s.format().sample, lock_transparency) {
         (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8, false) => crate::selection::BucketAlpha::Visible,
         (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U16, false) if s.format().alpha => crate::selection::BucketAlpha::Stepped16(s),
         (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U16, false) => crate::selection::BucketAlpha::Visible,
+        // Two opaque colours of a locked fill match as they do unlocked (#17739).
+        (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8 | photocraft_color::SampleType::U16, true) => crate::selection::BucketAlpha::Locked,
         _ => crate::selection::BucketAlpha::Band,
     };
     let Some(region) = crate::selection::wand_region_bucket(&img, area, seed, tolerance, contiguous, anti_alias, alpha) else { return false };
