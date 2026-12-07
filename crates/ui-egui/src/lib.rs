@@ -296,6 +296,7 @@ pub use tools::perspective_crop_ui;
 pub use tools::perspective_ui;
 pub use tools::puppet_ui;
 pub use tools::retouch_ui;
+pub use tools::selection_brush_preview;
 pub use tools::shape_controls;
 use tools::shape_gradient_ui;
 use tools::shape_options;
@@ -360,6 +361,8 @@ pub struct PhotocraftApp {
     pub(crate) retouch_from_live: bool,
     /// Footprint trail of a retouching drag (see `stroke_trail`).
     trail: Option<stroke_trail::Trail>,
+    /// The selection a Selection Brush drag will commit, shown while it runs (`selection_brush_preview`).
+    selection_brush_preview: Option<selection_brush_preview::Preview>,
     /// Remove tool strokes waiting to be applied together (Remove after each stroke off), the
     /// document, layer and channel they belong to, and their tint on the canvas (`retouch_ui`).
     /// Each as a `paint.remove` `strokes` entry: its points and the size, hardness and spacing it
@@ -681,6 +684,9 @@ pub struct PhotocraftApp {
     pub(crate) color_picker_preview: Option<color_picker_preview::Preview>,
     /// The brush tip last drawn for the cursor, with the key it was built for (`brush_cursor`).
     pub(crate) brush_tip: Option<(brush_cursor::TipKey, craft::ui::canvas_controls::brush::BrushTip)>,
+    /// What the brush ring last read under the pointer and the look it gave, and the read still running
+    /// (`brush_cursor::ring_tone`).
+    pub(crate) ring_backdrop: brush_cursor::RingBackdrop,
     /// Snap targets of the active document, derived data keyed on (document, revision,
     /// `SnapOptions`, excluded layers); `snap_ui::snap` reads and refills it through `&self`.
     pub(crate) snap_cache: std::sync::Mutex<Option<snap_ui::SnapCache>>,
@@ -964,6 +970,8 @@ mod tool_shortcut_tests;
 #[cfg(test)]
 mod toolbar_custom_group_layout_tests;
 #[cfg(test)]
+mod toolbar_ellipsis_click_pseudo_tool_tests;
+#[cfg(test)]
 mod toolbar_ellipsis_slot_flyout_tests;
 #[cfg(test)]
 mod toolbar_extras_slot_tools_tests;
@@ -1175,6 +1183,8 @@ mod patch_reset_tool_tests;
 #[cfg(test)]
 mod patch_tool_history_names_tests;
 #[cfg(test)]
+mod polygon_lasso_close_cursor_tests;
+#[cfg(test)]
 mod polygon_lasso_tests;
 
 #[cfg(test)]
@@ -1198,6 +1208,12 @@ mod export_data_sets_extension_tests;
 mod export_data_sets_missing_image_tests;
 #[cfg(test)]
 mod export_quality_tests;
+#[cfg(test)]
+mod layer_comps_to_files_destination_tests;
+#[cfg(test)]
+mod layer_comps_to_files_index_dialog_tests;
+#[cfg(test)]
+mod layer_comps_to_files_selected_tests;
 #[cfg(test)]
 mod select_and_mask_button_tests;
 #[cfg(test)]
@@ -1248,6 +1264,9 @@ mod window_options_toggle_tests;
 mod zoom_keys_floating_active_document_tests;
 #[cfg(test)]
 mod zoom_mode_tests;
+
+#[cfg(test)]
+mod control_ui_pointer_zoom_tests;
 
 #[cfg(test)]
 mod red_eye_context_menu_tests;
