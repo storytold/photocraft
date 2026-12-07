@@ -383,5 +383,7 @@ mod tests;
 #[cfg(test)]
 #[path = "symmetry_segment_dialog_tests.rs"]
 mod segment_dialog_tests;
+
+#[cfg(test)]
 #[path = "symmetry_transform_box_tests.rs"]
 mod transform_box_tests;
