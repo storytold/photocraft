@@ -853,7 +853,14 @@ fn finish_open_bytes(
     if let Some(id) = v.get("heldHistoricalXcfOpen").and_then(Value::as_u64) {
         return crate::dialogs::historical_open::arrive(
             app,
-            crate::dialogs::historical_open::Pending { id, name: name.to_string(), path: path.map(str::to_string), slot, order },
+            crate::dialogs::historical_open::Pending {
+                id,
+                name: name.to_string(),
+                path: path.map(str::to_string),
+                error_source: error_source.map(str::to_string),
+                slot,
+                order,
+            },
         );
     }
     if let Some(preflight_id) = v.get("pendingPreflight").and_then(Value::as_u64) {

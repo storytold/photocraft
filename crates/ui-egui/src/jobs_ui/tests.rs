@@ -1332,7 +1332,14 @@ fn deferred_native_open(ready: &mut ReadyPlace, open_first: bool) -> photocraft_
     assert!(warning.is_none());
     let id = ready.app.session.documents()[index].doc.id;
     let job = JobId(10_000);
-    ready.app.jobs.opens.push(super::OpenTab { job, name: "Deferred native.xcf".into(), path: Some("/imports/deferred.xcf".into()), slot: None, order: None });
+    ready.app.jobs.opens.push(super::OpenTab {
+        job,
+        name: "Deferred native.xcf".into(),
+        path: Some("/imports/deferred.xcf".into()),
+        error_source: None,
+        slot: None,
+        order: None,
+    });
     ready.events.push(photocraft_engine::jobs::JobEvent {
         id: job,
         command: super::OPEN_JOB.into(),

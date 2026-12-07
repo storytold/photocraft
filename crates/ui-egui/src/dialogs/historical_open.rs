@@ -17,6 +17,7 @@ pub(crate) struct Pending {
     pub id: u64,
     pub name: String,
     pub path: Option<String>,
+    pub error_source: Option<String>,
     pub slot: Option<usize>,
     pub order: Option<jobs_ui::OpenOrder>,
 }
@@ -138,7 +139,14 @@ pub(crate) fn answer(app: &mut PhotocraftApp, request: u64, choice: Option<&str>
     // descriptor. The engine retains it if inline startup or a gate refuses.
     let result = app.run(COMMAND, params)?;
     remove(app, request);
-    let tab = jobs_ui::OpenTab { job: JobId(0), name: pending.name, path: pending.path, slot: pending.slot, order: pending.order };
+    let tab = jobs_ui::OpenTab {
+        job: JobId(0),
+        name: pending.name,
+        path: pending.path,
+        error_source: pending.error_source,
+        slot: pending.slot,
+        order: pending.order,
+    };
     if let Some(job) = result.get("job").and_then(Value::as_u64) {
         jobs_ui::track_open(app, jobs_ui::OpenTab { job: JobId(job), ..tab });
     } else if let Some(opened) = result.get("result") {
