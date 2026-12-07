@@ -42,7 +42,9 @@ fn merge_block_follows_export_and_the_lock_rename_hide_block_follows_it() {
     let rename = s.iter().position(|x| x.iter().any(|v| v == RENAME)).unwrap();
     assert_eq!(rename, merge + 1, "the Lock/Rename/Hide block is the section below the merge block: {s:?}");
     assert_eq!(section_with(&s, RENAME), ["layer.lockLayers", RENAME, "layer.hideLayers"]);
-    assert_eq!(section_with(&s, "layer.linkLayers"), ["layer.linkLayers", "layer.selectLinkedLayers"]);
-    let last = s.last().unwrap();
-    assert!(last.iter().all(|v| v.starts_with("layer.layerStyle.")), "the style block ends the menu: {last:?}");
+    assert_eq!(s.iter().flatten().filter(|v| *v == RENAME).count(), 1, "Rename Layer… is listed once: {s:?}");
+    // A single row's menu leaves out what cannot run on it (#18482), so the style block of a layer without
+    // effects is gone; the mask and clipping entries still come after both blocks.
+    let clipping = s.iter().position(|x| x.iter().any(|v| v == "layer.createClippingMask")).unwrap();
+    assert!(rename < clipping, "the merge and Lock/Rename/Hide blocks come before the clipping mask entries: {s:?}");
 }
