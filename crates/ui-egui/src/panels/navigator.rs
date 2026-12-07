@@ -1,9 +1,10 @@
 //! The Navigator panel: the framework's `NavigatorPanel` bound to the active document's main canvas view,
 //! with the document's picture in its preview box.
 
+use craft::behavior::GesturePhase;
 use craft::behavior::kurbo::Size;
 use craft::theme::variant::Tone;
-use craft::ui::canvas::{AppPaint, NavigatorPreview};
+use craft::ui::canvas::{AppPaint, NavigatorPreview, easing_view};
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::canvas::NavigatorPanel;
@@ -20,7 +21,8 @@ pub(super) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     };
     // The canvas as its last pass showed it, the eased camera of an Animated Zoom included.
-    let Some(mut view) = document_display::active_view(app) else { return };
+    let Some(displayed) = document_display::active_view(app) else { return };
+    let mut view = displayed;
     let size = app.session.documents()[idx].doc.size;
     let document = Size::new(f64::from(size.width), f64::from(size.height));
     let navigation = document_display::navigation(app);
@@ -29,7 +31,7 @@ pub(super) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let paint = AppPaint::new(|painter: &ContentPainterCx<'_>, rect: Rect| picture(app, &ctx, idx, painter, rect));
         NavigatorPanel::new(tl!("Navigator"), Bind::bound(&mut view), document).navigation(navigation).preview(NavigatorPreview::Paint(paint)).show(ui)
     };
-    // Only a landed edit changes the view. A gesture's opening frame alone leaves it in place.
+    // A landed edit takes precedence over freezing a gesture that opened without a value.
     if let Some(edit) = out.view.iter().rfind(|edit| edit.landed().is_some()) {
         let ppp = app.canvas_ppp();
         let target = app.ui.views.get_mut(idx);
@@ -46,6 +48,16 @@ pub(super) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             target.set_from(&view, ppp);
             target.clear_pending();
+        }
+    } else if out.view.iter().any(|edit| edit.phase() == Some(GesturePhase::Begin))
+        && easing_view(&ctx, document_display::CanvasHost::primary(app, idx).canvas_id()).is_some()
+    {
+        // The preview drag keeps the camera from its press. Stop the ease at that camera so the
+        // first movement only pans it. A Begin with no proposal supplies no new slider value.
+        let ppp = app.canvas_ppp();
+        if let Some(target) = app.ui.views.get_mut(idx) {
+            target.set_from(&displayed, ppp);
+            target.request_zoom_jump();
         }
     }
     crate::chrome_ui::zoom_alert(app, out.invalid_zoom);

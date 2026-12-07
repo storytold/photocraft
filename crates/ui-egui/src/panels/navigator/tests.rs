@@ -81,6 +81,63 @@ fn navigator_zoom_slider_follows_a_held_drag_with_animated_zoom_on_or_off() {
     }
 }
 
+#[test]
+fn navigator_preview_press_freezes_an_easing_camera_before_dragging() {
+    let mut h = whole_app(true);
+    let camera = |h: &Harness<'static, Box<PhotocraftApp>>| {
+        let app = h.state();
+        shown_camera(&h.ctx, CanvasHost::primary(app, 0), &app.ui.views[0], app.canvas_ppp())
+    };
+    let view = &mut h.state_mut().ui.views[0];
+    view.request_zoom_jump();
+    view.zoom = 8.0;
+    h.run_steps(3);
+
+    let preview = h
+        .get_all_by_label("Navigator")
+        .map(|node| node.rect())
+        .filter(|rect| rect.width() >= 40.0 && rect.height() >= 40.0)
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("the Navigator preview is shown");
+    // The camera starts at the document centre, so this presses the proxy without recentering.
+    let start = preview.center();
+    h.hover_at(start);
+    h.run_steps(2);
+    let view = &mut h.state_mut().ui.views[0];
+    view.request_zoom_animation(true);
+    view.zoom = 16.0;
+    assert!(
+        (0..30).any(|_| {
+            h.run_steps(1);
+            (8.05..15.95).contains(&camera(&h).0)
+        }),
+        "the zoom must be easing when the proxy is pressed"
+    );
+
+    let (before_zoom, before_center) = camera(&h);
+    h.drag_at(start);
+    h.run_steps(2);
+    let frozen = h.state().ui.views[0].zoom;
+    assert!(frozen >= before_zoom - before_zoom * 1e-5 && frozen < 16.0, "the proxy press should keep an intermediate displayed zoom: {frozen}");
+    let (press_zoom, press_center) = camera(&h);
+    assert!((press_zoom - frozen).abs() <= frozen * 1e-5, "the press stops the displayed zoom");
+    assert!(press_center.iter().zip(before_center).all(|(actual, before)| (*actual - before).abs() < 0.25), "pressing the proxy should not recenter");
+    h.run_steps(4);
+    let (held_zoom, held_center) = camera(&h);
+    assert!((held_zoom - press_zoom).abs() <= frozen * 1e-5);
+    assert_eq!(held_center, press_center);
+
+    let moved = start + vec2(20.0, 0.0);
+    h.hover_at(moved);
+    h.run_steps(2);
+    let (dragged_zoom, dragged_center) = camera(&h);
+    assert!((dragged_zoom - frozen).abs() <= frozen * 1e-5, "dragging must not return to the old zoom");
+    assert!(dragged_center[0] > held_center[0], "dragging must still pan the camera");
+    h.drop_at(moved);
+    h.run_steps(3);
+    assert!((camera(&h).0 - frozen).abs() <= frozen * 1e-5);
+}
+
 /// The Navigator's zoom row follows the view the canvas shows: during the canvas's zoom ease that is the
 /// eased camera, not the target zoom.
 #[test]
