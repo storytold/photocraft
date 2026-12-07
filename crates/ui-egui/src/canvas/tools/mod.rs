@@ -25,8 +25,8 @@ use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton};
 use craft::draw::ui::{CropShown, CropToolPass};
 use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{
-    Autoscroll, CanvasTool, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, StandInKey, ToolAccess, ToolAction, ToolClaims,
-    ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool,
+    Autoscroll, CanvasTool, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, Snap, StandInKey, ToolAccess, ToolAction,
+    ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool,
 };
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::{keys, pointer};
@@ -34,6 +34,7 @@ use craft::ui::runtime::{keys, pointer};
 use super::document_display::{self, CanvasHost};
 use super::paint_mouse::{ColorHudPress, color_hud_press};
 use super::scroll_all_windows::{self, Source};
+use super::zoom_all_windows;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -186,6 +187,8 @@ pub(crate) enum Family {
     Slice,
     /// Patch, Content-Aware Move, Red Eye and Object Selection.
     Retouch,
+    /// The Edit Toolbar pseudo-tool (#17833): it does nothing on the canvas.
+    Inert,
 }
 
 /// The family `tool` belongs to. Clone Stamp and Healing are painting tools whose Alt press is the retouch source pick;
@@ -229,18 +232,24 @@ pub(crate) fn family(tool: Tool) -> Family {
         | Tool::Star
         | Tool::Line
         | Tool::CustomShape => Family::Vector,
+        Tool::EditToolbar => Family::Inert,
         _ => Family::Paint,
     }
 }
 
 /// Whether holding ⌘ (Ctrl off the Mac) over `tool` makes the Move tool take the press: every tool but the ones ⌘ means
-/// something else to (Hand, Zoom, the crops, Slice, the path and shape tools, the Type tools). Rotate View hands off
-/// only drags, so it keeps the ordinary press behavior around guides and other controls. The
+/// something else to (Hand, Zoom, the crops, Slice, the path and shape tools, the Type tools) and the Edit Toolbar
+/// pseudo-tool, which does nothing on the canvas. Rotate View hands off
+/// only drags, so it keeps the ordinary press behavior around guides and other controls. Perspective Crop hands off
+/// only while nothing is pending (`perspective_crop_ui::hands_command_to_move`), so `run` reads its state. The
 /// selection tools read ⌘ per press themselves and hand the press to the stand-in (`Ignored`) where ⌘ moves the layer.
-/// `run` installs the Command stand-in by it and the snap targets of the moving set follow it.
+/// `run` installs the Command stand-in by it. Snapping also considers the Rotate View and Perspective Crop handoffs.
 pub(crate) fn takes_command_stand_in(tool: Tool) -> bool {
     !tool.is_type()
-        && !matches!(family(tool), Family::Move | Family::Hand | Family::Zoom | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice)
+        && !matches!(
+            family(tool),
+            Family::Move | Family::Hand | Family::Zoom | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice | Family::Inert
+        )
         && family(tool) != Family::Vector
 }
 
@@ -359,6 +368,11 @@ struct Preflight<'a, 'x> {
     alt_stand_in: bool,
     /// Rotate View's primary drag can go to Move when the unmodified Command chord is held.
     rotate_view_stand_in: bool,
+    /// Perspective Crop with nothing pending gives a primary ⌘ press to Move; with ⌥ as well it still draws its box.
+    perspective_stand_in: bool,
+    /// The selected tool's own family tool takes the press: no dialog pick, open Free Transform or symmetry session
+    /// stands in for it, so a press is a stroke attempt of the selected tool.
+    own_tool: bool,
 }
 
 impl CanvasTool for Preflight<'_, '_> {
@@ -463,6 +477,9 @@ impl CanvasTool for Preflight<'_, '_> {
         if self.rotate_view_stand_in && button == PointerButton::Primary && mods == Mods::CMD {
             return false;
         }
+        if self.perspective_stand_in && button == PointerButton::Primary && mods.cmd && !mods.alt {
+            return false;
+        }
         self.inner.takes(button, mods)
     }
 
@@ -493,7 +510,8 @@ impl CanvasTool for Preflight<'_, '_> {
 
 impl Preflight<'_, '_> {
     /// The refusals of a painting press: a hidden or locked target, a layer that must be rasterized first, a group, a
-    /// Clone Stamp with no source. Each says why itself; true when the press is refused.
+    /// Clone Stamp with no source, the Spot Healing Brush's Alt-click, and the first Mixer Brush stroke under a symmetry
+    /// (its one-time alert). Each says why itself; true when the press is refused.
     fn refused(&self, pointer: &ToolPointer, at: [f64; 2]) -> bool {
         let tool = self.tool;
         let pressure = pointer.sample.pressure;
@@ -506,19 +524,25 @@ impl Preflight<'_, '_> {
             }
             // Auto-Select's press picks the layer to move, so the hidden active layer is not its target.
             let picks = tool == Tool::Move && !crate::move_ui::moves_selected_pixels_with(app, tool) && app.ui.tool_options.move_auto_select != mods.cmd;
-            (!picks && press_refused(app, tool))
+            // The Spot Healing Brush's Alt-click heals nothing whatever the target is, so its alert comes before the
+            // target-painting refusals (#12563).
+            crate::retouch_ui::spot_healing_alt_click(app, tool, mods)
+                || (!picks && press_refused(app, tool))
                 || crate::rasterize_prompt::intercept(app, tool, at[0], at[1], pressure)
                 || refuse_group(app, tool)
                 || crate::retouch_ui::clone_stamp_without_source(app, tool)
+                || (self.own_tool && crate::symmetry_ui::unsupported_tool_alert(app, tool, mods))
         })
     }
 }
 
-/// What the canvas body's controls reported for the host's pass of the same frame.
+/// What the canvas body reported for the host's pass of the same frame.
 #[derive(Default)]
 pub(crate) struct BodyShown {
     /// The Crop tool's frame.
     pub(crate) crop: Option<CropShown>,
+    /// The canvas snap supplied to the Rotate View Move stand-in.
+    pub(crate) move_snap: Option<Snap>,
     /// The snap lines of the open Free Transform's box, which its canvas tool hands to the host.
     pub(crate) transform_snapped: Vec<SnapLine>,
     /// The open Free Transform's preview, which the body adds to the canvas's picture slot after the document.
@@ -548,6 +572,9 @@ fn with_rig<R>(
     let primary = host.is_primary(app);
     let scale_ruler = crate::analysis::canvas::scale_ruler_on(app, host);
     let in_gesture = ToolHost::in_gesture(ctx, host.canvas_id());
+    // The one Zoom tool keeps the press of the canvas it began on, and its pass advances that press; another
+    // canvas (an Arrange tile beside it) runs no Zoom tool until the press ends, or it would take the press's view.
+    let zoom_elsewhere = tools.gesture_on.is_some_and(|(_, on)| on != host && ToolHost::in_gesture(ctx, on.canvas_id()));
     // Tools that own state the app lends nobody are built before the scope takes the app. The Crop tool edits the active
     // document's frame, so only that document's canvas runs it (#18368); a gesture keeps it to its cancel.
     let crops_here = app.session.active_index() == Some(host.idx) || in_gesture;
@@ -563,7 +590,7 @@ fn with_rig<R>(
     let transform_open = app.ui.transform.is_some();
     let lends_transform = stand_ins && !scale_ruler && (!in_gesture || tools.gesture_pick == GesturePick::Transform);
     let free_transform = if lends_transform { app.ui.transform.take() } else { None };
-    let BodyShown { crop: crop_shown, transform_snapped, .. } = shown;
+    let BodyShown { crop: crop_shown, move_snap, transform_snapped, .. } = shown;
     let mut transform = free_transform.as_ref().map(|session| crate::transform_tool::canvas_tool(session, transform_snapped));
     // The symmetry session moves into the pass the same way.
     let symmetry_transform = if stand_ins && fam == Family::Paint { app.ui.symmetry_transform.take() } else { None };
@@ -573,7 +600,10 @@ fn with_rig<R>(
         _ => None,
     };
     let rotate_view = fam == Family::RotateView;
-    let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || takes_command_stand_in(tool));
+    // No stand-in at all while anything is pending: the tool answers a press off its quad `Ignored`, and the host hands
+    // an ignored press to the stand-in of a held key.
+    let perspective_idle = fam == Family::PerspectiveCrop && crate::perspective_crop_ui::hands_command_to_move(&tools.perspective);
+    let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || perspective_idle || takes_command_stand_in(tool));
     let alt_wanted = stand_ins && !transform_open && super::cursor_policy::alt_eyedropper(tool);
     let source_wanted = stand_ins && matches!(tool, Tool::CloneStamp | Tool::Healing);
 
@@ -639,6 +669,7 @@ fn with_rig<R>(
             }
             match fam {
                 Family::Hand => hand as &mut dyn CanvasTool,
+                Family::Zoom if zoom_elsewhere => dynamic(boxed.insert(Box::new(NoTool))),
                 Family::Zoom => zoom as &mut dyn CanvasTool,
                 Family::RotateView => rotate as &mut dyn CanvasTool,
                 Family::Crop => match crop_pass.as_mut() {
@@ -647,7 +678,7 @@ fn with_rig<R>(
                 },
                 Family::Selection => dynamic(boxed.insert(selection::tool(&scope, selection, host))),
                 Family::Move => match mover.take() {
-                    Some(state) => dynamic(boxed.insert(move_tool::tool(&scope, state, false))),
+                    Some(state) => dynamic(boxed.insert(move_tool::tool(&scope, state, host, false, None))),
                     None => dynamic(boxed.insert(Box::new(NoTool))),
                 },
                 Family::Paint => dynamic(boxed.insert(super::paint_tool::tool(&scope, paint, host))),
@@ -667,13 +698,14 @@ fn with_rig<R>(
                     None => dynamic(boxed.insert(Box::new(NoTool))),
                 },
                 Family::PerspectiveCrop => dynamic(boxed.insert(crate::perspective_crop_ui::tool(&scope, perspective, host))),
+                Family::Inert => dynamic(boxed.insert(Box::new(NoTool))),
             }
         };
         if command_wanted
             && !dialog_picked
             && let Some(state) = mover.take()
         {
-            command_t = Some(move_tool::tool(&scope, state, rotate_view));
+            command_t = Some(move_tool::tool(&scope, state, host, rotate_view, move_snap.as_ref()));
         }
         if alt_wanted
             && !dialog_picked
@@ -688,6 +720,7 @@ fn with_rig<R>(
         }
         let alt_stand_in = alt_t.is_some();
         let rotate_view_stand_in = rotate_view && command_t.is_some();
+        let perspective_stand_in = perspective_idle && command_t.is_some();
         let mut pre = Preflight {
             scope: &scope,
             inner: selected,
@@ -697,6 +730,8 @@ fn with_rig<R>(
             outline_open,
             alt_stand_in,
             rotate_view_stand_in,
+            perspective_stand_in,
+            own_tool: !dialog_picked && !transform_picked && !symmetry_picked,
         };
         let mut tool_host = ToolHost::new().momentary(momentary);
         if let Some(mover) = command_t.as_mut() {
@@ -743,6 +778,12 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let primary = host.is_primary(app);
     let mut tools = std::mem::take(&mut app.canvas_tools);
     let tool = app.ui.tool;
+    if primary
+        && !ToolHost::in_gesture(&ctx, host.canvas_id())
+        && (!matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee) || app.current_zoom() != 1.0)
+    {
+        tools.selection.cancel_rectangle_scan();
+    }
     // A tool switch ends the other lassos' outlines between presses; a gesture keeps its tool (`ToolHost`).
     if primary && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
         tools.selection.end_outlines_but(tool);
@@ -770,7 +811,11 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     tools.zoom.options = navigation;
     tools.zoom.options.scrubby_zoom = app.ui.tool_options.zoom_scrubby;
     let smart = super::snap_ui::smart_guide_color(app);
-    let mut response = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| tool_host.smart_guide_color(smart).run(ui, out, selected));
+    // A Zoom tool held by its key (spring-loaded) zooms only its own view: Zoom All Windows is the selected tool's.
+    let temporary = crate::spring_tools::holds(app, tool);
+    let mut response = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
+        tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected)
+    });
     // The autoscroll moves the view the pass ended with; the caller copies the response's view into its own.
     if let (Some(scroll), Some(space)) = (response.scroll, out.space.as_ref()) {
         let size = app.session.documents().get(host.idx).map(|state| Size::new(f64::from(state.doc.size.width), f64::from(state.doc.size.height)));
@@ -787,7 +832,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         Some(GesturePhase::Commit | GesturePhase::Cancel) => tools.gesture_on = None,
         _ => {}
     }
-    after_run(app, &mut tools, &response);
+    after_run(app, &mut tools, host, &response);
     #[cfg(test)]
     if primary {
         tools.last_response = Some(response.clone());
@@ -821,9 +866,9 @@ pub(crate) fn end_foreign_gesture(app: &mut PhotocraftApp, ctx: &egui::Context, 
 }
 
 /// What the app does with a finished pass of the host: each family takes its gesture's events (the painting family
-/// first, so a fed stroke shows in the pass's picture), and a pan follows into the other windows when Scroll All
-/// Windows asks.
-pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, response: &ToolHostResponse) {
+/// first, so a fed stroke shows in the pass's picture), and a pan or a Zoom click follows into the other windows when
+/// Scroll All Windows or Zoom All Windows asks.
+pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: CanvasHost, response: &ToolHostResponse) {
     super::paint_tool::drain(app, &mut tools.paint, response);
     selection::drain(app, &mut tools.selection, response);
     super::eyedropper_tool::drain(app, &mut tools.eyedropper, response);
@@ -831,17 +876,18 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, respon
     crate::type_tool::drain(app, &mut tools.type_tool, response);
     crate::gradient_ui::tool::drain(app, &mut tools.gradient, response);
     crate::analysis::canvas::drain(app, &mut tools.analysis, response);
-    crate::artboard_tool::drain(app, &mut tools.artboard, response);
+    crate::artboard_tool::drain(app, &mut tools.artboard, &mut tools.mover, response);
     crate::frame_tool::drain(app, &mut tools.frame, response);
     crate::slice_ui::drain(app, &mut tools.slice, response);
     retouch::drain(app, &mut tools.retouch, response);
     crate::perspective_crop_ui::drain(app, &mut tools.perspective, response);
+    // The other views follow the canvas `host` the pass ran on: the document's own canvas or a New Window for Document.
+    let source = host.window.map_or(Source::Main(host.idx), Source::Window);
     if let Some(pan) = response.pan {
-        let host = app.session.active_index().map(CanvasHost::main);
-        if let Some(host) = host {
-            let source = host.window.map_or(Source::Main(host.idx), Source::Window);
-            scroll_all_windows::follow(app, source, pan);
-        }
+        scroll_all_windows::follow(app, source, pan);
+    }
+    if let Some(step) = response.zoom_step {
+        zoom_all_windows::follow(app, source, step);
     }
     // PLAN: the sheet sends `response.ignored_press` under Blur Gallery to the momentary Zoom (p01 §2.2 dialog row); the
     // framework gives a press no way to start a momentary tool, so the press stays ignored.
