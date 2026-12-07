@@ -148,7 +148,7 @@ fn assert_pending_open_preserves_view(damage: bool, target: NativeImportTarget, 
     } else {
         let earlier = super::completed_identity_open(&mut app, "earlier.png", super::identity_png(craft::cms::Builtin::from_id("adobe-rgb-compat")));
         assert!(earlier["held"].is_number());
-        finish_open(&mut app, "earlier.png", None, &earlier, None, None).unwrap();
+        finish_open(&mut app, "earlier.png", None, None, &earlier, None, None).unwrap();
     }
     let bytes = saved_view_xcf(target);
     let decoded = photocraft_io::import("later.xcf", &bytes).unwrap();
@@ -177,7 +177,7 @@ fn assert_pending_open_preserves_view(damage: bool, target: NativeImportTarget, 
     let active = before.active_layer();
     let pixels = before.doc.clone();
     assert_eq!(selected.len(), 2);
-    finish_open(&mut app, "later.xcf", Some(&source), &later, None, None).unwrap();
+    finish_open(&mut app, "later.xcf", Some(&source), None, &later, None, None).unwrap();
     assert!(!app.session.documents().iter().any(|state| state.doc.id == id));
     assert_eq!(app.held_opens.len(), 2);
     let queued = app.held_opens.back().unwrap();
@@ -308,7 +308,7 @@ fn opens_completed_in_one_frame_keep_each_tabs_saved_path() {
         assert!(warning.is_none());
         let id = app.session.documents()[opened].doc.id;
         let job = JobId(100 + index as u64);
-        app.jobs.opens.push(OpenTab { job, name: name.into(), path: None, slot: None, order: None });
+        app.jobs.opens.push(OpenTab { job, name: name.into(), path: None, error_source: None, slot: None, order: None });
         events.push(photocraft_engine::jobs::JobEvent {
             id: job,
             command: photocraft_engine::jobs::OPEN_JOB.into(),

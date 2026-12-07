@@ -122,7 +122,7 @@ fn memory_historical_and_profile_prompts_keep_existing_fifo_and_bulk_cancel_rele
             confirm_damage: true,
         })
         .unwrap();
-    open_prompt::arrive_memory(&mut app, memory, "large.psd".into(), None, None, None, 10, None, true, false);
+    open_prompt::arrive_memory(&mut app, memory, "large.psd".into(), None, None, None, None, 10, None, true, false);
     let historical = start(&mut app, "historical.xcf");
     assert_eq!(app.prompt_order.front(), Some(&open_prompt::PromptKind::Memory));
     assert!(!is_open(&app));
