@@ -738,8 +738,12 @@ fn legacy_mean_preview_uses_the_recorded_layer_when_another_layer_is_active() {
     app.background_jobs = false;
     app.run("file.new", json!({"width": 2400, "height": 2200})).unwrap();
     let raster = app.session.active().unwrap().active_layer.unwrap();
-    app.run("layer.new.group", json!({"name": "Other layer"})).unwrap();
-    assert_ne!(app.session.active().unwrap().active_layer, Some(raster));
+    app.run("layer.duplicate", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    let active = st.active_layer.unwrap();
+    assert_ne!(active, raster);
+    assert!(matches!(&st.doc.layer(active).unwrap().content, LayerContent::Smart(smart) if smart.cache.is_some()));
     let command = "image.adjustments.brightnessContrast";
     let params = json!({"layer": raster.0, "legacy": true, "contrast": 40});
     crate::adjust_dialog::open_with_params(&mut app, command, &params).expect("the recorded raster layer can be adjusted");
