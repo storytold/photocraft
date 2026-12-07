@@ -7,7 +7,12 @@
 /// Loaded on first use by the print commands, which check them first.
 const PRINT_ONLY: [&str; 2] = ["windows.data.pdf.dll", "prntvpt.dll"];
 
-/// The built exe names each print-only DLL in its delay-load table, never its import table.
+/// The print-only DLLs the exe still links, so its delay-load table must name them. craft-print looks
+/// windows.data.pdf.dll up itself when a job first prints (winprint.rs#28), so no table names it.
+const DELAY_LOADED: [&str; 1] = ["prntvpt.dll"];
+
+/// The built exe never names a print-only DLL in its import table, and names each linked one in its
+/// delay-load table.
 #[test]
 fn print_only_system_dlls_are_delay_loaded() {
     // The run-time variable first: a run from a nextest archive points it at the extracted exe,
@@ -20,6 +25,8 @@ fn print_only_system_dlls_are_delay_loaded() {
     assert!(imports.iter().any(|d| d == "kernel32.dll"), "the import table parses: {imports:?}");
     for dll in PRINT_ONLY {
         assert!(!imports.iter().any(|d| d == dll), "{dll} is a load-time import: {imports:?}");
+    }
+    for dll in DELAY_LOADED {
         assert!(delayed.iter().any(|d| d == dll), "{dll} is not delay-loaded: {delayed:?}");
     }
 }
