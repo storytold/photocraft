@@ -1054,6 +1054,8 @@ impl GpuCanvas {
         res.luts.retain(|k, _| live.contains(&k.0));
         res.residency.retain(|d| live.contains(&d));
         res.display_lut_signatures.retain(|k, _| live.contains(&k.0));
+        // The view uniforms of canvases that stopped drawing (a closed view's tab, pane or window).
+        resources::age_views(&mut res.views, |view| &mut view.idle);
     }
 
     pub(crate) fn display_lut_signature(&self, doc: u64, output: u32) -> Option<(u64, u8)> {

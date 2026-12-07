@@ -157,8 +157,9 @@ impl CallbackTrait for CanvasCallback {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
                 ],
             });
-            ViewGpu { buffer, bind_group, frame_data: [f32::NAN; VIEW_FLOATS] }
+            ViewGpu { buffer, bind_group, frame_data: [f32::NAN; VIEW_FLOATS], idle: 0 }
         });
+        v.idle = 0;
         if v.frame_data != data {
             // A device lost before its callback ran panics inside the write (#13529).
             if health.guard(Some(device), || queue.write_buffer(&v.buffer, 0, &f32_bytes(&data))).is_some() {

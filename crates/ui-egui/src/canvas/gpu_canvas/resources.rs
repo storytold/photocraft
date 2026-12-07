@@ -148,6 +148,22 @@ pub(super) struct ViewGpu {
     pub(super) buffer: wgpu::Buffer,
     pub(super) bind_group: wgpu::BindGroup,
     pub(super) frame_data: [f32; VIEW_FLOATS],
+    /// Passes since a canvas last drew with this view ([`age_views`]).
+    pub(super) idle: u32,
+}
+
+/// How many passes a canvas's view uniforms stay after it last drew: a closed tab, pane or window (each canvas has its
+/// own key, #16893) draws no more, and its entry goes.
+pub(super) const VIEW_IDLE_PASSES: u32 = 8;
+
+/// One pass older for every view in `views`; those no canvas drew in [`VIEW_IDLE_PASSES`] passes are dropped. A canvas
+/// that draws again later gets a new entry.
+pub(super) fn age_views<T>(views: &mut HashMap<u64, T>, idle: impl Fn(&mut T) -> &mut u32) {
+    views.retain(|_, view| {
+        let passes = idle(view);
+        *passes = passes.saturating_add(1);
+        *passes <= VIEW_IDLE_PASSES
+    });
 }
 
 pub(super) struct DocTextures {

@@ -424,3 +424,22 @@ fn a_deferred_redraws_gpu_attempt_is_counted_once_when_it_ends() {
     assert_eq!(perf.gpu_attempt_ms, 7.0);
     assert_eq!(perf.stage.composite_ms + perf.stage.upload_ms, 9.0);
 }
+
+/// Each canvas has view uniforms of its own (#16893: one per tab, pane and window of a view). A canvas that draws keeps
+/// them; one that stopped drawing (a closed view) loses them after `VIEW_IDLE_PASSES` passes, so they do not pile up.
+#[test]
+fn view_uniforms_of_a_canvas_that_stopped_drawing_are_dropped() {
+    use super::resources::{VIEW_IDLE_PASSES, age_views};
+    let mut views: HashMap<u64, u32> = HashMap::from([(1, 0), (2, 0)]);
+    for _ in 0..VIEW_IDLE_PASSES {
+        age_views(&mut views, |idle| idle);
+        // Canvas 1 draws every frame: its prepare resets the count.
+        if let Some(idle) = views.get_mut(&1) {
+            *idle = 0;
+        }
+    }
+    assert_eq!(views.len(), 2, "a closed canvas's entry stays for a few passes");
+    age_views(&mut views, |idle| idle);
+    assert!(views.contains_key(&1), "the drawing canvas keeps its uniforms");
+    assert!(!views.contains_key(&2), "the closed canvas's uniforms are released");
+}
