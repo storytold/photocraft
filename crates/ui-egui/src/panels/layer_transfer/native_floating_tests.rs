@@ -71,7 +71,7 @@ impl Desktop {
     }
 }
 
-fn drag_between_native_windows(drop_in_destination: bool, release_modifiers: Modifiers, background: bool) {
+fn drag_between_native_windows(drop_in_destination: bool, release_modifiers: Modifiers, background: bool, auto_select: bool) {
     let desktop = Rc::new(RefCell::new(Desktop::default()));
     let render = Rc::clone(&desktop);
     Context::set_immediate_viewport_renderer(move |ctx, window| Desktop::render(&render, ctx, window));
@@ -97,7 +97,7 @@ fn drag_between_native_windows(drop_in_destination: bool, release_modifiers: Mod
     let mut app = PhotocraftApp::with_context(context.clone(), session, Services::default());
     app.background_jobs = false;
     app.ui.tool = Tool::Move;
-    app.ui.tool_options.move_auto_select = background;
+    app.ui.tool_options.move_auto_select = auto_select;
     app.ui.extras.snap = false;
     let mut h = Harness::builder().with_context(context.clone()).with_size(vec2(1100.0, 450.0)).with_max_steps(64).build_eframe(move |_| app);
     h.run_steps(4);
@@ -149,7 +149,13 @@ fn drag_between_native_windows(drop_in_destination: bool, release_modifiers: Mod
         if background {
             assert_eq!(docs[0].history.entries().len(), before, "a locked Background never moves in its document");
             assert_eq!(source, original);
-            assert!(h.state().dialog_open(), "a refused move still explains the lock");
+            if auto_select {
+                assert!(!h.state().dialog_open(), "Auto-Select keeps the regular layer marquee");
+                assert!(docs[0].selected_layers().is_empty(), "the marquee skips the locked Background");
+            } else {
+                assert!(h.state().dialog_open(), "a refused move still explains the lock");
+                assert_eq!(docs[0].selected_layers(), [paint]);
+            }
         } else {
             assert_eq!(docs[0].history.entries().len(), before + 1, "the release back in the source commits a Move");
             assert_ne!(source, original, "the layer moves inside the source window");
@@ -162,6 +168,7 @@ fn drag_between_native_windows(drop_in_destination: bool, release_modifiers: Mod
     let (doc, copied) = (&docs[1].doc, docs[1].active_layer.unwrap());
     let expected = if background {
         assert!(docs[0].doc.is_background(paint));
+        assert_eq!(docs[0].selected_layers(), [paint], "a cross-window copy preserves source layer selection");
         assert!(!doc.is_background(copied));
         assert!(!doc.layer(copied).unwrap().locks.position, "the Background copy becomes an ordinary layer");
         original.translate(100, 24)
@@ -175,25 +182,31 @@ fn drag_between_native_windows(drop_in_destination: bool, release_modifiers: Mod
 
 #[test]
 fn move_copies_between_separate_native_document_windows() {
-    drag_between_native_windows(true, Modifiers::NONE, false);
+    drag_between_native_windows(true, Modifiers::NONE, false, false);
 }
 
 #[test]
 fn shift_drop_centres_the_copy_in_a_different_sized_native_window() {
-    drag_between_native_windows(true, Modifiers::SHIFT, false);
+    drag_between_native_windows(true, Modifiers::SHIFT, false, false);
 }
 
 #[test]
 fn returning_to_the_source_native_window_keeps_the_ordinary_move() {
-    drag_between_native_windows(false, Modifiers::NONE, false);
+    drag_between_native_windows(false, Modifiers::NONE, false, false);
 }
 
 #[test]
 fn an_opened_images_locked_background_can_be_copied_between_native_windows() {
-    drag_between_native_windows(true, Modifiers::NONE, true);
+    drag_between_native_windows(true, Modifiers::NONE, true, false);
+    drag_between_native_windows(true, Modifiers::NONE, true, true);
 }
 
 #[test]
 fn returning_to_the_source_does_not_move_its_locked_background() {
-    drag_between_native_windows(false, Modifiers::NONE, true);
+    drag_between_native_windows(false, Modifiers::NONE, true, false);
+}
+
+#[test]
+fn returning_to_the_source_keeps_the_background_marquee_with_auto_select() {
+    drag_between_native_windows(false, Modifiers::NONE, true, true);
 }

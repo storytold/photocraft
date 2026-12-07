@@ -106,7 +106,7 @@ fn layer_drag(app: &PhotocraftApp) -> Option<MoveLayerDrag> {
 /// point it grabbed.
 fn move_drag(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f64; 2]> {
     let d = layer_drag(app)?;
-    if d.native_only && ctx.viewport_id() == egui::ViewportId::ROOT {
+    if d.copy_background.is_some() && ctx.viewport_id() == egui::ViewportId::ROOT {
         return None;
     }
     let st = app.session.active()?;
@@ -132,11 +132,17 @@ pub fn pointer_if_armed(app: &PhotocraftApp, ctx: &egui::Context) -> Option<egui
 fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize) -> bool {
     if transfer(app, ctx).is_none() {
         let Some(grab) = move_drag(app, ctx) else { return false };
-        let Some(active) = app.session.active().and_then(|st| st.active_layer) else { return false };
+        let Some(drag) = layer_drag(app) else { return false };
+        let Some(source) = app.session.active() else { return false };
+        let active = match drag.copy_background {
+            Some(id) => source.doc.is_background(id).then_some(id),
+            None => source.active_layer,
+        };
+        let Some(active) = active else { return false };
         if app.session.active_index() == Some(index) {
             return false;
         }
-        let Some(previous) = layer_drag(app).map(|d| d.floating_before) else { return false };
+        let previous = drag.floating_before;
         // An Option-drag of an existing float first drops it and floats a copy. Take that
         // compound start back before restoring the captured float, so document, history and
         // floating revision remain one consistent source state.
@@ -164,6 +170,11 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
         // over, so it floats over the new revision (else `floating()` drops it as stale).
         if let Some(st) = app.session.active_mut() {
             st.floating = previous.map(|f| photocraft_engine::float_cmds::Floating { revision: st.revision, ..f });
+        }
+        // Auto-Select may have cleared the locked layer while starting a marquee. Restore its
+        // original selection only when that gesture is instead consumed by a native drop.
+        if drag.copy_background.is_some() && app.session.active().is_some_and(|state| state.active_layer != Some(active)) {
+            let _ = app.run("layer.select", json!({"layer": active.0}));
         }
         let active = app.session.active().and_then(|st| st.active_layer).unwrap_or(active);
         let layers = match app.session.active() {

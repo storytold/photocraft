@@ -3,7 +3,7 @@
 use craft::behavior::kurbo::Point;
 use craft::ui::canvas::ToolHost;
 use craft::ui::runtime::windows::WindowHost;
-use photocraft_doc::DocId;
+use photocraft_doc::{DocId, LayerId};
 
 use super::{arm_move_transfer, drop, move_drag};
 use crate::PhotocraftApp;
@@ -23,11 +23,11 @@ fn native_canvas_key(viewport: egui::ViewportId) -> egui::Id {
 
 /// Copying an opened image to another document can leave its locked Background intact. Only
 /// arm this route for a lone Background and a Move press on the image in a native window.
-pub(crate) fn can_copy_background(app: &PhotocraftApp, ctx: &egui::Context, source: CanvasHost, at: Point) -> bool {
-    let Some(window) = source.window.filter(|_| ctx.viewport_id() != egui::ViewportId::ROOT) else { return false };
-    let Some(state) = app.session.active() else { return false };
-    let [layer] = state.doc.layers.as_slice() else { return false };
-    app.ui.tool == Tool::Move
+pub(crate) fn copyable_background(app: &PhotocraftApp, ctx: &egui::Context, source: CanvasHost, at: Point) -> Option<LayerId> {
+    let window = source.window.filter(|_| ctx.viewport_id() != egui::ViewportId::ROOT)?;
+    let state = app.session.active()?;
+    let [layer] = state.doc.layers.as_slice() else { return None };
+    (app.ui.tool == Tool::Move
         && app.session.active_index() == Some(source.idx)
         && source.is_primary(app)
         && state.doc.selection.is_none()
@@ -39,7 +39,8 @@ pub(crate) fn can_copy_background(app: &PhotocraftApp, ctx: &egui::Context, sour
             .document_windows
             .floating
             .iter()
-            .any(|(group, _)| group.id != window && group.shown.or_else(|| group.documents.first().copied()).is_some_and(|doc| doc != state.doc.id))
+            .any(|(group, _)| group.id != window && group.shown.or_else(|| group.documents.first().copied()).is_some_and(|doc| doc != state.doc.id)))
+    .then_some(layer.id)
 }
 
 /// A release is delivered to the native window that received the press. Offer it to the other
