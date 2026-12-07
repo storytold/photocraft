@@ -206,8 +206,9 @@ impl Tool {
 
     fn change(&mut self, button: Button, pressed: bool) {
         // A button released before the first position has no place to click, even if motion
-        // or another press arrives before the next frame.
-        if !pressed && self.pos.is_none() {
+        // or another press arrives before the next frame. One still held from before a re-entry
+        // keeps its release, or its press would never end.
+        if !pressed && self.pos.is_none() && !self.held[button.index()] {
             self.changes.retain(|&(b, _)| b != button);
             return;
         }
@@ -239,7 +240,7 @@ impl Tool {
             // first motion, which says where to press. What was let go before then is dropped.
             if !self.left {
                 for button in Button::ALL {
-                    if self.changes.iter().rev().find(|&&(b, _)| b == button).is_some_and(|&(_, pressed)| !pressed) {
+                    if !self.held[button.index()] && self.changes.iter().rev().find(|&&(b, _)| b == button).is_some_and(|&(_, pressed)| !pressed) {
                         self.changes.retain(|&(b, _)| b != button);
                     }
                 }
@@ -442,6 +443,20 @@ mod tests {
                 assert!(matches!(a.as_slice(), [Action::Move { .. }]), "{a:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_tip_held_through_a_reentry_is_released() {
+        let mut tool = pen();
+        let a = run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Down, ToolEvent::Motion { x: 1.0, y: 2.0 }, ToolEvent::Frame]);
+        assert!(matches!(a.as_slice(), [Action::Move { .. }, Action::Button { button: Button::Primary, pressed: true }]), "{a:?}");
+        // Out and back in before a frame, then the tip lifts before the first new position.
+        assert!(run(&mut tool, &[ToolEvent::ProximityOut, ToolEvent::ProximityIn { on_window: true }, ToolEvent::Up, ToolEvent::Frame]).is_empty());
+        let a = run(&mut tool, &[ToolEvent::Motion { x: 3.0, y: 4.0 }, ToolEvent::Frame]);
+        assert!(
+            matches!(a.as_slice(), [Action::Move { sample, .. }, Action::Button { button: Button::Primary, pressed: false }] if sample.pressure == 0.0),
+            "{a:?}"
+        );
     }
 
     #[test]
