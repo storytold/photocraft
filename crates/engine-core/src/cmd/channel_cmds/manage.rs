@@ -1,7 +1,7 @@
 use super::planes::{channel_format, color_count, edit_mode, next_alpha_name, plane_surface, read_plane};
 use super::refs::{ChanRef, alpha_index, bad, doc_index, gray_plane, parse_ref};
 use super::selection::{uniform, unselected_surface};
-use super::targeting::target;
+use super::targeting::{invert_region, target};
 use super::view::{
     ChannelTarget, QuickMaskOptions, color_names, composite_name, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, touch, view_before_step,
 };
@@ -29,7 +29,8 @@ fn color_value(cmd: &str, p: &Value, key: &str) -> Result<Option<Color>> {
 }
 
 pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
-    let fill = p.get("fill").and_then(Value::as_str).unwrap_or("black").to_string();
+    // No `fill`: an empty channel, nothing selected.
+    let fill = p.get("fill").and_then(Value::as_str).unwrap_or("empty").to_string();
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     let indicates = indicates_param(p.get("indicates"));
     let color = color_value("channel.new", p, "color")?;
@@ -46,6 +47,11 @@ pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
         let mut ch = AlphaChannel::new(name.clone().unwrap_or_else(|| next_alpha_name(doc, "Alpha")), surface);
         if let Some(v) = indicates {
             ch.indicates = v;
+        }
+        // The plane stores the gray it shows: under Selected Areas an unfilled channel (nothing
+        // selected) is white and a saved selection is black where selected (#17641).
+        if ch.indicates == ColorIndicates::SelectedAreas && !matches!(fill.as_str(), "black" | "white") {
+            invert_region(&mut ch.surface, area)?;
         }
         if let Some(c) = color {
             ch.color = c;
@@ -99,6 +105,10 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
             AlphaChannel::new(String::new(), plane_surface(&plane, area, channel_format(&src.doc)))
         }
     };
+    // The Quick Mask stores selection strength; a saved Selected Areas channel the gray it shows (#17641).
+    if r == ChanRef::QuickMask && ch.indicates == ColorIndicates::SelectedAreas {
+        invert_region(&mut ch.surface, area)?;
+    }
     let base = match r {
         ChanRef::Alpha(_) | ChanRef::QuickMask => ch.name.clone(),
         ChanRef::Color(k) => color_names(edit_mode(&src.doc))[k].to_string(),
@@ -330,7 +340,18 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
     };
     match r {
         ChanRef::Alpha(i) if i < doc.channels.len() => {
-            s.edit("Channel Options", |doc, _| apply(&mut doc.channels[i]))?;
+            s.edit("Channel Options", |doc, _| {
+                let area = doc.bounds();
+                let ch = &mut doc.channels[i];
+                let before = (ch.spot.is_none(), ch.indicates);
+                apply(ch)?;
+                // The plane stores the gray it shows, so switching which areas it marks inverts
+                // it and the saved selection stays (#17641).
+                if before.0 && ch.spot.is_none() && ch.indicates != before.1 {
+                    invert_region(&mut ch.surface, area)?;
+                }
+                Ok(())
+            })?;
         }
         ChanRef::QuickMask => {
             // Quick Mask Options persist for the session; the live Quick Mask follows them.

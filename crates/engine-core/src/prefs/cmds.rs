@@ -25,6 +25,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "findReplaceHidden",
     "findReplaceLocked",
     "findReplaceEnd",
+    "symmetry.unsupportedTool",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
