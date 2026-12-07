@@ -305,7 +305,7 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
     // the layer's fixed pivot can't draw: it keeps the proxy too.
     let mean_pivot = mean_pivot_command(app, idx, target, &kind, &params);
     let channel_target = targets_channel(app, idx, &kind, &params) || mean_pivot;
-    let session = PreviewSession::new(doc_id.0, revision, target.0).and(u64::from(channel_target));
+    let session = PreviewSession::new(doc_id.0, revision, target.0).and(u64::from(channel_target)).and(u64::from(mean_pivot));
     let h = settings_hash(&[kind.as_bytes(), params.to_string().as_bytes(), &[u8::from(preview)]]);
     if let Some(p) = &app.adjust_preview
         && p.doc == doc_id

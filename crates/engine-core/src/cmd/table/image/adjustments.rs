@@ -10,7 +10,7 @@ pub fn specs() -> Vec<CommandSpec> {
         (
             "brightnessContrast",
             "Brightness/Contrast…",
-            r##"{"brightness":-150..150=0,"contrast":-50..100=0,"legacy":bool=false} (Use Legacy widens contrast to -100..100 and pivots it at the mean luma of the adjusted pixels: 100 is a threshold there, -100 a flat fill with it)"##,
+            r##"{"brightness":-150..150=0,"contrast":-50..100=0,"legacy":bool=false} (Use Legacy widens contrast to -100..100. Direct edits to 8-bit RGB layer pixels in RGB documents pivot at the adjusted pixels' mean luma, with a threshold at 100 and a flat fill at -100. Other targets retain the fixed pivot.)"##,
         ),
         (
             "levels",

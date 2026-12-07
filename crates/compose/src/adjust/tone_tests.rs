@@ -989,3 +989,12 @@ fn legacy_contrast_100_threshold_rounds_a_fractional_brightness() {
         assert!(!white_at(99, b), "brightness {b} is a whole 0");
     }
 }
+
+#[test]
+fn legacy_pivoted_negative_contrast_applies_brightness_first() {
+    for (contrast, expected) in [(-50.0, 44.0), (-100.0, 38.0)] {
+        let mut buf = Buffer::filled(crate::Rect::new(0, 0, 1, 1), [0.0, 0.0, 0.0, 1.0]);
+        apply_legacy_brightness_contrast_pivoted(&mut buf, 50.0, contrast, 38.0 / 255.0);
+        assert_eq!(buf.px[0].map(|channel| (channel * 255.0).round()), [expected, expected, expected, 255.0]);
+    }
+}

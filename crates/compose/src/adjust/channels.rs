@@ -21,24 +21,31 @@ pub(super) fn legacy_brightness_contrast(brightness: f32, contrast: f32) -> impl
 }
 
 /// The legacy curve of the destructive command on 8-bit RGB (#14346): contrast about `pivot`,
-/// the mean luma of the pixels being adjusted. Contrast 100 is a threshold at the pivot, with
-/// brightness added first; below it the curve is [`legacy_brightness_contrast_at`].
+/// the mean luma of the pixels being adjusted. Brightness is added before contrast, including
+/// at the contrast 100 threshold.
 pub(super) fn legacy_brightness_contrast_pivoted(brightness: f32, contrast: f32, pivot: f32) -> impl Fn(f32) -> f32 {
     let threshold = contrast >= 100.0;
     // Brightness is whole levels: a fractional one (from JSON) rounds, so the threshold and the curve agree.
     let brightness = brightness.round();
-    let curve = legacy_brightness_contrast_at(brightness, contrast, pivot);
+    let gain = legacy_gain(contrast.clamp(-100.0, 99.0));
+    let offset = brightness / 255.0;
     // The threshold compares whole levels: the same level on both sides is white, whatever
     // rounding the division by 255 left on each.
     let pivot_level = (pivot * 255.0).round();
-    move |v: f32| if threshold { if (v * 255.0).round() + brightness >= pivot_level { 1.0 } else { 0.0 } } else { curve(v) }
+    move |v: f32| {
+        if threshold { if (v * 255.0).round() + brightness >= pivot_level { 1.0 } else { 0.0 } } else { ((v + offset - pivot) * gain + pivot).clamp(0.0, 1.0) }
+    }
+}
+
+fn legacy_gain(contrast: f32) -> f32 {
+    if contrast >= 0.0 { 1.0 / (1.0 - contrast / 100.0) } else { 1.0 + contrast / 100.0 }
 }
 
 /// [`legacy_brightness_contrast`] with contrast pivoting at `pivot`.
 fn legacy_brightness_contrast_at(brightness: f32, contrast: f32, pivot: f32) -> impl Fn(f32) -> f32 {
     let b = brightness / 255.0;
     let c = contrast.clamp(-100.0, 99.0);
-    let k = if c >= 0.0 { 1.0 / (1.0 - c / 100.0) } else { 1.0 + c / 100.0 };
+    let k = legacy_gain(c);
     let (pre, post) = if c >= 0.0 { (b, 0.0) } else { (0.0, b) };
     move |v: f32| ((v + pre - pivot) * k + pivot + post).clamp(0.0, 1.0)
 }
