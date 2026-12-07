@@ -145,6 +145,8 @@ pub mod swatch_cmds;
 pub mod symmetry_cmds;
 #[cfg(test)]
 mod symmetry_path_delete_tests;
+#[cfg(test)]
+mod symmetry_paths_tests;
 pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;

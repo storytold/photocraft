@@ -1277,6 +1277,10 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
             | "layer.vectorMask.info"
             | "layer.vectorMask.currentPath"
             | "paint.symmetryFromPath"
+            // "New Symmetry Path" and "Transform Path" name History steps; a path symmetry's
+            // source is a document path (#17381).
+            | "paint.setSymmetry"
+            | "paint.transformSymmetry"
             | "edit.defineCustomShape"
             // `"as":"path"` pastes the clipboard as a vector path (#10694).
             | "edit.paste"

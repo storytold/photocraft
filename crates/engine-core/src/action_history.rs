@@ -1,4 +1,5 @@
 //! Consolidate document history after commands finish their own atomic transactions.
+use crate::symmetry_cmds::SavedHistory;
 use crate::{EngineError, Result, Session};
 use photocraft_doc::{DocId, Document};
 use photocraft_ops::{History, LayerTarget};
@@ -10,11 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 struct BeforeDocument {
     id: DocId,
     doc: Arc<Document>,
-    history: History,
+    /// The history before the action, with the symmetry its states keep, which come back with them.
+    saved: SavedHistory,
     layers: LayerTarget,
     coalesce: Option<String>,
     saved_revision: u64,
     clean: bool,
+    /// The painting symmetry in force before the action, which Undo of its one state brings back.
+    symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
 }
 
 impl BeforeDocument {
@@ -23,11 +27,12 @@ impl BeforeDocument {
         Self {
             id: st.doc.id,
             doc: st.doc.clone(),
-            history: st.history.clone(),
+            saved: SavedHistory::of(st),
             layers: st.layer_target(),
             coalesce: st.coalesce.clone(),
             saved_revision: st.saved_revision,
             clean: !st.is_dirty(),
+            symmetry: st.symmetry.clone(),
         }
     }
 }
@@ -37,6 +42,10 @@ pub(crate) struct ActionHistory {
     pub name: String,
     external: bool,
     before: Vec<BeforeDocument>,
+    /// The documents where a step of the action changed the symmetry as a history state of its
+    /// own (Symmetry Off), which the action's one state then stands for even when the document
+    /// stays as it was.
+    symmetry_steps: Vec<DocId>,
 }
 
 /// Active playback and retained dialog continuations keep their chosen history policy.
@@ -47,7 +56,18 @@ pub(crate) fn history_policy_in_use(s: &Session) -> bool {
 /// The outer play owns one lazy scope; nested plays share its document snapshots.
 pub(crate) fn begin(s: &mut Session, name: &str) {
     if s.action_history.is_none() && s.prefs().actions.create_single_history_state {
-        s.action_history = Some(ActionHistory { name: name.into(), external: false, before: Vec::new() });
+        s.action_history = Some(ActionHistory { name: name.into(), external: false, before: Vec::new(), symmetry_steps: Vec::new() });
+    }
+}
+
+/// A step of the playing action recorded a symmetry change of the active document as a history
+/// state.
+pub(crate) fn note_symmetry_step(s: &mut Session) {
+    let Some(id) = s.active().map(|st| st.doc.id) else { return };
+    if let Some(group) = &mut s.action_history
+        && !group.symmetry_steps.contains(&id)
+    {
+        group.symmetry_steps.push(id);
     }
 }
 
@@ -57,7 +77,7 @@ pub(crate) fn before_edit(s: &mut Session) {
     let Some(group) = &s.action_history else { return };
     let Some(st) = s.active() else { return };
     let previous = group.before.iter().position(|before| before.id == st.doc.id);
-    if previous.is_some_and(|i| !st.history.is_cleared() && !st.history.was_purged_since(&group.before[i].history)) {
+    if previous.is_some_and(|i| !st.history.is_cleared() && !st.history.was_purged_since(&group.before[i].saved.history)) {
         return;
     }
     let before = BeforeDocument::capture(st);
@@ -87,7 +107,7 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
     let Some(st) = s.active() else { return };
     let Some(group) = &s.action_history else { return };
     let Some(index) = group.before.iter().position(|before| before.id == st.doc.id) else { return };
-    let prior = &group.before[index].history;
+    let prior = &group.before[index].saved.history;
     let after: HashSet<_> = st.history.row_ids().collect();
     let baseline: HashSet<_> = prior.row_ids().collect();
     let removed: Vec<_> = rows.iter().copied().filter(|id| !after.contains(id) && baseline.contains(id)).collect();
@@ -98,7 +118,7 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
         // The original pixels themselves were deleted. Only the post-delete document may
         // start a later grouped suffix; its accumulator excludes edits before that boundary.
         let mut before = BeforeDocument::capture(st);
-        before.history.end_visibility_capture();
+        before.saved.history.end_visibility_capture();
         if let Some(group) = &mut s.action_history {
             group.before[index] = before;
         }
@@ -107,7 +127,7 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
             st.history.begin_visibility_capture(&[]);
         }
     } else if let Some(group) = &mut s.action_history {
-        let history = &mut group.before[index].history;
+        let history = &mut group.before[index].saved.history;
         for id in removed {
             let Some(row) = history.row_of(id) else { continue };
             let current = history.past_len();
@@ -124,18 +144,22 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
 fn consolidate(s: &mut Session, group: &ActionHistory) {
     for before in &group.before {
         let Some(st) = s.docs.iter_mut().find(|st| st.doc.id == before.id) else { continue };
-        if st.history.was_purged_since(&before.history) {
+        if st.history.was_purged_since(&before.saved.history) {
             st.history.end_visibility_capture();
             continue;
         }
-        let mut history = before.history.clone();
+        let mut history = before.saved.history.clone();
         // Discarded command-local rows may have been visible while a dialog was open. Their
         // identifiers must not be allocated to a different state after consolidation.
         history.reserve_ids_from(&st.history);
         history.max_states = st.history.max_states;
         history.max_bytes = st.history.max_bytes;
         history.non_linear = st.history.non_linear;
-        if st.doc.as_ref() == before.doc.as_ref() {
+        // A step that changed only the symmetry (Symmetry Off from the work path) made a state of
+        // its own, which Undo takes back: the action keeps one too. A symmetry set as a tool
+        // setting made no state, and the action makes none for it.
+        let symmetry_step = group.symmetry_steps.contains(&before.id) && st.symmetry != before.symmetry;
+        if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step {
             *st.doc_mut() = before.doc.clone();
             st.coalesce = before.coalesce.clone();
             if before.clean && st.saved_revision == before.saved_revision {
@@ -170,8 +194,12 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
                 history.set_action_brush_snapshot(id);
             }
         }
-        st.history = history;
+        before.saved.restore_rebuilt(st, history);
         st.trim_history();
+        // The action's steps are gone: its one state keeps the symmetry they left, the state it
+        // started from the one before them, and the states the history kept their own.
+        let from = before.saved.history.row_id(before.saved.history.past_len());
+        crate::symmetry_cmds::state_made(st, from, before.symmetry.clone());
     }
 }
 
@@ -462,7 +490,7 @@ mod tests {
             let continuation = ActionHistoryContinuation::capture(&mut s);
             // An independently owned parent scope must never be taken, even for a paused
             // per-step action whose policy is now protected from changes.
-            s.action_history = Some(ActionHistory { name: "Parent".into(), external: true, before: Vec::new() });
+            s.action_history = Some(ActionHistory { name: "Parent".into(), external: true, before: Vec::new(), symmetry_steps: Vec::new() });
             let before = s.active().unwrap().doc.clone();
             let rows = s.active().unwrap().history.entries();
             assert!(continuation.suspend_after_edit(&mut s).is_err());
