@@ -341,6 +341,9 @@ pub(crate) fn on_prepared(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         }
         None => false,
     };
+    if !opened {
+        app.ui.frame_tool.auto_transform = false;
+    }
     // As `mark_made` would have done at once, had the box opened inline.
     if let Some(made) = made {
         if opened && let Some(t) = app.ui.transform.as_mut() {
@@ -1039,3 +1042,49 @@ pub fn leave_warp(app: &mut PhotocraftApp) {
 #[cfg(test)]
 #[path = "warp_smart_style_tests.rs"]
 mod warp_smart_style_tests;
+
+#[cfg(test)]
+#[test]
+fn cancelled_frame_preparation_does_not_suppress_the_next_move_notice() {
+    use crate::dialogs::alerts::{AlertOnce, prompt_tagged};
+    use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome};
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let state = app.session.active().unwrap();
+    let (document, layer) = (state.doc.id, state.active_layer.unwrap());
+    let preparing = |job| super::Preparing {
+        job,
+        out: Arc::new(std::sync::Mutex::new(None)),
+        finish: Box::new(|_, _| panic!("a cancelled preparation cannot open a transform")),
+        layer: (document, layer),
+        made: None,
+    };
+
+    let job = JobId(1);
+    app.transform_preparing = Some(preparing(job));
+    app.ui.frame_tool.auto_transform = true;
+    let mut event = JobEvent {
+        id: JobId(2),
+        command: "edit.freeTransform".into(),
+        label: String::new(),
+        document: Some(document),
+        outcome: JobOutcome::Cancelled,
+        error: None,
+    };
+    assert!(!on_prepared(&mut app, &event));
+    assert!(app.ui.frame_tool.auto_transform, "another job must not end the Frame drag");
+
+    event.id = job;
+    assert!(on_prepared(&mut app, &event));
+    assert!(app.transform_preparing.is_none());
+    assert!(app.ui.transform.is_none());
+
+    // A later Move drag held this warning while its own transform was preparing.
+    app.ui.tool = crate::state::Tool::Move;
+    app.transform_preparing = Some(preparing(JobId(3)));
+    app.held_notice = Some(SMART_FILTERS_ONE);
+    let ctx = app.ctx().clone();
+    show_held_notice(&mut app, &ctx);
+    assert!(prompt_tagged::<AlertOnce>(&app).is_some(), "the Move warning opens on release");
+}
