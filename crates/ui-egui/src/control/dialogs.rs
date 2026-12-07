@@ -255,6 +255,8 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::MemoryTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::disk_change_prompt::HeldSave, &[CANCEL]),
+    #[cfg(not(target_arch = "wasm32"))]
+    prompt!(crate::doc_watch::ReloadAsk, &[("reload", "proceed"), CANCEL]),
     FieldKey { which: Which::Is(is_unsaved), from: "choice", to: "choice", values: &[], with: None },
     FieldKey { which: Which::Is(is_unsaved), from: "choice", to: "choice", values: &[("saveAll", "save")], with: Some(save_all) },
     FieldKey { which: Which::Is(is_unsaved), from: "choice", to: "choice", values: &[("dontSaveAll", "dontSave")], with: Some(dont_save_all) },

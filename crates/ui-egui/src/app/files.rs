@@ -753,6 +753,8 @@ impl PhotocraftApp {
             Some(now) => self.disk_stamps.insert(doc, (path.to_string(), now)),
             None => self.disk_stamps.remove(&doc),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        self.doc_watch.known_now(doc, path);
     }
 
     /// Another app changed `doc`'s own file at `path` since the document was opened from it or

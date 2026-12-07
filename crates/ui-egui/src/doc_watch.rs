@@ -1,0 +1,224 @@
+//! Open documents whose own file another app changes. The desktop app watches each open
+//! document's file with craft's [`FileWatch`]: a document without unsaved changes is reloaded in
+//! place, as File › Revert does (one undoable "Revert" step, same tab and view), and the status
+//! bar says so; one with unsaved changes asks first, once it is in front, and Cancel keeps the
+//! changes until the file changes again.
+//!
+//! - **PhotoCraft's own reads and writes** (open, save, a reload) are recorded with the watcher
+//!   ([`PhotocraftApp::remember_stamp`]), so they never count as a change.
+//! - **A version with the same contents** (`touch`, a sync tool's attributes, a checkout of
+//!   identical bytes) is not a change: the watcher compares the file with the digest it keeps of
+//!   the bytes PhotoCraft last read or wrote ([`FileWatch::check_disk`], off the UI thread).
+//! - **A version that is no longer the file's** when its turn comes (a newer one was written, or
+//!   PhotoCraft saved over it or to another file meanwhile) is dropped.
+//! - **A half-written file** that can't be read leaves the document as it is and says why; the
+//!   writer's next version is read in its turn.
+//! - **Not while busy:** nothing is applied while a dialog or a file picker is open, a pointer
+//!   button is down, text is being edited, or a background job (a save among them) runs; the
+//!   next frame after looks again.
+//!
+//! The web build has no files, so this module is desktop only.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use craft::host::Wake;
+use craft::platform::watch::{Changed, DiskCheck, FileStamp, FileWatch};
+use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use photocraft_doc::DocId;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::dialogs::alerts;
+
+/// What the app keeps for its open documents' files.
+pub(crate) struct DocWatch {
+    /// The window's context once a frame has run: the watcher's [`Wake`] repaints it.
+    ctx: Arc<OnceLock<egui::Context>>,
+    watch: FileWatch<u64>,
+    /// The documents with a path, as last listed, and those of them whose path names a file on
+    /// disk: the files are looked up again only when the list changes.
+    listed: Vec<(u64, String)>,
+    files: Vec<(u64, PathBuf)>,
+    /// PhotoCraft read or wrote a document's file since the watcher's thread was last told: the
+    /// thread learns of that version with the next list it is handed, changed or not.
+    untold: bool,
+    /// New versions being compared with the bytes their document came from.
+    checking: HashMap<u64, (Changed<u64>, DiskCheck)>,
+    /// Changes waiting for their document, which has unsaved changes, to come to the front.
+    ask: HashMap<u64, Changed<u64>>,
+}
+
+impl Default for DocWatch {
+    fn default() -> Self {
+        let ctx: Arc<OnceLock<egui::Context>> = Arc::default();
+        let woken = Arc::clone(&ctx);
+        let wake = Wake::new(move || {
+            if let Some(ctx) = woken.get() {
+                ctx.request_repaint();
+            }
+        });
+        Self { ctx, watch: FileWatch::new(wake), listed: Vec::new(), files: Vec::new(), untold: false, checking: HashMap::new(), ask: HashMap::new() }
+    }
+}
+
+impl DocWatch {
+    /// PhotoCraft just read or wrote `doc`'s file at `path`: that version is not a change.
+    pub(crate) fn known_now(&mut self, doc: DocId, path: &str) {
+        self.watch.known_now(doc.0, Path::new(path));
+        self.untold = true;
+        self.checking.remove(&doc.0);
+        self.ask.remove(&doc.0);
+    }
+
+    /// Tests: the watcher looks at the files on the caller's thread, once each frame, and its
+    /// digests and comparisons run there too.
+    #[cfg(test)]
+    pub(crate) fn inline(&mut self) {
+        self.watch = FileWatch::new(Wake::none()).inline();
+        self.listed.clear();
+        self.untold = true;
+    }
+}
+
+/// The question about a document with unsaved changes whose file changed: the document, and the
+/// version of its file the question is about.
+pub(crate) struct ReloadAsk {
+    doc: DocId,
+    change: Changed<u64>,
+}
+
+/// The `PROMPTS` entry: Reload reads the file again, Cancel keeps the unsaved changes. `false` for
+/// another family's answer.
+pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(ask) = answer.take_tag::<ReloadAsk>() else { return false };
+    if answer.choice == PromptChoice::Proceed {
+        app.reload_changed(ask.doc, &ask.change);
+    }
+    true
+}
+
+impl PhotocraftApp {
+    /// Each frame: tells the watcher which files to watch and acts on the versions it found.
+    pub(crate) fn tick_doc_watch(&mut self, ctx: &egui::Context) {
+        let _ = self.doc_watch.ctx.get_or_init(|| ctx.clone());
+        let listed: Vec<(u64, String)> = self.session.documents().iter().filter_map(|d| Some((d.doc.id.0, d.path.clone()?))).collect();
+        let relist = listed != self.doc_watch.listed;
+        if relist {
+            let open = |id: &u64| listed.iter().any(|(doc, _)| doc == id);
+            self.doc_watch.checking.retain(|id, _| open(id));
+            self.doc_watch.ask.retain(|id, _| open(id));
+            // A path that names no file on disk (a test's made-up path) is not watched.
+            self.doc_watch.files = listed.iter().filter(|(_, path)| Path::new(path).is_file()).map(|(id, path)| (*id, path.into())).collect();
+            self.doc_watch.listed = listed;
+        }
+        // When the list changed, and when PhotoCraft read or wrote a file since: handing the
+        // list over is also how the watcher's thread learns of that version. Without it the
+        // thread goes on comparing with the version before, and what it finds is dropped as stale.
+        if relist || std::mem::take(&mut self.doc_watch.untold) {
+            self.doc_watch.watch.set(self.doc_watch.files.iter().cloned());
+        }
+        self.doc_watch.watch.tick();
+        // Not while a dialog or a picker may be working on a document, during a drag or a stroke,
+        // while text is edited, or while a job runs (a background save's file is PhotoCraft's own
+        // version, which the watcher learns of when the save ends); the changes wait in the watcher.
+        if self.dialog_open()
+            || self.file_dialog_open()
+            || self.ui.text_edit.is_some()
+            || crate::panels::apply_data_set_ui::previewing(self)
+            || !self.session.jobs().is_empty()
+            || ctx.input(|i| i.pointer.any_down())
+        {
+            return;
+        }
+        for change in self.doc_watch.watch.take_changes() {
+            // An older version still being compared, or waiting to be asked about, is no longer the file's.
+            self.doc_watch.ask.remove(&change.key);
+            let check = self.doc_watch.watch.check_disk(&change.key, &change.path, None);
+            self.doc_watch.checking.insert(change.key, (change, check));
+        }
+        // The comparisons that have answered; the watcher's wake runs a frame for the others.
+        let answered: Vec<(u64, bool)> = self.doc_watch.checking.iter_mut().filter_map(|(id, (_, check))| Some((*id, check.answer()?))).collect();
+        for (id, differs) in answered {
+            if let Some((change, _)) = self.doc_watch.checking.remove(&id) {
+                self.file_compared(change, differs);
+            }
+        }
+        self.ask_about_changed_file();
+    }
+
+    /// Whether `change` is still the version of its document's file: the document still uses that
+    /// file (no Save As since), and the file hasn't been written since, by another app (the
+    /// watcher reports that version next) or by a save of PhotoCraft's.
+    fn still_the_files(&self, change: &Changed<u64>) -> bool {
+        let uses = self.session.documents().iter().any(|d| d.doc.id.0 == change.key && d.path.as_deref().map(Path::new) == Some(change.path.as_path()));
+        uses && FileStamp::at(&change.path) == Some(change.stamp)
+    }
+
+    /// The comparison of a new version answered: reload its document, or ask first when it has
+    /// unsaved changes.
+    fn file_compared(&mut self, change: Changed<u64>, differs: bool) {
+        // The bytes the document was read from or saved as (a `touch`, a sync tool): no change.
+        if !differs || !self.still_the_files(&change) {
+            return;
+        }
+        let Some(st) = self.session.documents().iter().find(|d| d.doc.id.0 == change.key) else { return };
+        if st.is_dirty() {
+            self.doc_watch.ask.insert(change.key, change);
+            return;
+        }
+        self.reload_changed(st.doc.id, &change);
+    }
+
+    /// Reads `doc`'s file again, as File › Revert does: one undoable step, and the document is
+    /// unmodified after it. A file that can't be read leaves the document as it is and says why.
+    fn reload_changed(&mut self, doc: DocId, change: &Changed<u64>) {
+        if !self.still_the_files(change) {
+            return;
+        }
+        let path = change.path.to_string_lossy().into_owned();
+        let name = crate::file_open::display_name(&path);
+        match self.with_document(doc, |app| app.session.execute("file.revert", json!({})).map_err(|e| e.to_string())) {
+            Ok(_) => {
+                // This version is the document's own now (Save no longer asks about it).
+                self.remember_stamp(doc, &path);
+                self.sync_views();
+                self.ui.status = crate::i18n::fmt(tl!("Reloaded {name}: it changed on disk"), &[("name", name.as_str())]);
+                self.ui.status_error = false;
+            }
+            Err(e) => {
+                self.ui.status = crate::i18n::fmt(tl!("{name} changed on disk and can't be read: {error}"), &[("name", name.as_str()), ("error", &e)]);
+                self.ui.status_error = true;
+            }
+        }
+    }
+
+    /// The document in front has unsaved changes and its file changed: ask whether to read it
+    /// again. A document whose changes were undone meanwhile just reloads.
+    fn ask_about_changed_file(&mut self) {
+        let Some(st) = self.session.active() else { return };
+        let (doc, dirty, name) = (st.doc.id, st.is_dirty(), st.doc.name.clone());
+        let Some(change) = self.doc_watch.ask.remove(&doc.0) else { return };
+        if !self.still_the_files(&change) {
+            return;
+        }
+        if !dirty {
+            self.reload_changed(doc, &change);
+            return;
+        }
+        let message = crate::i18n::fmt(tl!("“{name}” changed on disk. Reload it?"), &[("name", name.as_str())]);
+        let prompt = StandardPrompt::custom(message)
+            .paragraph(tl!("Changes made since it was last saved will be lost."))
+            .button(PromptChoice::Proceed, tl!("Reload"))
+            .button(PromptChoice::Cancel, tl!("Cancel"))
+            .tag(ReloadAsk { doc, change: change.clone() });
+        // Another question is open: this one waits for the next frame without it.
+        if alerts::open_prompt(self, prompt).is_err() {
+            self.doc_watch.ask.insert(doc.0, change);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
