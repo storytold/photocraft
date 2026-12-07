@@ -72,12 +72,17 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         RADIAL_BLUR => radial_blur(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
-                params.push(crate::blur_pins::blur_row(kind, bounds, start));
+                let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
+                params.push(crate::blur_pins::blur_row(kind, bounds, canvas, crate::blur_pins::smart_layer_active(app), start));
             }
         }
         _ => {}
     }
-    installed_profiles(command, params);
+    // Which space a Blur Gallery filter's pins are in (Path Blur's included) is the dialog's own business, not a row
+    // the user sets.
+    if photocraft_engine::smart_cmds::is_blur_gallery(command) {
+        params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
+    }
 }
 
 /// The row `key` of `params`, mutably.
@@ -248,13 +253,13 @@ const PROFILE_DIALOGS: &[&str] = &["edit.assignProfile", "edit.convertToProfile"
 
 /// Which installed profiles a menu of `cmd` lists after its built-ins, if it lists any: every
 /// destination profile for the `profile` menus of [`PROFILE_DIALOGS`], and for Color Settings'
-/// working spaces those of that space, as Photoshop lists them (#6323). An RGB working space is a
-/// display or colour-space profile, not a scanner's or a printer's.
+/// working spaces those of that space, as Photoshop lists them (#6323). An RGB working space or
+/// the monitor profile is a display or colour-space profile, not a scanner's or a printer's.
 fn installed_filter(cmd: &str, key: &str) -> Option<fn(&InstalledProfile) -> bool> {
     use craft::cms::ProfileClass;
     match (cmd, key) {
         (c, "profile") if PROFILE_DIALOGS.contains(&c) => Some(|_| true),
-        ("edit.colorSettings", "workingRgb") => {
+        ("edit.colorSettings", "workingRgb" | "monitorProfile") => {
             Some(|i| i.color_space == ColorSpace::Rgb && matches!(i.class, ProfileClass::Display | ProfileClass::ColorSpace))
         }
         ("edit.colorSettings", "workingCmyk") => Some(|i| i.color_space == ColorSpace::Cmyk),
@@ -269,10 +274,15 @@ pub(super) fn installed_choices(cmd: &str, key: &str, installed: &[InstalledProf
     installed.iter().filter(|i| i.is_destination() && fits(i)).map(|i| (i.path.clone(), i.description.clone())).collect()
 }
 
-/// Like Photoshop, the profile menus also list the profiles installed in the system (printer and paper
-/// profiles, press conditions), by description. Assign Profile's restriction to what the document's colour
-/// mode can take (#4951) is dialogs-w24's `assign_profile_defaults`.
-fn installed_profiles(command: &str, params: &mut [Param]) {
+/// A choice id that names an installed file rather than a built-in profile id.
+fn is_installed_id(id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
+    lower.ends_with(".icc") || lower.ends_with(".icm") || id.contains('/') || id.contains('\\')
+}
+
+/// Rebuilds the installed-profile entries of `params` (listed at open). Safe to call again: the
+/// previous paths are dropped first, so a profile imported while the dialog is open appears on the next frame.
+pub(super) fn refresh_installed(command: &str, params: &mut [Param]) {
     if !params.iter().any(|p| installed_filter(command, &p.key).is_some()) {
         return;
     }
@@ -280,6 +290,7 @@ fn installed_profiles(command: &str, params: &mut [Param]) {
     for p in params.iter_mut() {
         let choices = installed_choices(command, &p.key, &installed);
         if let ParamKind::Choice { options, .. } = &mut p.kind {
+            options.retain(|(id, _)| !is_installed_id(id));
             options.extend(choices.into_iter().map(|(path, description)| (path, Label::from(description))));
         }
     }

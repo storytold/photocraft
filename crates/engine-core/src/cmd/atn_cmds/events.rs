@@ -1159,6 +1159,14 @@ pub(super) const EVENTS: &[Event] = &[
     ev!("", "smartBrushWorkspace", "Select and Mask", "select.refineEdge", SMART_BRUSH, unless has_refine_strokes),
     ev!("", "autoCutout", "Select Subject", "select.subject", &[F("sampleAllLayers", "sampleAllLayers", Kind::Bool)]),
     Event { code: "ClrR", name: "colorRange", label: "Color Range", ids: &["select.colorRange"], from: color_range_from, to: color_range_to },
+    Event {
+        code: "",
+        name: "perspectiveCrop",
+        label: "Perspective Crop",
+        ids: &[crate::perspective_crop_cmds::CMD],
+        from: super::steps_perspective_crop::from,
+        to: super::steps_perspective_crop::to,
+    },
     // Edit.
     Event {
         code: "",
