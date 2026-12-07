@@ -1,6 +1,6 @@
 //! #15159: the Frame options-bar stroke opens the full picker and offers only supported paints.
 use super::*;
-use crate::canvas::{ToolEvent, tool_event};
+use crate::canvas::{ToolEvent, testing, tool_event, tool_event_response};
 use crate::i18n::Lang;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -20,19 +20,20 @@ fn frame_stroke_picker_applies_only_to_the_next_frame() {
     let frame = selected(&app).expect("a selected frame").id;
     app.run("layer.frame.set", json!({"layer": frame.0, "stroke": {"color": [0.0, 0.0, 1.0, 1.0], "width": 6.0, "align": "inside"}})).unwrap();
     let before = app.session.active().unwrap();
-    let frame_stroke = before.doc.layer(frame).unwrap().frame.as_ref().unwrap().stroke.clone();
+    let original = before.doc.layer(frame).unwrap().frame.as_ref().unwrap();
+    let frame_stroke = original.stroke.clone();
+    let frame_bounds = original.bounds();
     let history = before.history.entries();
     app.ui.frame_tool.stroke_style.width = 2.5;
     app.ui.frame_tool.stroke_style.align = photocraft_doc::StrokeAlign::Outside;
-    let mut h =
-        Harness::builder().with_size(egui::vec2(1200.0, 720.0)).with_context_setup(|ctx| PhotocraftApp::setup_context(ctx, Default::default())).build_ui_state(
-            |ui, app| {
-                let _language = crate::i18n::language_scope(Lang::EN);
-                ui.horizontal(|ui| super::options_bar(app, ui, Tool::Frame));
-                crate::dialogs::run(app, ui);
-            },
-            app,
-        );
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1200.0, 720.0)).build_ui_state(
+        |ui, app| {
+            let _language = crate::i18n::language_scope(Lang::EN);
+            ui.horizontal(|ui| super::options_bar(app, ui, Tool::Frame));
+            crate::dialogs::run(app, ui);
+        },
+        app,
+    );
     h.run_steps(4);
 
     for confirm in [false, true] {
@@ -64,12 +65,22 @@ fn frame_stroke_picker_applies_only_to_the_next_frame() {
 
     let expected = stroke.clone();
     let app = h.state_mut();
-    crate::canvas::testing::frame(app);
-    tool_event(app, ToolEvent::Down { x: 150.0, y: 110.0, pressure: 1.0 }, modifiers);
-    tool_event(app, ToolEvent::Move { x: 195.0, y: 145.0, pressure: 1.0 }, modifiers);
-    tool_event(app, ToolEvent::Move { x: 240.0, y: 180.0, pressure: 1.0 }, modifiers);
-    tool_event(app, ToolEvent::Up { x: 240.0, y: 180.0 }, modifiers);
+    // Draw well away from the original frame and the contextual task bar below it.
+    testing::shown(app);
+    assert!(!app.dialog_open(), "the picker has closed before canvas input");
+    assert!(frame_at(app, [200.0, 150.0]).is_none(), "the drag starts clear of the original frame");
+    tool_event(app, ToolEvent::Down { x: 200.0, y: 150.0, pressure: 1.0 }, modifiers);
+    let drag = tool_event_response(app, ToolEvent::Move { x: 250.0, y: 190.0, pressure: 1.0 }, modifiers);
+    assert!(drag.readout.is_some(), "the canvas is drawing a new frame");
+    tool_event(app, ToolEvent::Move { x: 300.0, y: 230.0, pressure: 1.0 }, modifiers);
+    tool_event(app, ToolEvent::Up { x: 300.0, y: 230.0 }, modifiers);
     let next = selected(app).expect("the next frame is selected");
     assert_ne!(next.id, frame);
-    assert_eq!(next.frame.as_ref().unwrap().stroke.as_ref(), Some(&expected));
+    let next = next.frame.as_ref().unwrap();
+    assert_eq!(next.bounds(), Rect::new(200, 150, 300, 230));
+    assert_eq!(next.stroke.as_ref(), Some(&expected));
+
+    let original = app.session.active().unwrap().doc.layer(frame).unwrap().frame.as_ref().unwrap();
+    assert_eq!(original.bounds(), frame_bounds);
+    assert_eq!(original.stroke, frame_stroke);
 }
