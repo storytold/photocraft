@@ -276,6 +276,20 @@ pub fn floating(st: &DocState) -> Option<&Floating> {
     st.floating.as_ref().filter(|f| f.revision == st.revision && st.doc.selection.is_some())
 }
 
+/// The selection `st` has once its floating piece drops ([`drop_floating`]), which a command that
+/// drops it works on: the piece's outline (else the selection) at the piece's offset. Without a
+/// floating piece, the selection as it is.
+pub fn selection_after_drop(st: &DocState) -> Option<std::borrow::Cow<'_, Surface>> {
+    use std::borrow::Cow;
+    let Some(f) = floating(st) else { return st.doc.selection.as_ref().map(Cow::Borrowed) };
+    let (dx, dy) = f.offset;
+    if (dx, dy) == (0, 0) {
+        // Back where it was cut: a piece that moved away and back keeps its outline.
+        return f.parts.outline().filter(|_| f.moved).or(st.doc.selection.as_ref()).map(Cow::Borrowed);
+    }
+    f.parts.outline().or(st.doc.selection.as_ref()).map(|sel| Cow::Owned(photocraft_algo::resample::translate_surface(sel, dx, dy)))
+}
+
 /// The document as shown while a piece floats `extra` further than its offset (a drag of it in
 /// progress); `None` when nothing floats.
 pub fn displayed(st: &DocState, extra: (i32, i32)) -> Option<Document> {

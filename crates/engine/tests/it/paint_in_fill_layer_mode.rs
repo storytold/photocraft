@@ -89,6 +89,6 @@ fn gradient_edits_keep_colours_in_the_document_mode() {
     let start = pixel(&mut s, 0, 16);
     let red = painted("cmyk", 8, [1.0, 0.0, 0.0, 1.0]);
     assert!(close(start, red, 0.02), "{start:?} vs {red:?}");
-    s.execute("gradient.presets.select", json!({"preset": "Green 01"})).unwrap();
+    s.execute("gradient.presets.select", json!({"preset": "Green_01"})).unwrap();
     assert_in_mode(&s, ColorMode::Cmyk, "gradient.presets.select");
 }
