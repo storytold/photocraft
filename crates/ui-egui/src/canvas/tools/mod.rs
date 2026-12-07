@@ -549,6 +549,9 @@ fn with_rig<R>(
     let fam = family(tool);
     let scale_ruler = crate::analysis::canvas::scale_ruler_on(app, host);
     let in_gesture = ToolHost::in_gesture(ctx, host.canvas_id());
+    // The one Zoom tool keeps the press of the canvas it began on, and its pass advances that press; another
+    // canvas (an Arrange tile beside it) runs no Zoom tool until the press ends, or it would take the press's view.
+    let zoom_elsewhere = tools.gesture_on.is_some_and(|(_, on)| on != host && ToolHost::in_gesture(ctx, on.canvas_id()));
     // Tools that own state the app lends nobody are built before the scope takes the app. The Crop tool edits the active
     // document's frame, so only that document's canvas runs it (#18368); a gesture keeps it to its cancel.
     let crops_here = app.session.active_index() == Some(host.idx) || in_gesture;
@@ -643,6 +646,7 @@ fn with_rig<R>(
             }
             match fam {
                 Family::Hand => hand as &mut dyn CanvasTool,
+                Family::Zoom if zoom_elsewhere => dynamic(boxed.insert(Box::new(NoTool))),
                 Family::Zoom => zoom as &mut dyn CanvasTool,
                 Family::RotateView => rotate as &mut dyn CanvasTool,
                 Family::Crop => match crop_pass.as_mut() {
