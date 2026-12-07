@@ -86,12 +86,18 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
     let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
     let owned = panel.to_owned();
     // Brush Settings is a transient window (#17659): it shares the Brushes tab group, which is an icon, so a toggle
-    // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout.
+    // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout. A locked
+    // workspace refuses the close: in a flyout the toggle then closes only the flyout, as for any panel of icons.
     if show.is_none() && panel == TRANSIENT_PANEL && is_front(app, panel) {
-        if app.ui.flyout.as_ref() == Some(&owned) {
+        let in_flyout = app.ui.flyout.as_ref() == Some(&owned);
+        if let Err(error) = apply(app, vec![Action::close(owned)])
+            && !in_flyout
+        {
+            return Err(error);
+        }
+        if in_flyout {
             app.ui.flyout = None;
         }
-        apply(app, vec![Action::close(owned)])?;
         return Ok(false);
     }
     let show = show.unwrap_or_else(|| !is_front(app, panel));

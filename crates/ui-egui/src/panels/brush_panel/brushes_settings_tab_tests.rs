@@ -101,3 +101,50 @@ fn the_button_right_of_size_switches_to_brush_settings() {
     assert_eq!(app.ui.flyout.as_deref(), Some("brushSettings"), "the flyout switches to Brush Settings");
     assert!(is_front(app, "brushSettings") && !is_front(app, "brushes"), "Brush Settings is in front");
 }
+
+/// F5 on Brush Settings in its flyout closes the panel; a locked workspace refuses the close, so the toggle then closes
+/// only the flyout and keeps the panel in the Brushes group.
+#[test]
+fn f5_under_a_locked_workspace_closes_only_the_flyout() {
+    let mut app = app();
+    show_panel(&mut app, "brushSettings", Some(true)).unwrap();
+    assert_eq!(app.ui.flyout.as_deref(), Some("brushSettings"), "Brush Settings opens in the icon column's flyout");
+
+    app.workspaces.set.locked = true;
+    invoke(&mut app, "window.panel.brushSettings", json!({}));
+    assert_eq!(app.ui.flyout, None, "the flyout closes");
+    assert!(is_shown(&app, "brushSettings"), "the locked workspace keeps the panel");
+
+    app.workspaces.set.locked = false;
+    show_panel(&mut app, "brushSettings", Some(true)).unwrap();
+    invoke(&mut app, "window.panel.brushSettings", json!({}));
+    assert!(app.ui.flyout.is_none() && !is_shown(&app, "brushSettings"), "unlocked, F5 closes the panel");
+}
+
+/// Docked in a short group, Brush Settings keeps its New, Reset and Update buttons inside the group's room: the pane
+/// scrolls instead.
+#[test]
+fn a_short_group_keeps_the_brush_settings_buttons_in_view() {
+    use crate::app::framework::BuildApp;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    const ROOM: f32 = 260.0;
+    let app = app();
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(560.0, ROOM)).build_app(
+        |ui, app: &mut PhotocraftApp| {
+            if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                return;
+            }
+            (crate::panels::registry::entry("brushSettings").expect("the Brush Settings panel").body)(app, ui);
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    let room = h.ctx.content_rect();
+    for label in ["Create new brush from these settings", "Reset the brush to the defaults", "Update the current brush with these settings"] {
+        let button = h.get_by_label(label).rect();
+        assert!(button.width() > 0.0 && button.max.y <= room.max.y + 1.0, "{label} shows in the {ROOM}-point room: {button:?} / {room:?}");
+    }
+}
