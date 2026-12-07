@@ -160,7 +160,24 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(|id| st.doc.layer(id))
         .and_then(|l| l.surface())
         .map_or(doc_bounds, |surf| surf.content_bounds().union(&doc_bounds));
-    let area = sel.as_ref().map_or(whole, |m| m.content_bounds().intersect(&doc_bounds));
+    // With no selection a layer inside an artboard is filled over the board only, as in the
+    // reference application (#17467); masks and channels keep the whole canvas. So does a layer
+    // whose pixels reach past its board, a case not measured there (an empty layer is inside).
+    let board = id
+        .filter(|_| !crate::commands::is_mask_target(p))
+        .and_then(|id| {
+            let pixels = st.doc.layer(id)?.surface().map_or(Rect::EMPTY, |sf| sf.content_bounds());
+            let board = st.doc.artboard_of(id)?;
+            let rect = st.doc.layer(board)?.artboard()?.rect;
+            // Overlapping top-level boards, and a board inside the layer's board (a PSD can hold
+            // one), are not measured either: they keep the whole canvas.
+            let overlaps = st.doc.layers.iter().any(|l| l.id != board && l.artboard().is_some_and(|a| !a.rect.intersect(&rect).is_empty()));
+            let path = st.doc.path_of(id)?;
+            let nested = (2..path.len()).any(|n| path.get(..n).and_then(|p| st.doc.layer_at(p)).is_some_and(|l| l.artboard().is_some()));
+            (rect.contains_rect(&pixels) && !overlaps && !nested).then_some(rect)
+        })
+        .map_or(whole, |r| r.intersect(&whole));
+    let area = sel.as_ref().map_or(board, |m| m.content_bounds().intersect(&doc_bounds));
     let mut out = json!({ "contents": contents });
     let restore = contents == "history";
     // The History source document, kept for the fill: its surface is read a tile at a time.
@@ -578,6 +595,9 @@ mod duotone_grey_value_tests;
 #[cfg(test)]
 #[path = "../fill_quick_mask_mode_gray_tests.rs"]
 mod fill_quick_mask_mode_gray_tests;
+
+#[cfg(test)]
+mod artboard_area_tests;
 
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
