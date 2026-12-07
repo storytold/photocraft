@@ -893,14 +893,20 @@ pub(crate) fn rename_last_used(st: &mut DocState, from: &str, to: &str) {
 }
 
 /// Before Delete Path: the history state it starts from and the symmetry in force, when the path
-/// being deleted is the one path symmetry mirrors across. Deleting it leaves symmetry off (#17384).
+/// being deleted (`path`: "work", or the saved path's name) is the one painting symmetry is taken
+/// from. Deleting it leaves symmetry off (#17384).
+///
+/// A path symmetry names the layer's own path "layer", so a saved path called "layer" is never the
+/// source of one; only a straight symmetry bound to it by name is (#21546).
 pub(crate) fn symmetry_before_path_delete(s: &Session, path: &str) -> Option<(u64, PaintingSymmetry)> {
     let st = s.active()?;
     let symmetry = st.symmetry.clone()?;
+    let can_source_axis = path != "layer";
+    let taken_from = |p: &NamedPath| p.name == path && is_symmetry_of(Some(&symmetry), p) && (can_source_axis || symmetry.bound_path().is_some());
     // A type's path is the symmetry too while it is the active one, though strokes mirror across
     // its whole axes rather than the path (#17376).
-    let active_path = st.doc.paths.iter().any(|p| p.name == path && is_symmetry_of(Some(&symmetry), p));
-    if symmetry.path_source() != Some(path) && !active_path {
+    let active_path = st.doc.paths.iter().any(taken_from);
+    if !(can_source_axis && symmetry.path_source() == Some(path)) && !active_path {
         return None;
     }
     Some((st.history.row_id(st.history.past_len())?, symmetry))

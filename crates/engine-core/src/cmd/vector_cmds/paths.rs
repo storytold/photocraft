@@ -33,11 +33,6 @@ fn resolve_saved_path(s: &Session, n: &str) -> Result<Path> {
     d.doc.paths.iter().find(|p| p.name == n).map(|p| p.path.clone()).ok_or_else(|| EngineError::Other(format!("no path named \"{n}\"")))
 }
 
-/// The key painting symmetry keeps for the saved path `name`, which cannot be "layer": that is the layer's path.
-fn saved_source_key(name: &str) -> String {
-    if name == "layer" { "saved path \"layer\"".into() } else { name.to_owned() }
-}
-
 /// The path a command targets: `"work"`/absent → the work path (falling back to the active
 /// layer's shape path or vector mask when there is none), `"layer"` → the active layer's,
 /// otherwise a saved path by name.
@@ -182,8 +177,8 @@ pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
     // Deleting the path that painting symmetry mirrors across leaves symmetry off (#17384). The
     // work path answers to "work", "" and "Work Path", while symmetry stores it as "work".
     let deleted = name.as_deref().unwrap_or("work");
-    let source = if is_work(Some(deleted)) { "work".to_owned() } else { saved_source_key(deleted) };
-    let symmetry = crate::symmetry_cmds::symmetry_before_path_delete(s, &source);
+    let source = if is_work(Some(deleted)) { "work" } else { deleted };
+    let symmetry = crate::symmetry_cmds::symmetry_before_path_delete(s, source);
     s.edit("Delete Path", |doc, _| {
         if is_work(name.as_deref()) {
             return doc.work_path.take().map(|_| ()).ok_or_else(|| EngineError::Other("no work path".into()));
