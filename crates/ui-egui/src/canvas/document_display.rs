@@ -696,8 +696,9 @@ fn canvas_controls(
         RotateView::new("Rotate View", Bind::bound(&mut rotation), shown.flip_x).show_at(ui, RotateView::compass_rect(ui, rect));
         shown.rotation = rotation;
     }
-    // One contextual task bar per window: the active document's tile carries it, not the tile drawn last.
-    if app.session.active_index() == Some(host.idx) {
+    // One contextual task bar per window: the active document's tile carries it, not the tile drawn last, and of two
+    // views of that document only the front one's (#16893).
+    if app.session.active_index() == Some(host.idx) && super::document_windows::front_key(app, host.idx).is_some_and(|front| front.view == host.view) {
         let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);
         if primary {
             drawn |= crate::transform_task_bar::show(app, ui, bar_area);

@@ -336,3 +336,15 @@ fn new_window_from_a_floating_window_of_tabs_floats_and_new_documents_join_it() 
     assert_eq!(app.ui.document_windows.floating[1].0.documents, [second, ViewKey::first(c)], "C joins the second view's window");
     assert!(app.ui.document_windows.docked.iter().all(|group| group.documents.is_empty()) || app.ui.document_windows.docked.is_empty());
 }
+
+/// Tiled, the two views of the active document are two panes; only the front view's pane carries the contextual task
+/// bar, as only the active tile does.
+#[test]
+fn only_the_front_views_pane_shows_the_contextual_task_bar() {
+    let mut h = six_documents();
+    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    invoke(&mut h, "window.arrange.tile", json!({})).unwrap();
+    h.run_steps(3);
+    let bars = h.query_all_by_label("Remove background").count();
+    assert_eq!(bars, 1, "one task bar for the two W1 panes");
+}
