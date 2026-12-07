@@ -1006,25 +1006,43 @@ fn history_brush_small_dab_ceiling(b: &BrushSettings, s: &StepInput, diameter: f
     }
 }
 
-/// Apply Brush Pose to an input point.
+/// Apply Brush Pose to an input point. A point without pen data (a mouse: no pressure, and no
+/// tilt or rotation reading) takes the pose's pressure, tilt and rotation; a pen keeps its own,
+/// including a 0° rotation it does not sense, unless the matching Override box is on (#17628).
 pub fn apply_pose(b: &BrushSettings, mut p: StrokePoint) -> StrokePoint {
     let pose = &b.pose;
     if pose.enabled {
-        if pose.override_tilt_x {
+        let no_pen = !p.pressure_present;
+        let no_tilt = no_pen && p.tilt_x == 0.0 && p.tilt_y == 0.0;
+        if pose.override_tilt_x || no_tilt {
             p.tilt_x = pose.tilt_x;
         }
-        if pose.override_tilt_y {
+        if pose.override_tilt_y || no_tilt {
             p.tilt_y = pose.tilt_y;
         }
-        if pose.override_rotation {
+        if pose.override_rotation || (no_pen && p.rotation == 0.0) {
             p.rotation = pose.rotation;
         }
-        if pose.override_pressure || !p.pressure_present {
+        if pose.override_pressure || no_pen {
             p.pressure = pose.pressure;
             p.pressure_present = true;
         }
     }
     p
+}
+
+/// The pose's pressure, tilt and rotation for a point without pen data, before it is interpolated
+/// with pen points; the Override boxes are left to [`apply_pose`].
+pub fn resolve_no_pen(b: &BrushSettings, p: StrokePoint) -> StrokePoint {
+    let posed = apply_pose(b, p);
+    StrokePoint {
+        pressure: posed.pressure,
+        pressure_present: posed.pressure_present,
+        tilt_x: posed.tilt_x,
+        tilt_y: posed.tilt_y,
+        rotation: posed.rotation,
+        ..p
+    }
 }
 
 /// Incremental dab generation for a whole brush (primary and optional dual dabs).
@@ -1102,13 +1120,13 @@ impl DabGenerator {
         let mut sm = std::mem::take(&mut self.scratch);
         sm.clear();
         for p in pts {
-            // Resolve each endpoint before smoothing interpolates mouse and pen pressures.
-            // Keep overrides and the unmeasured tilt/rotation behavior after smoothing as before.
+            // Resolve each endpoint without pen data before smoothing interpolates it with pen
+            // points: its pressure, tilt and rotation come from the pose, also with Pressure
+            // Override on (the smoothed points count as pen points). Overrides still apply after
+            // smoothing.
             let mut p = *p;
-            if !self.builder.brush.pose.override_pressure && !p.pressure_present {
-                let posed = apply_pose(&self.builder.brush, p);
-                p.pressure = posed.pressure;
-                p.pressure_present = posed.pressure_present;
+            if !p.pressure_present {
+                p = resolve_no_pen(&self.builder.brush, p);
             }
             self.smoother.push(p, &mut sm);
         }
