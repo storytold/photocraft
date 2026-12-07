@@ -133,9 +133,13 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
     // Legacy Brightness/Contrast pivots at the mean luma of the pixels it adjusts: a downscaled proxy
     // would measure box-averaged pixels, so it previews at full size too (#14346).
-    let mean_pivot = st
-        .active_layer
-        .is_some_and(|l| crate::dialogs::adjust_preview::pivots_at_mean_luma(&st.doc, l, cmd.strip_prefix("image.adjustments.").unwrap_or(""), &params));
+    // Only when the command edits the active layer's pixels: a mask, channel or Quick Mask target
+    // keeps the fixed pivot. The command has no other layer parameter to respect.
+    let kind = cmd.strip_prefix("image.adjustments.").unwrap_or("");
+    let mean_pivot = st.active_layer.is_some_and(|l| {
+        !crate::dialogs::adjust_preview::targets_channel(app, idx, kind, &params)
+            && crate::dialogs::adjust_preview::pivots_at_mean_luma(&st.doc, l, kind, &params)
+    });
     let k = if cmd == FADE || mean_pivot { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,

@@ -617,3 +617,15 @@ fn legacy_pivot_is_exact_across_tiles_when_the_mean_is_a_half() {
         assert_eq!(legacy_contrast_pivot(&s, &adj, None, ColorMode::Rgb), Some(reference));
     }
 }
+
+#[test]
+fn legacy_pivot_counts_a_faint_selection_edge() {
+    // A selection at 0.1% coverage still adjusts the pixel, so it still gives the pivot.
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(0, 0, 10, 10), &[1.0, 1.0, 1.0, 1.0]);
+    // A 16-bit selection holds coverage finer than 1/255 (an 8-bit one rounds it to 0 itself).
+    let mut sel = Surface::new(PixelFormat { mode: ColorMode::Grayscale, sample: SampleType::U16, alpha: false });
+    sel.fill_rect(Rect::new(0, 0, 10, 10), &[0.001]);
+    let pivot = legacy_contrast_pivot(&s, &legacy_bc(-100.0), Some(&sel), ColorMode::Rgb);
+    assert_eq!(pivot, Some(1.0));
+}

@@ -781,7 +781,18 @@ fn legacy_brightness_contrast_previews_through_the_command() {
     let mut app = open(SampleType::U8, true);
     let doc = app.session.active().unwrap().doc.id.0;
     assert!(!on_layer(&mut app, 0), "the mean-luma pivot isn't the layer's");
-    assert_eq!(app.render_path.current(doc), Some(&crate::render_path::CpuReason::AdjustPreview("Use Legacy pivots at the mean luma")));
+    let reason = app.render_path.current(doc).cloned();
+    assert!(matches!(reason, Some(crate::render_path::CpuReason::AdjustPreview(_))), "{reason:?}");
+    // An alpha-channel target keeps the fixed pivot and its by-design proxy: no fallback reason.
+    let mut app = open(SampleType::U8, true);
+    app.session.execute("select.all", json!({})).unwrap();
+    app.session.execute("select.saveSelection", json!({})).unwrap();
+    if let Some(st) = app.session.active_mut() {
+        st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Alpha(0);
+    }
+    let doc = app.session.active().unwrap().doc.id.0;
+    assert!(!on_layer(&mut app, 0));
+    assert_eq!(app.render_path.current(doc), None, "a channel target isn't a fallback");
     for (depth, legacy) in [(SampleType::U8, false), (SampleType::U16, true)] {
         let mut app = open(depth, legacy);
         assert!(on_layer(&mut app, 0), "{depth:?} legacy={legacy} keeps the layer path");

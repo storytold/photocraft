@@ -132,37 +132,46 @@ pub fn legacy_contrast_pivot(s: &Surface, adj: &Adjustment, selection: Option<&S
         tile_rects(r).filter(|t| !t.is_empty()).collect()
     };
     let n = fmt.channels();
-    // Each pixel counts by its alpha times its selection coverage, both in whole 0..=255 steps,
-    // so a feathered or faint edge weighs what it is. Everything is summed as exact integers: the
-    // parallel reduce then gives the same pivot on every run, whatever order the tiles finish in.
+    // Each pixel counts by its alpha (0..=255 steps) times its selection coverage (0..=65535
+    // steps, so a faint feather still counts). Everything is summed as exact integers (u128, which
+    // no image can overflow): the parallel reduce then gives the same pivot on every run, whatever
+    // order the tiles finish in.
     let (sum, count) = rects
         .into_par_iter()
         .map(|tr| {
             let w = tr.width() as usize;
             let raw = s.read_region(tr);
             let mut coverage = vec![1.0f32; w];
-            let (mut sum, mut count) = (0u64, 0u64);
+            let (mut sum, mut count) = (0u128, 0u128);
             for (j, row) in raw.chunks_exact(w.max(1) * n).enumerate() {
                 if let Some(sel) = selection {
                     sel.sample_row_strided(tr.y0.saturating_add(j as i32), tr.x0, 1, 0, &mut coverage);
                 }
                 for (px, &k) in row.chunks_exact(n).zip(&coverage) {
                     let c = to_rgba(&fmt, px);
-                    let step = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u64;
-                    let weight = step(k) * step(c[3]);
+                    let step = |v: f32, max: f32| (v.clamp(0.0, 1.0) * max).round() as u128;
+                    let weight = step(k, 65535.0) * step(c[3], 255.0);
                     if weight > 0 {
-                        sum += weight * (30 * step(c[0]) + 59 * step(c[1]) + 11 * step(c[2]));
+                        sum += weight * (30 * step(c[0], 255.0) + 59 * step(c[1], 255.0) + 11 * step(c[2], 255.0));
                         count += weight;
                     }
                 }
             }
             photocraft_raster::scratch::give(raw);
-            (sum, count)
+            Some((sum, count))
         })
-        .reduce(|| (0, 0), |a, b| (a.0.saturating_add(b.0), a.1.saturating_add(b.1)));
+        .reduce(
+            || Some((0u128, 0u128)),
+            |a, b| {
+                let (a, b) = (a?, b?);
+                Some((a.0.checked_add(b.0)?, a.1.checked_add(b.1)?))
+            },
+        )?;
     // The mean in whole levels, a half rounding up: one integer division, no float sum.
-    let d = count.checked_mul(100)?;
-    (d > 0).then(|| ((sum.saturating_mul(2) + d) / d.saturating_mul(2)).min(255) as f32 / 255.0)
+    // Checked throughout: an overflow (not reachable by any real image) gives no pivot.
+    let d = count.checked_mul(100).filter(|d| *d > 0)?;
+    let level = sum.checked_mul(2)?.checked_add(d)? / d.checked_mul(2)?;
+    Some(level.min(255) as f32 / 255.0)
 }
 
 /// [`adjust_surface`] with legacy Brightness/Contrast's contrast about `pivot` (see

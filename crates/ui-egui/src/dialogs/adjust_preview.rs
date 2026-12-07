@@ -287,8 +287,9 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
     // preview.
     // Legacy Brightness/Contrast on 8-bit RGB pivots at the mean luma of the pixels (#14346), which
     // the layer's fixed pivot can't draw: it keeps the proxy too.
-    let mean_pivot = pivots_at_mean_luma(&st.doc, target, &kind, &params);
-    let channel_target = targets_channel(app, idx, &kind, &params) || mean_pivot;
+    let edits_channel = targets_channel(app, idx, &kind, &params);
+    let mean_pivot = !edits_channel && pivots_at_mean_luma(&st.doc, target, &kind, &params);
+    let channel_target = edits_channel || mean_pivot;
     let session = PreviewSession::new(doc_id.0, revision, target.0).and(u64::from(channel_target));
     let h = settings_hash(&[kind.as_bytes(), params.to_string().as_bytes(), &[u8::from(preview)]]);
     if let Some(p) = &app.adjust_preview
