@@ -87,11 +87,39 @@ fn os_version() -> Option<String> {
     os_release_name(&release)
 }
 
-/// `PRETTY_NAME` from an os-release file ("Ubuntu 24.04.1 LTS"), quotes removed.
+/// `PRETTY_NAME` from an os-release file ("Ubuntu 24.04.1 LTS"), unquoted. os-release(5) uses shell
+/// quoting: inside double quotes a backslash escapes `"`, `\`, `$` and `` ` ``; inside single quotes
+/// everything is literal.
 #[cfg(any(target_os = "linux", test))]
 fn os_release_name(release: &str) -> Option<String> {
     let value = release.lines().find_map(|l| l.strip_prefix("PRETTY_NAME="))?.trim();
-    Some(value.trim_matches(|c| c == '"' || c == '\'').to_string()).filter(|s| !s.is_empty())
+    let name = if let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+        unescape_double_quoted(inner)
+    } else if let Some(inner) = value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
+        inner.to_string()
+    } else {
+        value.to_string()
+    };
+    Some(name).filter(|s| !s.is_empty())
+}
+
+/// Shell double-quote unescaping: `\"`, `\\`, `\$` and `` \` `` lose their backslash; any other
+/// backslash stays.
+#[cfg(any(target_os = "linux", test))]
+fn unescape_double_quoted(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\'
+            && let Some(&next) = chars.peek().filter(|n| matches!(n, '"' | '\\' | '$' | '`'))
+        {
+            out.push(next);
+            chars.next();
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(target_os = "linux")]
@@ -264,6 +292,20 @@ mod tests {
         assert_eq!(os_release_name("PRETTY_NAME='Arch Linux'").as_deref(), Some("Arch Linux"));
         assert_eq!(os_release_name("PRETTY_NAME=\"\"\n"), None);
         assert_eq!(os_release_name("NAME=Debian\n"), None);
+        assert_eq!(os_release_name("PRETTY_NAME=Fedora\n").as_deref(), Some("Fedora"), "unquoted");
+    }
+
+    /// os-release(5) escapes in double quotes: `\"`, `\\`, `\$`, `` \` ``. Single quotes are literal.
+    #[test]
+    fn os_release_pretty_name_decodes_escapes() {
+        let quoted = r#"PRETTY_NAME="Example \"Studio\" Linux""#;
+        assert_eq!(os_release_name(quoted).as_deref(), Some(r#"Example "Studio" Linux"#));
+        let all = r#"PRETTY_NAME="a\\b \$HOME \`x\` c\d""#;
+        assert_eq!(os_release_name(all).as_deref(), Some(r"a\b $HOME `x` c\d"), "other backslashes stay");
+        assert_eq!(os_release_name(r#"PRETTY_NAME="trailing\""#).as_deref(), Some(r"trailing\"));
+        let single = r"PRETTY_NAME='It\'s raw \$'";
+        assert_eq!(os_release_name(single).as_deref(), Some(r"It\'s raw \$"), "single quotes are literal");
+        assert_eq!(os_release_name("PRETTY_NAME=\"No escapes\"").as_deref(), Some("No escapes"));
     }
 
     #[test]

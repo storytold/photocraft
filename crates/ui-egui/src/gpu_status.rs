@@ -266,7 +266,8 @@ pub fn system_info_ui(app: &PhotocraftApp) -> Vec<String> {
 /// processor, memory, the performance preferences, then the graphics state (adapter, driver and
 /// the card's own memory together) and the monitors. The first line is the dialog's summary.
 pub(crate) fn report(app: &PhotocraftApp, machine: &crate::system_info::Machine) -> Vec<String> {
-    let line = |template: &str, value: &str| crate::i18n::fmt(tl!(template), &[("value", value)]);
+    // Each label is a literal `tl!` so `cargo xtask i18n-report` sees it; this only fills it in.
+    let line = |template: &str, value: &str| crate::i18n::fmt(template, &[("value", value)]);
     let mb = |bytes: u64| (bytes >> 20).to_string();
     let perf = &app.session.prefs().performance;
     let arch = match &machine.cpu {
@@ -274,23 +275,23 @@ pub(crate) fn report(app: &PhotocraftApp, machine: &crate::system_info::Machine)
         None => std::env::consts::ARCH.to_string(),
     };
     let mut v = vec![
-        line("PhotoCraft version: {value}", &photocraft_engine::build_info::long_version()),
-        line("Operating system: {value}", machine.os.as_deref().unwrap_or(std::env::consts::OS)),
-        line("System architecture: {value}", &arch),
+        line(tl!("PhotoCraft version: {value}"), &photocraft_engine::build_info::long_version()),
+        line(tl!("Operating system: {value}"), machine.os.as_deref().unwrap_or(std::env::consts::OS)),
+        line(tl!("System architecture: {value}"), &arch),
     ];
     if let Some(n) = machine.threads {
-        v.push(line("Logical processor count: {value}", &n.to_string()));
+        v.push(line(tl!("Logical processor count: {value}"), &n.to_string()));
     }
     if let Some(bytes) = machine.installed_memory {
-        v.push(line("Built-in memory: {value} MB", &mb(bytes)));
+        v.push(line(tl!("Built-in memory: {value} MB"), &mb(bytes)));
     }
-    v.push(line("Memory available to PhotoCraft: {value} MB", &perf.memory_usage_mb.to_string()));
+    v.push(line(tl!("Memory available to PhotoCraft: {value} MB"), &perf.memory_usage_mb.to_string()));
     if let Some(bytes) = machine.process_memory {
-        v.push(line("Memory used by PhotoCraft: {value} MB", &mb(bytes)));
+        v.push(line(tl!("Memory used by PhotoCraft: {value} MB"), &mb(bytes)));
     }
-    v.push(line("History states: {value}", &perf.history_states.to_string()));
-    v.push(line("Cache levels: {value}", &perf.cache_levels.to_string()));
-    v.push(line("Cache tile size: {value} px", &perf.cache_tile_size.to_string()));
+    v.push(line(tl!("History states: {value}"), &perf.history_states.to_string()));
+    v.push(line(tl!("Cache levels: {value}"), &perf.cache_levels.to_string()));
+    v.push(line(tl!("Cache tile size: {value} px"), &perf.cache_tile_size.to_string()));
     v.extend(app.perf.gpu_info.lines());
     v.extend(crate::monitor_status::summary_lines(app));
     v
