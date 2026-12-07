@@ -322,14 +322,16 @@ fn endpoint_eyedroppers_fall_back_when_serialization_collapses_curve_points() {
         let parsed = from_params("curves", &to_params(&resolved), None, ColorMode::Rgb).unwrap();
         let (master, channels) = curves_parts(&parsed);
         for curve in std::iter::once(master).chain(channels.iter().map(Vec::as_slice)) {
-            assert_eq!(curve.len(), 5, "collapsed points use the deterministic fallback: {curve:?}");
-            for (point, input) in curve.iter().zip([0.0, 64.0, 128.0, 192.0, 255.0]) {
-                assert!((point.input * 255.0 - input).abs() < 1e-3, "existing point position was retained: {curve:?}");
+            for input in [0.0, 64.0, 128.0, 192.0, 255.0] {
+                assert!(curve.iter().any(|point| (point.input * 255.0 - input).abs() < 1e-3), "existing point position was retained: {curve:?}");
             }
         }
         for curve in channels {
-            let plateau: Vec<_> = if black { curve.iter().rev().take(2).collect() } else { curve.iter().take(2).collect() };
-            assert!(plateau.into_iter().all(|point| (point.output - target).abs() < 1e-6), "{curve:?}");
+            // The selected end is flat at the target up to the sample; the other end keeps its output.
+            let selected: Vec<_> = curve.iter().filter(|p| if black { p.input <= sample } else { p.input >= sample }).collect();
+            assert!(selected.len() >= 2 && selected.iter().all(|point| (point.output - target).abs() < 1e-6), "{curve:?}");
+            let far = if black { curve.last() } else { curve.first() }.unwrap();
+            assert!((far.output - (1.0 - target)).abs() < 1e-6, "the other end is kept: {curve:?}");
         }
         let output = tone_output(&parsed, [sample; 3]);
         assert!(output.iter().all(|value| (*value - target).abs() < 0.01), "{picker:?}: {output:?}");

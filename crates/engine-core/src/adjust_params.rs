@@ -782,7 +782,7 @@ fn curve_round_trip_keeps_anchor(points: &[CurvePoint], input: f32, output: f32)
 
 /// Moves the black (or white) endpoint of `points` to input `sample` with output `target` (0 or 1
 /// for the default targets), scaling the other points' inputs along.
-fn move_curve_endpoint(points: &mut [CurvePoint], sample: f32, black: bool, target: f32) {
+fn move_curve_endpoint(points: &mut Vec<CurvePoint>, sample: f32, black: bool, target: f32) {
     let sample = sample.clamp(0.0, 1.0);
     let target = target.clamp(0.0, 1.0);
     let mut candidate = points.to_vec();
@@ -813,19 +813,16 @@ fn move_curve_endpoint(points: &mut [CurvePoint], sample: f32, black: bool, targ
         return;
     }
 
-    // If scaling collapses any points, keep the user's point positions and edits, and make the
-    // two points nearest the selected endpoint a target plateau. Near an endpoint sample, those
-    // two points bracket the sample; the plateau is representable and leaves the rest of the
-    // curve intact.
-    if black {
-        for point in points.iter_mut().rev().take(2) {
-            point.output = target;
-        }
-    } else {
-        for point in points.iter_mut().take(2) {
+    // If scaling collapses any points, keep the user's point positions: the selected end (the
+    // points before a black sample, after a white one) goes flat at the target, and the sample
+    // is anchored at the target, so the sample maps to the target and the other end keeps its
+    // output.
+    for point in points.iter_mut() {
+        if (black && point.input < sample) || (!black && point.input > sample) {
             point.output = target;
         }
     }
+    anchor_curve(points, sample, target);
 }
 
 fn anchor_curve(points: &mut Vec<CurvePoint>, input: f32, output: f32) {
@@ -933,13 +930,17 @@ fn set_levels_input(c: &mut LevelsChannel, sample: f32, black: bool) {
 
 /// Sets the midtone gamma of `c` so `sample` maps to `target` (both 0..1). Bisection over the
 /// gamma range on the compositor's own Levels curve (monotone in gamma), so the shadow toe is
-/// accounted for. A sample at or outside the input range, or a target outside the output range,
-/// can't be reached by gamma and leaves `c` unchanged.
+/// accounted for. A target at or past an output end gets the gamma that comes nearest to it (the
+/// end of the gamma range). A sample at or outside the input range can't be moved by gamma and
+/// leaves `c` unchanged.
 fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
     let u = (sample - c.in_black) / (c.in_white - c.in_black).max(1e-6);
     let span = c.out_white - c.out_black;
-    let t = (target - c.out_black) / span;
-    if !(u > 0.0 && u < 1.0) || span.abs() < 1e-6 || !(t > 0.0 && t < 1.0) {
+    if !(u > 0.0 && u < 1.0) || span.abs() < 1e-6 {
+        return;
+    }
+    let t = ((target - c.out_black) / span).clamp(0.0, 1.0);
+    if !t.is_finite() {
         return;
     }
     let reached = |gamma: f32| {
@@ -968,12 +969,11 @@ pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3
     levels_eyedropper_to(base, picker, sample, picker.default_target(), mode)
 }
 
-/// Sets the output black (or white) of `c` to `target` when it isn't the picker's default (0 or
-/// 1), so the sample at the input end maps to the target. With the default target the output
-/// levels are left as they were.
-fn set_levels_output(c: &mut LevelsChannel, target: f32, black: bool) {
-    let default = if black { 0.0 } else { 1.0 };
-    if target != default {
+/// Sets the output black (or white) of `c` to `target` when the picker's whole target colour isn't
+/// its default (black or white), so the sample at the input end maps to the target. With the
+/// default target the output levels are left as they were.
+fn set_levels_output(c: &mut LevelsChannel, target: f32, black: bool, default_target: bool) {
+    if !default_target {
         if black {
             c.out_black = target;
         } else {
@@ -1001,14 +1001,15 @@ pub fn levels_eyedropper_to(base: &Value, picker: CurvesEyedropper, sample: [f32
     let black = picker == CurvesEyedropper::Black;
     if mode == ColorMode::Grayscale {
         set_levels_input(master, gray_of(sample), black);
-        set_levels_output(master, gray_of(target), black);
+        set_levels_output(master, gray_of(target), black, target == picker.default_target());
         return Ok(adjustment);
     }
     match picker {
         CurvesEyedropper::Black | CurvesEyedropper::White => {
+            let default_target = target == picker.default_target();
             for ((c, v), t) in per_channel.iter_mut().zip(sample).zip(target) {
                 set_levels_input(c, v, black);
-                set_levels_output(c, t, black);
+                set_levels_output(c, t, black, default_target);
             }
         }
         CurvesEyedropper::NeutralGray => {
@@ -1072,11 +1073,16 @@ pub fn curves_eyedropper_to(base: &Value, picker: CurvesEyedropper, sample: [f32
     match picker {
         CurvesEyedropper::Black | CurvesEyedropper::White => {
             let black = picker == CurvesEyedropper::Black;
-            for ((curve, value), level) in per_channel.iter_mut().zip(sample).zip(target) {
-                move_curve_endpoint(curve, value, black, level);
-            }
             if let Some(endpoint) = if black { master.first_mut() } else { master.last_mut() } {
                 endpoint.output = if black { 0.0 } else { 1.0 };
+            }
+            // The composite curve runs after the channel curves: a non-default target ends each
+            // channel curve at the level the composite maps to the target. The default target
+            // keeps the channel endpoint at black or white, as the composite's own endpoint.
+            let default_target = target == picker.default_target();
+            for ((curve, value), level) in per_channel.iter_mut().zip(sample).zip(target) {
+                let level = if default_target { level } else { inverse_master_target(master, level) };
+                move_curve_endpoint(curve, value, black, level);
             }
         }
         CurvesEyedropper::NeutralGray => {

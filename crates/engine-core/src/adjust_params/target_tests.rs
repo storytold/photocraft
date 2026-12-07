@@ -185,3 +185,80 @@ fn grayscale_pickers_map_to_the_targets_gray_level() {
         assert!((got[0] - 64.0 / 255.0).abs() < 1.5 / 255.0, "{kind}: {got:?}");
     }
 }
+
+/// The curve's output at `input` (0..1), as the compositor reads it.
+fn curve_at(points: &[CurvePoint], input: f32) -> f32 {
+    let lut = photocraft_compose::adjust::curve_lut(points);
+    let last = lut.len().saturating_sub(1);
+    lut.get((input * last as f32).round() as usize).copied().unwrap_or(f32::NAN)
+}
+
+fn levels_points(points: &[[f32; 2]]) -> Vec<CurvePoint> {
+    points.iter().map(|[i, o]| CurvePoint { input: i / 255.0, output: o / 255.0 }).collect()
+}
+
+/// When scaling the curve toward the sample would collapse points, the fallback flattens the
+/// selected end (black: the start, white: the end) up to the sample, so the sample maps to the
+/// target and the other end keeps its output.
+#[test]
+fn curve_endpoint_fallback_flattens_the_selected_end() {
+    // Black: scaling packs 254 and 255 within half a level of each other.
+    let mut black = levels_points(&[[0.0, 0.0], [254.0, 250.0], [255.0, 255.0]]);
+    move_curve_endpoint(&mut black, 0.9, true, 0.2);
+    assert!((curve_at(&black, 0.9) - 0.2).abs() < 2.0 / 255.0, "sample: {black:?}");
+    assert!((curve_at(&black, 0.0) - 0.2).abs() < 2.0 / 255.0, "black end: {black:?}");
+    assert!((curve_at(&black, 1.0) - 1.0).abs() < 1e-6, "white end kept: {black:?}");
+
+    // White: scaling packs 0 and 1 within half a level of each other.
+    let mut white = levels_points(&[[0.0, 0.0], [1.0, 5.0], [255.0, 255.0]]);
+    move_curve_endpoint(&mut white, 0.1, false, 0.8);
+    assert!((curve_at(&white, 0.1) - 0.8).abs() < 2.0 / 255.0, "sample: {white:?}");
+    assert!((curve_at(&white, 1.0) - 0.8).abs() < 2.0 / 255.0, "white end: {white:?}");
+    assert!(curve_at(&white, 0.0).abs() < 1e-6, "black end kept: {white:?}");
+}
+
+/// Set Black/White Point in Curves map the sample to a non-default target through an edited
+/// composite curve, which runs after the channel curves.
+#[test]
+fn curves_black_and_white_points_reach_the_target_through_the_master_curve() {
+    for (point, fill, target) in [("white", [0.6, 0.6, 0.6], "#808080"), ("black", [0.3, 0.3, 0.3], "#404040")] {
+        let mut s = filled(16, fill);
+        s.execute(
+            "image.adjustments.curves",
+            json!({"points": [[0, 0], [128, 64], [255, 255]], "eyedropper": {"point": point, "at": [2, 2], "target": target}}),
+        )
+        .unwrap();
+        let got = pixel(&mut s);
+        assert!(close(got, rgb(target), 2.0 / 255.0), "{point}: {got:?}, want {target}");
+    }
+}
+
+/// Set Gray Point in Levels moves a channel as far as the midtone gamma reaches when the target's
+/// cast asks for an output at or past the channel's output end.
+#[test]
+fn levels_gray_point_goes_as_far_as_gamma_reaches() {
+    let Adjustment::Levels { per_channel, .. } =
+        levels_eyedropper_to(&json!({}), CurvesEyedropper::NeutralGray, [0.5; 3], [1.0, 0.0, 0.0], ColorMode::Rgb).unwrap()
+    else {
+        panic!()
+    };
+    let red = photocraft_compose::adjust::levels(&per_channel[0], 0.5);
+    assert!(red > 0.9, "red pushed toward white: {red} (gamma {})", per_channel[0].gamma);
+}
+
+/// A non-default Levels black/white target sets every channel's output level, also a channel whose
+/// component equals the default.
+#[test]
+fn levels_non_default_target_sets_every_channel() {
+    let base = json!({"red": {"outWhite": 240}, "blue": {"outBlack": 20}});
+    let Adjustment::Levels { per_channel, .. } = levels_eyedropper_to(&base, CurvesEyedropper::White, [0.6, 0.5, 0.4], rgb("#ffe0c8"), ColorMode::Rgb).unwrap()
+    else {
+        panic!()
+    };
+    assert!((per_channel[0].out_white - 1.0).abs() < 1e-6, "red: {}", per_channel[0].out_white);
+    let Adjustment::Levels { per_channel, .. } = levels_eyedropper_to(&base, CurvesEyedropper::Black, [0.3, 0.2, 0.1], rgb("#302000"), ColorMode::Rgb).unwrap()
+    else {
+        panic!()
+    };
+    assert!(per_channel[2].out_black.abs() < 1e-6, "blue: {}", per_channel[2].out_black);
+}
