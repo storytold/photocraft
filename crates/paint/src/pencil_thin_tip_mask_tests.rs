@@ -1,7 +1,9 @@
 //! #17759: a rotated Pencil tip squashed thinner than three pixels. The reference keeps the tip's
 //! short axis at least 3 px across (its long axis stays the tip's size), so roundness 25 % at
 //! angle 30 and a 5 px tip at angle 45 / roundness 50 % paint the masks below, not a thin
-//! diagonal line. Tips whose short axis is already 3 px or more paint what they did before.
+//! diagonal line. Only these six measured tips change: tips whose short axis is already 3 px or
+//! more, and thin rotated tips that were not measured (other sizes, angles or roundness), paint
+//! what they did before.
 //!
 //! The click lands in pixel (499, 299), left of its centre: odd tips are centred on that pixel,
 //! even ones on its top-left corner. Masks are the painted pixels' bounding box, rows top to
@@ -135,4 +137,24 @@ fn a_stroke_keeps_the_thin_tip_shape_along_its_length() {
         dabs += 1;
     }
     assert!(dabs >= 5, "only {dabs} dabs");
+}
+
+/// Thin rotated tips the reference was not measured at keep the masks main painted (the plain
+/// ellipse test), also at hardness 50 and 0.
+const UNMEASURED: [(f32, f32, f32, &str); 6] = [
+    (8.0, 30.0, 0.25, "....##/..###./.###../##...."),
+    (8.0, 30.0, 0.1, ".....#/...##./.##.../#....."),
+    (5.0, 30.0, 0.1, "...##/..#../##..."),
+    (10.0, 30.0, 0.25, ".......#/....####/..#####./.#####../####..../#......."),
+    (5.0, 60.0, 0.25, "..#/.##/.#./##./#.."),
+    (6.0, 45.0, 0.25, "...#/.##./.##./#..."),
+];
+
+#[test]
+fn unmeasured_thin_tips_keep_the_masks_main_painted() {
+    for (size, angle, roundness, want) in UNMEASURED {
+        for hardness in [1.0, 0.5, 0.0] {
+            assert_eq!(click_mask(size, angle, roundness, hardness), want, "size {size} at {angle}° / {roundness}, hardness {hardness}");
+        }
+    }
 }

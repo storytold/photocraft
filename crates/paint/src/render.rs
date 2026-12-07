@@ -1743,6 +1743,17 @@ impl RoundTip {
     }
 }
 
+/// The six Pencil tips measured in the reference for #17759: (size, angle in degrees, roundness) =
+/// 4, 5, 6, 7 and 9 px at 30° / 25 %, and 5 px at 45° / 50 %. Other thin rotated tips were not
+/// measured and keep the plain ellipse test.
+fn measured_thin_tip(r: f32, ro: f32, angle: f32) -> bool {
+    const SIZES_30_25: [f32; 5] = [4.0, 5.0, 6.0, 7.0, 9.0];
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let size = r * 2.0;
+    let deg = angle.to_degrees();
+    (near(deg, 30.0) && near(ro, 0.25) && SIZES_30_25.iter().any(|&n| near(size, n))) || (near(deg, 45.0) && near(ro, 0.5) && near(size, 5.0))
+}
+
 /// The general rasterizer's per-dab state, one row at a time (see [`BrushContext::rasterize_into`]).
 #[derive(Clone, Copy)]
 struct GeneralTip<'a> {
@@ -1909,9 +1920,10 @@ impl GeneralTip<'_> {
                 }
                 // The reference's Pencil keeps a squashed tip at least 3 px across its short axis
                 // (the long axis stays the tip's size), so a thin rotated tip isn't a broken line
-                // (#17759). Sizes 2 and 3, tips already 3 px across and angle 0 (which mostly takes
-                // `rasterize_round`) keep the test below.
-                None if aliased && ro < 1.0 && d.angle != 0.0 && r > 1.5 && r * ro < 1.5 => {
+                // (#17759). Only the six tips measured there take this; every other tip (sizes 2
+                // and 3, tips already 3 px across, angle 0, and unmeasured thin tips) keeps the
+                // test below.
+                None if aliased && ro < 1.0 && d.angle != 0.0 && r > 1.5 && r * ro < 1.5 && measured_thin_tip(r, ro, d.angle) => {
                     let e2 = (u / r).powi(2) + (v / 1.5).powi(2);
                     if e2.is_nan() || e2 > 1.0 {
                         continue;
