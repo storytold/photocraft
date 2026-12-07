@@ -33,6 +33,7 @@ mod magnetic_lasso_right_click;
 mod mixer_reset_defaults;
 mod paint_bucket_all_layers;
 mod pending_remove_pointer;
+mod print_scale_range;
 mod radial_blur_center;
 mod save_memory_gate;
 mod system_locale;
