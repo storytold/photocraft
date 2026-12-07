@@ -726,3 +726,107 @@ fn solo_spot_wins_over_an_unrelated_layer_mask() {
         assert_eq!(px[7], Color32::BLACK, "{mode}: uninked half shows the spot, not the mask");
     }
 }
+
+/// Test fixture matching #15673: white background with Shirt (white, 100 % solidity, solid),
+/// Red (#ff0000, 50 %, partial) and Blue (#0084ff, 50 %, partial).
+fn underbase_spot_doc(mode: ColorMode) -> Document {
+    use photocraft_color::{Color, PixelFormat, SampleType};
+    let mut doc = if mode == ColorMode::Multichannel {
+        Document::new("spots", photocraft_geom::Size::new(4, 1), mode, SampleType::U8)
+    } else {
+        Document::with_background("spots", photocraft_geom::Size::new(4, 1), mode, SampleType::U8, Color::WHITE)
+    };
+    let fmt = PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false);
+    for (name, rgb, s, vals) in [
+        ("Shirt", [1.0, 1.0, 1.0], 1.0, [1.0, 1.0, 1.0, 1.0]),
+        ("Red", [1.0, 0.0, 0.0], 0.5, [0.0, 1.0, 0.5, 0.0]),
+        ("Blue", [0.0, 132.0 / 255.0, 1.0], 0.5, [0.0, 0.0, 0.5, 1.0]),
+    ] {
+        let mut sf = Surface::new(fmt);
+        sf.write_region(Rect::new(0, 0, 4, 1), &vals);
+        doc.channels.push(AlphaChannel { spot: Some((Color::rgb(rgb[0], rgb[1], rgb[2]), s)), ..AlphaChannel::new(name, sf) });
+    }
+    doc
+}
+
+fn expected_overprint(doc: &Document, visible: impl Fn(usize) -> bool) -> Vec<Color32> {
+    let mut want = photocraft_compose::Buffer::filled(doc.bounds(), [1.0, 1.0, 1.0, 1.0]);
+    photocraft_compose::multichannel::overprint(&mut want, doc, visible);
+    want.px.iter().map(|p| Color32::from_rgb(q(p[0]), q(p[1]), q(p[2]))).collect()
+}
+
+/// With colour channels hidden and several spot channels visible, the visible spot channels print
+/// as inks over white paper in panel order rather than drawing the first in grayscale with
+/// rubylith tints over it (#15673 case A).
+#[test]
+fn rgb_hidden_multiple_spots_print_visible_inks_over_white() {
+    let mut doc = underbase_spot_doc(ColorMode::Rgb);
+    let mut v = ChannelView { color_hidden: vec![true; 3], alpha_visible: vec![true, true, true], ..Default::default() };
+    assert!(prints_inks(&doc, &v));
+    let all_three = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("visible spots render");
+    let want = expected_overprint(&doc, |i| i < 3);
+    assert_eq!(all_three, want, "all three spots print as inks over white paper");
+    assert_eq!(all_three[0], Color32::WHITE, "uninked paper stays white");
+
+    // Hiding the white underbase leaves the printed Red and Blue inks unchanged.
+    v.set_alpha_visible(0, false);
+    assert!(prints_inks(&doc, &v));
+    let without_shirt = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("two visible spots render");
+    assert_eq!(without_shirt, all_three, "hiding the white underbase must not change the preview");
+    assert_eq!(without_shirt[0], Color32::WHITE, "background stays white paper, not black");
+
+    // Downsampled rendering samples the same printed inks.
+    let half = render(&doc, &v, doc.bounds(), 2, Look::default(), None).expect("downsampled spots render");
+    assert_eq!(half, vec![without_shirt[0], without_shirt[2]]);
+
+    // Printed inks over white paper follow the canvas display transform.
+    let transform =
+        craft::cms::transform::cached(craft::cms::Builtin::Srgb.profile(), craft::cms::Builtin::DisplayP3.profile(), craft::cms::TransformOptions::default())
+            .unwrap();
+    let screen = Screen { encode_srgb: false, transform: Some(transform) };
+    let transformed = render_with_source(&doc, &v, doc.bounds(), 1, Look::default(), None, CompositeSource { screen: &screen }).expect("transformed spots");
+    assert_ne!(transformed[1], without_shirt[1], "solid red ink follows the display transform");
+
+    // An alpha channel still tints as a rubylith over the printed spot inks.
+    let fmt = photocraft_color::PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false);
+    let alpha = Surface::new(fmt); // all black (0.0) -> fully masked under MaskedAreas
+    doc.channels.push(AlphaChannel::new("Alpha 1", alpha));
+    v.set_alpha_visible(3, true);
+    let with_alpha = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("spots + alpha render");
+    let red = AlphaChannel::DEFAULT_COLOR.to_rgb();
+    let paper_tinted = Color32::from_rgb(q(red[0] * 0.5 + 0.5), q(red[1] * 0.5 + 0.5), q(red[2] * 0.5 + 0.5));
+    assert_eq!(with_alpha[0], paper_tinted, "alpha rubylith tints over white paper");
+}
+
+/// In a Multichannel document, the channel eyes decide which spot inks print over white paper
+/// (printed once without rubylith double-tinting), and hiding an ink removes it (#15673 case B).
+#[test]
+fn multichannel_eyes_choose_which_spot_inks_print() {
+    let doc = underbase_spot_doc(ColorMode::Multichannel);
+    let mut v = ChannelView { alpha_visible: vec![true, true, true], ..Default::default() };
+    assert!(prints_inks(&doc, &v));
+    let all_three = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("all three eyes on");
+    let want_all = expected_overprint(&doc, |i| i < 3);
+    assert_eq!(all_three, want_all, "all three inks print once over white paper");
+
+    // Turning off Shirt leaves Red and Blue identical (no double print).
+    v.set_alpha_visible(0, false);
+    assert!(prints_inks(&doc, &v));
+    let without_shirt = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("Red + Blue eyes on");
+    assert_eq!(without_shirt, all_three, "hiding white Shirt must not intensify Red/Blue");
+
+    // Turning off Red while Shirt and Blue stay on removes Red completely.
+    v.set_alpha_visible(0, true);
+    v.set_alpha_visible(1, false);
+    let shirt_and_blue = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("Shirt + Blue eyes on");
+    assert_eq!(shirt_and_blue, expected_overprint(&doc, |i| i == 0 || i == 2));
+    assert_eq!(shirt_and_blue[1], Color32::WHITE, "Red disappears when its eye is off");
+
+    // Turning off Shirt and Red leaves only Blue (solo spot view: opaque grayscale, Red gone).
+    v.set_alpha_visible(0, false);
+    assert!(!prints_inks(&doc, &v));
+    let only_blue = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("only Blue eye on");
+    assert_eq!(only_blue[1].a(), 255, "opaque so the composite underneath cannot show Red");
+    assert_eq!(only_blue[1], only_blue[0], "Red pixel has no Blue ink, so it matches uninked pixel 0");
+    assert_ne!(only_blue[3], only_blue[0], "Blue pixel shows Blue channel data");
+}
