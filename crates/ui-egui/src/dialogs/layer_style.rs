@@ -54,6 +54,8 @@ mod gradient_field;
 #[cfg(test)]
 mod gradient_method_tests;
 #[cfg(test)]
+mod new_style_shadow_ranges_tests;
+#[cfg(test)]
 mod outer_glow_last_values_tests;
 #[cfg(test)]
 mod pattern_overlay_picker_tests;
@@ -1081,11 +1083,42 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
     }
 }
 
+/// The `style.presets.new` effect list for the draft's enabled instances, each with the factory
+/// defaults for what the page leaves unset. An Inner Shadow the layer already had goes with its
+/// stored effect, and a Distance or Size the user did not touch is left out, as OK leaves it out:
+/// one a file carries outside the page's ranges is not clamped into the saved style (#21668).
+fn new_style_entries(style: &LayerStyle, light: f32) -> Vec<Value> {
+    style
+        .effects
+        .iter()
+        .filter(|e| e.on)
+        .map(|e| {
+            let kind = e.kind.key();
+            let mut params = with_defaults(kind, &style_params_json(&e.params));
+            if kind == "innerShadow"
+                && let Some(fx) = fx_of(&e.params)
+                && let Ok(original) = serde_json::from_value::<Effect>(fx.clone())
+                && let Some(edits) = params.as_object_mut()
+            {
+                let shown = values_of(&original, light);
+                for key in ["distance", "size"] {
+                    if edits.get(key) == shown.get(key) {
+                        edits.remove(key);
+                    }
+                }
+                return json!([kind, params, fx]);
+            }
+            json!([kind, params])
+        })
+        .collect()
+}
+
 /// Saves the draft's enabled instances and blending page as a style preset.
 fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
     let Some(style) = app.framework.dialogs.get_by_id::<HostedLayerStyle>(dialog).map(|d| d.draft().style.clone()) else { return };
-    let entries: Vec<Value> =
-        style.effects.iter().filter(|e| e.on).map(|e| json!([e.kind.key(), with_defaults(e.kind.key(), &style_params_json(&e.params))])).collect();
+    // The light the layer's effects were read with, as OK compares against it.
+    let light = app.session.active().map_or(120.0, |s| s.doc.global_light.angle);
+    let entries = new_style_entries(&style, light);
     let b = &style.blending;
     let params = json!({"layer": layer.0, "effects": entries, "blend": b.blend, "fillOpacity": b.fill_opacity, "opacity": b.opacity});
     if let Ok(v) = app.run("style.presets.new", params) {

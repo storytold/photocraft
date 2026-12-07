@@ -264,8 +264,22 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|list| -> Result<Vec<Effect>> {
             list.iter()
                 .map(|e| {
-                    let kind = e.get(0).and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect is [kind, params]"))?;
-                    effect_from_params(kind, e.get(1).unwrap_or(&Value::Null)).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))
+                    let kind = e.get(0).and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect is [kind, params] or [kind, params, snapshot]"))?;
+                    let params = e.get(1).unwrap_or(&Value::Null);
+                    match e.get(2) {
+                        // The effect as the layer stores it, with the params present laid over it: a
+                        // value the dialog left out keeps what the layer has, outside the page's
+                        // typed ranges included (#21668), as the dialog's OK does.
+                        Some(snapshot) => {
+                            let mut fx: Effect = serde_json::from_value(snapshot.clone()).map_err(|err| bad(CMD, format!("bad effect snapshot: {err}")))?;
+                            if crate::layer_style::kind_of(&fx) != kind {
+                                return Err(bad(CMD, format!("effect snapshot is a {}, not `{kind}`", crate::layer_style::kind_of(&fx))));
+                            }
+                            crate::layer_style::overlay_effect(&mut fx, params);
+                            Ok(fx)
+                        }
+                        None => effect_from_params(kind, params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}"))),
+                    }
                 })
                 .collect()
         })
