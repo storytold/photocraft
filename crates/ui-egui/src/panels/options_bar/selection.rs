@@ -144,7 +144,7 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
     // The value the running edit started from, for an operator before grouped digits (`*1,000`): `other_mark_entry`
     // runs outside the codec, which keeps that operand to itself. A new edit starts from the stored value.
-    let start_id = ui.id().with("feather-edit-start");
+    let start_id = ui.scope_id().with("feather-edit-start");
     let start = ui.data(|data| data.get_temp::<f64>(start_id)).unwrap_or(value);
     let shown = Field::new(caption.clone())
         .side(SideLabel::new().scrub(true))
