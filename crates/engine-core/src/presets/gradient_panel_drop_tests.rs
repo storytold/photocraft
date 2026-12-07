@@ -197,3 +197,54 @@ fn a_coordinate_drop_skips_transparent_fills_and_leaves_pasteboard_unchanged() {
     s.execute("edit.undo", json!({})).unwrap();
     assert!(s.active().unwrap().doc.layer(applied).is_none());
 }
+
+#[test]
+fn a_coordinate_drop_skips_a_visible_child_while_its_ancestor_mask_hides_it() {
+    use photocraft_doc::{Color, Layer, LayerMask};
+    use std::sync::Arc;
+
+    let mut s = session();
+    let background = s.active().unwrap().active_layer.unwrap();
+    let (group, child) = s
+        .edit("group with a masked gradient", |doc, _| {
+            let gradient = Fill::gradient(vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))], 0.0, 1.0, GradientStyle::Linear, false);
+            let child = Layer::new("Gradient", LayerContent::Fill(gradient));
+            let child_id = child.id;
+            let mut group = Layer::group("Masked group", vec![child]);
+            group.mask = Some(LayerMask::hide_all());
+            let group_id = group.id;
+            doc.layers.push(group);
+            Ok((group_id, child_id))
+        })
+        .unwrap();
+    let first_color = |s: &Session| {
+        let layer = s.active().unwrap().doc.layer(child).unwrap();
+        let LayerContent::Fill(Fill::Gradient { stops, .. }) = &layer.content else { panic!("expected the child gradient") };
+        stops[0].1.to_rgb()
+    };
+    let original_color = first_color(&s);
+    let masked_doc = s.active().unwrap().doc.clone();
+
+    let inserted = apply_at(&mut s, 20, 20);
+    assert_ne!(inserted, child);
+    history(&s, "New Gradient Fill Layer");
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>(), [background, inserted, group]);
+    assert_eq!(first_color(&s), original_color);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(Arc::ptr_eq(&s.active().unwrap().doc, &masked_doc));
+    assert_eq!(s.active().unwrap().active_layer, Some(background));
+
+    s.edit("disable the group mask", |doc, _| {
+        doc.layer_mut(group).unwrap().mask.as_mut().unwrap().enabled = false;
+        Ok(())
+    })
+    .unwrap();
+    let unmasked_doc = s.active().unwrap().doc.clone();
+    assert_eq!(apply_at(&mut s, 20, 20), child);
+    history(&s, "Change gradient preset");
+    assert_eq!(first_color(&s), [0.0; 3]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(Arc::ptr_eq(&s.active().unwrap().doc, &unmasked_doc));
+    assert_eq!(s.active().unwrap().active_layer, Some(background));
+}
