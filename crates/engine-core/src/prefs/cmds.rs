@@ -9,13 +9,20 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.delete.confirmation",
     "path.deleteAnchor.liveShape",
     "edit.assignProfile.layers",
+    "edit.freeTransform.videoLayer",
+    "edit.freeTransform.smartFilters",
     "notes.delete.confirmation",
     "contentAwareMove.noPixelsSelected",
     "contentAwareFill.customSampling",
     "quickMask.noPixelsSelected",
     "objectSelection.notFound",
+    "adjustmentBrush.notFound",
     "layer.layerMask.replace",
+    "spotHealing.altClick",
     "layer.vectorMask.trash",
+    "layer.vectorMask.replace",
+    "smartObject.editContents.hint",
+    "symmetry.unsupportedTool",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
@@ -333,6 +340,16 @@ pub fn specs() -> Vec<CommandSpec> {
             menus,
             true
         ),
+        CommandSpec {
+            id: super::save_formats::COMMAND,
+            label: "Customize Save Dialog File Formats…",
+            menu: &["Edit"],
+            shortcut: None,
+            params: r#"{"list":true?,"enabled":[str,…]?,"disabled":[str,…]?} (omit all keys or pass list alone to read; pass both orders to replace them)"#,
+            enabled: always,
+            run: super::save_formats::command,
+            journal: false,
+        },
         spec!(
             "edit.toolbar",
             "Toolbar…",

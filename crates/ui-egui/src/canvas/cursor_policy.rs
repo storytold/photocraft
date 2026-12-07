@@ -2,7 +2,7 @@
 //! which let ⌥ sample or load paint, the Pencil's tip shape, and the pointers of the tools whose
 //! cursor is no brush tip.
 
-use craft::behavior::{Cursor, CursorBadge, PaintedCursor, PointerGlyph};
+use craft::behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::Mods;
 use photocraft_engine::prefs::PaintingCursor as PaintingPref;
 
@@ -26,7 +26,7 @@ pub(crate) fn pencil_tip_is_round(size: f32) -> bool {
 /// in Photoshop; the Background Eraser and the Color Replacement tool (#11934) always show their
 /// sampling hotspot, and the Remove tool its centre + (#12550).
 pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -> bool {
-    if tool == Tool::QuickSelection {
+    if matches!(tool, Tool::QuickSelection | Tool::SelectionBrush) {
         return false;
     }
     if matches!(tool, Tool::CloneStamp | Tool::Healing) {
@@ -38,8 +38,14 @@ pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -
 /// The mark at the centre of Quick Selection's ring with `mods` held: a "−" while ⌥ would subtract
 /// from a selection (#16822). ⇧ alone and no selection keep the plain ring, as in the reference;
 /// ⇧⌥, Control+⌥ (the brush-resize drag) and the options bar's mode were not measured and keep it
-/// too. `None` for any other tool.
+/// too. The Selection Brush's ring always has a mark: "+", or "−" while ⌥ subtracts, with or
+/// without a selection; ⇧ doesn't change it (#20339). On the bar's Subtract the marks swap, as a
+/// stroke does: ⌥ then adds (#16848). `None` for any other tool.
 pub(crate) fn quick_selection_badge(app: &PhotocraftApp, mods: Mods) -> Option<CursorBadge> {
+    if app.ui.tool == Tool::SelectionBrush {
+        let subtract = crate::retouch_ui::selection_brush_subtracts(app) != mods.alt;
+        return Some(if subtract { CursorBadge::Subtract } else { CursorBadge::Add });
+    }
     (app.ui.tool == Tool::QuickSelection && mods.alt && !mods.shift && !mods.ctrl && super::tool_feedback::has_selection(app)).then_some(CursorBadge::Subtract)
 }
 
@@ -54,6 +60,12 @@ pub(crate) fn source_target(tool: Tool, option: bool, painting: PaintingPref, ca
 /// The sample target [`source_target`] and the Mixer Brush's ⌥ load show.
 pub(crate) fn sample_target() -> Cursor {
     Cursor::Painted(PaintedCursor::circle(5.0).marked(true, None))
+}
+
+/// The Color Sampler tool's delete pointer over a sampler with Alt (an arrow with scissors), which
+/// a painting tool's Shift+Alt shows over a colour sampler, where a click deletes it (#17570).
+pub(crate) fn sampler_delete() -> Cursor {
+    PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors).into()
 }
 
 /// The pointer of a painting tool that acts on a click and has no brush tip: the Paint Bucket's
@@ -80,7 +92,7 @@ pub(crate) fn object_selection_cursor(bar_badge: Option<CursorBadge>, precise: b
     match bar_badge {
         Some(badge) => PaintedCursor::badged(craft::behavior::CursorIcon::Crosshair, badge).into(),
         None if precise => Cursor::Painted(PaintedCursor::Crosshair),
-        None => Cursor::Painted(PaintedCursor::outline(object_selection_rings())),
+        None => Cursor::Painted(PaintedCursor::strokes(object_selection_rings())),
     }
 }
 
@@ -166,18 +178,99 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     use photocraft_doc::LayerContent;
 
     let tool = app.ui.tool;
+    // These tools need a raster layer when painting the content of a Smart Object or fill layer
+    // (#19625). A mask is a different target and keeps each tool's existing cursor rule.
+    if matches!(
+        tool,
+        Tool::Brush
+            | Tool::Pencil
+            | Tool::Eraser
+            | Tool::PaintBucket
+            | Tool::CloneStamp
+            | Tool::HistoryBrush
+            | Tool::Blur
+            | Tool::Dodge
+            | Tool::Smudge
+            | Tool::SpotHealing
+            | Tool::MixerBrush
+            | Tool::BackgroundEraser
+            | Tool::MagicEraser
+            | Tool::ColorReplacement
+    ) && let Some(state) = app.session.active()
+        && state.doc.mode == photocraft_doc::ColorMode::Rgb
+        && state.doc.depth == photocraft_color::SampleType::U8
+        && let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id))
+        && state.doc.layer_at(path).is_some_and(|layer| matches!(layer.content, LayerContent::Smart(_) | LayerContent::Fill(_)))
+        && state.doc.shown_at(path)
+        && state.selected_layers().len() == 1
+        && super::paint_target(app).as_str() == Some("pixels")
+    {
+        return true;
+    }
     if tool == Tool::ArtHistoryBrush {
         return app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap));
     }
-    // The Background Eraser refuses a layer mask and the composite of a 32-bit document, and shows
-    // the not-allowed cursor over both (#18097). The targets the issue left unmeasured (an alpha
-    // channel, Quick Mask, an adjustment layer, colour channels) keep the tip cursor.
+    if tool == Tool::HistoryBrush {
+        use photocraft_color::{ColorMode, SampleType};
+        use photocraft_engine::channel_cmds::{Target, read_target_surface, target_of};
+        use photocraft_engine::history_source::{checked_source, same_mode_and_depth};
+
+        let Some(state) = app.session.active() else { return false };
+        if (state.doc.mode, state.doc.depth) != (ColorMode::Rgb, SampleType::U8) {
+            return false;
+        }
+        let params = serde_json::json!({"target": super::paint_target(app)});
+        // #19628 measured the masks of these layer kinds and single-channel targets.
+        // A later pixel layer may still use the brush's single-layer source fallback.
+        let measured = match target_of(&params) {
+            Target::Mask => state.active_layer.and_then(|id| state.doc.layer(id)).is_some_and(|layer| {
+                layer.mask.is_some() && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_))
+            }),
+            Target::Alpha(i) => state.doc.channels.get(i).is_some_and(|channel| channel.spot.is_none()),
+            Target::QuickMask => true,
+            _ => false,
+        };
+        if !measured {
+            return false;
+        }
+        // The same source and borrowed surface lookup as the stroke, without reading
+        // any pixels. Overall source or format refusals keep their existing alerts.
+        return matches!(
+            checked_source(state, &params, "paint.historyBrush"),
+            Ok(Ok(source)) if same_mode_and_depth(state, &source) && read_target_surface(&source, state.active_layer, &params).is_err()
+        );
+    }
+    // The Background Eraser refuses a layer mask (#18097), an adjustment layer's mask, an alpha
+    // channel alone and Quick Mask (#19627), and the composite of a 32-bit document (#18097), and
+    // shows the not-allowed cursor over all of them. The #19627 targets were measured in RGB
+    // documents only; in other modes they keep the tip, as do colour channels.
     if tool == Tool::BackgroundEraser {
         let Some(state) = app.session.active() else { return false };
         let target = super::paint_target(app);
-        let mask = target.as_str() == Some("mask") && !crate::adjustment_layer_active(state);
+        let single = if state.doc.mode == photocraft_doc::ColorMode::Rgb {
+            matches!(target.as_str(), Some("mask" | "quickMask")) || target.get("channel").is_some()
+        } else {
+            target.as_str() == Some("mask") && !crate::adjustment_layer_active(state)
+        };
         let wide = target.as_str() == Some("pixels") && state.doc.depth == photocraft_color::SampleType::F32;
-        return mask || wide;
+        return single || wide;
+    }
+    // The Magic Eraser refuses a pixel, adjustment or fill layer's mask, an alpha channel alone and
+    // Quick Mask (#19627): the not-allowed cursor instead of its icon. That was measured in RGB
+    // documents; other modes, a group's mask, a smart filter mask, a vector mask and colour channels
+    // were not and keep the icon.
+    if tool == Tool::MagicEraser {
+        let Some(state) = app.session.active() else { return false };
+        if state.doc.mode != photocraft_doc::ColorMode::Rgb {
+            return false;
+        }
+        let target = super::paint_target(app);
+        if target.as_str() == Some("quickMask") || target.get("channel").is_some() {
+            return true;
+        }
+        let layer = state.active_layer.and_then(|id| state.doc.layer(id));
+        return target.as_str() == Some("mask")
+            && layer.is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_)));
     }
     if !matches!(tool, Tool::Brush | Tool::Eraser | Tool::PaintBucket | Tool::MixerBrush | Tool::ColorReplacement) {
         return false;
@@ -185,8 +278,8 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     let Some(state) = app.session.active() else { return false };
     let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id)) else { return false };
     let Some(layer) = state.doc.layer_at(path) else { return false };
-    // The Color Replacement tool's refused targets, measured in RGB documents (#17784): a pixel or
-    // adjustment layer's mask, an alpha channel, the Quick Mask, one colour channel alone and a
+    // The Color Replacement tool's refused targets, measured in RGB documents (#17784): a pixel,
+    // adjustment or fill (#19627) layer's mask, an alpha channel, the Quick Mask, one colour channel alone and a
     // smart object. Two colour channels, a group's mask, a disabled mask and a hidden or locked
     // layer were not measured and keep the tip; a vector-mask-only layer paints its pixels.
     if tool == Tool::ColorReplacement && state.doc.mode == photocraft_doc::ColorMode::Rgb {
@@ -196,7 +289,9 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         let refused = match target.as_str() {
             Some("quickMask") => true,
             Some("mask") => {
-                settled && layer.mask.as_ref().is_some_and(|m| m.enabled) && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_))
+                settled
+                    && layer.mask.as_ref().is_some_and(|m| m.enabled)
+                    && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_))
             }
             Some(name) => settled && name == "pixels" && matches!(layer.content, LayerContent::Smart(_)),
             None if target.get("channel").is_some() => true,
@@ -267,12 +362,20 @@ mod healing_alt_cursor_tests;
 mod paint_bucket_cursor_tests;
 
 #[cfg(test)]
+#[path = "marquee_outline_drag_cursor_tests.rs"]
+mod marquee_outline_drag_cursor_tests;
+
+#[cfg(test)]
 #[path = "quick_selection_cursor_tests.rs"]
 mod quick_selection_cursor_tests;
 
 #[cfg(test)]
 #[path = "object_selection_cursor_tests.rs"]
 mod object_selection_cursor_tests;
+
+#[cfg(test)]
+#[path = "smart_fill_cursor_tests.rs"]
+mod smart_fill_cursor_tests;
 
 #[cfg(test)]
 #[path = "rectangle_alt_eyedropper_tests.rs"]
@@ -321,3 +424,23 @@ mod art_history_mode_cursor_tests;
 #[cfg(test)]
 #[path = "background_eraser_target_cursor_tests.rs"]
 mod background_eraser_target_cursor_tests;
+
+#[cfg(test)]
+#[path = "marquee_ctrl_shift_inside_cursor_tests.rs"]
+mod marquee_ctrl_shift_inside_cursor_tests;
+
+#[cfg(test)]
+#[path = "colour_tool_channel_target_cursor_tests.rs"]
+mod colour_tool_channel_target_cursor_tests;
+
+#[cfg(test)]
+#[path = "selection_badge_no_selection_tests.rs"]
+mod selection_badge_no_selection_tests;
+
+#[cfg(test)]
+#[path = "marquee_mode_badge_no_selection_tests.rs"]
+mod marquee_mode_badge_no_selection_tests;
+
+#[cfg(test)]
+#[path = "history_brush_source_cursor_tests.rs"]
+mod history_brush_source_cursor_tests;
