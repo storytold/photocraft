@@ -167,13 +167,24 @@ def writes(masked, start, end, field):
     return False
 
 
-# A receiver chain right before `.field`: `s`, `app.session`, `h.state_mut().session`.
-RECEIVER = re.compile(r"(?:\w++(?:\(\))?+\.)*+\w++(?:\(\))?+$")
-
-
 def receiver_start(masked, start):
-    m = RECEIVER.search(masked[max(0, start - 200) : start])
-    return start - len(m.group(0)) if m else start
+    """Where the receiver chain ending at `start` begins, or `start` when none ends there. Read
+    backwards from the end, so a long run of identifier characters is looked at once."""
+    window = masked[max(0, start - 200) : start]
+    end = len(window)
+    begin = None
+    while True:
+        item_end = end - 2 if window.endswith("()", 0, end) else end
+        k = item_end
+        while k > 0 and (window[k - 1].isalnum() or window[k - 1] == "_"):
+            k -= 1
+        if k == item_end:
+            break
+        begin = k
+        if k == 0 or window[k - 1] != ".":
+            break
+        end = k - 1
+    return start if begin is None else start - (len(window) - begin)
 
 
 def rewrite_text(text, path):

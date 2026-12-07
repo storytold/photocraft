@@ -162,8 +162,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
             .and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)))
             .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_))),
         "select.transformSelection" => app.ui.transform.is_none() && app.session.is_enabled("select.transformSelection"),
-        // ⇧[ / ⇧] only step the hardness of a tool that paints with the brush tip, as in Photoshop.
-        "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => app.ui.tool.is_brushlike(),
+        // ⇧[ / ⇧] only step the hardness of a tool that paints with the brush tip, as in Photoshop,
+        // and of the Selection Brush's own tip (#20341).
+        "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => app.ui.tool.is_brushlike() || app.ui.tool == crate::state::Tool::SelectionBrush,
         "view.zoomOut" => app.session.active().is_some() && !zoom_out_at_minimum(app),
         i if (i.starts_with("view.zoom") || (i.starts_with("view.") && crate::shortcut_dispatch::is_bridged(i))) || i == "window.newWindowForDocument" => {
             app.session.active().is_some()
@@ -249,6 +250,11 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if id == "select.isolateLayers" {
         return Some(app.session.active().is_some_and(|d| !d.isolated_layers.is_empty()));
     }
+    // Select › Edit in Quick Mask Mode carries a check while the active document is in Quick Mask;
+    // the mode is the document's, so switching documents switches the mark (#17792).
+    if id == "select.editInQuickMaskMode" {
+        return Some(app.session.active().is_some_and(|d| d.doc.quick_mask.is_some()));
+    }
     if matches!(
         id,
         "edit.freeTransform"
@@ -308,7 +314,7 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "view.rulers" => return Some(e.rulers),
         "view.show.grid" => return Some(e.grid),
         "view.show.guides" => return Some(e.guides),
-        "view.snap" => return Some(e.snap),
+        "view.snap" => return Some(app.active_snap()),
         "view.lockGuides" => return Some(e.lock_guides),
         _ => {}
     }
@@ -350,6 +356,10 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
         && let Some(name) = label.strip_prefix("New Window for ")
     {
         return crate::i18n::fmt(crate::i18n::tr(lang, "New Window for {name}"), &[("name", name)]);
+    }
+    // Its own text, not the command id's Free Transform (#19685).
+    if id == "edit.freeTransform" && label == "Free Transform Path" {
+        return crate::i18n::tr(lang, label).to_string();
     }
     if id == "edit.fade" {
         return translated_fade_label(lang, label);
