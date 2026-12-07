@@ -151,8 +151,8 @@ fn block_bounds_cover_float_rounding_and_ties() {
         let src = image(bounds, 4, 1);
         for size in [2.0, 7.0, 19.0] {
             let spec = ExtrudeSpec { kind: ExtrudeType::Blocks, size, depth: 255.0, level_based: true, solid_front: true, mask_incomplete: false, seed: 42 };
-            assert!(extrude::blocks(&src, bounds, &ctx, &spec).is_some());
-            assert_eq!(bits(extrude(&src, bounds, &ctx, &spec)), bits(extrude_direct(&src, bounds, &ctx, &spec)));
+            let optimized = extrude::blocks(&src, bounds, &ctx, &spec).expect("supported block bounds");
+            assert_eq!(bits(optimized), bits(extrude_direct(&src, bounds, &ctx, &spec)), "offset {offset}, block size {size}");
         }
     }
 }
