@@ -253,7 +253,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reset Preferences",
             [],
             None,
-            r##"{"path":"section|section.key"?=everything,"section":"section|section.key"? (alias when path is omitted)}"##,
+            r##"{"path":"section|section.key"?=everything,"section":"section|section.key"? (alias when path is omitted or null)}"##,
             prefs_reset,
             false
         ),
