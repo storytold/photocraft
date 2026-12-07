@@ -233,3 +233,39 @@ fn escape_ends_the_stroke_at_the_pointer_after_a_move_too_small_for_a_point() {
     assert!(escaped.is_some_and(|p| p[0] > 100.0), "Escape ends the stroke past the last point, at the pointer: {escaped:?}");
     assert_eq!(escaped, released, "Escape ends the stroke where a release there would");
 }
+
+/// #17608 "not measured": Escape during a pen stroke keeps today's discard. The pen is told by the pointer's kind, so a
+/// pen through Windows Ink, where the tablet feed reads nothing, is a pen too.
+#[test]
+fn escape_during_a_pen_stroke_still_discards() {
+    use craft::behavior::PointerSample;
+    use craft::ui::runtime::windows::{InjectedPointer, WindowHost};
+    let mut app = app();
+    let before = steps(&app);
+    crate::canvas::testing::shown(&mut app);
+    let host = WindowHost::of(&crate::canvas::testing::ctx(&app));
+    let at = |app: &PhotocraftApp, x: f64| crate::canvas::testing::to_screen(app, [x, 70.0]);
+    let pen = Some(PointerSample::new(0.8));
+    let mods = craft::keymap::Mods::NONE;
+    let settle = |app: &mut PhotocraftApp, host: &WindowHost| {
+        for _ in 0..64 {
+            crate::canvas::testing::frame(app);
+            if host.injected_idle() {
+                return;
+            }
+        }
+        panic!("the injected input was not taken");
+    };
+    host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::down(craft::behavior::PointerButton::Primary, at(&app, 50.0), mods, pen));
+    settle(&mut app, &host);
+    for x in [80.0, 110.0, 150.0] {
+        host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::move_to(at(&app, x), mods, pen));
+        settle(&mut app, &host);
+    }
+    assert!(app.stylus.feed.get().is_none(), "no tablet feed: the pen comes only through the pointer, as with Windows Ink");
+    key(&mut app, egui::Key::Escape, NONE);
+    host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::up(at(&app, 150.0), mods));
+    settle(&mut app, &host);
+    assert_eq!(steps(&app), before, "Escape drops the pen stroke");
+    assert!(alpha(&app, 100, 70) < 0.1, "nothing stays on the layer");
+}

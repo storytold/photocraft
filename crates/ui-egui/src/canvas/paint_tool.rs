@@ -67,6 +67,9 @@ pub(crate) struct PaintStroke {
     /// The pointer's last constrained position in the drag, also when the move was too small to add
     /// a point: Escape ends the stroke there, as a release would (#17608).
     pub(crate) pointer_at: Option<[f64; 2]>,
+    /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
+    /// nothing, so the feed alone does not tell a pen from a mouse.
+    pub(crate) pen: bool,
 }
 
 impl PaintStroke {
@@ -87,6 +90,7 @@ impl PaintStroke {
             line: false,
             background_mouse_line: false,
             pointer_at: None,
+            pen: false,
         }
     }
 
@@ -400,6 +404,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let mut stroke = PaintStroke::new(tool, from.map_or([x, y], |p| [p[0], p[1]]), points, mods, erase);
     stroke.clear = clear;
     stroke.line = from.is_some();
+    stroke.pen = pointer.kind == PointerKind::Pen;
     if tool == Tool::Pencil
         && app.ui.tool_options.pencil_auto_erase
         && !clear
@@ -592,7 +597,7 @@ impl CanvasTool for PaintTool<'_> {
                 // As `release` ends it. A Brush ⇧-click already holds its connecting point in the stroke's
                 // points (`background_connection` is only the Background Eraser's), and the live stroke stays
                 // for `finish`, whose commit reads its seed.
-                Some(mut stroke) if reason == CancelReason::Escape && stroke.tool == Tool::Brush && keep_brush => {
+                Some(mut stroke) if reason == CancelReason::Escape && stroke.tool == Tool::Brush && !stroke.pen && keep_brush => {
                     state.background_connection = None;
                     // The release adds the pointer's end point when the last move was too small for one.
                     if let Some([x, y]) = stroke.pointer_at {

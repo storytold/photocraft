@@ -170,9 +170,11 @@ impl PaintResize {
 
     /// Every pass of a running resize: letting go of the chord ends it even with the pointer still. Before the press
     /// leaves the click distance the host hands the tool pointer moves only, so a modifier change alone reaches no
-    /// `drag` (#17616).
+    /// `drag` (#17616). A window that lost focus lets go of every key too; the host cancels the press with a lost
+    /// pointer later in that pass, and that cancel puts the start values back, so the resize is left to it.
     pub(crate) fn each_pass(&mut self, app: &mut PhotocraftApp, cx: &mut ToolContext<'_>) {
-        if self.resize.active() && !self.chord_held(cx.mods) {
+        let focused = app.ctx().input(|input| input.focused);
+        if self.resize.active() && focused && !self.chord_held(cx.mods) {
             self.end_at_last(app, cx);
         }
     }

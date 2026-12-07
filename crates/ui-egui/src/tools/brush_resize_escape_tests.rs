@@ -98,3 +98,15 @@ fn a_lost_pointer_still_restores_the_start_values() {
     assert!(!a.brush_resize.active(), "a lost pointer ends the resize");
     assert_eq!(hardness(&a), 0, "a lost pointer restores the start hardness");
 }
+
+/// The window losing focus during the drag lets go of every key in the same pass the host cancels the press: the
+/// cancel as a lost pointer wins, and the start values come back.
+#[test]
+fn losing_focus_during_the_drag_restores_the_start_values() {
+    let mut a = app();
+    drag_down(&mut a, 100.0);
+    assert_eq!(hardness(&a), 25);
+    testing::lose_focus(&mut a);
+    assert!(!a.brush_resize.active(), "losing focus ends the resize");
+    assert_eq!(hardness(&a), 0, "losing focus restores the start hardness");
+}
