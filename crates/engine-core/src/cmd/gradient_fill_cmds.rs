@@ -96,7 +96,8 @@ fn style_param(cmd: &str, p: &Value) -> Result<Option<GradientStyle>> {
 
 pub fn style_name(s: GradientStyle) -> &'static str {
     match s {
-        GradientStyle::Linear => "linear",
+        // Shape Burst belongs to strokes; a fill (a PSD can carry it) is laid out and reported as Linear.
+        GradientStyle::Linear | GradientStyle::ShapeBurst => "linear",
         GradientStyle::Radial => "radial",
         GradientStyle::Angle => "angle",
         GradientStyle::Reflected => "reflected",
