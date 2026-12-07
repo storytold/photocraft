@@ -80,7 +80,7 @@ fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
             app,
             "Preferences file is too large",
             vec![
-                "PhotoCraft is using default settings. Saving preferences and presets is disabled for this session.".into(),
+                "PhotoCraft is using default settings. Changes to preferences and presets stored in config.toml will not be saved for this session.".into(),
                 "Quit PhotoCraft and move config.toml out of the settings folder, keeping it as a backup. Reopen PhotoCraft to start with a fresh settings file."
                     .into(),
             ],

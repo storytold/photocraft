@@ -562,7 +562,7 @@ fn oversized_settings_warn_at_startup_and_preserve_the_file() {
         .find(|node| node.accesskit_node().label().is_some_and(|label| label.contains("Preferences file is too large")))
         .expect("the read-only settings warning is announced at launch");
     assert_eq!(alert.accesskit_node().live(), egui::accesskit::Live::Assertive);
-    assert!(alert.accesskit_node().label().unwrap().contains("Saving preferences and presets is disabled"));
+    assert!(alert.accesskit_node().label().unwrap().contains("Changes to preferences and presets stored in config.toml will not be saved"));
 
     let mut file = std::fs::File::open(path).unwrap();
     assert_eq!(file.metadata().unwrap().len(), length);
