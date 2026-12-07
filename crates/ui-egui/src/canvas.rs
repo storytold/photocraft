@@ -262,6 +262,9 @@ mod canvas_settle_trials;
 mod doc_window_dialog_tests;
 
 #[cfg(test)]
+mod lasso_floating_window_tests;
+
+#[cfg(test)]
 mod document_window_title_tests;
 
 #[cfg(test)]
