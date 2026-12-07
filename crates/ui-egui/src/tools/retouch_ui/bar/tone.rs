@@ -185,6 +185,8 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
     }
     if tool == Tool::Sharpen {
         check(ui, tl!("Protect Detail"), bind_tracked!(app.ui.tool_options => protect_detail), true, None);
+        // Sharpen ends with Pressure for Size on its own brush, off by default (#12947).
+        brush_pressure_size(ui, app);
     }
     if tool == Tool::Smudge {
         check(ui, tl!("Finger Painting"), bind_tracked!(app.ui.tool_options => finger_painting), true, None);
