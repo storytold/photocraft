@@ -27,6 +27,8 @@ pub(crate) enum ToolCommand {
     SingleRowMarquee,
     #[command(label = "Single Column Marquee Tool", icon = "marquee_column", kind = "tool", group = "tools", alias = "tools.select.singleColumnMarquee")]
     SingleColumnMarquee,
+    #[command(label = "Selection Brush Tool", icon = "selection-brush", kind = "tool", group = "L", default = "L", alias = "tools.select.selectionBrush")]
+    SelectionBrush,
     #[command(label = "Lasso Tool", icon = "lasso", kind = "tool", group = "L", default = "L", alias = "tools.select.lasso")]
     Lasso,
     #[command(label = "Polygonal Lasso Tool", icon = "pentagon", kind = "tool", group = "L", default = "L", alias = "tools.select.polygonLasso")]
@@ -169,6 +171,9 @@ pub(crate) enum ToolCommand {
     SliceSelect,
     #[command(label = "Frame Tool", icon = "frame_placeholder", kind = "tool", group = "K", default = "K", alias = "tools.select.frame")]
     Frame,
+    /// The Edit Toolbar pseudo-tool (#17833): no letter, no slot of its own.
+    #[command(label = "Edit Toolbar", icon = "more", kind = "tool", group = "tools", alias = "tools.select.editToolbar")]
+    EditToolbar,
 }
 
 /// The command that selects `tool`.
@@ -180,6 +185,7 @@ pub(crate) fn command_of(tool: Tool) -> ToolCommand {
         Tool::EllipseMarquee => ToolCommand::EllipseMarquee,
         Tool::SingleRowMarquee => ToolCommand::SingleRowMarquee,
         Tool::SingleColumnMarquee => ToolCommand::SingleColumnMarquee,
+        Tool::SelectionBrush => ToolCommand::SelectionBrush,
         Tool::Lasso => ToolCommand::Lasso,
         Tool::PolygonLasso => ToolCommand::PolygonLasso,
         Tool::MagneticLasso => ToolCommand::MagneticLasso,
@@ -244,6 +250,7 @@ pub(crate) fn command_of(tool: Tool) -> ToolCommand {
         Tool::Slice => ToolCommand::Slice,
         Tool::SliceSelect => ToolCommand::SliceSelect,
         Tool::Frame => ToolCommand::Frame,
+        Tool::EditToolbar => ToolCommand::EditToolbar,
     }
 }
 
@@ -256,6 +263,7 @@ pub(crate) fn tool_of(command: ToolCommand) -> Tool {
         ToolCommand::EllipseMarquee => Tool::EllipseMarquee,
         ToolCommand::SingleRowMarquee => Tool::SingleRowMarquee,
         ToolCommand::SingleColumnMarquee => Tool::SingleColumnMarquee,
+        ToolCommand::SelectionBrush => Tool::SelectionBrush,
         ToolCommand::Lasso => Tool::Lasso,
         ToolCommand::PolygonLasso => Tool::PolygonLasso,
         ToolCommand::MagneticLasso => Tool::MagneticLasso,
@@ -320,6 +328,7 @@ pub(crate) fn tool_of(command: ToolCommand) -> Tool {
         ToolCommand::Slice => Tool::Slice,
         ToolCommand::SliceSelect => Tool::SliceSelect,
         ToolCommand::Frame => Tool::Frame,
+        ToolCommand::EditToolbar => Tool::EditToolbar,
     }
 }
 
