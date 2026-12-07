@@ -8,7 +8,7 @@
 
 use photocraft_algo::selection::{self as sel, SelectionMode};
 use photocraft_color::{BlendMode, ColorMode};
-use photocraft_doc::text::AntiAlias;
+use photocraft_doc::text::{AntiAlias, Orientation, TextShape};
 use photocraft_doc::{Document, LayerContent, LayerId, TextLayer};
 use photocraft_engine_core::pixel_fill::{Blend, Source, blend_into, keep_in_color_table};
 use photocraft_geom::Rect;
@@ -112,11 +112,26 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad("fillGlyphs must be true or false"))?,
     };
+    let fill_inks = match p.get("fillInks") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("fillInks must be true or false"))?,
+    };
     let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let layer = crate::commands::explicit_layer(s, p)?;
     if remove && layer.is_none() {
         return Err(bad("removeLayer needs a layer"));
     }
+    // The Type tool's commit in a Multichannel document (#17919): the same glyphs are also printed
+    // into the active inks. The channels are named before anything changes.
+    let inks = if fill_inks {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        Some(
+            photocraft_engine_core::multichannel_cmds::active_inks(st, layer)
+                .ok_or_else(|| bad("fillInks needs an 8-bit Multichannel document whose targeted channel is the composite or one ink"))?,
+        )
+    } else {
+        None
+    };
     let mut t = match layer {
         Some(id) => match &doc.layer(id).ok_or(EngineError::NoLayer(id))?.content {
             LayerContent::Text(t) => t.clone(),
@@ -124,6 +139,11 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
         },
         None => crate::type_cmds::new_text_layer(s, p, CMD)?,
     };
+    // Only horizontal point text prints into the inks (the Type tool checks `commits_as_ink_fill`); paragraph and
+    // vertical text keep today's behaviour, so a direct call is refused before anything changes.
+    if fill_inks && !(matches!(t.shape, TextShape::Point) && t.orientation == Orientation::Horizontal) {
+        return Err(bad("fillInks needs horizontal point text"));
+    }
     if let Some(aa) = aa {
         t.antialias = aa;
     }
@@ -166,11 +186,17 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Replace and Intersect leave nothing outside the text; Add and Subtract keep the rest of
         // the selection as it is, its part past the canvas too, without a buffer spanning both.
+        // The ink is printed through the selection that was there before: it clips the fill.
+        if let Some(inks) = &inks {
+            let clip = doc.selection.clone();
+            photocraft_engine_core::multichannel_cmds::fill_inks_with_coverage(doc, inks, &mask, text_area, clip.as_ref());
+        }
         doc.selection = sel::combine_band(doc.selection.as_ref(), &mask, text_area, mode);
         if let (true, Some(id)) = (remove, layer) {
             let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
             doc.remove(id).ok_or(EngineError::NoLayer(id))?;
-            if doc.layers.is_empty() {
+            // A Multichannel image may have no layer at all: its pixels are the inks.
+            if doc.layers.is_empty() && inks.is_none() {
                 return Err(EngineError::Other("a document must keep at least one layer".into()));
             }
             if active.is_some_and(|current| doc.layer(current).is_none()) {
@@ -194,7 +220,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Type Mask",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id|name? (a type layer whose glyphs become the selection),"removeLayer":bool=false (delete that layer in the same step: the Type Mask tools' temporary text),"operation":"new|add|subtract|intersect"="new","antialias":"none|sharp|crisp|strong|smooth"?,"fillGlyphs":bool=false (Indexed/Bitmap horizontal point Type commit: fill the existing image inside its prior selection, then select the glyphs; requires removeLayer and operation new), …without "layer", type.create's keys: "text","x","y" or "box","orientation","font","size","align",…}"##,
+        params: r##"{"layer":id|name? (a type layer whose glyphs become the selection),"removeLayer":bool=false (delete that layer in the same step: the Type Mask tools' temporary text),"operation":"new|add|subtract|intersect"="new","antialias":"none|sharp|crisp|strong|smooth"?,"fillGlyphs":bool=false (Indexed/Bitmap horizontal point Type commit: fill the existing image inside its prior selection, then select the glyphs; requires removeLayer and operation new),"fillInks":bool=false (an 8-bit Multichannel document: also print the glyphs as 100 % ink into the active channels, through the earlier selection; horizontal point text only, else an error),…without "layer", type.create's keys: "text","x","y" or "box","orientation","font","size","align",…}"##,
         enabled: has_doc,
         journal: true,
         run: create_selection,
