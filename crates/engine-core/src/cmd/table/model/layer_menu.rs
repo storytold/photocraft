@@ -487,8 +487,7 @@ fn placement() -> Vec<CommandSpec> {
 
 /// Applies layer.setProps to its target layers as one history step.
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
-    let indexed = s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed);
-    refuse_locks_in_indexed(indexed, p)?;
+    refuse_locks_in_indexed(s, p)?;
     let ids = prop_targets(s, p)?;
     if ids.len() > 1 && p.get("name").is_some() {
         return Err(bad("layer.setProps", "`name` renames one layer, not several"));
@@ -587,8 +586,10 @@ fn apply_props(l: &mut Layer, p: &Value, opacity: Option<f32>, fill: Option<f32>
 }
 
 /// An Indexed Color document takes no layer locks: its Lock row is greyed, and setting a lock by
-/// script fails as "not currently available", as in the reference application (#17606).
-fn refuse_locks_in_indexed(indexed: bool, p: &Value) -> Result<()> {
+/// script fails as "not currently available", as in the reference application (#17606). Dispatch
+/// asks this with the params checks, before a floating selection drops, so a refusal changes nothing.
+pub(crate) fn refuse_locks_in_indexed(s: &Session, p: &Value) -> Result<()> {
+    let indexed = s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed);
     if indexed && (p.get("locks").is_some() || p.get("locked").is_some()) {
         return Err(EngineError::Disabled("layer.setProps".into(), "Layer locks are not currently available in Indexed Color mode".into()));
     }
