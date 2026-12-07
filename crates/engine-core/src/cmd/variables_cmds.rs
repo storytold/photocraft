@@ -245,7 +245,6 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
         PixelMethod::Conform => (tw / iw, th / ih),
         PixelMethod::AsIs => (1.0, 1.0),
     };
-    let scaled = if (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9 { resize_surface(&img, sx, sy, Resample::Bicubic) } else { img };
     let (sw, sh) = (iw * sx, ih * sy);
     // Aligned placement within the target rect.
     let fx = match align {
@@ -260,14 +259,21 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
     };
     let dx = (target.x0 as f64 + (tw - sw) * fx).round() as i32;
     let dy = (target.y0 as f64 + (th - sh) * fy).round() as i32;
-    let placed = translate_surface(&scaled, dx, dy);
-    let clipped = clip.then(|| photocraft_algo::resample::crop_surface(&placed, target));
+    // The resized copy is needed for a pixel layer, and for a smart object only when clipping may
+    // cut it: an unclipped smart object embeds the file and its transform without resampling.
+    let raster = matches!(doc.layer(layer).map(|l| &l.content), Some(LayerContent::Raster(_)));
+    let placed = (raster || clip).then(|| {
+        let scaled = if (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9 { resize_surface(&img, sx, sy, Resample::Bicubic) } else { img };
+        translate_surface(&scaled, dx, dy)
+    });
+    let clipped = placed.as_ref().filter(|_| clip).map(|p| photocraft_algo::resample::crop_surface(p, target));
     match doc.layer(layer).map(|l| &l.content) {
         Some(LayerContent::Raster(_)) => {
             if let Some(l) = doc.layer_mut(layer)
                 && let LayerContent::Raster(sfc) = &mut l.content
+                && let Some(done) = clipped.or(placed)
             {
-                *sfc = clipped.unwrap_or(placed);
+                *sfc = done;
             }
         }
         // A smart object was left as it was, silently (#18043). It gets the image as its contents,
@@ -275,7 +281,7 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
         // place, so it keeps its full resolution; when clipping cuts the image, the clipped pixels.
         Some(LayerContent::Smart(_)) => {
             let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
-            match clipped.filter(|c| c.content_bounds() != placed.content_bounds()) {
+            match clipped.filter(|c| placed.as_ref().is_some_and(|p| c.content_bounds() != p.content_bounds())) {
                 None => {
                     let source = SmartSource::Embedded { file_name: name, bytes: Arc::new(bytes) };
                     crate::smart_cmds::replace_placed_contents(doc, layer, source, Affine { m: [sx, 0.0, 0.0, sy, f64::from(dx), f64::from(dy)] })?;
