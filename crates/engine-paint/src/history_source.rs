@@ -51,13 +51,36 @@ pub fn checked_source(st: &DocState, p: &Value, cmd: &str) -> Result<std::result
     Ok(Ok(doc))
 }
 
+/// Whether Fill › History has a source to paint from: the History panel's source, set, of this canvas size and of
+/// the document's colour mode and bit depth. The Fill dialog greys History in Contents when not (#17464); asking the
+/// checks `edit.fill` runs ([`checked_source`], [`same_mode_and_depth`]) keeps the dropdown and the command from
+/// disagreeing.
+pub fn fill_source_usable(st: &DocState) -> bool {
+    matches!(checked_source(st, &Value::Null, "edit.fill"), Ok(Ok(source)) if same_mode_and_depth(st, &source))
+}
+
+/// Fill › History's rule beyond the canvas size: the source must have the document's colour mode
+/// and bit depth, whatever happened in between (8 to 16 to 8 bit fills again). Document modes are
+/// compared, so an Indexed document refuses its RGB source. Unlike [`refuse_other_format`], every
+/// pair was measured for Fill.
+pub fn same_mode_and_depth(st: &DocState, source: &Document) -> bool {
+    source.mode == st.doc.mode && source.depth == st.doc.depth
+}
+
+/// Shown by the Eraser when its history source is in another document colour mode.
+pub const ERASER_MODE_MISMATCH: &str = "Choose a history source in the current color mode to use Erase to History.";
+
 /// The History Brush's refusals after Image › Mode, with Photoshop's alert texts (#12842): only
-/// the History Brush's pairs were measured (RGB to Grayscale, a depth change), so any other change,
-/// or both at once, converts the source as before. Document modes are compared: the pixel format
-/// reads Indexed and Multichannel as RGB.
+/// the History Brush's pairs were measured (RGB to Grayscale, a depth change, and any other mode
+/// in an Indexed Color or Bitmap document, #17841), so any other change, or both at once,
+/// converts the source as before. Document modes are compared: the pixel format reads Indexed and
+/// Multichannel as RGB. The caller runs this before it looks the target up in the source, so the
+/// colour mode text wins over the missing layer an Indexed conversion leaves.
 pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
     let (mode_differs, depth_differs) = (source.mode != st.doc.mode, source.depth != st.doc.depth);
-    if source.mode == ColorMode::Rgb && st.doc.mode == ColorMode::Grayscale && !depth_differs {
+    let rgb_to_gray = source.mode == ColorMode::Rgb && st.doc.mode == ColorMode::Grayscale && !depth_differs;
+    let into_indexed_or_bitmap = mode_differs && matches!(st.doc.mode, ColorMode::Indexed | ColorMode::Bitmap);
+    if rgb_to_gray || into_indexed_or_bitmap {
         return Err(EngineError::Other("Could not use the history brush because the current color mode does not match that of the history state.".into()));
     }
     if depth_differs && !mode_differs {
@@ -69,3 +92,15 @@ pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
 #[cfg(test)]
 #[path = "history_brush_format_mismatch_tests.rs"]
 mod history_brush_format_mismatch_tests;
+
+#[cfg(test)]
+#[path = "fill_history_mode_depth_tests.rs"]
+mod fill_history_mode_depth_tests;
+
+#[cfg(test)]
+#[path = "history_brush_indexed_bitmap_mode_alert_tests.rs"]
+mod history_brush_indexed_bitmap_mode_alert_tests;
+
+#[cfg(test)]
+#[path = "eraser_history_mode_mismatch_tests.rs"]
+mod eraser_history_mode_mismatch_tests;
