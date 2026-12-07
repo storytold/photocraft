@@ -278,24 +278,30 @@ fn from_layers_source(s: &Session, p: &Value) -> Result<(Option<(LayerId, bool)>
     Ok((None, bounds))
 }
 
+/// Validate the final clipping frame independently of the source span, before editing content.
+fn from_layers_geometry(bounds: photocraft_geom::Rect, p: &Value) -> Result<Frame> {
+    if p.get("width").is_none() && p.get("height").is_none() {
+        return geometry(&json!({"x":bounds.x0,"y":bounds.y0,"width":bounds.width(),"height":bounds.height()}));
+    }
+    let dimension = |key: &str, old: f64| -> Result<f64> {
+        p.get(key)
+            .map_or(Ok(old), |v| v.as_f64().filter(|v| v.is_finite() && (1.0..=300_000.0).contains(v)).ok_or_else(|| bad(format!("{key} must be 1..=300000"))))
+    };
+    let (old_w, old_h) = (f64::from(bounds.width()), f64::from(bounds.height()));
+    let (w, h) = (dimension("width", old_w)?, dimension("height", old_h)?);
+    // The source can span more than a valid frame. Size the safe unit outline first,
+    // then validate the final clipping frame; the embedded content is never resized.
+    let mut frame = geometry(&json!({"x":0,"y":0,"width":1,"height":1}))?;
+    frame.transform.m = [w, 0.0, 0.0, h, f64::from(bounds.x0) + (old_w - w) / 2.0, f64::from(bounds.y0) + (old_h - h) / 2.0];
+    if !frame.valid() {
+        return Err(bad("invalid frame size or position"));
+    }
+    Ok(frame)
+}
+
 fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let (single, bounds) = from_layers_source(s, p)?;
-    let mut f = geometry(&json!({"x":bounds.x0,"y":bounds.y0,"width":bounds.width(),"height":bounds.height()}))?;
-    // Validate before either conversion path edits. Only the clipping frame changes size: the
-    // embedded image retains its own transform and pixels at the original document coordinates.
-    if p.get("width").is_some() || p.get("height").is_some() {
-        let dimension = |key: &str, old: f64| -> Result<f64> {
-            p.get(key).map_or(Ok(old), |v| {
-                v.as_f64().filter(|v| v.is_finite() && (1.0..=300_000.0).contains(v)).ok_or_else(|| bad(format!("{key} must be 1..=300000")))
-            })
-        };
-        let [old_w, b, c, old_h, x, y] = f.transform.m;
-        let (w, h) = (dimension("width", old_w)?, dimension("height", old_h)?);
-        f.transform.m = [w, b, c, h, x + (old_w - w) / 2.0, y + (old_h - h) / 2.0];
-        if !f.valid() {
-            return Err(bad("invalid frame size or position"));
-        }
-    }
+    let f = from_layers_geometry(bounds, p)?;
     let frame_bounds = f.bounds();
     if let Some((id, background)) = single {
         let st = s.active().ok_or(EngineError::NoDocument)?;

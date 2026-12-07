@@ -144,3 +144,18 @@ fn bad_sizes_and_named_targets_fail_before_grouping_or_changing_selection() {
     assert_eq!(s.active().unwrap().selected_layers(), &[blue]);
     assert_eq!(s.active().unwrap().doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>(), ids);
 }
+
+/// Synthetic bounds exercise only geometry, without allocating an image across the source span.
+#[test]
+fn requested_size_validates_the_final_frame_instead_of_the_source_span() {
+    let bounds = Rect::new(0, 0, 300_100, 80);
+    let f = from_layers_geometry(bounds, &json!({"width":200,"height":40})).unwrap();
+    assert_eq!(f.transform.m, [200.0, 0.0, 0.0, 40.0, 149_950.0, 20.0]);
+    assert!(f.valid());
+    assert!(from_layers_geometry(bounds, &json!({})).is_err(), "the legacy source-size limit remains");
+    assert!(from_layers_geometry(bounds, &json!({"height":40})).is_err(), "an omitted width still exceeds the final-frame limit");
+    for invalid in [json!(0), json!(300001), json!("wide"), Value::Null] {
+        assert!(from_layers_geometry(bounds, &json!({"width":invalid,"height":40})).is_err());
+    }
+    assert!(from_layers_geometry(Rect::new(700_000, 0, 700_080, 80), &json!({"width":40,"height":40})).is_err(), "final coordinate guards remain");
+}

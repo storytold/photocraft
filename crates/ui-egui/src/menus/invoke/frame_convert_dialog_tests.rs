@@ -213,3 +213,43 @@ fn frame_from_layers_menu_and_named_row_requests_open_before_a_single_confirmed_
         assert_eq!(history(h.state()), before + 1);
     }
 }
+
+#[test]
+fn frame_dialog_refuses_another_document_and_accepts_the_original_again() {
+    for command in [COMMAND, "layer.new.frameFromLayers"] {
+        for pointer in [false, true] {
+            let (mut h, mut id, layer) = dialog(false);
+            if command != COMMAND {
+                let ctx = h.ctx.clone();
+                crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+                h.state_mut().run("layer.rasterize.shape", json!({})).unwrap();
+                crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
+                h.run_steps(3);
+                id = top(h.state());
+            }
+            let opening = h.state().session.active().unwrap().doc.id;
+            let before = history(h.state());
+            h.state_mut().run("file.new", json!({"width":20,"height":20,"name":"Other"})).unwrap();
+            let other_before = history(h.state());
+            if pointer {
+                h.get_by_role_and_label(Role::Button, "OK").click();
+                h.run_steps(4);
+            } else {
+                let ctx = h.ctx.clone();
+                assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err());
+            }
+            assert!(!h.state().framework.dialogs.is_empty());
+            assert_eq!(history(h.state()), other_before, "the other document is untouched");
+            assert!(h.state().session.active().unwrap().doc.walk().iter().all(|(_, _, layer)| layer.frame.is_none()));
+            h.state_mut().session.set_active(0);
+            assert_eq!(h.state().session.active().unwrap().doc.id, opening);
+            assert_eq!(history(h.state()), before, "the opening document is untouched on refusal");
+            assert!(frame(h.state(), layer).frame.is_none());
+            let ctx = h.ctx.clone();
+            crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+            h.run_steps(4);
+            assert!(h.state().framework.dialogs.is_empty());
+            assert_eq!(history(h.state()), before + 1, "returning to the original document can still confirm once");
+        }
+    }
+}
