@@ -33,7 +33,7 @@ pub(crate) use color_settings_presets::reconcile as reconcile_color_settings;
 pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
-const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -889,8 +889,9 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         dialog_title(command, spec.label)
     };
     let build = builder(app, command, title, params, reset, preview);
-    let id = if assign_memory.is_some() {
-        // Assign Profile owns its per-model pick; the generic command-wide remembered row must not override it.
+    let id = if assign_memory.is_some() || command == SCALE_EFFECTS {
+        // Assign Profile owns its per-model pick; Scale Effects always starts at its schema default of 100.
+        // Neither dialog takes the generic command-wide remembered row.
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
         crate::dialogs::params::open_param(app, command, fields, captured, build)
@@ -1468,6 +1469,10 @@ fn finish(
     match app.filter_preview.as_mut() {
         Some(p) if outcome.is_ok() && running => p.committing = true,
         _ => app.filter_preview = None,
+    }
+    // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert.
+    if outcome.is_ok() && cmd == "file.export.layerCompsToFiles" {
+        crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
     }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
