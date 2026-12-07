@@ -6,7 +6,7 @@
 
 - Второй раунд CodeRabbit (19:08Z): 6 тредов на #16984 и 3 на #16985, все
   закрыты ответом после правки; 0 unresolved.
-- #16984, head `e7fc07dd88`: `with_timeline`
+- #16984, коммит `e7fc07dd88` (ветка `collab/docs`): `with_timeline`
   (`cmd/timeline_cmds.rs:31-45`) назван прямым обходом `edit_with`, `timeline.*`
   и видео-слои явно исключены из v1; в план добавлен engine-side observation
   hook (у `edit_with` `pub(crate)`, адаптер не может подписаться сам); для
