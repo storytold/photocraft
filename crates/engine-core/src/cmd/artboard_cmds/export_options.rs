@@ -1,8 +1,10 @@
 //! Artboards to Files' Export Options (#13636): the per-file-type settings beyond the format.
 //! Each one is optional; without any, an export writes what it wrote before.
 //!
-//! - `"iccProfile": bool`: embed the document's ICC profile (PSD: its ICC resource). Unset, as
-//!   before: flat files embed it, a PSD only when the document has a profile of its own.
+//! - `"iccProfile": bool`: embed the document's ICC profile (PSD: its ICC resource). With this
+//!   explicitly on, PSD/PSB and profile-aware flat encoders use the session profile for untagged
+//!   RGB or Gray. Unset keeps the original behaviour: flat files embed a profile, a PSD only
+//!   when tagged.
 //! - `"bmpBits": 16 | 24 | 32`: BMP depth. 16 is refused: the encoder writes 24 and 32 only.
 //! - `"pngInterlaced": bool`: an Adam7-interlaced PNG.
 //! - `"transparency": bool`: PNG; `false` composites each board over white, so the file has no alpha.
@@ -12,7 +14,9 @@
 //! - `"quality": 0..12` (JPEG), `"maximizeCompatibility": bool` (PSD) and `"tgaBits": 24 | 32`
 //!   (Targa) as for every save ([`SaveOpts::from_params`]).
 
-use photocraft_color::Color;
+use std::sync::Arc;
+
+use photocraft_color::{Color, ColorMode};
 use photocraft_doc::{Document, LayerContent};
 use serde_json::Value;
 
@@ -20,7 +24,7 @@ use crate::file_cmds::SaveOpts;
 use crate::{EngineError, Result, Session};
 
 /// What the options change in each board's document before it is written.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct BoardOptions {
     /// PNG Transparency; `Some(false)` puts a white Background under the board.
     transparency: Option<bool>,
@@ -29,6 +33,8 @@ pub(super) struct BoardOptions {
     /// Include ICC Profile; `Some(false)` leaves a PSD's ICC resource out, `Some(true)` writes
     /// one even for a document without a profile of its own.
     icc_profile: Option<bool>,
+    /// The session profile for an untagged RGB or Gray export copy.
+    working_icc: Option<Arc<Vec<u8>>>,
 }
 
 fn bad(cmd: &str, msg: String) -> EngineError {
@@ -66,13 +72,30 @@ pub(super) fn parse(s: &Session, p: &Value, cmd: &str) -> Result<(SaveOpts, Boar
     let icc_profile = bool_param(p, "iccProfile", cmd)?;
     save.embed_icc = icc_profile;
     save.png_interlaced = bool_param(p, "pngInterlaced", cmd)?;
-    let board = BoardOptions { transparency: bool_param(p, "transparency", cmd)?, preserve_artboard: bool_param(p, "preserveArtboard", cmd)?, icc_profile };
+    let transparency = bool_param(p, "transparency", cmd)?;
+    let preserve_artboard = bool_param(p, "preserveArtboard", cmd)?;
+    let working_icc = if crate::color_cmds::artboard_export_embeds_working_icc(p)
+        && let Some(st) = s.active()
+        && st.doc.icc_profile.is_none()
+        && matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Grayscale)
+    {
+        Some(crate::color_cmds::export_working_profile(s, st.doc.mode)?.to_bytes())
+    } else {
+        None
+    };
+    let board = BoardOptions { transparency, preserve_artboard, icc_profile, working_icc };
     Ok((save, board))
 }
 
 impl BoardOptions {
     /// Applies the options of `format` (lower case, no dot) to one board's document.
     pub(super) fn apply(&self, one: &mut Document, format: &str) {
+        // Tag the copy before any encoder or PNG-24 colour conversion reads it.
+        if one.icc_profile.is_none()
+            && let Some(profile) = &self.working_icc
+        {
+            one.icc_profile = Some(profile.clone());
+        }
         if format == "png" && self.transparency == Some(false) {
             // A white Background in the document's own mode and depth: the composite is opaque,
             // so the file is written without alpha.

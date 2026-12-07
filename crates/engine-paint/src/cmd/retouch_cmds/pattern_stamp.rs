@@ -29,14 +29,21 @@ pub const INDEXED_REFUSAL: &str = "Could not fill because the pattern and image 
 
 /// The reference refuses a pattern whose source is not an Indexed image in an Indexed Color
 /// document (#12887): an RGB one, and Grayscale, CMYK and Lab ones. A pattern Edit › Define
-/// Pattern took from an Indexed document keeps painting there (#13071): the reference paints the
-/// one with the document's own colour table, and PhotoCraft records that mode on the pattern.
-/// A pattern whose source mode was never recorded (the library's built-ins, a `.pat` or PSD
-/// block) counts as not Indexed, so those keep being refused. Bitmap, Duotone and Multichannel
-/// documents weren't measured and paint as before.
+/// Pattern took from an Indexed document keeps painting there (#13071) only when it carries the
+/// document's own colour table: one defined in another Indexed document, with a different table,
+/// is refused too (#16726), as the reference refuses it. An Indexed-source pattern saved before
+/// the table was recorded has none to compare and paints as before. A pattern whose source mode
+/// was never recorded (the library's built-ins, a `.pat` or PSD block) counts as not Indexed, so
+/// those keep being refused. Bitmap, Duotone and Multichannel documents weren't measured and
+/// paint as before.
 fn mode_refusal(s: &Session, pat: &Pattern) -> Result<()> {
-    let indexed = s.active().is_some_and(|st| st.doc.mode == ColorMode::Indexed);
-    if indexed && pat.source_mode != Some(ColorMode::Indexed) { Err(EngineError::Other(INDEXED_REFUSAL.into())) } else { Ok(()) }
+    let Some(doc) = s.active().map(|st| &st.doc).filter(|d| d.mode == ColorMode::Indexed) else { return Ok(()) };
+    let foreign_table = match (&pat.source_table, &doc.color_table) {
+        (Some(source), Some(own)) => source.colors != own.colors,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    if pat.source_mode != Some(ColorMode::Indexed) || foreign_table { Err(EngineError::Other(INDEXED_REFUSAL.into())) } else { Ok(()) }
 }
 
 /// [`mode_refusal`] for a press with the stroke's `p`, so the canvas can alert before the stroke

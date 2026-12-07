@@ -10,14 +10,14 @@
 // (photocraft#15710).
 use photocraft_engine_core::{
     DocState, EngineError, Result, Session, active_layer_of, adjust_params, allocation, brush_defs, brush_preset_cmds, channel_cmds, color_channels,
-    color_cmds, commands, content_sampling, extra_cmds, fix_selection, float_cmds, history_source_cmds, jobs, layer_multi_cmds, layer_place, pattern_cmds,
-    pixel_fill, pixels_mut, preset_store, presets, sample_cmds, selection_cmds, symmetry_cmds, transform_cmds,
+    color_cmds, commands, content_sampling, extra_cmds, fix_selection, float_cmds, history_source_cmds, ink_background_refusal, jobs, layer_multi_cmds,
+    layer_place, pattern_cmds, pixel_fill, pixels_mut, preset_store, presets, sample_cmds, selection_cmds, symmetry_cmds, transform_cmds,
 };
 #[cfg(test)]
 use photocraft_engine_core::{command_specs, hidden_target, param_schema, prefs};
 
 pub mod cmd;
-mod history_source;
+pub mod history_source;
 mod install;
 
 pub use cmd::adjustment_brush_cmds;
@@ -32,6 +32,7 @@ pub use cmd::pick_cmds;
 pub use cmd::redeye_cmds;
 pub use cmd::retouch_cmds;
 pub use cmd::sampler_cmds;
+pub use cmd::selection_brush_cmds;
 pub use cmd::stamp_cmds;
 pub use install::{command_tables, install, register, session};
 
@@ -45,6 +46,18 @@ mod brush_pressure_size_default_tests;
 mod eraser_gray_background_tests;
 #[cfg(test)]
 mod fill_quick_mask_refusals_tests;
+#[cfg(test)]
+mod fill_script_brick_tests;
+#[cfg(test)]
+mod fill_script_cross_weave_tests;
+#[cfg(test)]
+mod fill_script_place_along_path_tests;
+#[cfg(test)]
+mod fill_script_random_fill_tests;
+#[cfg(test)]
+mod fill_script_spiral_tests;
+#[cfg(test)]
+mod fill_script_symmetry_tests;
 #[cfg(test)]
 mod mixer_indexed_bitmap_tests;
 #[cfg(test)]
