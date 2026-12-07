@@ -16,6 +16,7 @@
 //! `Preferences::group_tools` (#3569), so a tool picked from a flyout stays on its toolbar slot
 //! and its key after a restart. A name this version doesn't know is skipped, as with the options.
 
+use craft::behavior::geometry::crop::CropGuide;
 use craft::color_ui::ui::{SampleSize, SampleSource};
 use craft::draw::ui::crop::{FIELD_MAX, RATIO_MAX};
 use craft::draw::ui::{LINE_WEIGHT_RANGE, RADIUS_RANGE};
@@ -42,13 +43,19 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
         crate::frame_tool::clear(app);
     }
     // PLAN: R95 puts the end of a Type on a Path proposal (`type_path_placement::propose(app, None)`) in `tools::tool_changed` (canvas/tools/mod.rs), not here.
+    if app.ui.tool != tool {
+        crate::move_hover::tool_switched(app);
+    }
     app.ui.tool = tool;
     ended_by_tool(app);
+    crate::dialogs::canvas_input::tool_chosen(app);
 }
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets
 /// `ui.tool` calls this right after, so there is one rule.
+/// Tool Presets also clears its highlight when the chosen tool differs from the preset's (#19017).
 pub(crate) fn ended_by_tool(app: &mut PhotocraftApp) {
+    crate::preset_panels::tool_presets::clear_other_tool_selection(app);
     if app.ui.tool != Tool::Artboard {
         app.ui.artboard_tool.adding = false;
     }
@@ -70,11 +77,21 @@ pub(crate) fn selected(app: &PhotocraftApp) -> Tool {
 
 /// The options that differ from the defaults, as JSON (`Null` when none do).
 fn changed(o: &ToolOptions) -> Value {
-    let (Ok(Value::Object(now)), Ok(Value::Object(def))) = (serde_json::to_value(o), serde_json::to_value(ToolOptions::default())) else {
+    let (Ok(Value::Object(mut now)), Ok(Value::Object(mut def))) = (serde_json::to_value(o), serde_json::to_value(ToolOptions::default())) else {
         return Value::Null;
     };
+    forget_reference_point(&mut now);
+    forget_reference_point(&mut def);
     let diff: Map<String, Value> = now.into_iter().filter(|(k, v)| def.get(k) != Some(v)).collect();
     if diff.is_empty() { Value::Null } else { Value::Object(diff) }
+}
+
+/// Transform visibility is stored in Tools preferences. The framework's TransformSettings
+/// also carries it for drawing, so leave its copy out of remembered tool options.
+fn forget_reference_point(options: &mut Map<String, Value>) {
+    if let Some(transform) = options.get_mut("transform").and_then(Value::as_object_mut) {
+        transform.remove("showReferencePoint");
+    }
 }
 
 /// Remember the selected tool, the tools used last and the options once the user lets go of the
@@ -90,7 +107,7 @@ pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
         if let Ok(now) = serde_json::to_value(tool)
             && app.session.prefs().selected_tool != now
         {
-            app.session.prefs.edit(|p| p.selected_tool = now);
+            app.session.prefs.remember(|p| p.selected_tool = now);
             // prefs_ui::tick ran before the panels; ensure it can flush this new revision.
             ctx.request_repaint();
         }
@@ -98,28 +115,29 @@ pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
     persist_colors(app, ctx);
     persist_group_tools(app, ctx, tool);
     persist_brushes(app);
-    if app.prefs_rt.tool_options.as_ref() == Some(&app.ui.tool_options) {
+    if app.prefs_rt.tool_options.as_ref() == Some(&*app.ui.tool_options) {
         return;
     }
-    app.prefs_rt.tool_options = Some(app.ui.tool_options.clone());
+    app.prefs_rt.tool_options = Some((*app.ui.tool_options).clone());
     let now = changed(&app.ui.tool_options);
     if app.session.prefs().tool_options != now {
-        app.session.prefs.edit(|p| p.tool_options = now);
+        app.session.prefs.remember(|p| p.tool_options = now);
     }
 }
 
-/// Keep pixel and mask swatches separately, even when the app exits with a mask targeted.
+/// Keep pixel and mask swatches separately, even when the app exits with a mask targeted. The
+/// Quick Mask pair is not kept (#17490): in Quick Mask the pair it put aside is stored.
 fn colors(app: &PhotocraftApp) -> [[[f32; 4]; 2]; 2] {
     let t = &app.session.tools;
-    let current = [t.foreground, t.background];
-    if t.mask_targeted { [t.other_colors, current] } else { [current, t.other_colors] }
+    let current = t.outer_pair().0;
+    if t.mask_swatches_active() { [t.other_colors, current] } else { [current, t.other_colors] }
 }
 
 /// Associations in persistent order: pixel foreground/background, then mask
 /// foreground/background, regardless of the currently selected target.
 fn cmyk_roles(app: &PhotocraftApp) -> CmykRoles {
-    let roles = app.session.tools.cmyk_roles;
-    if app.session.tools.mask_targeted { [roles[1], roles[0]] } else { roles }
+    let roles = [app.session.tools.outer_pair().1, app.session.tools.cmyk_roles[1]];
+    if app.session.tools.mask_swatches_active() { [roles[1], roles[0]] } else { roles }
 }
 
 fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
@@ -138,7 +156,7 @@ fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
         photocraft_engine::prefs::stamp_tool_color_picks(&mut saved, &app.session.prefs().tool_colors);
         saved
     };
-    app.session.prefs.edit(|p| p.tool_colors = photocraft_engine::prefs::ToolColors(saved));
+    app.session.prefs.remember(|p| p.tool_colors = photocraft_engine::prefs::ToolColors(saved));
     // Panels and shortcuts can change colours after prefs_ui::tick already ran this frame.
     ctx.request_repaint();
 }
@@ -195,6 +213,8 @@ pub(crate) fn recover_legacy_cmyk_roles(saved: &Value) -> CmykRoles {
     roles
 }
 pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
+    // The stored pairs are the ones outside Quick Mask.
+    let quick_mask = app.session.tools.quick_mask(false);
     let saved = app.session.prefs().tool_colors.clone();
     let mut pairs = colors(app);
     let [[foreground, background], [mask_foreground, mask_background]] = &mut pairs;
@@ -231,7 +251,7 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
             .collect()
     });
     let [pixels, mask] = pairs;
-    let (current, other) = if app.session.tools.mask_targeted { (mask, pixels) } else { (pixels, mask) };
+    let (current, other) = if app.session.tools.mask_swatches_active() { (mask, pixels) } else { (pixels, mask) };
     [app.session.tools.foreground, app.session.tools.background] = current;
     app.session.tools.other_colors = other;
     if let Some(picks) = picks {
@@ -271,10 +291,11 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
         }
     }
 
-    app.session.tools.cmyk_roles = if app.session.tools.mask_targeted { [roles[1], roles[0]] } else { roles };
+    app.session.tools.cmyk_roles = if app.session.tools.mask_swatches_active() { [roles[1], roles[0]] } else { roles };
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
     app.prefs_rt.tool_colors = Some(pairs);
+    app.session.tools.quick_mask(quick_mask);
 }
 
 /// Remember the tools used last when the list changes, whether or not the selected tool did: a
@@ -289,7 +310,7 @@ fn persist_group_tools(app: &mut PhotocraftApp, ctx: &egui::Context, tool: Tool)
     if let Ok(now) = serde_json::to_value(&app.ui.group_tools)
         && app.session.prefs().group_tools != now
     {
-        app.session.prefs.edit(|p| p.group_tools = now);
+        app.session.prefs.remember(|p| p.group_tools = now);
         // As for the selected tool: prefs_ui::tick ran before the panels.
         ctx.request_repaint();
     }
@@ -322,7 +343,7 @@ fn persist_brushes(app: &mut PhotocraftApp) {
     };
     app.prefs_rt.tool_brushes = Some((owner, brushes.clone()));
     if app.session.prefs().tool_brushes != now {
-        app.session.prefs.edit(|p| p.tool_brushes = now);
+        app.session.prefs.remember(|p| p.tool_brushes = now);
     }
 }
 
@@ -375,6 +396,8 @@ pub(crate) fn save_on_exit(app: &mut PhotocraftApp) -> Result<(), String> {
     let ctx = app.ctx().clone();
     crate::last_brush::persist(app, &ctx);
     persist(app, &ctx);
+    // The task bar's hidden and pinned states, which no layout change saves (#19762).
+    crate::dock::persist_task_bar(app);
     crate::prefs_ui::save_preferences(app)
 }
 
@@ -408,26 +431,31 @@ pub fn restore(app: &mut PhotocraftApp) {
     app.prefs_rt.selected_tool = Some(app.ui.tool);
     app.prefs_rt.group_tools = Some(app.ui.group_tools.clone());
     let mut saved = app.session.prefs().tool_options.clone();
-    upgrade(&mut saved);
-    if let Some(saved) = saved.as_object()
-        && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
-    {
-        for (k, v) in saved {
-            let Some(old) = cur.get(k).cloned() else { continue };
-            cur.insert(k.clone(), v.clone());
-            if !reads_back(&cur, k) {
-                log::warn!("Preferences: ignoring the remembered tool option `{k}`: {v}");
-                cur.insert(k.clone(), old);
+    if !saved.is_null() {
+        upgrade(&mut saved);
+        if let Some(saved) = saved.as_object_mut() {
+            forget_reference_point(saved);
+            if !saved.is_empty()
+                && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
+            {
+                for (k, v) in saved {
+                    let Some(old) = cur.get(k).cloned() else { continue };
+                    cur.insert(k.clone(), v.clone());
+                    if !reads_back(&cur, k) {
+                        log::warn!("Preferences: ignoring the remembered tool option `{k}`: {v}");
+                        cur.insert(k.clone(), old);
+                    }
+                }
+                if let Ok(mut o) = serde_json::from_value(Value::Object(cur)) {
+                    sanitize(&mut o);
+                    *app.ui.tool_options = o;
+                }
             }
+        } else {
+            log::warn!("Preferences: the remembered tool options are not an object; using the defaults");
         }
-        if let Ok(mut o) = serde_json::from_value(Value::Object(cur)) {
-            sanitize(&mut o);
-            app.ui.tool_options = o;
-        }
-    } else if !saved.is_null() {
-        log::warn!("Preferences: the remembered tool options are not an object; using the defaults");
     }
-    app.prefs_rt.tool_options = Some(app.ui.tool_options.clone());
+    app.prefs_rt.tool_options = Some((*app.ui.tool_options).clone());
     restore_colors(app);
     restore_brushes(app);
 }
@@ -611,7 +639,8 @@ fn upgrade_transform(o: &mut Map<String, Value>) {
 /// The values Width and Height take under a marquee or Slice tool Style: a size in px for Fixed
 /// Size, else a ratio.
 pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
-    if style == "fixedSize" { 1.0..=ConstraintFields::SIZE_MAX as f32 } else { 0.001..=999.0 }
+    let ratio = ConstraintFields::RATIO_RANGE;
+    if style == "fixedSize" { 1.0..=ConstraintFields::SIZE_MAX as f32 } else { *ratio.start() as f32..=*ratio.end() as f32 }
 }
 
 /// Bring remembered options into the ranges their options-bar fields allow, so a hand-edited or
@@ -619,6 +648,7 @@ pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
 /// feather, a 0-sided polygon). A NaN (JSON can't hold one, but it costs nothing to rule out)
 /// takes the default.
 pub(crate) fn sanitize(o: &mut ToolOptions) {
+    o.selection_modes.retain(|id, mode| Tool::from_id(id).is_some_and(ToolOptions::has_selection_mode) && (1..=3).contains(mode));
     let d = ToolOptions::default();
     let fit = |v: &mut f32, lo: f32, hi: f32, def: f32| *v = if v.is_nan() { def } else { v.clamp(lo, hi) };
     fit(&mut o.tolerance, 0.0, 255.0, d.tolerance);
@@ -643,6 +673,13 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     let (lo, hi) = style_range(&o.marquee_style).into_inner();
     fit(&mut o.marquee_width, lo, hi, d.marquee_width);
     fit(&mut o.marquee_height, lo, hi, d.marquee_height);
+    // The pairs Fixed Ratio and Fixed Size keep while another Style is picked.
+    for (pair, style, def) in [(&mut o.marquee_ratio, "fixedRatio", d.marquee_ratio), (&mut o.marquee_size, "fixedSize", d.marquee_size)] {
+        let (lo, hi) = style_range(style).into_inner();
+        for (side, def) in pair.iter_mut().zip(def) {
+            fit(side, lo, hi, def);
+        }
+    }
     if !matches!(o.slice_style.as_str(), "normal" | "fixedRatio" | "fixedSize") {
         o.slice_style = d.slice_style.clone();
     }
@@ -666,7 +703,12 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.red_eye_darken, 0.0, 100.0, d.red_eye_darken);
     o.polygon_sides = o.polygon_sides.clamp(3, 100);
     fit(&mut o.polygon_corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.polygon_corner_radius);
-    if o.crop.guide_orientation >= o.crop.guide.orientations() {
+    fit(&mut o.triangle_corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.triangle_corner_radius);
+    if !photocraft_engine::sample_cmds::SAMPLE_SIZES.contains(&o.magic_wand_sample_size) {
+        o.magic_wand_sample_size = d.magic_wand_sample_size;
+    }
+    // Triangle and Golden Spiral share one counter, so any guide keeps a value the spiral can show.
+    if o.crop.guide_orientation >= CropGuide::ORIENTATIONS {
         o.crop.guide_orientation = 0;
     }
     // PLAN: `StrokeOptions::valid` is gone; the stroke built from the options is checked through `validate`, as `valid` did (owner of StrokeOptions).
@@ -730,10 +772,10 @@ mod tests {
         use craft::behavior::geometry::crop::{CropGuide, GuideShow};
         use craft::draw::ui::crop::{CropFill, CropLength, CropRatio, ResolutionUnit};
         use craft::ui::runtime::env::UnitKind;
+        use photocraft_engine::prefs::SavedPrefsExt;
 
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.session.prefs.edit(|p| {
-            p.tool_options = json!({
+        let legacy = json!({
+            "toolOptions": {
                 "crop_ratio": "2:3",
                 "crop": {"ratio": "original", "deletePixels": false},
                 "crop_content_aware": true,
@@ -749,9 +791,11 @@ mod tests {
                 "magnetic_width": 30.0,
                 "transform_reference_point": true,
                 "pen_rubber_band": true,
-            })
+            }
         });
-        restore(&mut app);
+        let mut session = photocraft_engine::Session::new();
+        assert!(session.load_prefs_json(&legacy.to_string()).unwrap().is_empty());
+        let mut app = PhotocraftApp::new(session, crate::Services::default());
         let o = &app.ui.tool_options;
         assert_eq!(o.crop.ratio, CropRatio::Original, "the new key wins over the old one");
         assert!(!o.crop.delete_pixels);
@@ -763,18 +807,21 @@ mod tests {
         assert_eq!(o.perspective_crop, o.crop.size, "Perspective Crop took the fields the two tools shared");
         assert_eq!((o.eyedropper.size.pixels(), o.eyedropper.source), (5, SampleSource::Current));
         assert_eq!(o.magnetic.width, 30.0);
-        assert!(o.transform.show_reference_point);
+        assert!(app.session.prefs().tools.show_reference_point);
         assert!(o.path_options.rubber_band);
 
         // A save after any change writes the new keys only.
         app.ui.tool_options.tolerance = 1.0;
         let ctx = app.ctx().clone();
         persist(&mut app, &ctx);
-        let saved = app.session.prefs().tool_options.clone();
+        let saved: Value = serde_json::from_str(&app.session.prefs_to_json()).unwrap();
+        let options = &saved["toolOptions"];
         for old in ["crop_ratio", "crop_width", "crop_overlay", "eyedropper_size", "magnetic_width", "transform_reference_point", "pen_rubber_band"] {
-            assert!(saved.get(old).is_none(), "{old} is written back");
+            assert!(options.get(old).is_none(), "{old} is written back");
         }
-        assert!(saved.get("crop").is_some() && saved.get("eyedropper").is_some());
+        assert!(options.get("crop").is_some() && options.get("eyedropper").is_some());
+        assert!(options["transform"].get("showReferencePoint").is_none(), "tool memory has no duplicate reference point setting");
+        assert_eq!(saved["tools"]["showReferencePoint"], json!(true));
 
         // A preset stores only what it changed: `crop_ratio` alone becomes `crop.ratio` alone.
         let mut preset = json!({"crop_ratio": "2:3"});

@@ -24,11 +24,13 @@ use craft::ui::contract::Entry;
 use craft::ui::contract::Tracked;
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::list::ThumbAspect;
+use craft::ui::patterns::blend_keys::blend_entries;
 use craft::ui::patterns::presets::{PresetFns, PresetRow, PresetSource, ThumbInfo};
 use craft::ui::primitives::ContentPainterCx;
 use craft::ui::primitives::FacePaint;
 use craft::ui::primitives::textures::TextureCache;
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::env::{Env, Label};
+use craft::ui::runtime::memory::{SaveKey, run_value, set_run_value};
 use egui::{ColorImage, Pos2, Rect, pos2};
 use photocraft_doc::effects::{FxPaint, GlowSource, GlowTechnique, StrokePosition};
 use photocraft_doc::{Document, Effect, Layer, LayerId};
@@ -46,11 +48,17 @@ pub(crate) mod color_picker;
 mod contour;
 #[cfg(test)]
 mod drop_shadow_last_values_tests;
+#[cfg(test)]
+mod effect_blend_separators_tests;
 mod gradient_field;
 #[cfg(test)]
 mod gradient_method_tests;
 #[cfg(test)]
+mod outer_glow_last_values_tests;
+#[cfg(test)]
 mod pattern_overlay_picker_tests;
+#[cfg(test)]
+mod satin_canvas_drag_tests;
 
 /// The Styles preset gallery page id.
 pub const STYLES_PAGE: &str = "styles";
@@ -204,8 +212,15 @@ fn values_of(e: &Effect, light: f32) -> Value {
             if let Some(source) = interpolation {
                 set(&mut v, "method", json!(source.method));
                 set(&mut v, "smoothness", json!(source.smoothness));
+            } else {
+                // No recorded method (a baked PSD curve): the factory Smooth (#14900) must not
+                // rebuild it on an unchanged OK, so the page shows its stops as they are.
+                set(&mut v, "method", json!("custom"));
+                drop_keys(&mut v, &["smoothness"]);
             }
-            let (stops, opacity) = gradient_field::stops_to_json(&gradient_field::stops_of_doc(stops, &g.opacity_stops));
+            // Photoshop's own opacity stops when the overlay keeps them (#13557).
+            let opacity = interpolation.as_ref().filter(|source| !source.opacity_stops.is_empty()).map_or(&g.opacity_stops, |source| &source.opacity_stops);
+            let (stops, opacity) = gradient_field::stops_to_json(&gradient_field::stops_of_doc(stops, opacity));
             set(&mut v, gradient_field::KEY, stops);
             set(&mut v, gradient_field::OPACITY_KEY, opacity);
             set(&mut v, "reverse", json!(g.reverse));
@@ -218,6 +233,7 @@ fn values_of(e: &Effect, light: f32) -> Value {
                     photocraft_doc::effects::GradientStyle::Angle => "angle",
                     photocraft_doc::effects::GradientStyle::Reflected => "reflected",
                     photocraft_doc::effects::GradientStyle::Diamond => "diamond",
+                    photocraft_doc::effects::GradientStyle::ShapeBurst => "shapeburst",
                     photocraft_doc::effects::GradientStyle::Linear => "linear",
                 }),
             );
@@ -494,6 +510,11 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     let keys = blend_keys();
     let mut specs = specs(&keys, &user, light);
     start_from_last_committed(app, &mut specs, light);
+    if let Some(spec) = specs.iter_mut().find(|spec| spec.kind == EffectKind::OuterGlow)
+        && let Some(values) = run_value::<Option<Value>>(app.ctx(), &OUTER_GLOW_SESSION)
+    {
+        spec.defaults = style_params(spec.kind, &values, None).over(&spec.defaults);
+    }
     let mut draft = LayerStyleDraft::new(draft_of(&layer, light, mode));
     match select {
         None => {
@@ -550,8 +571,9 @@ pub(crate) fn open_layer(app: &PhotocraftApp) -> Option<LayerId> {
 }
 
 /// The effects whose new instance starts with the values of the last one committed with OK, also after a restart, as
-/// the reference's do (#14877, Drop Shadow).
-const STARTS_FROM_LAST: &[EffectKind] = &[EffectKind::DropShadow];
+/// the reference's do (#14877, Drop Shadow). Inner Glow (#14919) follows the same rule: the reference reuses its last
+/// OK in the session, and whether that survives a restart is not measured.
+const STARTS_FROM_LAST: &[EffectKind] = &[EffectKind::DropShadow, EffectKind::InnerGlow];
 
 /// Where the last committed values of `kind` are kept (the framework's saved memory, so they survive a restart).
 fn last_committed_key(kind: EffectKind) -> craft::ui::runtime::memory::SaveKey {
@@ -584,15 +606,37 @@ fn keep_last_committed(app: &PhotocraftApp, style: &LayerStyle) {
     }
 }
 
+/// The starting values of a new Outer Glow live only in this app session (#14945).
+const OUTER_GLOW_SESSION: SaveKey = SaveKey::new("photocraft.layerStyle.outerGlow.session");
+
+/// Remember the last enabled glow added or edited by this confirmation, in the units shown by
+/// the page. The original snapshot distinguishes an edit from an unchanged layer effect.
+fn keep_outer_glow(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle) {
+    let Some(layer) = app.session.active().and_then(|state| state.doc.layer(layer)) else { return };
+    let light = style.global_light;
+    let last = style.effects.iter().zip(&layer.effects.items).rev().find_map(|(draft, applied)| {
+        if draft.kind != EffectKind::OuterGlow || !applied.enabled() {
+            return None;
+        }
+        let values = values_of(applied, light);
+        let original = fx_of(&draft.params).and_then(|fx| serde_json::from_value::<Effect>(fx).ok());
+        original.is_none_or(|original| !original.enabled() || values_of(&original, light) != values).then_some(values)
+    });
+    if let Some(values) = last {
+        set_run_value(app.ctx(), &OUTER_GLOW_SESSION, Some(values));
+    }
+}
+
 /// The effect pages with the user's defaults (Make Default) over the factory ones.
+/// Outer Glow starts at factory values after a restart; Reset still uses the saved default.
 fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) -> Vec<EffectSpec> {
     KINDS
         .iter()
         .filter_map(|(key, _)| {
             let kind = EffectKind::from_key(key)?;
             let mut spec = EffectSpec::photoshop(kind).with_blend_keys(keys);
-            if kind == EffectKind::OuterGlow {
-                // #14944: Photoshop groups the Outer Glow rows Structure / Elements / Quality and
+            if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
+                // #14944, #14917: Photoshop groups the glow rows Structure / Elements / Quality and
                 // puts Noise right under Opacity. The hosted page draws the spec's rows in order,
                 // so the host moves the row; the group titles belong to the framework's page.
                 if let Some(noise) = spec.fields.iter().position(|f| f.key == "noise") {
@@ -601,7 +645,8 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
                     spec.fields.insert(after + 1, field);
                 }
             }
-            spec.defaults = style_params(kind, &fresh_params(key, light, user.get(*key)), None).over(&spec.defaults);
+            let saved = if kind == EffectKind::OuterGlow { None } else { user.get(*key) };
+            spec.defaults = style_params(kind, &fresh_params(key, light, saved), None).over(&spec.defaults);
             Some(spec)
         })
         .collect()
@@ -611,7 +656,9 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
 /// it has one (an imported .pdn).
 fn blend_modes(layer: &Layer) -> Vec<Entry<String>> {
     let own = photocraft_color::BlendMode::PAINT_NET_MODES.into_iter().find(|m| m.label() == layer.blend.label());
-    photocraft_color::BlendMode::LAYER_MODES.into_iter().chain(own).map(|m| Entry::new(m.label().to_string(), m.label().to_string())).collect()
+    let modes: Vec<_> =
+        photocraft_color::BlendMode::LAYER_MODES.into_iter().chain(own).map(|mode| crate::panels::blend_entry(mode.label().to_string(), mode)).collect();
+    blend_entries(&modes, |mode| Label::from(tl!(mode.key.as_str()).to_string()))
 }
 
 /// English blend-mode name to the app's key: PhotoCraft keys modes by their label.
@@ -978,8 +1025,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             LayerStyleAsk::NewStyle => save_new_style(app, id, layer),
             LayerStyleAsk::MakeDefault(kind, params) => {
                 // The stored defaults reach new instances from the next open and, through `set_defaults`, the open dialog.
-                match app.run("layer.layerStyle.makeDefault", json!({"kind": kind.key(), "params": style_params_json(&params)})) {
+                let values = style_params_json(&params);
+                match app.run("layer.layerStyle.makeDefault", json!({"kind": kind.key(), "params": values})) {
                     Ok(_) => {
+                        if kind == EffectKind::OuterGlow {
+                            set_run_value(app.ctx(), &OUTER_GLOW_SESSION, Some(values));
+                        }
                         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) {
                             dialog.set_defaults(kind, params);
                         }
@@ -1006,6 +1057,7 @@ fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, s
         return fail(app, error);
     }
     keep_last_committed(app, style);
+    keep_outer_glow(app, layer, style);
 }
 
 /// Applies a style preset to the draft without touching the document: Cancel leaves the document
@@ -1056,6 +1108,10 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
     };
     let Ok(v) = app.run("layer.layerStyle.defaultFor", json!({"kind": kind.key()})) else { return };
     let mut values = v["params"].clone();
+    if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
+        // A partial saved default should clear every field seeded from the last OK.
+        values = with_defaults(kind.key(), &values);
+    }
     drop_from_to(&mut values);
     if values.get("useGlobalLight").and_then(Value::as_bool) == Some(true)
         && let Some(o) = values.as_object_mut()
@@ -1161,3 +1217,6 @@ pub(crate) fn gradient_layer_bounds(session: &Session, layer: LayerId) -> Option
 mod ok_history_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod inner_glow_last_values_tests;

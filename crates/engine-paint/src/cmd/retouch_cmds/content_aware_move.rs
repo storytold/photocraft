@@ -27,8 +27,9 @@
 //! scale and rotate the content before the blend is computed. `scaleX` / `scaleY` (%) and
 //! `rotate` (degrees, clockwise) scale and turn the content about the centre of the selection's
 //! bounds before `offset` moves it, as `select.transformSelection` does; the selection is
-//! transformed with it. A transformed patch may reach past the canvas edge (Photoshop lets the
-//! box go there): what lands outside is dropped.
+//! transformed with it. A patch, transformed or plain, may reach past the canvas edge (Photoshop
+//! lets the box go there): what lands outside is dropped, and the selection that follows the
+//! content is cut off at the edge too. Only a move that leaves nothing on the canvas is refused.
 
 use photocraft_algo::content_aware::{FillOptions, color_amount, color_level, fill_with};
 use photocraft_algo::transform::{Homography, Interp};
@@ -185,6 +186,19 @@ fn resample(src: &Region, inv: &Homography, rect: Rect) -> Region {
     out
 }
 
+/// Which pixels of `rect` the content of `area` covers once mapped (`inv`: destination to source, nearest): the shape
+/// [`landed_mask`] samples a full-coverage selection through, without building that coverage.
+fn mapped_area_mask(area: Rect, inv: &Homography, rect: Rect) -> Vec<bool> {
+    let w = rect.width() as usize;
+    (0..w * rect.height() as usize)
+        .map(|i| {
+            let (qx, qy) = (rect.x0 + (i % w) as i32, rect.y0 + (i / w) as i32);
+            let (sx, sy) = inv.apply(f64::from(qx) + 0.5, f64::from(qy) + 0.5);
+            (f64::from(area.x0)..f64::from(area.x1)).contains(&sx.floor()) && (f64::from(area.y0)..f64::from(area.y1)).contains(&sy.floor())
+        })
+        .collect()
+}
+
 /// The selection's shape as it lands over `rect`: `cov` (coverage over `area`) sampled through
 /// `inv` (destination → source), nearest, set wherever it is above zero (as [`mask`]).
 fn landed_mask(cov: &[f32], area: Rect, inv: &Homography, rect: Rect) -> Vec<bool> {
@@ -203,7 +217,10 @@ fn landed_mask(cov: &[f32], area: Rect, inv: &Homography, rect: Rect) -> Vec<boo
         .collect()
 }
 
-fn plan(s: &Session, p: &Value, margin: i32) -> Result<Plan> {
+/// Everything a move is checked for except that a selected pixel lands on the canvas ([`check_lands`]),
+/// which can read a whole large selection: cheap, so a caller can plan on the UI thread and run the
+/// scan in its job.
+fn plan_unchecked(s: &Session, p: &Value, margin: i32) -> Result<Plan> {
     let mode = match string(p, "mode", "move") {
         "move" => Mode::Move,
         "extend" => Mode::Extend,
@@ -233,16 +250,183 @@ fn plan(s: &Session, p: &Value, margin: i32) -> Result<Plan> {
     Ok(Plan { target: Target { id, all_layers }, canvas, area, offset: (dx, dy), map, dest, mode, structure, color, margin })
 }
 
+/// The error of a move whose selection lands on no canvas pixel (see [`selected_pixel_lands`]).
+fn check_lands(sel: &Surface, plan: &Plan) -> Result<()> {
+    if selected_pixel_lands(sel, plan.area, plan.map.as_ref(), plan.offset, plan.dest) {
+        Ok(())
+    } else {
+        Err(bad(CMD, "no selected pixel of the moved selection lands on the canvas"))
+    }
+}
+
+/// Whether any selected pixel of the moved (or transformed) selection falls inside `dest`, the
+/// part of its bounds that is on the canvas. A round selection dragged towards a corner can keep
+/// only a corner of its bounding box there; moving that would erase the old place and paste nothing.
+/// Always scanned, never assumed from the bounds: a heavily scaled-down selection can land on no
+/// pixel centre although its whole bounds are on the canvas. The plain path reads in 64-row bands,
+/// the transformed path reads the coverage of the inverse-mapped sub-rect once; both stop at the
+/// first selected pixel.
+fn selected_pixel_lands(sel: &Surface, area: Rect, map: Option<&Homography>, (dx, dy): (i32, i32), dest: Rect) -> bool {
+    match map {
+        None => any_selected(sel, dest.translate(-dx, -dy)),
+        Some(h) => {
+            // `run_move` reports the collapsed transform.
+            let Some(inv) = h.inverse() else { return true };
+            let corners = [(dest.x0, dest.y0), (dest.x1, dest.y0), (dest.x0, dest.y1), (dest.x1, dest.y1)].map(|(x, y)| inv.apply(f64::from(x), f64::from(y)));
+            if corners.iter().any(|(x, y)| !(x.is_finite() && y.is_finite())) {
+                return true;
+            }
+            let lo = |f: fn(f64, f64) -> f64, pick: fn(&(f64, f64)) -> f64| corners.iter().map(pick).fold(pick(&corners[0]), f);
+            let clamp = |v: f64| v.clamp(-1e8, 1e8) as i32;
+            let sub = Rect::new(
+                clamp(lo(f64::min, |c| c.0).floor() - 1.0),
+                clamp(lo(f64::min, |c| c.1).floor() - 1.0),
+                clamp(lo(f64::max, |c| c.0).ceil() + 1.0),
+                clamp(lo(f64::max, |c| c.1).ceil() + 1.0),
+            )
+            .intersect(&area);
+            if sub.is_empty() {
+                return false;
+            }
+            let cov = coverage(sel, sub);
+            let w = sub.width() as usize;
+            (dest.y0..dest.y1).any(|qy| {
+                (dest.x0..dest.x1).any(|qx| {
+                    let (sx, sy) = inv.apply(f64::from(qx) + 0.5, f64::from(qy) + 0.5);
+                    let (x, y) = (sx.floor(), sy.floor());
+                    if !(f64::from(sub.x0)..f64::from(sub.x1)).contains(&x) || !(f64::from(sub.y0)..f64::from(sub.y1)).contains(&y) {
+                        return false;
+                    }
+                    let j = (y as i32 - sub.y0) as usize * w + (x as i32 - sub.x0) as usize;
+                    cov.get(j).is_some_and(|c| *c > 0.0)
+                })
+            })
+        }
+    }
+}
+
+/// Whether any pixel of `sel` over `rect` is above zero: read in bands of 64 rows (one buffer),
+/// stopping at the first hit.
+fn any_selected(sel: &Surface, rect: Rect) -> bool {
+    let n = sel.channels().max(1);
+    let mut buf = Vec::new();
+    let mut y = rect.y0;
+    while y < rect.y1 {
+        let band = Rect::new(rect.x0, y, rect.x1, y.saturating_add(64).min(rect.y1));
+        sel.read_region_into(band, &mut buf);
+        if buf.chunks_exact(n).any(|px| px.first().is_some_and(|c| *c > 0.0)) {
+            return true;
+        }
+        y = band.y1;
+    }
+    false
+}
+
+/// Whether `s` selects anything: its default pixel (outside every tile) is set, as for an
+/// inverted selection, or some pixel differs from it.
+fn selects_something(s: &Surface) -> bool {
+    s.default_pixel().first().copied().unwrap_or(0.0) > 0.0 || !s.content_bounds().is_empty()
+}
+
+/// The parts of `r` outside `keep`: above, below, left of and right of it.
+fn outside_of(r: Rect, keep: Rect) -> impl Iterator<Item = Rect> {
+    let (y0, y1) = (keep.y0.clamp(r.y0, r.y1), keep.y1.clamp(r.y0, r.y1));
+    [
+        Rect::new(r.x0, r.y0, r.x1, y0),
+        Rect::new(r.x0, y1, r.x1, r.y1),
+        Rect::new(r.x0, y0, keep.x0.clamp(r.x0, r.x1), y1),
+        Rect::new(keep.x1.clamp(r.x0, r.x1), y0, r.x1, y1),
+    ]
+    .into_iter()
+    .filter(|piece| !piece.is_empty())
+}
+
+/// `sel` (the selection after the move) kept only where the content landed: `dest` for a plain move, the part of it the
+/// mapped area covers (`shape(r)`: which pixels of `r` the area covers) for a transformed one. Whatever the selection's
+/// default pixel: what was shifted or warped past the canvas edge, onto pixels nothing was pasted on, or (inverted
+/// selection) the default pixel's strip the move vacated or the corners outside a rotated landing is not selected.
+/// Sparse: zeros are written over existing tiles and, for an inverted selection, over the canvas outside `dest`
+/// (a solid fill shares one tile however large it is); no canvas-sized surface is built, and the selection stays
+/// inverted.
+fn clip_to_landed(mut sel: Surface, canvas: Rect, dest: Rect, shape: Option<&dyn Fn(Rect) -> Vec<bool>>) -> Surface {
+    let default = sel.default_pixel();
+    let inverted = default.first().copied().unwrap_or(0.0) > 0.0;
+    let zero = vec![0.0; sel.channels().max(1)];
+    let content = sel.content_bounds().intersect(&dest);
+    // Only the tiles it holds have anything outside `dest` to clear in a selection that selects nothing by default.
+    // What is outside `dest` but on the canvas is cleared; past the canvas edge the plane stays what it was (the default
+    // pixel), so an inverted selection is not left patchy there for a later Transform Selection to warp in.
+    let held: Vec<Rect> = sel.tiles().map(|(tc, _)| tc.rect()).collect();
+    for t in held {
+        let on_canvas = t.intersect(&canvas);
+        for piece in outside_of(on_canvas, dest) {
+            sel.fill_rect(piece, &zero);
+        }
+        for piece in outside_of(t, canvas) {
+            sel.fill_rect(piece, &default);
+        }
+    }
+    if inverted {
+        for piece in outside_of(canvas, dest) {
+            sel.fill_rect(piece, &zero);
+        }
+    }
+    // Tiles that are now all default read the same as none.
+    sel.prune();
+    let Some(shape) = shape else { return sel };
+    let bpp = sel.format().bytes_per_pixel();
+    let span = if inverted { dest } else { content };
+    for tc in span.tiles() {
+        // A selection that selects nothing by default has nothing to clear where it holds no tile.
+        if !inverted && sel.tile(tc).is_none() {
+            continue;
+        }
+        let tr = tc.rect().intersect(&span);
+        let landed = shape(tr);
+        if landed.iter().all(|l| *l) {
+            continue;
+        }
+        if landed.iter().all(|l| !*l) {
+            sel.fill_rect(tr, &zero);
+            continue;
+        }
+        // A tile the shape's edge crosses: only its pixels outside the shape are cleared (value 0 is all-zero
+        // bytes in every pixel format).
+        let mut px = sel.to_interleaved(tr);
+        for (i, _) in landed.iter().enumerate().filter(|(_, l)| !**l) {
+            if let Some(out) = px.get_mut(i * bpp..(i + 1) * bpp) {
+                out.fill(0);
+            }
+        }
+        sel.write_interleaved(tr, &px);
+    }
+    sel
+}
+
+/// The followed selection `f` (the plan's moved selection) kept only where the content landed ([`clip_to_landed`]).
+/// Cannot fail, so a finished move is never lost to it: a transform that cannot be inverted (it was inverted when the
+/// move ran) falls back to the landed box.
+fn follow_landed(f: Surface, plan: &Plan) -> Surface {
+    match plan.map.as_ref().and_then(Homography::inverse) {
+        Some(inv) => {
+            let shape = |r: Rect| mapped_area_mask(plan.area, &inv, r);
+            clip_to_landed(f, plan.canvas, plan.dest, Some(&shape))
+        }
+        None => clip_to_landed(f, plan.canvas, plan.dest, None),
+    }
+}
+
 /// Where the content of `area` lands on `canvas`: moved by `offset`, or (Transform On Drop) the
-/// bounds of the area mapped by `map`, clipped to the canvas.
+/// bounds of the area mapped by `map`; either way clipped to the canvas (what lands outside is
+/// dropped).
 fn landing(map: Option<&Homography>, area: Rect, (dx, dy): (i32, i32), canvas: Rect) -> Result<Rect> {
     match map {
         None => {
-            // Content dropped beyond the edge would be lost: keep it on the canvas, as the Patch
-            // Tool does.
-            let dest = area.translate(dx, dy);
-            if !canvas.contains_rect(&dest) {
-                return Err(bad(CMD, "the moved selection must stay inside the canvas"));
+            // A plain move may reach past the edge, as a transformed one does: what lands outside
+            // the canvas is dropped. Only a move that leaves nothing on the canvas is refused.
+            let dest = area.translate(dx, dy).intersect(&canvas);
+            if dest.is_empty() {
+                return Err(bad(CMD, "the moved selection must land on the canvas"));
             }
             Ok(dest)
         }
@@ -365,6 +549,20 @@ pub(super) fn replace(doc: &mut Document, t: Target, p: &Value, out: &Region, ma
 /// Selection coverage over `rect` as a mask (set wherever it is above zero).
 pub(super) fn mask(sel: &Surface, rect: Rect) -> Vec<bool> {
     coverage(sel, rect).into_iter().map(|c| c > 0.0).collect()
+}
+
+/// [`mask`] over `rect`, but only inside `area` (the selected area): past it the selection's
+/// default pixel says nothing, and for an inverted selection it reads as selected.
+fn mask_within(sel: &Surface, rect: Rect, area: Rect) -> Vec<bool> {
+    let w = (rect.width() as usize).max(1);
+    mask(sel, rect)
+        .into_iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let (x, y) = (rect.x0 + (i % w) as i32, rect.y0 + (i / w) as i32);
+            m && x >= area.x0 && x < area.x1 && y >= area.y0 && y < area.y1
+        })
+        .collect()
 }
 
 /// Fill options: the fill's own colour adaptation (Edit › Content-Aware Fill's default), seeded so
@@ -530,7 +728,7 @@ fn run_move(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, ctx: &cra
         None => {
             let mut content = read(doc, plan.target, p, win.translate(-dx, -dy))?;
             content.rect = win;
-            (content, mask(sel, win.translate(-dx, -dy)))
+            (content, mask_within(sel, win.translate(-dx, -dy), plan.area))
         }
         Some(inv) => {
             // Only the content and a ring around it (the colour fit's reference) matter: read
@@ -550,7 +748,7 @@ fn run_move(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, ctx: &cra
         let (w, h) = (win.width() as usize, win.height() as usize);
         let img = read(doc, plan.target, p, win)?;
         let landed = match &inv {
-            None => mask(sel, win.translate(-dx, -dy)),
+            None => mask_within(sel, win.translate(-dx, -dy), plan.area),
             Some(inv) => landed_mask(&cov, plan.area, inv, win),
         };
         let hole: Vec<bool> = mask(sel, win).iter().zip(&landed).map(|(s, l)| *s && !*l).collect();
@@ -570,7 +768,7 @@ fn run_move(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, ctx: &cra
 }
 
 pub(super) fn content_aware_move(s: &mut Session, p: &Value) -> Result<Value> {
-    let plan = plan(s, p, MAX_MARGIN)?;
+    let plan = plan_unchecked(s, p, MAX_MARGIN)?;
     let label = if plan.mode == Mode::Move { "Content-Aware Move" } else { "Content-Aware Extend" };
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let doc = d.doc.clone();
@@ -583,21 +781,30 @@ pub(super) fn content_aware_move(s: &mut Session, p: &Value) -> Result<Value> {
             let p = p.clone();
             move |ctx| {
                 ctx.progress(0.0, label);
-                let mut work = (*doc).clone();
                 let sel = doc.selection.as_ref().ok_or_else(|| bad(CMD, "select the area to move first"))?;
+                // The landing scan runs here, off the UI thread (`plan_unchecked` leaves it out).
+                check_lands(sel, &plan)?;
+                let mut work = (*doc).clone();
                 run_move(&mut work, sel, &plan, &p, ctx, label)
             }
         },
         move |s, (surf, damage, moved_sel)| {
             let (dx, dy) = plan.offset;
-            s.edit(label, |doc, _| {
+            // The History step is named as the reference names it, in Move and Extend mode alike;
+            // `label` stays the job's own progress text.
+            s.edit("Content-Aware Move Selection", |doc, _| {
                 *crate::channel_cmds::target_surface(doc, plan.target.id, &p)?.0 = surf;
                 // The selection follows the content, ready for another drag.
-                if let Some(moved) = moved_sel {
-                    doc.selection = Some(moved).filter(|s| !s.content_bounds().is_empty());
-                } else if let Some(sel) = doc.selection.as_ref() {
-                    doc.selection = Some(crate::layer_multi_cmds::shift_surface(sel, dx, dy));
-                }
+                let followed = if let Some(moved) = moved_sel {
+                    Some(moved).filter(selects_something)
+                } else {
+                    doc.selection.as_ref().map(|sel| crate::layer_multi_cmds::shift_surface(sel, dx, dy))
+                };
+                // The selection is only where the content landed: what was dragged past the canvas edge is
+                // dropped, and so is what no content reached (an inverted selection's default pixel selects
+                // the strip the move vacates, which holds nothing of the moved content). Plain or
+                // transformed; nothing left means no selection.
+                doc.selection = followed.map(|f| follow_landed(f, &plan)).filter(selects_something);
                 Ok(())
             })?;
             s.hint_damage(damage);
@@ -630,14 +837,23 @@ pub struct ContentAwarePreview {
     params: Value,
     /// Below 1: the scale the move is solved at before it is enlarged back.
     scale: f64,
+    /// The landing scan has already passed for this document and plan (a refinement of a checked preview).
+    checked: bool,
 }
 
 impl ContentAwarePreview {
     /// The active document with the move applied (nothing is recorded, the session is not
-    /// touched) and the rectangle it changed. Stops with `Cancelled` once `ctx` is cancelled.
+    /// touched) and the rectangle it changed. Fails as the command does when no selected pixel of the
+    /// moved selection lands on the canvas: that check runs here, on the worker, not in [`preview`].
+    /// Stops with `Cancelled` once `ctx` is cancelled.
     pub fn run(&self, ctx: &crate::jobs::JobCtx) -> Result<(Document, Rect)> {
-        let mut work = (*self.doc).clone();
         let sel = self.doc.selection.as_ref().ok_or_else(|| bad(CMD, "select the area to move first"))?;
+        // The scan for a selected pixel on the canvas runs here, off the UI thread (`preview` leaves it out);
+        // the full-resolution refinement of a coarse preview that passed it skips the repeat.
+        if !self.checked {
+            check_lands(sel, &self.plan)?;
+        }
+        let mut work = (*self.doc).clone();
         let damage = if self.is_coarse() {
             run_scaled(&mut work, sel, &self.plan, &self.params, self.scale, ctx)?
         } else {
@@ -665,12 +881,15 @@ impl ContentAwarePreview {
             plan: Plan { margin: MAX_MARGIN, ..self.plan },
             params: self.params.clone(),
             scale: 1.0,
+            checked: true,
         })
     }
 }
 
 /// Prepare the preview of `paint.contentAwareMove` with params `p` on the active document. Errors
-/// as the command does (bad params, nothing to move, a selection larger than the command takes).
+/// as the command does (bad params, nothing to move, a selection larger than the command takes); the
+/// landing check (a selected pixel on the canvas, which can scan the whole selection) runs in the job, as
+/// the command's does ([`ContentAwarePreview::run`]), off the UI thread.
 pub fn preview(s: &Session, p: &Value) -> Result<ContentAwarePreview> {
     preview_with_pixel_budget(s, p, PREVIEW_MAX_PIXELS)
 }
@@ -679,13 +898,13 @@ pub fn preview(s: &Session, p: &Value) -> Result<ContentAwarePreview> {
 pub(crate) fn preview_with_pixel_budget(s: &Session, p: &Value, max_pixels: u64) -> Result<ContentAwarePreview> {
     let captured = crate::channel_cmds::inject_target(s, CMD, p.clone());
     let p = &captured;
-    let plan = plan(s, p, PREVIEW_MARGIN)?;
+    let plan = plan_unchecked(s, p, PREVIEW_MARGIN)?;
     let px = |r: Rect| u64::from(r.width()) * u64::from(r.height());
     let pixels = px(plan.area).max(px(plan.dest));
     let max_pixels = max_pixels.max(1);
     let scale = if pixels > max_pixels { (max_pixels as f64 / pixels as f64).sqrt() } else { 1.0 };
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    Ok(ContentAwarePreview { colors: crate::color_channels::target(s, p)?, doc: d.doc.clone(), plan, params: p.clone(), scale })
+    Ok(ContentAwarePreview { colors: crate::color_channels::target(s, p)?, doc: d.doc.clone(), plan, params: p.clone(), scale, checked: false })
 }
 
 /// The surface's tiles over `r` (shared, not copied) on a surface of their own: what a resize of
@@ -752,10 +971,10 @@ fn run_scaled(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, scale: 
     }
     let mut offset = ((f64::from(dx) * f).round() as i32, (f64::from(dy) * f).round() as i32);
     if plan.map.is_none() {
-        // Rounding may push the scaled patch a pixel past the edge: keep it on the canvas.
+        // Rounding may push a patch that barely reaches the canvas off it: keep one pixel on it.
         let moved = area.translate(offset.0, offset.1);
-        offset.0 += (canvas.x0 - moved.x0).max(0) - (moved.x1 - canvas.x1).max(0);
-        offset.1 += (canvas.y0 - moved.y0).max(0) - (moved.y1 - canvas.y1).max(0);
+        offset.0 += (canvas.x0 + 1 - moved.x1).max(0) - (moved.x0 - (canvas.x1 - 1)).max(0);
+        offset.1 += (canvas.y0 + 1 - moved.y1).max(0) - (moved.y0 - (canvas.y1 - 1)).max(0);
     }
     let map = match plan.map {
         Some(_) => placement(p, area, offset)?,
@@ -779,7 +998,7 @@ fn run_scaled(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, scale: 
     let cov = if plan.map.is_some() { coverage(sel, plan.area) } else { Vec::new() };
     let landed_in = |r: Rect| -> Vec<bool> {
         match &plan.map {
-            None => mask(sel, r.translate(-dx, -dy)),
+            None => mask_within(sel, r.translate(-dx, -dy), plan.area),
             Some(_) => landed_mask(&cov, plan.area, &full_inv, r),
         }
     };
@@ -823,6 +1042,32 @@ mod tests {
     }
 
     #[test]
+    fn clipping_leaves_the_plane_past_the_canvas_edge_as_it_was() {
+        let canvas = Rect::new(0, 0, 300, 100);
+        let mut sel = Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
+        // Unselected patches left by an earlier move: one wholly past the canvas edge, one across it.
+        sel.fill_rect(Rect::new(520, 0, 600, 50), &[0.0]);
+        sel.fill_rect(Rect::new(280, 0, 330, 50), &[0.0]);
+        let out = clip_to_landed(sel, canvas, Rect::new(20, 0, 300, 100), None);
+        assert!(out.sample_channel(550, 10, 0) > 0.0 && out.sample_channel(310, 10, 0) > 0.0, "past the edge the plane is the default again");
+        assert_eq!(out.sample_channel(10, 10, 0), 0.0, "the vacated strip is cleared");
+        assert!(out.tiles().all(|(tc, _)| !tc.rect().intersect(&canvas).is_empty()), "no tile is held wholly past the canvas");
+    }
+
+    #[test]
+    fn clipping_an_inverted_selection_stores_only_the_vacated_tiles() {
+        let canvas = Rect::new(0, 0, 8192, 8192);
+        let sel = Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
+        // The canvas moved 20 px right: its first 20 columns are vacated.
+        let out = clip_to_landed(sel, canvas, Rect::new(20, 0, 8192, 8192), None);
+        let all = canvas.tiles().count();
+        assert!(out.tile_count() * 8 < all, "{} of {all} tiles stored", out.tile_count());
+        assert!(out.default_pixel()[0] > 0.0, "the selection stays inverted");
+        assert_eq!(out.sample_channel(10, 100, 0), 0.0, "vacated");
+        assert!(out.sample_channel(100, 100, 0) > 0.0, "landed");
+    }
+
+    #[test]
     fn a_preview_within_the_full_resolution_budget_is_the_plain_solve_bit_for_bit() {
         // The solves are short on a small canvas and selection; the budget edge is checked on a
         // canvas that holds a 256 × 256 selection and its move.
@@ -834,7 +1079,8 @@ mod tests {
             let (got, damage) = job.run(&JobCtx::new()).unwrap();
             // What the preview has always computed: the move at full resolution, with the
             // preview's margin.
-            let plan = plan(&s, &p, PREVIEW_MARGIN).unwrap();
+            let plan = plan_unchecked(&s, &p, PREVIEW_MARGIN).unwrap();
+            check_lands(s.active().unwrap().doc.selection.as_ref().unwrap(), &plan).unwrap();
             let d = s.active().unwrap();
             let mut want = (*d.doc).clone();
             let (_, want_damage, _) = run_move(&mut want, d.doc.selection.as_ref().unwrap(), &plan, &p, &JobCtx::new(), "test").unwrap();
