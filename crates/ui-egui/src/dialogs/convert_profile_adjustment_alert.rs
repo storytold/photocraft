@@ -78,16 +78,13 @@ pub(super) fn open(app: &mut PhotocraftApp, result: ParamResult, params: Value, 
         .filter(|preview| preview.key.doc == doc && preview.key.dialog == result.id)
         .map(|preview| (preview.key.doc, preview.key.dialog, preview.key.open));
     let host_close = HostClose { armed: armed.clone(), queue, cleanup: ClosedPrompt { dialog: result.id, token, preview } };
-    let prompt = StandardPrompt::custom(
-        tl!("Converting this RGB image to grayscale will remove Hue/Saturation, Color Balance, Vibrance and Black & White adjustment layers. Continue?")
-            .to_owned(),
-    )
-    .title(tl!("Convert to Profile").to_owned())
-    .icon(IconId::new("warning"))
-    .button(PromptChoice::Proceed, tl!("OK").to_owned())
-    .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-    .button(PromptChoice::Alternate, tl!("Flatten").to_owned())
-    .tag(ConvertProfileAdjustments { doc, result, params, captured, token, host_close });
+    let prompt = StandardPrompt::custom(tl!("Changing modes will discard an adjustment layer; change mode anyway?").to_owned())
+        .title(tl!("PhotoCraft").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .button(PromptChoice::Alternate, tl!("Flatten").to_owned())
+        .tag(ConvertProfileAdjustments { doc, result, params, captured, token, host_close });
     alerts::open_prompt(app, prompt).map_err(|_| "another question is already open".to_owned())?;
     // A refused open already has synchronous cleanup at its caller; it must not queue a second one.
     armed.store(true, Ordering::Release);
