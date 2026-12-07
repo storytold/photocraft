@@ -19,12 +19,18 @@ fn kit(name: &str, group: &str) -> paint::BrushPreset {
 /// The Brushes panel in `view` over General Brushes: Soft Round, Hard Round and Inks: Pen, with Hard Round loaded and
 /// every group open.
 fn panel(view: PresetView) -> H {
+    panel_from(view, true)
+}
+
+/// The same panel; unless `open_all`, General Brushes starts collapsed as a built-in group does in a fresh panel (#17654).
+fn panel_from(view: PresetView, open_all: bool) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     *app.session.tools.presets = std::sync::Arc::new(vec![kit("Soft Round", "General Brushes"), kit("Hard Round", "General Brushes"), kit("Pen", "Inks")]);
     app.session.tools.current_preset = Some("Hard Round".into());
     app.ui.brushes_panel.view = view;
-    // A fresh panel starts with the built-in groups, General Brushes among them, collapsed (#17654).
-    app.ui.brushes_panel.toggled.clear();
+    if open_all {
+        app.ui.brushes_panel.toggled.clear();
+    }
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(400.0, 700.0)).with_step_dt(1.0 / 60.0).build_app(
         move |ui, app: &mut PhotocraftApp| {
             if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
@@ -72,7 +78,8 @@ fn loaded(h: &H) -> Option<String> {
 #[test]
 fn a_search_found_only_in_a_group_name_shows_that_header_without_tiles() {
     for view in [PresetView::Grid, PresetView::List] {
-        let mut h = panel(view);
+        let mut h = panel_from(view, false);
+        assert!(shown(&h, "Soft Round").is_empty() && !shown(&h, "General Brushes").is_empty(), "{view:?}: General Brushes starts collapsed");
         search(&mut h, "general");
         let header = h
             .query_all(egui_kittest::kittest::by())
@@ -83,6 +90,19 @@ fn a_search_found_only_in_a_group_name_shows_that_header_without_tiles() {
             assert!(shown(&h, tile).is_empty(), "{view:?}: {tile} is filtered out: {:?}", shown(&h, tile));
         }
         assert!(h.query_by_label("No presets match").is_none(), "{view:?}: no notice");
+    }
+}
+
+#[test]
+fn a_search_shows_the_matching_tiles_of_a_collapsed_group() {
+    for view in [PresetView::Grid, PresetView::List] {
+        let mut h = panel_from(view, false);
+        assert!(shown(&h, "Hard Round").is_empty(), "{view:?}: General Brushes starts collapsed");
+        search(&mut h, "round");
+        for tile in ["General Brushes", "Soft Round", "Hard Round"] {
+            assert!(!shown(&h, tile).is_empty(), "{view:?}: {tile} is shown while searching");
+        }
+        assert!(shown(&h, "Pen").is_empty(), "{view:?}: Pen is filtered out");
     }
 }
 
