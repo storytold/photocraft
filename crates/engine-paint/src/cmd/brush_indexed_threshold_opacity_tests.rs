@@ -218,3 +218,53 @@ fn bitmap_dab_leaves_no_grey_pixels() {
         assert!(v == 0.0 || v == 1.0, "pixel {x} is {v}");
     }
 }
+
+/// A stroke into a selection of colour channels paints a gray plane, as a mask does: no Threshold.
+#[test]
+fn colour_channel_targets_are_not_thresholded() {
+    let s = indexed();
+    assert!(super::threshold_mode(&s, &json!({})).is_some(), "the composite target paints by Threshold");
+    for target in [json!({"color": 0}), json!({"colors": [0, 1]})] {
+        assert_eq!(super::threshold_mode(&s, &json!({ "target": target })), None, "target {target}");
+    }
+}
+
+/// `fill: true` follows the same switch: a soft-edged fill in Bitmap is only black and white, full
+/// at 75 % and nothing at 49 %, also when sent with Multiply.
+#[test]
+fn bitmap_fill_paints_by_the_threshold() {
+    for (opacity, paints) in [(0.75, true), (0.49, false)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 80, "height": 80, "mode": "bitmap", "depth": 1, "background": "black"})).unwrap();
+        s.execute(
+            "paint.stroke",
+            json!({"points": [[10, 10], [70, 10], [70, 70], [10, 70]], "fill": true, "mode": "multiply", "opacity": opacity, "hardness": 0.3, "size": 20, "color": "#ffffff"}),
+        )
+        .unwrap();
+        let st = s.active().unwrap();
+        let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        for x in 0..80 {
+            let v = surf.rgba(x, 40)[0];
+            assert!(v == 0.0 || v == 1.0, "opacity {opacity}: pixel {x} is {v}");
+        }
+        assert_eq!(surf.rgba(40, 40)[0] == 1.0, paints, "opacity {opacity}");
+    }
+}
+
+/// An Indexed fill keeps to the table: a soft edge leaves no blend of red and white.
+#[test]
+fn indexed_fill_stays_in_the_table() {
+    let mut s = indexed();
+    s.execute(
+        "paint.stroke",
+        json!({"points": [[20, 20], [60, 20], [60, 60], [20, 60]], "fill": true, "opacity": 0.6, "hardness": 0.0, "size": 20, "color": "#ff0000"}),
+    )
+    .unwrap();
+    let st = s.active().unwrap();
+    let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    for x in 0..80 {
+        let c = surf.rgba(x, 40);
+        assert!(c[0] == 1.0 && (c[1] == c[2]) && (c[1] == 0.0 || c[1] == 1.0), "pixel {x} is {c:?}");
+    }
+    assert_eq!(surf.rgba(40, 40)[1], 0.0, "the middle is red");
+}

@@ -153,3 +153,24 @@ fn the_remap_is_the_brushs_only() {
     let c = rgba(&s, 20, 10);
     assert!(c[0] < 0.1 && c[2] < 0.1, "Pencil Multiply keeps its mode, got {c:?}");
 }
+
+/// The remap reads the resolved brush, so a mode given in `brush` or stored with `tools.setBrush`
+/// paints as Threshold too, not only the top-level `mode`.
+#[test]
+fn a_nested_or_stored_brush_mode_paints_as_threshold() {
+    let mut s = indexed_blue_red_black();
+    s.execute(
+        "paint.stroke",
+        json!({"points": [[4, 10], [36, 10]], "size": 8, "color": "#ff0000", "brush": {"mode": "Multiply", "hardness": 1.0, "smoothing": {"amount": 0.0}}}),
+    )
+    .unwrap();
+    let c = rgba(&s, 20, 10);
+    assert!(c[0] > 0.9 && c[2] < 0.1, "brush.mode Multiply paints red, got {c:?}");
+
+    let mut s = indexed_blue_red_black();
+    s.execute("tools.setBrush", json!({"brush": {"mode": "Darken"}})).unwrap();
+    s.execute("paint.stroke", json!({"points": [[4, 10], [36, 10]], "size": 8, "color": "#ff0000", "brush": {"hardness": 1.0, "smoothing": {"amount": 0.0}}}))
+        .unwrap();
+    let c = rgba(&s, 20, 10);
+    assert!(c[0] > 0.9 && c[2] < 0.1, "a stored Darken paints red, got {c:?}");
+}

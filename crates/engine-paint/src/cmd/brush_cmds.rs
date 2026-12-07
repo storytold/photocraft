@@ -302,6 +302,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let bitmap_fg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, fg));
     let bitmap_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, bg));
     let bitmap_raw_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, raw_bg));
+    let threshold = cmd == "paint.stroke" && threshold_mode(s, p).is_some();
     let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit(label, |doc, _| {
             if let Some(l) = live {
@@ -312,12 +313,11 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let sel = doc.selection.clone();
             let table = paint_color_table(doc, p);
             let canvas = doc.bounds();
-            let mode = doc.mode;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
             let mut brush = brush;
-            if cmd == "paint.stroke" && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels {
-                threshold_indexed_bitmap(mode, &mut brush);
+            if threshold {
+                threshold_indexed_bitmap(&mut brush);
             }
             if let Some(c) = bitmap_fg {
                 brush.color = c;
@@ -618,29 +618,34 @@ fn with_blend_mode(mut b: BrushSettings, p: &Value) -> BrushSettings {
 }
 
 /// [`with_blend_mode`] for the Brush: in Indexed Color, Multiply / Darken / Behind (greyed in the
-/// Mode list but still settable by command) paint as Threshold; in Bitmap, Multiply does the same
-/// (#17604), on layer pixels only (masks and channels are gray). The Pencil is not measured and
-/// keeps its mode.
-fn with_brush_blend_mode(b: BrushSettings, p: &Value, doc_mode: photocraft_color::ColorMode) -> BrushSettings {
+/// Mode list but still settable by command, a stored brush or a preset) paint as Threshold; in
+/// Bitmap, Multiply does the same (#17604). `threshold` is [`threshold_mode`]. The Pencil is not
+/// measured and keeps its mode.
+fn with_brush_blend_mode(b: BrushSettings, p: &Value, threshold: Option<photocraft_color::ColorMode>) -> BrushSettings {
+    use photocraft_color::{BlendMode, ColorMode};
+
     let mut b = with_blend_mode(b, p);
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
-        return b;
-    }
-    let mode_name = p.get("mode").and_then(Value::as_str).unwrap_or("");
-    let as_threshold = match doc_mode {
-        photocraft_color::ColorMode::Indexed => matches!(mode_name.to_ascii_lowercase().as_str(), "multiply" | "darken" | "behind"),
-        photocraft_color::ColorMode::Bitmap => mode_name.eq_ignore_ascii_case("multiply"),
-        _ => false,
-    };
+    let as_threshold = !b.erase
+        && match threshold {
+            Some(ColorMode::Indexed) => b.behind || matches!(b.mode, BlendMode::Multiply | BlendMode::Darken),
+            Some(ColorMode::Bitmap) => b.mode == BlendMode::Multiply,
+            _ => false,
+        };
     if as_threshold {
-        b.mode = photocraft_color::BlendMode::Normal;
+        b.mode = BlendMode::Normal;
         b.behind = false;
     }
     b
 }
 
-fn doc_color_mode(s: &Session) -> photocraft_color::ColorMode {
-    s.active().map_or(photocraft_color::ColorMode::Rgb, |st| st.doc.mode)
+/// The document's mode when `p` paints the layer pixels of an Indexed Color or Bitmap document as
+/// a whole, where the Brush paints by Threshold (#17602, #17604); `None` for other modes and for a
+/// mask, an alpha channel or a selection of colour channels (those are gray).
+fn threshold_mode(s: &Session, p: &Value) -> Option<photocraft_color::ColorMode> {
+    let mode = s.active()?.doc.mode;
+    let pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    let colors = matches!(crate::color_channels::target(s, p), Ok(Some(_)));
+    (matches!(mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap) && pixels && !colors).then_some(mode)
 }
 
 /// When a stroke gets its first dab only although its path reaches past that dab: the distance
@@ -676,7 +681,7 @@ fn spacing_warning(brush: &BrushSettings, pts: &[StrokePoint]) -> Option<(f64, S
 /// dab only, the result also has the dab `pitch` in pixels and `warnings` saying so (#8389).
 pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.stroke")?;
-    let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, "paint.stroke")?, p, doc_color_mode(s)));
+    let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, "paint.stroke")?, p, threshold_mode(s, p)));
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Brush Tool" };
     if flag(p, "fill", false) {
         return fill_region(s, p, label, brush, pts);
@@ -706,7 +711,14 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
     if pts.len() < 3 {
         return Err(bad("paint.stroke", "\"fill\" needs at least three points (a closed region)"));
     }
-    let (id, brush, _zoom) = stroke_target(s, p, brush)?;
+    let (id, mut brush, _zoom) = stroke_target(s, p, brush)?;
+    // Indexed and Bitmap fill by Threshold, as their strokes do: full or nothing, hard-edged, in
+    // a colour of the table (black or white in Bitmap).
+    let doc_threshold = threshold_mode(s, p);
+    let threshold = doc_threshold.is_some() && threshold_indexed_bitmap(&mut brush);
+    if threshold && doc_threshold == Some(photocraft_color::ColorMode::Bitmap) {
+        brush.color = bitmap_threshold_color(s, brush.color);
+    }
     // A hard brush (hardness 1) keeps the anti-aliased polygon edge; a soft one feathers it by half
     // the brush width, the way its tip fades.
     let feather_px = ((1.0 - brush.hardness.clamp(0.0, 1.0)) * brush.size * 0.5).max(0.0);
@@ -719,6 +731,10 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
         s.edit(label, |doc, _| {
             let sel = doc.selection.clone();
             let canvas = doc.bounds();
+            let color = match paint_color_table(doc, p) {
+                Some(table) if threshold => table_color(&table, color),
+                _ => color,
+            };
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             // The polygon's whole-pixel bounds, grown by the feather's reach (3σ) so a soft edge
             // fades out instead of being clipped.
@@ -761,6 +777,11 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
                 let sv = crate::allocation::read_region(sel, bounds, FILL)?;
                 for (c, s) in cov.iter_mut().zip(&sv) {
                     *c *= s.clamp(0.0, 1.0);
+                }
+            }
+            if threshold {
+                for c in &mut cov {
+                    *c = if *c >= 0.5 { 1.0 } else { 0.0 };
                 }
             }
             let coverage = photocraft_algo::selection::mask_to_surface(&cov, bounds);
@@ -842,7 +863,7 @@ impl LiveStroke {
             "paint.pencil" => true,
             other => return Err(bad(other, "live strokes are `paint.stroke` or `paint.pencil`")),
         };
-        let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, cmd)?, p, doc_color_mode(s))) };
+        let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, cmd)?, p, threshold_mode(s, p))) };
         let (seed, fg) = (brush.seed, brush.color);
         let (layer, mut brush, zoom) = stroke_target(s, p, brush)?;
         let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -852,13 +873,12 @@ impl LiveStroke {
         let table = paint_color_table(&doc, p);
         let is_bitmap_pixels = doc.mode == photocraft_color::ColorMode::Bitmap && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
         let canvas = doc.bounds();
-        let mode = doc.mode;
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let clip = paintable_area(canvas, surf);
         let bg = crate::color_cmds::swatch_in_doc(s, s.tools.background);
         let bg_inks = s.tools.picked_role_cmyk(1);
-        if !pencil && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels {
-            threshold_indexed_bitmap(mode, &mut brush);
+        if !pencil && threshold_mode(s, p).is_some() {
+            threshold_indexed_bitmap(&mut brush);
         }
         let bitmap_fg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, fg));
         let bitmap_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, bg));
@@ -1806,12 +1826,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 /// Indexed Color and Bitmap paint with a 50 % opacity threshold: at or above, full paint with a hard
 /// tip (flow and softness ignored); below, nothing. Dissolve keeps scattering by opacity and hardness (#17602).
-fn threshold_indexed_bitmap(mode: photocraft_color::ColorMode, brush: &mut BrushSettings) {
-    if !matches!(mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap) {
-        return;
-    }
+/// For the targets [`threshold_mode`] names; returns whether the threshold applies.
+fn threshold_indexed_bitmap(brush: &mut BrushSettings) -> bool {
     if brush.mode == photocraft_color::BlendMode::Dissolve || brush.erase {
-        return;
+        return false;
     }
     if brush.opacity < 0.5 {
         brush.opacity = 0.0;
@@ -1821,6 +1839,7 @@ fn threshold_indexed_bitmap(mode: photocraft_color::ColorMode, brush: &mut Brush
         brush.flow = 1.0;
     }
     brush.hardness = 1.0;
+    true
 }
 
 /// Threshold an RGB brush colour to pure black or pure white for a Bitmap document (#17601):
