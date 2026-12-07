@@ -334,7 +334,7 @@ impl LiveRetouch {
             return Self::with_paint(s, cmd, p, st.stroke, st.id, paint, st.mode);
         }
         let (stroke, id) = parse_brush(s, p, cmd)?;
-        let mode = blend_param(p, cmd)?;
+        let mode = if cmd == "paint.historyBrush" { super::heal::history_mode(s, p)? } else { blend_param(p, cmd)? };
         let paint = match cmd {
             "paint.cloneStamp" | "paint.healingBrush" => {
                 let f = *stroke.points.first().ok_or_else(|| bad(cmd, "`points` is empty"))?;
@@ -363,8 +363,12 @@ impl LiveRetouch {
         let pre_surf = surf.clone();
         let gradient_damage =
             if matches!(&paint, LivePaint::History(_)) && super::targets_pixels(p) { crate::brush_cmds::live_damage::Tracker::new(&pre, id) } else { None };
-        // As `stroke_coverage`, which the commit uses.
-        let renderer = photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0);
+        // Use the same coverage policy as the command's replay path.
+        let renderer = if cmd == "paint.historyBrush" && !flag(p, "eraseToHistory", false) {
+            photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush)
+        } else {
+            photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0)
+        };
         let opacity = stroke.brush.opacity;
         let brush = Box::new(stroke.brush.clone());
         let paint = match paint {

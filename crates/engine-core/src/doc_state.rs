@@ -32,16 +32,26 @@ pub struct DocState {
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
-    /// states New Channel or Calculations started from and made (#14683). View state, not history.
-    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView)>,
-    /// The painting symmetry undo brings back, by the step it belongs to: the ids of the history
-    /// states Delete Path started from and made, when the path deleted was its source (#17384).
-    /// Tool state, not history.
-    pub(crate) undo_symmetry: Vec<(u64, u64, symmetry_cmds::PaintingSymmetry)>,
+    /// states New Channel or Calculations started from and made (#14683), and the view a step left when redo brings it back. View state, not history.
+    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::ChannelView>)>,
+    /// The painting symmetry of the history states a step that changed it started from or made:
+    /// Delete Path of the symmetry's source (#17384), New Symmetry Path and Transform Path of the
+    /// symmetry (#17381), a canvas or artboard edit that moved it, and an action's single state.
+    /// Undo, Redo and History panel jumps bring a reached state's back. Tool state, not history.
+    pub(crate) state_symmetry: Vec<symmetry_cmds::StateSymmetry>,
+    /// The history state the latest [`crate::Session::edit`] started from (the current one when it
+    /// coalesced or recorded no state), for [`symmetry_cmds::edit_moved`].
+    pub(crate) edit_from: Option<u64>,
     /// Select › Isolate Layers: the Layers panel lists only these layers (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
     pub symmetry: Option<symmetry_cmds::PaintingSymmetry>,
+    /// The symmetry Symmetry Off last turned off, which Last Used Symmetry brings back (#17379).
+    /// Tool state, like `symmetry`.
+    pub last_symmetry: Option<symmetry_cmds::PaintingSymmetry>,
+    /// Hide Symmetry: the canvas leaves the axis out; strokes still mirror (#17380). View state, no
+    /// history; Last Used Symmetry shows the axis again.
+    pub symmetry_hidden: bool,
     /// Layers panel: layers whose effects list is collapsed under their row (the fx triangle;
     /// view state, not history). Effects lists start open.
     pub fx_collapsed: Vec<LayerId>,
@@ -147,6 +157,8 @@ impl DocState {
         // panel's top row can always bring it back (#2966). It is also the History Brush's default
         // source (#12845).
         let first = history_cmds::Snapshot { id: 0, name: doc.name.clone(), doc: doc.clone(), layers: target };
+        // A document whose active symmetry path came with it mirrors across it from the start (#17376).
+        let symmetry = symmetry_cmds::active_in(&doc);
         Self {
             inputs: DocStateInputs { doc, active_layer, selected_layers: active_layer.into_iter().collect() },
             selected_cache: SelectedOrder::default(),
@@ -163,9 +175,12 @@ impl DocState {
             coalesce: None,
             channel_view,
             undo_channel_views: Vec::new(),
-            undo_symmetry: Vec::new(),
+            state_symmetry: Vec::new(),
+            edit_from: None,
             isolated_layers: Vec::new(),
-            symmetry: None,
+            symmetry,
+            last_symmetry: None,
+            symmetry_hidden: false,
             fx_collapsed: Vec::new(),
             show_only: None,
             floating: None,
@@ -394,6 +409,8 @@ pub struct ToolState {
     pub brush_saved_rev: u64,
     /// A layer mask is the edit target ([`ToolState::target_mask`]).
     pub mask_targeted: bool,
+    /// A regular alpha channel is using the layer-mask swatch pair without targeting a layer mask.
+    pub alpha_swatches: bool,
     /// The foreground/background pair of the edit target that isn't current: the layer pixels'
     /// colours while a mask is targeted, the mask's while the pixels are (#2166).
     pub other_colors: [[f32; 4]; 2],
@@ -412,6 +429,9 @@ pub struct ToolState {
     /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
     /// Mask, the pixel (or layer mask) pair inside it (#17490).
     pub quick_mask_aside: ([[f32; 4]; 2], CmykPair),
+    /// How many "Sampled Brush N" defaults Define Brush Preset stored in this session, which gives the next N. Deleting
+    /// or renaming those presets doesn't lower it, and is not saved to settings (#18228).
+    pub sampled_brushes: u32,
 }
 
 /// Native CMYK inks associated with each color role.
@@ -495,28 +515,37 @@ impl ToolState {
         self.brush_rev = self.brush_rev.wrapping_add(1);
     }
 
-    /// Switch the edit target between layer pixels and a layer mask. Like Photoshop, the mask and
-    /// the pixels keep separate app-wide foreground/background pairs: changing the target puts
-    /// the current pair aside and brings back the other one, so colours picked while a mask is
-    /// targeted are remembered for masks (#2166). The mask pair starts at [`Self::MASK_COLORS`].
-    /// Returns whether the target changed.
+    /// Whether the current target uses the shared mask and regular-alpha swatches.
+    pub fn mask_swatches_active(&self) -> bool {
+        self.mask_targeted || self.alpha_swatches
+    }
+
+    /// Switch the layer-mask target. Returns whether it changed.
     pub fn target_mask(&mut self, mask: bool) -> bool {
-        if self.mask_targeted == mask {
-            return false;
-        }
+        let changed = self.mask_targeted != mask;
+        self.target_mask_with_alpha(mask, self.alpha_swatches);
+        changed
+    }
+
+    /// Switch swatch banks atomically when the channel target and layer-mask target change together.
+    pub(crate) fn target_mask_with_alpha(&mut self, mask: bool, alpha: bool) {
+        let was_mask_swatches = self.mask_swatches_active();
         self.mask_targeted = mask;
+        self.alpha_swatches = alpha;
+        if self.mask_swatches_active() == was_mask_swatches {
+            return;
+        }
         // In Quick Mask the pixel or mask pair is the one Quick Mask put aside.
         if self.quick_mask_on {
             let (pair, roles) = &mut self.quick_mask_aside;
             std::mem::swap(&mut self.other_colors, pair);
             std::mem::swap(&mut self.cmyk_roles[1], roles);
-            return true;
+            return;
         }
         self.cmyk_roles.swap(0, 1);
         let [fg, bg] = std::mem::replace(&mut self.other_colors, [self.foreground, self.background]);
         self.foreground = fg;
         self.background = bg;
-        true
     }
 
     /// Enter or leave Quick Mask. As in the reference application, Quick Mask keeps its own
@@ -560,11 +589,13 @@ impl Default for ToolState {
             brush_rev: 0,
             brush_saved_rev: 0,
             mask_targeted: false,
+            alpha_swatches: false,
             other_colors: Self::MASK_COLORS,
             cmyk_picks: Vec::new(),
             cmyk_roles: [[None; 2]; 2],
             quick_mask_on: false,
             quick_mask_aside: (Self::MASK_COLORS, [None; 2]),
+            sampled_brushes: 0,
         }
     }
 }
@@ -575,6 +606,8 @@ impl Default for ToolState {
 pub struct CopiedStyle {
     pub effects: photocraft_doc::Effects,
     pub blend: photocraft_color::BlendMode,
+    /// The layer opacity set by Paste Layer Style.
+    pub opacity: f32,
     pub fill: f32,
     pub advanced: photocraft_doc::AdvancedBlending,
     pub blend_if: photocraft_doc::BlendIf,
