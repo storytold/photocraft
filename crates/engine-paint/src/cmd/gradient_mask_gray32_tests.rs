@@ -171,3 +171,85 @@ fn a_transparent_middle_opacity_stop_is_honoured() {
         assert!(row[10] > row[0] + 0.5 && row[10] > row[20] + 0.5, "{method}: the middle is not transparent {row:?}");
     }
 }
+
+/// Half-alpha legacy colours combined with explicit `transparency` keep the authored colour stops
+/// and single-span opacity fade rather than quarter-spaced helper subdivisions.
+#[test]
+fn legacy_colour_alpha_and_transparency_match_equivalent_opaque_stops() {
+    for method in ["smooth", "perceptual"] {
+        let mut split = mask_doc("gray", 32);
+        let split_p = paint(
+            &mut split,
+            json!({
+                "method": method,
+                "colors": [[0.0, 0.0, 0.0, 0.5], [1.0, 1.0, 1.0, 0.5]],
+                "transparency": [[0, 50], [1, 50]],
+            }),
+        );
+        let mut opaque = mask_doc("gray", 32);
+        let opaque_p = paint(
+            &mut opaque,
+            json!({
+                "method": method,
+                "colors": ["#000000", "#ffffff"],
+                "transparency": [[0, 25], [1, 25]],
+            }),
+        );
+        assert_row(&sample(&split, &split_p), &sample(&opaque, &opaque_p), method);
+    }
+
+    let mut fade_split = mask_doc("gray", 32);
+    let fade_split_p = paint(
+        &mut fade_split,
+        json!({
+            "method": "smooth",
+            "colors": [[0.0, 0.0, 0.0, 0.5], [0.0, 0.0, 0.0, 0.5]],
+            "transparency": [[0, 100], [1, 0]],
+        }),
+    );
+    let mut fade_opaque = mask_doc("gray", 32);
+    let fade_opaque_p = paint(
+        &mut fade_opaque,
+        json!({
+            "method": "smooth",
+            "colors": ["#000000", "#000000"],
+            "transparency": [[0, 50], [1, 0]],
+        }),
+    );
+    assert_row(&sample(&fade_split, &fade_split_p), &sample(&fade_opaque, &fade_opaque_p), "smooth fade");
+}
+
+/// Neighbouring stops closer than 1e-6 at the gradient end still reach the final stop's value
+/// for pixels at and past `to` (`t = 1`).
+#[test]
+fn close_endpoint_stops_reach_their_final_value() {
+    let pixel_x = |s: &crate::Session, p: &Value, x: i32| {
+        let st = s.active().unwrap();
+        crate::channel_cmds::read_target_surface(&st.doc, st.active_layer, p).unwrap().pixel(x, 8)[0]
+    };
+    for method in ["smooth", "perceptual"] {
+        let mut op = mask_doc("gray", 32);
+        let op_p = paint(
+            &mut op,
+            json!({
+                "method": method,
+                "colors": ["#000000", "#000000"],
+                "transparency": [[0, 0], [0.9999995, 0], [1, 100]],
+            }),
+        );
+        let (before, end) = (pixel_x(&op, &op_p, 699), pixel_x(&op, &op_p, 701));
+        assert!((before - 1.0).abs() <= TOL && end <= TOL, "{method} close opacity endpoint: before={before}, end={end}");
+
+        let mut col = mask_doc("gray", 32);
+        let col_p = paint(
+            &mut col,
+            json!({
+                "method": method,
+                "colors": Value::Null,
+                "stops": [[0, "#ffffff"], [0.9999995, "#ffffff"], [1, "#000000"]],
+            }),
+        );
+        let (before, end) = (pixel_x(&col, &col_p, 699), pixel_x(&col, &col_p, 701));
+        assert!((before - 1.0).abs() <= TOL && end <= TOL, "{method} close colour endpoint: before={before}, end={end}");
+    }
+}

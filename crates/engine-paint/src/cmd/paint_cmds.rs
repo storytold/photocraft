@@ -320,41 +320,23 @@ fn gray32_mask_flat_stops(stops: Vec<(f32, [f32; 4])>) -> Vec<(f32, [f32; 4])> {
 /// Smooth / Perceptual on a Gray32 mask: endpoint CIE Y densified with a measured Y ease; opacity
 /// stays display-referred and may follow a measured fade (#18672).
 fn gray32_mask_eased_stops(s: &Session, p: &Value, fg: [f32; 4], y_table: &[f32; 21], opacity_fade: Option<&[f32; 21]>) -> Result<Vec<(f32, [f32; 4])>> {
-    let (colors, opacity) = match split_stops(s, p, fg)? {
+    let (colors, color_alpha, transparency) = match gradients::tool_fill_stops(s, p)? {
         Some((cs, os)) => {
-            let colors: Vec<(f32, [f32; 4])> = cs
-                .into_iter()
-                .map(|(t, c)| {
-                    let rgb = c.to_rgb();
-                    (t, [rgb[0], rgb[1], rgb[2], 1.0])
-                })
-                .collect();
-            (colors, os)
+            let colors: Vec<(f32, [f32; 3])> = cs.into_iter().map(|(t, c)| (t, c.to_rgb())).collect();
+            (colors, Vec::new(), os)
         }
         None => {
-            let stops: Vec<(f32, [f32; 4])> = match gradients::tool_stops(s, p)? {
-                Some(st) => st,
-                None => {
-                    let colors: Vec<[f32; 4]> =
-                        p.get("colors").and_then(Value::as_array).map(|a| a.iter().map(|v| color(Some(v), fg)).collect()).unwrap_or_else(|| vec![fg]);
-                    let n = colors.len();
-                    let cs = colors.into_iter().enumerate().map(|(i, c)| (if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 }, c)).collect();
-                    // Explicit `transparency` applies to the legacy list, as in the non-mask path.
-                    gradients::apply_opacity(cs, &gradients::transparency_param(p, "paint.gradient")?.unwrap_or_default())
-                }
-            };
-            let opacity: Vec<(f32, f32)> = stops.iter().map(|(t, c)| (*t, c[3])).collect();
-            let colors: Vec<(f32, [f32; 4])> = stops
-                .into_iter()
-                .map(|(t, mut c)| {
-                    c[3] = 1.0;
-                    (t, c)
-                })
-                .collect();
-            (colors, opacity)
+            let raw: Vec<[f32; 4]> =
+                p.get("colors").and_then(Value::as_array).map(|a| a.iter().map(|v| color(Some(v), fg)).collect()).unwrap_or_else(|| vec![fg]);
+            let n = raw.len();
+            let pos = |i: usize| if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 };
+            let colors: Vec<(f32, [f32; 3])> = raw.iter().enumerate().map(|(i, c)| (pos(i), [c[0], c[1], c[2]])).collect();
+            let color_alpha: Vec<(f32, f32)> = raw.iter().enumerate().map(|(i, c)| (pos(i), c[3])).collect();
+            let transparency = gradients::transparency_param(p, "paint.gradient")?.unwrap_or_default();
+            (colors, color_alpha, transparency)
         }
     };
-    let ys: Vec<(f32, f32)> = colors.iter().map(|(t, c)| (*t, gray32_mask_stop_y([c[0], c[1], c[2]]))).collect();
+    let ys: Vec<(f32, f32)> = colors.iter().map(|(t, c)| (*t, gray32_mask_stop_y(*c))).collect();
     let cbrt = |y: f32| y.max(0.0).cbrt();
     let y_at = |u: f32| -> f32 {
         let first = ys.first().copied().unwrap_or((0.0, 0.0));
@@ -363,39 +345,42 @@ fn gray32_mask_eased_stops(s: &Session, p: &Value, fg: [f32; 4], y_table: &[f32;
         }
         for w in ys.windows(2) {
             let ((t0, a), (t1, b)) = (w[0], w[1]);
-            if u <= t1 {
-                let local = ((u - t0) / (t1 - t0).max(1e-6)).clamp(0.0, 1.0);
+            if t0 < t1 && u <= t1 {
+                let local = ((u - t0) / (t1 - t0)).clamp(0.0, 1.0);
                 let e = gray32_table_at(y_table, local).max(0.0).cbrt();
                 return (cbrt(a) + (cbrt(b) - cbrt(a)) * e).powi(3);
             }
         }
         ys.last().map(|s| s.1).unwrap_or(0.0)
     };
-    let o0 = opacity.first().map(|o| o.1).unwrap_or(1.0);
-    let varying = opacity.iter().any(|o| (o.1 - o0).abs() > 1e-6);
     // Between two neighbouring opacity stops the fade runs over that segment alone, as `y_at` does for the colour stops;
-    // before the first and after the last stop the opacity holds.
-    let a_at = |u: f32| -> f32 {
-        let first = opacity.first().copied().unwrap_or((0.0, o0));
+    // before the first and after the last stop the opacity holds. Legacy colour alpha and explicit `transparency`
+    // evaluate from their own authored stops so helper subdivisions neither shift `ys` nor restart the fade.
+    let ramp_at = |opacity: &[(f32, f32)], u: f32| -> f32 {
+        let Some(&first) = opacity.first() else {
+            return 1.0;
+        };
+        let varying = opacity.iter().any(|o| (o.1 - first.1).abs() > 1e-6);
         if !varying || opacity.len() < 2 || u <= first.0 {
             return first.1.clamp(0.0, 1.0);
         }
         for w in opacity.windows(2) {
             let ((t0, a), (t1, b)) = (w[0], w[1]);
-            if u <= t1 {
-                let local = ((u - t0) / (t1 - t0).max(1e-6)).clamp(0.0, 1.0);
+            if t0 < t1 && u <= t1 {
+                let local = ((u - t0) / (t1 - t0)).clamp(0.0, 1.0);
                 let fade = opacity_fade.map_or(local, |fade| gray32_table_at(fade, local));
                 return (a + (b - a) * fade).clamp(0.0, 1.0);
             }
         }
-        opacity.last().map_or(o0, |o| o.1).clamp(0.0, 1.0)
+        opacity.last().map_or(first.1, |o| o.1).clamp(0.0, 1.0)
     };
     const N: usize = 600;
     Ok((0..=N)
         .map(|i| {
             let t = i as f32 / N as f32;
             let y = y_at(t);
-            (t, [y, y, y, a_at(t)])
+            let a = (ramp_at(&color_alpha, t) * ramp_at(&transparency, t)).clamp(0.0, 1.0);
+            (t, [y, y, y, a])
         })
         .collect())
 }
