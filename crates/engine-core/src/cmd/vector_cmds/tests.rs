@@ -393,6 +393,33 @@ fn paths_set_rename_delete_list() {
     assert!(s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[0, 0], [1]]}]}})).is_err());
 }
 
+/// A saved path called "layer" is reachable with `"saved": true`; a bare `"layer"` still means the active layer's path (#21546).
+#[test]
+fn saved_path_named_layer_is_told_apart_from_the_layer_path() {
+    let mut s = session(100, 100, 8);
+    let tri = json!({"subpaths": [{"knots": [[10, 10], [90, 10], [50, 90]]}]});
+    s.execute("path.set", json!({"name": "layer", "saved": true, "path": tri})).unwrap();
+    assert_eq!(doc(&s).paths[0].name, "layer");
+    // The Background has no shape path or vector mask, so a bare "layer" has nothing to act on.
+    assert!(s.execute("path.info", json!({"name": "layer"})).is_err());
+    assert!(s.execute("path.toSelection", json!({"name": "layer"})).is_err());
+    let info = s.execute("path.info", json!({"name": "layer", "saved": true})).unwrap();
+    assert_eq!(info["path"]["subpaths"][0]["knots"].as_array().map(Vec::len), Some(3));
+    s.execute("path.toSelection", json!({"name": "layer", "saved": true})).unwrap();
+    assert!(doc(&s).selection.is_some(), "Make Selection used the saved path");
+    let before = doc(&s).paths[0].path.clone();
+    s.execute("path.transform", json!({"name": "layer", "saved": true, "matrix": [1, 0, 0, 1, 5, 0]})).unwrap();
+    assert_ne!(doc(&s).paths[0].path, before, "Transform edited the saved path");
+    // Painting symmetry cannot be taken from it (the engine names the layer's path "layer"), and deleting it
+    // leaves the symmetry another path gives alone.
+    assert!(s.execute("paint.symmetryFromPath", json!({"name": "layer", "saved": true})).is_err());
+    s.execute("path.set", json!({"name": "axis", "path": {"subpaths": [{"knots": [[50, 0], [50, 100]]}]}})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "axis"})).unwrap();
+    s.execute("path.delete", json!({"name": "layer", "saved": true})).unwrap();
+    assert!(doc(&s).paths.iter().all(|p| p.name != "layer"));
+    assert!(s.active().unwrap().symmetry.is_some(), "deleting a path the symmetry was not taken from leaves it on");
+}
+
 #[test]
 fn path_to_selection_matches_analytic_shape() {
     let mut s = session(200, 200, 8);

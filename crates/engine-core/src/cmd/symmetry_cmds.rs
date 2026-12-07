@@ -769,6 +769,10 @@ fn source_path(s: &Session, name: &str, layer: Option<LayerId>) -> Result<Path> 
 /// its whole axes as when it was chosen.
 fn enable(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).unwrap_or("work");
+    // Painting symmetry names the layer's own path "layer", so a saved path called that cannot be one (#21546).
+    if name == "layer" && !crate::vector_cmds::names_layer(p) {
+        return Err(EngineError::Other("a saved path called \"layer\" cannot be the painting symmetry: rename it first".into()));
+    }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let saved = st.doc.paths.iter().find(|path| name != "work" && name != "layer" && path.name == name);
     let symmetry = match saved {
@@ -938,7 +942,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Make Symmetry Path",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":"work"|"layer"|savedPathName="work"} — mirror Brush, Pencil and Eraser strokes across the path; a saved path becomes the active symmetry path. One Symmetry Path history state"##,
+            params: r##"{"saved":bool=false (with name "layer": a saved path called layer, which is refused),"name":"work"|"layer"|savedPathName="work"} — mirror Brush, Pencil and Eraser strokes across the path; a saved path becomes the active symmetry path. One Symmetry Path history state"##,
             enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             run: enable,
             journal: true,
