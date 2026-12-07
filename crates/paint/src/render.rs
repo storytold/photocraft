@@ -1031,8 +1031,6 @@ pub struct StrokeRenderer {
     dual: Option<CoverageMap>,
     fmt: Option<PixelFormat>,
     per_dab_color: bool,
-    /// A caller's grayscale display-to-storage projection, after nonlinear Color Dynamics.
-    invert_gray_dabs: bool,
     dabs_done: usize,
     scratch: Vec<f32>,
     /// Wet Edges depth of the dab being accumulated (see [`CovTile::depth`]).
@@ -1180,7 +1178,6 @@ impl StrokeRenderer {
                         dual,
                         fmt: p.fmt,
                         per_dab_color: p.per_dab_color,
-                        invert_gray_dabs: p.invert_gray_dabs,
                         dabs_done: p.dabs_done,
                         scratch: Vec::new(),
                         depth_scratch: Vec::new(),
@@ -1237,7 +1234,6 @@ impl StrokeRenderer {
             dual: brush.dual_brush.enabled.then(|| CoverageMap::new(0)),
             fmt,
             per_dab_color,
-            invert_gray_dabs: false,
             dabs_done: 0,
             scratch: Vec::new(),
             depth_scratch: Vec::new(),
@@ -1266,14 +1262,6 @@ impl StrokeRenderer {
     /// inside `clip` come out exactly as without it.
     pub fn with_clip(mut self, clip: Rect) -> Self {
         self.clip = Some(clip);
-        self
-    }
-
-    /// Invert resolved Color Dynamics grayscale dabs before coverage accumulation. Off by
-    /// default; static colours and non-grayscale targets are unchanged. Coverage and alpha are
-    /// untouched. Set this before feeding the first point.
-    pub fn with_inverted_gray_dabs(mut self, invert: bool) -> Self {
-        self.invert_gray_dabs = invert;
         self
     }
 
@@ -1322,9 +1310,6 @@ impl StrokeRenderer {
             let col = match (self.per_dab_color, self.fmt) {
                 (true, Some(f)) => {
                     from_rgba_into(&f, d.color, &mut native);
-                    if self.invert_gray_dabs && f.mode == ColorMode::Grayscale {
-                        native[0] = 1.0 - native[0];
-                    }
                     Some(&native[..f.mode.color_channels()])
                 }
                 _ => None,
@@ -1420,7 +1405,6 @@ impl StrokeRenderer {
             dual: self.dual.as_ref().map(subset),
             fmt: self.fmt,
             per_dab_color: self.per_dab_color,
-            invert_gray_dabs: self.invert_gray_dabs,
             dabs_done: self.dabs_done,
             scratch: Vec::new(),
             depth_scratch: Vec::new(),
@@ -2052,10 +2036,6 @@ mod sampled_tip_hot_spot_tests;
 #[cfg(test)]
 #[path = "pencil_32bit_tip_tests.rs"]
 mod pencil_32bit_tip_tests;
-
-#[cfg(test)]
-#[path = "gray_dab_polarity_tests.rs"]
-mod gray_dab_polarity_tests;
 
 #[cfg(test)]
 #[path = "block_square_tests.rs"]

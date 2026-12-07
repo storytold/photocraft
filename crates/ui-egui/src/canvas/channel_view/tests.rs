@@ -262,36 +262,21 @@ fn solo_alpha_is_grayscale_and_colour_channels_split() {
 }
 
 #[test]
-fn selected_areas_solo_alpha_displays_brush_colour_without_changing_selection_strength() {
+fn selected_areas_alpha_shows_its_gray_and_colours_its_black() {
+    // #17641: a saved channel stores the gray it shows; Selected Areas colours its black (selected) areas.
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 24, "height": 16})).unwrap();
-    s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
-    s.execute("channel.options", json!({"channel": "Alpha 1", "indicates": "selected"})).unwrap();
-    for (color, x) in [("#000000", 6.5), ("#ffffff", 16.5)] {
-        s.execute("paint.stroke", json!({"points": [[x, 8.5]], "size": 5, "hardness": 1, "opacity": 1, "flow": 1, "color": color})).unwrap();
-    }
-    let doc = &s.active().unwrap().doc;
-    let stored = doc.channels[0].surface.read_region(doc.bounds());
-    let display = |s: &Session| {
+    s.execute("channel.new", json!({"name": "Alpha 1", "indicates": "selected"})).unwrap();
+    s.execute("paint.stroke", json!({"points": [[6.5, 8.5]], "size": 5, "hardness": 1, "opacity": 1, "flow": 1, "color": "#000000"})).unwrap();
+    let shown = |s: &Session| {
         let st = s.active().unwrap();
         let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
         [px[8 * 24 + 6], px[8 * 24 + 16]]
     };
-    assert_eq!(display(&s), [Color32::BLACK, Color32::WHITE], "solo channel shows the foreground colours");
-    s.execute("select.loadSelection", json!({"channel": "Alpha 1"})).unwrap();
-    let selection = s.active().unwrap().doc.selection.as_ref().unwrap();
-    assert_eq!((selection.sample_channel(6, 8, 0), selection.sample_channel(16, 8, 0)), (1.0, 0.0), "displayed black is fully selected, white is empty");
-
-    s.execute("channel.options", json!({"channel": "Alpha 1", "indicates": "masked"})).unwrap();
-    assert_eq!(display(&s), [Color32::WHITE, Color32::BLACK], "only the displayed polarity changes");
-    assert_eq!(s.active().unwrap().doc.channels[0].surface.read_region(s.active().unwrap().doc.bounds()), stored);
-    s.execute("select.loadSelection", json!({"channel": "Alpha 1"})).unwrap();
-    let selection = s.active().unwrap().doc.selection.as_ref().unwrap();
-    assert_eq!((selection.sample_channel(6, 8, 0), selection.sample_channel(16, 8, 0)), (1.0, 0.0), "display options preserve the saved selection");
-
-    s.execute("channel.options", json!({"channel": "Alpha 1", "indicates": "selected"})).unwrap();
-    s.execute("channel.options", json!({"channel": "Alpha 1", "indicates": "spot"})).unwrap();
-    assert_eq!(display(&s), [Color32::WHITE, Color32::BLACK], "a spot channel with a retained Selected Areas flag still shows its ink plane");
+    assert_eq!(shown(&s), [Color32::BLACK, Color32::WHITE], "on its own the channel shows the painted black");
+    s.execute("channel.setVisible", json!({"channel": "composite", "visible": true})).unwrap();
+    let [painted, untouched] = shown(&s);
+    assert!(painted.a() > 0 && untouched == Color32::TRANSPARENT, "over the composite the colour marks the black: {painted:?} {untouched:?}");
 }
 
 #[test]

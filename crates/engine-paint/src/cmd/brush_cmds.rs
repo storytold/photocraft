@@ -256,7 +256,7 @@ fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option
     let channel = matches!(target, Target::Alpha(_) | Target::QuickMask);
     let gray = is_mask_target(p) || channel || crate::color_channels::target(s, p)?.is_some();
     let id = if channel { None } else { Some(layer_id(s, p)?) };
-    let brush = if gray && brush.erase { target.erase_with_background(s, brush, flag(p, "erase", false) && !clear_mode(p)) } else { brush };
+    let brush = if gray && brush.erase { target.erase_with_background(s, brush) } else { brush };
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
 }
 
@@ -290,7 +290,6 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let bg = crate::color_cmds::swatch_in_doc(s, raw_bg);
     let fg = brush.color;
     let symmetry = s.active().and_then(|st| st.symmetry.clone());
-    let invert_gray_dabs = invert_dynamic_gray(s, p, cmd, &brush);
     let (id, brush, zoom) = stroke_target(s, p, brush)?;
     let cmyk = doc_cmyk_space(s);
     let mut auto_erase_background = None;
@@ -335,36 +334,20 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                 ));
             }
             let unpainted = table.as_ref().map(|_| surf.clone());
-            let render = |surf: &mut photocraft_raster::Surface| {
-                if !invert_gray_dabs || pts.is_empty() {
-                    return render_stroke_clipped(surf, &brush, &pts, sel.as_ref(), lock, zoom, Some(clip));
-                }
-                let pre = surf.clone();
-                let mut renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip).with_inverted_gray_dabs(true);
-                renderer.push(&pts);
-                renderer.finish();
-                renderer.composite(&pre, surf, sel.as_ref(), lock, true)
-            };
             let damage = if let Some(axis) = &symmetry {
                 let reflected = axis.reflected_passes(&pts);
                 let copies: Vec<_> = reflected
                     .iter()
                     .filter(|p| crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(&pts, p))
                     .map(|p| {
-                        let mut renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom)
-                            .with_geometric_sampled_anchor()
-                            .with_clip(clip)
-                            .with_inverted_gray_dabs(invert_gray_dabs);
+                        let mut renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip);
                         renderer.push(p);
                         renderer.finish();
                         renderer
                     })
                     .collect();
                 let pre = surf.clone();
-                let mut original = StrokeRenderer::new(&brush, Some(surf.format()), zoom)
-                    .with_geometric_sampled_anchor()
-                    .with_clip(clip)
-                    .with_inverted_gray_dabs(invert_gray_dabs);
+                let mut original = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip);
                 original.push(&pts);
                 original.finish();
                 if copies.is_empty() {
@@ -373,7 +356,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                     original.composite_union_many(&copies, &pre, surf, sel.as_ref(), lock)
                 }
             } else {
-                render(surf)
+                render_stroke_clipped(surf, &brush, &pts, sel.as_ref(), lock, zoom, Some(clip))
             };
             if let (Some(table), Some(pre)) = (&table, &unpainted) {
                 keep_in_color_table(table, pre, surf, damage);
@@ -512,7 +495,7 @@ fn mask_rgb_gray(c: [f32; 4]) -> [f32; 4] {
 ///
 /// The Eraser (it paints the background colour), smart filter masks, group masks, 32-bit
 /// documents and CMYK/Lab modes (not measured) keep the colour.
-fn mask_gray_input(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSettings {
+fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSettings {
     use crate::channel_cmds::{Target, target_of};
     use photocraft_color::{ColorMode, SampleType};
     use photocraft_doc::LayerContent;
@@ -542,27 +525,9 @@ fn mask_gray_input(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSet
         };
         if measured {
             brush.color = mask_rgb_gray(brush.color);
-            if brush.color_dynamics.enabled
-                && matches!(target, Target::Alpha(i) if st.doc.channels.get(i).is_some_and(|c| c.indicates == photocraft_doc::ColorIndicates::SelectedAreas))
-            {
-                // The Selected Areas projection also uses the dynamics' background endpoint.
-                brush.background = mask_rgb_gray(brush.background);
-            }
         }
     }
     brush
-}
-
-/// Resolve the measured gray input first. Static colour (including polygon fill, which does not
-/// use Color Dynamics) projects here; dynamic strokes project the resolved native dab instead.
-fn mask_gray_in_doc(s: &Session, p: &Value, brush: BrushSettings) -> BrushSettings {
-    let brush = mask_gray_input(s, p, brush);
-    if brush.color_dynamics.enabled && !flag(p, "fill", false) { brush } else { crate::channel_cmds::target_of(p).brush_with_foreground(s, brush) }
-}
-
-/// Capture the ordinary-tool decision before stroke_target can turn an Eraser into gray paint.
-fn invert_dynamic_gray(s: &Session, p: &Value, cmd: &str, brush: &BrushSettings) -> bool {
-    cmd == "paint.stroke" && brush.color_dynamics.enabled && !flag(p, "fill", false) && crate::channel_cmds::target_of(p).brush_inverts_gray(s, brush)
 }
 
 /// `brush` with the Pencil's hard, aliased tip, or the Eraser's Block (`"block": true`).
@@ -847,7 +812,6 @@ impl LiveStroke {
             other => return Err(bad(other, "live strokes are `paint.stroke` or `paint.pencil`")),
         };
         let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_blend_mode(resolve_brush(s, p, cmd)?, p)) };
-        let invert_gray_dabs = invert_dynamic_gray(s, p, cmd, &brush);
         let (seed, fg) = (brush.seed, brush.color);
         let (layer, mut brush, zoom) = stroke_target(s, p, brush)?;
         let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -883,12 +847,10 @@ impl LiveStroke {
             None
         };
         let symmetry = s.active().and_then(|st| st.symmetry.clone());
-        let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip).with_inverted_gray_dabs(invert_gray_dabs);
+        let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip);
         let renderer = if symmetry.is_some() { renderer.with_geometric_sampled_anchor() } else { renderer };
         let mirrors: Vec<_> = (0..symmetry.as_ref().map_or(0, |s| s.mirror_count()))
-            .map(|_| {
-                StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip).with_inverted_gray_dabs(invert_gray_dabs)
-            })
+            .map(|_| StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip))
             .collect();
         let mirror_distinct = vec![false; mirrors.len()];
         let pre = surf.clone();
