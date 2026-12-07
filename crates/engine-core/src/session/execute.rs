@@ -40,6 +40,9 @@ impl Session {
         if id == "layer.frame.setContent" {
             crate::frame_cmds::precheck_set_content(self, params)?;
         }
+        if id == "layer.setProps" {
+            crate::cmd::table::model::layer_menu::refuse_locks_in_indexed(self, params)?;
+        }
         Ok(())
     }
 
@@ -331,8 +334,11 @@ impl Session {
             samplers_removed = n - st.color_samplers.len();
         }
         // The painting symmetry stays on its pixels too (Photoshop keeps it as a path).
+        let symmetry_before = st.symmetry.clone();
         if let Some(a) = symmetry_map {
             st.symmetry = st.symmetry.take().and_then(|sym| sym.transform(&a));
+            st.last_symmetry = st.last_symmetry.take().and_then(|sym| sym.transform(&a));
+            crate::symmetry_cmds::redraw_bound_path(st);
         }
         // The pixels the edit can have changed, as its undo would report them: nothing for a
         // selection, guides or a layer's name (a new lasso selection used to recomposite a large
@@ -346,6 +352,8 @@ impl Session {
         let key = self.coalesce_request.clone();
         let st = self.active_mut().ok_or(EngineError::NoDocument)?;
         let layers = st.layer_target();
+        let from = st.history.row_id(st.history.past_len());
+        st.edit_from = from;
         if !record {
             // Nothing to coalesce with: the next recorded step starts a state of its own.
             st.coalesce = None;
@@ -361,6 +369,11 @@ impl Session {
             let changes = visibility_changes(&before, &st.doc);
             st.history.add_current_visibility(&changes);
             st.coalesce = key;
+        }
+        // The state the edit made keeps the symmetry in force, so Undo puts back one it moved and
+        // Redo moves it again. An unrecorded edit that moved it leaves it on the current state.
+        if record || symmetry_before != st.symmetry {
+            crate::symmetry_cmds::state_made(st, from, symmetry_before);
         }
         st.bump_revision(keep_clean);
         st.last_damage = damage;
