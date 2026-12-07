@@ -104,6 +104,40 @@ fn clearing_zoom_in_or_out_removes_its_ctrl_alt_variant() {
     }
 }
 
+/// #21635: a Ctrl+Alt zoom chord the user gave another command in Keyboard Shortcuts is that command's alone, and a
+/// zoom command moved to another key loses the variant of the key it no longer has.
+#[test]
+fn a_ctrl_alt_zoom_variant_gives_way_to_another_command_and_follows_its_key() {
+    let bound_after = |edit: &dyn Fn(&mut photocraft_engine::prefs::Preferences)| {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.session.prefs.edit(|p| edit(p));
+        let rows = command_rows(&app);
+        let bound = overrides(&app, &rows);
+        let keys = |command| bound.get(&CommandRef::from(command).key()).map(<[String]>::to_vec).expect("overrides");
+        (keys(ViewCommands::ZoomIn), keys(ViewCommands::ZoomOut))
+    };
+    let has = |keys: &[String], key: &str| keys.iter().any(|bound| bound == key);
+
+    // Another command holds Ctrl+Alt+= (main key) and Ctrl+Alt+- (alternate): Zoom In keeps Ctrl+Alt++ only.
+    let (zoom_in, zoom_out) = bound_after(&|p| {
+        p.shortcuts.insert("image.adjustments.invert".into(), "Cmd+Alt+=".into());
+        p.alternate_shortcuts.insert("image.duplicate".into(), vec!["Cmd+Alt+-".into()]);
+    });
+    assert!(!has(&zoom_in, "Cmd+Alt+=") && has(&zoom_in, "Cmd+Alt++"), "{zoom_in:?}");
+    assert!(!has(&zoom_out, "Cmd+Alt+-"), "{zoom_out:?}");
+
+    // Zoom In and Zoom Out moved to other keys: no Ctrl+Alt variant of the keys they left.
+    let (zoom_in, zoom_out) = bound_after(&|p| {
+        p.shortcuts.insert("view.zoomIn".into(), "Cmd+Shift+I".into());
+        p.alternate_shortcuts.insert("view.zoomIn".into(), Vec::new());
+        p.shortcuts.insert("view.zoomOut".into(), "Cmd+Shift+O".into());
+    });
+    for key in ["Cmd+Alt+=", "Cmd+Alt++"] {
+        assert!(!has(&zoom_in, key), "{key} outlived the key it varies: {zoom_in:?}");
+    }
+    assert!(!has(&zoom_out, "Cmd+Alt+-"), "{zoom_out:?}");
+}
+
 /// The zoom eases in over several passes and the window fits the zoom it lands on, so the inverted
 /// preference must outlive the pass of the press until that landing, and no longer.
 #[test]
