@@ -205,12 +205,13 @@ impl Tool {
     }
 
     fn change(&mut self, button: Button, pressed: bool) {
-        // A button released before the first position has no place to click, even if motion
-        // or another press arrives before the next frame. One still held from before a re-entry
-        // keeps its release, or its press would never end.
-        if !pressed && self.pos.is_none() && !self.held[button.index()] {
+        // Completed contacts without a position have no place to click. Remove all queued
+        // changes for that button, keeping just one release if its earlier press was emitted.
+        if !pressed && self.pos.is_none() {
             self.changes.retain(|&(b, _)| b != button);
-            return;
+            if !self.held[button.index()] {
+                return;
+            }
         }
         // A press comes with a move, so a tap with no motion still reads the contact's pressure.
         if button == Button::Primary && pressed {
@@ -457,6 +458,39 @@ mod tests {
             matches!(a.as_slice(), [Action::Move { sample, .. }, Action::Button { button: Button::Primary, pressed: false }] if sample.pressure == 0.0),
             "{a:?}"
         );
+    }
+
+    #[test]
+    fn a_new_contact_ending_during_reentry_is_not_replayed() {
+        for touching in [false, true] {
+            let mut tool = pen();
+            let a = run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Down, ToolEvent::Motion { x: 1.0, y: 2.0 }, ToolEvent::Frame]);
+            assert!(matches!(a.as_slice(), [Action::Move { .. }, Action::Button { button: Button::Primary, pressed: true }]));
+            assert!(run(&mut tool, &[ToolEvent::ProximityOut, ToolEvent::ProximityIn { on_window: true }, ToolEvent::Up, ToolEvent::Down]).is_empty());
+            if !touching {
+                assert!(run(&mut tool, &[ToolEvent::Up]).is_empty());
+            }
+            assert!(run(&mut tool, &[ToolEvent::Frame]).is_empty());
+            let a = run(&mut tool, &[ToolEvent::Motion { x: 3.0, y: 4.0 }, ToolEvent::Frame]);
+            if touching {
+                assert!(
+                    matches!(
+                        a.as_slice(),
+                        [
+                            Action::Move { .. },
+                            Action::Button { button: Button::Primary, pressed: false },
+                            Action::Button { button: Button::Primary, pressed: true }
+                        ]
+                    ),
+                    "{a:?}"
+                );
+            } else {
+                assert!(
+                    matches!(a.as_slice(), [Action::Move { sample, .. }, Action::Button { button: Button::Primary, pressed: false }] if sample.pressure == 0.0),
+                    "{a:?}"
+                );
+            }
+        }
     }
 
     #[test]
