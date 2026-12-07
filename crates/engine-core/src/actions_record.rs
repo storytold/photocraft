@@ -91,15 +91,18 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         return serde_json::json!({"offset": offset});
     }
     let Some(doc) = before.doc.as_deref() else { return params };
-    // Free-size and one-sided crops derive their proportions from the source document's
-    // optical centre, so replay must retain it even when one side was specified.
-    if id == "image.perspectiveCrop"
+    if id == crate::perspective_crop_cmds::CMD
         && s.recording.target.is_some()
         && params.get("center").is_none_or(Value::is_null)
-        && ["width", "height"].into_iter().any(|key| params.get(key).is_none_or(Value::is_null))
+        && params.get(crate::atn_cmds::CROP_SOURCE).is_none()
         && let Some(object) = params.as_object_mut()
     {
-        object.insert("center".into(), json!(crate::perspective_crop_cmds::document_center(doc)));
+        let sized = ["width", "height"].into_iter().all(|key| object.get(key).is_some_and(|value| !value.is_null()));
+        // Free-size and one-sided crops derive their proportions from the source document's
+        // optical centre, so replay must retain it even when one side was specified. Fully sized
+        // crops do not need it for replay, but ATN requires it.
+        let key = if sized { crate::atn_cmds::CROP_EXPORT_CENTER } else { "center" };
+        object.insert(key.into(), json!(crate::perspective_crop_cmds::document_center(doc)));
     }
     if id == "type.create" && s.recording.target.is_some() && params.get("box").is_none() && doc.size.width > 0 && doc.size.height > 0 {
         let x = params.get("x").and_then(Value::as_f64).unwrap_or(0.0);

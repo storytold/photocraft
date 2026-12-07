@@ -737,7 +737,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
         app.live_stroke = None;
     }
     let finished = crate::adjustment_brush::finish_stroke(app, d.tool, &d.points, d.line)
-        || crate::eraser_ui::finish_stroke(app, d.tool, &d.points, d.line)
+        || crate::eraser_ui::finish_stroke(app, d.tool, &d.points, d.line, d.background_mouse_line)
         || crate::retouch_ui::finish_stroke_with(app, d.tool, &d.points, d.modifiers, d.line, d.history_params.clone());
     app.session.clear_live_stroke();
     if finished {
@@ -927,3 +927,7 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
 #[cfg(test)]
 #[path = "eraser_shift_click_mode_change_tests.rs"]
 mod eraser_shift_click_mode_change_tests;
+
+#[cfg(test)]
+#[path = "eraser_block_anchor_tests.rs"]
+mod eraser_block_anchor_tests;

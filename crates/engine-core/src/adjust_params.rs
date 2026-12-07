@@ -15,7 +15,7 @@ use photocraft_doc::adjust::{CURVE_MAP_LEN, CurvePoint, HueRange, LevelsChannel,
 use photocraft_io::gradient_bake::Method;
 use serde_json::{Map, Value, json};
 
-use crate::{EngineError, Result};
+use crate::{EngineError, Result, ToolState};
 
 /// Hue/Saturation and Black & White colour-range keys (storage order).
 pub const HUE_RANGES: [&str; 6] = ["reds", "yellows", "greens", "cyans", "blues", "magentas"];
@@ -68,6 +68,24 @@ pub fn default_space(mode: ColorMode) -> ToneSpace {
 /// The neutral adjustment of `kind` (what "Reset to defaults" restores).
 pub fn default_for(kind: &str, mode: ColorMode) -> Result<Adjustment> {
     from_params(kind, &json!({}), None, mode)
+}
+
+/// The persistent pixel swatches used by destructive Gradient Map, even while a mask has its own colors.
+pub fn gradient_map_swatches(tools: &ToolState) -> [[f32; 3]; 2] {
+    let pair = if tools.mask_targeted { tools.other_colors } else { tools.outer_pair().0 };
+    pair.map(|[r, g, b, _]| [r, g, b])
+}
+
+/// The destructive Gradient Map default, stored as a fixed Classic source with Smoothness 100.
+pub fn gradient_map_default_source([foreground, background]: [[f32; 3]; 2]) -> Value {
+    json!({"stops": [[0, hex(foreground)], [1, hex(background)]], "midpoints": [0.5], "smoothness": 1.0, "method": "classic"})
+}
+
+/// Fills an omitted map without overriding explicit stops or an explicit source, including `source: null`.
+pub fn supply_gradient_map_source(params: &mut Value, source: impl FnOnce() -> Value) {
+    if (params.is_object() || params.is_null()) && params.get("source").is_none() && params.get("stops").is_none_or(Value::is_null) {
+        params["source"] = source();
+    }
 }
 
 /// Tone params for a gray plane target: drop RGB, CMYK and Lab component records so only the
@@ -1342,3 +1360,6 @@ mod tests;
 
 #[cfg(test)]
 mod brightness_contrast_limits_tests;
+
+#[cfg(test)]
+mod gradient_map_default_gradient_tests;

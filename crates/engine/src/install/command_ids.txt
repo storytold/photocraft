@@ -298,8 +298,11 @@ select.refineEdge
 select.focusArea
 layer.removeBackground
 paint.setSymmetry
+paint.transformSymmetry
 paint.symmetryFromPath
 paint.symmetryDisable
+paint.symmetryLastUsed
+paint.symmetryHide
 edit.cut
 edit.copy
 edit.copyMerged
@@ -412,6 +415,7 @@ paint.smudge
 paint.historyBrush
 paint.artHistoryBrush
 paint.adjustmentBrush
+select.brush
 paint.redEye
 image.imageSize
 image.canvasSize
@@ -489,6 +493,7 @@ file.automate.conditionalModeChange
 file.automate.batch
 file.scripts.imageProcessor
 file.scripts.loadFilesIntoStack
+file.scripts.loadMultipleDicomFiles
 file.scripts.flattenAllLayerEffects
 file.scripts.flattenAllMasks
 file.export.layersToFiles
@@ -541,6 +546,7 @@ type.resolveMissingFonts
 type.pasteLoremIpsum
 type.saveDefaultTypeStyles
 type.loadDefaultTypeStyles
+type.resetCharacter
 type.openType.stylisticSets.set1
 type.openType.stylisticSets.set2
 type.openType.stylisticSets.set3
@@ -951,6 +957,7 @@ file.printOneCopy
 file.package
 file.export.pathsToIllustrator
 edit.installedProfiles
+edit.importProfile
 layer.selectInRect
 move.showPreviousLayerBoundary
 move.showNextLayerBoundary
