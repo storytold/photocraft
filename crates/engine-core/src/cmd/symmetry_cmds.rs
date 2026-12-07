@@ -252,8 +252,26 @@ fn last_used(s: &Session) -> std::result::Result<&PaintingSymmetry, String> {
 fn restore_last_used(s: &mut Session) -> Result<Value> {
     let symmetry = last_used(s).map_err(EngineError::Other)?.clone();
     let result = symmetry.inspect();
-    s.active_mut().ok_or(EngineError::NoDocument)?.symmetry = Some(symmetry);
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    st.symmetry = Some(symmetry);
+    // Last Used Symmetry shows the axis again (#17380).
+    st.symmetry_hidden = false;
     Ok(result)
+}
+
+/// Hide Symmetry / Show Symmetry: `hidden` sets it, no value toggles. Only the axis on the canvas
+/// goes; strokes still mirror, and no history state is added (#17380).
+fn hide(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    if st.symmetry.is_none() {
+        return Err(EngineError::Other("no active painting symmetry".into()));
+    }
+    let hidden = match p.get("hidden") {
+        None | Some(Value::Null) => !st.symmetry_hidden,
+        Some(v) => v.as_bool().ok_or_else(|| EngineError::Other("`hidden` must be true or false".into()))?,
+    };
+    st.symmetry_hidden = hidden;
+    Ok(json!({"hidden": hidden}))
 }
 
 /// Before Delete Path: the history state it starts from and the symmetry in force, when the path
@@ -336,6 +354,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: "{} — turn back on the symmetry Disable Painting Symmetry last turned off, where it was",
             enabled: |s| last_used(s).map(drop),
             run: |s, _| restore_last_used(s),
+            journal: true,
+        },
+        CommandSpec {
+            id: "paint.symmetryHide",
+            label: "Hide Symmetry",
+            menu: &[],
+            shortcut: None,
+            params: "{\"hidden\":bool?} — hide (true) or show (false) the painting symmetry's axis on the canvas; strokes still mirror. No value toggles",
+            enabled: |s| s.active().filter(|st| st.symmetry.is_some()).map(|_| ()).ok_or_else(|| "no active painting symmetry".into()),
+            run: hide,
             journal: true,
         },
     ]

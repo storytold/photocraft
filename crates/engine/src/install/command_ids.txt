@@ -301,6 +301,7 @@ paint.setSymmetry
 paint.symmetryFromPath
 paint.symmetryDisable
 paint.symmetryLastUsed
+paint.symmetryHide
 edit.cut
 edit.copy
 edit.copyMerged

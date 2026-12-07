@@ -102,7 +102,7 @@ impl PhotocraftApp {
         if !vector_ui::cancel_stale(self) {
             return Err(self.ui.status.clone());
         }
-        if matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable") {
+        if matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable" | "paint.symmetryLastUsed") {
             self.ui.symmetry_transform = None;
         }
         let clip_read = std::mem::take(&mut self.clip_read_for_paste);
