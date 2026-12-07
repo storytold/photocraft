@@ -57,8 +57,8 @@ pub fn follow(app: &mut PhotocraftApp, source: Source, pan: ViewPan) {
 /// Calls `place` once for every shown view except the one `source` shows, with the index of the
 /// document the view shows (`None` when the window's document is not found): the main window's
 /// document or its Arrange tiles, unless Home or an open-file card hides them, and the document
-/// windows. Documents in hidden tabs are left out. Shared by Scroll All Windows and the Zoom tool's
-/// Zoom All Windows (`zoom_all_windows.rs`).
+/// windows unless full screen puts them away. Documents in hidden tabs are left out. Shared by
+/// Scroll All Windows and the Zoom tool's Zoom All Windows (`zoom_all_windows.rs`).
 pub(crate) fn each_other_view(app: &mut PhotocraftApp, source: Source, mut place: impl FnMut(Option<usize>, &mut View)) {
     // The documents whose own view is the source's or has been placed: each is placed once.
     let mut moved = Vec::new();
@@ -79,6 +79,10 @@ pub(crate) fn each_other_view(app: &mut PhotocraftApp, source: Source, mut place
                 place(Some(d), v);
             }
         }
+    }
+    // Full screen with every document floating shows the active document in the main area and no window.
+    if super::document_windows::full_screen_shows_active(app) {
+        return;
     }
     // A New Window for Document draws its own view. Any other floating window draws its document's
     // own view (#11276), moved once however many windows share it, and not when the dragged window

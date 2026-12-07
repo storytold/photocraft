@@ -143,3 +143,65 @@ fn a_view_at_its_limit_stays_while_the_others_step() {
     assert_eq!(after[0], before[0], "the view at the greatest zoom stays");
     assert!(after[1].0 > before[1].0, "the clicked view still steps in");
 }
+
+/// Two documents (400 × 300, 800 × 600), the first docked and shown, with document 1 active, and the
+/// floating windows `floating` gives: (window id, document, whether the window has a view of its own).
+fn floating_app(floating: &[(u64, usize, bool)]) -> Box<PhotocraftApp> {
+    use craft::behavior::dock::DocumentGroup;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    for (w, h) in [(400, 300), (800, 600)] {
+        app.run("file.new", json!({"width": w, "height": h})).unwrap();
+    }
+    app.sync_views();
+    for (view, center) in app.ui.views.iter_mut().zip([[200.0, 150.0], [400.0, 300.0]]) {
+        view.zoom = 1.0;
+        view.center = center;
+        view.clear_pending();
+    }
+    let ids: Vec<_> = app.session.documents().iter().map(|state| state.doc.id).collect();
+    let group = |id: u64, doc: usize| {
+        let mut g = DocumentGroup::new(id, vec![ids[doc]]);
+        g.shown = Some(ids[doc]);
+        g
+    };
+    let area = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 200.0));
+    app.ui.document_windows.docked = floating.iter().all(|(_, doc, own)| *doc != 0 || *own).then(|| group(0, 0)).into_iter().collect();
+    app.ui.document_windows.floating = floating.iter().map(|(id, doc, _)| (group(*id, *doc), area)).collect();
+    for (id, doc, own) in floating {
+        if *own {
+            let mut view = app.ui.views[*doc].clone();
+            view.center = [1.0, 1.0];
+            app.ui.window_views.insert(*id, view);
+        }
+    }
+    app.session.set_active(1);
+    app.last_canvas_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0));
+    app
+}
+
+#[test]
+fn the_other_views_follow_from_the_new_window_the_tool_ran_in() {
+    // Document 1 is shown only in a New Window for Document (window 3, its own view); the tool ran there.
+    let mut app = floating_app(&[(3, 1, true)]);
+    let mut response = craft::ui::canvas::ToolHostResponse::default();
+    response.pan = Some(craft::ui::canvas::ViewPan::new(craft::behavior::kurbo::Vec2::new(10.0, 5.0), true));
+    let mut tools = std::mem::take(&mut app.canvas_tools);
+    crate::canvas::tools::after_run(&mut app, &mut tools, CanvasHost { idx: 1, window: Some(3) }, &response);
+    app.canvas_tools = tools;
+    assert_eq!(app.ui.window_views[&3].center, [1.0, 1.0], "the window the tool ran in is not moved again");
+    assert_eq!(app.ui.views[0].center, [210.0, 155.0], "the docked document follows");
+}
+
+#[test]
+fn full_screen_leaves_the_put_away_floating_windows() {
+    // Every document floats; full screen shows the active one in the main area and puts the windows away.
+    let mut app = floating_app(&[(5, 0, false), (6, 1, false)]);
+    app.ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
+    let mut visited = Vec::new();
+    super::each_other_view(&mut app, super::Source::Main(1), |doc, _| visited.push(doc));
+    assert!(!visited.contains(&Some(0)), "the hidden window's document keeps its view: {visited:?}");
+    app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
+    let mut visited = Vec::new();
+    super::each_other_view(&mut app, super::Source::Window(6), |doc, _| visited.push(doc));
+    assert_eq!(visited, [Some(0)], "in Standard Screen Mode the other floating window follows");
+}
