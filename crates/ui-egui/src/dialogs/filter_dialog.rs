@@ -32,7 +32,7 @@ pub(crate) use color_settings_presets::reconcile as reconcile_color_settings;
 pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
-const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -383,6 +383,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     options.retain(|(id, _)| allowed.contains(id));
                 }
             }
+            // Find What / Change To stop at 255 characters (#18269).
+            if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
+                p = p.max_chars(255);
+            }
             // Never retain document ids, free-form paths or raw JSON in the remembered values.
             if matches!(p.kind, ParamKind::Text { .. }) {
                 p = p.not_remembered();
@@ -473,6 +477,7 @@ pub(crate) fn custom_shape_preview_row(app: &PhotocraftApp, spec: Option<&str>) 
         let render = || image.as_ref().clone();
         Picture::new(tl!("Shape preview"), key, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
     })
+    .full_width()
     .beside_next()
     .not_remembered()
 }
@@ -696,13 +701,21 @@ fn builder(
 ) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     let key = command.to_owned();
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
+    // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
+    // frame, so the folder is scanned again only after Load… (or another import) changed it.
+    let listed = std::sync::Mutex::new((photocraft_engine::installed_profiles::changes(), params));
     move |fields: &mut DialogFields| {
-        let mut params = params.clone();
-        // Assign Profile is filtered for the active document at open. A generic refresh would
-        // restore installed profiles from other colour spaces; reopen it to refresh its list.
-        if key != "edit.assignProfile" {
-            rows::refresh_installed(&key, &mut params);
-        }
+        let params = {
+            let mut listed = listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changes = photocraft_engine::installed_profiles::changes();
+            // Assign Profile is filtered for the active document at open. A generic refresh would
+            // restore installed profiles from other colour spaces; reopen it to refresh its list.
+            if listed.0 != changes && key != "edit.assignProfile" {
+                listed.0 = changes;
+                rows::refresh_installed(&key, &mut listed.1);
+            }
+            listed.1.clone()
+        };
         let params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
@@ -784,6 +797,7 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
         let description = imported.get("description").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(path.as_str()).to_owned();
         if let Some(key) = imported_profile_field(&cmd, &space, &class)
             && !path.is_empty()
+            && (key != "workingRgb" || usable_working_rgb(app, id, &path))
             && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
         {
             dialog.set_field(key, FieldValue::Text(path));
@@ -797,6 +811,18 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
     {
         crate::dialogs::alerts::report_error(app, e);
     }
+}
+
+/// Whether the imported `path` can be the working RGB space for the rendering intent the Color Settings dialog `id`
+/// holds: an RGB space must work as a source and as a destination, which class and colour space alone don't show.
+/// Otherwise Load… keeps the previous selection, and OK would not refuse the settings.
+fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
+    let fields = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id).and_then(|d| d.fields).unwrap_or(Value::Null);
+    let mut settings = ColorSettings { working_rgb: path.to_owned(), ..ColorSettings::default() };
+    if let Some(intent) = fields.get("intent").and_then(Value::as_str) {
+        settings.intent = intent.to_owned();
+    }
+    photocraft_engine::color_cmds::validate_settings(&settings).is_ok()
 }
 
 /// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
@@ -854,7 +880,12 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         dialog_title(command, spec.label)
     };
     let build = builder(app, command, title, params, reset, preview);
-    let id = crate::dialogs::params::open_param(app, command, fields, captured, build);
+    let id = if command == SCALE_EFFECTS {
+        // Its scale always opens at the schema default of 100 (#14994).
+        crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
+    } else {
+        crate::dialogs::params::open_param(app, command, fields, captured, build)
+    };
     if command == MATCH_COLOR {
         reconcile_match_color(app);
     }
@@ -1349,6 +1380,12 @@ fn finish(
     result: &ParamResult,
     token: Option<u64>,
 ) -> Result<Value, String> {
+    let mut params = params;
+    if let Err(error) = crate::view_cmds::dialogs::add_selected_comp(app, command, &mut params) {
+        app.filter_preview = None;
+        abandon(app, token);
+        return Err(error);
+    }
     let (cmd, params) = match crate::smart_ui::confirm_command(app, captured, command.to_owned(), params) {
         Ok(edit) => edit,
         Err(error) => {
@@ -1394,6 +1431,10 @@ fn finish(
     match app.filter_preview.as_mut() {
         Some(p) if outcome.is_ok() && running => p.committing = true,
         _ => app.filter_preview = None,
+    }
+    // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert.
+    if outcome.is_ok() && cmd == "file.export.layerCompsToFiles" {
+        crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
     }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;

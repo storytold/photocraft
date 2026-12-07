@@ -205,7 +205,9 @@ fn native_options(frame: &Frame) -> eframe::NativeOptions {
 }
 
 /// The window eframe restores from `ui.ron`, corrected before it is created: at least the
-/// minimum size, and never full screen. PhotoCraft always starts in Standard Screen Mode, but
+/// minimum size, and not full screen. On Windows and macOS eframe still makes a window saved full
+/// screen full screen after creating it, so `ui_state` keeps full screen out of `ui.ron` too
+/// (#19901). PhotoCraft always starts in Standard Screen Mode, but
 /// eframe also saves and restores full screen, and a window closed in a full-screen mode is
 /// saved full screen and maximized at once: the overlap the window's screen-mode sequence
 /// (`AppShell`'s `ScreenModeFollow`) keeps apart at run time. [OBSERVED 2026-10-12, Windows 11] Restored that way, View › Screen Mode ›
@@ -647,6 +649,9 @@ fn main() -> eframe::Result {
         log::warn!("the previous start didn't finish (GPU backend {}, adapter {:?}); {}", m.backend, m.adapter, plan.reason.as_deref().unwrap_or(""));
     }
     let sentinel: gpu_startup::SharedSentinel = std::sync::Arc::new(std::sync::Mutex::new(sentinel));
+    // Logout, `kill` or Ctrl+C before the first frames is not a driver crash (#12401).
+    #[cfg(target_os = "linux")]
+    gpu_startup::release_on_termination(sentinel.clone(), previous.crashed().cloned());
     write_start_marker(&sentinel, &plan);
     let gpu_note: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
     // The adapter's real texture limits (egui asks for 8192 px), so big documents stay on the GPU.
@@ -878,6 +883,8 @@ fn main() -> eframe::Result {
             // The custom title bar's undecorated window must stay borderless, or its caption and
             // border offset the content and the pointer on some Windows systems (#2246).
             app.services.window_frame = window_frame::service(cc, integrated_frame);
+            // Every launch opens in Standard Screen Mode's window, also after a quit in a full-screen mode (#19901).
+            app.services.save_window = Some(Box::new(ui_state::save_window));
             // Caps Lock state (X11/Windows/macOS; `None` on native Wayland): the canvas shows the
             // precise crosshair for painting tools while it is toggled on (#1758).
             app.services.caps_lock = caps_lock::service(cc);
@@ -965,21 +972,14 @@ fn main() -> eframe::Result {
     // keeps the marker, so the next start tries a safer backend, unless there is no safer one:
     // a failed CPU start would otherwise pin every later start to CPU.
     let renderer_error = gpu_startup::keep_marker_after_run(&result);
-    if !(renderer_error && keep_marker)
-        && let Some(mut s) = sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    if result.is_err() && !renderer_error {
+        // This failure supplies no new graphics-crash evidence: clear the marker, or put back a
+        // crashed previous start's, rather than recording this attempt's fallback backend.
+        gpu_startup::release_without_crash(&sentinel, previous.crashed());
+    } else if !(renderer_error && keep_marker)
+        && let Some(s) = sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     {
-        if result.is_err()
-            && !renderer_error
-            && let Some(marker) = previous.crashed()
-        {
-            // This failure supplies no new graphics-crash evidence: retain the previous
-            // marker, rather than recording this attempt's fallback backend.
-            if let Err(error) = s.write(marker.clone()) {
-                log::warn!("couldn't restore previous GPU startup marker: {error}");
-            }
-        } else {
-            s.finish();
-        }
+        s.finish();
     }
     // Retry in a fresh process: winit event loops cannot be recreated reliably in-process.
     // Only renderer initialization failures qualify; never restart after editing has begun.

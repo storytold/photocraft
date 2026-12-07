@@ -942,3 +942,7 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
 #[cfg(test)]
 #[path = "eraser_shift_click_mode_change_tests.rs"]
 mod eraser_shift_click_mode_change_tests;
+
+#[cfg(test)]
+#[path = "eraser_block_anchor_tests.rs"]
+mod eraser_block_anchor_tests;
