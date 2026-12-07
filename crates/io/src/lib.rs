@@ -1225,7 +1225,7 @@ pub fn try_import_smart_object_svg(name: &str, bytes: &[u8], max_decoded_pixels:
         // .afphoto/.afdesign/.afpub are fallback extensions after content detection.
         // Keep that priority and the existing gzip-XCF transport unchanged.
         let explicit_affinity = name.as_bytes().last_chunk::<3>().is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".af"));
-        if explicit_affinity || xcf::is_gzipped_xcf(name, bytes) {
+        if explicit_affinity || craft_xcf::is_gzipped_xcf(name, bytes) {
             return Ok(None);
         }
         // The gzip header can occur in a non-SVG preamble. A failed speculative

@@ -226,6 +226,7 @@ pub(super) fn clone_style(style: &CharStyle, budget: &mut NativeBudget) -> Resul
         font_style: budget.string(&style.font_style)?,
         postscript_name: style.postscript_name.as_deref().map(|name| budget.string(name)).transpose()?,
         language: style.language.as_deref().map(|name| budget.string(name)).transpose()?,
+        digits: style.digits,
         features,
         variations,
         weight: style.weight,

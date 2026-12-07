@@ -89,7 +89,7 @@ pub(super) fn named_path(source: &SourcePath<'_>, budget: &mut usize) -> Result<
     }
     let path = Path { subpaths, fill_rule: FillRule::EvenOdd, inverted: false };
     *budget = remaining;
-    Ok((NamedPath { name, path, psd_raw: None }, omitted))
+    Ok((NamedPath { name, path, psd_raw: None, symmetry: None }, omitted))
 }
 
 fn mapped_coordinates(knot: &craft_xcf::records::paths::Knot) -> bool {
