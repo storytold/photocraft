@@ -268,3 +268,22 @@ fn indexed_fill_stays_in_the_table() {
     }
     assert_eq!(surf.rgba(40, 40)[1], 0.0, "the middle is red");
 }
+
+/// A fill with a blend mode it keeps still ends inside the table: red Difference over white gives
+/// cyan, which the table lacks.
+#[test]
+fn indexed_fill_with_a_kept_mode_stays_in_the_table() {
+    let mut s = indexed();
+    s.execute(
+        "paint.stroke",
+        json!({"points": [[20, 20], [60, 20], [60, 60], [20, 60]], "fill": true, "mode": "difference", "opacity": 1.0, "hardness": 1.0, "size": 20, "color": "#ff0000"}),
+    )
+    .unwrap();
+    let st = s.active().unwrap();
+    let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    for x in 0..80 {
+        let c = surf.rgba(x, 40);
+        let in_table = c[0] == 1.0 && c[1] == c[2] && (c[1] == 0.0 || c[1] == 1.0);
+        assert!(in_table, "pixel {x} is {c:?}");
+    }
+}

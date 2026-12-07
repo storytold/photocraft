@@ -174,3 +174,25 @@ fn a_nested_or_stored_brush_mode_paints_as_threshold() {
     let c = rgba(&s, 20, 10);
     assert!(c[0] > 0.9 && c[2] < 0.1, "a stored Darken paints red, got {c:?}");
 }
+
+/// Dissolve with `behind` set (the options bar sets both) is not taken for Behind: it keeps
+/// painting by opacity instead of the 50 % switch, so 40 % still paints (no transparent index, so
+/// partial paint is kept).
+#[test]
+fn dissolve_with_behind_keeps_its_opacity() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 20, "background": "white"})).unwrap();
+    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2, "antiAlias": false})).unwrap();
+    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": false})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute(
+        "paint.stroke",
+        json!({"points": [[4, 10], [36, 10]], "size": 8, "color": "#ff0000", "opacity": 0.4, "brush": {"mode": "Dissolve", "behind": true, "hardness": 1.0, "smoothing": {"amount": 0.0}}}),
+    )
+    .unwrap();
+    let painted = (4..36).filter(|&x| rgba(&s, x, 10)[3] > 0.0).count();
+    assert!(painted > 0, "Dissolve behind at 40 % still paints some pixels");
+}

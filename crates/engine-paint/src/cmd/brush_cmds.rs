@@ -619,15 +619,15 @@ fn with_blend_mode(mut b: BrushSettings, p: &Value) -> BrushSettings {
 
 /// [`with_blend_mode`] for the Brush: in Indexed Color, Multiply / Darken / Behind (greyed in the
 /// Mode list but still settable by command, a stored brush or a preset) paint as Threshold; in
-/// Bitmap, Multiply does the same (#17604). `threshold` is [`threshold_mode`]. The Pencil is not
-/// measured and keeps its mode.
+/// Bitmap, Multiply does the same (#17604). Dissolve keeps its mode, also with `behind` set.
+/// `threshold` is [`threshold_mode`]. The Pencil is not measured and keeps its mode.
 fn with_brush_blend_mode(b: BrushSettings, p: &Value, threshold: Option<photocraft_color::ColorMode>) -> BrushSettings {
     use photocraft_color::{BlendMode, ColorMode};
 
     let mut b = with_blend_mode(b, p);
     let as_threshold = !b.erase
         && match threshold {
-            Some(ColorMode::Indexed) => b.behind || matches!(b.mode, BlendMode::Multiply | BlendMode::Darken),
+            Some(ColorMode::Indexed) => b.mode != BlendMode::Dissolve && (b.behind || matches!(b.mode, BlendMode::Multiply | BlendMode::Darken)),
             Some(ColorMode::Bitmap) => b.mode == BlendMode::Multiply,
             _ => false,
         };
@@ -712,8 +712,8 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
         return Err(bad("paint.stroke", "\"fill\" needs at least three points (a closed region)"));
     }
     let (id, mut brush, _zoom) = stroke_target(s, p, brush)?;
-    // Indexed and Bitmap fill by Threshold, as their strokes do: full or nothing, hard-edged, in
-    // a colour of the table (black or white in Bitmap).
+    // Indexed and Bitmap fill by Threshold, as their strokes do: full or nothing, hard-edged, and
+    // the filled pixels kept in the table (black or white in Bitmap).
     let doc_threshold = threshold_mode(s, p);
     let threshold = doc_threshold.is_some() && threshold_indexed_bitmap(&mut brush);
     if threshold && doc_threshold == Some(photocraft_color::ColorMode::Bitmap) {
@@ -731,10 +731,7 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
         s.edit(label, |doc, _| {
             let sel = doc.selection.clone();
             let canvas = doc.bounds();
-            let color = match paint_color_table(doc, p) {
-                Some(table) if threshold => table_color(&table, color),
-                _ => color,
-            };
+            let table = if threshold { paint_color_table(doc, p) } else { None };
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             // The polygon's whole-pixel bounds, grown by the feather's reach (3σ) so a soft edge
             // fades out instead of being clipped.
@@ -785,7 +782,13 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
                 }
             }
             let coverage = photocraft_algo::selection::mask_to_surface(&cov, bounds);
+            let pre = table.as_ref().map(|_| surf.clone());
             crate::pixel_fill::blend_color_mask(surf, bounds, color, picked, &coverage, mode, opacity, lock)?;
+            // A blend mode the fill keeps (Difference, Screen, …) can leave the table: snap what
+            // changed afterwards, as a stroke does.
+            if let (Some(table), Some(pre)) = (&table, &pre) {
+                keep_in_color_table(table, pre, surf, bounds);
+            }
             Ok(bounds)
         })
     })?;
