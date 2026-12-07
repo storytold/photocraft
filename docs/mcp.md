@@ -1,5 +1,31 @@
 # MCP conventions
 
+## Set up
+
+Agents use PhotoCraft through its own CLI alone: `photocraft-cli mcp` is an MCP server on stdio.
+
+1. Install `photocraft-cli` onto `PATH` with `cargo install --path apps/photocraft-cli --locked`
+   ([details below](#install-and-register)), or use the one a release ships
+   ([installed releases](../book/src/automation/mcp.md#from-an-installed-release)). A
+   `cargo build --release -p photocraft-cli` leaves the binary in `target/release`, not on `PATH`.
+2. Register it with your agent tool as a stdio MCP server, with absolute folders (replace
+   `/work/project` with an existing folder). You don't run this command in a terminal: the agent
+   tool starts it and talks to it over stdin and stdout. If `photocraft-cli` is not on the
+   tool's `PATH`, put the binary's absolute path in `command`.
+
+```json
+{"mcpServers":{"photocraft":{"command":"photocraft-cli","args":["mcp","--headless","--automation-read-root","/work/project","--automation-write-root","/work/project"]}}}
+```
+
+3. Restart the agent tool so it starts the server.
+
+With `--headless`, as above, the agent can open files only below the read root and save only
+below the write root; leaving a root out denies that direction of file access. See [Start a session](#start-a-session) for more
+read roots and what a write root allows. `--headless` runs an in-process engine session without
+a window; without it, a build with the suite's experimental `AI-MCP` flag may reach the open
+PhotoCraft window instead. To drive a running PhotoCraft from scripts or tests, start it with
+`photocraft --control <port>` and use `photocraft-cli mcp --bridge` (below).
+
 ## Install and register
 
 From the repository root, with the [source-build prerequisites](development.md#prerequisites)
@@ -21,17 +47,9 @@ Cargo's `install.root`, use that installation root's `bin` directory instead. Ad
 to the `PATH` inherited by the MCP client, not just an interactive shell, and restart
 the client after changing its environment.
 
-Register the installed command explicitly (replace `/work/project` with an existing folder):
-
-```sh
-claude mcp add photocraft -- photocraft-cli mcp --automation-read-root /work/project --automation-write-root /work/project
-```
-
-Other MCP clients can use this bare-name configuration:
-
-```json
-{"mcpServers":{"photocraft":{"command":"photocraft-cli","args":["mcp","--automation-read-root","/work/project","--automation-write-root","/work/project"]}}}
-```
+Register the installed command with the configuration in [Set up](#set-up); agent tools with
+a command line for adding servers take the same command and arguments for the server they start:
+`photocraft-cli mcp --headless --automation-read-root /work/project --automation-write-root /work/project`.
 
 Linux `.deb` and `.rpm` packages already install `/usr/bin/photocraft-cli`; those users
 can skip the source install. Other release locations are listed in the
@@ -50,7 +68,7 @@ not put the CLI on `PATH`.
 PhotoCraft follows the same conventions as FilmCraft #28. Start a headless session:
 
 ```sh
-photocraft-cli mcp \
+photocraft-cli mcp --headless \
   --automation-read-root /work/project \
   --automation-read-root /library/reference \
   --automation-write-root /work/project
@@ -108,17 +126,20 @@ flags on `photocraft-cli mcp --bridge` are rejected. Explicit `--control-token` 
 `--control-token-file` flags require `--bridge` (or `PHOTOCRAFT_CONTROL_PORT`) and are mutually
 exclusive. Bridge credentials can also come from `PHOTOCRAFT_CONTROL_TOKEN` or `PHOTOCRAFT_CONTROL_TOKEN_FILE`.
 
-MCP and `serve` launch options (all but `--help`/`-h`) take one non-empty value each and cannot
-be repeated. Missing values, stray positional arguments and options for the wrong mode are
+MCP and `serve` switches such as `--headless`, `--gpu`, `--no-gpu` and `--help`/`-h` take no
+value. Value options take one non-empty value each; `--automation-read-root` may repeat to
+add ordered read directories, while other launch options cannot be repeated. Missing values, stray positional arguments and options for the wrong mode are
 usage errors (exit 2), reported on stderr before the server starts; stdout stays available for
 protocol messages. For `serve`, explicit credential flags require `--port` (or
 `PHOTOCRAFT_CONTROL_PORT`); stdio needs no control token.
 
 ## Tools and resources
 
-- `command_list`: discover engine ids, parameter docs and current enabled state; accepts
-  `filter` and `enabled_only`. Returns a bare JSON array of
-  `{id, label, menu, shortcut, params, enabled, disabledReason, needsDocument}` objects (see
+- `command_list`: start with `{"compact": true}` for `{id, label, enabled}` rows, then
+  request `{"id": "layer.new.layer"}` for one full row with its parameter docs and disabled
+  reason. Every mode returns a bare JSON array. An exact id with no match returns `[]`.
+  The default still returns `{id, label, menu, shortcut, params, enabled, disabledReason,
+  needsDocument}` rows. `filter` and `enabled_only` work with either row format (see
   [Command list replies](control-protocol.md#command-list-replies)).
 - `command_run`: `id`, optional `params` and `wait`. Command parameters remain engine-defined.
 - `command_batch`: ordered `steps`, optional `stop_on_error` (default true); stops at the first

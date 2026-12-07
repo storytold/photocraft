@@ -89,6 +89,12 @@ pub struct Footprint {
     pub rect: Rect,
     /// `rect.width() × rect.height()` coverage values in 0..1 (already multiplied by flow/pressure).
     pub cov: Vec<f32>,
+    /// `cov` with the tip's own edge forced to full coverage: the dab's non-edge modulation (per-tip
+    /// Texture combine × Wet Edges at the dab's depth) times flow/pressure, per pixel (#13160).
+    /// `None` when the brush carries neither, and for every footprint not built by a runner that
+    /// asks for the map ([`crate::BrushContext::footprint_with_mods`], [`apply_dab_stroke_with_mods`]):
+    /// the modulation is then 1 and the value is the dab's alpha.
+    pub mods: Option<Vec<f32>>,
     /// Where the stroke may change pixels: the canvas for [`apply_dab_stroke_clipped`],
     /// [`UNCLIPPED`] otherwise. `rect` can reach past it into the working copy's halo ring, which
     /// effects edit and read like the rest but which is never written back; those pixels are
@@ -100,6 +106,16 @@ impl Footprint {
     #[inline]
     pub fn at(&self, x: i32, y: i32) -> f32 {
         self.cov[(y - self.rect.y0) as usize * self.rect.width() as usize + (x - self.rect.x0) as usize]
+    }
+
+    /// The dab's strength at (x, y) with the tip's edge fully covering the pixel, modulations kept
+    /// (#13160; see [`Footprint::mods`]).
+    #[inline]
+    pub fn modulated_at(&self, x: i32, y: i32) -> f32 {
+        match &self.mods {
+            Some(m) => m[(y - self.rect.y0) as usize * self.rect.width() as usize + (x - self.rect.x0) as usize],
+            None => self.dab.alpha,
+        }
     }
 }
 
@@ -120,7 +136,7 @@ pub fn footprint(d: &Dab, index: usize, hardness: f32) -> Footprint {
             cov.push(dab_coverage(dist, d.radius, hardness) * d.alpha);
         }
     }
-    Footprint { dab: *d, index, rect, cov, clip: UNCLIPPED }
+    Footprint { dab: *d, index, rect, cov, mods: None, clip: UNCLIPPED }
 }
 
 /// One dab's footprint over just the part of its rectangle inside `area` (the working copy), with
@@ -128,10 +144,22 @@ pub fn footprint(d: &Dab, index: usize, hardness: f32) -> Footprint {
 /// gives, without rasterising the rest. Coverage is computed pixel by pixel, so the two agree
 /// wherever both have a value.
 pub fn footprint_within(ctx: &crate::BrushContext, d: &Dab, index: usize, area: Rect, clip: Rect) -> Footprint {
+    footprint_within_opts(ctx, d, index, area, clip, false)
+}
+
+/// [`footprint_within`] that also builds the dab's [`Footprint::mods`] map over the same part, as
+/// [`BrushContext::footprint_with_mods`](crate::BrushContext::footprint_with_mods) gives it there
+/// (#13160): for the runners whose effect reads it.
+pub fn footprint_within_with_mods(ctx: &crate::BrushContext, d: &Dab, index: usize, area: Rect, clip: Rect) -> Footprint {
+    footprint_within_opts(ctx, d, index, area, clip, true)
+}
+
+fn footprint_within_opts(ctx: &crate::BrushContext, d: &Dab, index: usize, area: Rect, clip: Rect, mods: bool) -> Footprint {
     let rect = ctx.dab_rect(d, false).intersect(&area);
     let mut cov = Vec::new();
     ctx.rasterize(d, false, rect, &mut cov);
-    Footprint { dab: *d, index, rect, cov, clip }
+    let mods = if mods { ctx.dab_modulations(d, rect) } else { None };
+    Footprint { dab: *d, index, rect, cov, mods, clip }
 }
 
 /// Union of the dabs' rectangles.
@@ -157,7 +185,16 @@ pub fn stroke_coverage(stroke: &Stroke) -> (Rect, Vec<f32>) {
 /// real extent rather than an estimate from the input points. Only then is the `width × height`
 /// buffer allocated, which is what callers need bounded.
 pub fn stroke_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
-    let mut r = crate::StrokeRenderer::new(&stroke.brush, None, 1.0);
+    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::new(&stroke.brush, None, 1.0))
+}
+
+/// History Brush's coverage with the same extent admission as [`stroke_coverage_within`].
+/// Live strokes use [`crate::StrokeRenderer::for_history_brush`] for the identical dab policy.
+pub fn history_brush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
+    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::for_history_brush(&stroke.brush))
+}
+
+fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRenderer) -> Option<(Rect, Vec<f32>)> {
     r.push(&stroke.points);
     r.finish();
     let b = r.bounds();
@@ -166,6 +203,10 @@ pub fn stroke_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect,
     }
     Some(r.dense_coverage())
 }
+
+#[cfg(test)]
+#[path = "history_brush_light_pressure_tests.rs"]
+mod history_brush_light_pressure_tests;
 
 /// Index of the alpha channel, if the format has one.
 #[inline]
@@ -180,6 +221,10 @@ pub fn over_native(fmt: &PixelFormat, dst: &mut [f32], src: &[f32], k: f32, lock
     match alpha_index(fmt) {
         Some(a) => {
             let (da, sa) = (dst[a], src[a] * k);
+            // Zero-weight source-over must preserve even the native float channel bits.
+            if sa <= 0.0 {
+                return;
+            }
             if lock_transparency {
                 // Alpha kept: source atop, the colour moves by the source alpha alone (#5783).
                 for c in 0..a {
@@ -203,6 +248,15 @@ pub fn over_native(fmt: &PixelFormat, dst: &mut [f32], src: &[f32], k: f32, lock
     }
 }
 
+/// Parameters for compositing a coverage map onto a target surface.
+pub struct CoverageMix<'a> {
+    pub rect: Rect,
+    pub cov: &'a [f32],
+    pub opacity: f32,
+    pub selection: Option<&'a Surface>,
+    pub lock_transparency: bool,
+}
+
 /// Composite a paint image through a coverage map onto `target`.
 ///
 /// `paint` must cover `rect`; `cov` has one value per pixel of `rect`. The per-pixel weight is
@@ -218,6 +272,36 @@ pub fn apply_coverage(
     paint: &Region,
     blend: BlendMode,
 ) -> Rect {
+    composite_coverage(target, &CoverageMix { rect, cov, opacity, selection, lock_transparency }, paint, blend, false, false)
+}
+
+/// [`apply_coverage`] for the History Brush (#14701): in Normal mode the paint image *replaces*
+/// the pixels at the per-pixel weight (a premultiplied mix, alpha included), so a transparent
+/// source pixel clears what is there instead of leaving it under the restored pixels. Other
+/// modes, locked transparency and targets without alpha composite as [`apply_coverage`] does.
+#[allow(clippy::too_many_arguments)]
+pub fn restore_coverage(
+    target: &mut Surface,
+    rect: Rect,
+    cov: &[f32],
+    opacity: f32,
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    paint: &Region,
+    blend: BlendMode,
+) -> Rect {
+    composite_coverage(target, &CoverageMix { rect, cov, opacity, selection, lock_transparency }, paint, blend, true, false)
+}
+
+/// [`restore_coverage`] with a 50 % all-or-nothing threshold for Indexed Color and Bitmap
+/// documents (#17837): pixels whose effective weight `cov × opacity × selection` is below 0.5 are
+/// left untouched; pixels at 0.5 or above composite at full weight `1.0`, never partially blended.
+pub fn restore_coverage_threshold(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, blend: BlendMode) -> Rect {
+    composite_coverage(target, mix, paint, blend, true, true)
+}
+
+fn composite_coverage(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, blend: BlendMode, replace: bool, threshold: bool) -> Rect {
+    let CoverageMix { rect, cov, opacity, selection, lock_transparency } = *mix;
     if rect.is_empty() {
         return Rect::EMPTY;
     }
@@ -242,8 +326,13 @@ pub fn apply_coverage(
             }
             None => 1.0,
         };
-        let k = (c * opacity * sel).min(1.0);
-        if k <= 0.0 {
+        let mut k = (c * opacity * sel).min(1.0);
+        if threshold {
+            if k < 0.5 {
+                continue;
+            }
+            k = 1.0;
+        } else if k <= 0.0 {
             continue;
         }
         let px = &mut region[i * n..(i + 1) * n];
@@ -252,8 +341,16 @@ pub fn apply_coverage(
         }
         let src = paint.px(x, y);
         if blend == BlendMode::Normal {
-            over_native(&fmt, px, src, k, lock_transparency);
+            match a {
+                Some(a) if replace && !lock_transparency => mix_premultiplied(px, src, a, k),
+                _ => over_native(&fmt, px, src, k, lock_transparency),
+            }
         } else {
+            // A transparent source cannot paint. Skip it before an RGB round trip changes
+            // untouched native CMYK/Lab values; Normal handles zero weight in over_native.
+            if a.and_then(|a| src.get(a)).is_some_and(|alpha| *alpha <= 0.0) {
+                continue;
+            }
             let d = to_rgba(&fmt, px);
             let s = to_rgba(&fmt, src);
             let o =
@@ -283,19 +380,49 @@ pub fn apply_dab_stroke(
     halo: i32,
     effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
+    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, false, effect)
+}
+
+/// Like [`apply_dab_stroke`], but each [`Footprint`] also carries the dab's modulation map
+/// ([`Footprint::mods`]) — for the one effect that hardens the tip's edge and must keep the rest
+/// of the dab's strength (Color Replacement with Anti-alias off, #13160). It costs a second
+/// rasterising pass per dab, so it is a separate entry point, not the default.
+pub fn apply_dab_stroke_with_mods(
+    target: &mut Surface,
+    stroke: &Stroke,
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    halo: i32,
+    effect: impl FnMut(&mut Region, &Footprint),
+) -> Result<Rect, StrokeTooLarge> {
+    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, true, effect)
+}
+
+fn apply_dab_stroke_opts(
+    target: &mut Surface,
+    stroke: &Stroke,
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    halo: i32,
+    mods: bool,
+    effect: impl FnMut(&mut Region, &Footprint),
+) -> Result<Rect, StrokeTooLarge> {
     // The working copy is dense over the whole stroke rectangle, so two distant dabs ask for the
     // area between them. Refuse before reading it.
     let ch = target.channels();
     let admit = |outer: Rect| if fits_dab_stroke_budget(outer, ch) { Ok(()) } else { Err(StrokeTooLarge) };
-    apply_dab_stroke_clipped(target, stroke, selection, lock_transparency, halo, UNCLIPPED, admit, effect)
+    clipped_dab_stroke(target, stroke, selection, lock_transparency, halo, UNCLIPPED, mods, admit, effect)
 }
 
 /// [`apply_dab_stroke`] that changes only the pixels inside `clip` (the canvas), so a brush far
 /// larger than the canvas costs what the canvas does (#5633): unclipped, one soft 5000 px dab
 /// copies about 8,600 × 8,600 px several times over, whatever the image size.
 ///
-/// Dabs that don't reach `clip` are skipped, so a Smudge stroke started past the edge picks up
-/// paint where it first touches the canvas. The working copy is the clipped dabs grown by `halo`,
+/// Dabs that don't reach `clip` change nothing. Each still reaches `effect`, in order, with an
+/// empty working copy and footprint: a Smudge stroke started past the edge picks up paint where it
+/// first touches the canvas, and an effect that follows the stroke's dabs counts every one
+/// (Sharpen's Protect Detail sizes a dab by its distance from the dab before, #12938). With
+/// [`UNCLIPPED`] no dab is off the clip. The working copy is the clipped dabs grown by `halo`,
 /// and each dab's footprint covers its part of it, with `clip` as its [`Footprint::clip`]: the
 /// ring past `clip` is read and edited like the rest, so a neighbourhood effect (Blur, Sharpen)
 /// sees pixels beyond the edge as an unclipped stroke leaves them, but it is never written back.
@@ -314,6 +441,23 @@ pub fn apply_dab_stroke_clipped<E>(
     halo: i32,
     clip: Rect,
     admit: impl FnOnce(Rect) -> Result<(), E>,
+    effect: impl FnMut(&mut Region, &Footprint),
+) -> Result<Rect, E> {
+    clipped_dab_stroke(target, stroke, selection, lock_transparency, halo, clip, false, admit, effect)
+}
+
+/// [`apply_dab_stroke_clipped`], each footprint carrying its [`Footprint::mods`] map when `mods`
+/// ([`apply_dab_stroke_with_mods`]).
+#[allow(clippy::too_many_arguments)]
+fn clipped_dab_stroke<E>(
+    target: &mut Surface,
+    stroke: &Stroke,
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    halo: i32,
+    clip: Rect,
+    mods: bool,
+    admit: impl FnOnce(Rect) -> Result<(), E>,
     mut effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, E> {
     let ds = dabs(stroke);
@@ -328,9 +472,13 @@ pub fn apply_dab_stroke_clipped<E>(
     let mut work = orig.clone();
     for (i, d) in ds.iter().enumerate() {
         if ctx.dab_rect(d, false).intersect(&clip).is_empty() {
+            // Off the clip: nothing to read or change, but the effect still sees the dab, with an
+            // empty working copy and footprint, so one that follows the stroke's dabs counts it.
+            effect(&mut Region::new(Rect::EMPTY, work.ch), &footprint_within(&ctx, d, i, Rect::EMPTY, clip));
             continue;
         }
-        effect(&mut work, &footprint_within(&ctx, d, i, outer, clip));
+        let fp = if mods { footprint_within_with_mods(&ctx, d, i, outer, clip) } else { footprint_within(&ctx, d, i, outer, clip) };
+        effect(&mut work, &fp);
     }
     mix_back(target, &orig, &work, bounds, stroke.brush.opacity, selection, lock_transparency);
     Ok(bounds)
@@ -411,12 +559,14 @@ pub fn mix_back(target: &mut Surface, orig: &Region, work: &Region, rect: Rect, 
 #[inline]
 pub fn mix_premultiplied(dst: &mut [f32], src: &[f32], a: usize, k: f32) {
     let (Some(&da), Some(&sa)) = (dst.get(a), src.get(a)) else { return };
-    let oa = da + (sa - da) * k;
+    // Weighted, not `d + (s - d) * k`: at k = 1 the destination drops out exactly, even for
+    // large 32-bit values (or a tiny alpha next to 1) where the difference would round away the source.
+    let oa = da * (1.0 - k) + sa * k;
     for (c, (d, s)) in dst.iter_mut().zip(src).enumerate() {
         if c == a {
             continue;
         }
-        *d = if oa > 1e-6 { (*d * da + (*s * sa - *d * da) * k) / oa } else { *d + (*s - *d) * k };
+        *d = if oa > 0.0 { (*d * da * (1.0 - k) + *s * sa * k) / oa } else { *d * (1.0 - k) + *s * k };
     }
     if let Some(d) = dst.get_mut(a) {
         *d = oa;
@@ -692,6 +842,43 @@ mod tests {
         }
     }
 
+    /// Missing source pixels must preserve native ink values even for non-Normal blend modes.
+    #[test]
+    fn transparent_retouch_source_preserves_native_channels_in_every_blend_mode() {
+        use photocraft_color::{ColorMode, SampleType};
+        for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
+            for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab] {
+                let fmt = PixelFormat::new(mode, sample, true);
+                for blend in std::iter::once(BlendMode::PassThrough).chain(BlendMode::layer_modes()) {
+                    let mut target = Surface::with_default(fmt, &vec![0.3; fmt.channels()]);
+                    let rect = Rect::new(0, 0, 2, 2);
+                    let before = target.read_region(rect);
+                    let paint = Region::new(rect, fmt.channels());
+                    apply_coverage(&mut target, rect, &[1.0; 4], 1.0, None, false, &paint, blend);
+                    assert_eq!(target.read_region(rect), before, "{fmt:?}, {blend:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn footprints_carry_a_modulation_map_only_when_the_runner_asks() {
+        // #13160: the map costs a second rasterising pass, so a footprint from the plain entry
+        // point carries none — wet brush or not — and only a runner that reads it asks for one.
+        let wet = BrushSettings { size: 80.0, hardness: 1.0, wet_edges: true, pressure_size: false, ..Default::default() };
+        let ctx = crate::BrushContext::new(&wet);
+        let d = Dab::round(Point::new(40.0, 40.0), 20.0, 0.5);
+        assert!(ctx.footprint(&d, 0).mods.is_none(), "the plain footprint pays no second pass");
+        let asked = ctx.footprint_with_mods(&d, 0);
+        assert!(asked.mods.is_some(), "the asked footprint carries the wet modulation");
+        // At a dab's centre Wet Edges keep 59 % of the paint (#17316): that factor times the dab's alpha.
+        assert_eq!(asked.modulated_at(40, 40), 0.59 * 0.5);
+        // A brush with neither modulation keeps no map even when asked: factor 1, the dab's alpha.
+        let plain = crate::BrushContext::new(&BrushSettings::default());
+        assert!(plain.footprint_with_mods(&d, 0).mods.is_none(), "no modulation on this brush");
+        assert_eq!(plain.footprint_with_mods(&d, 0).modulated_at(40, 40), 0.5);
+    }
+
     #[test]
     fn a_dab_stroke_between_distant_points_is_refused_before_reading() {
         assert!(fits_dab_stroke_budget(Rect::new(0, 0, 4096, 4096), 4));
@@ -831,6 +1018,33 @@ mod tests {
                 for y in part.rect.y0..part.rect.y1 {
                     for x in part.rect.x0..part.rect.x1 {
                         assert_eq!(part.at(x, y).to_bits(), full.at(x, y).to_bits(), "size {} ({x},{y})", b.size);
+                    }
+                }
+            }
+        }
+        // The modulation map (#13160) is cut the same way, for the runners that ask for it (Color
+        // Replacement's live stroke); the plain cut carries none. Wet Edges, and Wet Edges with
+        // per-tip Texture.
+        let tile = crate::GrayTile::from_fn(5, 3, |x, y| (x * 2 + y) as f32 / 10.0);
+        let textured = crate::Texture { enabled: true, pattern: crate::Pattern::Tile(tile), each_tip: true, ..Default::default() };
+        for b in [
+            BrushSettings { size: 30.0, hardness: 0.6, wet_edges: true, ..Default::default() },
+            BrushSettings { size: 30.0, hardness: 1.0, wet_edges: true, texture: textured, ..Default::default() },
+        ] {
+            let ctx = crate::BrushContext::new(&b);
+            let d = Dab::round(Point::new(20.3, 17.6), b.size / 2.0, 0.9);
+            let full = ctx.footprint_with_mods(&d, 4);
+            assert!(full.mods.is_some() && full.clip == UNCLIPPED);
+            for area in [Rect::new(17, 3, 70, 19), Rect::new(-40, -40, 21, 18), Rect::new(200, 200, 210, 210)] {
+                let clip = area.inflate(-2);
+                let part = footprint_within_with_mods(&ctx, &d, 4, area, clip);
+                assert_eq!((part.rect, part.clip), (full.rect.intersect(&area), clip), "area {area:?}");
+                assert_eq!(part.mods.as_ref().map(Vec::len), Some(part.cov.len()), "area {area:?}");
+                assert!(footprint_within(&ctx, &d, 4, area, clip).mods.is_none(), "the plain cut pays no second pass");
+                for y in part.rect.y0..part.rect.y1 {
+                    for x in part.rect.x0..part.rect.x1 {
+                        assert_eq!(part.at(x, y).to_bits(), full.at(x, y).to_bits(), "({x},{y})");
+                        assert_eq!(part.modulated_at(x, y).to_bits(), full.modulated_at(x, y).to_bits(), "({x},{y})");
                     }
                 }
             }
@@ -1247,6 +1461,28 @@ mod tests {
         let mut d = [0.5, 0.5];
         mix_premultiplied(&mut d, &[1.0, 1.0], 7, 0.5);
         assert_eq!(d, [0.5, 0.5]);
+    }
+
+    #[test]
+    fn premultiplied_mix_at_full_weight_keeps_the_source_exactly() {
+        let mut d = [67_108_864.0, 0.0, 0.0, 1.0];
+        mix_premultiplied(&mut d, &[1.0, 0.0, 0.0, 1.0], 3, 1.0);
+        assert_eq!(d, [1.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn premultiplied_mix_keeps_colour_at_tiny_alpha() {
+        // Half of a barely-there 32-bit red over transparent black is still that red, not half of it.
+        let mut d = [0.0, 0.0, 0.0, 0.0];
+        mix_premultiplied(&mut d, &[1.0e6, 0.0, 0.0, 5.0e-7], 3, 0.5);
+        assert_eq!(d, [1.0e6, 0.0, 0.0, 2.5e-7]);
+    }
+
+    #[test]
+    fn premultiplied_mix_at_full_weight_keeps_a_tiny_source_alpha() {
+        let mut d = [0.0, 0.0, 0.0, 1.0];
+        mix_premultiplied(&mut d, &[1.0, 0.0, 0.0, 1.0e-8], 3, 1.0);
+        assert_eq!(d, [1.0, 0.0, 0.0, 1.0e-8]);
     }
 
     #[test]

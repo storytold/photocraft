@@ -3,12 +3,13 @@ name = "photocraft-tablet"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Pen tablet pressure, tilt, rotation and eraser end on macOS (AppKit), Linux X11 (XInput2) and Windows (WinTab), and barrel button and eraser end on Windows (Windows Ink)"
+description = "Pen tablet pressure, tilt, rotation and eraser end on macOS (AppKit), Linux X11 (XInput2) and Wayland (tablet-v2) and Windows (WinTab), and barrel button and eraser end on Windows (Windows Ink)"
 
 # The one isolated `unsafe` helper crate (see AGENTS.md, Never crash): the AppKit event
-# monitor on macOS and the WH_GETMESSAGE and WH_CALLWNDPROC pointer hooks on Windows need
-# platform interop. Only `src/macos.rs` and `src/windows.rs` allow `unsafe`; everything else is
-# denied, and every other crate keeps the workspace's `unsafe_code = "forbid"`.
+# monitor on macOS, the WH_GETMESSAGE and WH_CALLWNDPROC pointer hooks on Windows and sharing
+# winit's `wl_display` on Wayland need platform interop. Only `src/macos.rs`, `src/windows.rs`
+# and `src/wayland.rs` allow `unsafe`; everything else is denied, and every other crate keeps the
+# workspace's `unsafe_code = "forbid"`.
 [lints.rust]
 unsafe_code = "deny"
 
@@ -30,14 +31,27 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std
 # Pure-Rust X11 client (no unsafe in the RustConnection path we use).
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "=0.13.2", default-features = false, features = ["xinput"] }
+log = { workspace = true }
+# Wayland tablet-v2 on winit's own connection (`src/wayland.rs`). The versions winit 0.30 already
+# uses (Cargo.lock), pinned exactly. The `dlopen` feature loads libwayland-client at run time;
+# winit's own `wayland-dlopen` feature is off in the app's build.
+wayland-backend = { version = "=0.3.17", default-features = false, features = ["client_system", "dlopen"] }
+wayland-client = { version = "=0.31.15", default-features = false }
+wayland-protocols = { version = "=0.32.13", default-features = false, features = ["client", "staging", "unstable"] }
+raw-window-handle = "=0.6.2"
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "event"] }
 
 # WinTab 1.4: a system context on PhotoCraft's real window supplies pressure, tilt, rotation and
 # the eraser end while Windows Ink is disabled. `wintab` safely wraps the vendor's wintab32.dll,
 # loaded at run time; only the Windows target builds it. `windows` is pinned to the version
-# `wintab` uses.
+# `wintab` uses. `wintab-sys` is the FFI layer `wintab` pulls in; pin it too so a lockfile
+# refresh cannot move it on its own. Both crates come from a new single-owner crates.io account
+# and the published source matches ciart/wintab at the recorded commits: re-check provenance
+# before any bump.
 [target.'cfg(target_os = "windows")'.dependencies]
 log = { workspace = true }
 wintab = "=0.1.1"
+wintab-sys = "=0.1.0"
 windows = { version = "=0.62.2", features = ["Win32_Foundation"] }
 
 # Tests build real tablet NSEvents (from CGEvents) and read them through the monitor's path.
