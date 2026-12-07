@@ -298,6 +298,7 @@ select.refineEdge
 select.focusArea
 layer.removeBackground
 paint.setSymmetry
+paint.transformSymmetry
 paint.symmetryFromPath
 paint.symmetryDisable
 edit.cut
