@@ -317,6 +317,17 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
     };
 
     vec![
+        #[cfg(windows)]
+        PrintSection::new(
+            tl!("Printer Setup"),
+            vec![Param::custom("__openPrinterSettings", tl!("Print Settings…"), |ui, fields, _| {
+                let response = ui.button(tl!("Print Settings…"));
+                if response.clicked() {
+                    fields.set("__openPrinterSettings", FieldValue::Bool(true));
+                }
+                response
+            })],
+        ),
         // Printer Setup holds the paper, under the printer it is printed on.
         PrintSection::new(
             tl!("Paper"),
@@ -941,6 +952,13 @@ pub(super) fn print_confirm(app: &mut PhotocraftApp, f: &DialogFields) -> Result
     if let Some(title) = label_title(app, f.bool("labels") == Some(true)) {
         params["labelText"] = json!(title);
     }
+    let saves_pdf = params.get("output").and_then(Value::as_str).is_some_and(|path| !path.is_empty());
+    params["systemDialog"] = json!(
+        photocraft_engine::print_cmds::PrintExt::system_print_dialog(&*app.session).is_some()
+            && !saves_pdf
+            && f.bool("dryRun") != Some(true)
+            && !params.get("printServer").and_then(Value::as_str).is_some_and(|server| !server.is_empty())
+    );
     let r = app.run("file.print", params)?;
     if r["pending"] != json!(true) {
         print_status(app, &r);
