@@ -274,7 +274,7 @@ impl LiveMixer {
                 // Bound each temporary dab batch without rejecting sparse mouse events or
                 // long Shift-click lines. Live and recorded replay use identical interpolation.
                 let mut point = *point;
-                if !self.core.ctx.brush.pose.override_pressure && !point.pressure_present {
+                if !point.pressure_present {
                     point = resolve_no_pen(&self.core.ctx.brush, point);
                 }
                 let start = self.core.last.unwrap_or(point);

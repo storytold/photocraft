@@ -1089,10 +1089,11 @@ impl DabGenerator {
         sm.clear();
         for p in pts {
             // Resolve each endpoint without pen data before smoothing interpolates it with pen
-            // points: its pressure, tilt and rotation come from the pose. Overrides still apply
-            // after smoothing.
+            // points: its pressure, tilt and rotation come from the pose, also with Pressure
+            // Override on (the smoothed points count as pen points). Overrides still apply after
+            // smoothing.
             let mut p = *p;
-            if !self.builder.brush.pose.override_pressure && !p.pressure_present {
+            if !p.pressure_present {
                 p = resolve_no_pen(&self.builder.brush, p);
             }
             self.smoother.push(p, &mut sm);

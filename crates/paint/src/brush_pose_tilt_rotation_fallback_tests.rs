@@ -90,15 +90,19 @@ fn override_replaces_the_values_of_every_input() {
 }
 
 /// A mouse endpoint is resolved before smoothing blends it with pen points, so the smoothed
-/// stroke between a pen and a mouse point leans towards the pose's tilt, not towards upright.
+/// stroke between a pen and a mouse point leans towards the pose's tilt, not towards upright,
+/// with Pressure Override off or on.
 #[test]
 fn mouse_endpoint_takes_pose_tilt_before_smoothing() {
-    let mut b = brush();
-    b.spacing = 0.1;
-    b.smoothing = Smoothing { enabled: true, amount: 0.2, catch_up_on_end: true, ..Default::default() };
-    let mixed = [pen(45.0, 45.0), StrokePoint::without_pressure(250.0, 50.0)];
-    let resolved = [pen(45.0, 45.0), StrokePoint { x: 250.0, ..pen(45.0, 45.0) }];
-    let out = dabs(&Stroke { brush: b.clone(), points: mixed.to_vec() });
-    assert!(out.len() > 2);
-    assert_eq!(out, dabs(&Stroke { brush: b, points: resolved.to_vec() }));
+    for override_pressure in [false, true] {
+        let mut b = brush();
+        b.pose.override_pressure = override_pressure;
+        b.spacing = 0.1;
+        b.smoothing = Smoothing { enabled: true, amount: 0.2, catch_up_on_end: true, ..Default::default() };
+        let mixed = [pen(45.0, 45.0), StrokePoint::without_pressure(250.0, 50.0)];
+        let resolved = [pen(45.0, 45.0), StrokePoint { x: 250.0, ..pen(45.0, 45.0) }];
+        let out = dabs(&Stroke { brush: b.clone(), points: mixed.to_vec() });
+        assert!(out.len() > 2);
+        assert_eq!(out, dabs(&Stroke { brush: b, points: resolved.to_vec() }), "Pressure Override {override_pressure}");
+    }
 }
