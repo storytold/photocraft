@@ -101,6 +101,20 @@ fn fade_ignores_a_target_the_command_doesnt_take() {
     assert!(matches!(s.edit_state.fade.as_ref().map(|f| f.target), Some(FadeTarget::Pixels(_))));
 }
 
+/// Purge Clipboard clears the copied path components too: one clipboard, and `path.paste`
+/// would still paste them after the purge.
+#[test]
+fn purge_clipboard_clears_the_copied_path_components() {
+    let mut s = session(8);
+    s.path_clipboard = Some(crate::PathClip {
+        path: photocraft_doc::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[(10.0, 10.0), (30.0, 10.0), (30.0, 30.0)])]),
+        source: None,
+    });
+    assert!(s.is_enabled("edit.purge.clipboard"), "the copied components enable the purge");
+    s.execute("edit.purge.clipboard", json!({})).unwrap();
+    assert!(s.path_clipboard.is_none(), "the purge cleared the path clipboard");
+}
+
 #[test]
 fn purge_all_releases_prepared_brush_tips_even_without_a_document() {
     let _purge_test_guard = PURGE_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

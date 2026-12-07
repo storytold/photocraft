@@ -29,10 +29,13 @@ pub(super) fn purge(s: &mut Session, what: &str) -> Result<Value> {
         freed += before.saturating_sub(history_bytes(s, false));
         items.push("undo");
     }
-    if matches!(what, "clipboard" | "all") && (s.clipboard.is_some() || s.style_clipboard.is_some()) {
+    if matches!(what, "clipboard" | "all") && (s.clipboard.is_some() || s.style_clipboard.is_some() || s.path_clipboard.is_some()) {
         freed += clip_bytes(s);
         *s.clipboard = None;
         *s.style_clipboard = None;
+        // One clipboard: the copied path components are on it too, and `path.paste` would
+        // still paste them after the purge.
+        s.path_clipboard = None;
         items.push("clipboard");
     }
     if matches!(what, "histories" | "all") {
@@ -96,7 +99,7 @@ pub(super) fn can_purge_undo(s: &Session) -> std::result::Result<(), String> {
 }
 
 pub(super) fn can_purge_clipboard(s: &Session) -> std::result::Result<(), String> {
-    if s.clipboard.is_some() || s.style_clipboard.is_some() { Ok(()) } else { Err("the clipboard is empty".into()) }
+    if s.clipboard.is_some() || s.style_clipboard.is_some() || s.path_clipboard.is_some() { Ok(()) } else { Err("the clipboard is empty".into()) }
 }
 
 pub(super) fn can_purge_histories(s: &Session) -> std::result::Result<(), String> {
