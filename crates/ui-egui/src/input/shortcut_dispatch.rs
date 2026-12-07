@@ -856,7 +856,7 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             !transform.selection
                 && transform.content_aware.is_none()
                 && transform.session.warp().is_none()
-                && transform.session.current_mode() == craft::behavior::geometry::TransformMode::Free
+                && matches!(transform.session.current_mode(), craft::behavior::geometry::TransformMode::Free | craft::behavior::geometry::TransformMode::Scale)
         })
     {
         return;
