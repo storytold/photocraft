@@ -12,6 +12,7 @@ mod blend_modes_corpus;
 mod cancel;
 mod channels;
 mod cmyk_channel_mixer;
+mod collab_commit;
 mod cmyk_composite_export;
 mod cmyk_export;
 mod color;

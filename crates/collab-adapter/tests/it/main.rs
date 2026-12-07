@@ -1,4 +1,7 @@
-//! Conformance cases for the first adapter increment: tile deltas and per-actor undo.
+//! Conformance cases for the adapter: tile deltas, per-actor undo, layer fields, structure and
+//! the live-session seam.
+
+mod live;
 
 use photocraft_collab_adapter::{
     Actor, ApplyError, ChangeSet, LayerIdIssuer, Part, PropertyDelta, PropertyKind, SERVER_ID_BASE, StructuralDelta, SurfaceAddr, TileAddr, TileDelta,

@@ -1,0 +1,316 @@
+//! The adapter's client half: one replica, one session seam, one sequence.
+//!
+//! A [`DocSession`] owns a replica of the document. It joins a session, applies what the relay
+//! sequenced in the relay's order, submits the deltas the engine produced, and keeps the per-actor
+//! undo log. The relay's copy and this one converge because both apply the same operations in the
+//! same order through [`crate::delta::apply`] — and because a tile patch names the pixels it
+//! changed, so two strokes inside one tile merge instead of replacing each other.
+//!
+//! The mechanism is B (ADR-0001): this replica does **not** apply its own edit before the relay
+//! has sequenced it. A submission is a request; the document changes when the delivery comes back.
+//! That is what keeps the undo log honest — the before/after pair it records is the relay's, not
+//! a guess — and it is why a canvas preview, if the UI wants one, is not the document.
+//!
+//! Two rules the seam states, made concrete here:
+//!
+//! - **A viewer is refused before the submission leaves the process** and the relay refuses it
+//!   again. The adapter is not the only gate (RFC-0020, roles).
+//! - **A reconnect replays the journal, it does not rebuild from nothing.** The peer asks for the
+//!   operations after the version it applied; a relay that cannot serve that point answers
+//!   [`RefusalCode::Resync`], and only then does the replica rebuild from the join document and
+//!   replay the whole journal. The undo stacks survive both paths: they describe this actor's
+//!   steps, and their pixel checks still hold after a replay of the same operations.
+
+use photocraft_doc::{Document, LayerId};
+
+use crate::delta::{ApplyError, ChangeSet, apply};
+use crate::ids::{LayerIdIssuer, is_server_id};
+use crate::seam::{Delivery, Edit, Intent, Join, Peer, Presence, Refusal, RefusalCode, Role, Session};
+use crate::undo::{Actor, UndoLog, UndoRefusal};
+
+/// A joined replica of the document.
+pub struct DocSession {
+    /// The document as this replica now has it.
+    pub doc: Document,
+    peer: String,
+    actor: Actor,
+    role: Role,
+    replica: u8,
+    issuer: LayerIdIssuer,
+    version: u64,
+    transport: Box<dyn Session>,
+    undo: UndoLog,
+}
+
+impl DocSession {
+    /// Join the session on `transport`.
+    ///
+    /// The relay's document is the replica's starting point (join from the document ships the
+    /// snapshot, RFC-0020), and the replica number comes from the relay; every layer id this
+    /// replica mints is drawn from that space. Nothing is applied optimistically: the document
+    /// holds the relay's sequence.
+    pub fn attach(peer: &str, actor: Actor, role: Role, undo_steps: usize, mut transport: Box<dyn Session>) -> Result<DocSession, Refusal> {
+        let join = transport.join(role, None)?;
+        let doc = join.document.clone().ok_or_else(|| Refusal::new(RefusalCode::Resync, "the relay joined without a document"))?;
+        let mut session = DocSession {
+            doc,
+            peer: peer.to_owned(),
+            actor,
+            role,
+            replica: join.replica,
+            issuer: LayerIdIssuer::for_replica(join.replica),
+            version: join.version,
+            transport,
+            undo: UndoLog::new(undo_steps),
+        };
+        // A fresh join replays history this actor did not make, so nothing here is undoable.
+        session.apply(&join.replay, false)?;
+        session.ensure_current(join.version)?;
+        Ok(session)
+    }
+
+    /// What this peer is called in the session.
+    pub fn peer(&self) -> &str {
+        &self.peer
+    }
+
+    /// The actor whose undo log this replica keeps (the `sub` from the token, ADR-0008 §7).
+    pub fn actor(&self) -> Actor {
+        self.actor
+    }
+
+    /// The role the relay holds for this peer.
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    /// The replica number the relay granted this peer at join.
+    pub fn replica(&self) -> u8 {
+        self.replica
+    }
+
+    /// The sequence number this replica has applied.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The next layer id of this replica's slice, for a layer the person is about to create.
+    ///
+    /// Fails only when this replica has minted every id of its slice; the caller then has no
+    /// identity left to create a layer with and is told so instead of sharing one.
+    pub fn next_layer_id(&mut self) -> Result<LayerId, Refusal> {
+        self.issuer.allocate().ok_or_else(|| {
+            Refusal::new(RefusalCode::NoReplica, format!("replica {} has minted every layer id of its slice", self.replica))
+        })
+    }
+
+    /// Submit a delta the engine produced, built on the version this replica has applied.
+    ///
+    /// On `Ok` the edit is sequenced and applied here too, because [`Self::submit`] syncs before
+    /// it returns. An empty delta is not submitted and returns the current version: an operation
+    /// that changed nothing (a cache rebuild, a selection) must not spend a sequence number.
+    ///
+    /// A [`RefusalCode::Stale`] refusal means nothing was sequenced. The caller syncs and rebuilds
+    /// the delta against the document as it now reads — a structural or order delta built on a
+    /// moved document addresses layers that may have changed — then resubmits the rebuilt delta.
+    ///
+    /// A [`RefusalCode::Resync`] refusal is the other case: the relay answered `Ok` and only the
+    /// sync that follows failed. The edit *is* sequenced, this replica is behind, and the caller
+    /// brings it up to date by syncing or reconnecting. Submitting the same delta again would be
+    /// a second, non-idempotent edit, so a `Resync` is never retried as a submission.
+    pub fn submit(&mut self, label: &str, changes: ChangeSet) -> Result<u64, Refusal> {
+        if !self.role.may_edit() {
+            return Err(Refusal::new(RefusalCode::ReadOnly, "a viewer reads and does not write"));
+        }
+        if changes.is_empty() {
+            return Ok(self.version);
+        }
+        self.transport.submit(Edit::edit(label, changes), self.version)?;
+        if let Err(refusal) = self.sync() {
+            return Err(Refusal::new(
+                RefusalCode::Resync,
+                format!("the edit was sequenced but this replica could not apply it ({refusal}); sync or reconnect, do not resubmit"),
+            ));
+        }
+        Ok(self.version)
+    }
+
+    /// Undo this actor's last step: build its inverse and submit it as a new operation.
+    ///
+    /// The step is verified against the replica before anything is submitted: a pixel another
+    /// actor changed, a field somebody else set or a structure that moved refuses the undo with
+    /// [`RefusalCode::Conflict`] and leaves the document untouched (ADR-0010 §3). If the relay
+    /// refuses the submission, the step returns to the undo stack.
+    pub fn undo(&mut self) -> Result<u64, Refusal> {
+        if !self.role.may_edit() {
+            return Err(Refusal::new(RefusalCode::ReadOnly, "a viewer reads and does not write"));
+        }
+        let changes = self.undo.prepare_undo(self.actor, &self.doc).map_err(refuse_undo)?;
+        self.send_intent(Edit::undo(changes))
+    }
+
+    /// Redo the step this actor last undid.
+    pub fn redo(&mut self) -> Result<u64, Refusal> {
+        if !self.role.may_edit() {
+            return Err(Refusal::new(RefusalCode::ReadOnly, "a viewer reads and does not write"));
+        }
+        let changes = self.undo.prepare_redo(self.actor, &self.doc).map_err(refuse_undo)?;
+        self.send_intent(Edit::redo(changes))
+    }
+
+    /// Whether this actor has a step to undo, as far as this replica knows.
+    pub fn can_undo(&self) -> bool {
+        self.undo.history(self.actor).is_some_and(|history| history.can_undo())
+    }
+
+    /// Whether this actor has a step to redo.
+    pub fn can_redo(&self) -> bool {
+        self.undo.history(self.actor).is_some_and(|history| history.can_redo())
+    }
+
+    /// The undo log, for the panel's history and for tests.
+    pub fn history(&self) -> Option<&crate::undo::ActorHistory> {
+        self.undo.history(self.actor)
+    }
+
+    /// Apply every operation the relay sequenced after this replica's version.
+    pub fn sync(&mut self) -> Result<usize, Refusal> {
+        let deliveries = self.transport.receive(self.version)?;
+        let count = deliveries.len();
+        self.apply(&deliveries, true)?;
+        Ok(count)
+    }
+
+    /// Rejoin through a new transport, replaying only what this replica missed.
+    pub fn reconnect(&mut self, mut transport: Box<dyn Session>) -> Result<(), Refusal> {
+        match transport.join(self.role, Some(self.version)) {
+            Ok(join) => {
+                self.apply(&join.replay, true)?;
+                self.ensure_current(join.version)?;
+                self.transport = transport;
+                Ok(())
+            }
+            Err(refusal) if refusal.code == RefusalCode::Resync => {
+                // The journal cannot serve the point this replica applied: start again from the
+                // relay's document. The undo stacks stay with the actor — their pixel checks are
+                // made against whatever the document now holds, so a step somebody else moved
+                // past is refused rather than reverted.
+                let join = transport.join(self.role, None)?;
+                self.rebuild(&join)?;
+                self.transport = transport;
+                Ok(())
+            }
+            Err(refusal) => Err(refusal),
+        }
+    }
+
+    /// Who is in the document now.
+    pub fn peers(&self) -> Vec<Peer> {
+        self.transport.peers()
+    }
+
+    /// Tell the session where this peer is working. Allowed to a viewer, never journalled.
+    pub fn publish_presence(&mut self, at: Option<Presence>) -> Result<(), Refusal> {
+        self.transport.publish_presence(at)
+    }
+
+    fn send_intent(&mut self, edit: Edit) -> Result<u64, Refusal> {
+        let undo = match edit.intent {
+            Intent::Undo => true,
+            Intent::Redo => false,
+            Intent::Edit => return Err(Refusal::new(RefusalCode::BadRequest, "send_intent carries an undo or a redo")),
+        };
+        if let Err(refusal) = self.transport.submit(edit, self.version) {
+            if undo {
+                self.undo.restore_undo(self.actor);
+            } else {
+                self.undo.restore_redo(self.actor);
+            }
+            return Err(refusal);
+        }
+        // The operation is sequenced. A sync failure is a Resync, never a retry: the step has
+        // already moved between the stacks, and a replay of the delivery settles the document.
+        if let Err(refusal) = self.sync() {
+            return Err(Refusal::new(
+                RefusalCode::Resync,
+                format!("the operation was sequenced but this replica could not apply it ({refusal}); sync or reconnect, do not resubmit"),
+            ));
+        }
+        Ok(self.version)
+    }
+
+    /// Replace the replica from the join document and whatever tail the join carries.
+    fn rebuild(&mut self, join: &Join) -> Result<(), Refusal> {
+        let doc = join.document.clone().ok_or_else(|| Refusal::new(RefusalCode::Resync, "the relay resynced without a document"))?;
+        self.doc = doc;
+        self.version = join.version;
+        self.replica = join.replica;
+        self.issuer = LayerIdIssuer::for_replica(join.replica);
+        self.apply(&join.replay, false)?;
+        self.ensure_current(join.version)
+    }
+
+    fn apply(&mut self, deliveries: &[Delivery], record: bool) -> Result<(), Refusal> {
+        for delivery in deliveries {
+            if delivery.version <= self.version {
+                continue;
+            }
+            if delivery.version != self.version.saturating_add(1) {
+                return Err(Refusal::new(
+                    RefusalCode::Resync,
+                    format!("the journal skipped version {} (this replica applied {})", delivery.version, self.version),
+                ));
+            }
+            let before = self.doc.clone();
+            apply(&mut self.doc, &delivery.edit.changes)
+                .map_err(|error| Refusal::new(RefusalCode::Resync, format!("version {} does not apply here: {error}", delivery.version)))?;
+            self.version = delivery.version;
+            for delta in &delivery.edit.changes.structure {
+                let id = delta.layer();
+                if is_server_id(id) {
+                    self.issuer.note(id);
+                }
+            }
+            // A journal replay of an old step must not record it twice; a delivery of this actor's
+            // own edit is recorded so it can be undone; an undo or a redo already moved its step.
+            if record && delivery.author == self.peer && delivery.edit.intent == Intent::Edit {
+                self.undo.record(self.actor, delivery.version, &before, &delivery.edit.changes, &self.doc).map_err(|error| {
+                    Refusal::new(RefusalCode::Resync, format!("version {} applied but its undo step is unreadable: {error}", delivery.version))
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_current(&self, version: u64) -> Result<(), Refusal> {
+        if version == self.version {
+            return Ok(());
+        }
+        Err(Refusal::new(RefusalCode::Resync, format!("the relay is at version {version} and this replica applied {}", self.version)))
+    }
+}
+
+/// The panel's answer for an undo the replica refused.
+fn refuse_undo(refusal: UndoRefusal) -> Refusal {
+    let code = match &refusal {
+        UndoRefusal::Empty => RefusalCode::BadRequest,
+        UndoRefusal::Conflict { .. } | UndoRefusal::PropertyConflict { .. } | UndoRefusal::OrderConflict { .. } => RefusalCode::Conflict,
+        UndoRefusal::Unreadable(_) => RefusalCode::Resync,
+        UndoRefusal::Apply(ApplyError::NoLayer(_) | ApplyError::NoPart(_)) => RefusalCode::Gone,
+        UndoRefusal::Apply(ApplyError::Storage { .. } | ApplyError::Allocation { .. }) => RefusalCode::Resync,
+        UndoRefusal::Apply(_) => RefusalCode::Conflict,
+    };
+    Refusal::new(code, refusal.to_string())
+}
+
+impl std::fmt::Debug for DocSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocSession")
+            .field("peer", &self.peer)
+            .field("role", &self.role)
+            .field("version", &self.version)
+            .field("layers", &self.doc.layers.len())
+            .field("can_undo", &self.can_undo())
+            .finish()
+    }
+}

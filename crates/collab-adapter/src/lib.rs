@@ -42,8 +42,21 @@
 //! not index, and a creation carries the id [`ids::LayerIdIssuer`] handed the replica at join, so
 //! two peers cannot mint the same layer id.
 //!
-//! The first three increments cover pixels, masks, those six layer fields and structure. Presence,
-//! transport and commit are listed in `docs/collab/adapters.md`.
+//! The first three increments cover pixels, masks, those six layer fields and structure.
+//!
+//! ## The live session
+//!
+//! [`seam::Session`] is the interface the adapter writes against: join, submit a delta, receive
+//! the operations the relay sequenced, publish presence. [`relay::MockRelay`] is the in-process
+//! backend the conformance cases run against — an authoritative document, a sequence number that
+//! outlives a socket, a journal a reconnecting peer replays and a role per peer.
+//! [`session::DocSession`] is one replica: it applies only what the relay sequenced (mechanism B,
+//! ADR-0001), submits the engine's delta, keeps the per-actor undo log and survives a reconnect —
+//! the undo stacks are unaffected by a replay of the same operations. The commit callback
+//! ([`commit::CommitSink`]) hands the authoritative document to the layer that can serialise
+//! `.pcraft`; the adapter never writes a file.
+//!
+//! Presence, transport and the wire envelope are listed in `docs/collab/adapters.md`.
 //!
 //! ## The engine hook
 //!
@@ -62,16 +75,24 @@
 //! and layer fields; a future increment for any of those needs its own seam rather than widening
 //! `edit_with`.
 
+pub mod commit;
 pub mod delta;
 pub mod ids;
 pub mod props;
+pub mod relay;
+pub mod seam;
+pub mod session;
 pub mod structure;
 pub mod undo;
 
+pub use commit::{CommitReceipt, CommitSink, FailingSink};
 pub use delta::{
     ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, TilePatch, apply, diff, fingerprint, image_fingerprint, tile_fingerprint, tile_image,
 };
 pub use ids::{IDS_PER_REPLICA, LayerIdIssuer, Part, SERVER_ID_BASE, TileAddr, is_server_id, replica_base};
 pub use props::{LayerOrder, PropertyDelta, PropertyKind, PropertySide, order_of};
+pub use relay::{MockClient, MockRelay};
+pub use seam::{Accepted, Delivery, Edit, Intent, Join, Peer, Presence, Refusal, RefusalCode, Role, Session};
+pub use session::DocSession;
 pub use structure::{StructuralDelta, StructuralStep};
 pub use undo::{Actor, ActorHistory, UndoLog, UndoRefusal, UndoStep};

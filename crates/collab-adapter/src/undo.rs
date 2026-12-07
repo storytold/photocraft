@@ -224,6 +224,56 @@ impl UndoLog {
         Ok(set)
     }
 
+    /// Build the inverse of the actor's last step for a live session: the relay applies it, so the
+    /// document here is not touched. The step moves to the redo stack at once and
+    /// [`Self::restore_undo`] puts it back if the submission is refused.
+    ///
+    /// A caller that is not a relay uses [`Self::undo`], which applies and records in one step.
+    pub fn prepare_undo(&mut self, actor: Actor, doc: &Document) -> Result<ChangeSet, UndoRefusal> {
+        let step = {
+            let history = self.actors.get(&actor).ok_or(UndoRefusal::Empty)?;
+            history.undo.last().cloned().ok_or(UndoRefusal::Empty)?
+        };
+        verify(doc, &step, Side::After)?;
+        let set = inverse(&step, Side::Before)?;
+        let history = self.actors.entry(actor).or_default();
+        history.undo.pop();
+        history.redo.push(step);
+        Ok(set)
+    }
+
+    /// Put back the step [`Self::prepare_undo`] moved, after the relay refused the submission.
+    /// Returns whether a step was restored.
+    pub fn restore_undo(&mut self, actor: Actor) -> bool {
+        let Some(history) = self.actors.get_mut(&actor) else { return false };
+        let Some(step) = history.redo.pop() else { return false };
+        history.undo.push(step);
+        true
+    }
+
+    /// Build the delta of the actor's last undone step for a live session, moving it back to the
+    /// undo stack; [`Self::restore_redo`] reverses that when the relay refuses the submission.
+    pub fn prepare_redo(&mut self, actor: Actor, doc: &Document) -> Result<ChangeSet, UndoRefusal> {
+        let step = {
+            let history = self.actors.get(&actor).ok_or(UndoRefusal::Empty)?;
+            history.redo.last().cloned().ok_or(UndoRefusal::Empty)?
+        };
+        verify(doc, &step, Side::Before)?;
+        let set = inverse(&step, Side::After)?;
+        let history = self.actors.entry(actor).or_default();
+        history.redo.pop();
+        history.undo.push(step);
+        Ok(set)
+    }
+
+    /// Put back the step [`Self::prepare_redo`] moved, after the relay refused the submission.
+    pub fn restore_redo(&mut self, actor: Actor) -> bool {
+        let Some(history) = self.actors.get_mut(&actor) else { return false };
+        let Some(step) = history.undo.pop() else { return false };
+        history.redo.push(step);
+        true
+    }
+
     /// The mirror of [`Self::undo`]: put the actor's last undone step back.
     pub fn redo(&mut self, actor: Actor, doc: &mut Document) -> Result<ChangeSet, UndoRefusal> {
         let step = {
