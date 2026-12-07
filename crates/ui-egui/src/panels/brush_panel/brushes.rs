@@ -72,20 +72,21 @@ pub(crate) fn deserialize_state<'de, D: serde::Deserializer<'de>>(deserializer: 
     Ok(state)
 }
 
-/// Restores the panel settings at startup, saving canonical group keys if any were renamed.
-pub(crate) fn restore_options(app: &mut PhotocraftApp) {
+/// Restores the panel settings at startup. Returns whether saved group keys were renamed, so the
+/// caller writes the canonical keys after the framework has moved the dialog memories.
+pub(crate) fn restore_options(app: &mut PhotocraftApp) -> bool {
     if let Some(value) = app.session.prefs().dialogs.get(OPTIONS_PREF)
         && let Ok(mut state) = serde_json::from_value::<Tracked<PresetState<BrushKey>>>(value.clone())
     {
         let renamed = rename_saved_groups(&mut state);
         app.ui.brushes_panel = state;
-        if renamed {
-            persist_options(app);
-        }
+        return renamed;
     }
+    false
 }
 
-fn persist_options(app: &mut PhotocraftApp) {
+/// Writes the panel's current keys to the settings' dialog memory.
+pub(crate) fn persist_options(app: &mut PhotocraftApp) {
     if let Ok(value) = serde_json::to_value(&app.ui.brushes_panel) {
         app.session.prefs.edit(|p| {
             p.dialogs.insert(OPTIONS_PREF.into(), value);

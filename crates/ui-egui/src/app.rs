@@ -260,11 +260,15 @@ impl PhotocraftApp {
         // The workspace set reads the loaded preferences (and moves the earlier saves into it).
         crate::workspace_ui::load(&mut app);
         layers_panel_ui::restore_options(&mut app);
-        crate::brush_panel::brushes::restore_options(&mut app);
+        let brushes_renamed = crate::brush_panel::brushes::restore_options(&mut app);
         histogram_panel::restore_options(&mut app);
         // The dialogs' last-used values the preferences still hold move to the framework's saved
         // memory before the first frame.
         app.framework.move_memories(&mut app.session);
+        // Renamed brush group keys go back after that move, which clears the preferences' dialog map.
+        if brushes_renamed {
+            crate::brush_panel::brushes::persist_options(&mut app);
+        }
         // After the saved preferences, which say whether the set was already offered.
         kys_import::offer(&mut app);
         // File › Scripts › Script Events Manager: "Start Application".
