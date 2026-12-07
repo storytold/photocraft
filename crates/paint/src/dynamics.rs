@@ -696,21 +696,21 @@ pub fn dynamic_color(b: &BrushSettings, s: &StepInput, seed: u64, index: u64) ->
 /// Base (pre-jitter) diameter at a step: size × size control (pressure etc.). Drives spacing.
 pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     let diameter = unfloored_base_diameter(b, s);
+    pencil_pressure_minimum(b).map_or(diameter, |minimum| diameter.max(minimum))
+}
+
+/// The pre-jitter minimum for a qualifying pressure-controlled Pencil; other tips have no floor.
+pub(crate) fn pencil_pressure_minimum(b: &BrushSettings) -> Option<f32> {
     let sd = &b.shape_dynamics;
     let pressure_controlled = b.pressure_size || (sd.enabled && sd.size.control == Control::PenPressure);
-    if !b.pencil_pressure_floor_disabled
+    let eligible = !b.pencil_pressure_floor_disabled
         && pressure_controlled
         && b.aliased
         && !b.square
         && b.hardness >= 1.0
-        && matches!(&*b.tip, crate::brush::TipShape::Round)
-    {
-        // Light Pencil pressure keeps an opaque footprint instead of collapsing to one pixel.
-        // Small tips retain a smaller floor: a 3 px Pencil reaches 2 px, and a 1 px Pencil stays 1 px.
-        diameter.max((b.size * 0.5).ceil().min(3.0).min(b.size))
-    } else {
-        diameter
-    }
+        && matches!(&*b.tip, crate::brush::TipShape::Round);
+    // Cap small tips at their nominal diameter, retaining the existing spacing and footprint policy.
+    eligible.then(|| (b.size * 0.5).ceil().min(3.0).min(b.size))
 }
 
 /// Whether pressure enlarged this dab before jitter. Only pressure-controlled size can get

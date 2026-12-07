@@ -124,3 +124,28 @@ fn subpixel_nominal_size_and_unfloored_float_tips_keep_their_output() {
         assert_eq!(width(&pencil(4.0, preset), 0.5, PixelFormat::RGBA32F), 0);
     }
 }
+
+#[test]
+fn enlarged_elliptical_pencils_keep_visible_opaque_ink() {
+    for preset in [false, true] {
+        for angle in [0.0, 30.0, 90.0] {
+            let brush = BrushSettings { roundness: 0.5, angle, ..pencil(3.0, preset) };
+            for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+                assert!(width(&brush, 0.01, format) > 0, "enlarged ellipse disappeared: preset={preset}, angle={angle}, {format:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn float_pencil_keeps_its_minimum_at_the_pressure_floor_boundary() {
+    for preset in [false, true] {
+        let brush = pencil(48.0, preset);
+        let below = width(&brush, 4095.0 / 65536.0, PixelFormat::RGBA32F);
+        let at = width(&brush, 1.0 / 16.0, PixelFormat::RGBA32F);
+        assert!(below >= 3, "the approaching footprint establishes the minimum");
+        assert!(at >= below, "increasing pressure lost the minimum: {below} -> {at}, preset={preset}");
+        let above = width(&brush, 4097.0 / 65536.0, PixelFormat::RGBA32F);
+        assert!(above >= at, "the minimum also holds just above the boundary: {at} -> {above}, preset={preset}");
+    }
+}

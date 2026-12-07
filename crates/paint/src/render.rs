@@ -17,7 +17,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 
 use crate::brush::{BrushSettings, MaskMode, Pattern, TipShape};
-use crate::dynamics::{DabGenerator, grid_cell, pencil_pressure_floor_applies};
+use crate::dynamics::{DabGenerator, grid_cell, pencil_pressure_floor_applies, pencil_pressure_minimum};
 use crate::retouch::{Footprint, alpha_index, over_native};
 use crate::rng::hash2;
 use crate::tile::{Mips, PatternImage};
@@ -119,6 +119,27 @@ pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
     let n = if diameter.is_finite() { diameter.round().max(1.0) as i64 } else { 1 };
     let snap = |v: f64| if n % 2 == 1 { grid_cell(v, 0.5) } else { v.round() };
     (snap(x) as f32, snap(y) as f32)
+}
+
+/// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
+/// projected extent independently so the old circular anchoring cannot leave every pixel outside.
+fn aliased_dab_center(d: &Dab, enlarged: bool) -> (f32, f32) {
+    if !enlarged || d.roundness >= 1.0 || d.radius <= 0.0 {
+        return grid_center(d.center.x, d.center.y, 2.0 * d.radius);
+    }
+    let ro = d.roundness.max(0.5 / d.radius).min(1.0);
+    let (sn, cs) = d.angle.sin_cos();
+    let width = 2.0 * d.radius * cs.hypot(ro * sn);
+    let height = 2.0 * d.radius * sn.hypot(ro * cs);
+    (grid_center(d.center.x, d.center.y, width).0, grid_center(d.center.x, d.center.y, height).1)
+}
+
+/// The measured F32 shrink must not remove a qualifying low-pressure minimum at or just
+/// above the floor. Half/full pressure retains the existing measured float-tip behavior.
+fn float_radius_with_pencil_minimum(b: &BrushSettings, d: &Dab) -> Option<f32> {
+    let adjusted = float_aliased_radius(d.radius)?;
+    let loses_minimum = d.pressure < 0.5 && pencil_pressure_minimum(b).is_some_and(|minimum| d.radius >= minimum * 0.5 && adjusted < minimum * 0.5);
+    (!loses_minimum).then_some(adjusted)
 }
 
 /// The whole-pixel square `[x0, y0, x1, y1]` an aliased dab of `diameter` pixels at (`x`, `y`)
@@ -543,7 +564,7 @@ impl BrushContext {
         let wet = b.wet_edges && !dual && depth.is_none();
         let noise = b.noise && !dual;
         let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
-        let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
+        let (cx, cy) = if aliased { aliased_dab_center(d, pencil_pressure_floor_applies(b, d.pressure)) } else { (d.center.x as f32, d.center.y as f32) };
         // The Block's square is anchored on the pointer, not centred on the grid (#17667).
         let block = if aliased && b.square { block_square(d.center.x, d.center.y, 2.0 * d.radius).map(|v| v as i32) } else { [0; 4] };
         let (sn, cs) = d.angle.sin_cos();
@@ -556,11 +577,11 @@ impl BrushContext {
         });
         let r = d.radius;
         let ro = d.roundness.max(0.5 / r).min(1.0);
-        // The measured float-tip shrink must not undo an enlarged light-pressure footprint.
-        // Unfloored dabs keep the existing #17560 radius, including full-pressure tips.
+        // Keep enlarged dabs at their pressure floor; the measured float-tip path below also
+        // protects that minimum at its boundary. Other dabs keep #17560, including half/full pressure.
         let float_round =
             aliased && self.float_target && mips.is_none() && !b.square && ro >= 1.0 && d.angle == 0.0 && !pencil_pressure_floor_applies(b, d.pressure);
-        let rm = float_round.then(|| float_aliased_radius(r)).flatten().unwrap_or_else(|| (r * ro).max(0.5));
+        let rm = float_round.then(|| float_radius_with_pencil_minimum(b, d)).flatten().unwrap_or_else(|| (r * ro).max(0.5));
         let profile = if b.erase && b.build_up && !dual && self.u8_target {
             TipProfile::eraser_build_up(rm.max(0.5), hardness)
         } else {
@@ -600,7 +621,7 @@ impl BrushContext {
             && d.alpha.is_finite()
             && w > 0
         {
-            rasterize_round(d, rect, out, profile, aliased, rm);
+            rasterize_round(d, rect, out, profile, aliased, rm, (cx, cy));
             return;
         }
         if w == 0 {
@@ -1750,8 +1771,8 @@ pub fn render_stroke_clipped(
 // With zero angle, the transform only changes signs. For circles, any rotation preserves
 // radial distance. Both cases can omit the transform (projection is excluded by the caller).
 #[inline(never)]
-fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32) {
-    let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
+fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32, center: (f32, f32)) {
+    let (cx, cy) = center;
     let ro = d.roundness.max(0.5 / d.radius).min(1.0);
     let w = rect.width() as usize;
     if w == 0 {
