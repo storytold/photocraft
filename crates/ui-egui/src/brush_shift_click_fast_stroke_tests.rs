@@ -155,17 +155,20 @@ fn a_shift_click_line_starts_at_the_release_point_when_the_brush_reached_it() {
 }
 
 /// The Eraser in Block mode isn't smoothed: the block ends at the release point, so the line starts
-/// there even with Smoothing on and Catch-up on Stroke End off. (This guard also passes without the
-/// `brush_end` exclusion in this harness: the pre-fix lag was not reproduced here.)
+/// there even with Smoothing on and Catch-up on Stroke End off. The Eraser's brush is installed first
+/// (the first press would do it, replacing the brush with an unsmoothed one), so the smoothing set after
+/// it stays in force.
 #[test]
 fn a_shift_click_line_after_a_block_eraser_stroke_starts_at_the_release_point() {
     let mut h = harness();
     h.state_mut().ui.tool = Tool::Eraser;
     h.state_mut().ui.tool_options.eraser_mode = "block".into();
+    crate::canvas::paint_mouse::sync_tool_brush(h.state_mut());
     small_brush(&mut h, json!({"amount": 0.1, "catchUpOnEnd": false}));
     assert_eq!(h.state().session.tools.brush.smoothing.amount, 0.1, "the smoothing is set on the Eraser's brush");
     let path: Vec<[f32; 2]> = std::iter::once([10.0, 90.0]).chain(segment([10.0, 90.0], [130.0, 15.0], 24)).collect();
     let (stroke, line) = flick_then_shift_click(&mut h, &path, [180.0, 80.0]);
+    assert_eq!(h.state().session.tools.brush.smoothing.amount, 0.1, "the first press kept the Eraser's smoothing");
     assert_eq!(stroke.last().copied(), Some([130.0, 15.0]), "the stroke ends at the release");
     assert_eq!(line, vec![[130.0, 15.0], [180.0, 80.0]], "the line starts where the block ended");
 }
