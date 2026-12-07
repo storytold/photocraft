@@ -76,8 +76,8 @@ fn apply_oracle(oracle: &mut HashMap<(i32, i32), OraclePixel>, dab: &DabInput) {
             let old = p.cov;
             let new = if dab.ceil > old { old + v * (dab.ceil - old) } else { old };
             if let Some(color) = &dab.color {
-                let under_a = if dab.ceil > old { old / dab.ceil } else { 1.0 };
-                let k = if old > 0.0 { v / (v + under_a * (1.0 - v)) } else { 1.0 };
+                let (under_a, w) = if dab.ceil > old { (old / dab.ceil, v) } else { (1.0, if old > 0.0 { v * dab.ceil.max(0.0) / old } else { 0.0 }) };
+                let k = if old > 0.0 { w / (w + under_a * (1.0 - w)) } else { 1.0 };
                 for (channel, out) in p.color.iter_mut().enumerate() {
                     let under = if old > 0.0 { *out / old } else { 0.0 };
                     *out = (under + (color[channel] - under) * k) * new;
@@ -198,6 +198,19 @@ fn later_dab_colour_lies_over_earlier_dabs_at_the_ceiling() {
     };
     let (full, half) = (soft_mix(1.0), soft_mix(0.5));
     assert!((full - half).abs() < 1e-5, "the mix below the ceiling does not depend on the opacity: {full} vs {half}");
+
+    // A dab faded below the coverage (Transfer) counts only by its opacity: none at 0 %.
+    let faded = |ceil: f32| {
+        let mut map = CoverageMap::new(2);
+        map.accumulate(px, &[1.0], 1.0, Some(&[1.0, 0.0]), None);
+        map.accumulate(px, &[1.0], ceil, Some(&[0.0, 1.0]), None);
+        assert_eq!(map.get(3, 3), 1.0, "a fainter dab keeps the coverage");
+        colour(&map)
+    };
+    let [old, new] = faded(0.0);
+    assert!(old > 0.99 && new < 0.01, "a 0 % dab leaves the colour: {old}, {new}");
+    let [old, new] = faded(0.3);
+    assert!(old > 0.1 && new > 0.1 && new < 0.99, "a faint dab mixes in only partly: {old}, {new}");
 }
 
 fn pixel_index_for_tile(x: i32, y: i32) -> usize {
