@@ -1686,6 +1686,9 @@ pub(crate) fn journal_params(_: &Session, id: &str, p: &mut Value) {
         && let Some(o) = p.as_object_mut()
     {
         o.remove("labelText");
+    }
+}
+
 /// An explicit simplex/duplex request; `None` preserves the printer's default.
 fn requested_duplex(p: &Value, cmd: &str) -> Result<Option<craft_print::Duplex>> {
     match p.get("duplex") {
