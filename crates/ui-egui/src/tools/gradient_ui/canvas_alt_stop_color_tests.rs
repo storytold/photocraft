@@ -73,6 +73,43 @@ fn selected_stop_alt_click_commits_composite_once_and_undo_redo_preserve_foregro
 }
 
 #[test]
+fn a_raw_alt_click_and_modifier_release_batch_keeps_the_selected_stop_route() {
+    use crate::canvas::testing::{raw_frame, to_screen};
+    use egui::{Event, PointerButton};
+    for alt_up_before_button_up in [false, true] {
+        let mut app = setup(true);
+        let (before, old, fg) = (past(&app), get(&mut app), app.session.tools.foreground);
+        let rgb = expected(&mut app, PICK);
+        assert_ne!(stop_rgb(&app), rgb, "the sampled composite changes the selected stop");
+        let at = to_screen(&app, PICK);
+        let mut events = vec![
+            Event::ModifiersChanged(ALT),
+            Event::PointerMoved(at),
+            Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: ALT },
+        ];
+        if alt_up_before_button_up {
+            events.push(Event::ModifiersChanged(Modifiers::NONE));
+        }
+        events.push(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: if alt_up_before_button_up { Modifiers::NONE } else { ALT },
+        });
+        events.push(Event::ModifiersChanged(Modifiers::NONE));
+        raw_frame(&mut app, events);
+        for _ in 0..4 {
+            frame(&mut app);
+        }
+        same_rgb(stop_rgb(&app), rgb);
+        assert_eq!(app.session.tools.foreground, fg, "the raw batch must not choose the foreground eyedropper");
+        assert_eq!(geometry(&get(&mut app)), geometry(&old));
+        assert_eq!(past(&app), before + 1);
+        assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Change gradient stop color"));
+    }
+}
+
+#[test]
 fn alt_sample_at_the_history_limit_labels_the_new_row_and_undoes_only_the_stop_edit() {
     let mut app = setup(true);
     let limit = app.session.active().unwrap().history.max_states;
