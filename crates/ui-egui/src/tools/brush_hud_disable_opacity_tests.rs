@@ -78,7 +78,10 @@ fn cancelling_the_hud_restores_exact_opacity_after_the_preference_turns_on() {
             app.run("prefs.set", json!({"path": "tools.disableBrushOpacityOnHud", "value": true})).unwrap();
         }
 
-        testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        // A lost pointer puts the start values back; Escape keeps the values reached (#17615).
+        let mut resize = std::mem::take(&mut app.brush_resize);
+        resize.cancel(&mut app, craft::behavior::CancelReason::Blur);
+        app.brush_resize = resize;
         let brush = &app.session.tools.brush;
         assert_eq!((brush.size, brush.hardness, brush.opacity), (40.0, 0.5, OPACITY));
     }
