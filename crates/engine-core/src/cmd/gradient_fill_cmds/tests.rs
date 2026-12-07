@@ -24,6 +24,9 @@ const STYLES: [&str; 5] = ["linear", "radial", "angle", "reflected", "diamond"];
 #[test]
 fn create_makes_a_canvas_aligned_fill_layer_with_the_drag_as_handles() {
     let mut s = session(8, "white");
+    s.edit_prefs(|prefs| {
+        prefs.dialogs.insert("ui.layersPanelOptions".into(), json!({"useDefaultMasksOnFillLayers": false}));
+    });
     let r = s
         .execute(
             CREATE,
@@ -140,6 +143,8 @@ fn locked_gradient_fill_rejects_content_edits_without_history() {
 fn stops_add_move_recolour_delete_and_midpoints() {
     let mut s = session(8, "white");
     s.execute(CREATE, json!({"from": [0, 0], "to": [48, 0], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();
+    // A straight ramp: the stops render as they are (a new fill uses the Smooth method, #12006).
+    s.execute(SET, json!({"method": "classic"})).unwrap();
     let stops = |s: &Session| match active_fill(s) {
         Fill::Gradient { stops, midpoints, opacity_stops, .. } => (stops, midpoints, opacity_stops),
         _ => panic!("not a gradient fill"),
@@ -300,6 +305,8 @@ fn a_clamped_handle_drag_leaves_the_other_handle_alone() {
 fn stop_rejects_huge_indices_without_panicking() {
     let mut s = session(8, "white");
     s.execute(CREATE, json!({"from": [0, 0], "to": [8, 8], "stops": [[0, "#000000"], [1, "#ffffff"]]})).unwrap();
+    // A straight ramp: the stops render as they are (a new fill uses the Smooth method, #12006).
+    s.execute(SET, json!({"method": "classic"})).unwrap();
     let before = active_fill(&s);
     let h = s.active().unwrap().history.past_len();
     for index in [u64::MAX, usize::MAX as u64, u64::MAX - 1, 1 << 32, 2] {
@@ -471,4 +478,20 @@ fn an_edit_in_a_cmyk_document_keeps_the_record_matching() {
     let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = active_fill(&s) else { panic!() };
     assert!(src.stops.iter().all(|(_, c)| c.mode == photocraft_color::ColorMode::Cmyk), "{:?}", src.stops);
     assert!(photocraft_io::gradient_bake::interpolation_matches(&src, &stops, &opacity_stops), "a save would drop the record");
+}
+
+/// Shape Burst belongs to strokes: a fill that carries it (a PSD can) is reported as Linear, a
+/// style `gradient.fill.set` takes back unchanged.
+#[test]
+fn a_shape_burst_fill_is_reported_as_linear_and_can_be_edited() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 0], "to": [40, 0]})).unwrap();
+    let Fill::Gradient { stops, angle, scale, reverse, opacity_stops, midpoints, offset, dither, align, interpolation, .. } = active_fill(&s) else { panic!() };
+    let burst =
+        Fill::Gradient { stops, angle, scale, style: GradientStyle::ShapeBurst, reverse, opacity_stops, midpoints, offset, dither, align, interpolation };
+    set_active_fill(&mut s, burst);
+    let g = s.execute(GET, json!({})).unwrap();
+    assert_eq!(g["style"], "linear", "{g}");
+    let style = g["style"].clone();
+    s.execute(SET, json!({"style": style, "reverse": true})).expect("the reported style is accepted back");
 }

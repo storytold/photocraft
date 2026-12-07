@@ -37,6 +37,9 @@ impl Session {
         if id == "layer.new.layer" {
             crate::new_layer::precheck_mode(self, params)?;
         }
+        if id == "layer.frame.setContent" {
+            crate::frame_cmds::precheck_set_content(self, params)?;
+        }
         Ok(())
     }
 
@@ -96,6 +99,7 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         for admit in &crate::registry::hooks().admit {
             admit(self, id, params)?;
         }
