@@ -334,7 +334,7 @@ fn free_transform_nudges_before_a_drag_when_started_from_layers() {
     crate::layers_panel_nodes::click(&mut h, row, egui::Modifiers::NONE);
     assert!(focus::focused_rec(&h.ctx).is_some() && !focus::has(&h.ctx, canvas), "the Layers click left focus outside the canvas");
 
-    h.ctx.data_mut(|data| data.insert_temp(egui::Id::new("trace-free-transform-focus"), true));
+    h.ctx.data_mut(|data| data.insert_temp(crate::canvas::document_display::free_transform_focus_trace_id(), true));
     crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::T, egui::Modifiers::COMMAND);
     let before = quad_of(open(h.state()));
     let pending_before_arrow = open(h.state()).canvas_focus_pending;

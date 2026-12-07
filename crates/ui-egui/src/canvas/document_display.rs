@@ -34,6 +34,11 @@ mod layer_edges_drawing_tests;
 #[path = "hand_scroll_all_windows_tests.rs"]
 mod hand_scroll_all_windows_tests;
 
+#[cfg(test)]
+pub(crate) fn free_transform_focus_trace_id() -> egui::Id {
+    egui::Id::unique("trace-free-transform-focus")
+}
+
 impl View {
     /// This view as the framework's canvas view of `rect` at `ppp` device pixels per point, mirrored by View › Flip
     /// Horizontal and stretched by View › Pixel Aspect Ratio Correction.
@@ -501,7 +506,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let canvas_output = shown.output;
     // The active canvas now has a current keyboard stop. Take it once, after a layer box was shown.
     #[cfg(test)]
-    let trace_focus = ctx.data(|data| data.get_temp::<bool>(egui::Id::new("trace-free-transform-focus")).unwrap_or(false));
+    let trace_focus = ctx.data(|data| data.get_temp::<bool>(free_transform_focus_trace_id()).unwrap_or(false));
     #[cfg(test)]
     if trace_focus && app.ui.transform.as_ref().is_some_and(|transform| transform.canvas_focus_pending) {
         eprintln!(
