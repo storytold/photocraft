@@ -45,7 +45,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "image.adjustments.replaceColor",
     "image.adjustments.selectiveColor",
     "image.adjustments.shadowsHighlights",
-    "layer.artboard.set",
     "layer.groupLayers",
     "layer.layerStyle.bevelEmboss",
     "layer.layerStyle.colorOverlay",

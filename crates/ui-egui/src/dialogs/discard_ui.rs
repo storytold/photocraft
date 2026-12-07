@@ -76,6 +76,10 @@ fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, V
 
 /// Park `id` behind a prompt if it would discard unsaved work. Returns whether it did.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
+    // A pending Perspective Crop quad asks "Crop the image before closing?" before the unsaved-changes question (#18074).
+    if crate::perspective_crop_ui::ask_before_close(app, id, params) {
+        return true;
+    }
     let (target, docs) = discarded(app, id, params);
     if docs.is_empty() {
         return false;
