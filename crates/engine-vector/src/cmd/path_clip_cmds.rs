@@ -20,23 +20,81 @@ use crate::{EngineError, PathClip, Result, Session};
 /// The pasted path's name, as in Photoshop's Paths panel.
 const PASTED: &str = "Pasted Path";
 
-/// The path `path.copy` / `path.cut` address: `"layer"` with `"layer"`:id? (a shape layer's
-/// path or its vector mask), else the work path, else a saved path by name.
-fn target_path(s: &Session, cmd: &str, p: &Value) -> Result<Path> {
+/// What a target is: a plain path (the work path or a saved path), a shape layer's path, a
+/// layer's vector mask or the Type Path of a text layer.
+enum TargetKind {
+    /// The work path or a saved path.
+    Plain,
+    /// A shape layer's path.
+    Shape(photocraft_doc::LayerId),
+    /// A layer's vector mask.
+    Mask(photocraft_doc::LayerId),
+    /// A text layer's Type Path.
+    Type,
+}
+
+/// The path a target addresses and what it is: the components are read from it and appended to
+/// it, and the kind says which locks apply to the edit.
+struct Target {
+    /// The path itself.
+    path: Path,
+    /// What the target is.
+    kind: TargetKind,
+}
+
+/// The path `path.copy` / `path.cut` / `path.paste` address: `"layer"` with `"layer"`:id? (a
+/// shape layer's path or its vector mask), else the work path, else a saved path by name.
+///
+/// A text layer's Type Path is its own path: with `"typePath": true`, or when the layer carries
+/// no vector mask, `"layer"` addresses the Type Path — the same choice `edit_path` makes, so a
+/// copy reads the path a cut edits.
+fn resolve_target(s: &Session, cmd: &str, p: &Value) -> Result<Target> {
     let name = p.get("name").and_then(Value::as_str).unwrap_or("work").to_owned();
     let layer = if name == "layer" { Some(layer_id(s, p)?) } else { None };
     let d = s.active().ok_or(EngineError::NoDocument)?;
     match layer {
         Some(id) => {
             let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+            // Type on a path: its own path. The caller asks for it with "typePath", or it is the
+            // layer's only path; a vector mask on the layer stays what "layer" edits otherwise.
+            let type_path = p.get("typePath").and_then(Value::as_bool).unwrap_or(false);
+            if let LayerContent::Text(t) = &l.content
+                && let Some(path) = crate::type_extra_cmds::type_path(t)
+                && (type_path || l.vector_mask.is_none())
+            {
+                return Ok(Target { path, kind: TargetKind::Type });
+            }
             match &l.content {
-                LayerContent::Shape(sh) => Ok(sh.path.clone()),
-                _ => l.vector_mask.as_ref().map(|m| m.path.clone()).ok_or_else(|| bad(cmd, "the layer has no shape path or vector mask")),
+                LayerContent::Shape(sh) => Ok(Target { path: sh.path.clone(), kind: TargetKind::Shape(id) }),
+                _ => l
+                    .vector_mask
+                    .as_ref()
+                    .map(|m| Target { path: m.path.clone(), kind: TargetKind::Mask(id) })
+                    .ok_or_else(|| bad(cmd, "the layer has no shape path or vector mask")),
             }
         }
-        None if is_work(Some(&name)) => d.doc.work_path.clone().ok_or_else(|| bad(cmd, "no work path")),
-        None => d.doc.paths.iter().find(|q| q.name == name).map(|q| q.path.clone()).ok_or_else(|| bad(cmd, format!("no path named \"{name}\""))),
+        None if is_work(Some(&name)) => d.doc.work_path.clone().map(|path| Target { path, kind: TargetKind::Plain }).ok_or_else(|| bad(cmd, "no work path")),
+        None => d
+            .doc
+            .paths
+            .iter()
+            .find(|q| q.name == name)
+            .map(|q| Target { path: q.path.clone(), kind: TargetKind::Plain })
+            .ok_or_else(|| bad(cmd, format!("no path named \"{name}\""))),
     }
+}
+
+/// The lock check the delete command does: a locked layer's vector mask is not editable. A
+/// shape layer's own edit checks its locks, and a text layer's edit checks its own.
+fn check_editable(s: &Session, cmd: &str, kind: &TargetKind) -> Result<()> {
+    if let TargetKind::Mask(id) = kind {
+        let st = s.active().ok_or_else(|| bad(cmd, "no active document"))?;
+        let locks = st.doc.effective_locks(*id);
+        if locks.all || locks.pixels {
+            return Err(bad(cmd, "layer is locked"));
+        }
+    }
+    Ok(())
 }
 
 /// `p`'s `subpaths` param: a non-empty list of distinct indices addressing `path`.
@@ -62,12 +120,20 @@ fn picked(path: &Path, indices: &[usize]) -> Path {
 
 /// Where the components came from, for a paste without an explicit target: the active document
 /// and the parameters that addressed the path (`name`/`layer`, without `subpaths`/`op`), as
-/// [`target_path`] takes them.
+/// [`resolve_target`] takes them.
+///
+/// The layer is resolved now and stored by its id: a paste later finds the path the components
+/// came from, not the path of the layer that happens to be active then.
 fn clip_source(s: &Session, p: &Value) -> Option<(photocraft_doc::DocId, Value)> {
     let doc = s.active()?.doc.id;
     let mut src = p.as_object().cloned().unwrap_or_default();
     src.remove("subpaths");
     src.remove("op");
+    if src.get("name").and_then(Value::as_str) == Some("layer")
+        && let Ok(id) = layer_id(s, p)
+    {
+        src.insert("layer".into(), json!(id.0));
+    }
     Some((doc, Value::Object(src)))
 }
 
@@ -75,13 +141,14 @@ fn clip_source(s: &Session, p: &Value) -> Option<(photocraft_doc::DocId, Value)>
 /// Photoshop's; the document is untouched and the pixel clipboard is replaced.
 fn path_copy(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.copy";
-    let path = target_path(s, CMD, p)?;
-    let indices = subpath_indices(CMD, p, &path)?;
-    let subpaths = picked(&path, &indices);
+    let target = resolve_target(s, CMD, p)?;
+    let indices = subpath_indices(CMD, p, &target.path)?;
+    let subpaths = picked(&target.path, &indices);
     if subpaths.subpaths.is_empty() {
         return Err(bad(CMD, "no subpaths to copy"));
     }
-    s.path_clipboard = Some(PathClip { path: subpaths, source: clip_source(s, p) });
+    let source = clip_source(s, p);
+    s.path_clipboard = Some(PathClip { path: subpaths, source });
     *s.clipboard = None;
     Ok(json!({ "copied": indices.len() }))
 }
@@ -91,12 +158,14 @@ fn path_copy(s: &mut Session, p: &Value) -> Result<Value> {
 /// only changes when the cut succeeded: a refused edit leaves the previous clip alone.
 fn path_cut(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.cut";
-    let path = target_path(s, CMD, p)?;
-    let indices = subpath_indices(CMD, p, &path)?;
-    let subpaths = picked(&path, &indices);
+    let target = resolve_target(s, CMD, p)?;
+    check_editable(s, CMD, &target.kind)?;
+    let indices = subpath_indices(CMD, p, &target.path)?;
+    let subpaths = picked(&target.path, &indices);
     if subpaths.subpaths.is_empty() {
         return Err(bad(CMD, "no subpaths to cut"));
     }
+    let source = clip_source(s, p);
     crate::path_edit_cmds::edit_path(s, CMD, p, "Cut", |path| {
         let mut rm = indices.clone();
         rm.sort_unstable();
@@ -109,7 +178,7 @@ fn path_cut(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     // One clipboard: a path clip replaces the pixel clip (as a pixel clip replaces this).
-    s.path_clipboard = Some(PathClip { path: subpaths, source: clip_source(s, p) });
+    s.path_clipboard = Some(PathClip { path: subpaths, source });
     *s.clipboard = None;
     Ok(json!({ "cut": indices.len() }))
 }
@@ -123,6 +192,38 @@ fn paste_center(cmd: &str, p: &Value) -> Result<Option<Point>> {
         Some(v) => Ok(Some(pt(v).filter(|q| at(*q)).ok_or_else(|| bad(cmd, "`center` must be [x, y] with finite numbers of magnitude at most 1000000"))?)),
         None => Ok(None),
     }
+}
+
+/// The paste's operation override: it applies to the components' heads. A "join" continues its
+/// component and keeps that operation, so the contours stay one component — an override on
+/// every subpath would separate them and the rendering would fill the hole.
+fn override_operation(path: &mut Path, op: photocraft_doc::PathOp) {
+    let heads: Vec<usize> = path.components().iter().map(|c| c.start).collect();
+    for (i, sp) in path.subpaths.iter_mut().enumerate() {
+        if heads.contains(&i) {
+            sp.op = op;
+        }
+    }
+}
+
+/// The complete destination path: the components append to it, so the merged path must stay
+/// within the path's budget — the 4096 knots a path may hold and the tessellation work a shape
+/// with a stroke adds. A path that does not stay is refused before the document or the
+/// clipboard changes.
+fn check_budget(cmd: &str, s: &Session, destination: &Target, moved: &Path) -> Result<()> {
+    let mut merged = destination.path.clone();
+    merged.subpaths.extend(moved.subpaths.iter().cloned());
+    match destination.kind {
+        TargetKind::Shape(id) => {
+            let stroke = s.active().and_then(|d| d.doc.layer(id)).and_then(|l| match &l.content {
+                photocraft_doc::LayerContent::Shape(sh) => sh.stroke.clone(),
+                _ => None,
+            });
+            photocraft_vector::flatten::validate_shape(&merged, stroke.as_ref()).map_err(|e| bad(cmd, e))?;
+        }
+        _ => photocraft_vector::flatten::validate_path(&merged).map_err(|e| bad(cmd, e))?,
+    }
+    Ok(())
 }
 
 /// Edit › Paste: with `"name"` (and `"layer"`), the path clipboard's components append to the
@@ -159,17 +260,20 @@ fn path_paste(s: &mut Session, p: &Value) -> Result<Value> {
     } else if p.get("center").is_some() {
         None
     } else {
-        clip.source.as_ref().and_then(|(doc, src)| (s.active().is_some_and(|d| d.doc.id == *doc) && target_path(s, CMD, src).is_ok()).then(|| src.clone()))
+        clip.source.as_ref().and_then(|(doc, src)| (s.active().is_some_and(|d| d.doc.id == *doc) && resolve_target(s, CMD, src).is_ok()).then(|| src.clone()))
     };
     if let Some(target) = target {
         // A targeted paste: the components append to the addressed path, with `op` overriding
         // their shape mode (like `path.set`'s append).
         if let Some(o) = p.get("op") {
             let op = o.as_str().and_then(op_from).ok_or_else(|| bad(CMD, "unknown `op`"))?;
-            for sp in &mut moved.subpaths {
-                sp.op = op;
-            }
+            override_operation(&mut moved, op);
         }
+        // The destination and its budget are checked before the edit: a locked layer and a path
+        // that would exceed its knots leave the document and the clipboard as they are.
+        let destination = resolve_target(s, CMD, &target)?;
+        check_editable(s, CMD, &destination.kind)?;
+        check_budget(CMD, s, &destination, &moved)?;
         return crate::path_edit_cmds::edit_path(s, CMD, &target, "Paste", |path| {
             path.subpaths.extend(moved.subpaths.iter().cloned());
             Ok(())
@@ -187,7 +291,7 @@ fn path_paste(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "name": name, "path": path_json(&moved) }))
 }
 
-const TARGET: &str = r#""name":"work"|"layer"="work","layer":id? (with "layer": a shape layer's path or a vector mask),"subpaths":[i,…]"#;
+const TARGET: &str = r#""name":"work"|"layer"="work","layer":id? (with "layer": the layer's shape path or vector mask),"typePath":bool=false (with "layer": the Type Path even when the type layer has a vector mask),"subpaths":[i,…]"#;
 
 /// The shared shape of the three clipboard commands' specs: id, label, params doc, whether the
 /// command journals a history step, and its engine function.
@@ -216,7 +320,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.paste",
             "Paste Path",
-            r#"{"center":[x,y]? (document coordinates the pasted path's bounds centre lands on; default: in place, as Photoshop pastes path components),"name":"work"|"layer"|saved-name?,"layer":id? (with "layer": the layer's shape path or vector mask),"op":"combine"|"subtract"|"intersect"|"exclude"|"join"? (the appended components' shape mode)} → {name,path} (with a name: the components append to the addressed path in one step; without a name or center: back into the path they were copied from, in place, as Photoshop pastes them, while that document is active and the path resolves; else: a new saved path "Pasted Path", numbered when the name is taken)"#,
+            r#"{"center":[x,y]? (document coordinates the pasted path's bounds centre lands on; default: in place, as Photoshop pastes path components),"name":"work"|"layer"|saved-name?,"layer":id? (with "layer": the layer's shape path or vector mask),"typePath":bool=false (with "layer": the Type Path even when the type layer has a vector mask),"op":"combine"|"subtract"|"intersect"|"exclude"|"join"? (the appended components' shape mode) → {name,path} (with a name: the components append to the addressed path in one step; without a name or center: back into the path they were copied from, in place, as Photoshop pastes them, while that document is active and the path resolves; else: a new saved path "Pasted Path", numbered when the name is taken)"#,
             true,
             path_paste,
         ),
@@ -567,5 +671,125 @@ mod tests {
         s.execute("edit.copy", json!({})).unwrap();
         assert!(s.path_clipboard.is_none(), "a pixel clip replaces the path clip");
         assert!(s.clipboard.is_some());
+    }
+
+    /// A text layer with a Type Path: the text attached to a work path.
+    fn text_layer_with_a_type_path(s: &mut Session) -> u64 {
+        s.execute("file.new", json!({"width": 400, "height": 400, "background": "white"})).unwrap();
+        let id = s.execute("type.create", json!({"x": 20, "y": 70, "text": "Hello", "size": 36, "color": "#000000"})).unwrap()["layer"].as_u64().unwrap();
+        s.edit("path", |doc, _| {
+            doc.work_path = Some(photocraft_doc::Path::new(vec![photocraft_doc::vector::Subpath::polyline(&[(150.0, 10.0), (150.0, 110.0)])]));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("type.attachToPath", json!({"layer": id})).unwrap();
+        id
+    }
+
+    /// The Type Path of a text layer: what "typePath" addresses.
+    fn type_path_of(s: &Session, id: u64) -> photocraft_doc::Path {
+        let l = s.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap();
+        let LayerContent::Text(t) = &l.content else { panic!("not a text layer") };
+        crate::type_extra_cmds::type_path(t).expect("the text is on a path")
+    }
+
+    /// A copy must take the components from the path a cut edits. A text layer's Type Path is
+    /// its own path: the copy took the layer's vector mask instead, and a cut removed a
+    /// component from the mask while the Type Path kept it — the clipboard and the edit
+    /// disagreed.
+    #[test]
+    fn a_type_path_is_copied_from_the_path_a_cut_edits() {
+        let mut s = session();
+        let id = text_layer_with_a_type_path(&mut s);
+        // A vector mask on the same layer: without "typePath" the mask is the layer's path.
+        s.execute("layer.vectorMask.add", json!({"layer": id, "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [30, 10], [30, 30], [10, 30]]}]}}))
+            .unwrap();
+        let expected = type_path_of(&s, id);
+        let mask = |s: &Session| s.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().vector_mask.as_ref().unwrap().path.clone();
+        let mask_before = mask(&s);
+        s.execute("path.copy", json!({"name": "layer", "layer": id, "typePath": true, "subpaths": [0]})).unwrap();
+        let clip = s.path_clipboard.as_ref().expect("the copy");
+        assert_eq!(clip.path.subpaths.len(), 1);
+        assert_eq!(clip.path.subpaths[0].knots[0].anchor, expected.subpaths[0].knots[0].anchor, "the copy holds the Type Path's component, not the mask's");
+        // The cut addresses the same path: the Type Path has one subpath and cannot lose it,
+        // so the cut is refused — and the mask it would have cut instead stays as it is.
+        assert!(
+            s.execute("path.cut", json!({"name": "layer", "layer": id, "typePath": true, "subpaths": [0]})).is_err(),
+            "a Type Path cannot lose its only component"
+        );
+        assert_eq!(mask(&s), mask_before, "the mask is untouched");
+    }
+
+    /// The components return to the path they were copied from: the layer is resolved when the
+    /// copy happens, not when the paste resolves "layer" against the layer that is active then.
+    #[test]
+    fn the_copied_components_return_to_the_layer_they_came_from() {
+        let mut s = session();
+        let a = two_rects(&mut s);
+        // The copy addresses the active layer, as the Path Selection tool does: the layer's id
+        // is not in the request, so the clipboard must remember which layer it was.
+        s.execute("path.copy", json!({"name": "layer", "subpaths": [1]})).unwrap();
+        // Another shape becomes the active layer.
+        let b = s.execute("shape.create", json!({"kind": "rect", "rect": [100, 100, 40, 40], "fill": "#00ff00"})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("layer.select", json!({"layer": b})).unwrap();
+        s.execute("path.paste", json!({})).unwrap();
+        assert_eq!(shape_path(&s, a).subpaths.len(), 3, "the copy went back to the layer it came from");
+        assert_eq!(shape_path(&s, b).subpaths.len(), 1, "the layer that happens to be active is untouched");
+    }
+
+    /// A locked layer's vector mask is not editable: the cut reaches the path without the lock
+    /// check the shape branch has.
+    #[test]
+    fn a_locked_layers_vector_mask_is_not_cut() {
+        let mut s = session();
+        let id = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("layer.vectorMask.add", json!({"layer": id, "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [30, 10], [30, 30], [10, 30]]}]}}))
+            .unwrap();
+        s.execute("layer.select", json!({"layer": id})).unwrap();
+        s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+        let mask = |s: &Session| s.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().vector_mask.as_ref().unwrap().path.clone();
+        let before = mask(&s);
+        assert!(s.execute("path.cut", json!({"name": "layer", "layer": id, "subpaths": [0]})).is_err(), "a locked layer's mask is not cut");
+        assert_eq!(mask(&s), before, "the mask is untouched");
+        assert!(s.path_clipboard.is_none(), "a refused cut leaves the clipboard alone");
+    }
+
+    /// A component's "join" continues its head: an operation override applies to the heads, so
+    /// the contours stay one component. An override on every subpath separated them and the
+    /// rendering filled the hole.
+    #[test]
+    fn a_paste_keeps_the_joined_contours_of_its_components() {
+        let mut s = session();
+        s.execute(
+            "path.set",
+            json!({"name": "Source", "path": {"subpaths": [
+                {"closed": true, "knots": [[20, 20], [60, 20], [60, 60], [20, 60]]},
+                {"closed": true, "op": "join", "knots": [[30, 30], [50, 30], [50, 50], [30, 50]]},
+            ]}}),
+        )
+        .unwrap();
+        s.execute("path.copy", json!({"name": "Source", "subpaths": [0, 1]})).unwrap();
+        assert_eq!(s.path_clipboard.as_ref().unwrap().path.subpaths.len(), 2, "the clip holds the component");
+        s.execute("path.set", json!({"name": "Target", "path": {"subpaths": [{"closed": true, "knots": [[100, 20], [140, 20], [140, 60], [100, 60]]}]}}))
+            .unwrap();
+        s.execute("path.paste", json!({"name": "Target", "op": "combine"})).unwrap();
+        let target = s.active().unwrap().doc.paths.iter().find(|q| q.name == "Target").unwrap().path.clone();
+        assert_eq!(target.subpaths.len(), 3);
+        assert_eq!(target.subpaths[2].op, photocraft_doc::vector::PathOp::Join, "the joining contour keeps its operation");
+        assert_eq!(target.components().len(), 2, "the pasted component stays one component");
+    }
+
+    /// A path may hold 4096 knots: a paste that would exceed it is refused before the document
+    /// and the clipboard change.
+    #[test]
+    fn a_paste_that_would_exceed_the_knot_budget_is_refused() {
+        let mut s = session();
+        let knots: Vec<serde_json::Value> = (0..3000).map(|i| json!([i, 0])).collect();
+        s.execute("path.set", json!({"name": "Source", "path": {"subpaths": [{"closed": false, "knots": knots}]}})).unwrap();
+        s.execute("path.copy", json!({"name": "Source", "subpaths": [0]})).unwrap();
+        let before = s.active().unwrap().doc.paths.iter().find(|q| q.name == "Source").unwrap().path.clone();
+        assert!(s.execute("path.paste", json!({"name": "Source"})).is_err(), "the merged path would exceed the knot budget");
+        assert_eq!(s.active().unwrap().doc.paths.iter().find(|q| q.name == "Source").unwrap().path, before, "the refused paste changes no path");
+        assert!(s.path_clipboard.is_some(), "the clipboard survives the refusal");
     }
 }
