@@ -265,6 +265,7 @@ fn properties_follow_live_distort_skew_and_perspective_without_a_document_edit()
 #[test]
 fn returning_to_one_selected_layer_restores_its_own_bounds() {
     let (app, ids) = app();
+    app.ctx().add_plugin(AccessAudit::default());
     let mut h = harness(app);
     assert_eq!(values(&h), [700.0, 400.0, 100.0, 100.0]);
     h.state_mut().run("layer.select", json!({"layer": ids[1]})).unwrap();
@@ -289,4 +290,66 @@ fn typing_an_absolute_position_keeps_editing_the_active_layer() {
     let st = h.state().session.active().unwrap();
     assert_eq!(st.doc.layer(LayerId(ids[0])).unwrap().surface().unwrap().content_bounds().x0, 100);
     assert_eq!(st.doc.layer(LayerId(ids[1])).unwrap().surface().unwrap().content_bounds().x0, 200);
+}
+
+/// Observes the unchanged update before kittest validates it. It never edits or drops nodes.
+#[derive(Default)]
+struct AccessAudit {
+    pass: usize,
+    root: Option<egui::accesskit::NodeId>,
+    live: std::collections::HashMap<egui::accesskit::NodeId, egui::accesskit::Node>,
+    parents: std::collections::HashMap<egui::accesskit::NodeId, Vec<String>>,
+}
+
+impl egui::Plugin for AccessAudit {
+    fn debug_name(&self) -> &'static str {
+        "Properties selection accessibility audit"
+    }
+
+    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        let Some(update) = output.platform_output.accesskit_update.as_ref() else { return };
+        self.pass += 1;
+        if let Some(tree) = &update.tree {
+            self.root = Some(tree.root);
+        }
+        let previous = self.live.clone();
+        for (id, node) in &update.nodes {
+            self.live.insert(*id, node.clone());
+        }
+        let mut reached = std::collections::HashSet::new();
+        let mut pending: Vec<_> = self.root.into_iter().collect();
+        while let Some(id) = pending.pop() {
+            if reached.insert(id) {
+                if let Some(node) = self.live.get(&id) {
+                    pending.extend(node.children().iter().copied());
+                }
+            }
+        }
+        for (id, node) in &update.nodes {
+            if !reached.contains(id) && !previous.contains_key(id) {
+                eprintln!("ACCESS AUDIT pass={} detached={id:?} role={:?} label={:?} children={:?}", self.pass, node.role(), node.label(), node.children());
+                eprintln!("ACCESS AUDIT former parents={:?}", self.parents.get(id));
+                for (parent_id, parent) in &update.nodes {
+                    if parent.children().contains(id) {
+                        eprintln!("ACCESS AUDIT incoming parent={parent_id:?} role={:?} label={:?}", parent.role(), parent.label());
+                    }
+                }
+                for (parent_id, parent) in &previous {
+                    if parent.children().contains(id) {
+                        eprintln!("ACCESS AUDIT previous parent={parent_id:?} role={:?} label={:?}", parent.role(), parent.label());
+                    }
+                }
+            }
+        }
+        for (id, node) in &update.nodes {
+            for child in node.children() {
+                let entry = format!("pass={} parent={id:?} role={:?} label={:?}", self.pass, node.role(), node.label());
+                let parents = self.parents.entry(*child).or_default();
+                if parents.last() != Some(&entry) {
+                    parents.push(entry);
+                }
+            }
+        }
+        self.live.retain(|id, _| reached.contains(id));
+    }
 }
