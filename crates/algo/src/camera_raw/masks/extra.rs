@@ -97,14 +97,17 @@ pub fn moire(px: &mut [[f32; 4]], w: usize, h: usize, long_side: usize, amount: 
     }
     let r = ((long_side as f32 * 0.006 * a).round() as usize).max(1);
     let (mut cr, mut cb) = (vec![0.0f32; n], vec![0.0f32; n]);
-    for (i, q) in px[..n].iter().enumerate() {
+    // A pixel that is not a number adds no colour to the blur, so it cannot spread to its
+    // neighbours; it is left as it is below.
+    let finite = |q: &[f32; 4]| q[..3].iter().all(|v| v.is_finite());
+    for (i, q) in px[..n].iter().enumerate().filter(|(_, q)| finite(q)) {
         let y = luma([q[0], q[1], q[2]]);
         cr[i] = q[0] - y;
         cb[i] = q[2] - y;
     }
     box_blur(&mut cr, w, h, r);
     box_blur(&mut cb, w, h, r);
-    for (i, q) in px[..n].iter_mut().enumerate() {
+    for (i, q) in px[..n].iter_mut().enumerate().filter(|(_, q)| finite(q)) {
         let y = luma([q[0], q[1], q[2]]);
         let (r_, b_) = (y + cr[i], y + cb[i]);
         // Green from luminance: y = 0.2126 r + 0.7152 g + 0.0722 b.
@@ -217,5 +220,18 @@ mod tests {
         defringe(&mut [], usize::MAX, 3, 50.0);
         let mut v = [0.0f32; 4];
         box_blur(&mut v, usize::MAX, 3, 1);
+    }
+
+    /// A pixel that is not a number stays where it is: its finite neighbours inside the blur
+    /// window keep finite colours.
+    #[test]
+    fn a_nan_pixel_does_not_spread_through_the_moire_blur() {
+        let (w, h) = (16, 16);
+        let mut px: Vec<[f32; 4]> = (0..w * h).map(|i| [0.3 + 0.02 * (i % 3) as f32, 0.4, 0.5 - 0.02 * (i % 5) as f32, 1.0]).collect();
+        px[8 * w + 8] = [f32::NAN, 0.4, f32::INFINITY, 1.0];
+        moire(&mut px, w, h, w * 50, 100.0);
+        for (i, q) in px.iter().enumerate().filter(|(i, _)| *i != 8 * w + 8) {
+            assert!(q.iter().all(|v| v.is_finite()), "pixel {i}: {q:?}");
+        }
     }
 }
