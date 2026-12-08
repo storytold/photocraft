@@ -327,15 +327,8 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                 // A stroke in the table's colour starts on what the foreground painted as.
                 let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
                 // Not in #11940: Pencil Auto Erase keeps the plain background colour (black/white in Bitmap, #17558).
-                auto_erase_background = Some(apply_auto_erase(
-                    &mut brush,
-                    surf,
-                    pts.first(),
-                    fg,
-                    auto_erase_bg,
-                    bg_inks,
-                    p.get("autoEraseBackground").and_then(Value::as_bool),
-                ));
+                auto_erase_background =
+                    Some(apply_auto_erase(&mut brush, surf, pts.first(), fg, auto_erase_bg, bg_inks, p.get("autoEraseBackground").and_then(Value::as_bool)));
             }
             let unpainted = table.as_ref().map(|_| surf.clone());
             let damage = if let Some(axis) = &symmetry {
@@ -930,7 +923,6 @@ impl LiveStroke {
         if !pencil && threshold_mode(s, p).is_some() {
             threshold_indexed_bitmap(&mut brush);
         }
-        }
         let bitmap_fg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, fg));
         let bitmap_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, bg));
         if let Some(c) = bitmap_fg {
@@ -939,15 +931,8 @@ impl LiveStroke {
         erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
         let auto_erase_background = if pencil && flag(p, "autoErase", false) {
             let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
-            Some(apply_auto_erase(
-                &mut brush,
-                surf,
-                pts.first(),
-                fg,
-                if pencil_gray_plane(p) { s.tools.background } else { pencil_bitmap_color(s, brush.mode, s.tools.background) },
-                bg_inks,
-                p.get("autoEraseBackground").and_then(Value::as_bool),
-            ))
+            let auto_bg = if pencil_gray_plane(p) { s.tools.background } else { pencil_bitmap_color(s, brush.mode, s.tools.background) };
+            Some(apply_auto_erase(&mut brush, surf, pts.first(), fg, auto_bg, bg_inks, p.get("autoEraseBackground").and_then(Value::as_bool)))
         } else {
             None
         };
