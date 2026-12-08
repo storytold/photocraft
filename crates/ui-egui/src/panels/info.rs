@@ -516,11 +516,21 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
 /// measured and keep today's behaviour of no hint line.
 fn type_hint(app: &PhotocraftApp) -> [Option<&'static str>; 2] {
     let spacebar = tl!("The spacebar switches to the navigation tools.");
-    if app.ui.text_edit.is_some() {
-        let commit = if cfg!(target_os = "macos") {
-            tl!("Click outside the text, or press Escape, to accept it; Command and period discard the edit.")
+    if let Some(edit) = app.ui.text_edit.as_ref() {
+        // Escape ends the open edit as a commit only when Preferences > Type > "Use Escape to
+        // Commit" is on (a Type Mask commits on Escape whatever it says, #12070). The editor reads
+        // that preference in type_tool::controls, so the hint promises no more than the editor does.
+        let esc_accepts = edit.mask || app.session.prefs().type_.use_esc_to_commit;
+        let commit = if esc_accepts {
+            if cfg!(target_os = "macos") {
+                tl!("Click outside the text, or press Escape, to accept it; Command and period discard the edit.")
+            } else {
+                tl!("Click outside the text, or press Escape, to accept it; Ctrl and period discard the edit.")
+            }
+        } else if cfg!(target_os = "macos") {
+            tl!("Click outside the text to accept it; Escape, or Command and period, discard the edit.")
         } else {
-            tl!("Click outside the text, or press Escape, to accept it; Ctrl and period discard the edit.")
+            tl!("Click outside the text to accept it; Escape, or Ctrl and period, discard the edit.")
         };
         [Some(commit), Some(spacebar)]
     } else {

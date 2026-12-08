@@ -44,7 +44,11 @@ fn info_app(tool: Tool) -> Box<PhotocraftApp> {
 
 /// The Info panel open, a document with one horizontal type layer in it, and `tool` selected.
 fn info_harness(tool: Tool) -> AppHarness {
-    let mut app = info_app(tool);
+    info_harness_of(info_app(tool))
+}
+
+/// A harness for an app that is already set up (a preference the stock app does not carry).
+fn info_harness_of(mut app: Box<PhotocraftApp>) -> AppHarness {
     app.sync_views();
     app_harness(app)
 }
@@ -91,6 +95,41 @@ fn editing_a_type_layer_shows_how_the_edit_ends() {
     assert!(h.state().ui.text_edit.is_none(), "the edit ended");
     assert!(shown(&h, SPACEBAR), "back to the idle hint");
     assert!(!shown(&h, EDITING));
+}
+
+/// How an open text edit ends when Preferences > Type > "Use Escape to Commit" is off: Escape
+/// throws the edit away, so it belongs with the discard keys and not with the accept gesture.
+#[cfg(not(target_os = "macos"))]
+const ESC_CAPS_OFF: &str = "Click outside the text to accept it; Escape, or Ctrl and period, discard the edit.";
+#[cfg(target_os = "macos")]
+const ESC_CAPS_OFF: &str = "Click outside the text to accept it; Escape, or Command and period, discard the edit.";
+
+/// Preferences > Type > "Use Escape to Commit", as the options panel writes it.
+fn esc_to_commit(app: &mut PhotocraftApp, on: bool) {
+    app.run("prefs.set", json!({"path": "type.useEscToCommit", "value": on})).unwrap();
+}
+
+/// The hint follows the preference: Escape accepts only while "Use Escape to Commit" is on, which
+/// is what the editor itself does (`type_tool::controls`, and #12070 for the layers it keeps).
+#[test]
+fn the_edit_hint_follows_the_use_escape_to_commit_preference() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut off = info_app(Tool::Type);
+    esc_to_commit(&mut off, false);
+    let mut off = info_harness_of(off);
+    start_editing(&mut off);
+    assert!(off.state().ui.text_edit.is_some(), "the edit session is open");
+    assert!(!shown(&off, EDITING), "Escape does not accept while the preference is off");
+    assert!(shown(&off, ESC_CAPS_OFF), "the hint names Escape with the discard keys");
+    assert!(shown(&off, SPACEBAR), "the spacebar line stays");
+
+    let mut on = info_app(Tool::Type);
+    esc_to_commit(&mut on, true);
+    let mut on = info_harness_of(on);
+    start_editing(&mut on);
+    assert!(on.state().ui.text_edit.is_some(), "the edit session is open");
+    assert!(shown(&on, EDITING), "Escape accepts while the preference is on");
+    assert!(!shown(&on, ESC_CAPS_OFF));
 }
 
 /// Not measured in the reference application: the Vertical Type tool, idle and editing, keeps
