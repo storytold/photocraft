@@ -2,6 +2,7 @@ use super::{
     PhotocraftApp, canvas, discard_ui, gpu_canvas, gpu_status, i18n, jobs_ui, last_brush, monitor_status, notices, paint_mouse, panels, prefs_ui,
     screen_picker, shortcuts, smart_svg_ui, tool_memory, transform_tool, type_tool, updates_ui, view_cmds,
 };
+use crate::native_menu;
 use craft::ui::contract::Bind;
 use craft::ui::runtime::env::WindowKey;
 use craft::ui::runtime::windows::WindowHost;
@@ -303,7 +304,6 @@ impl PhotocraftApp {
 #[cfg(test)]
 mod tests {
     use super::PhotocraftApp;
-    use crate::native_menu;
     use crate::theme::AppTheme;
     use egui::accesskit::Role;
     use egui_kittest::Harness;
