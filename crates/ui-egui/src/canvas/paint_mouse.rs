@@ -8,9 +8,10 @@
 //! [`secondary_takes`] says what a secondary press does for the paint tool; [`context_popup`] is the
 //! one router that says which popup a press the tool refused opens, for every canvas tool.
 
-use craft::behavior::PointerButton;
+use craft::behavior::{PointerButton, PressPhase};
 use craft::keymap::Mods;
-use craft::ui::canvas::ContextSource;
+use craft::ui::canvas::{ContextSource, tool_pass};
+use craft::ui::runtime::env::Env;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::prefs::RightClickPaint;
 use photocraft_engine::preset_store::PresetStoreExt;
@@ -444,6 +445,39 @@ pub(crate) enum ContextPopup {
     BrushPicker,
 }
 
+fn type_background_click_id(app: &PhotocraftApp) -> Option<(egui::Id, egui::Id)> {
+    let canvas = super::document_display::CanvasHost::primary(app, app.session.active_index()?).canvas_id();
+    Some((canvas, canvas.with(("type background click", app.ctx().viewport_id()))))
+}
+
+/// Carry the Type controls' background release to the context router in this canvas pass (#19576).
+pub(crate) fn note_type_background_release(app: &PhotocraftApp, ui: &egui::Ui) {
+    let Some(input) = tool_pass(&Env::of(ui).view()) else { return };
+    let Some((canvas, key)) = type_background_click_id(app) else { return };
+    if input.id != canvas {
+        return;
+    }
+    let PressPhase::Release { start, pos, click: true, .. } = input.press.phase else { return };
+    if start.button != PointerButton::Secondary {
+        return;
+    }
+    let Some(space) = input.space else { return };
+    let at = space.view.to_doc(pos);
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|data| data.insert_temp(key, (pass, [at.x, at.y])));
+}
+
+fn take_type_background_release(app: &PhotocraftApp, doc: [f64; 2]) -> bool {
+    let Some((_, key)) = type_background_click_id(app) else { return false };
+    let pass = app.ctx().cumulative_pass_nr();
+    app.ctx().data_mut(|data| {
+        if data.get_temp::<(u64, [f64; 2])>(key) != Some((pass, doc)) {
+            return false;
+        }
+        data.remove_temp::<(u64, [f64; 2])>(key).is_some()
+    })
+}
+
 /// The popup a context press (a press its tool refused, or a press with no tool use) of `tool` with
 /// `mods` held at document point `doc` opens, in the order the canvas menus have: the brush mode
 /// menu; the layer list of Cmd or the Move tool (the pasteboard colour menu off the image without
@@ -516,6 +550,11 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
         return Some(ContextPopup::BrushPicker);
     }
     if menu::editing_text(app, tool) {
+        if source == ContextSource::Pointer && mods == Mods::NONE && take_type_background_release(app, doc) {
+            crate::type_tool::commit(app);
+            menu::close_stale(app);
+            return None;
+        }
         return Some(ContextPopup::Menu(MenuKind::TypeEdit { spelling: None }));
     }
     if menu::type_layer_at(app, tool, doc).is_some() {
@@ -530,6 +569,10 @@ mod tests;
 #[cfg(test)]
 #[path = "selection_alt_right_click_tests.rs"]
 mod selection_alt_right_click_tests;
+
+#[cfg(test)]
+#[path = "type_edit_right_click_outside_tests.rs"]
+mod type_edit_right_click_outside_tests;
 
 #[cfg(test)]
 #[path = "define_brush_preset_tool_switch_tests.rs"]
