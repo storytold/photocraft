@@ -117,8 +117,9 @@ fn indent_xml(xml: &str) -> Option<String> {
         if text_len > 0 {
             let (text, after) = rest.split_at(text_len);
             rest = after;
-            // Whitespace between tags is layout, but a value of only whitespace (`<a> </a>`) is kept.
-            if !text.trim().is_empty() || (open_line && after.starts_with("</")) {
+            // Whitespace between tags is layout, but a value of only whitespace (`<a> </a>`) is kept,
+            // and so is whitespace next to CDATA (`<a> <![CDATA[x]]></a>`): both are part of the value.
+            if !text.trim().is_empty() || (open_line && (after.starts_with("</") || after.starts_with("<![CDATA["))) {
                 if open.is_empty() {
                     return None;
                 }
@@ -209,7 +210,7 @@ fn indent_xml(xml: &str) -> Option<String> {
 }
 
 /// Whether the start tag `tag` (`<name …>` or `<name …/>`) is a name followed by
-/// whitespace-separated `name = "value"` attributes in either quote.
+/// whitespace-separated `name = "value"` attributes in either quote, each name at most once.
 fn start_tag_well_formed(tag: &str) -> bool {
     let Some(body) = tag.strip_prefix('<').and_then(|body| body.strip_suffix('>')) else { return false };
     let body = body.strip_suffix('/').unwrap_or(body);
@@ -219,6 +220,7 @@ fn start_tag_well_formed(tag: &str) -> bool {
         return false;
     }
     let mut rest = &body[name_end..];
+    let mut names = std::collections::HashSet::new();
     loop {
         let trimmed = rest.trim_start();
         if trimmed.is_empty() {
@@ -229,6 +231,9 @@ fn start_tag_well_formed(tag: &str) -> bool {
         }
         let name_end = trimmed.find(|c: char| !is_name(c)).unwrap_or(trimmed.len());
         if name_end == 0 {
+            return false;
+        }
+        if !names.insert(&trimmed[..name_end]) {
             return false;
         }
         let Some(value) = trimmed[name_end..].trim_start().strip_prefix('=').map(str::trim_start) else { return false };

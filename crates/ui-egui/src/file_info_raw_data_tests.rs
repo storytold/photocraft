@@ -122,6 +122,11 @@ fn raw_data_text_is_the_xmpmeta_element_indented_without_the_xpacket_lines() {
     assert_eq!(raw_data_text(&text.replace('\n', "\n \n")), expected);
     let kept = r#"<x:xmpmeta><a b="1 > 0"><p:History><![CDATA[ one < two ]]></p:History><c>x &amp; y</c><d/></a></x:xmpmeta>"#;
     assert_eq!(raw_data_text(r#"<a><v xml:space="preserve"> </v></a>"#), "<a>\n   <v xml:space=\"preserve\"> </v>\n</a>", "a value of only whitespace is kept");
+    assert_eq!(
+        raw_data_text("<a><xmp:Label> <![CDATA[ ]]></xmp:Label><b><![CDATA[x]]> </b></a>"),
+        "<a>\n   <xmp:Label> <![CDATA[ ]]></xmp:Label>\n   <b><![CDATA[x]]> </b>\n</a>",
+        "whitespace next to CDATA is part of the value"
+    );
     let deep = format!("{}{}", "<a>".repeat(20_000), "</a>".repeat(20_000));
     assert_eq!(raw_data_text(&deep), deep, "nesting past the indent budget is shown as it is");
     assert_eq!(
@@ -141,6 +146,8 @@ fn a_malformed_packet_is_shown_as_it_is() {
         "</a>",
         "<a><b v=unquoted/></a>",
         "<a b=\"1\"c=\"2\"/>",
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><a k="1" k="2"/></x:xmpmeta>"#,
+        "<a k='1' j=\"2\" k = \"3\"></a>",
         "text outside <a/>",
         "<a b=\"unterminated",
         "<!-- open",
