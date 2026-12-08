@@ -269,3 +269,37 @@ fn an_agent_sets_the_method_by_its_id() {
     let method = sent(&h, id)["method"].as_str().unwrap().to_owned();
     assert!(method == "stack" || method == "panorama", "{method}");
 }
+
+/// A Stack Images saved by the generic dialog before #14207 (under `method`, with no `__method`) still reopens on
+/// Stack Images (CodeRabbit on #22025).
+#[test]
+fn the_method_saved_by_the_generic_dialog_reopens() {
+    use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue};
+    use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+    let mut h = harness();
+    let old = DialogFields::from_pairs([("method", FieldValue::Text("stack".into())), ("seamlessTones", FieldValue::Bool(true))]);
+    set_saved_value::<Option<DialogFields>>(&h.ctx, &SaveKey::named(crate::dialogs::params::memory_scope(COMMAND)), Some(old));
+    let id = open(&mut h);
+    assert!(checked(&h, Role::RadioButton, "Stack Images"), "reopens with the old dialog's Stack Images");
+    assert_eq!(sent(&h, id)["method"], json!("stack"));
+}
+
+/// An agent's method set and OK in one go, with no frame between, is the method the dialog reopens with (CodeRabbit on
+/// #22025); a method that is not one of the two is refused.
+#[test]
+fn an_agents_method_is_remembered_without_a_frame_before_ok() {
+    let (mut h, id) = dialog();
+    set(h.state_mut(), id, "method", json!("stack")).unwrap();
+    assert_eq!(sent(&h, id)["method"], json!("stack"));
+    let before = history(&h);
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    h.run_steps(3);
+    assert_eq!(history(&h), before + 1, "OK runs Auto-Blend Layers");
+    // Back to the two selected layers, so the command can open again.
+    h.state_mut().run("history.undo", json!({})).unwrap();
+    h.run_steps(2);
+    let id = open(&mut h);
+    assert!(checked(&h, Role::RadioButton, "Stack Images"), "reopens with the agent's Stack Images");
+    assert!(set(h.state_mut(), id, "method", json!("sideways")).is_err(), "an unknown method is refused");
+    assert_eq!(sent(&h, id)["method"], json!("stack"));
+}

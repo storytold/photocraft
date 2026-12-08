@@ -54,10 +54,19 @@ pub fn method(fields: &DialogFields) -> &'static str {
     own.or_else(|| fields.text(LAST).and_then(known)).unwrap_or("panorama")
 }
 
-/// The method the dialog remembers from its last OK, when it has one.
+/// The method the dialog remembers from its last OK, when it has one: under `__method`, else under `method`, where
+/// the generic dialog before #14207 saved it.
 fn remembered(app: &PhotocraftApp) -> Option<&'static str> {
     let saved = saved_value::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(COMMAND)))?;
-    saved.text(LAST).and_then(known)
+    saved.text(LAST).and_then(known).or_else(|| saved.text(METHOD).and_then(known))
+}
+
+/// An agent's `ui.dialog.set` of the method: one of the two ids, written to both keys so an OK before the next frame
+/// remembers it too.
+fn set_method(fields: &mut DialogFields, _key: &str, value: Value) -> Result<(), String> {
+    let id = value.as_str().and_then(known).ok_or_else(|| format!("method must be one of panorama, stack, not {value}"))?;
+    settle(fields, id);
+    Ok(())
 }
 
 /// Keeps both keys holding the method `id` as text.
@@ -75,7 +84,7 @@ pub(crate) fn rows() -> Vec<Param> {
     vec![
         // The remembered method: never shown, never sent.
         Param::new(LAST, tl!("Blend Method"), ParamKind::radio(options, Some("panorama".into()))).visible_when("__hidden", true),
-        Param::custom(METHOD, tl!("Blend Method"), |ui, fields, _| method_group(ui, fields)).full_width(),
+        Param::custom(METHOD, tl!("Blend Method"), |ui, fields, _| method_group(ui, fields)).full_width().on_set(set_method),
         Param::new(SEAMLESS, tl!("Seamless Tones and Colors"), ParamKind::bool(true)),
         Param::new(FILL, tl!("Content-Aware Fill Transparent Areas"), ParamKind::bool(false)),
     ]
