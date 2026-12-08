@@ -85,3 +85,36 @@ fn a_report_with_no_time_passed_does_not_move_a_timed_brush() {
     assert!(before > 0.0 && before < 90.0, "the timed move lags: {before}");
     assert_eq!(after, before, "no time passed, so the brush stays");
 }
+
+/// #21276: the canvas rings the brush end with the string's reach from the press on, so the string
+/// is there to see while it is still slack and nothing but the press dab is painted.
+#[test]
+fn the_pulled_string_rings_the_brush_end_from_the_press_on() {
+    let cfg = Smoothing { amount: 0.5, pulled_string: true, ..Default::default() };
+    let mut s = Smoother::new(&cfg, 1.0);
+    let mut out = Vec::new();
+    assert_eq!(s.pulled_string(), None, "no ring before the press");
+    let pts = drag();
+    s.push(pts[0], &mut out);
+    let (press, reach) = s.pulled_string().expect("ringed at the press");
+    // A slack string: the pointer moves within reach, the brush end and the ring stay.
+    s.push(pts[4], &mut out);
+    assert!(pts[4].x - pts[0].x < reach);
+    assert_eq!(s.pulled_string(), Some((press, reach)));
+    // Pulled taut, the ring follows the brush end.
+    for p in &pts[5..] {
+        s.push(*p, &mut out);
+    }
+    let (end, _) = s.pulled_string().unwrap();
+    assert!(end[0] > press[0]);
+    // Zoomed out, the same screen reach covers more of the document.
+    let mut far = Smoother::new(&cfg, 0.5);
+    far.push(pts[0], &mut out);
+    assert!(far.pulled_string().unwrap().1 > reach);
+    // Exponential smoothing, or none, has no string to ring.
+    for cfg in [Smoothing { amount: 0.5, ..Default::default() }, Smoothing { amount: 0.0, pulled_string: true, ..Default::default() }] {
+        let mut s = Smoother::new(&cfg, 1.0);
+        s.push(pts[0], &mut out);
+        assert_eq!(s.pulled_string(), None, "{cfg:?}");
+    }
+}
