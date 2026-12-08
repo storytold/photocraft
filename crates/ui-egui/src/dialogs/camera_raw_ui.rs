@@ -15,11 +15,12 @@
 //! and `{"ui":{"loadSettings":true}}` run Save Settings… / Load Settings… (Camera Raw `.xmp` settings files, see
 //! [`photocraft_io::camera_raw_xmp`]) through the file dialog.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use craft::behavior::PixelSize;
+use craft::host::queue::Cancel;
 use craft::imaging::raw::Demosaic as FrameworkDemosaic;
 use craft::imaging::scopes::ClippingMask;
 use craft::imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopResult, RawDevelopSource, RawDevelopWorkspace, RawFinish, RawPreviewRequest};
@@ -57,7 +58,7 @@ pub use open::{
     without_develop_note,
 };
 use open::{Target, non_defaults};
-use proxy::{ProxyBase, ProxyJob};
+use proxy::{ProxyBase, ProxyJob, Retoned};
 pub use sidecar::sidecar_path;
 
 const PROXY_SIDE: usize = 900;
@@ -73,6 +74,9 @@ pub(crate) type Hosted = HostedWorkspace<RawDevelopWorkspace>;
 pub(crate) struct Developed {
     /// The request's revision.
     pub(crate) revision: u64,
+    /// The develop that first asked for these settings: later requests with them (a pan or a zoom)
+    /// reuse this frame.
+    generation: u64,
     /// The settings it developed.
     pub(crate) settings: CameraRaw,
     /// The developed proxy (straight RGBA).
@@ -85,8 +89,9 @@ pub(crate) struct Developed {
     pub(crate) histogram_ms: f64,
     /// Where the develop ran: "gpu" or "cpu".
     pub(crate) backend: &'static str,
-    /// The scope's counts and clipping mask over the developed pixels.
-    pub(crate) scope: crate::dialogs::camera_raw_scope_ui::ScopeData,
+    /// The scope's counts and clipping mask over the developed pixels: made by the job while a scope
+    /// shows, else on the first ask ([`PcRawSource::scope_data`]).
+    pub(crate) scope: OnceLock<crate::dialogs::camera_raw_scope_ui::ScopeData>,
 }
 
 /// Counts the develop jobs that are queued or running; a job that is dropped unrun counts down too.
@@ -133,14 +138,18 @@ impl RasterSource for AfterRaster {
 
     fn damage(&self, since: Revision) -> Option<PixelRect> {
         // The refinement replaces whole regions without a damage record.
-        if self.detail().ready { None } else { RasterSource::damage(&*self.picture, since) }
+        if self.detail().shown().is_some() { None } else { RasterSource::damage(&*self.picture, since) }
     }
 
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
-        if self.detail().read(region, factor, &self.display, out) {
+        let detail = self.detail();
+        let document = detail.to_document(region);
+        if detail.read(document, factor, &self.display, out) {
             return;
         }
+        // The proxy, with the parts refined so far over it.
         RasterSource::read(&*self.picture, region, factor, out);
+        detail.overlay(document, factor, &self.display, out);
     }
 }
 
@@ -197,6 +206,19 @@ pub(crate) struct PcRawSource {
     running: Arc<AtomicUsize>,
     /// Develops started so far: the order of the results.
     issued: AtomicU64,
+    /// The settings of the last request, and the order of the develop that first asked for them (the
+    /// generation): a request with the same settings (a pan or a zoom) develops nothing new.
+    asked: Mutex<Option<CameraRaw>>,
+    generation: Arc<AtomicU64>,
+    /// The generation a job develops now, so a request with the same settings waits for it.
+    developing: Arc<Mutex<Option<u64>>>,
+    /// The open-time dialog's re-toned proxy, kept across jobs.
+    retoned: Arc<Mutex<Option<Retoned>>>,
+    /// Whether the workspace asked for the scope since the last request: the next job then counts it.
+    scope_asked: AtomicBool,
+    /// Proxy develops run so far, for the tests.
+    #[cfg(test)]
+    pub(crate) proxy_develops: Arc<AtomicU64>,
     /// Tests can hold one real job after its cancellation check, before the revision guard.
     #[cfg(test)]
     before_preview_publish: Mutex<Option<BeforePreviewPublish>>,
@@ -246,6 +268,13 @@ impl PcRawSource {
             developed: Arc::default(),
             running: Arc::default(),
             issued: AtomicU64::new(0),
+            asked: Mutex::new(None),
+            generation: Arc::default(),
+            developing: Arc::default(),
+            retoned: Arc::default(),
+            scope_asked: AtomicBool::new(false),
+            #[cfg(test)]
+            proxy_develops: Arc::default(),
             #[cfg(test)]
             before_preview_publish: Mutex::new(None),
             block: block as u32,
@@ -257,6 +286,8 @@ impl PcRawSource {
     pub(crate) fn set_raw_curve(&self, curve: Option<Arc<Vec<[f32; 2]>>>) {
         self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).raw_curve = curve.clone();
         *self.raw_curve.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = curve;
+        // The same settings develop differently now.
+        *self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// The last develop's result, once one has landed.
@@ -283,11 +314,27 @@ impl PcRawSource {
             float: self.float,
             size: (self.pw, self.ph),
             full_w: self.full_w,
-            display: self.display.clone(),
             gpu: self.gpu.clone(),
             source_key: self.source_key,
             inputs: self.inputs,
+            retoned: self.retoned.clone(),
         }
+    }
+
+    /// The scope's counts of `developed`, made now when its job did not (no scope showed then).
+    pub(crate) fn scope_data<'a>(&self, developed: &'a Developed) -> &'a scope_ui::ScopeData {
+        developed.scope.get_or_init(|| {
+            scope_ui::ScopeData::new(scope_ui::ScopeInputs {
+                revision: developed.revision,
+                size: [self.pw, self.ph],
+                proxy: &self.proxy,
+                developed: &developed.processed,
+                selection: self.selection.as_deref().map(Vec::as_slice),
+                before_histogram: &self.before_histogram,
+                after_histogram: &developed.after_histogram,
+                scope_transform: &self.scope_transform,
+            })
+        })
     }
 
     /// One develop of the proxy with `settings`.
@@ -302,6 +349,141 @@ impl PcRawSource {
 }
 
 impl PcRawSource {
+    /// The work of the develop job for `request`, which the job runs with its cancellation.
+    pub(crate) fn preview(&self, request: &RawPreviewRequest) -> impl FnOnce(&Cancel) -> Result<PreviewDone, String> + Send + 'static {
+        // The request's revision only counts source changes; the develops of one source are told apart by this order, so
+        // an older job that finishes after a newer one does not replace its result, and the refinement follows the
+        // settings.
+        let order = self.issued.fetch_add(1, Ordering::Relaxed) + 1;
+        // The workspace asks for every pan and zoom too; only new settings start a new generation.
+        let generation = {
+            let mut asked = self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if asked.as_ref() != Some(&request.settings) {
+                *asked = Some(request.settings.clone());
+                self.generation.store(order, Ordering::Relaxed);
+            }
+            self.generation.load(Ordering::Relaxed)
+        };
+        {
+            let mut detail = self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.needs_detail(request) {
+                let visible = detail.to_document(request.visible);
+                detail.want(&self.ctx, order, &request.settings, &self.inputs, visible);
+            } else {
+                detail.unwant();
+            }
+        }
+        let wants_scope = self.scope_asked.swap(false, Ordering::Relaxed);
+        let job = self.proxy_job(&request.settings);
+        let settings = request.settings.clone();
+        let picture = self.after.picture.clone();
+        let developed = self.developed.clone();
+        let generations = self.generation.clone();
+        let developing = self.developing.clone();
+        let proxy = self.proxy.clone();
+        let selection = self.selection.clone();
+        let scope_transform = self.scope_transform.clone();
+        let before_histogram = self.before_histogram.clone();
+        let display = self.display.clone();
+        let (pw, ph) = (self.pw, self.ph);
+        let block = self.block;
+        #[cfg(test)]
+        let proxy_develops = self.proxy_develops.clone();
+        #[cfg(test)]
+        let before_preview_publish = self.before_preview_publish.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let running = Running::start(&self.running);
+        move |cancel: &Cancel| {
+            let _running = running;
+            let done = |developed: &Developed| {
+                let label = if developed.backend == "gpu" { "GPU" } else { "CPU" };
+                PreviewDone::new(Duration::from_secs_f64(developed.render_ms.max(0.0) / 1000.0)).backend(label)
+            };
+            // The frame of these settings is shown, or a job develops it now: a pan or a zoom develops nothing.
+            loop {
+                if let Some(shown) = developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().filter(|d| d.generation == generation) {
+                    return Ok(done(shown));
+                }
+                let mut now = developing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                // The web runs one job at a time: nothing to wait for there.
+                if *now != Some(generation) || cfg!(target_arch = "wasm32") {
+                    *now = Some(generation);
+                    break;
+                }
+                drop(now);
+                if cancel.is_cancelled() || generations.load(Ordering::Relaxed) != generation {
+                    return Err("RAW Develop preview cancelled".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            /// Clears the develop in progress when the job ends, however it ends.
+            struct Developing(Arc<Mutex<Option<u64>>>, u64);
+            impl Drop for Developing {
+                fn drop(&mut self) {
+                    let mut now = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if *now == Some(self.1) {
+                        *now = None;
+                    }
+                }
+            }
+            let _developing = Developing(developing, generation);
+            #[cfg(test)]
+            proxy_develops.fetch_add(1, Ordering::Relaxed);
+            let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run())).map_err(|_| "RAW Develop preview failed".to_string())?;
+            // A pan or a zoom cancels the job, but its settings are still the ones to show; newer settings replace it.
+            if cancel.is_cancelled() && generations.load(Ordering::Relaxed) != generation {
+                return Err("RAW Develop preview cancelled".to_string());
+            }
+            let label = if frame.backend == "gpu" { "GPU" } else { "CPU" };
+            let superseded = |slot: &Option<Arc<Developed>>| slot.as_ref().is_some_and(|current| current.revision > order);
+            // A newer develop is shown already: this frame is neither counted nor converted.
+            if superseded(&developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
+                return Ok(PreviewDone::new(Duration::from_secs_f64(frame.ms.max(0.0) / 1000.0)).backend(label));
+            }
+            let histogram_start = crate::gpu_canvas::now_ms();
+            let after_histogram = RgbHistogram::from_rgba(&frame.px);
+            let histogram_ms = crate::gpu_canvas::now_ms() - histogram_start;
+            let image = proxy::display_pixels(&frame.px, pw, ph, &display);
+            let scope = OnceLock::new();
+            if wants_scope {
+                let _ = scope.set(scope_ui::ScopeData::new(scope_ui::ScopeInputs {
+                    revision: order,
+                    size: [pw, ph],
+                    proxy: &proxy,
+                    developed: &frame.px,
+                    selection: selection.as_deref().map(Vec::as_slice),
+                    before_histogram: &before_histogram,
+                    after_histogram: &after_histogram,
+                    scope_transform: &scope_transform,
+                }));
+            }
+            let render_ms = frame.ms + (crate::gpu_canvas::now_ms() - histogram_start);
+            let result = Developed {
+                revision: order,
+                generation,
+                settings,
+                processed: frame.px,
+                after_histogram,
+                render_ms,
+                develop_ms: frame.develop_ms,
+                histogram_ms,
+                backend: frame.backend,
+                scope,
+            };
+            #[cfg(test)]
+            if let Some(before_publish) = before_preview_publish {
+                before_publish(order, &result.settings);
+            }
+            let timing = done(&result);
+            // A job for older settings that finishes after a newer one must not replace its result.
+            let mut slot = developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !superseded(&slot) {
+                picture.replace(image, block);
+                *slot = Some(Arc::new(result));
+            }
+            Ok(timing)
+        }
+    }
+
     /// `at`, a point in the previewed area's pixels (the workspace's image pixels: its hover and sampler points), as
     /// fractions of that area, which the proxy pictures cover.
     fn fraction(&self, at: [f64; 2]) -> [f64; 2] {
@@ -319,72 +501,8 @@ impl RawDevelopSource for PcRawSource {
     }
 
     fn develop(&self, request: &RawPreviewRequest) -> Job<PreviewDone, String> {
-        // The request's revision only counts source changes; the develops of one source are told apart by this order, so
-        // an older job that finishes after a newer one does not replace its result, and the refinement follows the
-        // settings.
-        let order = self.issued.fetch_add(1, Ordering::Relaxed) + 1;
-        {
-            let mut detail = self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if self.needs_detail(request) {
-                detail.want(&self.ctx, order, &request.settings, &self.inputs);
-            } else {
-                detail.unwant();
-            }
-        }
-        let job = self.proxy_job(&request.settings);
-        let settings = request.settings.clone();
-        let picture = self.after.picture.clone();
-        let developed = self.developed.clone();
-        let proxy = self.proxy.clone();
-        let selection = self.selection.clone();
-        let scope_transform = self.scope_transform.clone();
-        let before_histogram = self.before_histogram.clone();
-        let (pw, ph) = (self.pw, self.ph);
-        let block = self.block;
-        #[cfg(test)]
-        let before_preview_publish = self.before_preview_publish.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        let running = Running::start(&self.running);
-        Job::new(move |_progress, cancel| {
-            let _running = running;
-            let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run())).map_err(|_| "RAW Develop preview failed".to_string())?;
-            if cancel.is_cancelled() {
-                return Err("RAW Develop preview cancelled".to_string());
-            }
-            let scope = crate::dialogs::camera_raw_scope_ui::ScopeData::new(crate::dialogs::camera_raw_scope_ui::ScopeInputs {
-                revision: order,
-                size: [pw, ph],
-                proxy: &proxy,
-                developed: &frame.px,
-                selection: selection.as_deref().map(Vec::as_slice),
-                before_histogram: &before_histogram,
-                after_histogram: &frame.histogram,
-                scope_transform: &scope_transform,
-            });
-            let timing = Duration::from_secs_f64(frame.ms.max(0.0) / 1000.0);
-            let label = if frame.backend == "gpu" { "GPU" } else { "CPU" };
-            let result = Developed {
-                revision: order,
-                settings,
-                processed: frame.px,
-                after_histogram: frame.histogram,
-                render_ms: frame.ms,
-                develop_ms: frame.develop_ms,
-                histogram_ms: frame.histogram_ms,
-                backend: frame.backend,
-                scope,
-            };
-            #[cfg(test)]
-            if let Some(before_publish) = before_preview_publish {
-                before_publish(order, &result.settings);
-            }
-            // A job for older settings that finishes after a newer one must not replace its result.
-            let mut slot = developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if slot.as_ref().is_none_or(|current| current.revision <= result.revision) {
-                picture.replace(frame.image, block);
-                *slot = Some(Arc::new(result));
-            }
-            Ok(PreviewDone::new(timing).backend(label))
-        })
+        let preview = self.preview(request);
+        Job::new(move |_progress, cancel| preview(cancel))
     }
 
     fn auto(&self, settings: &CameraRaw) -> CameraRaw {
@@ -394,6 +512,7 @@ impl RawDevelopSource for PcRawSource {
     }
 
     fn scope(&self, before: bool, region: bool, at: Option<[f64; 2]>, show: &mut dyn FnMut(Option<ScopeFrame<'_>>)) {
+        self.scope_asked.store(true, Ordering::Relaxed);
         let Some(developed) = self.developed() else {
             show(None);
             return;
@@ -402,11 +521,12 @@ impl RawDevelopSource for PcRawSource {
         let hover = at
             .and_then(|at| scope_ui::pixel_at(self.fraction(at), [self.pw, self.ph], pixels, |_| None))
             .and_then(|pixel| scope_ui::hover_target(pixel, &self.scope_transform));
-        developed.scope.show(before, region, hover, show);
+        self.scope_data(&developed).show(before, region, hover, show);
     }
 
     fn clipping(&self) -> Option<(Arc<ClippingMask>, Revision)> {
-        self.developed().map(|developed| developed.scope.clipping())
+        self.scope_asked.store(true, Ordering::Relaxed);
+        self.developed().map(|developed| self.scope_data(&developed).clipping())
     }
 
     fn sample(&self, at: [f64; 2], before: bool, lab: bool) -> Option<ScopeReadout> {
@@ -539,7 +659,7 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Value {
     });
     drop(detail);
     // The vectorscope's counts for the Before/region pair; the workspace's own fields carry the pointer readout and the samplers' readouts.
-    result["vectorscope"] = developed.as_ref().map_or(Value::Null, |d| scope_ui::vectorscope_reply(&d.scope, before, region));
+    result["vectorscope"] = developed.as_ref().map_or(Value::Null, |d| scope_ui::vectorscope_reply(source.scope_data(d), before, region));
     if let (Value::Object(out), Value::Object(own)) = (&mut result, fields) {
         for (key, value) in own {
             out.entry(key).or_insert(value);
@@ -681,3 +801,9 @@ mod tests;
 
 #[cfg(test)]
 mod identity_tests;
+
+#[cfg(test)]
+mod visible_part_tests;
+
+#[cfg(test)]
+mod retone_cache_tests;

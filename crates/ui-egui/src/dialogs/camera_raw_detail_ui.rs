@@ -1,7 +1,12 @@
 //! Full-resolution refinement of Camera Raw's interactive proxy. Native work is off the
 //! UI thread; only one develop runs at a time, and obsolete results never replace new edits.
-//! The source asks for the develop it wants ([`DetailPreview::want`]); the after picture collects
-//! it each pass ([`DetailPreview::refresh`]) and shows it once it is the wanted one.
+//! The source asks for the develop it wants and the part on screen ([`DetailPreview::want`]); the
+//! after picture collects it each pass ([`DetailPreview::refresh`]) and shows each refined part of
+//! the wanted develop over the proxy as it lands.
+//!
+//! Where the settings allow, only the part on screen is developed (plus [`MARGIN`]), and a part
+//! refined for the same settings stays and is not developed again after a pan. Settings with a
+//! stage that reads the whole frame ([`frame_bound`]) develop the whole area, as before.
 use craft::imaging::raw::RawDevelopSettings as CameraRaw;
 use craft::imaging::scopes::ClippingMask;
 #[cfg(test)]
@@ -13,7 +18,7 @@ use photocraft_geom::Rect as PixelRect;
 use photocraft_raster::Surface;
 use std::sync::mpsc::TryRecvError;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
     mpsc::Receiver,
 };
@@ -25,7 +30,49 @@ pub(crate) enum Coverage {
     None,
 }
 
-type DetailResult = Result<(u64, Surface), String>;
+/// A finished develop: its order and the part it refined.
+type DetailResult = Result<(u64, Tile), String>;
+
+/// Document pixels developed around the part on screen and dropped after: more than the reach of the
+/// Detail stage's filters (noise reduction, then sharpening and its mask: about 40 pixels at their
+/// strongest), so the pixels kept are the whole develop's.
+pub(crate) const MARGIN: i32 = 64;
+
+/// Refined parts kept for one develop; the oldest goes first.
+const MAX_TILES: usize = 8;
+
+/// The largest area one refinement develops: the engine's pipeline needs several float copies of it.
+const MAX_DEVELOP_PIXELS: u64 = 64_000_000;
+
+/// Whether `p` has a stage whose result at a pixel depends on the whole frame, so a part developed on
+/// its own would differ from the whole develop: Dehaze (the haze measured over the frame), Shadows and
+/// Highlights (a pyramid over the frame), Clarity and Texture (radii from the frame's size), Whites and
+/// Blacks (the frame's black and white points), the vignette (centred on the frame) and grain (placed
+/// from the frame's corner).
+pub(crate) fn frame_bound(p: &CameraRaw) -> bool {
+    [p.dehaze, p.shadows, p.highlights, p.clarity, p.texture, p.whites, p.blacks, p.vignette_amount, p.grain_amount].iter().any(|v| *v != 0.0)
+}
+
+/// The raw-stage sliders the open-time dialog applies by re-toning (see [`retone`]).
+fn raw_tone(params: &CameraRaw) -> photocraft_io::raw::Tone {
+    photocraft_io::raw::Tone { shadows: params.shadows, highlights: params.highlights, clarity: params.clarity, texture: params.texture, dehaze: params.dehaze }
+}
+
+/// `params` without the raw-stage sliders, which the re-tone applied.
+fn without_raw_tone(params: &CameraRaw) -> CameraRaw {
+    let mut rest = params.clone();
+    (rest.shadows, rest.highlights, rest.clarity, rest.texture, rest.dehaze) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    rest
+}
+
+/// One refined part: `rect` (document pixels) of `surface` holds the develop.
+struct Tile {
+    rect: PixelRect,
+    surface: Surface,
+}
+
+/// The source re-toned for one raw-stage setting under one camera tone curve, kept for the next develop.
+type Retoned = Option<(photocraft_io::raw::Tone, Arc<Vec<[f32; 2]>>, Surface)>;
 
 /// The develop the source last asked for: its order (the source's develop counter, which changes
 /// with every settings change, unlike the request's revision) and what it runs with.
@@ -39,30 +86,73 @@ struct Wanted {
 pub(crate) struct DetailPreview {
     source: Surface,
     /// The open-time dialog's camera tone curve: Shadows, Highlights, Clarity, Texture and Dehaze
-    /// then act on the raw data, in linear light before it (see [`develop`]).
+    /// then act on the raw data, in linear light before it (see [`retone`]).
     pub(crate) raw_curve: Option<Arc<Vec<[f32; 2]>>>,
     area: PixelRect,
     coverage: Coverage,
-    result: Option<(u64, Surface)>,
-    pending: Option<(u64, Receiver<DetailResult>)>,
+    /// The refined parts of the develop `tiles_order`, oldest first.
+    tiles: Vec<Tile>,
+    tiles_order: u64,
+    /// Counts the parts that landed, so the after picture's revision changes with each.
+    landed: u64,
+    /// The develop running: its order and the part it refines.
+    pending: Option<(u64, PixelRect, Receiver<DetailResult>)>,
     cancel: Arc<AtomicBool>,
     pub(crate) error: Option<String>,
     failed_revision: Option<u64>,
-    /// The clipping mask of `result`'s area, made on first ask and kept with its revision.
+    /// The clipping mask of the refined area, made on first ask and kept with its revision.
     mask: Option<(u64, Arc<ClippingMask>)>,
     /// The develop of the settings in force; kept while the view needs none, so zooming back in
     /// does not develop the same settings again.
     wanted: Option<Wanted>,
+    /// The part on screen (document pixels, within the area).
+    visible: PixelRect,
     /// Whether the view shows more pixels than the proxy has, so the wanted develop is shown.
     active: bool,
-    /// Whether `result` is the wanted develop, so the after picture shows it.
+    /// Whether the refined parts of the wanted develop cover the part on screen.
     pub(crate) ready: bool,
+    /// The open-time re-tone of the whole area, kept while the raw-stage sliders stay.
+    retoned: Arc<Mutex<Retoned>>,
 }
 
 impl Drop for DetailPreview {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
+}
+
+/// `rect` without the parts `tiles` cover: the bounding box of what is left, empty when they cover it.
+fn uncovered(rect: PixelRect, tiles: &[Tile]) -> PixelRect {
+    let mut left = vec![rect];
+    for t in tiles.iter().map(|t| t.rect) {
+        left = left
+            .into_iter()
+            .flat_map(|r| {
+                let i = r.intersect(&t);
+                if i.is_empty() {
+                    return vec![r];
+                }
+                // What lies above, below, left and right of the covered part.
+                [
+                    PixelRect::new(r.x0, r.y0, r.x1, i.y0),
+                    PixelRect::new(r.x0, i.y1, r.x1, r.y1),
+                    PixelRect::new(r.x0, i.y0, i.x0, i.y1),
+                    PixelRect::new(i.x1, i.y0, r.x1, i.y1),
+                ]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect()
+            })
+            .collect();
+    }
+    left.iter().fold(PixelRect::EMPTY, |acc, r| acc.union(r))
+}
+
+/// The part of a develop of `rect` whose pixels equal the whole develop's: `rect` less [`MARGIN`] on
+/// each side that lies inside the area (at the area's edge the develop meets the same edge).
+fn kept(rect: PixelRect, area: PixelRect) -> PixelRect {
+    let inset = |side: i32, edge: i32, d: i32| if side == edge { side } else { side + d };
+    PixelRect::new(inset(rect.x0, area.x0, MARGIN), inset(rect.y0, area.y0, MARGIN), inset(rect.x1, area.x1, -MARGIN), inset(rect.y1, area.y1, -MARGIN))
 }
 
 impl DetailPreview {
@@ -72,15 +162,19 @@ impl DetailPreview {
             raw_curve: None,
             area,
             coverage,
-            result: None,
+            tiles: Vec::new(),
+            tiles_order: 0,
+            landed: 0,
             pending: None,
             cancel: Arc::new(AtomicBool::new(false)),
             error: None,
             failed_revision: None,
             mask: None,
             wanted: None,
+            visible: area,
             active: false,
             ready: false,
+            retoned: Arc::default(),
         }
     }
 
@@ -88,13 +182,20 @@ impl DetailPreview {
         self.pending.is_some()
     }
 
-    /// Asks for the develop `order` of `params`: it starts once the running one is done, and the
-    /// after picture shows it once it lands. The same settings keep the develop already wanted: the
-    /// workspace asks again for every pan and zoom, and the refinement covers the whole area.
-    pub(crate) fn want(&mut self, ctx: &Context, order: u64, params: &CameraRaw, inputs: &DevelopInputs) {
+    /// `rect` in the previewed area's pixels (the workspace's, from 0) as document pixels.
+    pub(crate) fn to_document(&self, rect: RasterRect) -> PixelRect {
+        PixelRect::new(rect.x0, rect.y0, rect.x1, rect.y1).translate(self.area.x0, self.area.y0)
+    }
+
+    /// Asks for the develop `order` of `params` with `visible` (document pixels) on screen: what is not
+    /// refined yet starts once the running develop is done, and the after picture shows each part once
+    /// it lands. The same settings keep the develop already wanted and its refined parts: the workspace
+    /// asks again for every pan and zoom.
+    pub(crate) fn want(&mut self, ctx: &Context, order: u64, params: &CameraRaw, inputs: &DevelopInputs, visible: PixelRect) {
         if !self.wanted.as_ref().is_some_and(|w| w.params == *params && w.inputs == *inputs) {
             self.wanted = Some(Wanted { order, params: params.clone(), inputs: *inputs, ctx: ctx.clone() });
         }
+        self.visible = visible.intersect(&self.area);
         self.active = true;
         self.refresh();
     }
@@ -105,30 +206,45 @@ impl DetailPreview {
         self.ready = false;
     }
 
-    /// The order of the develop `result` holds, for the after picture's revision.
-    pub(crate) fn shown(&self) -> Option<u64> {
-        self.result.as_ref().filter(|_| self.ready).map(|(order, _)| *order)
+    /// The refined parts the after picture shows: the wanted develop's, while the view needs them.
+    fn shown_tiles(&self) -> &[Tile] {
+        let current = self.active && self.wanted.as_ref().is_some_and(|w| w.order == self.tiles_order);
+        if current { &self.tiles } else { &[] }
     }
 
-    /// Collects a finished develop, starts the wanted one when none runs and it is not there yet,
-    /// and says whether the result is the wanted develop.
+    /// What the after picture shows of the refinement (the develop's order and how many parts had
+    /// landed), for its revision; `None` while it shows none.
+    pub(crate) fn shown(&self) -> Option<(u64, u64)> {
+        (!self.shown_tiles().is_empty()).then_some((self.tiles_order, self.landed))
+    }
+
+    /// Collects a finished develop, starts the develop of what is on screen and not refined yet when
+    /// none runs, and says whether the part on screen is refined.
     pub(crate) fn refresh(&mut self) {
         self.poll();
-        let wanted = self.wanted.as_ref().map(|w| w.order);
-        self.ready = self.active && wanted.is_some() && self.result.as_ref().map(|(order, _)| *order) == wanted;
+        let missing = uncovered(self.visible, self.shown_tiles());
+        self.ready = self.active && missing.is_empty();
         if !self.active || self.ready || self.pending.is_some() {
             return;
         }
         if let Some(Wanted { order, params, inputs, ctx }) = self.wanted.take() {
-            self.request(&ctx, order, &params, &inputs);
+            let rect = self.develop_rect(&params, missing);
+            self.request(&ctx, order, &params, &inputs, rect);
             self.wanted = Some(Wanted { order, params, inputs, ctx });
         }
+    }
+
+    /// The area a develop of `params` refines to cover `missing`: `missing` with [`MARGIN`] around it,
+    /// or the whole area when a stage reads the whole frame.
+    fn develop_rect(&self, params: &CameraRaw, missing: PixelRect) -> PixelRect {
+        let rest = if self.raw_curve.is_some() { without_raw_tone(params) } else { params.clone() };
+        if frame_bound(&rest) { self.area } else { missing.inflate(MARGIN).intersect(&self.area) }
     }
 
     /// Takes a finished develop off the worker: kept when it is the wanted one, dropped when the
     /// settings moved on while it ran. A failure of the wanted develop is reported and not retried.
     fn poll(&mut self) {
-        let Some((requested, rx)) = &self.pending else { return };
+        let Some((requested, _, rx)) = &self.pending else { return };
         let requested = *requested;
         let result = match rx.try_recv() {
             Ok(result) => result,
@@ -138,8 +254,16 @@ impl DetailPreview {
         self.pending = None;
         let wanted = self.wanted.as_ref().map(|w| w.order);
         match result {
-            Ok((order, surface)) if Some(order) == wanted => {
-                self.result = Some((order, surface));
+            Ok((order, tile)) if Some(order) == wanted => {
+                if self.tiles_order != order {
+                    self.tiles.clear();
+                    self.tiles_order = order;
+                }
+                self.tiles.push(tile);
+                if self.tiles.len() > MAX_TILES {
+                    self.tiles.remove(0);
+                }
+                self.landed += 1;
                 self.mask = None;
                 self.error = None;
             }
@@ -153,24 +277,25 @@ impl DetailPreview {
         }
     }
 
-    /// Starts the full-resolution develop of `revision` unless one runs, one is ready or it failed.
-    /// `inputs` carry the seed and encoding gamma; the refinement runs at pixel scale 1.
-    pub(crate) fn request(&mut self, ctx: &Context, revision: u64, params: &CameraRaw, inputs: &DevelopInputs) {
-        if self.pending.is_some() || self.result.as_ref().is_some_and(|(r, _)| *r == revision) || self.failed_revision == Some(revision) {
+    /// Starts the full-resolution develop of `rect` (document pixels, within the area) for `revision`
+    /// unless one runs or that revision failed. `inputs` carry the seed and encoding gamma; the
+    /// refinement runs at pixel scale 1.
+    pub(crate) fn request(&mut self, ctx: &Context, revision: u64, params: &CameraRaw, inputs: &DevelopInputs, rect: PixelRect) {
+        if self.pending.is_some() || self.failed_revision == Some(revision) || rect.is_empty() {
             return;
         }
-        self.result = None;
         self.mask = None;
         self.error = None;
         // The engine's full-image pipeline needs multiple temporary float buffers. Never start
         // an unbounded allocation just because a huge sparse document was zoomed into.
-        if self.area.width() as u64 * self.area.height() as u64 > 64_000_000 {
+        if u64::from(rect.width()) * u64::from(rect.height()) > MAX_DEVELOP_PIXELS {
             self.error = Some("Full-resolution RAW Develop preview is limited to 64 megapixels; the proxy remains available".into());
             self.failed_revision = Some(revision);
             return;
         }
         let source = self.source.clone();
         let raw_curve = self.raw_curve.clone();
+        let retoned = self.retoned.clone();
         let area = self.area;
         let coverage = self.coverage.clone();
         let params = params.clone();
@@ -183,9 +308,11 @@ impl DetailPreview {
                 return;
             }
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                develop(&source, raw_curve.as_deref().map(Vec::as_slice), area, &params, &inputs, &coverage)
+                let base = retone(&source, raw_curve.as_ref(), area, &params, &retoned);
+                let params = if raw_curve.is_some() { without_raw_tone(&params) } else { params.clone() };
+                Tile { rect: kept(rect, area), surface: develop(&source, base.as_ref(), rect, &params, &inputs, &coverage) }
             }))
-            .map(|surface| (revision, surface))
+            .map(|tile| (revision, tile))
             .map_err(|_| "RAW Develop detail preview failed; the proxy remains available".into());
             if !cancel.load(Ordering::Relaxed) {
                 let _ = tx.send(result);
@@ -201,7 +328,7 @@ impl DetailPreview {
                 let _guard = WORKER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 work();
             }) {
-                Ok(_) => self.pending = Some((revision, rx)),
+                Ok(_) => self.pending = Some((revision, rect, rx)),
                 Err(e) => {
                     self.error = Some(format!("Cannot start RAW Develop preview: {e}"));
                     self.failed_revision = Some(revision);
@@ -219,31 +346,107 @@ impl DetailPreview {
         }
     }
 
+    /// The part the running develop refines, for the tests.
+    #[cfg(test)]
+    pub(crate) fn developing(&self) -> Option<PixelRect> {
+        self.pending.as_ref().map(|(_, rect, _)| *rect)
+    }
+
+    /// The refined parts the after picture shows, for the tests.
+    #[cfg(test)]
+    pub(crate) fn refined(&self) -> Vec<PixelRect> {
+        self.shown_tiles().iter().map(|t| t.rect).collect()
+    }
+
+    /// The area the refinement covers at most (document pixels), for the tests.
+    #[cfg(test)]
+    pub(crate) fn area(&self) -> PixelRect {
+        self.area
+    }
+
+    /// Shows `surface` as the refinement of the whole area for the develop `order`, as a landed develop would.
+    #[cfg(test)]
+    fn show_whole(&mut self, order: u64, surface: Surface) {
+        self.wanted = Some(Wanted { order, params: CameraRaw::default(), inputs: DevelopInputs::default(), ctx: Context::default() });
+        self.tiles = vec![Tile { rect: self.area, surface }];
+        self.tiles_order = order;
+        self.visible = self.area;
+        self.active = true;
+        self.ready = true;
+    }
+
     /// Writes the refined develop of `region` (document pixels) into `out`, one texel per `factor`
     /// pixels each way, as the canvas shows it (sRGBA, premultiplied): each texel the average of its
-    /// block, transparent where the block leaves the refined area. `false` when the refinement is not
-    /// the wanted develop, and the caller then reads the proxy. Only `out`'s texels are converted, so
-    /// a view of the whole image at Fit is served as well as a 1:1 crop.
-    pub(crate) fn read(&self, region: RasterRect, factor: u32, display: &photocraft_engine::display_color::CanvasDisplay, out: &mut ColorImage) -> bool {
-        let Some((_, surface)) = self.result.as_ref().filter(|_| self.ready) else { return false };
+    /// block, transparent where the block leaves the area. `false` when the refined parts of the wanted
+    /// develop don't cover the region, and the caller then reads the proxy and lays [`Self::overlay`]
+    /// over it. Only `out`'s texels are converted, so a view of the whole image at Fit is served as
+    /// well as a 1:1 crop.
+    pub(crate) fn read(&self, region: PixelRect, factor: u32, display: &photocraft_engine::display_color::CanvasDisplay, out: &mut ColorImage) -> bool {
+        let tiles = self.shown_tiles();
+        if tiles.is_empty() {
+            return false;
+        }
+        let f = factor.max(1) as i32;
+        let blocks = PixelRect::new(region.x0, region.y0, region.x0 + out.size[0] as i32 * f, region.y0 + out.size[1] as i32 * f);
+        if !uncovered(blocks.intersect(&self.area), tiles).is_empty() {
+            return false;
+        }
+        out.pixels.fill(Color32::TRANSPARENT);
+        self.overlay(region, factor, display, out);
+        true
+    }
+
+    /// Writes the texels of `out` (as in [`Self::read`]) whose blocks the refined parts of the wanted
+    /// develop cover, and leaves the others as they are: the proxy shows there until its part lands.
+    pub(crate) fn overlay(&self, region: PixelRect, factor: u32, display: &photocraft_engine::display_color::CanvasDisplay, out: &mut ColorImage) {
+        let f = i64::from(factor.max(1));
         let [out_w, out_h] = out.size;
         let area = self.area;
-        let image = display_image(PixelRect::new(0, 0, out_w as i32, out_h as i32), display, |texels, px| {
-            block_averages(surface, area, region, factor, texels, px);
-        });
-        if image.size == out.size {
-            out.pixels = image.pixels;
+        // The texels `0..n` from `origin` whose blocks, clipped to `lo..hi` of the area, lie in
+        // `from..to` of a part: the first and the end of the run.
+        let span = |origin: i32, (from, to): (i32, i32), (lo, hi): (i32, i32), n: usize| {
+            let covered = |t: usize| {
+                let a = (i64::from(origin) + t as i64 * f).max(i64::from(lo));
+                let b = (i64::from(origin) + (t as i64 + 1) * f).min(i64::from(hi));
+                b > a && a >= i64::from(from) && b <= i64::from(to)
+            };
+            let first = (0..n).find(|t| covered(*t))?;
+            Some((first, first + (first..n).take_while(|t| covered(*t)).count()))
+        };
+        let raster = RasterRect::new(region.x0, region.y0, region.x1, region.y1);
+        for tile in self.shown_tiles() {
+            let t = tile.rect;
+            let (Some((tx0, tx1)), Some((ty0, ty1))) =
+                (span(region.x0, (t.x0, t.x1), (area.x0, area.x1), out_w), span(region.y0, (t.y0, t.y1), (area.y0, area.y1), out_h))
+            else {
+                continue;
+            };
+            let texels = PixelRect::new(tx0 as i32, ty0 as i32, tx1 as i32, ty1 as i32);
+            let image = display_image(texels, display, |band, px| block_averages(&tile.surface, area, raster, factor, band, px));
+            let tw = tx1 - tx0;
+            for (y, row) in image.pixels.chunks_exact(tw.max(1)).enumerate() {
+                let start = (ty0 + y) * out_w + tx0;
+                if let Some(dst) = out.pixels.get_mut(start..start + row.len()) {
+                    dst.copy_from_slice(row);
+                }
+            }
         }
-        true
+    }
+
+    /// The refined part that covers the whole area, for the tests' whole-area reads.
+    #[cfg(test)]
+    fn whole(&self) -> Option<&Surface> {
+        self.shown_tiles().iter().find(|t| t.rect.contains_rect(&self.area)).map(|t| &t.surface)
     }
 
     #[cfg(test)]
     /// The clipped channels of every pixel of the refined area, with the revision they were made
-    /// from; `None` while the area is not refined for the current revision. Made once per revision.
+    /// from; `None` while the whole area is not refined for the current revision. Made once per revision.
     pub(crate) fn clipping(&mut self) -> Option<(Arc<ClippingMask>, u64)> {
-        let (revision, surface) = self.result.as_ref().filter(|_| self.ready)?;
+        let surface = self.whole()?.clone();
+        let revision = self.tiles_order;
         if let Some((r, mask)) = &self.mask
-            && r == revision
+            && *r == revision
         {
             return Some((mask.clone(), *r));
         }
@@ -267,7 +470,6 @@ impl DetailPreview {
             }
         }
         let mask = Arc::new(mask);
-        let revision = *revision;
         self.mask = Some((revision, mask.clone()));
         Some((mask, revision))
     }
@@ -279,8 +481,8 @@ impl DetailPreview {
         }
         let source = if before || params.is_identity() {
             &self.source
-        } else if let Some((r, source)) = &self.result
-            && *r == revision
+        } else if self.tiles_order == revision
+            && let Some(source) = self.whole()
         {
             source
         } else {
@@ -292,67 +494,69 @@ impl DetailPreview {
     }
 }
 
-/// The full-size result of `params` over `area`. With a raw file's tone `curve`, the raw-stage
-/// sliders are applied first to the whole area, from the whole frame's maps as Open computes them
-/// ([`photocraft_io::raw::retone`]), then the rest of the pipeline: at 1:1 the preview shows close
-/// to what Open will make. It retones the developed pixels, which already carry the black point,
-/// so it differs from Open only in the deepest shadows, as `retone` documents.
-fn develop(source: &Surface, curve: Option<&[[f32; 2]]>, area: PixelRect, params: &CameraRaw, inputs: &DevelopInputs, coverage: &Coverage) -> Surface {
-    let tone = photocraft_io::raw::Tone {
-        shadows: params.shadows,
-        highlights: params.highlights,
-        clarity: params.clarity,
-        texture: params.texture,
-        dehaze: params.dehaze,
-    };
-    let (retoned, params) = match curve {
-        Some(curve) if !tone.is_neutral() => {
-            let (w, h) = (area.width() as usize, area.height() as usize);
-            let mut px = vec![[0.0f32; 4]; w * h];
-            source.read_rgba_into(area, &mut px);
-            photocraft_io::raw::retone(&mut px, w, h, curve, tone);
-            let fmt = source.format();
-            let n = fmt.channels();
-            // Written back in bands of rows, so only one band-sized buffer lives next to `px`
-            // (a whole-area one is another 4 bytes per channel and pixel). Each band is read from
-            // the source first to keep its stored alpha.
-            let mut out = source.clone();
-            let band = (65_536 / w.max(1)).max(1);
-            let mut data = Vec::new();
-            for (b, rows) in px.chunks(band * w.max(1)).enumerate() {
-                let y0 = area.y0 + (b * band) as i32;
-                let rect = PixelRect::new(area.x0, y0, area.x1, y0 + (rows.len() / w.max(1)) as i32);
-                source.read_region_into(rect, &mut data);
-                for (o, q) in data.chunks_exact_mut(n).zip(rows) {
-                    let alpha = if fmt.alpha { o.get(n - 1).copied() } else { None };
-                    photocraft_raster::from_rgba_into(&fmt, *q, o);
-                    if let (Some(a), Some(last)) = (alpha, o.get_mut(n - 1)) {
-                        *last = a;
-                    }
-                }
-                out.write_region(rect, &data);
+/// The source with a raw file's tone `curve` and the raw-stage sliders of `params` applied to the
+/// whole area, from the whole frame's maps as Open computes them ([`photocraft_io::raw::retone`]);
+/// `None` without a curve or with neutral sliders. Kept in `kept` for the next develop with the same
+/// sliders, so a change of another setting develops only the part on screen. It retones the developed
+/// pixels, which already carry the black point, so it differs from Open only in the deepest shadows,
+/// as `retone` documents.
+fn retone(source: &Surface, curve: Option<&Arc<Vec<[f32; 2]>>>, area: PixelRect, params: &CameraRaw, kept: &Mutex<Retoned>) -> Option<Surface> {
+    let tone = raw_tone(params);
+    let curve = curve.filter(|_| !tone.is_neutral())?;
+    let mut kept = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((t, c, surface)) = kept.as_ref()
+        && *t == tone
+        && Arc::ptr_eq(c, curve)
+    {
+        return Some(surface.clone());
+    }
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    let mut px = vec![[0.0f32; 4]; w * h];
+    source.read_rgba_into(area, &mut px);
+    photocraft_io::raw::retone(&mut px, w, h, curve, tone);
+    let fmt = source.format();
+    let n = fmt.channels();
+    // Written back in bands of rows, so only one band-sized buffer lives next to `px`
+    // (a whole-area one is another 4 bytes per channel and pixel). Each band is read from
+    // the source first to keep its stored alpha.
+    let mut out = source.clone();
+    let band = (65_536 / w.max(1)).max(1);
+    let mut data = Vec::new();
+    for (b, rows) in px.chunks(band * w.max(1)).enumerate() {
+        let y0 = area.y0 + (b * band) as i32;
+        let rect = PixelRect::new(area.x0, y0, area.x1, y0 + (rows.len() / w.max(1)) as i32);
+        source.read_region_into(rect, &mut data);
+        for (o, q) in data.chunks_exact_mut(n).zip(rows) {
+            let alpha = if fmt.alpha { o.get(n - 1).copied() } else { None };
+            photocraft_raster::from_rgba_into(&fmt, *q, o);
+            if let (Some(a), Some(last)) = (alpha, o.get_mut(n - 1)) {
+                *last = a;
             }
-            let mut rest = params.clone();
-            (rest.shadows, rest.highlights, rest.clarity, rest.texture, rest.dehaze) = (0.0, 0.0, 0.0, 0.0, 0.0);
-            (Some(out), rest)
         }
-        _ => (None, params.clone()),
-    };
-    let base = retoned.as_ref().unwrap_or(source);
-    let mut result = photocraft_engine::lens_cmds::camera_raw_surface(base, area, &params, inputs);
+        out.write_region(rect, &data);
+    }
+    *kept = Some((tone, curve.clone(), out.clone()));
+    Some(out)
+}
+
+/// The full-size result of `params` over `rect` of `base` (the source, or its re-tone when the
+/// open-time dialog applied the raw-stage sliders, see [`retone`]): at 1:1 the preview shows close to
+/// what Open will make. The selection or mask `coverage` mixes it with `source`.
+fn develop(source: &Surface, base: Option<&Surface>, rect: PixelRect, params: &CameraRaw, inputs: &DevelopInputs, coverage: &Coverage) -> Surface {
+    let mut result = photocraft_engine::lens_cmds::camera_raw_surface(base.unwrap_or(source), rect, params, inputs);
     if matches!(coverage, Coverage::None) {
         return result;
     }
-    let width = area.width() as usize;
+    let width = rect.width() as usize;
     let channels = source.channels();
     let mut original = Vec::new();
     let mut row = Vec::new();
-    for y in area.y0..area.y1 {
-        let rect = PixelRect::new(area.x0, y, area.x1, y + 1);
-        source.read_region_into(rect, &mut original);
-        result.read_region_into(rect, &mut row);
+    for y in rect.y0..rect.y1 {
+        let line = PixelRect::new(rect.x0, y, rect.x1, y + 1);
+        source.read_region_into(line, &mut original);
+        result.read_region_into(line, &mut row);
         for (x, (out, original)) in row.chunks_exact_mut(channels).zip(original.chunks_exact(channels)).take(width).enumerate() {
-            let x = area.x0 + x as i32;
+            let x = rect.x0 + x as i32;
             let alpha = match coverage {
                 Coverage::Selection(mask) => mask.sample_channel(x, y, 0),
                 Coverage::Mask(mask) => mask.value(x, y),
@@ -363,7 +567,7 @@ fn develop(source: &Surface, curve: Option<&[[f32; 2]]>, area: PixelRect, params
                 *out = *original + (*out - *original) * alpha;
             }
         }
-        result.write_region(rect, &row);
+        result.write_region(line, &row);
     }
     result
 }
@@ -510,7 +714,8 @@ mod tests {
         let curve = [[0.01, 0.01], [0.05, 0.12], [0.3, 0.6], [1.0, 1.0]];
         let mut params = CameraRaw::default();
         (params.shadows, params.exposure) = (80.0, 0.25);
-        let refined = develop(&source, Some(&curve), area, &params, &inputs(), &Coverage::None);
+        let base = retone(&source, Some(&Arc::new(curve.to_vec())), area, &params, &Mutex::new(None));
+        let refined = develop(&source, base.as_ref(), area, &without_raw_tone(&params), &inputs(), &Coverage::None);
         let mut px = vec![[0.0f32; 4]; 96 * 64];
         source.read_rgba_into(area, &mut px);
         let tone = photocraft_io::raw::Tone { shadows: 80.0, ..Default::default() };
@@ -537,32 +742,34 @@ mod tests {
     fn stale_refinements_and_failed_old_revisions_do_not_replace_new_settings() {
         let source = Surface::with_default(PixelFormat::RGBA8, &[0.2, 0.4, 0.6, 1.0]);
         let mut preview = DetailPreview::new(source.clone(), PixelRect::new(0, 0, 16, 16), Coverage::None);
+        let whole = PixelRect::new(0, 0, 16, 16);
+        let tile = |surface: &Surface| Tile { rect: whole, surface: surface.clone() };
         preview.wanted = Some(Wanted { order: 2, params: CameraRaw::default(), inputs: inputs(), ctx: Context::default() });
         preview.active = true;
         let (tx, rx) = std::sync::mpsc::channel();
-        preview.pending = Some((1, rx));
-        tx.send(Ok((1, source.clone()))).unwrap();
+        preview.pending = Some((1, whole, rx));
+        tx.send(Ok((1, tile(&source)))).unwrap();
         preview.poll();
-        assert!(preview.result.is_none());
+        assert!(preview.tiles.is_empty());
         assert!(!preview.pending());
         let (tx, rx) = std::sync::mpsc::channel();
-        preview.pending = Some((1, rx));
+        preview.pending = Some((1, whole, rx));
         tx.send(Err("old failure".into())).unwrap();
         preview.poll();
         assert_eq!(preview.failed_revision, Some(1), "a failure must not suppress the new revision");
         assert!(preview.error.is_none(), "an old failure is not the wanted develop's");
         let (tx, rx) = std::sync::mpsc::channel();
-        preview.pending = Some((2, rx));
-        tx.send(Ok((2, source))).unwrap();
+        preview.pending = Some((2, whole, rx));
+        tx.send(Ok((2, tile(&source)))).unwrap();
         preview.refresh();
-        assert_eq!(preview.result.as_ref().map(|(r, _)| *r), Some(2));
-        assert!(preview.ready && preview.shown() == Some(2), "the wanted develop is shown");
+        assert_eq!((preview.tiles_order, preview.tiles.len()), (2, 1));
+        assert!(preview.ready && preview.shown().map(|s| s.0) == Some(2), "the wanted develop is shown");
         assert!(preview.error.is_none());
         preview.unwant();
         assert!(!preview.ready && preview.shown().is_none(), "a view the proxy serves shows the proxy");
         // Zoomed in again with the same settings: the develop that landed is shown, none starts.
-        preview.want(&Context::default(), 9, &CameraRaw::default(), &inputs());
-        assert!(preview.shown() == Some(2) && !preview.pending(), "the same settings are not developed again");
+        preview.want(&Context::default(), 9, &CameraRaw::default(), &inputs(), whole);
+        assert!(preview.shown().map(|s| s.0) == Some(2) && !preview.pending(), "the same settings are not developed again");
     }
 
     /// The refinement is collected outside tests too (#17012): asked for, it lands and is shown, and the
@@ -576,23 +783,23 @@ mod tests {
         let wait = |preview: &mut DetailPreview, order: u64| {
             for _ in 0..3000 {
                 preview.refresh();
-                if preview.shown() == Some(order) {
+                if preview.shown().map(|s| s.0) == Some(order) && preview.ready {
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
             panic!("the develop {order} never landed: pending {}, error {:?}", preview.pending(), preview.error);
         };
-        preview.want(&ctx, 1, &exposure_only(0.0), &inputs());
+        preview.want(&ctx, 1, &exposure_only(0.0), &inputs(), area);
         wait(&mut preview, 1);
-        let first = preview.result.as_ref().unwrap().1.rgba(3, 2);
+        let first = preview.tiles[0].surface.rgba(3, 2);
         // A pan asks again with the same settings: the landed develop stays shown, nothing is developed again.
-        preview.want(&ctx, 7, &exposure_only(0.0), &inputs());
-        assert!(preview.shown() == Some(1) && !preview.pending(), "the same settings are not developed again");
-        preview.want(&ctx, 2, &exposure_only(1.0), &inputs());
+        preview.want(&ctx, 7, &exposure_only(0.0), &inputs(), area);
+        assert!(preview.shown().map(|s| s.0) == Some(1) && !preview.pending(), "the same settings are not developed again");
+        preview.want(&ctx, 2, &exposure_only(1.0), &inputs(), area);
         assert!(!preview.ready, "the old develop is not shown for new settings");
         wait(&mut preview, 2);
-        let second = preview.result.as_ref().unwrap().1.rgba(3, 2);
+        let second = preview.tiles[0].surface.rgba(3, 2);
         assert!(second[0] > first[0] + 0.1, "the newer settings are developed: {second:?} after {first:?}");
     }
 
@@ -607,10 +814,9 @@ mod tests {
         doc.icc_profile = Some(craft::cms::Builtin::Srgb.profile().to_bytes());
         let display = photocraft_engine::color_cmds::ColorState::default().canvas_display(&doc).unwrap();
         let mut preview = DetailPreview::new(source.clone(), area, Coverage::None);
-        preview.result = Some((1, source));
-        preview.ready = true;
+        preview.show_whole(1, source);
         let mut out = ColorImage::new([3, 1], vec![Color32::RED; 3]);
-        assert!(preview.read(RasterRect::new(0, 0, 6, 2), 2, &display, &mut out));
+        assert!(preview.read(PixelRect::new(0, 0, 6, 2), 2, &display, &mut out));
         let grey = out.pixels[0];
         assert!(grey.r() > 110 && grey.r() < 150 && grey.a() == 255, "white and black average to mid grey: {grey:?}");
         assert_eq!(out.pixels[1], grey);
@@ -638,8 +844,7 @@ mod tests {
                 let expected = photocraft_engine::lens_cmds::camera_raw_surface(&source, area, &params, &inputs());
                 assert_eq!(full, expected);
                 let mut preview = DetailPreview::new(source, area, Coverage::None);
-                preview.result = Some((1, full));
-                preview.ready = true;
+                preview.show_whole(1, full);
                 let dark = preview.sample([0.0, 0.0], 1, false, &params).unwrap();
                 let light = preview.sample([1.0 / 40.0, 0.0], 1, false, &params).unwrap();
                 assert!(light[0] - dark[0] > 0.5, "native alternating pixels survive: {mode:?}/{depth:?}");
@@ -673,7 +878,7 @@ mod tests {
     fn huge_sparse_images_keep_the_proxy_without_starting_an_unbounded_worker() {
         let source = Surface::new(PixelFormat::RGBA8);
         let mut preview = DetailPreview::new(source, PixelRect::new(0, 0, 8001, 8000), Coverage::None);
-        preview.request(&Context::default(), 1, &exposure_only(1.0), &inputs());
+        preview.request(&Context::default(), 1, &exposure_only(1.0), &inputs(), PixelRect::new(0, 0, 8001, 8000));
         assert!(!preview.pending());
         assert!(preview.error.as_deref().unwrap().contains("64 megapixels"));
         assert_eq!(preview.failed_revision, Some(1));
@@ -690,12 +895,11 @@ mod tests {
         let display = photocraft_engine::color_cmds::ColorState::default().canvas_display(&doc).unwrap();
         let mut preview = DetailPreview::new(source.clone(), area, Coverage::None);
         let mut out = ColorImage::new([4, 2], vec![Color32::RED; 8]);
-        assert!(!preview.read(RasterRect::new(2, 2, 6, 4), 1, &display, &mut out), "nothing refined yet: the caller reads the proxy");
+        assert!(!preview.read(PixelRect::new(2, 2, 6, 4), 1, &display, &mut out), "nothing refined yet: the caller reads the proxy");
         assert!(preview.clipping().is_none());
-        preview.result = Some((3, source));
-        preview.ready = true;
+        preview.show_whole(3, source);
         // Columns 2 and 3 lie left of the area and stay transparent; column 4 is the first refined one.
-        assert!(preview.read(RasterRect::new(2, 2, 6, 4), 1, &display, &mut out));
+        assert!(preview.read(PixelRect::new(2, 2, 6, 4), 1, &display, &mut out));
         assert_eq!(out.pixels[0], Color32::TRANSPARENT);
         assert_eq!(out.pixels[1], Color32::TRANSPARENT);
         assert_eq!(out.pixels[2], Color32::WHITE);
