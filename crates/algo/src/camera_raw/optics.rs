@@ -155,6 +155,11 @@ fn sample(src: &[[f32; 4]], w: usize, h: usize, x: f64, y: f64) -> [f32; 4] {
                 continue;
             }
             let Some(q) = src.get(sy as usize * w + sx as usize) else { continue };
+            // A transparent tap adds nothing, and one that is not a number (its colour or its
+            // alpha) is left out rather than turning the result into one.
+            if !(q[3] > 0.0 && q.iter().all(|v| v.is_finite())) {
+                continue;
+            }
             let wgt = wx * wy * q[3];
             for c in 0..3 {
                 acc[c] += q[c] * wgt;
@@ -306,6 +311,23 @@ mod tests {
         assert!(plain[i][0] < 0.999, "the vignette darkens there: {:?}", plain[i]);
         for c in 0..3 {
             assert!((plain[i][c] - bent[i][c]).abs() < 2e-3, "{:?} vs {:?}", plain[i], bent[i]);
+        }
+    }
+
+    /// A transparent pixel whose colour is not a number, or a pixel whose alpha is not one, adds
+    /// nothing to the pixels Distortion samples it into.
+    #[test]
+    fn distortion_leaves_out_taps_that_are_not_numbers() {
+        let (w, h) = (24, 24);
+        let mut px: Vec<[f32; 4]> = (0..w * h).map(|i| [0.2 + 0.01 * (i % 7) as f32, 0.5, 0.6, 1.0]).collect();
+        px[12 * w + 9] = [f32::NAN, f32::NAN, f32::NAN, 0.0];
+        px[10 * w + 14] = [0.4, 0.4, 0.4, f32::NAN];
+        for amount in [-60.0, 60.0] {
+            let mut out = px.clone();
+            apply(&mut out, w, h, &CameraRaw { lens_distortion: amount, ..Default::default() });
+            for (i, q) in out.iter().enumerate() {
+                assert!(q.iter().all(|v| v.is_finite()), "{amount}: pixel {i}: {q:?}");
+            }
         }
     }
 }
