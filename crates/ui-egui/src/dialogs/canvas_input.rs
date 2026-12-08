@@ -162,6 +162,13 @@ pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
     crate::tool_memory::ended_by_tool(app);
 }
 
+/// Is the armed dropper the foreground or background Color Picker's (not a dialog's, like Fill's)?
+pub(crate) fn tool_color_picker(app: &PhotocraftApp) -> bool {
+    app.dialog_dropper
+        .as_ref()
+        .is_some_and(|(dialog, _)| matches!(crate::color_picker_ui::target(app, *dialog), Some(PickTarget::Foreground | PickTarget::Background)))
+}
+
 /// The Color Picker keeps its canvas open. Renew the app's extra button from the dialog pass, even while the canvas
 /// replays. The sampler joins it to the same canvas only while the Picker is the top modal.
 fn pass_pasteboard_secondary(app: &PhotocraftApp) {
@@ -171,7 +178,7 @@ fn pass_pasteboard_secondary(app: &PhotocraftApp) {
         && let Some(idx) = app.session.active_index()
     {
         let host = CanvasHost::primary(app, idx);
-        if host.window.is_none() && crate::canvas::active_view(app).is_some() {
+        if crate::canvas::active_view(app).is_some() {
             pass_tool_gesture(app.ctx(), host.canvas_id(), CanvasGesture::press(PointerButton::Secondary));
         }
     }
@@ -279,10 +286,34 @@ pub(crate) fn pick_pasteboard(app: &mut PhotocraftApp, at: [f64; 2], pasteboard:
 pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     let Some((id, key)) = app.dialog_dropper.clone() else { return false };
     let options = app.ui.tool_options.eyedropper;
+    if let Some((gray, rgb)) = crate::canvas::sampling::multichannel_ink_gray(app, at, options.size) {
+        use craft::color_ui::ui::PickedColor;
+        use craft::theme::ModelValues;
+
+        let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { return false };
+        let alpha = picker.current().map_or(1.0, |picked| picked.color.a);
+        let color = Srgba::from_rgb_array(rgb).with_alpha(alpha);
+        // The framework's Gray model stores ink percentage, so white is 0% and black is 100%.
+        picker.set_color(PickedColor::in_model(color, ModelValues::new("gray", &[(1.0 - gray) * 100.0])));
+        return true;
+    }
     // The foreground and background pickers sample with the Eyedropper's Sample Size and Sample, as the tool itself
     // (#16746); the other pickers sample every layer, the composite when the native read has nothing.
     let toolbar = matches!(crate::color_picker_ui::target(app, id), Some(PickTarget::Foreground | PickTarget::Background));
     let source = if toolbar { options.source } else { craft::color_ui::ui::SampleSource::All };
+    // A Lab document's pixel is taken as its stored L, a and b, without rounding it through 8-bit RGB first (#19720).
+    if crate::color_picker_ui::lab_document(app)
+        && let Some(lab) = crate::canvas::sampling::native_lab(app, at, options.size, source)
+    {
+        use craft::color_ui::ui::PickedColor;
+        use craft::theme::{ColorModel as _, LabModel, ModelValues};
+
+        let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { return false };
+        let alpha = picker.current().map_or(1.0, |picked| picked.color.a);
+        let values = ModelValues::new("lab", &lab);
+        picker.set_color(PickedColor::in_model(LabModel.to_srgb(&values.values).with_alpha(alpha), values));
+        return true;
+    }
     let native = crate::canvas::sampling::native_color(app, at, options.size, source);
     let fallback = |app: &mut PhotocraftApp| {
         if toolbar { crate::canvas::sampling::sample_color(app, at, options.size, source).map(Srgba::from_rgb_array) } else { sampled(app, at) }
@@ -303,6 +334,11 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "color_picker_pasteboard_sample_tests.rs"]
 mod color_picker_pasteboard_sample_tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "color_picker_canvas_right_click_tests.rs"]
+mod color_picker_canvas_right_click_tests;
 
 /// A press at `at` with a parameter dialog's eyedropper armed. Replace Color keeps its click order in the dialog
 /// (`mods` add or subtract a sample), every other dialog takes the colour under its request key.
@@ -407,3 +443,7 @@ pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
         DialogPick::Locator => Cursor::Painted(PaintedCursor::Locator),
     }
 }
+
+#[cfg(test)]
+#[path = "color_picker_multichannel_sample_tests.rs"]
+mod color_picker_multichannel_sample_tests;

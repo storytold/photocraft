@@ -28,18 +28,35 @@ fn info_harness() -> Harness<'static, Box<PhotocraftApp>> {
     }
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();
     panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
-    app_harness(app)
+    let mut h = app_harness(app);
+    // The Info group opens at its default height, which scrolls the hint lines out of view; drag the splitter under it
+    // down so the lines are laid out where their positions can be read.
+    let info = h.get_by_role_and_label(Role::TabPanel, "Info").rect();
+    let splitter = h
+        .query_all_by_role_and_label(Role::Splitter, "Resize panels")
+        .map(|node| node.rect())
+        .find(|rect| rect.width() > rect.height() && rect.x_range().contains(info.center().x) && rect.y_range().contains(info.bottom()))
+        .expect("a splitter under the Info group");
+    let (from, to) = (splitter.center(), splitter.center() + vec2(0.0, 200.0));
+    h.event(Event::PointerMoved(from));
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(to));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::TabPanel, "Info").rect().height() > info.height(), "the Info group grew");
+    h
 }
 
-/// The announcements of the next `steps` passes: the app's frame hook takes the runtime's output before each pass,
-/// so they are read after every single pass.
-fn announcements_over(h: &mut Harness<'static, Box<PhotocraftApp>>, steps: usize) -> Vec<String> {
-    let mut announced = Vec::new();
-    for _ in 0..steps {
+fn count_announcements(h: &mut Harness<'_, Box<PhotocraftApp>>, expected: &str) -> usize {
+    let mut count = 0;
+    for _ in 0..4 {
         h.run_steps(1);
-        announced.extend(take_output(&h.ctx).announcements);
+        // The app drains the previous frame's output before it takes more input.
+        count += take_output(&h.ctx).announcements.iter().filter(|text| text.as_str() == expected).count();
     }
-    announced
+    count
 }
 
 #[test]
@@ -56,15 +73,15 @@ fn info_gradient_hint_tracks_modifiers_and_leaves_other_tools_alone() {
     }
 
     let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::default() };
+    let announcement = format!("{MOVE} {MOVE_MODIFIERS}");
     h.event(Event::ModifiersChanged(command));
-    let announced = announcements_over(&mut h, 4);
+    let announced = count_announcements(&mut h, &announcement);
     assert!(h.query_by_role_and_label(Role::Label, GRADIENT).is_none());
     let move_line = h.get_by_role_and_label(Role::Label, MOVE).rect();
     let options_line = h.get_by_role_and_label(Role::Label, MOVE_MODIFIERS).rect();
     assert!(move_line.top() < options_line.top());
-    let announcement = format!("{MOVE} {MOVE_MODIFIERS}");
-    assert_eq!(announced.iter().filter(|text| **text == announcement).count(), 1);
-    assert!(!announcements_over(&mut h, 4).contains(&announcement), "holding the modifier does not repeat the hint");
+    assert_eq!(announced, 1);
+    assert_eq!(count_announcements(&mut h, &announcement), 0, "holding the modifier does not repeat the hint");
 
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(4);

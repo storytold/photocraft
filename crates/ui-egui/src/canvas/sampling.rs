@@ -96,6 +96,17 @@ fn native_color_in(st: &DocState, at: [f64; 2], size: u32, zoom: f64, source: Sa
     Some((rgb.map(|v| v.clamp(0.0, 1.0)), inks))
 }
 
+/// The stored L, a and b of a Lab document under the sample, sharing the RGB sampler's box and source; `None` for
+/// other documents, a channel or mask view, and stacks the Lab compositor leaves to the RGB one.
+pub(crate) fn native_lab(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
+    let st = app.session.active()?;
+    if st.channel_view.target != ChannelTarget::Composite || st.doc.quick_mask.is_some() || photocraft_engine::mask_view_cmds::current(st).is_some() {
+        return None;
+    }
+    let zoom = f64::from(app.current_zoom());
+    photocraft_engine::sample_cmds::sample_lab_at(&st.doc, st.active_layer, at[0], at[1], size.pixels(), Some(zoom), SampleLayers::parse(source.id())?)
+}
+
 /// Pixel picks retain inks; mask, alpha and Quick Mask picks remain grayscale.
 pub(crate) fn native_pick(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<([f32; 3], [f32; 4])> {
     if inactive_source(app).is_some() {
@@ -247,6 +258,34 @@ pub fn composite_color(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<[f32; 
     sample_color(app, [x, y], size, SampleSource::All)
 }
 
+/// The Color Picker's Multichannel spot sample: an encoded working Gray tone and its sRGB preview.
+pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: SampleSize) -> Option<(f32, [f32; 3])> {
+    use craft::cms::{Builtin, TransformOptions, cached};
+    use photocraft_doc::ColorMode;
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    use photocraft_engine::color_cmds::ColorExt;
+    use photocraft_engine::sample_cmds::sample_rect_at;
+
+    let state = app.session.active()?;
+    let doc = &state.doc;
+    if !doc.is_multichannel_inks_only() || doc.quick_mask.is_some() {
+        return None;
+    }
+    let ink = match state.channel_view.target {
+        ChannelTarget::Composite => doc.channels.iter().find(|ch| ch.spot.is_some()),
+        ChannelTarget::Alpha(index) => doc.channels.get(index).filter(|ch| ch.spot.is_some()),
+        _ => None,
+    }?;
+    let rect = sample_rect_at(at[0], at[1], size.pixels(), Some(f64::from(app.current_zoom())), doc.bounds())?;
+    // Spot channels store ink density, with white document tone at zero ink.
+    let gray = (1.0 - mean_plane(&ink.surface, rect)?).clamp(0.0, 1.0);
+    let profile = app.session.color().working(ColorMode::Grayscale);
+    let transform = cached(&profile, Builtin::Srgb.profile(), TransformOptions::default()).ok()?;
+    let mut rgb = [0.0; 3];
+    transform.eval(&[gray], &mut rgb).ok()?;
+    rgb.iter().all(|channel| channel.is_finite()).then_some((gray, rgb.map(|channel| channel.clamp(0.0, 1.0))))
+}
+
 /// Only the Eyedropper's Current Layer and Current & Below modes pick the targeted raster mask.
 fn eyedropper_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&photocraft_raster::Surface, photocraft_geom::Rect)> {
     use photocraft_engine::{channel_cmds::ChannelTarget, mask_view_cmds};
@@ -267,6 +306,10 @@ fn eyedropper_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(
 /// Read the stored grayscale plane, including its sparse default value.
 fn sample_gray_plane(surface: &photocraft_raster::Surface, canvas: photocraft_geom::Rect, at: [f64; 2], size: u32) -> Option<[f32; 3]> {
     let rect = photocraft_engine::cmd::sample_cmds::sample_rect(at[0], at[1], size, canvas)?;
+    mean_plane(surface, rect).map(|gray| [gray; 3])
+}
+
+fn mean_plane(surface: &photocraft_raster::Surface, rect: photocraft_geom::Rect) -> Option<f32> {
     let mut sum = 0.0;
     for y in rect.y0..rect.y1 {
         for x in rect.x0..rect.x1 {
@@ -274,7 +317,7 @@ fn sample_gray_plane(surface: &photocraft_raster::Surface, canvas: photocraft_ge
         }
     }
     let gray = (sum / (f64::from(rect.width()) * f64::from(rect.height()))) as f32;
-    gray.is_finite().then_some([gray; 3])
+    gray.is_finite().then_some(gray)
 }
 
 #[cfg(test)]

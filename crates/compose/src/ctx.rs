@@ -47,6 +47,7 @@ pub(crate) struct Ctx<'a> {
     /// At most 1 MiB of tone tables, initialized once and shared by this render's tiles and bands.
     pub(crate) tone_luts: Vec<(&'a photocraft_doc::Adjustment, std::sync::OnceLock<[Vec<f32>; 4]>)>,
     pub(crate) vector_masks: RenderVectorMasks,
+    pub(crate) cmyk_shapes: super::shape_split::RenderCmykShapes,
     /// Effect maps used by this render, by cache key: built before the parallel tiles (see
     /// [`prepare_effects`]) and held for the whole render (or band, for maps clipped to it: the
     /// `bool`), so eviction can't force a rebuild.
@@ -128,6 +129,7 @@ impl<'a> Ctx<'a> {
             mode: doc.mode,
             depth: doc.depth,
             vector_masks: RenderVectorMasks::default(),
+            cmyk_shapes: Default::default(),
             fx_maps: Default::default(),
             fx_clip: Default::default(),
             fx_over_budget: fx_over_budget(&doc.layers, doc.bounds()),
