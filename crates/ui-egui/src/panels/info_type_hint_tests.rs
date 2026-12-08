@@ -132,6 +132,22 @@ fn the_edit_hint_follows_the_use_escape_to_commit_preference() {
     assert!(!shown(&on, ESC_CAPS_OFF));
 }
 
+/// Every hint line in this panel names its modifier keys for the platform the binary runs on: the
+/// app has no signal for the operating system a browser page sits in. Pin that the Type edit line
+/// and the Brush line agree on it, so one build never calls the same key two different names.
+#[test]
+fn the_edit_hint_names_the_discard_key_for_the_platform_this_build_runs_on() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = info_harness(Tool::Type);
+    start_editing(&mut h);
+    assert!(shown(&h, EDITING), "the edit line names this build's discard key");
+    crate::tool_memory::select(h.state_mut(), Tool::Brush);
+    settle(&mut h);
+    assert!(shown(&h, BRUSH), "the Brush line of the same build");
+    assert_eq!(EDITING.contains("Command"), BRUSH.contains("Command"), "one build, one name for the command key");
+    assert_eq!(EDITING.contains("Command"), cfg!(target_os = "macos"), "and it follows the platform this build runs on");
+}
+
 /// Not measured in the reference application: the Vertical Type tool, idle and editing, keeps
 /// today's behaviour of no hint line.
 #[test]
