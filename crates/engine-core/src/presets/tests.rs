@@ -406,6 +406,26 @@ fn shapes_place_as_shape_layers() {
 }
 
 #[test]
+fn placing_a_lone_join_contour_on_a_shape_uses_the_requested_operation() {
+    use photocraft_doc::vector::{Path, PathOp, Subpath};
+
+    let mut s = session(8);
+    let mut contour = Subpath::polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+    contour.op = PathOp::Join;
+    let path = crate::vector_cmds::path_json(&Path::new(vec![contour]));
+    s.execute("shape.presets.new", json!({"name": "Joined box", "path": path})).unwrap();
+    for (op, expected) in [("combine", PathOp::Combine), ("subtract", PathOp::Subtract), ("intersect", PathOp::Intersect)] {
+        let created = s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 30, 30]})).unwrap();
+        let id = LayerId(created["layer"].as_u64().unwrap());
+        s.execute("shape.presets.place", json!({"preset": "Joined box", "rect": [20, 20, 30, 20], "addTo": id.0, "op": op})).unwrap();
+        let layer = s.active().unwrap().doc.layer(id).unwrap();
+        let LayerContent::Shape(shape) = &layer.content else { panic!("not a shape layer") };
+        assert_eq!(shape.path.subpaths.len(), 2);
+        assert_eq!(shape.path.subpaths[1].op, expected);
+    }
+}
+
+#[test]
 fn custom_shapes_join_the_shapes_panel() {
     let mut s = session(8);
     s.execute("shape.create", json!({"kind": "star", "rect": [0, 0, 30, 30]})).unwrap();

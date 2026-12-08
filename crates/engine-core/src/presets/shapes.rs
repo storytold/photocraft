@@ -387,7 +387,15 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
             [(w - side) / 2.0, (h - side) / 2.0, side, side]
         }
     };
-    let path = fit(&shape.path, rect, keep);
+    let mut path = fit(&shape.path, rect, keep);
+    // A lone Join is the preset's whole outline. It has no preceding contour to join, so when
+    // adding the preset as a component, let shape.create apply the requested operation to it.
+    if p.get("addTo").and_then(Value::as_u64).is_some()
+        && let [contour] = path.subpaths.as_mut_slice()
+        && contour.op == PathOp::Join
+    {
+        contour.op = PathOp::Combine;
+    }
     // Layers are numbered per shape (Heart 1, Heart 2, Star 1), as Rectangle N / Ellipse N are.
     // A preset name already ending in a number is used as is: that case wasn't measured.
     let name = match str_param(p, "name") {
