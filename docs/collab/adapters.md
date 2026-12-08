@@ -1,7 +1,8 @@
 # PhotoCraft adapter to RFC-0020 — plan and first increment
 
 - Дата: 2026-11-25 (обновлено 2026-12-08: hook, свойства слоя, structural-конверт,
-  кадр тайловых дельт, серверный снапшот и presence реализованы)
+  кадр тайловых дельт, серверный снапшот, presence, конверт, WebSocket и панель
+  участников реализованы)
 - Ветка: `collab/adapter` (от `origin/main` 13520900d)
 - Крейт: `crates/collab-adapter` (`photocraft-collab-adapter`), Class L2 в
   `xtask/src/layers.rs` (doc + raster + geom + color, без движка и UI)
@@ -102,8 +103,9 @@
    (128) и отдаёт текущий board как handoff при join/reconnect; `Session::presence_since`
    в шве и `DocSession::{presence, presence_updates, publish_presence}` —
    клиентская половина. Presence разрешён и viewer'у; публикация не двигает head
-   и не пишет в журнал. Сам сокет (WebSocket native+wasm, host-bridge кабинета)
-   остаётся в слоях сервера и клиента; здесь — то, что он несёт.
+   и не пишет в журнал. Сокет с седьмого инкремента здесь же: `wire` + `ws`
+   (native RFC 6455 и wasm-плоскость данных), `panel` — вид панели; host-bridge
+   кабинета остаётся в слое клиента.
 5. **Commit.** `Headless::save` на сервере; адаптер отдаёт авторитетный
    `Document`, не байты файла. Callback объявлен (`commit::CommitSink`, четвёртый
    инкремент): релей передаёт документ и версию, коммит не двигает head и журнал.
@@ -263,12 +265,53 @@
 - Гейты: `cargo fmt --all --check` локально зелёный; сборка/тесты — форк-CI на
   гейт-ветке (origin/main `bb1eebce` + merge голов, `.github` из `fork/main`).
 
+## Седьмой инкремент (2026-12-08, `collab/adapter` `951f60a707`)
+
+- `wire` — конверт одного кадра: запрос с клиентским `id`, ответ с тем же `id`,
+  чтобы сокет можно было вести синхронно (native) или из кадрового цикла (wasm).
+  Тайлы остаются кадром `frame` (zstd, лимит 512 КиБ на кадр); base64 — текстовая
+  обёртка. Поля слоя — `PropertyDelta` рядом с кадрами; `Presence`/`Peer`/`Role`
+  и `RefusalCode` получили serde. Декодер не читает больше `MAX_WIRE_TEXT`
+  (16 МиБ) до разбора.
+- Чего конверт **не несёт**: structural-дельта везёт целый `Layer` (`Create`), а
+  join из компактного журнала — `Document`. Обоим нужен общий документный кодекс
+  (`craft-crdt`/`craft-libs#160`, L3 в развёртывании), поэтому `WireChanges`
+  отказывает structural с `WireError::Unsupported`, а join требует
+  `since = Some(version)`. Это граница инкремента: половину изменения нельзя
+  применить молча.
+- `ws::WireSession` — `seam::Session` поверх блокирующего `Wire`: один запрос,
+  один ответ, проверка `id`. `Loopback` — пара в процессе на condition variable
+  (байты и корреляция те же, что у сокета). `RelayService` — серверная половина
+  одного аутентифицированного соединения поверх `MockRelay`; `MockRelay`
+  остаётся той же авторитетной комнатой.
+- `ws::native::TcpWebSocket` — RFC 6455 клиент на `std::net::TcpStream`:
+  handshake (SHA-1/base64), masked binary frames, ping/pong/close, лимит
+  `MAX_WIRE_TEXT` до аллокации. Только `ws://`: TLS терминирует хост кабинета.
+- `ws::browser::BrowserSocket` — плоскость данных wasm32: `web-sys`-колбэки
+  (`onopen`/`onmessage`/`onclose`) наполняют очередь, кадровый цикл забирает
+  исходящие; асинхронный автомат поверх него — клиентский слой (следующий шаг),
+  потому что `seam` синхронный и на wasm нет потока для блокировки.
+- `panel::ParticipantsPanel` — строки панели из `PresenceBoard`: одна на пира,
+  latest-wins, `is_self`, `is_idle`, стабильный порядок; `merge` возвращает число
+  изменений, чтобы панель не перерисовывалась зря.
+- `DocSession::join_from(doc, …, since)` — путь браузера: обе стороны открыли
+  один файл, версия `since` (0 у свежей комнаты) — состояние файла, join везёт
+  только хвост. Ответ с документом или `Resync` отвергается.
+- Тесты: крейт 82 (74 it + 8 unit; +6 transport: round-trip штриха, отказ
+  structural, два клиента через конверт с undo и presence, отказ join без
+  версии, панель, wasm-очередь; +8 unit: base64, SHA-1, URL, живой TCP-эхо).
+  `Cargo.lock` + serde/serde_json (уже в графе), `.github` не тронут.
+- Гейты: локально `cargo test -p photocraft-collab-adapter` 82/82,
+  `clippy --all-targets -- -D warnings` чисто, `cargo xtask layers` 31/31 OK,
+  `cargo fmt --all --check` чисто. Форк-CI — прогон на гейт-ветке от
+  `origin/main`.
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
 |---|---|
-| WebSocket-транспорт (native + wasm) поверх `Session`, presence-панель | клиент |
-| Conformance «два браузера», 100+ МП, PSD round-trip после мержа | тесты |
+| Документный кодекс для structural и join-from-document на конверте | контракты |
+| Conformance «два браузера» в настоящем браузере, 100+ МП, PSD round-trip после мержа | тесты/клиент |
 | Замена локального `seam` общим контрактом `craft-crdt`/`craft-libs` | контракты |
 
 ## Гейты

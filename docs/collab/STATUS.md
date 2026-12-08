@@ -2,6 +2,31 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.15 — 2026-12-08 — инкремент 7: WebSocket-транспорт, панель участников, «два браузера»
+
+- #16985 `951f60a707` (от `b3106a52f4`): `wire` — конверт с корреляцией
+  запрос/ответ; тайлы — кадр `frame` (zstd, 512 КиБ) в base64, поля слоя —
+  `PropertyDelta`; serde на `Role`/`Presence`/`Peer`/`RefusalCode`/`Part`/
+  `SurfaceAddr`/`PropertyDelta`/`PresenceEntry`. `MAX_WIRE_TEXT` 16 МиБ
+  проверяется до разбора.
+- `ws`: `Wire`/`WireSession` (seam поверх блокирующего сокета), `Loopback`
+  (пара на condvar), `RelayService` (серверная половина поверх `MockRelay`),
+  `native::TcpWebSocket` (RFC 6455, `ws://`, SHA-1/base64, mask, ping/pong,
+  лимит до аллокации), `browser::BrowserSocket` (очередь для web-sys-колбэков).
+- `panel::ParticipantsPanel` — строки панели из `PresenceBoard`; `merge`
+  возвращает число изменений; `DocSession::join_from(doc, …, since)` — путь
+  браузера, join только хвостом.
+- Граница: structural-дельта и join из компактного журнала отвергаются
+  `Unsupported` до общего документного кодекса (`craft-crdt`/`craft-libs#160`);
+  половину изменения молча не применяем. `.github` не тронут.
+- Тесты крейта 82 (74 it + 8 unit; +6 transport: round-trip штриха, отказ
+  structural, два клиента через конверт с undo/presence, отказ join без версии,
+  панель, wasm-очередь; +8 unit: base64, SHA-1, URL, живой TCP-эхо).
+- Локально: `cargo test -p photocraft-collab-adapter` 82/82, `clippy
+  --all-targets -- -D warnings`, `cargo xtask layers` 31/31, `fmt --check` —
+  чисто. Форк-CI: `gate/rfc0020-adapter` от `origin/main` `4682e1600d`,
+  прогон `48119380924` (результат — в Next session/шине).
+
 ## 5.14 — 2026-12-08 — инкремент 6: снапшот `.pcraft`, presence и резаная ссылка
 
 - #16985 `b3106a52f4` (от `7e6050d995`): `snapshot` — серверный callback
@@ -357,16 +382,18 @@
 
 ## Next session
 
-0. Гейты 5.11–5.14 закрыты: прогон 48086750324 **success** на `97f2425313`
-   (Linux build/lint/test 1–4/4 + web/wasm + git-sources, Windows 1–6/6). При
-   мерже #16985 перегенерировать `docs/scorecard.md` (`cargo xtask scorecard`,
-   28→29 корней) — единственное, что не влезает в PR на старой базе без
-   конфликта.
-1. Инкремент 6 (снапшот `.pcraft` вокруг `CommitSink`, presence, `transport::Link`)
-   сделан на `b3106a52f4`. Дальше по `adapters.md`: WebSocket-транспорт
-   (native + wasm) поверх `Session`, панель участников, «два браузера».
-2. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
+0. Инкремент 7 — `wire`/`ws`/`panel` на `collab/adapter` `951f60a707`, PR #16985.
+   Гейт форк-CI: ветка `gate/rfc0020-adapter` от `origin/main` `4682e1600d`
+   + merge головы, `.github` из `fork/main`; прогон `48119380924`.
+1. Следующий шаг — документный кодекс на конверте: structural-дельта (`Create`
+   везёт `Layer`) и join из компактного журнала (`Document`). Сейчас они
+   отвергаются `WireError::Unsupported`; нужен общий `craft-crdt`/`craft-libs#160`,
+   чтобы отправить их, не меняя документную половину.
+2. Затем настоящий браузерный автомат над `ws::browser::BrowserSocket`
+   (web-sys-колбэки уже описаны) и конформанс «два браузера» в браузере;
+   headless-пара через конверт уже зелёная.
+3. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
    появляются в пине; заменить локальный seam на общий, не меняя документную
    половину адаптера.
-3. Измерить на гейт-ране: размер `Patch` для реального штриха, `Document::clone`,
+4. Измерить на гейт-ране: размер `Patch` для реального штриха, `Document::clone`,
    compose на 100 МП, детерминизм `paint.stroke` между платформами.
