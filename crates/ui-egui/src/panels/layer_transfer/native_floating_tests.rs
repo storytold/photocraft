@@ -162,7 +162,7 @@ fn drag_between_native_windows(drop_in_destination: bool, release_modifiers: Mod
         }
         return;
     }
-    assert_eq!(docs[1].doc.layers.len(), 2, "a native cross-window release copies one layer");
+    assert_eq!(docs[1].doc.layers.len(), 2, "a native cross-window release copies one layer (Auto-Select: {auto_select})");
     assert_eq!(docs[0].history.entries().len(), before, "the source has no Move history step");
     assert_eq!(source, original);
     let (doc, copied) = (&docs[1].doc, docs[1].active_layer.unwrap());

@@ -608,6 +608,11 @@ impl CanvasTool for MoveRun<'_> {
             let (action, mut run) = press_at(app, [at.x, at.y], pointer.mods, style);
             if let Some(run) = &mut run {
                 run.copy_background = copy_background;
+                // Show the lock warning on a local release. Opening it as soon as this
+                // drag moves would block a drop into another window.
+                if copy_background.is_some() && run.kind == Kind::Refused {
+                    run.kind = Kind::LockedDrag;
+                }
             }
             (action, run)
         });
