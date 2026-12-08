@@ -236,6 +236,27 @@ pub(crate) fn write_pins(pins: &BlurPins, mut set: impl FnMut(&'static str, Fiel
     set("selected", FieldValue::Int(pins.selected.map_or(-1, |i| i as i64)));
 }
 
+/// Gives `set` the selected pin's place and shape for the visible Geometry fields (Tilt-Shift's band writes its own in
+/// [`write_pins`]). The engine takes the whole pin list; these fields describe only the selected pin, so the row and the
+/// overlay both call this whenever the pins change, a new selection included.
+pub(crate) fn write_selected_geometry(pins: &BlurPins, mut set: impl FnMut(&'static str, FieldValue)) {
+    if pins.kind == BlurKind::TiltShift {
+        return;
+    }
+    let Some(pin) = pins.selected.and_then(|index| pins.pins.get(index)) else { return };
+    set("centerX", FieldValue::Number(pin.x));
+    set("centerY", FieldValue::Number(pin.y));
+    if let Some(shape) = pin.iris {
+        for (key, value) in [("radiusX", shape.radius_x), ("radiusY", shape.radius_y), ("angle", shape.angle)] {
+            set(key, FieldValue::Number(value));
+        }
+        if pins.kind == BlurKind::Iris {
+            set("roundness", FieldValue::Number(shape.roundness));
+            set("feather", FieldValue::Number(shape.feather));
+        }
+    }
+}
+
 /// The dialog row of the pins: the selected pin's amount and the hints, with the canvas's presses passed through.
 /// A dialog that opens without the pins gets `start` as its one pin.
 pub(crate) fn blur_row(kind: BlurKind, bounds: [f64; 4], canvas: [f64; 4], on_object: bool, start: BlurPin) -> Param {
@@ -258,7 +279,9 @@ pub(crate) fn blur_row(kind: BlurKind, bounds: [f64; 4], canvas: [f64; 4], on_ob
         }
         let response = panel.show(ui).response;
         if pins != before {
-            write_pins(&pins, |k, v| fields.set(k, v));
+            let mut set = |k, v| fields.set(k, v);
+            write_pins(&pins, &mut set);
+            write_selected_geometry(&pins, &mut set);
         }
         response
     })
@@ -290,22 +313,7 @@ pub(crate) fn overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect
     if pins != before {
         let mut set = |key, value| dialog.set_field(key, value);
         write_pins(&pins, &mut set);
-        // The engine takes the whole pin list. The visible Geometry fields describe the selected pin.
-        if kind != BlurKind::TiltShift
-            && let Some(pin) = pins.selected.and_then(|index| pins.pins.get(index))
-        {
-            set("centerX", FieldValue::Number(pin.x));
-            set("centerY", FieldValue::Number(pin.y));
-            if let Some(shape) = pin.iris {
-                for (key, value) in [("radiusX", shape.radius_x), ("radiusY", shape.radius_y), ("angle", shape.angle)] {
-                    set(key, FieldValue::Number(value));
-                }
-                if kind == BlurKind::Iris {
-                    set("roundness", FieldValue::Number(shape.roundness));
-                    set("feather", FieldValue::Number(shape.feather));
-                }
-            }
-        }
+        write_selected_geometry(&pins, &mut set);
     }
 }
 

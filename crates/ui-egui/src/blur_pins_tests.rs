@@ -11,7 +11,9 @@ use serde_json::json;
 use photocraft_engine::smart_cmds::{PIN_SPACE, PIN_SPACE_OBJECT};
 
 use crate::PhotocraftApp;
-use crate::blur_pins::{COMMAND, IRIS, SPIN, TILT, document_bounds, initial, kind_of, object_space, pins_of, seed_saved_space, write_pins};
+use crate::blur_pins::{
+    COMMAND, IRIS, SPIN, TILT, document_bounds, initial, kind_of, object_space, pins_of, seed_saved_space, write_pins, write_selected_geometry,
+};
 
 fn app_with(selection: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -108,6 +110,37 @@ fn blur_gallery_overlay_draws_and_drags_on_the_canvas() {
         h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
         h.run_steps(3);
         assert!(h.query_by_label_contains("Pin 1, Blur").is_none(), "{command}: closing the dialog removes its pin");
+    }
+}
+
+/// The Geometry fields describe the selected pin, which the panel's row and the canvas overlay both write after a
+/// change: selecting another pin shows its place and shape, not the pin edited last.
+#[test]
+fn selecting_another_pin_shows_its_geometry() {
+    let bounds = [0.0, 0.0, 400.0, 300.0];
+    let mut first = BlurPin::new(0.2, 0.3, 10.0);
+    first.iris = Some(IrisShape::new(0.1, 0.05, 10.0, 20.0, 0.3));
+    let mut second = BlurPin::new(0.7, 0.6, 25.0);
+    second.iris = Some(IrisShape::new(0.3, 0.2, 45.0, 60.0, 0.8));
+    let mut pins = BlurPins::new(BlurKind::Iris, bounds, first);
+    pins.pins.push(second);
+    let mut fields = DialogFields::new();
+    for selected in [0, 1] {
+        pins.selected = Some(selected);
+        write_selected_geometry(&pins, |k, v| fields.set(k, v));
+        let (pin, shape) = (pins.pins[selected], pins.pins[selected].iris.unwrap());
+        let want = [
+            ("centerX", pin.x),
+            ("centerY", pin.y),
+            ("radiusX", shape.radius_x),
+            ("radiusY", shape.radius_y),
+            ("angle", shape.angle),
+            ("roundness", shape.roundness),
+            ("feather", shape.feather),
+        ];
+        for (key, value) in want {
+            assert_eq!(fields.number(key), Some(value), "pin {selected}: {key} describes the selected pin");
+        }
     }
 }
 
