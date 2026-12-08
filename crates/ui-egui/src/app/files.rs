@@ -195,7 +195,7 @@ impl PhotocraftApp {
             (imported.document, imported.warnings, imported.initial_view, imported.source_read_only)
         } else {
             let (doc, warnings) = import(name, bytes, &opts)?;
-            (doc, warnings, None, photocraft_io::affinity::is_affinity(bytes))
+            (doc, warnings, None, photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes))
         };
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
         // The authorized caller records the origin after successful admission.

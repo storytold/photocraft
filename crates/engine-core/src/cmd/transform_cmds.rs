@@ -37,6 +37,13 @@ pub fn moves_whole(layer: &Layer) -> bool {
     matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
 }
 
+/// Does a transform of the layers `ids` take the selection outline along? Only when one of them
+/// moves just its selected pixels: layers that [move whole](moves_whole) leave the selection where
+/// it is, as the reference application's Free Transform of a shape does (#21860).
+pub fn carries_selection(doc: &Document, ids: &[LayerId]) -> bool {
+    ids.iter().any(|&id| doc.layer(id).is_some_and(|l| !moves_whole(l)))
+}
+
 /// Document-space bounds a transform of `layer` starts from (what Free Transform frames): the
 /// content within the selection, or all of it for a layer that [`moves_whole`] (#2630).
 /// Content scans are cached per tile: snapping asks for every layer's bounds per Move drag.
@@ -1063,8 +1070,9 @@ fn transform_doc(
 ) -> Result<()> {
     let sampling = LayerInterpolation::free_transform(doc, interp);
     let sel = doc.selection.clone();
+    let carries = lone || carries_selection(doc, ids);
     // The selection outline moves too: price it before anything is built.
-    if let Some(sel) = sel.as_ref().filter(|_| !h.is_identity()) {
+    if let Some(sel) = sel.as_ref().filter(|_| carries && !h.is_identity()) {
         check_budget(sel.content_bounds(), h, "selection", sel.format())?;
     }
     if lone {
@@ -1119,8 +1127,8 @@ fn transform_doc(
             }
         }
         crate::smart_cmds::restore_unrendered(doc, taken, |c| warp_surface(c, c.content_bounds(), h, interp))?;
-        // The selection outline moves with the pixels.
-        if let Some(sel) = &doc.selection {
+        // The selection outline moves with the pixels; layers that move whole leave it.
+        if let Some(sel) = doc.selection.as_ref().filter(|_| carries) {
             doc.selection = Some(warp_gray(sel, h, Interp::Bilinear)?).filter(|s| !s.content_bounds().is_empty());
         }
     }
