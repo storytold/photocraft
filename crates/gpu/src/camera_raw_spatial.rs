@@ -378,7 +378,9 @@ impl CameraRawDevelop {
         }
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pc_camera_raw_spatial") });
         let gamma = inputs.encoding_gamma;
-        let base = Uniform { sizes: [w, h, w, h], k: [gamma, 0.0, 0.0, 0.0], ..Default::default() };
+        // Every pass weighs luminance as the CPU does: Rec. 709 on the colour in sRGB's primaries.
+        let lw = inputs.luminance_weights();
+        let base = Uniform { sizes: [w, h, w, h], k: [gamma, 0.0, 0.0, 0.0], lum: [lw[0], lw[1], lw[2], 0.0], ..Default::default() };
         // Dehaze.
         if p.dehaze > 0.0 {
             let (k, sw, sh) = camera_raw::dehaze_reduction(wu, hu);
@@ -480,8 +482,7 @@ impl CameraRawDevelop {
             let f = camera_raw::tone_cell(wu, hu);
             let (sw, shh) = (wu.div_ceil(f), hu.div_ceil(f));
             let cells = Tex::new(device, "pc_camera_raw_cells", [sw as u32, shh as u32]);
-            let lw = inputs.luminance_weights();
-            let u = Uniform { sizes: [w, h, sw as u32, shh as u32], grid: [f as u32, 0, 0, 0], lum: [lw[0], lw[1], lw[2], 0.0], ..base };
+            let u = Uniform { sizes: [w, h, sw as u32, shh as u32], grid: [f as u32, 0, 0, 0], ..base };
             spatial.record(device, &mut encoder, Pass::ReduceCells, &u, &cur.view, None, None, &cells.view);
             let back = read_back(device, queue, health, encoder, &cells)?;
             encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pc_camera_raw_post") });

@@ -70,8 +70,7 @@ impl DevelopInputs {
     /// The luminance of the document's linear RGB as weights of its channels (the tones are
     /// measured on it).
     pub fn luminance_weights(&self) -> [f32; 3] {
-        let enc = self.encoding();
-        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|c| enc.luminance(c))
+        self.encoding().luminance_weights()
     }
 }
 
@@ -200,6 +199,12 @@ impl Encoding {
         luma(self.to_srgb_linear(c))
     }
 
+    /// [`Encoding::luminance`] as weights of the document's linear channels (Rec. 709's for sRGB
+    /// documents), for [`luma_with`].
+    pub(crate) fn luminance_weights(self) -> [f32; 3] {
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|c| self.luminance(c))
+    }
+
     /// A pixel in this encoding as sRGB-encoded values in sRGB's primaries, the domain the
     /// measured tables were fitted in; unclamped. Exactly `c` for sRGB documents.
     pub(crate) fn to_srgb_encoded(self, c: [f32; 3]) -> [f32; 3] {
@@ -218,8 +223,10 @@ impl Encoding {
     }
 }
 
-fn luma_linear(c: [f32; 3]) -> f32 {
-    luma(c)
+/// The luminance of linear document RGB `c` with weights `w` from
+/// [`Encoding::luminance_weights`] (exactly [`luma`] for sRGB's).
+pub(crate) fn luma_with(w: [f32; 3], c: [f32; 3]) -> f32 {
+    w[0] * c[0] + w[1] * c[1] + w[2] * c[2]
 }
 
 /// Hue band centres of the Color Mixer (degrees).
@@ -435,7 +442,7 @@ pub fn curve_lut(pts: &[[f32; 2]], n: usize) -> Vec<f32> {
 
 /// Migrate a PhotoCraft Camera Raw / `filter.cameraRaw` settings object to shared
 /// [`craft_develop_model::DevelopSettings`], stripping PhotoCraft-only transport keys
-/// (`layer`, `encodingGamma`, `__cameraRawPsd`) before delegating to
+/// (`layer`, `encodingGamma`, `documentPrimaries`, `__cameraRawPsd`) before delegating to
 /// [`craft_develop_model::migration::migrate_camera_raw`].
 pub fn migrate_to_develop_settings(
     base: &craft_develop_model::DevelopSettings,
@@ -444,8 +451,11 @@ pub fn migrate_to_develop_settings(
     let Some(obj) = fields.as_object() else {
         return craft_develop_model::migration::migrate_camera_raw(base, fields);
     };
-    let cleaned: serde_json::Map<String, serde_json::Value> =
-        obj.iter().filter(|(k, _)| !matches!(k.as_str(), "layer" | "encodingGamma" | "__cameraRawPsd")).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let cleaned: serde_json::Map<String, serde_json::Value> = obj
+        .iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "layer" | "encodingGamma" | "documentPrimaries" | "__cameraRawPsd"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     craft_develop_model::migration::migrate_camera_raw(base, &serde_json::Value::Object(cleaned))
 }
 
@@ -798,10 +808,11 @@ fn add_haze(px: &mut [[f32; 4]], w: usize, h: usize, v: f32, enc: Encoding) {
         }
     }
     let Some(air) = add_haze_air(small, count, sw, sh) else { return };
+    let lw = enc.luminance_weights();
     par_rows(px, w, 1, |_, row| {
         for q in row.iter_mut() {
             let lin = [0, 1, 2].map(|c| enc.decode(q[c]));
-            let out = add_haze_pixel(lin, k, air);
+            let out = add_haze_pixel(lin, k, air, lw);
             for c in 0..3 {
                 q[c] = enc.encode(out[c]);
             }
@@ -869,9 +880,10 @@ pub fn add_haze_air(mut small: Vec<f32>, mut count: Vec<f32>, sw: usize, sh: usi
 }
 
 /// Negative Dehaze on one linear pixel: blended toward the haze colour `air` by the weight `k`
-/// gives at its luminance.
-pub fn add_haze_pixel(lin: [f32; 3], k: [f32; 3], air: [f32; 3]) -> [f32; 3] {
-    let y = luma(lin).clamp(0.0, 1.0);
+/// gives at its luminance (`lw`: the document's luminance weights,
+/// [`DevelopInputs::luminance_weights`]).
+pub fn add_haze_pixel(lin: [f32; 3], k: [f32; 3], air: [f32; 3], lw: [f32; 3]) -> [f32; 3] {
+    let y = luma_with(lw, lin).clamp(0.0, 1.0);
     let wt = (k[0] + k[1] * y + k[2] * y * y).clamp(0.0, 1.0);
     std::array::from_fn(|c| lin[c] * (1.0 - wt) + air[c] * wt)
 }

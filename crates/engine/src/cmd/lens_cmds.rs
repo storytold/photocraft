@@ -159,12 +159,28 @@ pub fn raw_params(cmd: &str, p: &Value) -> Result<CameraRaw> {
 }
 
 /// What a develop with `p`'s parameters reads besides the settings: the document's transfer curve
-/// (`encodingGamma`, stored with the settings so a Smart Filter keeps it) and the grain's `seed`.
-/// The document's primaries are not stored; the command sets them from the document.
+/// (`encodingGamma`) and primaries (`documentPrimaries`, its linear RGB to linear ProPhoto as three
+/// rows), both stored with the settings so a Smart Filter keeps them, and the grain's `seed`.
+/// Parameters without them (older Smart Filters) develop as sRGB, as before.
 pub fn raw_inputs(p: &Value) -> camera_raw::DevelopInputs {
     let encoding_gamma = p.get("encodingGamma").and_then(Value::as_f64).map(|g| g as f32).filter(|g| g.is_finite() && (0.0..=10.0).contains(g)).unwrap_or(0.0);
     let seed = p.get("seed").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
-    camera_raw::DevelopInputs { seed, encoding_gamma, ..Default::default() }
+    let document_primaries = p.get("documentPrimaries").and_then(primaries_param);
+    camera_raw::DevelopInputs { seed, encoding_gamma, document_primaries, ..Default::default() }
+}
+
+/// A stored `documentPrimaries`: three rows of three finite numbers, else `None` (hostile or
+/// malformed values develop as the transfer curve implies).
+fn primaries_param(v: &Value) -> Option<[[f32; 3]; 3]> {
+    let rows = v.as_array().filter(|r| r.len() == 3)?;
+    let mut m = [[0.0f32; 3]; 3];
+    for (out, row) in m.iter_mut().zip(rows) {
+        let row = row.as_array().filter(|r| r.len() == 3)?;
+        for (o, x) in out.iter_mut().zip(row) {
+            *o = x.as_f64().map(|x| x as f32).filter(|x| x.is_finite() && x.abs() <= 16.0)?;
+        }
+    }
+    Some(m)
 }
 
 // ---------- pixels ----------
@@ -443,7 +459,7 @@ pub fn document_primaries(doc: &Document) -> Option<[[f32; 3]; 3]> {
 }
 
 fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
-    // The document's transfer curve goes with the settings, so a Smart Filter keeps it.
+    // The document's transfer curve and primaries go with the settings, so a Smart Filter keeps them.
     let mut p = p.clone();
     if p.get("encodingGamma").is_none()
         && let Some(g) = s.active().map(|d| encoding_gamma(&d.doc)).filter(|g| *g > 0.0)
@@ -451,13 +467,18 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     {
         m.insert("encodingGamma".into(), json!((f64::from(g) * 1e4).round() / 1e4));
     }
+    if p.get("documentPrimaries").is_none()
+        && let Some(pm) = s.active().and_then(|d| document_primaries(&d.doc))
+        && let Value::Object(m) = &mut p
+    {
+        m.insert("documentPrimaries".into(), json!(pm));
+    }
     let p = &p;
     let cr = raw_params(RAW, p)?;
     // New settings are strict; stored Smart Filters re-apply through the lenient `raw_params`.
     cr.validate().map_err(|e| bad(RAW, e))?;
-    let mut inputs = raw_inputs(p);
-    // The document's primaries, when its profile's aren't the ones the transfer curve implies.
-    inputs.document_primaries = s.active().and_then(|d| document_primaries(&d.doc));
+    // With the document's primaries, when its profile's aren't the ones the transfer curve implies.
+    let inputs = raw_inputs(p);
     // The pixel path works on the canvas plus the layer's content in one buffer; a legal
     // 65536×65536 canvas is 2^32 pixels, which overflowed the u32 size arithmetic (#962).
     if !cr.is_identity() {
@@ -860,6 +881,36 @@ mod tests {
             }
         }
         assert!(worst < 0.012, "P3 develops off by {worst}");
+    }
+
+    /// A Smart Filter on a Display P3 document stores its primaries with the settings, so
+    /// re-applying it (or reloading the document) develops as the command did, not as sRGB.
+    #[test]
+    fn a_smart_filter_keeps_the_documents_primaries() {
+        let mut s = session(16);
+        s.execute("edit.assignProfile", json!({"profile": "display-p3"})).unwrap();
+        let pm = document_primaries(&s.active().unwrap().doc).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let surf = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().clone();
+        let canvas = Rect::new(0, 0, 120, 80);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s.execute(RAW, json!({"whites": -60, "shadows": 50, "temperature": -40})).unwrap();
+        let d = s.active().unwrap();
+        let stored = match &d.doc.layer(d.active_layer.unwrap()).unwrap().content {
+            LayerContent::Smart(so) => so.smart_filters[0].params.clone(),
+            _ => panic!("smart object expected"),
+        };
+        assert_eq!(raw_inputs(&stored).document_primaries, Some(pm));
+        let cr = raw_params(RAW, &stored).unwrap();
+        let p3 = camera_raw::DevelopInputs { document_primaries: Some(pm), ..Default::default() };
+        let want = camera_raw_surface(&surf, canvas, &cr, &p3).read_region(canvas);
+        assert_ne!(want, camera_raw_surface(&surf, canvas, &cr, &camera_raw::DevelopInputs::default()).read_region(canvas), "primaries matter here");
+        let replayed = apply_to_surface(RAW, &stored, &surf, canvas).unwrap();
+        assert_eq!(replayed.read_region(canvas), want, "Smart Filter replay");
+        // Older Smart Filters carry none, and malformed ones are ignored rather than trusted.
+        for bad in [json!(null), json!([[1, 0, 0], [0, 1]]), json!([[1, 0, 0], [0, 1, 0], [0, 0, "x"]]), json!([[1e30, 0, 0], [0, 1, 0], [0, 0, 1]])] {
+            assert_eq!(raw_inputs(&json!({"documentPrimaries": bad})).document_primaries, None, "{bad}");
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@
 use super::Encoding;
 use super::colour_lut::{Correction, Slider, correction};
 use super::exposure::{STEPS, curve};
-use crate::photo_util::par_rows;
+use crate::photo_util::{linear_to_srgb, par_rows, srgb_to_linear};
 
 static AT: [f32; 8] = [-100.0, -75.0, -50.0, -25.0, 25.0, 50.0, 75.0, 100.0];
 
@@ -71,11 +71,17 @@ pub(crate) fn steps(temperature: f32, tint: f32) -> Vec<BalanceStep> {
 }
 
 /// One straight pixel encoded with `enc` through the curves (each channel its own) and the
-/// corrections.
+/// corrections. The curves were measured on sRGB's channels, so a document in other primaries
+/// is read in sRGB's (unclamped) for them and converted back.
 pub(crate) fn pixel(mut q: [f32; 4], b: &Balance, enc: Encoding) -> [f32; 4] {
     for (rows, fix) in &b.0 {
         let input = [q[0], q[1], q[2]];
-        let base: [f32; 3] = std::array::from_fn(|c| enc.encode(curve(&rows[c], enc.decode(q[c]))));
+        let base: [f32; 3] = if enc.srgb_primaries() {
+            std::array::from_fn(|c| enc.encode(curve(&rows[c], enc.decode(q[c]))))
+        } else {
+            let s = enc.to_srgb_encoded(input);
+            enc.back_from_srgb_encoded(std::array::from_fn(|c| linear_to_srgb(curve(&rows[c], srgb_to_linear(s[c])))))
+        };
         let out = fix.as_ref().map_or(base, |f| f.apply(input, base, enc));
         q[..3].copy_from_slice(&out);
     }
@@ -230,5 +236,22 @@ mod tests {
         assert_eq!(curves(500.0, 0.0), curves(100.0, 0.0));
         let q = pixel([2.0, -1.0, f32::INFINITY, 1.0], &curves(100.0, -100.0).unwrap(), Encoding::of(0.0));
         assert!(q[0].is_finite() && q[1].is_finite());
+    }
+
+    /// The curves were measured on sRGB's channels, so a colour in a ProPhoto document develops
+    /// as the same colour in an sRGB one does (a red under Temperature −100 stays red).
+    #[test]
+    fn a_prophoto_document_reads_the_curves_in_srgb_channels() {
+        let b = curves(-100.0, 0.0).unwrap();
+        let pro = Encoding::of(1.8);
+        for c in [[0.8f32, 0.1, 0.1], [0.2, 0.6, 0.15], [0.5, 0.4, 0.3]] {
+            let srgb = pixel([c[0], c[1], c[2], 1.0], &b, Encoding::of(0.0));
+            let p = pro.back_from_srgb_encoded(c);
+            let q = pixel([p[0], p[1], p[2], 1.0], &b, pro);
+            let back = pro.to_srgb_encoded([q[0], q[1], q[2]]);
+            for k in 0..3 {
+                assert!((back[k] - srgb[k]).abs() < 0.01, "{c:?}: ProPhoto {back:?} vs sRGB {srgb:?}");
+            }
+        }
     }
 }

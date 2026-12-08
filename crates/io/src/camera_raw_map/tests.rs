@@ -420,3 +420,11 @@ fn unsupported_or_malformed_exports_report_errors() {
     let wrong = Descriptor::new("filterFX").with("filterID", Value::Integer(1));
     assert!(export_item(&json!({TEMPLATE_KEY: to_hex(&wrong.to_bytes())})).is_err());
 }
+
+/// The document's primaries travel with a Smart Filter's settings for PhotoCraft's replay; they
+/// describe the document, so the filter is still written to PSD (Photoshop reads its profile).
+#[test]
+fn the_documents_primaries_do_not_stop_the_filter_reaching_psd() {
+    let pm = json!([[0.5151, 0.2920, 0.1571], [0.2412, 0.6922, 0.0666], [-0.0011, 0.0419, 0.7843]]);
+    assert!(export_item(&json!({"exposure": 0.5, "documentPrimaries": pm})).is_ok());
+}

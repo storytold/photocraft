@@ -170,6 +170,9 @@ pub struct PerPixel {
     pub whites_blacks: Option<WhitesBlacks>,
     /// The document's transfer curve: 0 for sRGB's, else a power-law gamma.
     pub encoding: f32,
+    /// The luminance weights of the document's linear RGB (Rec. 709's on the colour in sRGB's
+    /// primaries), which Whites' and Blacks' luminance rows scale by.
+    pub luminance: [f32; 3],
     /// 4. Vibrance and Saturation: two measured tables one after the other (Saturation, then
     ///    Vibrance), on a [`PRESENCE_GRID`] grid, applied as [`PerPixel::hsl`]'s are.
     pub presence: Option<Vec<[f32; 3]>>,
@@ -293,6 +296,7 @@ pub fn per_pixel(p: &CameraRaw, inputs: &DevelopInputs, w: usize, h: usize, floa
         from_prophoto,
         whites_blacks,
         encoding: inputs.encoding().gamma(),
+        luminance: inputs.luminance_weights(),
         presence: super::presence::presence(p.vibrance, p.saturation).map(|t| t.nodes().to_vec()),
         parametric: parametric_on.then(|| parametric_lut(p, CURVE_LUT)),
         point: [pts(&p.point_curve), pts(&p.point_curve_red), pts(&p.point_curve_green), pts(&p.point_curve_blue)],

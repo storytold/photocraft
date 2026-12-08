@@ -244,7 +244,7 @@ pub(crate) fn row_pixel(q: [f32; 4], row: &[f32; STEPS], on: RowOn, enc: Encodin
         RowOn::Channels => pixel(q, row, enc, m),
         RowOn::Luminance => {
             let lin = [0, 1, 2].map(|c| enc.decode(q[c]));
-            let y = super::luma_linear(lin).max(0.0);
+            let y = enc.luminance(lin).max(0.0);
             if y <= 1e-7 {
                 return q;
             }
@@ -341,5 +341,24 @@ mod tests {
         assert!(whites_row(0.0, Some([-5.0, -2.0, 0.0, -2.0])).is_none());
         // White stays white and the row never decreases.
         assert!(bright.windows(2).all(|p| p[1] >= p[0]) && bright[STEPS - 1] <= 1.0);
+    }
+
+    /// Whites and Blacks scale a pixel by the change of its true luminance, so a saturated blue
+    /// in a ProPhoto document moves as the same blue in an sRGB one does.
+    #[test]
+    fn luminance_rows_weigh_a_prophoto_colour_by_its_true_luminance() {
+        let pro = Encoding::of(1.8);
+        for (row, on) in [blacks_row(60.0).unwrap(), whites_row(-80.0, None).unwrap()] {
+            assert_eq!(on, RowOn::Luminance);
+            for c in [[0.1f32, 0.15, 0.8], [0.05, 0.05, 0.35]] {
+                let srgb = row_pixel([c[0], c[1], c[2], 1.0], &row, on, Encoding::SRGB, None);
+                let p = pro.back_from_srgb_encoded(c);
+                let q = row_pixel([p[0], p[1], p[2], 1.0], &row, on, pro, None);
+                let back = pro.to_srgb_encoded([q[0], q[1], q[2]]);
+                for k in 0..3 {
+                    assert!((back[k] - srgb[k]).abs() < 2e-3, "{c:?}: ProPhoto {back:?} vs sRGB {srgb:?}");
+                }
+            }
+        }
     }
 }

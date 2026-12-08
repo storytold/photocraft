@@ -25,6 +25,8 @@ struct Params {
     // Calibration: the red, green and blue primaries' Hue, then their Saturation (−100 … 100).
     calibration_hue: vec4<f32>,
     calibration_sat: vec4<f32>,
+    // The luminance weights of the document's linear RGB (Whites' and Blacks' luminance rows).
+    luminance: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -258,7 +260,7 @@ fn tone_pixel(row: i32, q: vec3<f32>) -> vec3<f32> {
 // luminance through table row `row`.
 fn luminance_pixel(row: i32, q: vec3<f32>) -> vec3<f32> {
     let lin = vec3(decode(q.x), decode(q.y), decode(q.z));
-    let y = max(luma(lin), 0.0);
+    let y = max(P.luminance.x * lin.x + P.luminance.y * lin.y + P.luminance.z * lin.z, 0.0);
     if y <= 1e-7 {
         return q;
     }

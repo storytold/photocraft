@@ -22,7 +22,7 @@ pub const CAMERA_RAW_SHADER: &str = include_str!("camera_raw.wgsl");
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// `Params` in the shader: 20 rows of 16 bytes.
-const PARAMS_SIZE: u64 = 20 * 16;
+const PARAMS_SIZE: u64 = 21 * 16;
 /// Rows of the table texture: parametric, master, red, green, blue curves; Whites, Blacks;
 /// Exposure, Contrast; then from [`WHITES_FIX_ROW`] Whites down's correction grid, from
 /// [`MIXER_ROW`] the Color Mixer tables, from [`PRESENCE_ROW`] Saturation's and Vibrance's, and
@@ -541,6 +541,8 @@ fn params(size: [u32; 2], s: &PerPixel) -> Vec<u8> {
     for v in [hue, sat] {
         out.extend([v[0], v[1], v[2], 0.0].iter().flat_map(|x| x.to_le_bytes()));
     }
+    let l = s.luminance;
+    out.extend([l[0], l[1], l[2], 0.0].iter().flat_map(|x| x.to_le_bytes()));
     out
 }
 

@@ -19,6 +19,9 @@ macro_rules! cr {
 /// Settings and the job's inputs (scale, grain seed, encoding): one case for [`check`].
 type Case = (CameraRaw, DevelopInputs);
 
+/// Display P3's linear RGB to linear ProPhoto (D50).
+const P3: [[f32; 3]; 3] = [[0.5151, 0.2920, 0.1571], [0.2412, 0.6922, 0.0666], [-0.0011, 0.0419, 0.7843]];
+
 fn case(p: CameraRaw, inputs: DevelopInputs) -> Case {
     (p, inputs)
 }
@@ -212,7 +215,7 @@ fn white_balance() {
         ],
     );
     // The measured corrections read sRGB's primaries: a document in others develops on the CPU.
-    let p3 = DevelopInputs { document_primaries: Some([[0.5151, 0.2920, 0.1571], [0.2412, 0.6922, 0.0666], [-0.0011, 0.0419, 0.7843]]), ..Default::default() };
+    let p3 = DevelopInputs { document_primaries: Some(P3), ..Default::default() };
     assert!(photocraft_algo::camera_raw::per_pixel(&cr! { tint: 20.0 }, &p3, 8, 8, false, None).is_none());
 }
 
@@ -251,6 +254,9 @@ fn whites_and_blacks() {
             case(cr! { blacks: -100.0, exposure: -0.5 }, DevelopInputs::default()),
             // ProPhoto's power-law encoding.
             case(cr! { whites: 50.0, blacks: -30.0 }, DevelopInputs { encoding_gamma: 1.8, ..Default::default() }),
+            // Luminance rows weigh the colour by its true luminance in the document's primaries.
+            case(cr! { blacks: 60.0 }, DevelopInputs { encoding_gamma: 1.8, ..Default::default() }),
+            case(cr! { whites: 40.0, blacks: 45.0 }, DevelopInputs { document_primaries: Some(P3), ..Default::default() }),
         ],
     );
 }
@@ -504,6 +510,8 @@ fn highlights_and_shadows_on_the_gpu() {
             case(cr! { highlights: -100.0, shadows: 100.0 }, DevelopInputs::default()),
             case(cr! { highlights: 50.0, shadows: -40.0, contrast: 30.0 }, DevelopInputs::default()),
             case(cr! { shadows: 50.0 }, DevelopInputs { encoding_gamma: 1.8, ..Default::default() }),
+            case(cr! { highlights: -70.0, shadows: 60.0 }, DevelopInputs { document_primaries: Some(P3), ..Default::default() }),
+            case(cr! { dehaze: -60.0 }, DevelopInputs { encoding_gamma: 1.8, ..Default::default() }),
         ],
     );
 }

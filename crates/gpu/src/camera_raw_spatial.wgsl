@@ -49,8 +49,9 @@ fn on(flag: u32) -> bool {
     return (P.grid.y & flag) != 0u;
 }
 
+// The luminance of linear document RGB: `camera_raw::luma_with` with the document's weights.
 fn luma(c: vec3<f32>) -> f32 {
-    return 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
+    return P.lum.x * c.x + P.lum.y * c.y + P.lum.z * c.z;
 }
 
 fn srgb_to_linear(v: f32) -> f32 {
@@ -224,7 +225,7 @@ fn fs_reduce_cells(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> 
         for (var x = b.x; x < b.z; x++) {
             let q = textureLoad(src, vec2(x, y), 0);
             if q.a > 0.0 {
-                sum += max(dot(P.lum.xyz, decode3(q.rgb)), 0.0);
+                sum += max(luma(decode3(q.rgb)), 0.0);
                 n += 1.0;
             }
         }

@@ -11,7 +11,7 @@
 //!   so raising desaturates a little and darkening the highlights saturates a little, as
 //!   Photoshop does.
 
-use super::{Encoding, luma};
+use super::{Encoding, luma_with};
 use crate::photo_util::par_rows;
 
 mod multiscale;
@@ -93,15 +93,16 @@ pub fn colour_exponent(highlights: bool, amount: f32) -> f32 {
 }
 
 /// One pixel's colour after Highlights' and Shadows' moves `a` and `b` (stops), with colour
-/// exponents `c_hl` and `c_sh`; `lin` is linear in the document's primaries.
-pub fn tone_pixel(lin: [f32; 3], a: f32, b: f32, c_hl: f32, c_sh: f32) -> [f32; 3] {
+/// exponents `c_hl` and `c_sh`; `lin` is linear in the document's primaries and `lw` their
+/// luminance weights ([`DevelopInputs::luminance_weights`](super::DevelopInputs::luminance_weights)).
+pub fn tone_pixel(lin: [f32; 3], a: f32, b: f32, c_hl: f32, c_sh: f32, lw: [f32; 3]) -> [f32; 3] {
     let gain = (a + b).exp2();
-    let l = luma(lin);
+    let l = luma_with(lw, lin);
     let e = c_hl * a + c_sh * b;
     if e != 0.0 && l > 1e-6 && lin.iter().all(|v| *v >= 0.0) {
         let beta = (-e).exp2();
         let o = lin.map(|v| l * (v / l).powf(beta));
-        let lo = luma(o);
+        let lo = luma_with(lw, o);
         if lo > 1e-9 { o.map(|v| v * l * gain / lo) } else { lin.map(|v| v * gain) }
     } else {
         lin.map(|v| v * gain)
@@ -114,7 +115,9 @@ pub(crate) fn apply(px: &mut [[f32; 4]], w: usize, h: usize, shadows: f32, highl
     if (shadows == 0.0 && highlights == 0.0) || w < 2 || h < 2 {
         return;
     }
-    let lum: Vec<f32> = px.iter().map(|q| luma([0, 1, 2].map(|c| enc.decode(q[c]))).max(0.0)).collect();
+    // True luminance: Rec. 709's weights on the colour in sRGB's primaries, not on the document's.
+    let lw = enc.luminance_weights();
+    let lum: Vec<f32> = px.iter().map(|q| luma_with(lw, [0, 1, 2].map(|c| enc.decode(q[c]))).max(0.0)).collect();
     let (sh, hl) = (shadows.clamp(-100.0, 100.0) / 100.0, highlights.clamp(-100.0, 100.0) / 100.0);
     let f = reduction(w, h);
     let (sw, shh) = (w.div_ceil(f), h.div_ceil(f));
@@ -137,7 +140,7 @@ pub(crate) fn apply(px: &mut [[f32; 4]], w: usize, h: usize, shadows: f32, highl
     par_rows(px, w, 1, |y, row| {
         for (x, q) in row.iter_mut().enumerate() {
             let lin = [0, 1, 2].map(|c| enc.decode(q[c]));
-            let out = tone_pixel(lin, d_hl[y * w + x], d_sh[y * w + x], c_hl, c_sh);
+            let out = tone_pixel(lin, d_hl[y * w + x], d_sh[y * w + x], c_hl, c_sh, lw);
             for c in 0..3 {
                 q[c] = enc.encode(out[c]);
             }
@@ -322,5 +325,38 @@ mod tests {
         };
         let (a, b) = (at(96), at(384));
         assert!((a[0] - b[0]).abs() < 0.02 && (a[1] - b[1]).abs() < 0.02, "{a:?} {b:?}");
+    }
+
+    /// Shadows and Highlights read true luminance: a saturated blue in a ProPhoto document gets
+    /// the move the same blue gets in an sRGB one, and ends at the same luminance.
+    #[test]
+    fn a_prophoto_document_is_moved_by_its_true_luminance() {
+        let pro = Encoding::of(1.8);
+        let (w, h) = (24, 16);
+        let src: Vec<[f32; 3]> = (0..w * h)
+            .map(|i| {
+                if (i % w) < w / 2 {
+                    [0.08, 0.1, 0.75]
+                } else {
+                    let v = (i / w) as f32 / h as f32;
+                    [v, v, v]
+                }
+            })
+            .collect();
+        let mut a: Vec<[f32; 4]> = src.iter().map(|c| [c[0], c[1], c[2], 1.0]).collect();
+        let mut b: Vec<[f32; 4]> = src
+            .iter()
+            .map(|c| {
+                let p = pro.back_from_srgb_encoded(*c);
+                [p[0], p[1], p[2], 1.0]
+            })
+            .collect();
+        apply(&mut a, w, h, 80.0, -60.0, SRGB);
+        apply(&mut b, w, h, 80.0, -60.0, pro);
+        for (x, y) in a.iter().zip(&b) {
+            let la = SRGB.luminance([x[0], x[1], x[2]].map(|v| SRGB.decode(v)));
+            let lb = pro.luminance([y[0], y[1], y[2]].map(|v| pro.decode(v)));
+            assert!((la - lb).abs() < 2e-3 * la.max(0.05), "sRGB {la} vs ProPhoto {lb}");
+        }
     }
 }

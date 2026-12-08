@@ -238,7 +238,9 @@ pub(super) fn export_item(params: &J) -> Result<Descriptor, String> {
     let object = params.as_object().ok_or("Camera Raw parameters must be an object")?;
     let defaults = default_params().ok_or("cannot encode Camera Raw defaults")?;
     for key in object.keys() {
-        if key != "layer" && !key.starts_with("__") && defaults.get(key).is_none() {
+        // `documentPrimaries` describes the document, not the edit: Photoshop's Camera Raw reads
+        // the primaries from the document's own profile.
+        if !matches!(key.as_str(), "layer" | "documentPrimaries") && !key.starts_with("__") && defaults.get(key).is_none() {
             return Err(format!("Camera Raw setting `{key}` has no verified PSD mapping"));
         }
     }
