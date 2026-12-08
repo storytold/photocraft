@@ -468,7 +468,14 @@ mod tests {
         let junk = dir.join("junk.icc");
         std::fs::write(&junk, vec![b'x'; 200]).unwrap();
         let huge = dir.join("huge.icc");
-        std::fs::File::create(&huge).unwrap().set_len(64 * 1024 * 1024 + 1).unwrap();
+        {
+            // A valid signature, so only the size can reject it.
+            use std::io::{Seek as _, SeekFrom, Write as _};
+            let mut file = std::fs::File::create(&huge).unwrap();
+            file.set_len(64 * 1024 * 1024 + 1).unwrap();
+            file.seek(SeekFrom::Start(36)).unwrap();
+            file.write_all(b"acsp").unwrap();
+        }
         assert_eq!(read_icc_file(&good), Some(profile));
         assert!(read_icc_file(&junk).is_none() && read_icc_file(&huge).is_none() && read_icc_file(&dir.join("missing.icc")).is_none());
         let _ = std::fs::remove_dir_all(&dir);
