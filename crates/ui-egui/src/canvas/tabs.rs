@@ -137,15 +137,19 @@ pub(super) fn close_tab(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewK
     if !views_of(app, key.doc).contains(&key) {
         return;
     }
-    if app.ui.tool == crate::Tool::PerspectiveCrop
-        && app.session.active().is_some_and(|document| document.doc.id == key.doc)
-        && crate::perspective_crop_ui::quad(app).is_some()
-    {
+    if perspective_crop_keeps(app, key) {
         return;
     }
     if !close_view(app, key) {
         close_document(app, ctx, key.doc);
     }
+}
+
+/// Whether a complete Perspective Crop quad on the active document keeps `key`, a view of it, open against a close.
+pub(super) fn perspective_crop_keeps(app: &PhotocraftApp, key: ViewKey) -> bool {
+    app.ui.tool == crate::Tool::PerspectiveCrop
+        && app.session.active().is_some_and(|document| document.doc.id == key.doc)
+        && crate::perspective_crop_ui::quad(app).is_some()
 }
 
 /// A chosen tab: a view's tab shows that view of its document, an opening tab its progress.

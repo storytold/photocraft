@@ -928,7 +928,8 @@ fn close_views(app: &mut PhotocraftApp, ctx: &egui::Context, closed: Vec<ClosedV
             super::tabs::close_tab(app, ctx, key);
             alone && !views_of(app, key.doc).contains(&key)
         } else {
-            close_view(app, key)
+            // The window's close button keeps the tab's Perspective Crop guard.
+            !super::tabs::perspective_crop_keeps(app, key) && close_view(app, key)
         };
         // A document's last tab whose guarded close went through: the document is gone, and the window of tabs shows
         // another document's view, which the document closed last may not have left active (#21700 review).

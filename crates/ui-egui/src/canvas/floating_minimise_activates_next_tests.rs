@@ -370,3 +370,25 @@ fn closing_a_documents_last_tab_in_a_focused_window_of_tabs_activates_the_view_l
     assert_eq!(super::window_shows(state, window), Some(second), "the window shows Docked's second view now");
     assert_eq!(crate::canvas::document_windows::active_key(state), Some(second), "the focused window's view is the active one");
 }
+
+#[test]
+fn a_complete_perspective_crop_quad_keeps_a_second_view_whose_window_close_button_is_pressed() {
+    // Docked's second view is the active tab of Floating's window, with a complete Perspective Crop quad on Docked.
+    // The window's close button keeps the view open, as the tab's × does (close_tab's guard).
+    let mut desktop = Desktop::new(&["Docked", "Floating"], &["Docked"]);
+    let (second, window) = second_view_in_floating_window(&mut desktop);
+    let docked_id = second.doc;
+    let state = desktop.h.state_mut();
+    state.ui.tool = crate::Tool::PerspectiveCrop;
+    let quad = [[20.0, 20.0], [180.0, 20.0], [180.0, 130.0], [20.0, 130.0]];
+    state.canvas_tools.perspective.tool.set(Some(quad.map(|[x, y]| craft::behavior::kurbo::Point::new(x, y))));
+    assert!(crate::perspective_crop_ui::quad(state).is_some());
+    let ctx = desktop.h.ctx.clone();
+    let closed = vec![super::ClosedView { key: second, window, focused: true, tab: false }];
+    super::close_views(desktop.h.state_mut(), &ctx, closed, None);
+    let state = desktop.h.state();
+    assert!(crate::canvas::document_windows::views_of(state, docked_id).contains(&second), "the second view stays open");
+    assert!(super::window_shows(state, window) == Some(second), "the window still shows the second view");
+    assert_eq!(crate::canvas::document_windows::active_key(state), Some(second));
+    assert!(crate::perspective_crop_ui::quad(state).is_some(), "the quad stays");
+}
