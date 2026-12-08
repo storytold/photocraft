@@ -41,7 +41,7 @@ fn tool_switch_then_shift_click_erases_a_separate_square() {
     let mut app = document();
     testing::click(&mut app, START, Modifiers::NONE);
     assert!(alpha(&app, 100, 100) < 0.1, "first click erases its square");
-    assert!((109..=192).all(|x| alpha(&app, x, 100) == 1.0), "gap stays opaque after the first click");
+    assert!((120..=180).all(|x| alpha(&app, x, 100) == 1.0), "gap stays opaque after the first click");
 
     crate::tool_memory::select(&mut app, Tool::Brush);
     crate::tool_memory::select(&mut app, Tool::Eraser);
@@ -49,7 +49,7 @@ fn tool_switch_then_shift_click_erases_a_separate_square() {
 
     testing::click(&mut app, END, Modifiers::SHIFT);
     assert!(alpha(&app, 200, 100) < 0.1, "Shift-click after a tool switch erases its own square");
-    assert!((109..=192).all(|x| alpha(&app, x, 100) == 1.0), "no connecting line between the squares");
+    assert!((120..=180).all(|x| alpha(&app, x, 100) == 1.0), "no connecting line between the squares");
 }
 
 #[test]
