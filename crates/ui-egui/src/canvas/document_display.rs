@@ -6,16 +6,18 @@ use craft::behavior::geometry::crop::normalized_angle;
 use craft::behavior::geometry::quad::Homography;
 use craft::behavior::kurbo::{Point, Rect as Rect64, Size};
 use craft::behavior::{CanvasView, PixelSize};
+use craft::host::target::{Caps, WindowChrome, WindowState};
 use craft::imaging::ui::SelectionOverlay;
 use craft::ui::canvas::{
     Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, Extent, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor, PixelRect,
     RasterDisplay, RasterSource, RotateView, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space, easing_view, ruler_guide, tool_pass,
 };
 use craft::ui::canvas_controls::{GuidesOutput, path_runs};
-use craft::ui::contract::{Bind, Props, Show, ShowContainer};
+use craft::ui::contract::{Bind, Props, Show, ShowContainer, grip_band};
 use craft::ui::primitives::Checker;
 use craft::ui::runtime::env::Label;
-use craft::ui::style::DataColor;
+use craft::ui::runtime::windows::WindowHost;
+use craft::ui::style::{DataColor, StyleCx};
 use egui::{Color32, Pos2, Rect};
 
 use super::gpu_picture::{GpuPicture, GpuRequest, gpu_picture};
@@ -250,6 +252,28 @@ fn pasteboard_color(app: &PhotocraftApp) -> PasteboardColor {
     }
 }
 
+/// Keep the drawn rulers inside the resize grips of a restored Windows window with an app-drawn frame.
+fn ruler_canvas_rect(ctx: &egui::Context, rect: Rect) -> Rect {
+    let shell = WindowHost::of(ctx).shell();
+    if !shell.caps.contains(Caps::OS_RESIZES_UNDECORATED) || shell.window.chrome != WindowChrome::Integrated || shell.window.state != WindowState::Normal {
+        return rect;
+    }
+
+    let window = ctx.viewport_rect();
+    let grip = StyleCx::with_root(ctx, |cx| grip_band(cx.tokens));
+    // Include one physical pixel so a hit on the very first ruler pixel is outside the resize grip.
+    let pixel = 1.0 / ctx.pixels_per_point();
+    let mut inside = window.shrink(grip + pixel);
+    // Corner grips reach twice as far along their horizontal edges.
+    let corner = 2.0 * grip + pixel;
+    if rect.top() < window.top() + corner || rect.bottom() > window.bottom() - corner {
+        inside.min.x += grip;
+        inside.max.x -= grip;
+    }
+    let inset = rect.intersect(inside);
+    if inset.is_positive() { inset } else { rect }
+}
+
 /// Shows document `pass.host.idx` in a framework `Canvas` over `pass.rect` through `view`: the canvas folds the wheel,
 /// pinch, page keys, view commands and the Overscroll clamp into the view, eases PhotoCraft's own eased zooms, and its
 /// body shows the pasteboard and the canvas controls, runs the tool host on the canvas's tool input, and last shows
@@ -257,6 +281,7 @@ fn pasteboard_color(app: &PhotocraftApp) -> PasteboardColor {
 /// press and moves did. `view` is the view after the canvas's pass.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, pass: &CanvasPass<'_>) -> Shown {
     let (ctx, host, idx, doc, output, rect, ppp) = (pass.ctx, pass.host, pass.host.idx, pass.doc, pass.output, pass.rect, pass.ppp);
+    let rect = if app.ui.extras.rulers { ruler_canvas_rect(ctx, rect) } else { rect };
     let given = view.canvas_view(rect, ppp, pass.flip, pass.aspect);
     let id = host.canvas_id();
     // A discrete zoom eases from the view it was asked for in. A measuring run starts no ease, so the request waits for
