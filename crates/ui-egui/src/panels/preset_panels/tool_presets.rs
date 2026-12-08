@@ -53,7 +53,7 @@ pub(crate) fn inspect_picker(app: &PhotocraftApp) -> Value {
     json!({"open": app.ui.tool_preset_picker, "currentToolOnly": super::current_tool_only(app), "presets": presets})
 }
 
-/// A pick of the preset `name` in the Tool Presets panel or the tool preset picker: it becomes the selected tool preset
+/// A pick of the preset `name` in the options bar's tool preset picker: it becomes the selected tool preset
 /// and [`select`] applies it.
 pub(crate) fn pick(app: &mut PhotocraftApp, name: &str) {
     app.ui.presets_ui.selected.insert("toolPresets".into(), name.to_owned());

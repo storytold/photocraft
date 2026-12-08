@@ -146,6 +146,30 @@ fn a_double_click_on_a_row_applies_the_preset_and_closes_the_picker() {
 }
 
 #[test]
+fn a_double_click_on_a_row_applies_the_preset_once() {
+    let mut h = opened(Tool::Gradient);
+    let ran = h.state().session.journal.len();
+    let at = row(&h, "Radial Gradient").expect("the row").center();
+    double_click(&mut h, at);
+    let selects = h.state().session.journal[ran..].iter().filter(|(id, _)| id == "tool.presets.select").count();
+    assert_eq!(selects, 1, "one double click, one apply");
+}
+
+#[test]
+fn the_picker_closes_when_the_options_bar_is_hidden_and_stays_closed_when_it_returns() {
+    let mut h = opened(Tool::Gradient);
+    assert!(picker(&h).is_some());
+    h.state_mut().ui.panels.options_bar = false;
+    h.run_steps(4);
+    assert!(!h.state().ui.tool_preset_picker, "not drawn, so not open");
+    let inspected = crate::panels::preset_panels::tool_presets::inspect_picker(h.state());
+    assert_eq!(inspected["open"], false, "ui.inspect reports it closed: {inspected}");
+    h.state_mut().ui.panels.options_bar = true;
+    h.run_steps(4);
+    assert!(picker(&h).is_none(), "the bar comes back without the picker");
+}
+
+#[test]
 fn a_tool_without_presets_shows_the_empty_notice() {
     let h = opened(Tool::Brush);
     let popover = picker(&h).expect("the picker opens for a tool without presets");

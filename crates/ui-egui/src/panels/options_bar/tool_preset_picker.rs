@@ -101,7 +101,11 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                     match event {
                         PresetEvent::Select { key: PresetKey::Item(name), .. } => applied = Some(name),
                         PresetEvent::Activate { key: PresetKey::Item(name), .. } => {
-                            applied = Some(name);
+                            // The double click's first click, a run earlier, has applied the row already: Activate only
+                            // closes. Enter on a row that is not the applied one still applies it.
+                            if applied.is_some() || props.selected.as_ref() != Some(&name) {
+                                applied = Some(name);
+                            }
                             body.request_close_as(CloseReason::Activated);
                         }
                         _ => {}
