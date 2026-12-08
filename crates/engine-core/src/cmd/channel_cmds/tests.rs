@@ -765,7 +765,7 @@ fn loading_a_layers_transparency_reads_only_its_tiles_with_the_same_result() {
     // A layer's own transparency is read from its tiles alone (`transparency_band`); the
     // selection must match the full-canvas path (`planes` + `combine_scaled`) for the same source.
     let cmd = "select.loadSelection";
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 600, "height": 300, "background": "transparent"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
@@ -803,7 +803,7 @@ fn adding_to_a_selection_past_the_canvas_edge_matches_the_full_canvas_path() {
     // The band path keeps the old selection outside the band; the full-canvas path keeps only
     // the canvas. A selection a transform moved past the edge must come out the same either way.
     let cmd = "select.loadSelection";
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 600, "height": 300, "background": "transparent"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
