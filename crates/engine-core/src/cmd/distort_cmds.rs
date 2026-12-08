@@ -512,6 +512,32 @@ pub fn puppet_masked_source(src: &Surface, layer: &Layer) -> Surface {
     out.prune();
     out
 }
+
+/// Lift only the original mesh from the raster. Keep tiles outside it shared with the source.
+fn puppet_lift(src: &Surface, footprint: &Surface) -> Surface {
+    let mut rest = src.clone();
+    let bounds = src.content_bounds();
+    let channels = src.format().channels();
+    let alpha = channels - 1;
+    for (tile, _) in footprint.tiles() {
+        let area = tile.rect().intersect(&bounds);
+        if area.is_empty() || src.tile(*tile).is_none() {
+            continue;
+        }
+        let cover = footprint.read_region(area);
+        let mut pixels = src.read_region(area);
+        for (pixel, coverage) in pixels.chunks_exact_mut(channels).zip(cover.as_chunks::<2>().0) {
+            pixel[alpha] *= 1.0 - coverage[1];
+            if pixel[alpha] <= 0.0 {
+                pixel.fill(0.0);
+            }
+        }
+        rest.write_region(area, &pixels);
+    }
+    rest.prune();
+    rest
+}
+
 fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let w = puppet_params(cmd, p)?;
     let id = target(s, p)?;
@@ -538,9 +564,15 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             if mesh_src.as_ref().is_some_and(|s| s.content_bounds().is_empty()) {
                 return Err(bad(&name, "the linked mask leaves no visible pixels to warp"));
             }
-            let (out, mask) = puppet_warp_with_mesh_source(x, b, &w, it, mask.map(|m| &m.surface), mesh_src.as_ref()).ok_or_else(too_far)?;
-            *left.lock().unwrap_or_else(PoisonError::into_inner) = mask;
-            Ok(out)
+            let warp = puppet_warp_with_mesh_source(x, b, &w, it, mask.map(|m| &m.surface), mesh_src.as_ref()).ok_or_else(too_far)?;
+            *left.lock().unwrap_or_else(PoisonError::into_inner) = warp.mask;
+            if let Some(footprint) = warp.footprint {
+                let mut rest = puppet_lift(x, &footprint);
+                crate::transform_cmds::composite_over(&mut rest, &warp.pixels);
+                Ok(rest)
+            } else {
+                Ok(warp.pixels)
+            }
         })
         .map(Some)
     });

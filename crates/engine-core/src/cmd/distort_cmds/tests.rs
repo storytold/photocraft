@@ -622,6 +622,7 @@ fn liquify_that_displaces_nothing_leaves_no_history_step() {
 fn puppet_mesh_excludes_pixels_hidden_by_a_linked_mask() {
     let mut linked = masked_session(8, &[(30, 60)]);
     let mut unlinked = masked_session(8, &[(30, 60)]);
+    let hidden = active_surface(&linked).pixel(50, 25);
     unlinked.execute("layer.layerMask.linked", json!({"linked": false})).unwrap();
     let params = json!({"pins": [{"src": [20, 25], "dst": [26, 29]}], "mode": "rigid", "expansion": 0});
     for session in [&mut linked, &mut unlinked] {
@@ -630,8 +631,11 @@ fn puppet_mesh_excludes_pixels_hidden_by_a_linked_mask() {
     }
     assert!(active_surface(&linked).content_bounds().x1 < active_surface(&unlinked).content_bounds().x1);
     assert!(active_surface(&unlinked).sample_channel(50, 29, 3) > 0.9, "an unlinked mask does not trim the mesh");
-    linked.undo();
-    assert!(active_surface(&linked).sample_channel(50, 25, 3) > 0.9, "undo restores the hidden source");
+    assert!(mask_at(&linked, 50, 25) < 0.01, "the stationary pixels remain masked");
+    linked.execute("layer.layerMask.enabled", json!({"enabled": false})).unwrap();
+    let doc = &linked.active().unwrap().doc;
+    let visible = photocraft_compose::render(doc, Rect::new(50, 25, 51, 26));
+    assert!(worst_px(&visible.px[0], &hidden) <= 1.0 / 255.0, "disabling the mask reveals the unchanged, stationary source");
 }
 
 #[test]
