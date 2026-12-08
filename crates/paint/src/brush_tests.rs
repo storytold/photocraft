@@ -2149,3 +2149,19 @@ fn touches_covers_every_pixel_with_coverage() {
     assert!(r.touches(Rect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX)), "huge, without a huge scan");
     assert!(!r.touches(Rect::new(1_000_000, 1_000_000, i32::MAX, i32::MAX)));
 }
+
+#[test]
+fn normal_rgba8_composite_matches_a_full_selection_across_tile_edges() {
+    let area = Rect::new(-256, -128, 320, 160);
+    let mut selected = Surface::new(PixelFormat::GRAY8);
+    selected.fill_rect(area, &[1.0]);
+    let mut target = Surface::new(PixelFormat::RGBA8);
+    target.fill_rect(Rect::new(-256, -128, 0, 160), &[0.2, 0.4, 0.8, 0.45]);
+    target.fill_rect(Rect::new(128, -128, 320, 160), &[0.6, 0.1, 0.3, 1.0]);
+    let mut reference = target.clone();
+    let brush = BrushSettings { size: 91.0, hardness: 0.0, opacity: 0.63, color: [0.8, 0.2, 0.1, 0.73], ..brush() };
+    let points = line(-100.0, 222.0, -3.0);
+    render_stroke(&mut target, &brush, &points, None, false, 1.0);
+    render_stroke(&mut reference, &brush, &points, Some(&selected), false, 1.0);
+    assert_eq!(target.read_region(area), reference.read_region(area));
+}
