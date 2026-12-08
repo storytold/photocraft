@@ -41,7 +41,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "image.adjustments.curves",
     "image.adjustments.hdrToning",
     "image.adjustments.levels",
-    "image.adjustments.selectiveColor",
     "image.applyImage",
     "layer.groupLayers",
     "layer.layerStyle.bevelEmboss",
