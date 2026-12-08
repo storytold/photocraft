@@ -565,7 +565,12 @@ fn prefix_partial_damage_context_occlusion_and_budget_are_conservative() {
     doc.layers[2].opacity = 0.4;
     assert!(diff_rect(&mut g, &doc, region, "partial rectangle in a covered chunk").unwrap().prefix_hits > 0);
     let outside = Rect::new(10, 260, 50, 290);
-    assert_eq!(diff_rect(&mut g, &doc, outside, "outside the document").unwrap().prefix_hits, 0);
+    // Readback clips to the document, while the CPU compositor keeps the requested extent.
+    for (mode, comp) in [("whole", &mut g.comp), ("paged", &mut g.paged)] {
+        let (pixels, stats) = photocraft_gpu::render_to_vec_stats(comp, &g.device, &g.queue, &doc, outside).unwrap();
+        assert!(pixels.is_empty(), "{mode}: out-of-document readback must be empty");
+        assert_eq!(stats.prefix_hits, 0, "{mode}: out-of-document readback must not hit the prefix cache");
+    }
     doc.layers[2].opacity = 0.7;
     assert!(diff_rect(&mut g, &doc, region, "same partial rectangle").unwrap().prefix_hits > 0);
     doc.layers[0].surface_mut().unwrap().write_pixel(280, 245, &[1.0, 0.0, 1.0, 0.9]);
