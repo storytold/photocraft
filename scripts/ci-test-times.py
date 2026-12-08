@@ -5,7 +5,8 @@
 
 The gate's build job balances its per-shard archives by these times (xtask/src/shards.rs). Take a
 completed main run, which runs every test; refresh after large test changes. The script refuses other
-runs (pull requests leave packages out of the Windows tests) and incomplete runs unless given --force.
+runs (pull requests can omit packages from the desktop tests) and incomplete runs unless given --force.
+A forced refresh warns when it accepts a run the script would otherwise reject.
 Each platform present must have all its timing shards succeed and report complete timings. Individual
 shards can be empty. A run without Windows shards refreshes the Linux rows only and keeps the Windows
 ones. Needs a GitHub token: GH_TOKEN or GITHUB_TOKEN, else the one `gh auth token` prints.
@@ -124,9 +125,9 @@ def refusal(run, default_branch='main'):
     package. Require a completed run before trusting its matrix of observed jobs."""
     if run['event'] not in ('push', 'schedule') or run['headBranch'] != default_branch:
         return (f"run {run.get('databaseId', '')} is a {run['event']} run on {run['headBranch']}: only main's push and "
-                'nightly runs test every package (pull requests leave some out on Windows); --force takes it anyway')
+                'nightly runs test every package (pull requests can omit packages on Linux and Windows)')
     if run['status'] != 'completed':
-        return f"run {run.get('databaseId', '')} is {run['status']}, not completed; --force takes it anyway"
+        return f"run {run.get('databaseId', '')} is {run['status']}, not completed"
     return None
 
 
@@ -255,8 +256,10 @@ def main():
     token = github_token()
     run = fetch_run(token, args.repo, args.run)
     reason = refusal(run)
-    if reason and not args.force:
-        sys.exit(reason)
+    if reason:
+        if not args.force:
+            sys.exit(f'{reason}; --force takes it anyway')
+        print(f'warning: {reason}. Proceeding with --force.', file=sys.stderr)
     try:
         selected = {os_name: timing_jobs(os_name, run['jobs']) for os_name in JOBS}
     except ValueError as error:
