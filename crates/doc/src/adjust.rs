@@ -415,7 +415,7 @@ impl Adjustment {
 
 /// A new Grain layer's Amount, Size and Roughness (percent) and Monochrome; also what a `.pcraft`
 /// Grain record without the field reads.
-pub const GRAIN_DEFAULTS: (f32, f32, f32, bool) = (25.0, 25.0, 50.0, true);
+pub const GRAIN_DEFAULTS: (f32, f32, f32, bool) = (0.0, 25.0, 50.0, true);
 
 fn grain_default_amount() -> f32 {
     GRAIN_DEFAULTS.0
