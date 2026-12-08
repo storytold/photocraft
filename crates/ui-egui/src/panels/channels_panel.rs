@@ -175,6 +175,8 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
             let mut row = ChannelRow::new(key, row_kind(key, &context), name);
             row.visible = visible;
             row.targeted = selected;
+            // In Quick Mask the footer greys Save Selection and lets Delete leave Quick Mask (#19852).
+            row.quick_mask_footer = key == Row::QuickMask;
             row
         })
         .collect()
@@ -332,6 +334,8 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
         (ChannelsFooterButton::Delete, Row::Alpha(i)) => Some(("channel.delete".into(), json!({ "channel": i }))),
         // `PhotocraftApp::run` asks "Apply mask to layer before removing?", like dropping the mask's Layers thumbnail.
         (ChannelsFooterButton::Delete, Row::LayerMask) => Some(crate::mask_trash_prompt::drop_action(mask_layer?, crate::mask_thumbs_ui::MaskKind::Pixel)),
+        // Delete on the Quick Mask row leaves Quick Mask, as the Quick Mask button does (#19852).
+        (ChannelsFooterButton::Delete, Row::QuickMask) => Some(("select.editInQuickMaskMode".into(), json!({ "on": false }))),
         (ChannelsFooterButton::Delete, _) => None,
         // The engine would name a mask's copy after the composite; Photoshop says "Layer 1 Mask copy".
         (ChannelsFooterButton::New, Row::LayerMask) => Some(("channel.duplicate".into(), json!({ "channel": "mask", "name": format!("{name} copy") }))),
@@ -503,3 +507,7 @@ mod channels_indexed_rows_tests;
 #[cfg(test)]
 #[path = "channels_multichannel_thumbnail_tests.rs"]
 mod channels_multichannel_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "channels_quick_mask_footer_tests.rs"]
+mod channels_quick_mask_footer_tests;
