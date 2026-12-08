@@ -54,7 +54,7 @@ mod fx_cache;
 mod reduced;
 mod render;
 
-pub use composite::{adjustment_dissolves, adjustment_quantum, blend_if_active, occludes_below, text_gamma};
+pub use composite::{adjustment_dissolves, adjustment_quantum, blend_if_active, occludes_below, split_layer_fill, text_gamma};
 #[cfg(test)]
 use composite::{blend_into_fill, blend_into_g, branchless_floor, composite_layer_plain, composite_pixel_layer, pixel_surface, quantize};
 use composite::{composite_stack_at, dissolve_noise};
