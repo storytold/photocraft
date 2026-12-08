@@ -430,8 +430,23 @@ fn external_clipboard_enables_and_centres_paste() {
     assert!(!crate::menus::is_enabled(&plain, "edit.paste"));
 }
 
-/// #368: an image copied in another app opens as a document of its own, from File › New
-/// from Clipboard or from Paste with nothing open.
+#[test]
+fn external_clipboard_paste_prefers_the_selection_to_the_view_center() {
+    let (os, reads) = (OsClip::default(), Arc::default());
+    let mut app = app_with_os_clipboard(&os, &reads);
+    *os.lock().unwrap() = Some((6, 4, [255u8, 0, 0, 255].repeat(24)));
+    app.ui.views[0].center = [40.0, 20.0];
+    app.run("select.rect", serde_json::json!({"x": 9, "y": 43, "width": 6, "height": 4})).unwrap();
+    let ctx = app.ctx().clone();
+    let result = crate::menus::invoke(&mut app, &ctx, "edit.paste", serde_json::json!({})).unwrap();
+    assert_eq!(result["offset"], serde_json::json!([9, 43]));
+    let st = app.session.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(layer.mask.is_none());
+    assert_eq!(layer.surface().unwrap().rgba(14, 46), [1.0, 0.0, 0.0, 1.0]);
+}
+
+/// An image copied in another app opens as its own document through File › New from Clipboard.
 #[test]
 fn os_clipboard_image_becomes_a_new_document() {
     let (os, reads) = (OsClip::default(), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
@@ -446,20 +461,21 @@ fn os_clipboard_image_becomes_a_new_document() {
     let items = crate::menus::menu_rows(&app);
     let at = items.iter().position(|i| i.command.id == "file.new").unwrap();
     assert_eq!(items[at + 1].command.id, "file.newFromClipboard");
-    assert!(items[at + 1].enabled && crate::menus::is_enabled(&app, "edit.paste"));
+    assert!(items[at + 1].enabled);
+    assert!(!crate::menus::is_enabled(&app, "edit.paste"));
     assert!(!crate::menus::is_enabled(&app, "edit.pasteSpecial.pasteInPlace"), "Paste in Place needs a document");
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
     // An empty clipboard is a quiet no-op.
     let r = crate::menus::invoke(&mut app, &ctx, "file.newFromClipboard", serde_json::json!({})).unwrap();
     assert_eq!(r["pasted"], serde_json::json!(false));
     assert!(app.session.documents().is_empty() && !app.ui.status_error);
-    // Paste with nothing open makes the document.
+    // New from Clipboard still opens a document with no other document present.
     *os.lock().unwrap() = Some((5, 3, [0u8, 0, 255, 255].repeat(15)));
-    crate::menus::invoke(&mut app, &ctx, "edit.paste", serde_json::json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.newFromClipboard", serde_json::json!({})).unwrap();
     let d = &app.session.active().unwrap().doc;
     assert_eq!((d.size.width, d.size.height, d.layers.len()), (5, 3, 1));
     assert_eq!(app.ui.views.len(), 1, "the new document has a view");
-    assert!(app.has_unsaved_work(), "closing after Paste must ask to save");
+    assert!(app.has_unsaved_work(), "closing a clipboard document must ask to save");
     // New from Clipboard with a document open adds another.
     crate::menus::invoke(&mut app, &ctx, "file.newFromClipboard", serde_json::json!({})).unwrap();
     assert_eq!(app.session.documents().len(), 2);

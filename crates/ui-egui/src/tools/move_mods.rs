@@ -202,12 +202,15 @@ pub fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64, duplicate_first: bool) {
         return;
     }
     let revision = app.session.active().map(|st| st.revision);
+    // `nest`: after every press a layer moved onto or off an artboard changes board, as after a
+    // drag (#18153).
+    let params = crate::move_ui::pattern_wrap(app, json!({"dx": dx, "dy": dy, "nest": app.ui.artboard_tool.auto_nest}));
     let moved = if duplicate_first {
         // A copy is a state of its own, folded with its move below.
         app.nudge_bundle.reset();
-        app.run("layer.translate", crate::move_ui::pattern_wrap(app, json!({"dx": dx, "dy": dy})))
+        app.run("layer.translate", params)
     } else {
-        crate::nudge_bundle::run(app, "layers", "layer.translate", crate::move_ui::pattern_wrap(app, json!({"dx": dx, "dy": dy})))
+        crate::nudge_bundle::run(app, "layers", "layer.translate", params)
     };
     match moved {
         // The reference names an arrow-key move "Nudge"; a bundled run is one step with that name.
@@ -261,3 +264,7 @@ mod tests;
 #[cfg(test)]
 #[path = "move_alt_drag_linked_tests.rs"]
 mod move_alt_drag_linked_tests;
+
+#[cfg(test)]
+#[path = "move_nudge_artboard_nest_tests.rs"]
+mod move_nudge_artboard_nest_tests;

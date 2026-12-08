@@ -139,7 +139,7 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
-/// Paste and New from Clipboard need only a clipboard: with no document open, they make one.
+/// New from Clipboard needs only a clipboard: it creates a document.
 fn has_clip_only(s: &Session) -> std::result::Result<(), String> {
     s.clipboard.as_ref().map(|_| ()).ok_or_else(|| "the clipboard is empty".into())
 }
@@ -494,9 +494,13 @@ pub(crate) fn clear_area(doc: &mut Document, id: LayerId, area: Rect, sel: Optio
     Ok(())
 }
 
-/// Paste as a new layer (or into the targeted mask or channel: [`paste_to_target`]). `in_place` keeps the original position; otherwise the pixels are centred
-/// on `center` (the view centre from the UI) or the canvas, unless they already overlap the canvas.
+/// Paste as a new layer (or into the targeted mask or channel: [`paste_to_target`]). A new raster layer is centred
+/// on the active selection, also when it was copied in this document (#21540). Explicit placement, an artboard
+/// shift and Paste in Place take priority.
 fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
+    if !in_place && s.active().is_none() {
+        return Err(EngineError::NoDocument);
+    }
     let mode = super::vector_clipboard::mode(p)?;
     if let Some(mode) = mode {
         super::vector_clipboard::validate(s, p, in_place)?;
@@ -508,7 +512,7 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     crate::allocation::checkpoint("pasting pixels")?;
     let clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
     let Some(d) = s.active() else {
-        // Nothing open to paste into: the clipboard becomes a document of its own (#368).
+        // Retain the existing Paste in Place path. Ordinary Paste requires a document.
         return new_from_clipboard(s);
     };
     if mode.is_none() && crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
@@ -529,7 +533,12 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     let fmt = d.doc.pixel_format();
     let shift = board_shift(&clip, &d.doc, d.active_layer, p, true);
     let board = shift.map(|(_, _, b)| b);
-    let (dx, dy) = shift.map(|(dx, dy, _)| (dx, dy)).unwrap_or_else(|| paste_offset(&clip, d.doc.id, canvas, p, in_place));
+    let selection = if !in_place && mode.is_none() && clip.layers.is_none() && clip.svg.is_none() {
+        d.doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty())
+    } else {
+        None
+    };
+    let (dx, dy) = shift.map(|(dx, dy, _)| (dx, dy)).unwrap_or_else(|| paste_offset_with_selection(&clip, d.doc.id, canvas, p, in_place, selection));
     if mode.is_none()
         && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode))
     {
@@ -586,7 +595,7 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
         }
     }
     let styles = std::mem::take(&mut copies.text_styles);
-    let id = s.edit("Paste", |doc, active| {
+    let (id, pasted) = s.edit("Paste", |doc, active| {
         doc.patterns.extend(patterns);
         crate::layer_copy_cmds::land_text_styles(doc, styles);
         doc.metadata.psd_global_blocks.extend(linked);
@@ -602,14 +611,18 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
         }
         // Bottom to top, so they keep their order on the board.
         if let Some(b) = board {
-            for (id, clipped) in pasted {
+            for &(id, clipped) in &pasted {
                 join_board(doc, id, b, clipped);
             }
         }
         crate::cmd::layer_multi_cmds::check_group_depth(doc, "Paste")?;
         doc.selection = None;
-        active.ok_or(EngineError::Other("nothing to paste".into()))
+        let id = active.ok_or(EngineError::Other("nothing to paste".into()))?;
+        Ok((id, pasted))
     })?;
+    if pasted.len() > 1 {
+        crate::layer_multi_cmds::reselect(s, pasted.into_iter().map(|(id, _)| id).collect(), Some(id));
+    }
     Ok(json!({"layer": id.0, "offset": [dx, dy]}))
 }
 
@@ -619,12 +632,18 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
 /// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
 /// skips that, for Paste Into / Outside, which centre on the selection.
 pub(crate) fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool) -> (i32, i32) {
+    paste_offset_with_selection(clip, doc, canvas, p, in_place, None)
+}
+
+fn paste_offset_with_selection(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool, selection: Option<Rect>) -> (i32, i32) {
     let home = clip.source == Some(doc);
-    if in_place || (home && clip.bounds.intersect(&canvas) == clip.bounds && p.get("center").is_none()) {
+    let unplaced = p.get("center").is_none() && p.get("viewportCenter").is_none() && selection.is_none();
+    if in_place || (home && clip.bounds.intersect(&canvas) == clip.bounds && unplaced) {
         return (0, 0);
     }
-    let c = p.get("center").and_then(Value::as_array).filter(|a| a.len() >= 2).map(|a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)));
-    let (cx, cy) = c.unwrap_or((mid(canvas.x0, canvas.x1), mid(canvas.y0, canvas.y1)));
+    let point = |key| p.get(key).and_then(Value::as_array).filter(|a| a.len() >= 2).map(|a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)));
+    let center = |bounds: Rect| (mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1));
+    let (cx, cy) = point("center").or_else(|| selection.map(center)).or_else(|| point("viewportCenter")).unwrap_or_else(|| center(canvas));
     let b = clip.bounds;
     let (dx, dy) = ((cx - mid(b.x0, b.x1)).round(), (cy - mid(b.y0, b.y1)).round());
     if p.get("clampToCanvas").and_then(Value::as_bool) == Some(false) || b.is_empty() {
@@ -1096,7 +1115,7 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
     let index = p.get("index").and_then(Value::as_u64).ok_or(EngineError::Other("missing `index`".into()))?;
     let pos = guide_position(s, p, to)?;
     let color = guide_color(p)?;
-    s.edit("Edit Guide", |doc, _| {
+    s.edit("Edit Selected Guides", |doc, _| {
         let guides = &mut doc.guides;
         let list = if from { &guides.vertical } else { &guides.horizontal };
         let i = usize::try_from(index).ok().filter(|i| *i < list.len()).ok_or(EngineError::Other("no such guide".into()))?;
@@ -1119,7 +1138,7 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// View › New Guide / guide moves (undoable, like Photoshop's "New Guide"/"Move Guide" states).
+/// View › New Guide / guide moves (undoable as "New Guide" and "Drag Guide").
 fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let vertical = p.get("orientation").and_then(Value::as_str).unwrap_or("horizontal") == "vertical";
     // Move Guide can turn the guide (⌥ while dragging it, as in Photoshop): `toOrientation`.
@@ -1138,7 +1157,7 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let index = p.get("index").and_then(Value::as_u64).map(|v| v as usize);
     let label = match op {
         "new" => "New Guide",
-        "move" => "Move Guide",
+        "move" => "Drag Guide",
         "delete" => "Delete Guide",
         _ => "Clear Guides",
     };
@@ -1193,7 +1212,8 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
 const MAX_RULER_ORIGIN: f64 = 1.0e7;
 
 /// Move the rulers' zero point (`view.setRulerOrigin`), or put it back at the image's top-left
-/// (`view.resetRulerOrigin`, `p` = None). Undoable like the guides.
+/// (`view.resetRulerOrigin`, `p` = None). A view change: no history step (#19589), though the
+/// document still counts as modified.
 fn ruler_origin_cmd(s: &mut Session, p: Option<&Value>) -> Result<Value> {
     let origin = match p {
         None => [0.0, 0.0],
@@ -1208,7 +1228,7 @@ fn ruler_origin_cmd(s: &mut Session, p: Option<&Value>) -> Result<Value> {
         }
     };
     let label = if p.is_some() { "Set Ruler Origin" } else { "Reset Ruler Origin" };
-    s.edit(label, |doc, _| {
+    s.edit_with(label, false, |doc, _| {
         doc.ruler_origin = origin;
         Ok(())
     })?;
@@ -1289,11 +1309,11 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Edit"],
             Some("Cmd+V"),
             concat!(
-                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default keeps raster position when it overlaps the canvas),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
+                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else keeps the original position when it fits the source document),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
                 paste_target!(),
-                "} (with no document open: a new document from the clipboard)"
+                "}"
             ),
-            has_clip_only,
+            has_clip,
             |s, p| paste(s, p, false)
         ),
         spec!(

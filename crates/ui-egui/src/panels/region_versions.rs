@@ -1,12 +1,17 @@
 //! The versions of what the shell's slots, the docked panels and the document area show (#16118). The shell replays
 //! a slot, and PhotoCraft's views a panel body or the document area, while its version holds and no input reaches it:
-//! the frame adds its last run again instead of running every control in it. The title bar, the options bar and the
-//! status bar are the shell's versioned slots ([`title_bar`], [`options_bar`], [`status_bar`]); each panel body and
-//! the document area is a `MemoView` whose key is its version. A version covers the app data its region shows that
-//! can change while no input reaches the region: what a command changes, the active document and layer and the tool in
-//! every version; what the region shows of the canvas view, a job or the brush and colours; and what an edit elsewhere
-//! changes without a command, such as a box or pin dragged on the canvas. Input inside a region runs it whatever its
-//! version, and so does a repaint it asks for itself.
+//! the frame adds its last run again instead of running every control in it. The title and options bars are the shell's
+//! versioned slots ([`title_bar`], [`options_bar`]); the status bar ([`status_bar`]) is a `MemoView` at the bottom of
+//! the document area, or the shell's status slot in n-up layouts; each panel body and the document area is a `MemoView`
+//! whose key is its version. A version covers the app data its region shows that
+//! can change while no input reaches the region: the active document and layer, the targets, the tool and the
+//! preferences in every version (`chrome`); what a command changes (the commands run and the active document's
+//! revision) in the versions of the regions that show the document, which `version` builds on `chrome`; the
+//! `chrome` regions (the title bar, the toolbar, the toolbar footer and a hidden panel) hold neither, so they follow
+//! the narrower `chrome` set (the title bar adds both while one of its menus is open); what the region shows of the
+//! canvas view, a job or the brush and colours; and what an edit elsewhere changes without a command, such as a box or
+//! pin dragged on the canvas. Input inside a region runs it whatever its version, and so does a repaint it asks for
+//! itself.
 
 use std::hash::{Hash, Hasher};
 
@@ -44,12 +49,26 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
 /// selected is already in [`version`]; the hidden path is held as its document's place, since its content can only
 /// change with the document's revision, which `version` holds too.
 pub(crate) fn options_bar(app: &PhotocraftApp) -> u64 {
-    let sessions =
-        (crate::transform_tool::bar_key(app), crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
+    options_bar_of(app, crate::transform_tool::bar_key(app))
+}
+
+/// The layout version of the options bar ([`options_bar`] with the open Free Transform's [`bar_layout_key`] in place of
+/// its live box): a Free Transform drag changes the values of the bar's fields in every frame and not what the bar
+/// shows, so the bar keeps its layout through the drag instead of measuring itself again in every frame (#21698).
+///
+/// [`bar_layout_key`]: crate::transform_tool::bar_layout_key
+pub(crate) fn options_bar_layout(app: &PhotocraftApp) -> u64 {
+    options_bar_of(app, crate::transform_tool::bar_layout_key(app))
+}
+
+/// [`options_bar`] with `transform` as the open Free Transform's key.
+fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
+    let sessions = (transform, crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
     let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key());
     // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry), and ⇧ held
-    // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar.
-    let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app));
+    // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar. The Selection
+    // Brush's Enter asks the bar's Opacity field to take the keyboard (#20341).
+    let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app), app.ui.focus_selection_brush_opacity);
     let hidden = app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id)));
     let paths = (app.ui.pen.as_ref().map(|p| p.draft.knots.len()), hidden);
     // The bar's right end: the Search button shows whether the search is open (Escape closes it without a command), and
@@ -57,7 +76,7 @@ pub(crate) fn options_bar(app: &PhotocraftApp) -> u64 {
     // a command).
     let set = &app.workspaces.set;
     let right_end = (app.ui.palette.open, &set.current, set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>());
-    version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end))
+    version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar()))
 }
 
 /// The version of the status bar: the readout's item and the zoom of the active canvas, the status message, the
@@ -80,27 +99,40 @@ pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
 pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
     let quick_mask = super::toolbar::QuickMaskState::of(app);
     let place = (app.session.active().is_some(), app.services.files.is_some(), crate::menus::is_enabled(app, super::toolbar::PLACE_IMAGE));
-    version(app, (colours(app), quick_mask, app.ui.view.screen_mode, place))
+    chrome(app, (colours(app), quick_mask, app.ui.view.screen_mode, place))
 }
 
 /// The version of the toolbar's group view, which the dock keys the toolbar's column by: the rail's slots (in the
-/// preferences, which [`version`] holds with the tool), the tools its groups remember, whether the Edit Toolbar drawer
-/// is open, and what the footer shows ([`toolbar_footer`]).
+/// preferences, which [`chrome`] holds with the tool), the tools its groups remember, and what the
+/// footer shows ([`toolbar_footer`]).
 pub(crate) fn toolbar(app: &PhotocraftApp) -> u64 {
-    version(app, (toolbar_footer(app), &app.ui.group_tools, app.ui.toolbar_drawer))
+    chrome(app, (toolbar_footer(app), &app.ui.group_tools))
 }
 
 /// The version of the title bar: the title it shows (the active document's name and its unsaved mark), the language
 /// its menu titles are in, whether the menus are in the bar (not in the macOS menu bar) and whether the bar takes the
 /// menu keys (F10, Alt, Alt+letter), which a dialog or the shortcut recorder holds back: a dialog closed with Escape
 /// runs no command, and the bar registers for the keys again only when it runs. An open menu is an overlay, so the
-/// view runs while one is shown. View › Zoom Out changes state at the document's minimum.
+/// view runs for pointer contact, a press or a key while one is shown, but not on every frame. View › Zoom Out changes
+/// state at the document's minimum. A closed menu shows only its title, so while none is open a command that edits the
+/// document runs no title bar: the menus' rows follow it when one opens. While a menu is open its rows (enabled states,
+/// labels) come from the menu model, which is built only when the bar runs, so the commands run and the active
+/// document's revision join the version then: a command that arrives with no input at the bar (the control channel,
+/// action playback, a finishing job) runs the bar and refreshes the rows.
 pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
     let (gate, _) = crate::menus::menu_gate(app);
     let keys = (gate.modal, gate.recording_shortcut);
-    version(
+    let rows = craft::ui::menu::bar::is_open(app.ctx()).then(|| (app.commands_run, app.session.active().map(|st| st.revision)));
+    chrome(
         app,
-        (super::title_bar::title_text(app), crate::i18n::current().code(), app.services.native_menu.is_none(), keys, crate::menus::zoom_out_at_minimum(app)),
+        (
+            super::title_bar::title_text(app),
+            crate::i18n::current().code(),
+            app.services.native_menu.is_none(),
+            keys,
+            crate::menus::zoom_out_at_minimum(app),
+            rows,
+        ),
     )
 }
 
@@ -109,7 +141,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// rollover outlines on the canvas, which effects lists and groups are open (view state off the document's revision,
 /// the active document's `Tracked` revision, #15709), a pending crop's rows and the background colour they show, the Smart Filter row picked on its own and what it is asked to do in its next
 /// pass (open a row for renaming, focus its Name filter, reveal a layer, follow the Move tool's pick), the Info panel the pointer's document pixel, the zoom and the Eyedropper's Sample
-/// Size it samples at and the Crop tool's frame size, the Clone Source panel the pairing at the last hover point, the
+/// Size it samples at, the Crop tool's frame size and the Zoom tool's hint inputs, the Clone Source panel the pairing at the last hover point, the
 /// Modifier Keys panel the latched keys, which their use releases, the Properties panel the colour its well's open
 /// Color Picker previews and the answer that picker left, the Histogram the adjustment preview it counts and the
 /// histograms its worker lands (`histogram_panel::update`, with no command). Brush
@@ -133,7 +165,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
             let pointer = app.hover_doc.map(|at| at.map(f64::to_bits));
             let sample = (app.current_zoom().to_bits(), app.ui.tool_options.eyedropper.size.pixels());
-            version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers))
+            // The Zoom tool's hint reads the options bar's direction and a drag's end (#17963).
+            version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers, super::info::zoom_hint_inputs(app)))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => version(app, app.ui.shell.latched),
@@ -153,14 +186,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
 
 /// The version of a panel in the dock whose body does not show: its title and icon, which every version holds.
 pub(crate) fn hidden_panel(app: &PhotocraftApp) -> u64 {
-    version(app, ())
+    chrome(app, ())
 }
 
-/// What every slot may show, joined with `extra`: the commands run (any of them may change anything), the active
-/// document, its revision, its active layers and which part of them is targeted (the layer mask, the vector mask, a
-/// filter mask, the selected path; the Layers, Channels, Paths and Properties panels and the canvas set it without a
-/// command), the tool and the preferences (Preferences' Apply and OK and other writers change them through the engine
-/// or `prefs.edit`, not as a counted command: units, the language, toolbar slots).
 /// Whether running command `id` leaves every settling region's version as it is: a view command (zoom, fit, print size,
 /// rotate) changes only the canvas view, which every region that shows it holds in its version (the Navigator, the Info
 /// panel and the options bar through [`view`] and [`bar_view`], the status bar in its own props), so it need not count as a command run
@@ -170,13 +198,23 @@ pub(crate) fn changes_only_the_view(app: &PhotocraftApp, id: &str) -> bool {
     crate::shortcut_dispatch::is_view_command(id) && app.session.recording.target.is_none()
 }
 
+/// What every slot that shows the document may show, joined with `extra`: the commands run (any of them may change
+/// anything), the active document, its revision, its active layers and which part of them is targeted (the layer mask,
+/// the vector mask, a filter mask, the selected path; the Layers, Channels, Paths and Properties panels and the canvas
+/// set it without a command), the tool and the preferences (Preferences' Apply and OK and other writers change them
+/// through the engine or `prefs.edit`, not as a counted command: units, the language, toolbar slots).
 fn version(app: &PhotocraftApp, extra: impl Hash) -> u64 {
+    chrome(app, (app.commands_run, app.session.active().map(|st| st.revision), extra))
+}
+
+/// What [`version`] holds less the commands run and the active document's revision, joined with `extra`: the version of
+/// a region that shows nothing a command changes in the document (the title bar, the toolbar, a panel whose body does
+/// not show), so it replays while commands edit the document, such as one per step of an opacity scrub.
+fn chrome(app: &PhotocraftApp, extra: impl Hash) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    app.commands_run.hash(&mut hasher);
     app.session.prefs.settings_rev().hash(&mut hasher);
     app.session.active_generation().hash(&mut hasher);
     app.session.active_layer_changes().hash(&mut hasher);
-    app.session.active().map(|st| st.revision).hash(&mut hasher);
     (app.ui.mask_target, app.ui.vector_mask_target, app.ui.filter_mask_target, &app.ui.selected_path).hash(&mut hasher);
     app.ui.tool.hash(&mut hasher);
     extra.hash(&mut hasher);
@@ -276,15 +314,23 @@ pub(crate) fn show_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, show: fn(&
         .show(ui);
 }
 
-/// The version of the document area, which keys its view and, through `DockPanels::content`, the docked tree it sits
-/// in. It holds what the tabs and every shown canvas draw that can change while no input reaches the area and its run
+/// The dock's document group includes the status bar, but its memoized tabs and canvas do not.
+pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
+    let status = (app.ui.panels.status_bar && !super::status_bar::uses_shell_slot(app)).then(|| status_bar(app));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (canvas(app), status).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The version of the tabs and document canvas, which keys their view and contributes to the dock group's version.
+/// It holds what the tabs and every shown canvas draw that can change while no input reaches the area and its run
 /// asked for no pass: what every slot holds ([`version`]); each document's revision and unsaved mark (the tabs, the
 /// arranged panes); each view as stored, with the view commands queued for its next pass and a zoom ease asked; the
 /// document windows, the arrangement and its dividers; the View menu's options and the panels shown (the scroll bars
 /// go with the screen mode); the tool options and the on-canvas state of the tools (a transform box, a crop frame and whether its crop is pending, a pen draft, the
 /// type caret, a picked guide, the samplers, slices, frames and artboards), whose drags and keys change them without a
 /// command; the canvas menu and where the Brush Preset picker is open; whether a dialog is open (it holds back the tools and the task bars); the Layers panel's hovered layer, which the Move tool outlines; the previews a dialog or a panel drag shows
-/// on the canvas (an adjustment's live values, a filter's or Levels' preview, Color Range's mask); the opening files
+/// on the canvas (an adjustment's live values or its held previous state, a filter's or Levels' preview, Color Range's mask); the opening files
 /// and their progress; the Batch input shown in place of the documents; the display the window is on; and the blocks a background redraw has landed
 /// (`background_redraw::poll`). A run that waits for work of its own (a preview worker, a tile stream) asks for its
 /// next pass through the framework, which runs the view then.
@@ -318,6 +364,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     let editing = (text_target(app), ui.pen.as_ref().map(|p| p.draft.knots.len()), crate::canvas::tools::in_gesture(app), crop, task_bars);
     let previews = (
         adjustment_preview(app),
+        crate::adjustment_bottom_row::canvas_key(app),
         crate::canvas::filter_preview::canvas_key(app),
         crate::levels_clipping::canvas_key(app),
         crate::color_range_ui::canvas_key(app),
@@ -495,15 +542,17 @@ mod tests {
     }
 
     /// A command a key fires is a command run, as one from a menu is: the opacity and blend keys and the Artboard,
-    /// Slice and panel commands change what a slot shows without going through `menus::invoke`.
+    /// Slice and panel commands change what a slot shows without going through `menus::invoke`. The title bar and the
+    /// toolbar show none of what a command changes in the document, so they keep their versions.
     #[test]
-    fn a_fired_command_moves_every_version() {
+    fn a_fired_command_moves_every_version_that_shows_the_document() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-        let before = (options_bar(&app), panel(&app, "layers"), title_bar(&app));
+        let before = (options_bar(&app), panel(&app, "layers"), title_bar(&app), toolbar(&app));
         let fired = crate::blend_keys::test_fired(craft::draw::ui::artboard::ArtboardCommand::AddNew.into());
         crate::shortcut_dispatch::run_fired(&mut app, &egui::Context::default(), &[fired]);
         assert!(app.ui.artboard_tool.adding, "Add New Artboard ran");
-        let after = (options_bar(&app), panel(&app, "layers"), title_bar(&app));
-        assert!(after.0 != before.0 && after.1 != before.1 && after.2 != before.2, "every version moved");
+        let after = (options_bar(&app), panel(&app, "layers"), title_bar(&app), toolbar(&app));
+        assert!(after.0 != before.0 && after.1 != before.1, "the options bar and the panels moved");
+        assert_eq!((after.2, after.3), (before.2, before.3), "the title bar and the toolbar held");
     }
 }
