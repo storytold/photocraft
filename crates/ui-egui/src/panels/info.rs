@@ -1,5 +1,5 @@
 use craft::behavior::ColumnWidth;
-use craft::color_ui::ui::{InfoColor, InfoMeasure, InfoPanel, InfoReadings, InfoWords, SamplerReadout};
+use craft::color_ui::ui::{InfoColor, InfoDocumentSizes, InfoMeasure, InfoPanel, InfoReadings, InfoWords, SamplerReadout};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Elide, Shade, Text};
@@ -18,6 +18,10 @@ use crate::canvas::document_display::CanvasHost;
 #[cfg(test)]
 #[path = "info_cmyk_values_tests.rs"]
 mod info_cmyk_values_tests;
+
+#[cfg(test)]
+#[path = "info_document_sizes_tests.rs"]
+mod info_document_sizes_tests;
 
 /// A missing Info readout value, as craft's Info panel draws it.
 const DASH: &str = "–";
@@ -355,15 +359,19 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let in_quick_mask = app.session.active().is_some_and(|st| st.doc.quick_mask.is_some());
     let samplers = sampler_rows(app);
     let readings = readings(app, &samplers);
+    let has_document = readings.document.is_some();
+    let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(super::chrome_ui::fmt_bytes));
     if in_quick_mask {
-        show_quick_mask_info(ui, &readings, first_color_readout(app, readings.color));
+        show_quick_mask_info(ui, &readings, first_color_readout(app, readings.color), sizes.as_ref());
     } else {
+        let sizes = sizes.map(|[flat, layered]| InfoDocumentSizes::new(flat, layered));
+        let readings = readings.document_sizes(sizes);
         InfoPanel::new(tl!("Info"), &readings).show(ui);
     }
     if let Some(hint) = hint(app) {
         Text::new(hint).shade(Shade::Faint).elide(Elide::End).show(ui);
     }
-    tool_hint(app, ui, readings.document.is_some());
+    tool_hint(app, ui, has_document);
 }
 
 /// A name and its value, or `None` for a dash — same cell shape as craft's Info panel.
@@ -397,12 +405,12 @@ fn info_block(ui: &mut Ui, [left, right]: &[Vec<InfoCell>; 2]) {
 
 /// Info panel while Quick Mask is on: the first colour half is one K row (the mask under the pointer); the second
 /// half and the rest of the panel match today's layout.
-fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout: Option<FirstColorReadout>) {
+fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout: Option<FirstColorReadout>, sizes: Option<&[String; 2]>) {
     let words = Env::of(ui).words::<InfoWords>();
-    let Some([width, height]) = readings.document else {
+    if readings.document.is_none() {
         let _ = Notice::new(Tone::Neutral, words.no_document.clone()).layout(NoticeLayout::Centred).show(ui);
         return;
-    };
+    }
     let name = |label: &Label| label.clone();
     let cmyk_names = [name(&words.c), name(&words.m), name(&words.y), name(&words.k)];
     let _ = Stack::new().label(Label::from(tl!("Info").to_owned())).show(ui, |ui, _| {
@@ -442,9 +450,11 @@ fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout:
             }
             info_block(ui, block);
         }
-        let size = words.document.fill(&[("width", &width.to_string()), ("height", &height.to_string())]);
-        Divider::horizontal().show(ui);
-        Text::new(Label::from(size)).show(ui);
+        if let Some([flat, layered]) = sizes {
+            let line = words.document_sizes.fill(&[("flattened", flat.as_str()), ("layered", layered.as_str())]);
+            Divider::horizontal().show(ui);
+            Text::new(Label::from(line)).show(ui);
+        }
         let rgb_names = [name(&words.r), name(&words.g), name(&words.b)];
         for (readout, position) in readings.samplers {
             Divider::horizontal().show(ui);
