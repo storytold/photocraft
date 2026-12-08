@@ -3,7 +3,6 @@
 use photocraft_algo::art_history::{self, Dab, MAX_COVERAGE, MAX_DABS, RNG_SEED, StampError, StampParams, Style};
 use photocraft_color::BlendMode;
 use photocraft_engine_core::hidden_target::art_history_bits16_first;
-use photocraft_engine_core::hidden_target::art_history_bits16_first;
 use photocraft_geom::Rect;
 use photocraft_paint::MAX_BRUSH_SIZE;
 use photocraft_paint::retouch::{Region, alpha_index};
