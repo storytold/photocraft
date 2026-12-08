@@ -294,7 +294,14 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
             return;
         }
     };
-    let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();
+    // Cursors draws its own rows, so Search needs their words to find it by a setting.
+    let pages: Vec<PageInfo> = StandardPage::ALL
+        .into_iter()
+        .map(|page| match page {
+            StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
+            _ => page.info(),
+        })
+        .collect();
     let doc = doc.pages(pages).rules(rules(app.ctx())).custom_page("cursors");
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
