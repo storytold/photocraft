@@ -623,15 +623,20 @@ pub fn try_cancel(app: &mut PhotocraftApp, id: JobId) -> Result<(), CancelRefuse
     r
 }
 
+/// Commands that run as jobs only to keep the window drawing on a large document; they ran on
+/// the UI thread before and stayed silent, so Beep When Done doesn't beep for them.
+const QUIET_JOBS: &[&str] = &["edit.copy", "edit.copyMerged"];
+
 /// Handles one finished job: optional completion beep, waiting control replies, and the
 /// command-specific open, save, transform and recovery paths.
 fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     let cancelled_batch =
         e.command == "file.automate.batch" && matches!(&e.outcome, JobOutcome::Done(result) if result.get("cancelled").and_then(Value::as_bool) == Some(true));
     // Preferences ▸ General ▸ Beep When Done (off by default): a finished operation beeps, like
-    // Photoshop's cue. Cancelling is the user's own action and stays silent.
+    // the reference application's cue. Cancelling is the user's own action and stays silent.
     if matches!(e.outcome, JobOutcome::Done(_))
         && !cancelled_batch
+        && !QUIET_JOBS.contains(&e.command.as_str())
         && app.session.prefs().general.beep_when_done
         && let Some(beep) = app.services.beep
     {

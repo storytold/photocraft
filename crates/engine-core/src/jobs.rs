@@ -1689,6 +1689,14 @@ impl Session {
         self.active().and_then(|st| self.job_on(st.doc.id))
     }
 
+    /// Why the session clipboard can't be read now: a Copy or Copy Merged job is still reading
+    /// its pixels, so the clip there is the one it replaces (None = it can be read). Paste in any
+    /// document and New from Clipboard wait for it instead of taking that older clip.
+    pub fn clipboard_busy(&self) -> Option<String> {
+        let job = self.jobs.running.iter().find(|r| matches!(r.command.as_str(), "edit.copy" | "edit.copyMerged"))?;
+        Some(format!("“{}” is still running; wait for it to finish or cancel it (Esc)", job.label))
+    }
+
     /// Wait for background workers of cancelled jobs to exit (tests and benchmarks measure
     /// cancel latency with it). Native only; returns at once on wasm.
     pub fn join_cancelled_jobs(&mut self) {

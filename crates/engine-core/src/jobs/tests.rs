@@ -1732,24 +1732,68 @@ fn unix_fingerprint_detects_a_same_size_rewrite_with_a_restored_mtime() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A document whose Copy reads more than `INLINE_COPY_PIXELS` (everything is selected) but is
+/// quick: a transparent layer painted only at 10,20 – 110,70, so only those tiles are read.
+fn large_copy_session() -> Session {
+    let side = (crate::edit_cmds::INLINE_COPY_PIXELS as f64).sqrt() as u32 + 1;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": side, "height": side})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("patch", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let r = photocraft_geom::Rect::new(10, 20, 110, 70);
+        surf.write_region(r, &[0.8, 0.2, 0.1, 1.0].repeat(100 * 50));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s
+}
+
 #[test]
-fn copy_runs_as_a_job_with_the_inline_result_and_cut_stays_inline() {
+fn a_large_copy_runs_as_a_job_with_the_inline_result_and_small_copies_and_cut_stay_inline() {
     // On the UI thread a large canvas froze the window long enough for Wayland to drop it.
-    let area = json!({"x": 10, "y": 20, "width": 100, "height": 50});
-    let mut inline = session(300, 200);
-    inline.execute("select.rect", area.clone()).unwrap();
+    let mut inline = large_copy_session();
     inline.execute("edit.copy", json!({})).unwrap();
 
-    let mut s = session(300, 200);
-    s.execute("select.rect", area).unwrap();
+    let mut s = large_copy_session();
     let id = job(s.start("edit.copy", json!({})).unwrap());
     let e = wait_event(&mut s, id);
     assert!(matches!(e.outcome, JobOutcome::Done(_)), "{e:?}");
     let (a, b) = (s.clipboard.as_ref().unwrap(), inline.clipboard.as_ref().unwrap());
     assert_eq!(a.bounds, b.bounds);
     assert_eq!(a.surface, b.surface, "the inline clip's pixels");
+    // A small copy is done before the next input, as before the job existed, so a Paste or
+    // File › New right after it sees the new clip.
+    s.execute("select.rect", json!({"x": 20, "y": 30, "width": 8, "height": 4})).unwrap();
+    assert!(matches!(s.start("edit.copy", json!({})).unwrap(), Started::Done(_)));
+    assert!(s.clipboard.as_ref().unwrap().bounds.width() < a.bounds.width(), "the small clip is in place at once");
     // Cut clears the pixels right after copying them, so it copies on the calling thread.
     assert!(matches!(s.start("edit.cut", json!({})).unwrap(), Started::Done(_)));
+}
+
+#[test]
+fn nothing_reads_the_older_clip_while_a_copy_job_replaces_it() {
+    let mut s = large_copy_session();
+    s.execute("select.rect", json!({"x": 20, "y": 30, "width": 8, "height": 4})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    let older = s.clipboard.as_ref().unwrap().bounds;
+    s.execute("select.all", json!({})).unwrap();
+    let id = job(s.start("edit.copy", json!({})).unwrap());
+    // In the copied document (locked), in another one, and as a new document: each waits.
+    let same = s.execute("edit.paste", json!({})).unwrap_err().to_string();
+    assert!(same.contains("still running"), "{same}");
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    for cmd in ["edit.paste", "edit.pasteSpecial.pasteInPlace", "file.newFromClipboard"] {
+        let e = s.execute(cmd, json!({})).unwrap_err().to_string();
+        assert!(e.contains("Copy") && e.contains("still running"), "{cmd}: {e}");
+    }
+    assert!(!s.is_enabled("edit.paste"), "Paste greys while the copy runs");
+    let e = wait_event(&mut s, id);
+    assert!(matches!(e.outcome, JobOutcome::Done(_)), "{e:?}");
+    let landed = s.clipboard.as_ref().unwrap().bounds;
+    assert!(landed.width() > older.width(), "the job's clip replaced the older one");
+    s.execute("edit.paste", json!({})).unwrap();
 }
 
 /// Starts `cmd` in the background on a fresh [`session`] and checks it matches `execute`: one undo

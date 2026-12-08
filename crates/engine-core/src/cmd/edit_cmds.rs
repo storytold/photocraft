@@ -141,7 +141,16 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 
 /// New from Clipboard needs only a clipboard: it creates a document.
 fn has_clip_only(s: &Session) -> std::result::Result<(), String> {
-    s.clipboard.as_ref().map(|_| ()).ok_or_else(|| "the clipboard is empty".into())
+    clip_ready(s).map(|_| ())
+}
+
+/// The session clipboard, for the commands that read it: refused while a Copy job is still
+/// replacing it (its clip is then the older one), or when it is empty.
+pub(crate) fn clip_ready(s: &Session) -> std::result::Result<&Clip, String> {
+    if let Some(why) = s.clipboard_busy() {
+        return Err(why);
+    }
+    s.clipboard.as_ref().ok_or_else(|| "the clipboard is empty".into())
 }
 
 fn active_layer(s: &Session) -> std::result::Result<&Layer, String> {
@@ -200,7 +209,7 @@ fn can_copy(s: &Session) -> std::result::Result<(), String> {
 
 fn has_clip(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    s.clipboard.as_ref().map(|_| ()).ok_or_else(|| "the clipboard is empty".into())
+    clip_ready(s).map(|_| ())
 }
 
 fn active_id(s: &Session) -> Result<LayerId> {
@@ -351,9 +360,18 @@ enum BoardPick {
 /// Reading the pixels converts every tile that can't be shared, and Copy Merged flattens the
 /// whole document: tens of seconds on a large canvas. On the UI thread that froze the window
 /// until the Wayland compositor dropped it ("Broken pipe"), closing PhotoCraft. As a job the
-/// window keeps drawing; the document is locked meanwhile, so Paste can't take a stale clip.
+/// window keeps drawing; the document is locked meanwhile, and Paste anywhere waits for it
+/// ([`Session::clipboard_busy`]), so it can't take the older clip.
+///
+/// A copy of at most [`INLINE_COPY_PIXELS`] runs on the calling thread instead, as before: it
+/// takes well under a second, and input after it (a Paste, File › New's Clipboard preset) sees
+/// the new clip at once.
 fn copy(s: &mut Session, merged: bool) -> Result<Value> {
-    let work = plan_copy(s, merged)?;
+    let (work, pixels) = plan_copy(s, merged)?;
+    if pixels <= INLINE_COPY_PIXELS {
+        let clip = work(&|| Ok(()))?;
+        return Ok(install_clip(s, clip));
+    }
     crate::jobs::run(
         s,
         if merged { "Copy Merged" } else { "Copy" },
@@ -368,8 +386,22 @@ fn copy(s: &mut Session, merged: bool) -> Result<Value> {
 
 /// [`copy`] on the calling thread, for Cut, which clears the pixels right after.
 fn copy_now(s: &mut Session) -> Result<Value> {
-    let clip = plan_copy(s, false)?(&|| Ok(()))?;
+    let clip = plan_copy(s, false)?.0(&|| Ok(()))?;
     Ok(install_clip(s, clip))
+}
+
+/// The largest copy, in canvas pixels read, that [`copy`] runs on the calling thread: a 4K UHD
+/// frame (3840 × 2160 is 8.3 million). Larger copies run as a job.
+pub(crate) const INLINE_COPY_PIXELS: u64 = 1 << 23;
+
+/// Where `surf` can differ from blank, in whole tiles: its allocated tiles, or all of `canvas`
+/// when its default pixel isn't blank. Reads no pixels, so it is cheap on any canvas.
+fn coarse_extent(surf: &Surface, canvas: Rect) -> Rect {
+    if surf.default_bytes().iter().all(|b| *b == 0) { surf.tile_bounds().intersect(&canvas) } else { canvas }
+}
+
+fn rect_pixels(r: Rect) -> u64 {
+    u64::from(r.width()) * u64::from(r.height())
 }
 
 fn install_clip(s: &mut Session, clip: Clip) -> Value {
@@ -381,7 +413,9 @@ fn install_clip(s: &mut Session, clip: Clip) -> Value {
 /// Everything [`copy`] needs from the session, checked now; the returned work reads the pixels
 /// and builds the clip, on any thread.
 /// `check` is called between steps and tile batches; an error (a cancelled job) stops the work.
-fn plan_copy(s: &Session, merged: bool) -> Result<impl FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> {
+/// Also returns about how many canvas pixels the work reads: the whole canvas when it flattens
+/// the document, else the copied area rounded out to whole tiles.
+fn plan_copy(s: &Session, merged: bool) -> Result<(impl FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static, u64)> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let selection = d.doc.selection.clone();
@@ -413,7 +447,12 @@ fn plan_copy(s: &Session, merged: bool) -> Result<impl FnOnce(&dyn Fn() -> Resul
         };
         (source, layers, BoardPick::Known(source_board(d, false, Rect::EMPTY)))
     };
-    Ok(move |check: &dyn Fn() -> Result<()>| {
+    let pixels = match (&source, &selection) {
+        (CopySource::Merged(_) | CopySource::Shown(_), _) => rect_pixels(canvas),
+        (CopySource::Layer(_), Some(m)) => rect_pixels(coarse_extent(m, canvas)),
+        (CopySource::Layer(surf), None) => rect_pixels(coarse_extent(surf, canvas)),
+    };
+    let work = move |check: &dyn Fn() -> Result<()>| {
         let clip = match source {
             CopySource::Merged(doc) => {
                 let flat = merged_surface(&doc);
@@ -441,7 +480,8 @@ fn plan_copy(s: &Session, merged: bool) -> Result<impl FnOnce(&dyn Fn() -> Resul
             }
         };
         Ok(Clip { resolution: Some(resolution), source: Some(doc_id), board, ..clip })
-    })
+    };
+    Ok((work, pixels))
 }
 
 /// The artboard a Copy took its pixels from (#8788): the board the copied layers sit in (the

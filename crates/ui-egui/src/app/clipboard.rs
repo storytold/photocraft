@@ -35,10 +35,7 @@ fn svg_clip_signature(clip: &photocraft_engine::edit_cmds::Clip) -> u64 {
 impl PhotocraftApp {
     /// Capture SVG and its raster mirror together; failures leave the previous copy intact.
     pub(super) fn import_os_svg_clipboard(&mut self) -> Result<bool, String> {
-        // Our own copy is still on its way to the OS clipboard: it is the newest, keep it.
-        if self.os_clip_export.is_some() {
-            return Ok(false);
-        }
+        self.clipboard_not_busy()?;
         let Some(get) = self.services.clipboard_get_svg.as_mut() else { return Ok(false) };
         let source = match get() {
             Ok(source) => source,
@@ -77,7 +74,28 @@ impl PhotocraftApp {
         *self.session.clipboard = Some(clip);
         self.clip_external = true;
         self.clip_unmirrored = false;
+        self.drop_os_clipboard_export();
         Ok(true)
+    }
+
+    /// Refuses reading the clipboard while a Copy job is still replacing the session clip: the
+    /// one there is older, and the OS clipboard doesn't hold the new one yet.
+    fn clipboard_not_busy(&mut self) -> Result<(), String> {
+        match self.session.clipboard_busy() {
+            Some(why) => {
+                self.ui.status = why.clone();
+                self.ui.status_error = true;
+                Err(why)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// The OS clipboard holds something newer than the copy being converted for it (an image
+    /// copied in another app meanwhile, now imported): the conversion must not overwrite it.
+    fn drop_os_clipboard_export(&mut self) {
+        self.os_clip_export = None;
+        self.os_clip_export_again = false;
     }
 
     /// The SVG bytes on the OS clipboard right now, read on an explicit paste without importing
@@ -164,11 +182,12 @@ impl PhotocraftApp {
     /// the image we mirrored or imported (text or a file was copied since), that image is stale:
     /// it is dropped rather than pasted. Unexported internal copies survive unavailable or empty
     /// system clipboards.
+    ///
+    /// While our copy is still being converted for the OS clipboard it counts as unmirrored, as
+    /// with Export Clipboard off: an OS image other than the one we last mirrored or imported was
+    /// copied since, so it is imported, and the conversion is dropped instead of overwriting it.
     pub(crate) fn import_os_clipboard(&mut self) -> Result<bool, String> {
-        // Our own copy is still on its way to the OS clipboard: it is the newest, keep it.
-        if self.os_clip_export.is_some() {
-            return Ok(false);
-        }
+        self.clipboard_not_busy()?;
         let Some(get) = self.services.clipboard_get_image.as_mut() else { return Ok(false) };
         // A read failure says nothing about the clipboard contents. Keep our editable copy and
         // its signature rather than treating the failure as an empty image.
@@ -192,6 +211,13 @@ impl PhotocraftApp {
         };
         let image = image.filter(|(w, h, bytes)| *w > 0 && *h > 0 && bytes.len() == *w as usize * *h as usize * 4);
         let Some((w, h, bytes)) = image else {
+            // Our copy is still converting, but the image the OS clipboard held when it started
+            // is gone: text or a file was copied since. That is newer, as if our copy had reached
+            // the OS clipboard first; the conversion must not overwrite it.
+            if self.os_clip_export.is_some() && self.os_clip_sig.is_some() {
+                self.drop_os_clipboard_export();
+                self.clip_unmirrored = false;
+            }
             if self.clip_unmirrored && !self.clip_external && self.session.clipboard.is_some() {
                 self.os_clip_sig = None;
                 // Keep remembering an SVG only while it is still there (an SVG-only clipboard),
@@ -234,6 +260,7 @@ impl PhotocraftApp {
         self.os_clip_sig = Some(sig);
         self.clip_external = true;
         self.clip_unmirrored = false;
+        self.drop_os_clipboard_export();
         Ok(true)
     }
 }
