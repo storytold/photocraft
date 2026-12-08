@@ -877,6 +877,9 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
     }
     let before = app.ui.tool;
     let Some(picked) = tool_pick(&refs, slot, &before, &last, step, |_| true).map(|t| t.id) else { return };
+    if before != picked {
+        crate::panels::options_bar::fill::commit_bucket_mode(app);
+    }
     app.ui.tool = picked;
     crate::tool_memory::ended_by_tool(app);
     crate::spring_tools::pressed(app, letter, before, plain, at);
