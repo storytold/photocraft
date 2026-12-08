@@ -97,3 +97,21 @@ fn boxes_fully_inside_are_unchanged() {
     tool_event(&mut app, ToolEvent::Up { x: 300.0, y: 300.0 }, m);
     assert_eq!(bounds(&app), Rect::new(300, 300, 400, 350), "top-left at the release point");
 }
+
+/// A box with a fractional origin and size near the right edge stays inside the canvas at the full
+/// width it has in the middle: fitting before rounding sent x 790, width 11 (right edge 801), and
+/// the engine cut the pixel past the canvas.
+#[test]
+fn a_fractional_box_near_the_edge_stays_inside_at_full_width() {
+    use super::{SelectionOperation, SelectionShape, run_commit};
+    use craft::behavior::kurbo::Rect as BoxRect;
+    let commit = |x0: f64| {
+        let mut app = app(10.5, 10.0);
+        run_commit(&mut app, Tool::RectMarquee, SelectionShape::Rectangle(BoxRect::new(x0, 100.0, x0 + 10.5, 110.0)), SelectionOperation::New);
+        bounds(&app)
+    };
+    let middle = commit(200.5);
+    let edge = commit(789.5);
+    assert!(edge.x1 <= 800, "inside the canvas: {edge:?}");
+    assert_eq!(edge.width(), middle.width(), "full width at the edge: {edge:?} vs {middle:?}");
+}

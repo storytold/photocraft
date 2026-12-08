@@ -786,8 +786,11 @@ fn piece_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
 
 /// A Fixed Size box moved inside the `width` x `height` canvas at full size, as the reference application places one
 /// clicked or released near the edge (#18143); on an axis where it is larger than the canvas it covers the canvas.
+/// The origin and size are rounded to whole pixels first, so the fitted box is the one the engine selects: rounding
+/// after the fit could push a fractional box's far edge a pixel past the canvas.
 fn inside_canvas(rect: Rect, width: u32, height: u32) -> Rect {
     let fit = |lo: f64, hi: f64, size: f64| {
+        let (lo, hi) = (lo.round(), lo.round() + (hi - lo).round());
         if hi - lo >= size {
             (0.0, size)
         } else if lo < 0.0 {
