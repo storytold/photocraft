@@ -13,6 +13,7 @@ fn one_pass(s: &Surface, adj: &Adjustment, selection: Option<&Surface>, mode: Co
     if !r.is_empty() {
         let out = adjusted(&s, r, adj, selection, mode);
         s.write_region(r, &out);
+        photocraft_raster::scratch::give(out);
     }
     s
 }
@@ -91,28 +92,33 @@ fn tiled_adjustment_matches_one_pass_over_the_content() {
         ("gradientMap", json!({"stops": [[0, "#102030"], [1, "#f0e0a0"]], "dither": true})),
         ("colorLookup", json!({"lut": "warm", "dither": true})),
     ];
-    let mut formats = Vec::new();
-    for mode in [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Grayscale] {
-        for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            formats.push(PixelFormat { mode, sample, alpha: true });
-        }
-    }
-    formats.push(PixelFormat { mode: ColorMode::Rgb, sample: SampleType::U8, alpha: false });
-    formats.push(PixelFormat { mode: ColorMode::Grayscale, sample: SampleType::U16, alpha: false });
     // A soft selection that ends inside the content.
     let mut soft = Surface::new(PixelFormat::GRAY8);
     let sr = Rect::new(0, 0, 500, 400);
     soft.write_region(sr, &(0..sr.height()).flat_map(|_| (0..sr.width()).map(|x| x as f32 / 500.0)).collect::<Vec<_>>());
-    for fmt in formats {
-        let s = layer(fmt);
-        for (kind, p) in &adjustments {
-            let adj = crate::adjust_params::from_params(kind, p, None, fmt.mode).unwrap_or_else(|e| panic!("{kind}: {e}"));
-            for sel in [None, Some(&soft)] {
-                let want = one_pass(&s, &adj, sel, fmt.mode);
-                let mut got = s.clone();
-                adjust_surface(&mut got, &adj, sel, fmt.mode).unwrap();
-                assert!(want != s, "{kind} {fmt:?}: the adjustment changes the layer");
-                assert!(got == want, "{kind} {fmt:?} selection {}: tiled result differs", sel.is_some());
+
+    for (mode, opaque_sample) in
+        [(ColorMode::Rgb, Some(SampleType::U8)), (ColorMode::Cmyk, None), (ColorMode::Lab, None), (ColorMode::Grayscale, Some(SampleType::U16))]
+    {
+        // Parameter defaults depend on the color mode. Depth and alpha are covered by each surface.
+        let parsed: Vec<_> = adjustments
+            .iter()
+            .map(|(kind, params)| (*kind, crate::adjust_params::from_params(kind, params, None, mode).unwrap_or_else(|e| panic!("{kind}: {e}"))))
+            .collect();
+        let formats = [SampleType::U8, SampleType::U16, SampleType::F32]
+            .into_iter()
+            .map(|sample| PixelFormat { mode, sample, alpha: true })
+            .chain(opaque_sample.map(|sample| PixelFormat { mode, sample, alpha: false }));
+        for fmt in formats {
+            let s = layer(fmt);
+            for (kind, adj) in &parsed {
+                for sel in [None, Some(&soft)] {
+                    let want = one_pass(&s, adj, sel, mode);
+                    let mut got = s.clone();
+                    adjust_surface(&mut got, adj, sel, mode).unwrap();
+                    assert!(want != s, "{kind} {fmt:?}: the adjustment changes the layer");
+                    assert!(got == want, "{kind} {fmt:?} selection {}: tiled result differs", sel.is_some());
+                }
             }
         }
     }
