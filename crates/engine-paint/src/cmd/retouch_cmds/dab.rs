@@ -607,8 +607,9 @@ fn blur_effect(fmt: &PixelFormat, strength: f32, canvas: Rect) -> DabEffect {
 /// `strength × tipAlpha` towards its 3x3 sharpen ([`local_sharpen3x3`], `v + ½ × (v − mean8)`),
 /// read inside `canvas` with the edge pixel repeated beyond it, as Blur's dab does. Every dab
 /// applies in full to the result of the one before, so a click at 50 % does half of 100 % and a
-/// drag builds dab on dab. Colour is clamped to 0..1 except in 32-bit documents, and alpha is
-/// sharpened at 8 bits only (#12940). Only pixels inside the canvas change.
+/// drag builds dab on dab. Colour is clamped to 0..1 after this mix except in 32-bit documents,
+/// and alpha is sharpened at 8 bits only and clamped the same way (#12940). Only pixels inside the
+/// canvas change.
 fn sharpen_effect(fmt: &PixelFormat, strength: f32, canvas: Rect) -> DabEffect {
     let a = alpha_index(fmt);
     // 16- and 32-bit layers keep their alpha (#12940 measured 8 bits only).

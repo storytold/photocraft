@@ -479,8 +479,9 @@ pub fn local_blur3x3(
 /// The buffer layout, `bounds` and the edge rule are those of [`local_blur3x3`]. With an alpha
 /// channel (`alpha = Some(index)`) the colour mean is taken premultiplied, so transparent
 /// neighbours don't pull the colour, and a pixel whose neighbours are all transparent keeps its
-/// colour; alpha follows the same rule and is clamped to 0..1, so an opaque pixel next to a
-/// transparent one stays as it is (#12940). Colour is not clamped. Returns the window's sharpened
+/// colour; alpha follows the same rule (#12940). Neither colour nor alpha is clamped: the caller
+/// mixes by strength first and clamps after, so an opaque pixel next to a transparent one stays as
+/// it is and a partial strength keeps the full step's reach. Returns the window's sharpened
 /// pixels, the window as it is when `bounds` is empty, or nothing when the window doesn't lie
 /// inside the buffer.
 ///
@@ -535,7 +536,7 @@ pub fn local_sharpen3x3(
             let weight = alpha.map_or(8.0, |a| px[a]);
             for (c, (v, &o)) in px.iter_mut().zip(own).enumerate() {
                 if Some(c) == alpha {
-                    *v = (o + 0.5 * (o - *v / 8.0)).clamp(0.0, 1.0);
+                    *v = o + 0.5 * (o - *v / 8.0);
                 } else if weight > 1e-6 {
                     *v = o + 0.5 * (o - *v / weight);
                 } else {

@@ -100,6 +100,18 @@ fn opaque_next_to_transparent_stays_as_it_is() {
 }
 
 #[test]
+fn alpha_is_clamped_after_strength() {
+    // Alpha 230 among neighbours at 26: the full step is 230 + ½ × (230 − 26) = 332, so 50 % moves
+    // it by 51 to 281, clamped to 255. Clamping the step first would stop at 230 + (255 − 230) / 2.
+    let mut s = doc(8, true, |x, y| {
+        let a = if (x, y) == (400, 320) { 230.0 } else { 26.0 };
+        [RED[0], RED[1], RED[2], a / 255.0]
+    });
+    click(&mut s, [400, 320], json!({"strength": 50}));
+    assert_eq!(px(&s, 400, 320)[3], 255);
+}
+
+#[test]
 fn an_opaque_layer_sharpens_only_the_edge_pair() {
     // The epic's grey 96 | 160 step on the Background: colour follows the same 3x3 rule (#12939).
     let mut s = doc(8, false, |x, _| {
