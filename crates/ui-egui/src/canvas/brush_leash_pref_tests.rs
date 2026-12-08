@@ -215,6 +215,34 @@ fn a_pulled_string_rings_the_brush_end_with_the_leash_off() {
     }
 }
 
+/// #21276: with two documents tiled, the ring of a stroke in the active document shows on its tile only, not also on
+/// the other document's tile.
+#[test]
+fn a_pulled_string_rings_only_the_tile_of_the_painted_document() {
+    let mut h = canvas(None, None);
+    {
+        let app = h.state_mut();
+        app.run("file.new", json!({"width": 400, "height": 200, "name": "B", "background": "white"})).unwrap();
+        app.run("document.activate", json!({"document": 0})).unwrap();
+        app.run("tools.setBrush", json!({"brush": {"smoothing": {"amount": 0.5, "pulledString": true}}})).unwrap();
+        app.sync_views();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(app, &ctx, "window.arrange.tileAllVertically", json!({})).unwrap();
+    }
+    h.run_steps(6);
+    let press = crate::canvas::testing::to_screen(h.state(), [100.0, 100.0]);
+    h.event(egui::Event::PointerMoved(press));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: press, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(press + vec2(20.0, 0.0)));
+    h.run_steps(3);
+    let rings = leash_rings(&h);
+    assert_eq!(rings.len(), 1, "one ring, on the painted document's tile: {rings:?}");
+    assert!(rings[0].0.distance(press) < 1.5, "the ring is at the press: {rings:?}");
+    release(&mut h);
+}
+
 fn preferences() -> H {
     let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());

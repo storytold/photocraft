@@ -18,8 +18,8 @@ use crate::state::Tool;
 /// Shows the brush feedback over the canvas body. `rect` is the body's rect and `pointer` its
 /// hover position this pass; the parts that follow the pointer show only on the active document's
 /// main canvas. `active` is whether this canvas shows the active document: the Object Finder's
-/// preview is that document's, so only its canvases show it. Called once per pass after the
-/// displays, in the order the parts stack.
+/// preview and the live stroke's string are that document's, so only its canvases show them.
+/// Called once per pass after the displays, in the order the parts stack.
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect, pointer: Option<egui::Pos2>, active: bool) {
     crate::stroke_trail::show(ui, app, rect);
     show_source_marker(ui, app, rect);
@@ -32,8 +32,8 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect,
         ui.ctx().request_repaint();
     }
     show_clone_overlay(ui, app, at, rect);
-    show_smoothing_string(ui, app, rect);
     if active {
+        show_smoothing_string(ui, app, rect);
         crate::object_finder::show(ui, app, rect, at);
     }
     if let Some(at) = at {
