@@ -204,11 +204,15 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The Brushes panel's view.
+/// The Brushes panel's view. As in the reference application, Delete and Backspace leave the presets alone and go on to
+/// the document (#17650): presets are deleted only through the row menu. A double click on a preset's or a group's
+/// name renames it in place (#17655).
 fn show_panel(props: &mut BrushesProps<'_>, ui: &mut egui::Ui) {
     let source = brush_source(props.presets, parts_of(props.state.view));
-    let mut panel =
-        BrushesPanel::new(tl!("Brushes"), &source, bind_tracked!(props.state), Bind::bound(&mut props.diameter), f64::from(MAX_BRUSH_SIZE)).import(true);
+    let mut panel = BrushesPanel::new(tl!("Brushes"), &source, bind_tracked!(props.state), Bind::bound(&mut props.diameter), f64::from(MAX_BRUSH_SIZE))
+        .import(true)
+        .delete_keys(false)
+        .label_double_click_rename(true);
     if let Some(current) = props.current.clone() {
         panel = panel.selected(current);
     }

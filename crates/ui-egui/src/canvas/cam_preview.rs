@@ -248,22 +248,30 @@ fn with_copy(
     let fmt = surf.format();
     let (w, h, aw) = (to.width() as usize, to.height() as usize, area.width() as usize);
     let (sx0, sy0) = (usize::try_from(to.x0 - offset[0] - area.x0).ok()?, usize::try_from(to.y0 - offset[1] - area.y0).ok()?);
-    let mut under = vec![[0.0f32; 4]; w * h];
-    surf.read_rgba_into(to, &mut under);
+    // The output begins with the destination's native samples. They are already straight RGBA
+    // for an RGB layer with alpha, so that path can blend each pixel without a second buffer.
+    let under = (fmt.mode != photocraft_doc::ColorMode::Rgb || !fmt.alpha).then(|| {
+        let mut rgba = vec![[0.0; 4]; w * h];
+        surf.read_rgba_into(to, &mut rgba);
+        rgba
+    });
     // Pixels the copy does not reach keep their own samples (a CMYK or Lab layer would not survive
     // a trip through RGB).
     let mut out = surf.read_region(to);
     let n = fmt.channels();
     for y in 0..h {
         for x in 0..w {
-            let (s, d) = (pixels[(sy0 + y) * aw + sx0 + x], under[y * w + x]);
+            let s = pixels[(sy0 + y) * aw + sx0 + x];
             if s[3] <= 0.0 {
                 continue;
             }
+            let pixel = y * w + x;
+            let i = pixel * n;
+            let dst = &mut out[i..i + n];
+            let d = under.as_ref().map_or_else(|| photocraft_raster::to_rgba(&fmt, dst), |rgba| rgba[pixel]);
             let a = s[3] + d[3] * (1.0 - s[3]);
             let c = |i: usize| (s[i] * s[3] + d[i] * d[3] * (1.0 - s[3])) / a;
-            let i = (y * w + x) * n;
-            photocraft_raster::from_rgba_into(&fmt, [c(0), c(1), c(2), a], &mut out[i..i + n]);
+            photocraft_raster::from_rgba_into(&fmt, [c(0), c(1), c(2), a], dst);
         }
     }
     surf.write_region(to, &out);
