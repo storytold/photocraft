@@ -182,6 +182,7 @@ pub(super) fn driver_properties(app: &mut PhotocraftApp, run: impl FnOnce(&mut c
         _ => None,
     };
     let (copies, collate) = (settings.copies, settings.collate);
+    let owner = chosen.clone();
     let earlier = dialog.fields().text("printerSettings").and_then(|hex| craft_print::rgb::DevMode::from_hex(hex).ok());
     let outcome = photocraft_engine::print_cmds::try_with_spooler(|| {
         // No printer chosen prints to the default one: its settings are the ones to show.
@@ -194,6 +195,9 @@ pub(super) fn driver_properties(app: &mut PhotocraftApp, run: impl FnOnce(&mut c
     match outcome {
         Some(Ok(Some(chosen))) => {
             dialog.fields_mut().set("printerSettings", FieldValue::Text(chosen.dev_mode().to_hex()));
+            if let Some(owner) = owner {
+                dialog.fields_mut().set("printer", FieldValue::Text(owner));
+            }
             dialog.set_message(None);
         }
         Some(Ok(None)) => dialog.set_message(None),
@@ -558,9 +562,17 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let refresh = dialog.take_refresh();
     let properties = dialog.take_settings_clicked();
-    // Driver settings belong to the printer they were chosen for: another printer starts from its own.
-    if dialog.take_printer_chosen().is_some() {
-        dialog.fields_mut().remove("printerSettings");
+    // Driver settings belong to the printer they were chosen for, the `printer` field (kept in step with the panel
+    // here): another printer starts from its own, the same printer chosen again (`ui.dialog.set`) keeps them.
+    if let Some(chosen) = dialog.take_printer_chosen() {
+        let name = match chosen {
+            Destination::Printer(name) => name,
+            _ => String::new(),
+        };
+        if dialog.fields().text("printer") != Some(name.as_str()) {
+            dialog.fields_mut().remove("printerSettings");
+            dialog.fields_mut().set("printer", FieldValue::Text(name));
+        }
     }
     let moves = dialog.take_moves();
     let browse = dialog.requests_mut().take_path();

@@ -42,6 +42,12 @@ fn turn(app: &mut PhotocraftApp) {
     pass(app);
 }
 
+/// Properties… with `driver` standing in for the driver's dialog. The spooler is held around the call only (the call
+/// takes it again on the same thread), so another print test of this binary holding it cannot skip the stand-in.
+fn properties(app: &mut PhotocraftApp, driver: impl FnOnce(&mut craft_print::Job) -> Result<bool, craft_print::Error>) {
+    photocraft_engine::print_cmds::with_spooler(|| driver_properties(app, driver));
+}
+
 /// The driver settings the print would hand the driver.
 fn printed_settings(app: &mut PhotocraftApp, id: DialogId) -> Value {
     let dialog = app.framework.dialogs.get_mut_by_id::<HostedPrint>(id).expect("Print is open");
@@ -53,7 +59,7 @@ fn settings_chosen_in_properties_go_with_the_print_and_reopen_there() {
     let (mut app, id) = opened();
     let chosen = driver_settings(7);
     let mut asked = None;
-    driver_properties(&mut app, |job| {
+    properties(&mut app, |job| {
         asked = Some((job.printer.clone(), job.driver_settings.is_some()));
         job.driver_settings = Some(craft_print::DriverSettings::new("Studio", chosen.clone()));
         Ok(true)
@@ -62,7 +68,7 @@ fn settings_chosen_in_properties_go_with_the_print_and_reopen_there() {
     assert_eq!(printed_settings(&mut app, id), json!(chosen.to_hex()), "the print takes the chosen settings");
 
     let mut reopened = None;
-    driver_properties(&mut app, |job| {
+    properties(&mut app, |job| {
         reopened = job.driver_settings.as_ref().map(|s| (s.printer().to_string(), s.dev_mode().to_hex()));
         Ok(false)
     });
@@ -74,11 +80,11 @@ fn settings_chosen_in_properties_go_with_the_print_and_reopen_there() {
 fn a_driver_dialog_that_fails_keeps_the_earlier_settings() {
     let (mut app, id) = opened();
     let chosen = driver_settings(3);
-    driver_properties(&mut app, |job| {
+    properties(&mut app, |job| {
         job.driver_settings = Some(craft_print::DriverSettings::new("Studio", chosen.clone()));
         Ok(true)
     });
-    driver_properties(&mut app, |job| {
+    properties(&mut app, |job| {
         job.driver_settings = Some(craft_print::DriverSettings::new("Studio", driver_settings(9)));
         Err(craft_print::Error::Spool("the printer driver's settings dialog could not be shown".into()))
     });
@@ -86,14 +92,18 @@ fn a_driver_dialog_that_fails_keeps_the_earlier_settings() {
 }
 
 #[test]
-fn choosing_another_printer_drops_the_driver_settings_of_the_first() {
+fn driver_settings_stay_with_the_printer_they_were_chosen_for() {
     let (mut app, id) = opened();
-    driver_properties(&mut app, |job| {
+    properties(&mut app, |job| {
         job.driver_settings = Some(craft_print::DriverSettings::new("Studio", driver_settings(5)));
         Ok(true)
     });
-    assert_ne!(printed_settings(&mut app, id), Value::Null, "the settings are kept for Studio");
+    let kept = printed_settings(&mut app, id);
+    assert_ne!(kept, Value::Null, "the settings are kept for Studio");
     let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "printer", json!("Studio")).unwrap();
+    turn(&mut app);
+    assert_eq!(printed_settings(&mut app, id), kept, "choosing Studio again keeps its settings");
     app.framework.dialogs.set_json_field(&ctx, id, "printer", json!("Office")).unwrap();
     turn(&mut app);
     assert_eq!(printed_settings(&mut app, id), Value::Null, "Office starts from its own driver settings");
