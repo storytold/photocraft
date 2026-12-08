@@ -100,6 +100,9 @@ fn derive(id: &str, fields: &mut DialogFields) {
         apply_image_source_derive(fields);
         apply_image_mask_derive(fields);
     }
+    if id == crate::dialogs::calculations_ui::COMMAND {
+        apply_image_mask_derive(fields);
+    }
 }
 
 /// Choice options from `(id, label)` pairs whose labels are `tl!` literals at the call site.
@@ -819,7 +822,7 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
                 Param::new("offset", tl!("Offset"), ParamKind::int(Some(-255), Some(255), 0)),
                 Param::new("preserveTransparency", tl!("Preserve Transparency"), ParamKind::bool(false)),
             ]);
-            rows.extend(apply_image_mask_rows(app));
+            rows.extend(apply_image_mask_rows(app, false));
             rows
         }
         "image.calculations" => {
@@ -835,7 +838,7 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             calculations_ids = list.iter().map(|(id, _)| id.clone()).collect();
             // Blending is remembered for every document; the other rows come back only on the document the last OK
             // ran on (#14531, `calculations_opened`).
-            vec![
+            let mut rows = vec![
                 choice("source1Channel", tl!("Source 1 Channel"), list.clone(), &default).not_remembered(),
                 Param::new("source1Invert", tl!("Invert Source 1"), ParamKind::bool(false)).not_remembered(),
                 choice("source2Channel", tl!("Source 2 Channel"), list, &default).not_remembered(),
@@ -849,7 +852,10 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
                     "newChannel",
                 )
                 .not_remembered(),
-            ]
+            ];
+            // The Mask group (#14528); like the other rows it is not carried to the next opening.
+            rows.extend(apply_image_mask_rows(app, true).into_iter().map(Param::not_remembered));
+            rows
         }
         // `params_for` routes only the four ids above here, so this asks for a new arm instead of
         // letting a fifth channel command quietly take the Calculations rows.
@@ -897,6 +903,11 @@ pub(crate) fn calculations_confirmed(app: &PhotocraftApp, doc: photocraft_doc::D
     // Blending is the dialog's own memory, and the Preview box (#14530) is not a value of the run.
     kept.remove("blending");
     kept.remove("preview");
+    // The Mask group is not carried over: its document is an index of the documents open now (#14528).
+    let mask_keys: Vec<String> = kept.iter().map(|(key, _)| key.to_owned()).filter(|key| key.starts_with("__mask") || key.starts_with("mask")).collect();
+    for key in mask_keys {
+        kept.remove(&key);
+    }
     app.ctx().data_mut(|d| d.insert_temp(calculations_memory(doc), kept));
 }
 
@@ -1214,7 +1225,7 @@ fn apply_image_layer_channels(
 /// Gray, the colour channels of a colour document, then its alpha channels (and Selection while it has one). A colour
 /// document starts at its first colour channel and separates the alpha channels with a rule. A one-channel document
 /// starts at Gray.
-fn apply_image_mask_channel_row(key: &str, doc: &photocraft_doc::Document) -> Param {
+fn apply_image_mask_channel_row(key: &str, doc: &photocraft_doc::Document, first_alpha: bool) -> Param {
     let mode = doc.pixel_format().mode;
     let colour = mode.color_channels() > 1;
     let composite = photocraft_engine::channel_cmds::composite_name(mode).to_string();
@@ -1230,6 +1241,10 @@ fn apply_image_mask_channel_row(key: &str, doc: &photocraft_doc::Document) -> Pa
     let alpha_start = list.len();
     let alphas = apply_image_alpha_options(doc);
     let separate_alpha = colour && !alphas.is_empty();
+    // Calculations starts its mask at the first alpha channel when the document has one (#14528).
+    if first_alpha && let Some((id, _)) = alphas.first() {
+        default = id.clone();
+    }
     list.extend(alphas);
     if doc.selection.is_some() {
         list.extend(channels(&["selection".to_string()]));
@@ -1240,16 +1255,21 @@ fn apply_image_mask_channel_row(key: &str, doc: &photocraft_doc::Document) -> Pa
 
 /// Apply Image's Mask... checkbox and the group it opens (#14489): Source (the documents of [`apply_image_documents`],
 /// the first by default), then that document's Layer and Channel, and Invert.
-fn apply_image_mask_rows(app: &PhotocraftApp) -> Vec<Param> {
+///
+/// Image ▸ Calculations has the same group (#14528): its Source starts at the active document and its Channel at the
+/// first alpha channel (`calculations`).
+fn apply_image_mask_rows(app: &PhotocraftApp, calculations: bool) -> Vec<Param> {
     let documents = apply_image_documents(app);
     let shown = |row: Param| row.visible_when(MASK_ON, true);
     let names: Vec<(String, Label)> = documents.iter().map(|(i, d)| (i.to_string(), Label::from(d.name.clone()))).collect();
-    let first = names.first().map(|(id, _)| id.clone()).unwrap_or_default();
+    let active = app.session.active().map(|st| st.doc.id);
+    let active_index = documents.iter().find(|(_, d)| Some(d.id) == active).map(|(i, _)| i.to_string());
+    let first = active_index.filter(|_| calculations).or_else(|| names.first().map(|(id, _)| id.clone())).unwrap_or_default();
     let mut rows = vec![Param::new(MASK_ON, tl!("Mask…"), ParamKind::bool(false)), shown(choice(MASK_SOURCE, tl!("Source"), names, &first))];
     for (i, doc) in documents {
         let (layers, layer) = apply_image_layers(doc);
         rows.push(choice(&mask_layer_key(i), tl!("Layer"), layers, &layer).separated_at(1).visible_when(mask_shown_key(i), true));
-        rows.push(apply_image_mask_channel_row(&mask_channel_key(i), doc).visible_when(mask_shown_key(i), true));
+        rows.push(apply_image_mask_channel_row(&mask_channel_key(i), doc, calculations).visible_when(mask_shown_key(i), true));
     }
     rows.push(shown(Param::new(MASK_INVERT, tl!("Invert"), ParamKind::bool(false))));
     rows
