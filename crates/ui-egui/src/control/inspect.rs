@@ -119,6 +119,22 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         .filter(|_| still)
         .or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()))
         .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()));
+    let frame_bar = if task_bar_rect.is_none() { crate::frame_tool::task_bar::shown(app, ctx) } else { None };
+    let task_bar_rect = task_bar_rect.or_else(|| frame_bar.as_ref().map(|(rect, _)| [rect.min.x, rect.min.y, rect.max.x, rect.max.y]));
+    // The contextual task bar's visibility, screen points, and saved location (#10890).
+    let mut task_bar = json!({
+        "enabled": app.ui.panels.context_task_bar,
+        "visible": task_bar_rect.is_some(),
+        "rect": task_bar_rect,
+        "pinned": app.ui.panels.task_bar.pinned,
+        "at": app.ui.panels.task_bar.at,
+        "offset": app.ui.panels.task_bar.offset,
+    });
+    if let Some((_, frame)) = frame_bar {
+        task_bar["kind"] = json!("frame");
+        task_bar["variant"] = json!(if frame.empty { "empty" } else { "filled" });
+        task_bar["buttons"] = json!(frame.buttons);
+    }
     // The one open canvas context menu, told apart by its kind.
     let menu = app.ui.canvas_tool_menu.as_ref();
     let kind = menu.map(|menu| &menu.kind);
@@ -183,16 +199,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "panels": legacy.get("panels").cloned().unwrap_or_else(|| json!(app.ui.panels)),
         // Window › Options (#16795): whether the options bar is on.
         "optionsBar": json!({"enabled": app.ui.panels.options_bar}),
-        // The contextual task bar (#10890): Window › Contextual Task Bar, whether it shows now and
-        // where (screen points), and its place (pinned, dragged-to corner).
-        "taskBar": json!({
-            "enabled": app.ui.panels.context_task_bar,
-            "visible": task_bar_rect.is_some(),
-            "rect": task_bar_rect,
-            "pinned": app.ui.panels.task_bar.pinned,
-            "at": app.ui.panels.task_bar.at,
-            "offset": app.ui.panels.task_bar.offset,
-        }),
+        "taskBar": task_bar,
         "dockTabs": legacy.get("dockTabs").cloned().unwrap_or(Value::Null),
         "docking": app.ui.docking,
         "statusInfo": app.ui.chrome.status_info,
@@ -252,3 +259,7 @@ fn selection_brush(app: &PhotocraftApp) -> Value {
         "overlayColor": app.ui.tool_options.selection_brush_overlay.id(),
     })
 }
+
+#[cfg(test)]
+#[path = "inspect_frame_task_bar_tests.rs"]
+mod inspect_frame_task_bar_tests;
