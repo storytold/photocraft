@@ -141,6 +141,9 @@ fn indent_xml(xml: &str) -> Option<String> {
         if text_len > 0 {
             let (text, after) = rest.split_at(text_len);
             rest = after;
+            if !references_well_formed(text) {
+                return None;
+            }
             // Whitespace between tags is layout, but a value of only whitespace (`<a> </a>`) is kept,
             // and so is whitespace next to CDATA (`<a> <![CDATA[x]]></a>`): both are part of the value.
             // A line break in an empty RDF container (`<rdf:RDF>\n </rdf:RDF>`, the empty starting
@@ -173,6 +176,10 @@ fn indent_xml(xml: &str) -> Option<String> {
             }?;
             let (item, after) = rest.split_at(len);
             rest = after;
+            // A comment may not hold `--` or end in `-` (`<!-- a--b -->`, `<!-- a --->`).
+            if item.strip_prefix("<!--").and_then(|item| item.strip_suffix("-->")).is_some_and(|body| body.contains("--") || body.ends_with('-')) {
+                return None;
+            }
             if !item.starts_with("<?xpacket") {
                 holds(&mut content, false)?;
                 newline(&mut out, open.len());
@@ -284,11 +291,28 @@ fn start_tag_well_formed(tag: &str) -> bool {
         let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else { return false };
         let Some(close) = value[1..].find(quote) else { return false };
         // A literal `<` is not allowed in an attribute value (a quoted `>` is).
-        if value[1..1 + close].contains('<') {
+        if value[1..1 + close].contains('<') || !references_well_formed(&value[1..1 + close]) {
             return false;
         }
         rest = &value[1 + close + 1..];
     }
+}
+
+/// Whether every `&` in `text` starts a reference a packet without a DTD can hold: one of the five
+/// predefined entities (`&amp;`, `&lt;`, `&gt;`, `&apos;`, `&quot;`) or a character reference
+/// (`&#65;`, `&#x41;`) to an XML character.
+fn references_well_formed(text: &str) -> bool {
+    text.split('&').skip(1).all(|after| {
+        let Some((name, _)) = after.split_once(';') else { return false };
+        let code = match name.strip_prefix("#x") {
+            Some(hex) => hex.bytes().all(|b| b.is_ascii_hexdigit()).then(|| u32::from_str_radix(hex, 16).ok()).flatten(),
+            None => name.strip_prefix('#').filter(|dec| dec.bytes().all(|b| b.is_ascii_digit())).and_then(|dec| dec.parse::<u32>().ok()),
+        };
+        match code {
+            Some(code) => matches!(code, 0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF),
+            None => matches!(name, "amp" | "lt" | "gt" | "apos" | "quot"),
+        }
+    })
 }
 
 /// Whether `name` is an XML name (XML 1.0 `Name`): a letter, `_` or `:` first, then also digits,

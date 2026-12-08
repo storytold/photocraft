@@ -4677,3 +4677,18 @@ fn file_info_preview_of_an_edited_malformed_packet_is_what_ok_writes() {
     assert!(!written.contains("Old"), "{written}");
     assert_eq!(file_info_preview(Some(stored), &cleared), written);
 }
+
+#[test]
+fn file_info_preview_shows_an_author_edit_that_splits_into_the_same_names() {
+    // One creator "Ada, Grace"; the dialog's "Ada; Grace" splits into the same two names, but OK
+    // sees a changed text and writes two creators.
+    let stored = r#"<x:xmpmeta><rdf:RDF><rdf:Description><dc:creator><rdf:Seq><rdf:li>Ada, Grace</rdf:li></rdf:Seq></dc:creator></rdf:Description>"#;
+    let mut edited = read_file_info(Some(stored));
+    assert_eq!(edited["author"], "Ada, Grace", "{edited}");
+    edited["keywords"] = json!("");
+    assert_eq!(file_info_preview(Some(stored), &edited), stored);
+    edited["author"] = json!("Ada; Grace");
+    let written = write_file_info(Some(stored), &edited);
+    assert!(written.contains("<rdf:li>Ada</rdf:li><rdf:li>Grace</rdf:li>"), "{written}");
+    assert_eq!(file_info_preview(Some(stored), &edited), written);
+}

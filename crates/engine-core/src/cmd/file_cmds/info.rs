@@ -629,8 +629,9 @@ const EMPTY_PACKET: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNT
 
 /// File Info's Raw Data preview: the packet OK would leave on the document for the dialog's
 /// `info` ([`write_file_info`]), so the empty starting packet for a document without one (#21953).
-/// A stored packet without an RDF element (malformed) is shown as it is while no field is edited:
-/// OK then leaves it on the document. An edit shows the packet OK writes for it.
+/// A stored packet without an RDF element (malformed) is shown as it is while no field is edited,
+/// although OK then replaces it with the empty starting packet. An edit shows the packet OK writes
+/// for it.
 pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
     match xmp {
         Some(stored) if rdf_end_tag(stored).is_none() && !stored.trim().is_empty() && !edits_file_info(&read_file_info(xmp), info) => stored.to_string(),
@@ -638,17 +639,14 @@ pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
     }
 }
 
-/// Whether `info` changes any File Info field of `cur` ([`read_file_info`]) to other values than
-/// [`write_file_info`] would write for it. The dialog submits all fields, including unchanged ones,
-/// and its keywords as one `; `-separated text.
+/// Whether `info` changes any File Info field of `cur` ([`read_file_info`]), as [`write_file_info`]
+/// sees a change: a field differs from its stored value. The dialog submits all fields, including
+/// unchanged ones, and its keywords as one `; `-separated text, which counts as unchanged when it
+/// lists the stored keywords.
 fn edits_file_info(cur: &Value, info: &Value) -> bool {
-    let kind = |key: &str| INFO_FIELDS.iter().find(|(k, _, _)| *k == key).map(|(_, _, kind)| *kind);
     cur.as_object().is_some_and(|fields| {
         fields.iter().any(|(key, value)| {
-            info.get(key).is_some_and(|v| match kind(key) {
-                Some(kind) => field_values(kind, v) != field_values(kind, value),
-                None => v != value,
-            })
+            info.get(key).is_some_and(|v| if key == "keywords" { field_values("Bag", v) != field_values("Bag", value) } else { v != value })
         })
     })
 }

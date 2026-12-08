@@ -176,6 +176,14 @@ fn a_malformed_packet_is_shown_as_it_is() {
         "<a>one<?pi x?></a>",
         "<?xpacket begin=\"\u{feff}\"?><?xpacket end=\"w\"?>",
         "<!-- only a comment -->",
+        "<a><!-- a--b --><b/></a>",
+        "<a><!-- ends in a dash ---><b/></a>",
+        "<a><b>&bogus;</b></a>",
+        "<a><b>fish & chips</b></a>",
+        "<a><b>&#0;</b></a>",
+        "<a><b>&#xZZ;</b></a>",
+        "<a><b>&#+65;</b></a>",
+        "<a><b k=\"&bogus;\"/></a>",
     ] {
         assert_eq!(raw_data_text(malformed), malformed);
     }
@@ -440,4 +448,9 @@ fn a_packet_under_the_budget_is_one_piece() {
 fn valid_names_and_comments_between_elements_still_format() {
     assert_eq!(raw_data_text("<_a><é-1.b x:k2=\"v\"/></_a>"), "<_a>\n   <é-1.b x:k2=\"v\"/>\n</_a>");
     assert_eq!(raw_data_text("<a><!--note--><b>x</b></a>"), "<a>\n   <!--note-->\n   <b>x</b>\n</a>");
+    assert_eq!(raw_data_text("<a><!-- a-b --><b/></a>"), "<a>\n   <!-- a-b -->\n   <b/>\n</a>");
+    assert_eq!(
+        raw_data_text("<a><b k=\"&quot;&#65;\">&amp;&lt;&gt;&apos;&quot;&#x42;&#67;</b></a>"),
+        "<a>\n   <b k=\"&quot;&#65;\">&amp;&lt;&gt;&apos;&quot;&#x42;&#67;</b>\n</a>"
+    );
 }
