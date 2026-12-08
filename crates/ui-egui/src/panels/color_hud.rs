@@ -12,8 +12,11 @@
 
 use craft::behavior::EditEvent;
 use craft::color_ui::ui::ColorHud;
+use craft::keymap::Key;
 use craft::theme::Srgba;
 use craft::ui::contract::Bind;
+use craft::ui::runtime::env::with_env;
+use craft::ui::runtime::keys;
 use egui::{PointerButton, pos2};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -87,10 +90,20 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut color = Srgba::rgb(fg[0], fg[1], fg[2]);
     // A control-channel HUD ends through `release`, so its press counts as held.
     let held = if hud.hold { secondary_down } else { true };
-    let out = ColorHud::new(tl!("Color"), pos2(hud.anchor[0], hud.anchor[1]), Bind::bound(&mut color))
-        .start(Srgba::rgb(hud.start[0], hud.start[1], hud.start[2]))
-        .held(held)
-        .show(ui);
+    // Space freezes the HUD, as in the reference application: while it is held the HUD shows read-only, so pointer
+    // moves pick nothing and the markers stay. Its release is a key change, which the HUD takes as a pass to pick in,
+    // so it picks at the pointer then. The scope is always there, so the HUD's ids do not change with the key.
+    let frozen = keys::held(ui.ctx()).contains(&Key::Space);
+    let out = with_env(
+        ui,
+        |set| set.read_only = Some(frozen),
+        |ui| {
+            ColorHud::new(tl!("Color"), pos2(hud.anchor[0], hud.anchor[1]), Bind::bound(&mut color))
+                .start(Srgba::rgb(hud.start[0], hud.start[1], hud.start[2]))
+                .held(held)
+                .show(ui)
+        },
+    );
     for event in out.events.iter() {
         if let Some(picked) = event.value() {
             set_foreground(app, [picked.r, picked.g, picked.b, hud.start[3]], event);
@@ -116,6 +129,10 @@ fn set_foreground(app: &mut PhotocraftApp, rgba: [f32; 4], event: &EditEvent<Srg
 #[cfg(test)]
 #[path = "../canvas/color_hud_tools_tests.rs"]
 mod color_hud_tools_tests;
+
+#[cfg(test)]
+#[path = "color_hud_space_tests.rs"]
+mod color_hud_space_tests;
 
 #[cfg(test)]
 mod tests {
