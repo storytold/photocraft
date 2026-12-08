@@ -771,6 +771,24 @@ struct CovTile {
 }
 
 impl CovTile {
+    /// The unmasked Normal RGBA8 path has a fixed pixel stride and one source colour for the whole tile.
+    fn composite_rgba8(&self, region: Rect, samples: &mut [f32], source: &[f32], opacity: f32) {
+        let width = region.width() as usize;
+        let first_x = region.x0.rem_euclid(COV_TILE) as usize;
+        let first_y = region.y0.rem_euclid(COV_TILE) as usize;
+        for (yy, row) in samples.chunks_exact_mut(width * 4).enumerate() {
+            let start = (first_y + yy) * COV_TILE as usize + first_x;
+            for (xx, (px, &coverage)) in row.as_chunks_mut::<4>().0.iter_mut().zip(&self.cov[start..start + width]).enumerate() {
+                let k = (coverage * opacity).min(1.0);
+                if coverage <= 0.0 || k <= 0.0 {
+                    continue;
+                }
+                over_native(&PixelFormat::RGBA8, px, source, k, false);
+                dither8(px, region.x0 + xx as i32, region.y0 + yy as i32);
+            }
+        }
+    }
+
     fn new() -> Self {
         Self { cov: vec![0.0; (COV_TILE * COV_TILE) as usize], depth: Vec::new(), col: Vec::new() }
     }
@@ -1593,6 +1611,16 @@ impl StrokeRenderer {
         // gradient to band and are not dithered: a Pencil line at partial opacity is one flat
         // colour, as in Photoshop, not grain that a tolerance-0 Magic Wand or Paint Bucket trips on.
         let dither = fmt.sample == SampleType::U8 && !b.aliased;
+        let plain_rgba8 = fmt == PixelFormat::RGBA8
+            && dither
+            && b.mode == BlendMode::Normal
+            && !b.erase
+            && !b.behind
+            && !lock_transparency
+            && selection.is_none()
+            && self.dual.is_none()
+            && self.ctx.texture.is_none()
+            && !self.per_dab_color;
         let mut dmg = Rect::EMPTY;
         // Each tile composites into a buffer of its own (a large stroke's tiles in parallel, to
         // the same pixels); the writes to the target go one by one, in order. Batches keep the
@@ -1612,6 +1640,11 @@ impl StrokeRenderer {
                     return;
                 }
                 pre.read_region_into(tr, region);
+                if plain_rgba8 && tile.depth.is_empty() {
+                    tile.composite_rgba8(tr, region, &src[..4], opacity);
+                    *done = tr;
+                    return;
+                }
                 let sel = selection.map(|s| (s.channels(), s.read_region(tr)));
                 // The Dual Brush's coverage lies on the same tile grid: one lookup per tile, not
                 // one per pixel (`CoverageMap::get` reads 0 where it has no tile).
