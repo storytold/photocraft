@@ -209,8 +209,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 // A press on a shape layer, off every component of the targeted saved path, targets
                 // the shape: the press and the drag act on it, not on the saved path (#13270).
                 let tol = crate::path_components::press_tolerance(app);
-                // With Select: Active Layers only a shape of a selected layer counts (#13272).
-                if super::path_ops::path_selection_pick(app, at, tol).is_some() {
+                // Any shape counts here, whatever Select: says: the press leaves the saved path alone. Which shape
+                // the press selects is `path_selection_finish_snapped`'s (#13272).
+                if app.session.active().is_some_and(|st| super::pick_shape_at(&st.doc, at, tol).is_some()) {
                     crate::path_components::untarget_saved_path_off(app, at, tol);
                 }
                 crate::path_components::press(app, at, shift);

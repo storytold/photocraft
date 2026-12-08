@@ -92,3 +92,31 @@ fn the_value_is_kept_across_tool_switches_and_reset_tool_and_ui_set_and_inspect_
     let reply = control(&mut app, "ui.set", json!({"pathSelectLayers": "some"}));
     assert!(reply.to_string().contains("pathSelectLayers"), "a wrong value is refused, naming the key: {reply}");
 }
+
+fn saved_knots(app: &PhotocraftApp) -> serde_json::Value {
+    let st = app.session.active().unwrap();
+    serde_json::to_value(&st.doc.paths.iter().find(|p| p.name == SAVED).unwrap().path).unwrap()
+}
+
+/// With Active Layers, a drag that starts on a shape of an unselected layer still untargets the saved path, so the
+/// drag moves neither the saved path nor that shape.
+#[test]
+fn under_active_layers_a_drag_from_an_unselected_shape_leaves_the_saved_path() {
+    let (mut app, _, _) = setup(false);
+    app.ui.selected_path = Some(SAVED.into());
+    let before = saved_knots(&app);
+    tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 100.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 160.0, y: 160.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: 160.0, y: 160.0 }, Modifiers::NONE);
+    assert_eq!(saved_knots(&app), before, "the saved path stays where it was");
+}
+
+/// Reset Tool on Path Selection, whose only option it keeps, leaves the other tools' remembered state alone.
+#[test]
+fn reset_tool_on_path_selection_keeps_other_tools_remembered_state() {
+    let (mut app, _, _) = setup(true);
+    app.ui.tool_options.adjustment_brush_followed = Some(42);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "tool.reset", json!({})).unwrap();
+    assert_eq!(app.ui.tool_options.adjustment_brush_followed, Some(42), "the Adjustment Brush's followed layer stays");
+}

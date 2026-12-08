@@ -188,6 +188,12 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     if keys.is_empty() {
         return;
     }
+    // A tool whose every option Reset Tool keeps (Path Selection's Select:, #13272) rebuilds nothing: the round
+    // trip below would clear the options serde skips, such as the Adjustment Brush's followed adjustment.
+    if keys.iter().all(|k| kept.contains(k)) {
+        reset_sample_all(o, tool);
+        return;
+    }
     let (Ok(Value::Object(mut cur)), Ok(Value::Object(d))) = (serde_json::to_value(&*o), serde_json::to_value(ToolOptions::default())) else {
         return;
     };
@@ -208,7 +214,11 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
         o.transform.aspect_linked = before.aspect_linked;
         o.transform.size_unit = before.size_unit;
     }
-    // Sample All Layers is each tool's own (#5524): only `tool`'s goes back.
+    reset_sample_all(o, tool);
+}
+
+/// Sample All Layers is each tool's own (#5524): only `tool`'s goes back.
+fn reset_sample_all(o: &mut ToolOptions, tool: Tool) {
     let d = ToolOptions::default();
     if let Some(all) = o.sample_all.slot_mut(tool) {
         *all = d.sample_all.get(tool);
