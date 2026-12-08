@@ -93,7 +93,7 @@ fn reset_all_tools_still_resets_unmeasured_kept_options_and_other_tools() {
     app.ui.tool_options.patch_color = 5.0;
     app.ui.tool_options.cam_mode = "extend".into();
     app.ui.tool_options.move_auto_select = false;
-    app.ui.selection_mode = 2;
+    app.ui.tool_options.set_selection_mode(Tool::Lasso, 2);
 
     invoke(&mut app, "tool.resetAll", json!({"confirmed": true}));
 
@@ -102,6 +102,6 @@ fn reset_all_tools_still_resets_unmeasured_kept_options_and_other_tools() {
     assert_eq!((app.ui.tool_options.patch_structure, app.ui.tool_options.patch_color), (d.patch_structure, d.patch_color));
     assert_eq!(app.ui.tool_options.cam_mode, d.cam_mode);
     assert_eq!(app.ui.tool_options.move_auto_select, d.move_auto_select);
-    assert_eq!(app.ui.selection_mode, 0);
+    assert_eq!(app.ui.tool_options.selection_mode(Tool::Lasso), 0, "the Lasso's operation resets even while Brush is active");
     assert_eq!(app.run("brush.get", json!({})).unwrap()["size"].as_f64().unwrap(), 13.0);
 }
