@@ -112,7 +112,9 @@ fn shift_clicked_one_pixel_line_uses_the_clicked_pixels_not_subpixel_positions()
             tool_event(&mut app, ToolEvent::Down { x: point.0, y: point.1, pressure: 1.0 }, mods);
             tool_event(&mut app, ToolEvent::Up { x: point.0, y: point.1 }, mods);
         }
-        (0..80).flat_map(|y| (0..120).map(move |x| (x, y))).filter(|&(x, y)| rgba(&app, x, y)[3] > 0.0).collect::<Vec<_>>()
+        let painted_layer = layer(&app);
+        let surface = painted_layer.surface().unwrap();
+        (0..80).flat_map(|y| (0..120).map(move |x| (x, y))).filter(|&(x, y)| surface.rgba(x, y)[3] > 0.0).collect::<Vec<_>>()
     };
     let centered = paint((10.5, 10.5), (60.5, 45.5));
     assert!(centered.contains(&(10, 10)) && centered.contains(&(60, 45)), "the control paints both clicked pixels");
