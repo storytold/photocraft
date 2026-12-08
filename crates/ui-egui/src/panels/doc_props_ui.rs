@@ -150,7 +150,7 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     // A fact, not a control: one muted line.
     let resolution = crate::i18n::fmt(tl!("Resolution: {dpi} pixels/inch"), &[("dpi", &f.dpi_text)]);
     Text::new(resolution).shade(Shade::Muted).show(ui);
-    let modes: Vec<Entry<ColorMode>> = MODES.iter().map(|(m, label, _)| Entry::new(*m, *label)).collect();
+    let modes: Vec<Entry<ColorMode>> = MODES.iter().map(|(m, label, _)| Entry::new(*m, crate::i18n::t(label))).collect();
     // "Mode" shows in the label column; the name says which mode, so it doesn't repeat the options bar's blend Mode.
     let picked = Field::new(tl!("Color Mode"))
         .side(SideLabel::new().kind(LabelKind::Short(tl!("Mode").into())))
@@ -162,7 +162,7 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     {
         run.push(((*id).to_string(), Value::Null));
     }
-    let depths: Vec<Entry<SampleType>> = DEPTHS.iter().map(|(d, label, _)| Entry::new(*d, *label)).collect();
+    let depths: Vec<Entry<SampleType>> = DEPTHS.iter().map(|(d, label, _)| Entry::new(*d, crate::i18n::t(label))).collect();
     // The depth continues the Mode row: no label of its own, but it keeps the control column.
     let picked = Field::new(tl!("Depth"))
         .side(SideLabel::new().kind(LabelKind::Hidden))
@@ -209,7 +209,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         FieldGroup::new(tl!("Canvas")).labels(LabelScheme::Inspector).gap(Gap::Item).show(ui, |ui, _| canvas_section(ui, &mut run, &facts, kind));
     });
     Section::new(tl!("Rulers & Grids")).show(ui, |ui, _| {
-        let units: Vec<Entry<String>> = UNITS.iter().map(|(k, label)| Entry::new((*k).to_string(), *label)).collect();
+        let units: Vec<Entry<String>> = UNITS.iter().map(|(k, label)| Entry::new((*k).to_string(), crate::i18n::t(label))).collect();
         Row::new().fill_width().show(ui, |ui, _| {
             command_toggles(
                 ui,
@@ -317,6 +317,23 @@ mod tests {
     fn document_dropdowns_map_to_live_mode_commands() {
         for id in MODES.iter().map(|m| m.2).chain(DEPTHS.iter().map(|d| d.2)) {
             assert!(photocraft_engine::commands::find(id).is_some(), "{id} is not an engine command");
+        }
+    }
+
+    #[test]
+    fn document_dropdowns_show_localized_values() {
+        use crate::i18n::{Lang, fixture_lang, with_language};
+        use egui::accesskit::Role;
+
+        let catalog = "\tRGB Color\tRGB 颜色\n\t8 Bits/Channel\t8 位/通道\n\tPixels\t像素\n";
+        let zh = fixture_lang("zh-hans", catalog);
+        for (lang, expected) in [(Lang::EN, ["RGB Color", "8 Bits/Channel", "Pixels"]), (zh, ["RGB 颜色", "8 位/通道", "像素"])] {
+            with_language(lang, || {
+                let h = harness(420.0);
+                for (name, value) in ["Color Mode", "Depth", "Units"].into_iter().zip(expected) {
+                    assert_eq!(h.get_by_role_and_label(Role::ComboBox, name).accesskit_node().value().as_deref(), Some(value), "{name}");
+                }
+            });
         }
     }
 }
