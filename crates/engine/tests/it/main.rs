@@ -115,6 +115,7 @@ mod memory_prefs;
 mod merge_transparent_bounds;
 mod missing_layer_error;
 mod multi_channel_editing;
+mod multichannel_all_inks_readers;
 mod multichannel_ink_rows_visible;
 mod nonfinite_style;
 mod open_identity;

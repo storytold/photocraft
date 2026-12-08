@@ -304,6 +304,7 @@ pub(super) fn source(s: &Session, p: &Value, cmd: &str, gray: bool) -> Result<Ve
     let r = if p.get("channel") == Some(&serde_json::json!({"targeted": true})) {
         // Resolve on replay, before the calculation creates a channel. A string selector would
         // collide with an existing alpha named "targeted".
+        st.channel_view.refuse_all_inks(cmd)?;
         match st.channel_view.target {
             super::view::ChannelTarget::Color(k) if st.channel_view.selected_colors.len() <= 1 => ChanRef::Color(k),
             super::view::ChannelTarget::Alpha(i) => ChanRef::Alpha(i),

@@ -321,6 +321,7 @@ pub fn active_inks(st: &crate::DocState, besides: Option<photocraft_doc::LayerId
     let inks: Vec<usize> = doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
     match st.channel_view.target {
         ChannelTarget::Composite if !inks.is_empty() => Some(inks),
+        ChannelTarget::Alpha(i) if inks.contains(&i) && st.channel_view.all_inks => Some(inks),
         ChannelTarget::Alpha(i) if inks.contains(&i) => Some(vec![i]),
         _ => None,
     }
