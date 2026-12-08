@@ -45,14 +45,23 @@ fn circle(app: &mut PhotocraftApp, off: [f64; 2]) -> Subpath {
 /// The measured cases at 100 %: within ±3 px on each axis (a square) closes, 4 px off does not.
 #[test]
 fn at_100_percent_a_release_within_3_px_on_each_axis_closes_the_circle() {
-    for off in [[0.0, 0.0], [3.0, 0.0], [0.0, -3.0], [3.0, 3.0], [-3.0, 3.0]] {
-        let mut app = app(1.0);
-        let n = app.session.active().unwrap().history.past_len();
-        assert!(circle(&mut app, off).closed, "released {off:?} off the start closes");
-        assert_eq!(app.session.active().unwrap().history.past_len(), n + 1);
-    }
-    for off in [[4.0, 0.0], [0.0, 4.0], [5.0, 0.0], [4.0, 4.0], [5.0, 3.0], [-4.0, 0.0]] {
-        assert!(!circle(&mut app(1.0), off).closed, "released {off:?} off the start stays open");
+    let mut app = app(1.0);
+    let start = app.session.active().unwrap();
+    assert!(start.doc.work_path.is_none());
+    let steps = start.history.past_len();
+    let inside = [[0.0, 0.0], [3.0, 0.0], [0.0, -3.0], [3.0, 3.0], [-3.0, 3.0]];
+    let outside = [[4.0, 0.0], [0.0, 4.0], [5.0, 0.0], [4.0, 4.0], [5.0, 3.0], [-4.0, 0.0]];
+
+    for (closed, offsets) in [(true, inside.as_slice()), (false, outside.as_slice())] {
+        for &off in offsets {
+            assert_eq!(circle(&mut app, off).closed, closed, "released {off:?} off the start");
+            assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+            assert!(app.session.undo());
+
+            let restored = app.session.active().unwrap();
+            assert!(restored.doc.work_path.is_none(), "{off:?}: undo restores the empty canvas path");
+            assert_eq!(restored.history.past_len(), steps);
+        }
     }
 }
 
