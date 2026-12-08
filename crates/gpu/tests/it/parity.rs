@@ -201,6 +201,7 @@ fn base_doc(w: u32, h: u32) -> Document {
 
 /// Largest premultiplied difference between `cpu` and `gpu` pixels, and its index.
 fn worst_diff(cpu: &[[f32; 4]], gpu: &[[f32; 4]]) -> (f32, usize) {
+    assert_eq!(cpu.len(), gpu.len(), "CPU and GPU parity buffers have different pixel counts");
     let mut worst = (0.0f32, 0usize);
     for (i, (c, o)) in cpu.iter().zip(gpu).enumerate() {
         let pc = [c[0] * c[3], c[1] * c[3], c[2] * c[3], c[3]];
@@ -213,6 +214,13 @@ fn worst_diff(cpu: &[[f32; 4]], gpu: &[[f32; 4]]) -> (f32, usize) {
         }
     }
     worst
+}
+
+#[test]
+#[should_panic(expected = "CPU and GPU parity buffers have different pixel counts")]
+fn parity_rejects_a_short_readback_with_matching_pixels() {
+    let pixel = [0.25, 0.5, 0.75, 1.0];
+    worst_diff(&[pixel, pixel], &[pixel]);
 }
 
 /// One `diff_rect` pass, kept: the whole-texture compositor's pixels and stats and the paged
