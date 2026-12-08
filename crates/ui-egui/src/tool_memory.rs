@@ -431,25 +431,29 @@ pub fn restore(app: &mut PhotocraftApp) {
     app.prefs_rt.selected_tool = Some(app.ui.tool);
     app.prefs_rt.group_tools = Some(app.ui.group_tools.clone());
     let mut saved = app.session.prefs().tool_options.clone();
-    upgrade(&mut saved);
-    if let Some(saved) = saved.as_object_mut()
-        && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
-    {
-        forget_reference_point(saved);
-        for (k, v) in saved.iter() {
-            let Some(old) = cur.get(k).cloned() else { continue };
-            cur.insert(k.clone(), v.clone());
-            if !reads_back(&cur, k) {
-                log::warn!("Preferences: ignoring the remembered tool option `{k}`: {v}");
-                cur.insert(k.clone(), old);
+    if !saved.is_null() {
+        upgrade(&mut saved);
+        if let Some(saved) = saved.as_object_mut() {
+            forget_reference_point(saved);
+            if !saved.is_empty()
+                && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
+            {
+                for (k, v) in saved {
+                    let Some(old) = cur.get(k).cloned() else { continue };
+                    cur.insert(k.clone(), v.clone());
+                    if !reads_back(&cur, k) {
+                        log::warn!("Preferences: ignoring the remembered tool option `{k}`: {v}");
+                        cur.insert(k.clone(), old);
+                    }
+                }
+                if let Ok(mut o) = serde_json::from_value(Value::Object(cur)) {
+                    sanitize(&mut o);
+                    *app.ui.tool_options = o;
+                }
             }
+        } else {
+            log::warn!("Preferences: the remembered tool options are not an object; using the defaults");
         }
-        if let Ok(mut o) = serde_json::from_value(Value::Object(cur)) {
-            sanitize(&mut o);
-            *app.ui.tool_options = o;
-        }
-    } else if !saved.is_null() {
-        log::warn!("Preferences: the remembered tool options are not an object; using the defaults");
     }
     app.prefs_rt.tool_options = Some((*app.ui.tool_options).clone());
     restore_colors(app);
@@ -635,7 +639,8 @@ fn upgrade_transform(o: &mut Map<String, Value>) {
 /// The values Width and Height take under a marquee or Slice tool Style: a size in px for Fixed
 /// Size, else a ratio.
 pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
-    if style == "fixedSize" { 1.0..=ConstraintFields::SIZE_MAX as f32 } else { 0.001..=999.0 }
+    let ratio = ConstraintFields::RATIO_RANGE;
+    if style == "fixedSize" { 1.0..=ConstraintFields::SIZE_MAX as f32 } else { *ratio.start() as f32..=*ratio.end() as f32 }
 }
 
 /// Bring remembered options into the ranges their options-bar fields allow, so a hand-edited or
@@ -643,6 +648,7 @@ pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
 /// feather, a 0-sided polygon). A NaN (JSON can't hold one, but it costs nothing to rule out)
 /// takes the default.
 pub(crate) fn sanitize(o: &mut ToolOptions) {
+    o.selection_modes.retain(|id, mode| Tool::from_id(id).is_some_and(ToolOptions::has_selection_mode) && (1..=3).contains(mode));
     let d = ToolOptions::default();
     let fit = |v: &mut f32, lo: f32, hi: f32, def: f32| *v = if v.is_nan() { def } else { v.clamp(lo, hi) };
     fit(&mut o.tolerance, 0.0, 255.0, d.tolerance);
@@ -667,6 +673,13 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     let (lo, hi) = style_range(&o.marquee_style).into_inner();
     fit(&mut o.marquee_width, lo, hi, d.marquee_width);
     fit(&mut o.marquee_height, lo, hi, d.marquee_height);
+    // The pairs Fixed Ratio and Fixed Size keep while another Style is picked.
+    for (pair, style, def) in [(&mut o.marquee_ratio, "fixedRatio", d.marquee_ratio), (&mut o.marquee_size, "fixedSize", d.marquee_size)] {
+        let (lo, hi) = style_range(style).into_inner();
+        for (side, def) in pair.iter_mut().zip(def) {
+            fit(side, lo, hi, def);
+        }
+    }
     if !matches!(o.slice_style.as_str(), "normal" | "fixedRatio" | "fixedSize") {
         o.slice_style = d.slice_style.clone();
     }
