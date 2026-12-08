@@ -59,7 +59,8 @@ fn aliased(app: &PhotocraftApp, tool: Tool) -> Option<(f32, bool)> {
     if crate::eraser_ui::block_mode(app, tool) {
         return Some((crate::eraser_ui::block_size(app), true));
     }
-    (tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool)).then_some((app.session.tools.brush.size, false))
+    let pencil = tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool);
+    (pencil && matches!(*app.session.tools.brush.tip, TipShape::Round)).then_some((app.session.tools.brush.size, false))
 }
 
 /// Builds the held tip for the active brush when its outline changed; a size change alone only updates the
