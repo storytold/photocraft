@@ -873,7 +873,8 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     selection::drain(app, &mut tools.selection, response);
     super::eyedropper_tool::drain(app, &mut tools.eyedropper, response);
     crate::vector_ui::host::drain(app, &mut tools.vector, response);
-    crate::type_tool::drain(app, &mut tools.type_tool, response);
+    let gesture_host = tools.gesture_on.map_or(host, |(_, owner)| owner);
+    crate::type_tool::drain(app, &mut tools.type_tool, gesture_host, response);
     crate::gradient_ui::tool::drain(app, &mut tools.gradient, response);
     crate::analysis::canvas::drain(app, &mut tools.analysis, response);
     crate::artboard_tool::drain(app, &mut tools.artboard, &mut tools.mover, response);

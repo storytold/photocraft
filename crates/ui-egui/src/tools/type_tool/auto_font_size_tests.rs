@@ -472,6 +472,7 @@ fn a_real_new_window_canvas_creates_type_at_its_own_zoom() {
     let mut app = app(1.0, 72.0);
     app.background_jobs = false;
     app.ui.panels.context_task_bar = false;
+    app.ui.views[0].pending.clear();
     let document = app.session.active().unwrap().doc.id;
     let rect = egui::Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(500.0, 400.0));
     let window = app.ui.document_windows.new_window_for(&document, rect);
@@ -483,6 +484,9 @@ fn a_real_new_window_canvas_creates_type_at_its_own_zoom() {
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
         |ui, (app, ready): &mut (Box<PhotocraftApp>, bool)| {
             if *ready {
+                // The main canvas also runs on every pass: it must not clear a
+                // pending press owned by the document's independent window.
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| crate::canvas::testing::document_area(app, ui));
                 crate::canvas::document_windows::extra_windows(app, ui);
             }
         },
@@ -491,12 +495,17 @@ fn a_real_new_window_canvas_creates_type_at_its_own_zoom() {
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     h.state_mut().1 = true;
     h.run_steps(8);
-    let start = rect.center();
+    let host = crate::canvas::CanvasHost { idx: 0, window: Some(window) };
+    let shown = craft::ui::canvas::ToolHost::shown_space(&h.ctx, host.canvas_id()).expect("the secondary canvas is shown");
+    let start = shown.view.rect.center();
     let end = start + egui::vec2(60.0, 40.0);
+    assert!(shown.view.rect.contains(end), "the complete drag stays on its canvas");
     h.event(egui::Event::PointerMoved(start));
     h.run_steps(2);
     h.event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     h.run_steps(1);
+    assert!(craft::ui::canvas::ToolHost::in_gesture(&h.ctx, host.canvas_id()), "the window canvas owns the press");
+    assert!(!craft::ui::canvas::ToolHost::in_gesture(&h.ctx, crate::canvas::CanvasHost::main(0).canvas_id()), "the main canvas does not own it");
     h.event(egui::Event::PointerMoved(end));
     h.run_steps(2);
     h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });

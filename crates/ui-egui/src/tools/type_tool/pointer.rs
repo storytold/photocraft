@@ -60,9 +60,11 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut TypeState, _host
 
 /// Clears what no gesture is left to take: the press of a gesture that ended some other way, and the flag of a
 /// press that never reached the tool.
-pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut TypeState, _response: &ToolHostResponse) {
+pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut TypeState, gesture_host: CanvasHost, _response: &ToolHostResponse) {
     state.began_with_session = false;
-    if !crate::canvas::tools::in_gesture(app) {
+    // A secondary document window owns its gesture even while the main canvas
+    // draws another pass. Reading the main canvas would drop its pending text press.
+    if !craft::ui::canvas::ToolHost::in_gesture(app.ctx(), gesture_host.canvas_id()) {
         state.press = None;
         state.press_alt = false;
         state.press_shift = false;
