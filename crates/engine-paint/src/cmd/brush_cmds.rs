@@ -311,7 +311,11 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                 return Ok(l.bounds);
             }
             let sel = doc.selection.clone();
-            let table = paint_color_table(doc, p);
+            let table = if cmd == "paint.pencil" && matches!(brush.mode, photocraft_color::BlendMode::Darken | photocraft_color::BlendMode::Lighten) {
+                None
+            } else {
+                paint_color_table(doc, p)
+            };
             let canvas = doc.bounds();
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
@@ -319,7 +323,9 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             if threshold {
                 threshold_indexed_bitmap(&mut brush);
             }
-            if let Some(c) = bitmap_fg {
+            if cmd != "paint.pencil"
+                && let Some(c) = bitmap_fg
+            {
                 brush.color = c;
             }
             erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
@@ -883,7 +889,11 @@ impl LiveStroke {
         let base = (st.doc.id, st.revision);
         let mut doc = (*st.doc).clone();
         let sel = doc.selection.clone();
-        let table = paint_color_table(&doc, p);
+        let table = if pencil && matches!(brush.mode, photocraft_color::BlendMode::Darken | photocraft_color::BlendMode::Lighten) {
+            None
+        } else {
+            paint_color_table(&doc, p)
+        };
         let is_bitmap_pixels = doc.mode == photocraft_color::ColorMode::Bitmap && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
         let canvas = doc.bounds();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
@@ -900,7 +910,7 @@ impl LiveStroke {
         let bitmap_fg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, fg));
         let bitmap_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, bg));
         let bitmap_raw_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, s.tools.background));
-        if let Some(c) = bitmap_fg {
+        if !pencil && let Some(c) = bitmap_fg {
             brush.color = c;
         }
         erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
