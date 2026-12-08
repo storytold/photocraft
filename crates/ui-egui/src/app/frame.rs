@@ -78,6 +78,10 @@ impl PhotocraftApp {
         if self.ui.tool != crate::state::Tool::SelectionBrush {
             self.ui.focus_selection_brush_opacity = false;
         }
+        // The Brush's Enter lapses the same way (#17611).
+        if self.ui.tool != crate::state::Tool::Brush {
+            self.ui.focus_brush_opacity = false;
+        }
         crate::memory_warning::tick(self, now);
         self.check_gpu(ctx);
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]

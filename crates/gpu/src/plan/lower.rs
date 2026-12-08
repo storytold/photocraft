@@ -289,14 +289,24 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
                 (8, p, None)
             }
         }
-        Adjustment::Vibrance { vibrance, saturation } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint } => {
             // compose::adjust::vibrance_px; 32-bit samples aren't clipped at 1.
             let hi = if depth == photocraft_color::SampleType::F32 { f32::MAX } else { 1.0 };
             p[0] = [vibrance / 100.0, saturation / 100.0, transfer_exponent(transfer), hi];
             let b = adjust::VIBRANCE_BOOST;
             p[1] = [b[0], b[1], b[2], b[3]];
             p[2] = [b[4], b[5], b[6], 0.0];
-            (9, p, None)
+            // Temperature and Tint (#18836): compose::adjust::temperature_tint's table in the LUT
+            // rows (already kept in compose::lut_rows), flagged by p3.x.
+            let tt = if adjust::temperature_tint::applies(*temperature, *tint, Some(depth), mode) {
+                adjust::temperature_tint::rows(*temperature, *tint)
+            } else {
+                None
+            };
+            if tt.is_some() {
+                p[3][0] = 1.0;
+            }
+            (9, p, tt)
         }
         Adjustment::ChannelMixer { matrix, monochrome, .. } => {
             // compose::adjust: 32-bit documents cut each percentage to 1/1024, count 255/512 of

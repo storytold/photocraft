@@ -414,7 +414,15 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.events, |values| AdjustValue::Exposure { values })
         }
         ("vibrance", AdjustValue::Vibrance { values }) => {
-            let fields = AdjustField::vibrance(&Env::of(ui).words::<AdjustWords>());
+            // The reference app's "Color and vibrance" Properties order (#18836): Temperature,
+            // Tint, Vibrance, Saturation; the values vector is in the same order.
+            let words = Env::of(ui).words::<AdjustWords>();
+            let mut fields = vec![
+                AdjustField::new("temperature", crate::i18n::t("Temperature").to_string(), -100.0..=100.0, 0.0)
+                    .unit_kind(craft::ui::runtime::env::UnitKind::Percent),
+                AdjustField::new("tint", words.tint.clone(), -100.0..=100.0, 0.0).unit_kind(craft::ui::runtime::env::UnitKind::Percent),
+            ];
+            fields.extend(AdjustField::vibrance(&words));
             let out = AdjustSliders::new("Vibrance", &fields, Bind::bound(values)).context(context).show(ui);
             lifted(out.events, |values| AdjustValue::Vibrance { values })
         }

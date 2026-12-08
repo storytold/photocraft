@@ -386,11 +386,11 @@ fn color_balance_properties_history_and_reset_like_photoshop() {
 fn vibrance_properties_edits_merge_and_reset_is_its_own_state() {
     let mut h = app_harness("vibrance", "rgb", 8);
     let vib = |h: &Harness<'_, Box<PhotocraftApp>>| match layer(h).1 {
-        Adjustment::Vibrance { vibrance, saturation } => (vibrance, saturation),
+        Adjustment::Vibrance { vibrance, saturation, .. } => (vibrance, saturation),
         other => panic!("{other:?}"),
     };
     let start = vib(&h);
-    let track = *sliders(&h).first().expect("the Vibrance slider");
+    let track = *sliders(&h).get(2).expect("the Vibrance slider, below Temperature and Tint");
     let at = |f: f32| Pos2::new(track.left() + track.width() * f, track.center().y);
     let entries = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().session.active().unwrap().history.entries();
     let before = history_len(&h);
