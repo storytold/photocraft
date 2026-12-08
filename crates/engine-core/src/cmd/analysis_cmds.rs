@@ -402,8 +402,12 @@ fn select_data_points(s: &mut Session, p: &Value) -> Result<Value> {
         Some(name) if !save => {
             let keys =
                 s.prefs().data_point_presets.get(name).ok_or_else(|| bad(CMD, format!("unknown preset `{name}` (see image.analysis.dataPointPresets)")))?;
-            // A saved key this build no longer knows is dropped.
-            DataPoints { selected: keys.iter().filter(|key| COLUMNS.iter().any(|c| c.0 == key.as_str())).cloned().collect() }
+            // A saved key this build no longer knows is dropped; an all-retired set is refused before adjustments.
+            let selected: Vec<String> = keys.iter().filter(|key| COLUMNS.iter().any(|c| c.0 == key.as_str())).cloned().collect();
+            if selected.is_empty() {
+                return Err(bad(CMD, format!("preset `{name}` has no known data points")));
+            }
+            DataPoints { selected }
         }
         _ if p.get("reset").and_then(Value::as_bool) == Some(true) => DataPoints::default(),
         _ => s.analysis.data_points.clone(),
@@ -1481,7 +1485,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "image.analysis.dataPointPresets",
             "Data Point Presets",
-            ["Image", "Analysis"],
+            [],
             r##"{"delete":name?} → {"presets":[{name,selected,dataPoints:{selection,ruler,count}}]} (the data point sets saved by name, sorted; delete forgets one first)"##,
             always,
             data_point_presets,

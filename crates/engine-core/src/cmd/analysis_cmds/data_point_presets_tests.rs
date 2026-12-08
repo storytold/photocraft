@@ -124,5 +124,18 @@ fn a_saved_key_this_build_does_not_know_is_dropped_and_an_empty_set_is_refused()
     let r = s.execute(POINTS, json!({"preset": "Old"})).unwrap();
     assert_eq!(r["selected"], json!(["area"]));
     assert!(s.execute(POINTS, json!({"preset": "Gone"})).is_err());
+    assert!(s.execute(POINTS, json!({"preset": "Gone", "selection": {"perimeter": true}})).is_err());
     assert_eq!(s.execute(POINTS, json!({})).unwrap()["selected"], json!(["area"]));
+}
+
+#[test]
+fn dotted_preset_names_survive_root_prefs_roundtrip() {
+    let mut s = session();
+    let saved = s.execute(POINTS, json!({"preset": "Audit.v1", "save": true, "selection": ["area"]})).unwrap();
+    let all = s.execute("prefs.get", json!({})).unwrap();
+
+    let mut later = session();
+    later.execute("prefs.set", json!({"path": "", "value": all})).unwrap();
+    let applied = later.execute(POINTS, json!({"preset": "Audit.v1"})).unwrap();
+    assert_eq!(applied["selected"], saved["selected"]);
 }

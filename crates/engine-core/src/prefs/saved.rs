@@ -378,6 +378,7 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
             if v.is_object()
                 && !p.starts_with("shortcuts")
                 && !p.starts_with("alternateShortcuts")
+                && p != "dataPointPresets"
                 && !p.ends_with(".colors")
                 && next.get(&p).is_some_and(|c| c.is_object())
             {
