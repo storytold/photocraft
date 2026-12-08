@@ -100,6 +100,26 @@ fn a_develop_whose_settings_moved_on_stops_and_publishes_nothing() {
     assert_eq!(asks.load(Ordering::Relaxed), 1, "it stopped at the first stage it asked at");
 }
 
+/// Newer settings asked for while a cancelled job converts its frame keep that frame from being published.
+#[test]
+fn a_job_cancelled_while_its_frame_is_converted_publishes_nothing() {
+    let app = app();
+    let source = source(&app);
+    source.preview(&request(&step(0.1)))(&Cancel::new()).unwrap();
+    let shown = source.developed().expect("a frame is shown").revision;
+
+    let cancel = Cancel::new();
+    // At the publication point the workspace drops the job and newer settings are asked for.
+    let (dropped, generations) = (cancel.clone(), source.generation.clone());
+    *source.before_preview_publish.lock().unwrap() = Some(Arc::new(move |_, _| {
+        dropped.cancel();
+        generations.fetch_add(1000, Ordering::Relaxed);
+    }));
+    let job = source.preview(&request(&step(0.2)));
+    assert!(job(&cancel).is_err(), "the job reports no frame");
+    assert_eq!(source.developed().map(|d| d.revision), Some(shown), "and the frame of the replaced settings is not published");
+}
+
 /// New settings stop the refinement of the old ones at once: the refinement of the new settings starts without
 /// waiting for the old one to finish, and it is the one that lands.
 #[test]

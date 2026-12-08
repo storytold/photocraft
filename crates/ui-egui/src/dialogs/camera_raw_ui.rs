@@ -504,6 +504,10 @@ impl PcRawSource {
             let timing = done(&result);
             // A job for older settings that finishes after a newer one must not replace its result.
             let mut slot = developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Cancelled with newer settings asked for while its frame was converted: it is not shown either.
+            if stale() {
+                return Err("RAW Develop preview cancelled".to_string());
+            }
             if !superseded(&slot) {
                 picture.replace(image, block);
                 *slot = Some(Arc::new(result));
