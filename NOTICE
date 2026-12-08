@@ -244,3 +244,37 @@ Original src/avx2/fdct.rs opening notice
  * Based on the x86 SIMD extension for IJG JPEG library
  * Copyright (C) 1999-2006, MIYASAKA Masaru.
  */
+
+Refreshed shared SDK preview dependencies
+
+aes 0.9.4 (unmodified dependency), MIT OR Apache-2.0.
+Copyright (c) 2018-2024 The RustCrypto Project Developers
+Copyright (c) 2018 Artyom Pavlov
+Source: https://crates.io/crates/aes/0.9.4 and https://github.com/RustCrypto/block-ciphers.
+
+cipher 0.5.2 (unmodified dependency), MIT OR Apache-2.0.
+Copyright (c) 2016-2025 RustCrypto Developers
+Source: https://crates.io/crates/cipher/0.5.2 and https://github.com/RustCrypto/traits.
+
+cpubits 0.1.1 (unmodified dependency), MIT OR Apache-2.0.
+Copyright (c) 2023-2026 The RustCrypto Project Developers
+Source: https://crates.io/crates/cpubits/0.1.1 and https://github.com/RustCrypto/utils.
+
+inout 0.2.6 (unmodified dependency), MIT OR Apache-2.0.
+Copyright (c) 2022-2025 The RustCrypto Project Developers
+Copyright (c) 2022 Artyom Pavlov
+Source: https://crates.io/crates/inout/0.2.6 and https://github.com/RustCrypto/utils.
+
+md-5 0.11.0 (unmodified dependency), MIT OR Apache-2.0.
+Copyright (c) 2016-2026 The RustCrypto Project Developers
+Copyright (c) 2016 Artyom Pavlov
+Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2006-2009 Graydon Hoare
+Source: https://crates.io/crates/md-5/0.11.0 and https://github.com/RustCrypto/hashes.
+
+sysinfo 0.39.6 (unmodified dependency), MIT.
+Copyright (c) 2015 Guillaume Gomez
+Source: https://crates.io/crates/sysinfo/0.39.6 and https://github.com/GuillaumeGomez/sysinfo.
+
+The MIT permission and warranty terms are retained in LICENSE-MIT; Apache-2.0 terms
+are retained in LICENSE-APACHE. These published packages contain no separate NOTICE file.

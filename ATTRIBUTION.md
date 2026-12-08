@@ -144,3 +144,14 @@ longer used or shipped.
 Mac Nightly metadata tests (`packaging/macos/nightly_plist_tests.py`) generate plist dictionaries and owned sentinel bytes from this repository's app-owned Info.plist template. They use no native binaries, signing credentials, external products or archives; @skylartaylor.
 
 Windows nightly signing-policy tests generate dummy environment values, signature-status objects and owned sentinel bytes. They never contain signing material or invoke a compiler, signing tool or network; @skylartaylor.
+
+## Refreshed flyout preview dependency notices
+
+| Dependency | Source | Licence |
+|---|---|---|
+| `aes` 0.9.4 (unmodified dependency) | [aes 0.9.4](https://crates.io/crates/aes/0.9.4), [upstream](https://github.com/RustCrypto/block-ciphers) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
+| `cipher` 0.5.2 (unmodified dependency) | [cipher 0.5.2](https://crates.io/crates/cipher/0.5.2), [upstream](https://github.com/RustCrypto/traits) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
+| `cpubits` 0.1.1 (unmodified dependency) | [cpubits 0.1.1](https://crates.io/crates/cpubits/0.1.1), [upstream](https://github.com/RustCrypto/utils) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
+| `inout` 0.2.6 (unmodified dependency) | [inout 0.2.6](https://crates.io/crates/inout/0.2.6), [upstream](https://github.com/RustCrypto/utils) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
+| `md-5` 0.11.0 (unmodified dependency) | [md-5 0.11.0](https://crates.io/crates/md-5/0.11.0), [upstream](https://github.com/RustCrypto/hashes) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
+| `sysinfo` 0.39.6 (unmodified dependency) | [sysinfo 0.39.6](https://crates.io/crates/sysinfo/0.39.6), [upstream](https://github.com/GuillaumeGomez/sysinfo) | MIT; package licence files checked, copyright notices in `NOTICE` |
