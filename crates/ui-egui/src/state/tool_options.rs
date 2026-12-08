@@ -312,6 +312,9 @@ pub struct ToolOptions {
     #[serde(default = "fifty")]
     pub sponge_flow: f32,
     pub vibrance: bool,
+    /// Sponge: the Airbrush toggle (#12977): a held pointer keeps changing the colour. Off by default.
+    #[serde(default)]
+    pub sponge_airbrush: bool,
     /// Blur/Sharpen/Smudge strength %, Sharpen protect detail, Smudge finger painting.
     pub strength: f32,
     pub protect_detail: bool,
@@ -823,6 +826,7 @@ impl Default for ToolOptions {
             sponge_mode: "desaturate".into(),
             sponge_flow: 50.0,
             vibrance: true,
+            sponge_airbrush: false,
             strength: 50.0,
             protect_detail: true,
             finger_painting: false,

@@ -145,7 +145,10 @@ pub(crate) fn dab_params(app: &PhotocraftApp, tool: Tool) -> Option<(&'static st
             json!({"range": o.tone_range, "exposure": o.exposure, "protectTones": o.protect_tones}),
         ),
         // Flow as the bar's field stores it (#12976), so a restored fraction paints what the bar shows.
-        Tool::Sponge => ("paint.sponge", json!({"mode": o.sponge_mode, "flow": crate::eraser_ui::stored_tolerance(o.sponge_flow), "vibrance": o.vibrance})),
+        Tool::Sponge => (
+            "paint.sponge",
+            json!({"mode": o.sponge_mode, "flow": crate::eraser_ui::stored_tolerance(o.sponge_flow), "vibrance": o.vibrance, "airbrush": o.sponge_airbrush}),
+        ),
         _ => return None,
     })
 }
@@ -354,7 +357,8 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         _ => return false,
     };
     alt_finger_painting(tool, mods.alt, &mut p);
-    p["points"] = pts;
+    // The Sponge's Airbrush builds up with time, so its points carry their times as `paint.stroke`'s do (#12977).
+    p["points"] = if tool == Tool::Sponge && o.sponge_airbrush { json!(app.stylus.stroke_points(points)) } else { pts };
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
     p["target"] = crate::canvas::paint_target(app);
     crate::canvas::unsmoothed_line(&mut p, line);

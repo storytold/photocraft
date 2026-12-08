@@ -779,9 +779,17 @@ pub struct LiveDab {
     footprint_mods: bool,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
+    /// The Sponge with its Airbrush on: the stroke builds up while the pointer is held still (#12977).
+    builds_up: bool,
 }
 
 impl LiveDab {
+    /// Does the stroke change while the pointer is held still? Only the Sponge with its Airbrush on: the canvas then
+    /// keeps feeding it the held point, so its build-up goes on as time passes.
+    pub fn wants_time(&self) -> bool {
+        self.builds_up
+    }
+
     /// Start a live stroke of `cmd` from its params; their `points` are rendered.
     pub fn begin(s: &Session, cmd: &str, p: &Value) -> Result<Self> {
         mode_refusal(s, cmd)?;
@@ -896,6 +904,7 @@ impl LiveDab {
             base: None,
             footprint_mods: false,
             points: Vec::new(),
+            builds_up: cmd == "paint.sponge" && stroke.brush.build_up,
         };
         live.push(&stroke.points)?;
         Ok(live)
@@ -1102,6 +1111,10 @@ mod sponge_grayscale_tests;
 #[cfg(test)]
 #[path = "sponge_32bit_lab_tests.rs"]
 mod sponge_32bit_lab_tests;
+
+#[cfg(test)]
+#[path = "sponge_airbrush_tests.rs"]
+mod sponge_airbrush_tests;
 
 #[cfg(test)]
 #[path = "dodge_grayscale_tests.rs"]

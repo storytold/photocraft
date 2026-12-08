@@ -67,10 +67,12 @@ pub(super) fn dodge_burn(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<R
 
 /// The options of Sponge.
 pub(super) fn sponge(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let (sponge_mode, sponge_flow, vibrance) = bind_tracked!(app.ui.tool_options => sponge_mode, sponge_flow, vibrance);
+    let (sponge_mode, sponge_flow, airbrush, vibrance) = bind_tracked!(app.ui.tool_options => sponge_mode, sponge_flow, sponge_airbrush, vibrance);
     let modes = string_entries(&[("desaturate", tl!("Desaturate")), ("saturate", tl!("Saturate"))]);
     choose(ui, tl!("Mode"), sponge_mode, &modes, true, None);
     let flow = number(tl!("Flow"), sponge_flow, 1.0..=100.0).whole().unit("%").popup_slider().show(ui).out_of_range;
+    // Right after Flow, as the Brush's (#12977); the Sponge's own tooltip is not measured, so it has the Brush's words.
+    ToggleButton::new(tl!("Enable airbrush-style build-up effects").to_owned(), airbrush).icon(IconId::new("sparkles")).icon_only().show(ui);
     check(ui, tl!("Vibrance"), vibrance, true, None);
     flow
 }

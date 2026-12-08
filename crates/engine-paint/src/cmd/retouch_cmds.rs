@@ -162,16 +162,25 @@ pub fn stroke_brush(base: &BrushSettings, p: &Value) -> BrushSettings {
 /// Parse the shared brush params into a stroke on a layer (`None` when an alpha channel or the
 /// Quick Mask is targeted).
 fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<LayerId>)> {
-    let pts: Vec<StrokePoint> = p
-        .get("points")
-        .and_then(Value::as_array)
-        .ok_or_else(|| bad(cmd, "missing `points`"))?
-        .iter()
-        .filter_map(|v| {
-            let a = v.as_array()?;
-            Some(StrokePoint::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(1.0) as f32))
-        })
-        .collect();
+    // The Sponge's Airbrush builds up while the pointer is held, which its points' times carry (#12977), so it reads
+    // them as `paint.stroke` does; the other tools keep x, y and pressure.
+    let sponge_airbrush = cmd == "paint.sponge" && flag(p, "airbrush", false);
+    let pts: Vec<StrokePoint> = if sponge_airbrush {
+        if p.get("points").and_then(Value::as_array).is_none() {
+            return Err(bad(cmd, "missing `points`"));
+        }
+        crate::brush_cmds::parse_points(p, cmd)?
+    } else {
+        p.get("points")
+            .and_then(Value::as_array)
+            .ok_or_else(|| bad(cmd, "missing `points`"))?
+            .iter()
+            .filter_map(|v| {
+                let a = v.as_array()?;
+                Some(StrokePoint::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(1.0) as f32))
+            })
+            .collect()
+    };
     if pts.is_empty() {
         return Err(bad(cmd, "`points` is empty"));
     }
@@ -188,6 +197,10 @@ fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<Laye
         _ => (*s.tools.brush).clone(),
     };
     let mut brush = stroke_brush(&base, p);
+    // The Sponge builds up only with its own Airbrush on, whatever the Brush tool's is.
+    if cmd == "paint.sponge" {
+        brush.build_up = sponge_airbrush;
+    }
     // The Eraser's Erase to History in Pencil or Block mode paints back through that hard tip.
     if flag(p, "eraseToHistory", false) && (flag(p, "pencil", false) || flag(p, "block", false)) {
         brush = crate::brush_cmds::pencil_shape(brush, p)?;
@@ -392,7 +405,9 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Sponge",
             menu: &[],
             shortcut: None,
-            params: brush_params!(r#","mode":"desaturate|saturate"="desaturate","vibrance":bool=true (flow = sponge strength)"#),
+            params: brush_params!(
+                r#","mode":"desaturate|saturate"="desaturate","vibrance":bool=true,"airbrush":bool=false (builds up while held: the points then carry timeMs as paint.stroke's do) (flow = sponge strength)"#
+            ),
             enabled: has_pixel_layer,
             run: |s, p| dab_cmd(s, p, "paint.sponge"),
             journal: true,
