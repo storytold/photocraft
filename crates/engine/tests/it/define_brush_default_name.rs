@@ -71,3 +71,15 @@ fn a_typed_sampled_name_on_a_named_document_does_not_raise_the_number() {
     assert_eq!(brush_default_name(&s), "Sampled Brush 2", "1 is taken by a preset, so it is skipped, not counted");
     assert_eq!(s.tools.sampled_brushes, 0, "a typed name is not a default");
 }
+
+#[test]
+fn a_second_default_from_the_same_document_does_not_replace_the_first() {
+    let mut s = session(Some("BrushSrc"));
+    assert_eq!(define(&mut s, json!({})), "BrushSrc");
+    assert_eq!(brush_default_name(&s), "BrushSrc 2", "the dialog starts from a free name");
+    assert_eq!(define(&mut s, json!({})), "BrushSrc 2", "no name again: a new preset");
+    let shown = brush_default_name(&s);
+    assert_eq!(define(&mut s, json!({"name": shown})), "BrushSrc 3", "OK on the prefilled name: a new preset too");
+    let names: Vec<&str> = s.tools.presets.iter().map(|b| b.name.as_str()).filter(|n| n.starts_with("BrushSrc")).collect();
+    assert_eq!(names.len(), 3, "all three brushes are kept: {names:?}");
+}

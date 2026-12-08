@@ -21,12 +21,18 @@ fn next_sampled(s: &Session) -> u32 {
 }
 
 /// The name Define Brush Preset gives a brush without one, which its dialog starts from: the active document's name as
-/// it is stored (#14278), or "Sampled Brush N" for a document still named "Untitled" or "Untitled-<n>" (#18228).
+/// it is stored (#14278), or "Sampled Brush N" for a document still named "Untitled" or "Untitled-<n>" (#18228). A
+/// document name a preset already has becomes "<name> 2", "<name> 3"…, the first free one, since storing under a taken
+/// name would replace that preset; the store matches names ignoring ASCII case, so this does too.
 pub fn brush_default_name(s: &Session) -> String {
-    match s.active().map(|st| st.doc.name.as_str()).filter(|name| !name.trim().is_empty() && !untitled(name)) {
-        Some(name) => name.to_string(),
-        None => format!("Sampled Brush {}", next_sampled(s)),
+    let Some(name) = s.active().map(|st| st.doc.name.as_str()).filter(|name| !name.trim().is_empty() && !untitled(name)) else {
+        return format!("Sampled Brush {}", next_sampled(s));
+    };
+    let taken = |candidate: &str| s.tools.presets.iter().any(|b| b.name.eq_ignore_ascii_case(candidate));
+    if !taken(name) {
+        return name.to_string();
     }
+    (2_u32..).map(|n| format!("{name} {n}")).find(|candidate| !taken(candidate)).unwrap_or_else(|| name.to_string())
 }
 
 pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
