@@ -68,6 +68,7 @@ impl DocTextures {
     /// the canvas budget or the GPU's memory. A set the GPU can't hold (a 3 GP canvas is 16 GB
     /// of textures, #4017) lowers the budget below it, so that canvas and larger ones are drawn
     /// on the CPU canvas instead of the out-of-memory error disabling the GPU for the session.
+    #[cfg(test)]
     pub(super) fn new(device: &wgpu::Device, res: &Resources, size: [u32; 2], tile: u32, format: wgpu::TextureFormat) -> Option<Self> {
         let bytes = canvas_texture_bytes(size, tile, texel_bytes(format));
         if bytes > res.canvas_budget.load(Ordering::Relaxed) {
