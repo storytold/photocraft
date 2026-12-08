@@ -13,6 +13,8 @@ workspace = true
 path = "src/facade.rs"
 
 [features]
+default = ["wingman"]
+wingman = []
 # Real-file corpus tests (opt-in; `cargo xtask test-corpus`). Fail when the corpus is missing.
 corpus = ["photocraft-engine-vector/corpus"]
 

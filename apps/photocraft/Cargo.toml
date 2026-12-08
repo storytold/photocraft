@@ -8,6 +8,8 @@ description = "PhotoCraft: an open-source, native image editor"
 build = "build.rs"
 
 [features]
+default = ["wingman"]
+wingman = []
 # Open HEIC/HEIF photos (the optional craft-heif crate). Not default so distributors choose
 # it; official builds (CI, packaging/, release) build with `--features heif`.
 heif = ["photocraft-io/heif"]

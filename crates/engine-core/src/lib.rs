@@ -6,9 +6,8 @@
 //! server. This is what makes the UI swappable and the app fully scriptable.
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)] // wingman:macro-exports
-::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 mod action_history;
 mod actions_record;
 pub mod adjust_params;

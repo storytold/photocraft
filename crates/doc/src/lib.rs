@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 pub mod adjust;
 pub mod advanced;
 pub mod analysis;
@@ -981,8 +982,6 @@ pub type PsdGlobalBlock = ([u8; 4], [u8; 4], Arc<Vec<u8>>);
 
 #[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct Metadata {
-    /// Opaque native-project data; not image-export metadata.
-    pub extensions: std::collections::BTreeMap<String, Arc<String>>,
     /// Historical conversion information; never consulted by native rendering or editing.
     /// Shared so document/history clones do not duplicate report entries, strings or retained payloads.
     pub import_conversion: Option<Arc<import_conversion::ImportConversion>>,
@@ -1805,3 +1804,4 @@ mod id_tests {
         assert!(super::DocId::fresh().0 > far);
     }
 }
+}} // wingman:host

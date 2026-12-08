@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 use std::ops::{Deref, DerefMut};
 
 /// The session type the engine hands to callbacks (a job's `apply`, for example). [`Session`]
@@ -43,7 +44,7 @@ pub mod commands {
         type_caret_cmds, type_mask_cmds, type_styles_cmds,
     };
 }
-pub use commands as cmd;
+pub use crate::commands as cmd;
 
 /// Every engine command in registry order, installed first: for callers that read the registry
 /// before any session exists (menus, docs, tests).
@@ -95,3 +96,4 @@ impl DerefMut for Session {
 pub fn session() -> Session {
     Session::new()
 }
+}} // wingman:host

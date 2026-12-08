@@ -8,6 +8,8 @@ license.workspace = true
 workspace = true
 
 [features]
+default = ["wingman"]
+wingman = []
 # Exposes the allocation failpoints (`allocation::fail_next_for_test`) to other engine crates' tests; only dev-dependencies turn it on.
 failpoints = []
 

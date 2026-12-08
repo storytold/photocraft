@@ -19,7 +19,7 @@ macro_rules! command_spec {
 }
 
 macro_rules! cmd {
-    ($($spec:tt)*) => { $crate::command_spec!($($spec)*) };
+    ($($spec:tt)*) => { command_spec!($($spec)*) };
 }
 
 pub mod actions_cmds;
