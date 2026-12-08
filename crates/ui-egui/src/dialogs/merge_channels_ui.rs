@@ -12,6 +12,7 @@
 //! OK is held ([`check`]): the check resolves the picks and runs the merge, and answers the
 //! engine's refusal as the reason shown in the dialog. [`run`] has nothing left to do.
 
+use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
@@ -145,7 +146,9 @@ fn rows(sources: &[Source], f: &DialogFields) -> Vec<Param> {
 fn build(sources: Vec<Source>) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |f: &mut DialogFields| {
         let why = problem(&sources, f);
-        let mut dialog = ParamDialog::new(COMMAND, tl!("Merge Channels"), rows(&sources, f)).ok_enabled(why.is_none());
+        let mut dialog = ParamDialog::new(COMMAND, tl!("Merge Channels"), rows(&sources, f))
+            .values(Bind::bound(f))
+            .ok_enabled(why.is_none());
         if let Some(why) = why {
             dialog = dialog.ok_reason(Label::from(tl!(why)));
         }
@@ -237,6 +240,41 @@ mod tests {
         assert_eq!(picks(&f), ids, "one each, none repeated");
         assert_eq!(params(&app, &offered, &f).unwrap(), json!({"mode": "rgb", "documents": [2, 0, 1]}));
         assert!(open(&mut PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())).is_none());
+    }
+
+    #[test]
+    fn changing_merge_mode_updates_channel_assignments_and_merges_cmyk() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let mut app = app(4);
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .with_max_steps(64)
+            .with_context(ctx)
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+        PhotocraftApp::setup_context(&h.ctx, Default::default());
+        h.run_steps(4);
+
+        assert!(h.query_by_role_and_label(Role::ComboBox, "Red").is_some());
+        assert!(h.query_by_role_and_label(Role::ComboBox, "Black").is_none());
+
+        for (mode, first_channel, has_black) in [("CMYK Color", "Cyan", true), ("Lab Color", "Lightness", false), ("CMYK Color", "Cyan", true)] {
+            h.get_by_role_and_label(Role::ComboBox, "Mode").click();
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::ListBoxOption, mode).click();
+            h.run_steps(4);
+            assert!(h.query_by_role_and_label(Role::ComboBox, first_channel).is_some(), "assignment rows should follow {mode}");
+            assert_eq!(h.query_by_role_and_label(Role::ComboBox, "Black").is_some(), has_black);
+        }
+
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        let docs = h.state().session.documents();
+        assert_eq!(docs.len(), 1, "the four sources have been merged");
+        assert_eq!(docs[0].doc.mode, ColorMode::Cmyk);
     }
 
     /// A document picked for two channels greys OK with the reason; a refused OK keeps the dialog
