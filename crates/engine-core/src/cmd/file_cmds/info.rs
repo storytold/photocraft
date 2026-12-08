@@ -3,14 +3,81 @@ use super::{EngineError, Result, Session, Value, json};
 // ---------- File Info (XMP) ----------
 
 /// The File Info fields we edit, as (JSON key, XMP property, container kind).
-const INFO_FIELDS: [(&str, &str, &str); 6] = [
+const INFO_FIELDS: [(&str, &str, &str); 16] = [
     ("title", "dc:title", "Alt"),
     ("author", "dc:creator", "Seq"),
     ("description", "dc:description", "Alt"),
     ("keywords", "dc:subject", "Bag"),
     ("copyright", "dc:rights", "Alt"),
     ("authorTitle", "photoshop:AuthorsPosition", ""),
+    // The Origin page (#13829). Only Date Created and City were measured; the others take the IPTC Core property of
+    // the same name.
+    ("dateCreated", "photoshop:DateCreated", ""),
+    ("city", "photoshop:City", ""),
+    ("state", "photoshop:State", ""),
+    ("country", "photoshop:Country", ""),
+    ("creditLine", "photoshop:Credit", ""),
+    ("source", "photoshop:Source", ""),
+    ("headline", "photoshop:Headline", ""),
+    ("instructions", "photoshop:Instructions", ""),
+    ("transmissionReference", "photoshop:TransmissionReference", ""),
+    ("urgency", "photoshop:Urgency", ""),
 ];
+
+/// The File Info keys that edit the document.
+const EDIT_KEYS: [&str; 18] = [
+    "title",
+    "author",
+    "authorTitle",
+    "description",
+    "keywords",
+    "copyright",
+    "copyrightStatus",
+    "copyrightUrl",
+    "dateCreated",
+    "city",
+    "state",
+    "country",
+    "creditLine",
+    "source",
+    "headline",
+    "instructions",
+    "transmissionReference",
+    "urgency",
+];
+
+/// Date Created as it is stored: `YYYY/MM/DD HH:MM:SS` (also `-` between the date parts and `T` or a space before the
+/// time, which is how it reads back) becomes `YYYY-MM-DDTHH:MM:SS`, with no time zone; a bare year is kept as typed.
+/// Empty clears it. `None` is not a date: out-of-range parts (`2025/02/30`, `25:61:00`) and anything else.
+pub fn normalize_date_created(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() || (text.len() == 4 && text.bytes().all(|b| b.is_ascii_digit())) {
+        return Some(text.to_owned());
+    }
+    let b = text.as_bytes();
+    let shaped = b.len() == 19
+        && [4, 7].iter().all(|&i| matches!(b[i], b'/' | b'-'))
+        && matches!(b[10], b' ' | b'T')
+        && [13, 16].iter().all(|&i| b[i] == b':')
+        && b.iter().enumerate().all(|(i, c)| [4, 7, 10, 13, 16].contains(&i) || c.is_ascii_digit());
+    if !shaped {
+        return None;
+    }
+    let fixed = format!("{} {}", text[..10].replace('-', "/"), &text[11..]);
+    let date = chrono::NaiveDateTime::parse_from_str(&fixed, "%Y/%m/%d %H:%M:%S").ok()?;
+    Some(date.format("%Y-%m-%dT%H:%M:%S").to_string())
+}
+
+/// Urgency as stored: `1` (high) to `8` (low), or empty for no value (the dialog's `(Select value)`).
+fn normalize_urgency(value: &Value) -> Option<String> {
+    let text = match value {
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.trim().to_owned(),
+        Value::Null => String::new(),
+        _ => return None,
+    };
+    (text.is_empty() || matches!(text.as_str(), "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8")).then_some(text)
+}
 
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
@@ -696,11 +763,20 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
 }
 
 pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
-    let keys = ["title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
-    let edits = p.as_object().is_some_and(|m| m.keys().any(|k| keys.contains(&k.as_str())));
+    let edits = p.as_object().is_some_and(|m| m.keys().any(|k| EDIT_KEYS.contains(&k.as_str())));
     if edits {
+        let bad = |msg: String| EngineError::BadParams { cmd: "file.fileInfo".into(), msg };
+        // Checked before anything is written: an invalid Date Created or Urgency changes nothing.
+        let mut edit = p.clone();
+        if let Some(value) = p.get("dateCreated") {
+            let date = value.as_str().and_then(normalize_date_created);
+            edit["dateCreated"] = json!(date.ok_or_else(|| bad("dateCreated must be YYYY/MM/DD HH:MM:SS, a year, or empty".into()))?);
+        }
+        if let Some(value) = p.get("urgency") {
+            edit["urgency"] = json!(normalize_urgency(value).ok_or_else(|| bad("urgency must be 1 to 8, or empty".into()))?);
+        }
         let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
-        let new = write_file_info(xmp.as_deref(), p);
+        let new = write_file_info(xmp.as_deref(), &edit);
         s.edit("File Info", |doc, _| {
             doc.metadata.xmp = Some(new.into());
             Ok(())
