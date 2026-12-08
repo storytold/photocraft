@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use photocraft_collab_adapter::{Actor, CommitReceipt, CommitSink, DocSession, MockRelay, Role, diff};
+use photocraft_collab_adapter::{Actor, CommitReceipt, CommitSink, DocSession, MockRelay, Role, Session, diff};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer};
 use photocraft_geom::{Rect, Size};
@@ -69,8 +69,8 @@ fn the_commit_callback_saves_the_relay_document_as_pcraft() {
 
     // The file holds both actors' pixels: it was written from the relay's document, not from a
     // replica that had missed an operation.
-    let opened = photocraft_format::load_from_bytes_with(&bytes, &photocraft_format::LoadOptions { preserve_ids: true, ..Default::default() })
-        .expect("the file opens");
+    let opened =
+        photocraft_format::load_from_bytes_with(&bytes, &photocraft_format::LoadOptions { preserve_ids: true, ..Default::default() }).expect("the file opens");
     assert!(diff(&alice.doc, &opened).expect("the file is readable").is_empty(), ".pcraft round-trips the authoritative document");
     assert_eq!(opened.layers.len(), 1);
     assert_eq!(opened.layers[0].id, layer);
