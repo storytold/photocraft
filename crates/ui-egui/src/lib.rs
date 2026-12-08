@@ -644,6 +644,10 @@ pub struct PhotocraftApp {
     /// The OS clipboard was already read for the paste in flight (Edit › Paste positions it first),
     /// so `run` doesn't read it a second time.
     pub(crate) clip_read_for_paste: bool,
+    /// The OS clipboard bitmap the paste in flight read: the pixels, their absence, or the
+    /// failure of the read. One paste reads the clipboard image once — every step of it takes
+    /// the outcome from here.
+    pub(crate) paste_bitmap_read: Option<app::BitmapRead>,
     pub(crate) smart_svg: smart_svg_ui::State,
     /// Pointer position over the canvas (document px), for the Info panel and status bar.
     pub(crate) hover_doc: Option<[f64; 2]>,

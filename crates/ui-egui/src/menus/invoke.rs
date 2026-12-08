@@ -627,17 +627,25 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         "select.transformSelection" if params.as_object().is_none_or(|o| o.is_empty()) => {
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app))
         }
-        // A path component clip pastes in place into its source path (Photoshop): the path-clip
-        // intercept owns this paste — it refreshes the OS clipboard with its own freshness guard,
-        // and no view-centre goes in (that is the pixel rule below).
-        "edit.paste" if params.as_object().is_none_or(|o| o.is_empty()) && app.session.path_clipboard.is_some() && app.session.active().is_some() => {
-            app.run("edit.paste", json!({}))
-        }
+        // A path component clip pastes in place into its source path (Photoshop). The refresh
+        // of the OS clipboard comes first: a newer OS image may replace the path clip, and then
+        // the pixel rule below applies (the view centre) instead of the in-place rule of a path
+        // clip. The clip that survives decides.
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
+            // A read that fails does not stop a paste the path clip can serve: the components
+            // are our own data, the OS clipboard is only the rival that may replace them.
+            if let Err(error) = app.import_os_clipboard(None)
+                && app.session.path_clipboard.is_none()
+            {
+                return Err(error);
+            }
+            app.clip_read_for_paste = true;
+            if app.session.path_clipboard.is_some() {
+                // The path clip stands: it pastes in place into its source path.
+                return app.run("edit.paste", json!({}));
+            }
             // Photoshop: paste in place when the copied area is visible, else centred in the view;
             // images from other apps are always centred.
-            app.import_os_clipboard(None)?;
-            app.clip_read_for_paste = true;
             let external = app.clip_external;
             let visible = !external
                 && app.session.active_index().zip(app.session.clipboard.as_ref()).is_some_and(|(i, clip)| {

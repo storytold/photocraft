@@ -12,16 +12,31 @@ pub(crate) struct OsBitmap {
     signature: u64,
 }
 
+/// The OS clipboard bitmap one paste read: the pixels, the absence of them, or the failure of
+/// the read. The steps of a paste that share the read hand it on, so one paste reads the
+/// clipboard image once — a 36 MP clipboard is one read and one hash, not two.
+///
+/// An empty read is not a failed one: the clipboard may hold no image. The two are told apart,
+/// because a step that may follow an empty read must not read the clipboard a second time.
+#[derive(Clone)]
+pub(crate) enum BitmapRead {
+    /// The read found the bitmap.
+    Found(std::sync::Arc<OsBitmap>),
+    /// The clipboard holds no image or a malformed one.
+    Empty,
+    /// The read could not be performed at all; the error says why.
+    Failed(String),
+}
+
 /// What an SVG import read: whether it installed a clip, the error that stopped it, and the
-/// OS bitmap it read on the way.
+/// OS bitmap read of the paste in flight — the pixel import that may follow reuses it.
 pub(crate) struct SvgImport {
     /// Whether the SVG bytes replaced the session clipboard.
     pub(crate) imported: bool,
     /// Why the SVG could not be read, if it could not.
     pub(crate) error: Option<String>,
-    /// The OS bitmap read before the SVG: the pixel import that may follow reuses it, so one
-    /// paste reads the OS clipboard once.
-    pub(crate) bitmap: Option<OsBitmap>,
+    /// The OS bitmap the import read before the SVG.
+    pub(crate) read: Option<BitmapRead>,
 }
 
 pub(crate) fn clip_signature(w: u32, h: u32, px: &[u8]) -> u64 {
@@ -36,6 +51,22 @@ pub(crate) fn clip_signature(w: u32, h: u32, px: &[u8]) -> u64 {
 }
 
 impl PhotocraftApp {
+    /// The OS clipboard bitmap, read now: the pixels, their absence, or the failure of the
+    /// read. The steps of a paste that share the read hand it on instead of reading again.
+    pub(crate) fn read_os_bitmap_now(&mut self) -> BitmapRead {
+        match self.read_os_bitmap() {
+            Ok(Some(bitmap)) => BitmapRead::Found(std::sync::Arc::new(bitmap)),
+            Ok(None) => BitmapRead::Empty,
+            Err(error) => BitmapRead::Failed(error),
+        }
+    }
+
+    /// The OS clipboard bitmap the path clipboard's refresh read for the paste in flight: the
+    /// explicit paste modes take it, so they do not read the clipboard image a second time.
+    pub(crate) fn take_paste_bitmap_read(&mut self) -> Option<BitmapRead> {
+        self.paste_bitmap_read.take()
+    }
+
     /// Read the OS clipboard bitmap once: its pixels and the signature of that read. `Ok(None)`
     /// when the clipboard holds no image or a malformed one; `Err` when it could not be read at
     /// all — a failed read says nothing about the contents.
@@ -53,25 +84,32 @@ impl PhotocraftApp {
     }
 
     /// Capture SVG and its raster mirror together; failures leave the previous copy intact.
-    /// The OS bitmap read before the SVG comes back with the result: a paste that continues
+    /// The OS bitmap read before the SVG belongs to the paste in flight: a paste that continues
     /// with the pixels reuses that read instead of reading the clipboard a second time.
     pub(super) fn import_os_svg_clipboard(&mut self) -> SvgImport {
         // One bitmap read and hash before the SVG: a bitmap changed afterwards keeps a different
-        // signature for the next paste, without a second pair of OS reads.
-        let bitmap = self.read_os_bitmap().ok().flatten();
-        let signature = bitmap.as_ref().map(|bitmap| bitmap.signature);
+        // signature for the next paste, without a second pair of OS reads. The path clipboard's
+        // refresh may have read it already for this paste: that read is taken, not repeated.
+        let read = match self.take_paste_bitmap_read() {
+            Some(read) => read,
+            None => self.read_os_bitmap_now(),
+        };
+        let signature = match &read {
+            BitmapRead::Found(bitmap) => Some(bitmap.signature),
+            _ => None,
+        };
         let Some(get) = self.services.clipboard_get_svg.as_mut() else {
-            return SvgImport { imported: false, error: None, bitmap };
+            return SvgImport { imported: false, error: None, read: Some(read) };
         };
         let source = match get() {
             Ok(source) => source,
             Err(_) if self.clip_unmirrored && !self.clip_external && self.session.clipboard.is_some() => {
-                return SvgImport { imported: false, error: None, bitmap };
+                return SvgImport { imported: false, error: None, read: Some(read) };
             }
             Err(error) => {
                 self.ui.status = error.clone();
                 self.ui.status_error = true;
-                return SvgImport { imported: false, error: Some(error), bitmap };
+                return SvgImport { imported: false, error: Some(error), read: Some(read) };
             }
         };
         let Some(source) = source else {
@@ -83,7 +121,7 @@ impl PhotocraftApp {
                 self.clip_external = false;
                 self.clip_unmirrored = true;
             }
-            return SvgImport { imported: false, error: None, bitmap };
+            return SvgImport { imported: false, error: None, read: Some(read) };
         };
         // Already imported, or a newer internal copy (pixels or a path component): either
         // stays until the external bytes change. A raster mirror an ordinary paste took of
@@ -93,7 +131,7 @@ impl PhotocraftApp {
         let holds_vectors_or_newer =
             self.session.clipboard.as_ref().is_some_and(|clip| clip.svg.is_some() || !self.clip_external) || self.session.path_clipboard.is_some();
         if self.os_clip_svg.as_deref().is_some_and(|old| old == &source) && holds_vectors_or_newer {
-            return SvgImport { imported: false, error: None, bitmap };
+            return SvgImport { imported: false, error: None, read: Some(read) };
         }
         let clip = match photocraft_engine::edit_cmds::clip_from_svg(&source) {
             Ok(clip) => clip,
@@ -101,7 +139,7 @@ impl PhotocraftApp {
                 let error = error.to_string();
                 self.ui.status = error.clone();
                 self.ui.status_error = true;
-                return SvgImport { imported: false, error: Some(error), bitmap };
+                return SvgImport { imported: false, error: Some(error), read: Some(read) };
             }
         };
         // The freshness guard orders OS bitmaps by `os_clip_sig`: record the bitmap read before
@@ -115,7 +153,7 @@ impl PhotocraftApp {
         *self.session.clipboard = Some(clip);
         self.clip_external = true;
         self.clip_unmirrored = false;
-        SvgImport { imported: true, error: None, bitmap }
+        SvgImport { imported: true, error: None, read: Some(read) }
     }
 
     /// The SVG bytes on the OS clipboard right now, read on an explicit paste without importing
@@ -162,24 +200,26 @@ impl PhotocraftApp {
     /// ordering the two without an OS change token is impossible, and known-fresh beats
     /// unknown. Pixel clips keep the older rule: a different OS image supersedes them.
     ///
-    /// `bitmap` is the OS bitmap this paste already read — the SVG import reads it before the
-    /// SVG, because the freshness guard needs that order. It is used as it is, so one paste
-    /// reads (and hashes) the clipboard image once, not twice.
-    pub(crate) fn import_os_clipboard(&mut self, bitmap: Option<OsBitmap>) -> Result<bool, String> {
+    /// The bitmap read is the one of the paste in flight when the caller hands it on — the SVG
+    /// import reads it before the SVG, because the freshness guard needs that order, and this
+    /// import reuses it. Without one the clipboard is read now: a call on its own always sees
+    /// the clipboard as it is then.
+    pub(crate) fn import_os_clipboard(&mut self, read: Option<BitmapRead>) -> Result<bool, String> {
         // Without a clipboard image service there is nothing to import: the internal copy stands.
-        if bitmap.is_none() && self.services.clipboard_get_image.is_none() {
+        if read.is_none() && self.services.clipboard_get_image.is_none() {
             return Ok(false);
         }
         let baseline_existed = self.os_clip_sig.is_some();
         // A read failure says nothing about the clipboard contents. Keep our editable copy and
         // its signature rather than treating the failure as an empty image.
-        let read = match bitmap {
-            Some(bitmap) => Ok(Some(bitmap)),
-            None => self.read_os_bitmap(),
+        let read = match read {
+            Some(read) => read,
+            None => self.read_os_bitmap_now(),
         };
         let bitmap = match read {
-            Ok(bitmap) => bitmap,
-            Err(error) => {
+            BitmapRead::Found(bitmap) => Some(bitmap),
+            BitmapRead::Empty => None,
+            BitmapRead::Failed(error) => {
                 // An unexported copy remains usable without an OS clipboard (for example, in
                 // a Wayland sandbox). Mirrored/imported copies still require a successful read
                 // before pasting, because their system contents may have changed.
@@ -195,7 +235,9 @@ impl PhotocraftApp {
                 return Err(error);
             }
         };
-        let Some(OsBitmap { width: w, height: h, bytes, signature: sig }) = bitmap else {
+        let Some(bitmap) = bitmap else {
+            // Our own copy, never exported: it stands, and the OS image it replaced is
+            // forgotten — a later OS image is new again.
             if self.clip_unmirrored && !self.clip_external && self.session.clipboard.is_some() {
                 self.os_clip_sig = None;
                 // Keep remembering an SVG only while it is still there (an SVG-only clipboard),
@@ -207,6 +249,16 @@ impl PhotocraftApp {
                 }
                 return Ok(false);
             }
+            // No pixels: the OS clipboard may still hold the SVG that is on it. An unchanged SVG
+            // stays usable — the vector clip is not dropped because no pixels came with it. A
+            // bitmap that is present still replaces it (the branch below).
+            let expected_svg = self.os_clip_svg.clone();
+            if let Some(expected) = expected_svg
+                && let Some(Some(now)) = self.os_svg_now()
+                && now == expected
+            {
+                return Ok(false);
+            }
             self.os_clip_svg = None;
             if (self.os_clip_sig.take().is_some() || self.clip_external) && !self.clip_unmirrored {
                 *self.session.clipboard = None;
@@ -215,21 +267,22 @@ impl PhotocraftApp {
             }
             return Ok(false);
         };
+        let OsBitmap { width: w, height: h, bytes, signature: sig } = &*bitmap;
         let internal = self.session.clipboard.is_some() || self.session.path_clipboard.is_some();
         // The unchanged OS image is stale when an internal clip has replaced it since (our
         // unexported pixel copy or a path component): importing would paste superseded content.
-        if self.os_clip_sig == Some(OsClipSignature::Bitmap(sig)) && internal {
+        if self.os_clip_sig == Some(OsClipSignature::Bitmap(*sig)) && internal {
             return Ok(false);
         }
         // First observation with a path clip: learn the baseline, but never displace known-fresh
         // path content with an image of unknown age. (Pixel clips keep the long-standing rule:
         // a different OS image supersedes them.)
         if !baseline_existed && self.session.path_clipboard.is_some() {
-            self.os_clip_sig = Some(OsClipSignature::Bitmap(sig));
+            self.os_clip_sig = Some(OsClipSignature::Bitmap(*sig));
             return Ok(false);
         }
-        let r = photocraft_geom::Rect::new(0, 0, w as i32, h as i32);
-        let mut surface = photocraft_raster::Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, r, &bytes);
+        let r = photocraft_geom::Rect::new(0, 0, *w as i32, *h as i32);
+        let mut surface = photocraft_raster::Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, r, &bytes[..]);
         surface.prune();
         // One clipboard: imported pixels replace a path clip, like a path clip replaces them.
         self.session.path_clipboard = None;
@@ -246,7 +299,7 @@ impl PhotocraftApp {
         // The SVG that came with this image (a vector app puts both): a later internal copy is
         // newer than it, so Paste As must not bring it back while it is unchanged.
         self.os_clip_svg = self.os_svg_now().flatten();
-        self.os_clip_sig = Some(OsClipSignature::Bitmap(sig));
+        self.os_clip_sig = Some(OsClipSignature::Bitmap(*sig));
         self.clip_external = true;
         self.clip_unmirrored = false;
         Ok(true)

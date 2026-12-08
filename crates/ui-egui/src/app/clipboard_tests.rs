@@ -868,3 +868,66 @@ fn pixel_paste_reads_the_bitmap_when_the_svg_read_fails() {
     app.run("file.new", json!({"width":24,"height":20})).unwrap();
     assert!(app.run("edit.paste", json!({"as":"pixels"})).is_err());
 }
+
+/// One paste reads the OS clipboard once — also when the clipboard holds no image: the read
+/// happened, and the pixel fallback must not read it a second time.
+#[test]
+fn a_paste_reads_the_os_bitmap_once_when_the_clipboard_holds_no_image() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let bitmap_reads = Arc::new(AtomicUsize::new(0));
+    let b = bitmap_reads.clone();
+    let services = Services {
+        clipboard_get_image: Some(Box::new(move || {
+            b.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        })),
+        clipboard_get_svg: Some(Box::new(|| Ok(None))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 24, "height": 20})).unwrap();
+    let _ = app.run("edit.paste", json!({"as": "pixels"}));
+    assert_eq!(bitmap_reads.load(Ordering::SeqCst), 1, "one paste reads the clipboard image once");
+}
+
+/// An OS clipboard with vectors but no pixels: the second Paste still pastes them. The
+/// unchanged SVG stays usable — the vector clip is not dropped because no pixels came with it.
+#[test]
+fn an_unchanged_svg_stays_usable_without_a_bitmap() {
+    let services = Services {
+        clipboard_get_svg: Some(Box::new(|| Ok(Some(CLIP_SVG.as_bytes().to_vec())))),
+        clipboard_get_image: Some(Box::new(|| Ok(None))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 24, "height": 20})).unwrap();
+    app.run("edit.paste", json!({"as": "pixels"})).unwrap();
+    assert!(app.session.clipboard.is_some(), "the first paste installed the vector clip");
+    // The second paste: the SVG is unchanged, so the import installs nothing — and the pixels
+    // that are not there must not take the vector clip with them.
+    app.run("edit.paste", json!({"as": "pixels"})).unwrap();
+    assert!(app.session.clipboard.is_some(), "the unchanged SVG stayed usable");
+}
+
+/// A newer OS image replaces the path clip: the paste is a pixel paste then, and it lands in
+/// the view — not in the canvas centre, which can lie far outside the visible area.
+#[test]
+fn an_os_image_that_replaces_the_path_clip_pastes_in_the_view() {
+    let (os, reads) = (OsClip::default(), Arc::default());
+    let mut app = app_with_os_clipboard(&os, &reads);
+    app.session
+        .execute("path.set", serde_json::json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[20, 20], [60, 20], [60, 60], [20, 60]]}]}}))
+        .unwrap();
+    app.session.execute("path.copy", serde_json::json!({"name": "work", "subpaths": [0]})).unwrap();
+    assert!(app.session.path_clipboard.is_some(), "the component is on the path clipboard");
+    // The OS image is observed once: the baseline beside the path clip.
+    *os.lock().unwrap() = Some((4, 4, [255u8, 0, 0, 255].repeat(16)));
+    app.ui.views[0].center = [40.0, 20.0];
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.paste", serde_json::json!({})).unwrap();
+    // A newer OS image: it replaces the path clip, and the paste becomes a pixel paste.
+    *os.lock().unwrap() = Some((4, 4, [0u8, 255, 0, 255].repeat(16)));
+    let r = crate::menus::invoke(&mut app, &ctx, "edit.paste", serde_json::json!({})).unwrap();
+    assert!(app.session.path_clipboard.is_none(), "the newer OS image replaced the path clip");
+    assert_eq!(r["offset"], serde_json::json!([38, 18]), "the image landed in the view, not in the canvas centre: {r}");
+}

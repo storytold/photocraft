@@ -7,6 +7,7 @@ use super::{
 };
 
 mod clipboard;
+pub(crate) use clipboard::BitmapRead;
 mod commands;
 pub(crate) use commands::{refusal_status, translated_refusal};
 #[cfg(not(target_arch = "wasm32"))]
@@ -192,6 +193,7 @@ impl PhotocraftApp {
             clip_unmirrored: true,
             clip_external: false,
             clip_read_for_paste: false,
+            paste_bitmap_read: None,
             smart_svg: Default::default(),
             transform_preview: None,
             transform_area: None,

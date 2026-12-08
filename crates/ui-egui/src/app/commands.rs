@@ -86,6 +86,9 @@ impl PhotocraftApp {
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
         let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
+        // A command reads the OS clipboard for itself: the read of a finished paste does not
+        // carry over to the next one.
+        self.paste_bitmap_read = None;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
         // One-shot state must not survive an early intercept/authorization return either.
@@ -207,10 +210,10 @@ impl PhotocraftApp {
                 // still hold the vector source this mode asks for.
                 //
                 // The SVG import reads the OS bitmap before the SVG (the freshness guard needs
-                // that order) and hands that read on: the pixel import below uses it, so one
-                // paste reads and hashes the clipboard image once, not twice.
-                let import =
-                    if clip_read && mode == "pixels" { SvgImport { imported: true, error: None, bitmap: None } } else { self.import_os_svg_clipboard() };
+                // that order) and keeps that read for the paste in flight: the pixel import
+                // below reuses it, so one paste reads and hashes the clipboard image once,
+                // not twice.
+                let import = if clip_read && mode == "pixels" { SvgImport { imported: true, error: None, read: None } } else { self.import_os_svg_clipboard() };
                 let (imported, svg_error) = match import.error {
                     Some(error) if mode == "pixels" => (false, Some(error)),
                     Some(error) => return Err(error),
@@ -219,7 +222,7 @@ impl PhotocraftApp {
                 if mode == "pixels"
                     && !imported
                     && !clip_read
-                    && let Err(error) = self.import_os_clipboard(import.bitmap)
+                    && let Err(error) = self.import_os_clipboard(import.read)
                 {
                     return Err(svg_error.unwrap_or(error));
                 }

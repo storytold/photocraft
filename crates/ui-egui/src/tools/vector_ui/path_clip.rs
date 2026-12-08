@@ -71,9 +71,17 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
         && ["inPlace", "clampToCanvas", "document", "layer", "layers", "path"].iter().all(|key| params.get(key).is_none())
         && params.get("target").is_none_or(|target| target.as_str() == Some("pixels"))
         && !app.clip_read_for_paste
-        && app.import_os_clipboard(None).unwrap_or(false)
+        // The refresh needs a document: without one the paste fails at the no-document check,
+        // and the refresh would have replaced the path clip with an OS image before that.
+        && app.session.active().is_some()
     {
-        app.clip_read_for_paste = true;
+        // The refresh reads the OS bitmap once for this paste: the explicit paste modes take
+        // that read, so the clipboard image is not read and hashed a second time.
+        let read = app.read_os_bitmap_now();
+        if app.import_os_clipboard(Some(read.clone())).unwrap_or(false) {
+            app.clip_read_for_paste = true;
+        }
+        app.paste_bitmap_read = Some(read);
     }
     // The intercept only takes the plain menu/shortcut form: explicit params address the
     // command elsewhere (a mask, a channel, a layer), and a live component selection must not
@@ -99,10 +107,19 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
             // Photoshop pastes path components in place; an explicit centre still wins (the
             // engine defaults to in place, so the params pass through unchanged).
             let mut p = params.clone();
+            // A null request is an empty request: the panel's target must still be merged
+            // into it, or the paste would go to the path the components came from.
+            if p.is_null() {
+                p = json!({});
+            }
             // Photoshop pastes into the path selected in the Paths panel; only with nothing
             // selected does the paste become a new saved "Pasted Path" (selected afterwards).
             let target = panel_target(app);
-            if let (Some(o), Some(t)) = (p.as_object_mut(), target.as_ref().and_then(Value::as_object)) {
+            // An explicit destination wins: the panel's selection is only the target when the
+            // caller named none.
+            if let (Some(o), Some(t)) = (p.as_object_mut(), target.as_ref().and_then(Value::as_object))
+                && !o.contains_key("name")
+            {
                 o.extend(t.clone());
             }
             let r = app.run("path.paste", p);
@@ -583,5 +600,83 @@ mod tests {
         let _ = app.run("edit.paste", json!({"as": "pixels"}));
         assert!(app.session.path_clipboard.is_some(), "the unchanged clipboard bitmap must not displace the newer path clip");
         assert!(app.session.clipboard.is_none(), "and nothing was imported to paste");
+    }
+
+    /// A null request is an empty request: the Paths panel's selection still decides where the
+    /// paste goes, as it does for `{}`.
+    #[test]
+    fn a_null_paste_request_pastes_into_the_panel_selected_path() {
+        let mut app = app();
+        square(&mut app, 20.0, 20.0, 40.0);
+        app.ui.tool = Tool::PathSelection;
+        crate::path_components::press(&mut app, [40.0, 40.0], false);
+        app.run("edit.copy", json!({})).unwrap();
+        assert!(app.session.path_clipboard.is_some(), "the component is on the path clipboard");
+        app.run("path.set", json!({"name": "Sister", "path": {"subpaths": [{"closed": true, "knots": [[5, 5], [15, 5], [15, 15], [5, 15]]}]}})).unwrap();
+        app.ui.selected_path = Some("Sister".into());
+        app.run("edit.paste", serde_json::Value::Null).unwrap();
+        assert_eq!(saved(&app, "Sister").unwrap().subpaths.len(), 2, "the panel's path received the component");
+    }
+
+    /// An explicit destination wins over the Paths panel's selection: the caller named the path.
+    #[test]
+    fn an_explicit_paste_destination_wins_over_the_panel_selection() {
+        let mut app = app();
+        square(&mut app, 20.0, 20.0, 40.0);
+        app.ui.tool = Tool::PathSelection;
+        crate::path_components::press(&mut app, [40.0, 40.0], false);
+        app.run("edit.copy", json!({})).unwrap();
+        let rect = json!({"subpaths": [{"closed": true, "knots": [[5, 5], [15, 5], [15, 15], [5, 15]]}]});
+        app.run("path.set", json!({"name": "Sister", "path": rect})).unwrap();
+        app.run("path.set", json!({"name": "Destination", "path": rect})).unwrap();
+        app.ui.selected_path = Some("Sister".into());
+        app.run("edit.paste", json!({"name": "Destination"})).unwrap();
+        assert_eq!(saved(&app, "Destination").unwrap().subpaths.len(), 2, "the named path received the component");
+        assert_eq!(saved(&app, "Sister").unwrap().subpaths.len(), 1, "the panel's path did not");
+    }
+
+    /// A paste without a document is refused — and the path clip survives it: the refresh that
+    /// would have replaced the path clip with a newer OS image does not happen.
+    #[test]
+    fn a_refused_paste_keeps_the_path_clip() {
+        let image: OsImage = std::sync::Arc::default();
+        let read = image.clone();
+        let services = crate::Services { clipboard_get_image: Some(Box::new(move || Ok(read.lock().unwrap().clone()))), ..Default::default() };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+        app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[20, 20], [60, 20], [60, 60], [20, 60]]}]}})).unwrap();
+        app.run("path.copy", json!({"name": "work", "subpaths": [0]})).unwrap();
+        // The OS image is observed once: the baseline beside the path clip.
+        *image.lock().unwrap() = Some((2, 2, vec![255; 16]));
+        app.run("edit.paste", json!({})).unwrap();
+        assert!(app.session.path_clipboard.is_some());
+        // A newer OS image and no document: the paste is refused, and the clip is still there.
+        *image.lock().unwrap() = Some((2, 2, [0, 255, 0, 255].repeat(4)));
+        app.run("file.closeAll", json!({})).unwrap();
+        assert!(app.session.active().is_none(), "no document is open");
+        assert!(app.run("edit.paste", json!({})).is_err(), "the paste without a document is refused");
+        assert!(app.session.path_clipboard.is_some(), "the refused paste kept the path clip");
+    }
+
+    /// The path clipboard's refresh reads the OS bitmap; the explicit paste mode reuses that
+    /// read instead of reading the clipboard image a second time.
+    #[test]
+    fn an_explicit_paste_reuses_the_bitmap_read_of_the_path_clipboard_refresh() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let reads = std::sync::Arc::new(AtomicUsize::new(0));
+        let r = reads.clone();
+        let services = crate::Services {
+            clipboard_get_image: Some(Box::new(move || {
+                r.fetch_add(1, Ordering::SeqCst);
+                Ok(Some((1, 1, vec![255; 4])))
+            })),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+        app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[20, 20], [60, 20], [60, 60], [20, 60]]}]}})).unwrap();
+        app.run("path.copy", json!({"name": "work", "subpaths": [0]})).unwrap();
+        let _ = app.run("edit.paste", json!({"as": "pixels"}));
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "one paste reads the clipboard image once");
     }
 }
