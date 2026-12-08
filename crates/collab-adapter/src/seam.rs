@@ -20,6 +20,7 @@
 use photocraft_doc::{Document, LayerId};
 
 use crate::delta::ChangeSet;
+use crate::presence::PresenceEntry;
 
 /// What a peer may do in a session. The relay grants it (it comes from a token in a deployment)
 /// and the adapter gates on it as well, so a viewer is refused even before a submission leaves the
@@ -99,6 +100,9 @@ pub enum RefusalCode {
     Resync,
     /// The peer asked to commit but its role does not own the document.
     NotOwner,
+    /// The transport link is down: the request did not leave the process and nothing was
+    /// sequenced. Reconnect and resend; the adapter never pretends a queued request crossed.
+    Offline,
 }
 
 /// A refusal with the reason in words, suitable for the panel and the log.
@@ -226,6 +230,11 @@ pub trait Session {
 
     /// Publish this peer's position. Allowed without edit permission, never journalled.
     fn publish_presence(&mut self, at: Option<Presence>) -> Result<(), Refusal>;
+
+    /// Presence entries after `since`, oldest first. Never journalled: this is the fan-out a
+    /// panel consumes, not a document operation. A backend that cannot serve the point (an old
+    /// clock, a fresh join) answers with the current handoff instead of an incomplete tail.
+    fn presence_since(&mut self, since: u64) -> Result<Vec<PresenceEntry>, Refusal>;
 
     /// Who is in the document, this peer included.
     fn peers(&self) -> Vec<Peer>;

@@ -54,9 +54,15 @@
 //! ADR-0001), submits the engine's delta, keeps the per-actor undo log and survives a reconnect —
 //! the undo stacks are unaffected by a replay of the same operations. The commit callback
 //! ([`commit::CommitSink`]) hands the authoritative document to the layer that can serialise
-//! `.pcraft`; the adapter never writes a file.
+//! `.pcraft`; the adapter never writes a file. The durable snapshot
+//! ([`snapshot::SnapshotSink`]) uses the same split and makes its version the compaction point:
+//! once the image is written, the journal behind it is dropped and a peer that fell behind resyncs
+//! from the document. Presence ([`presence::PresenceBoard`]) is the transport's data half —
+//! latest-wins per peer, never journalled — and [`transport::Link`] models a socket that can be
+//! cut: a request refused with [`seam::RefusalCode::Offline`] did not leave the process.
 //!
-//! Presence, transport and the wire envelope are listed in `docs/collab/adapters.md`.
+//! The WebSocket itself (native and wasm) and the cabinet host bridge stay in the server and client
+//! layers; this crate carries what they carry.
 //!
 //! ## The tile frame
 //!
@@ -89,11 +95,14 @@ pub mod commit;
 pub mod delta;
 pub mod frame;
 pub mod ids;
+pub mod presence;
 pub mod props;
 pub mod relay;
 pub mod seam;
 pub mod session;
+pub mod snapshot;
 pub mod structure;
+pub mod transport;
 pub mod undo;
 
 pub use commit::{CommitReceipt, CommitSink, FailingSink};
@@ -102,9 +111,12 @@ pub use delta::{
 };
 pub use frame::{DEFAULT_DECODED_LIMIT, DEFAULT_FRAME_LIMIT, FrameError, decode, decode_batch, encode, encode_batch};
 pub use ids::{IDS_PER_REPLICA, LayerIdIssuer, Part, SERVER_ID_BASE, TileAddr, is_server_id, replica_base};
+pub use presence::{PresenceBoard, PresenceEntry};
 pub use props::{LayerOrder, PropertyDelta, PropertyKind, PropertySide, order_of};
 pub use relay::{MockClient, MockRelay};
 pub use seam::{Accepted, Delivery, Edit, Intent, Join, Peer, Presence, Refusal, RefusalCode, Role, Session};
 pub use session::DocSession;
+pub use snapshot::{FailingSnapshot, Snapshot, SnapshotSink};
 pub use structure::{StructuralDelta, StructuralStep};
+pub use transport::Link;
 pub use undo::{Actor, ActorHistory, UndoLog, UndoRefusal, UndoStep};

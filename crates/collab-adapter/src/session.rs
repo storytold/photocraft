@@ -25,6 +25,7 @@ use photocraft_doc::{Document, LayerId};
 
 use crate::delta::{ApplyError, ChangeSet, apply};
 use crate::ids::{LayerIdIssuer, is_server_id};
+use crate::presence::{PresenceBoard, PresenceEntry};
 use crate::seam::{Delivery, Edit, Intent, Join, Peer, Presence, Refusal, RefusalCode, Role, Session};
 use crate::undo::{Actor, UndoLog, UndoRefusal};
 
@@ -40,6 +41,10 @@ pub struct DocSession {
     version: u64,
     transport: Box<dyn Session>,
     undo: UndoLog,
+    /// The latest presence entry per peer, as this replica has merged it.
+    presence: PresenceBoard,
+    /// The presence clock this replica has read up to.
+    presence_seen: u64,
 }
 
 impl DocSession {
@@ -62,10 +67,13 @@ impl DocSession {
             version: join.version,
             transport,
             undo: UndoLog::new(undo_steps),
+            presence: PresenceBoard::new(),
+            presence_seen: 0,
         };
         // A fresh join replays history this actor did not make, so nothing here is undoable.
         session.apply(&join.replay, false)?;
         session.ensure_current(join.version)?;
+        session.presence_updates()?;
         Ok(session)
     }
 
@@ -186,6 +194,7 @@ impl DocSession {
                 self.apply(&join.replay, true)?;
                 self.ensure_current(join.version)?;
                 self.transport = transport;
+                self.presence_updates()?;
                 Ok(())
             }
             Err(refusal) if refusal.code == RefusalCode::Resync => {
@@ -196,20 +205,40 @@ impl DocSession {
                 let join = transport.join(self.role, None)?;
                 self.rebuild(&join)?;
                 self.transport = transport;
+                self.presence_updates()?;
                 Ok(())
             }
             Err(refusal) => Err(refusal),
         }
     }
 
-    /// Who is in the document now.
+    /// Who is in the document now, this replica included.
     pub fn peers(&self) -> Vec<Peer> {
         self.transport.peers()
     }
 
     /// Tell the session where this peer is working. Allowed to a viewer, never journalled.
     pub fn publish_presence(&mut self, at: Option<Presence>) -> Result<(), Refusal> {
-        self.transport.publish_presence(at)
+        self.transport.publish_presence(at)?;
+        self.presence_updates()?;
+        Ok(())
+    }
+
+    /// Merge the presence entries the relay fanned out since this replica last read them.
+    ///
+    /// Returns how many entries were added or replaced; `0` means the panel needs no redraw. A
+    /// clock the relay can no longer serve from its history brings the current handoff instead,
+    /// so this is also the catch-up after a reconnect or a rebuild.
+    pub fn presence_updates(&mut self) -> Result<usize, Refusal> {
+        let entries = self.transport.presence_since(self.presence_seen)?;
+        let changed = self.presence.merge(entries);
+        self.presence_seen = self.presence.clock();
+        Ok(changed)
+    }
+
+    /// The latest presence entry per peer, ordered by peer id.
+    pub fn presence(&self) -> Vec<PresenceEntry> {
+        self.presence.handoff()
     }
 
     fn send_intent(&mut self, edit: Edit) -> Result<u64, Refusal> {

@@ -23,7 +23,14 @@ use photocraft_doc::Document;
 
 use crate::commit::{CommitReceipt, CommitSink};
 use crate::delta::{ApplyError, apply};
+use crate::presence::{PresenceBoard, PresenceEntry};
 use crate::seam::{Accepted, Delivery, Edit, Join, Peer, Presence, Refusal, RefusalCode, Role, Session};
+use crate::snapshot::{Snapshot, SnapshotSink};
+
+/// How many presence entries the relay keeps for incremental reads. Presence is latest-wins and
+/// ephemeral, so a peer that fell further behind than this is handed the current board instead of
+/// a tail; the cap keeps a busy cursor from growing the room without bound.
+const PRESENCE_HISTORY: usize = 128;
 
 /// A relay several clients can join in one process.
 #[derive(Clone)]
@@ -42,6 +49,24 @@ impl MockRelay {
         let relay = MockRelay::new(doc);
         if let Ok(mut room) = relay.room.lock() {
             room.sink = Some(sink);
+        }
+        relay
+    }
+
+    /// Open a room whose commit and snapshot callbacks serialise the document.
+    pub fn with_sinks(doc: Document, commit: Box<dyn CommitSink>, snapshot: Box<dyn SnapshotSink>) -> MockRelay {
+        let relay = MockRelay::with_commit(doc, commit);
+        if let Ok(mut room) = relay.room.lock() {
+            room.snapshot_sink = Some(snapshot);
+        }
+        relay
+    }
+
+    /// Open a room with only the durable snapshot callback.
+    pub fn with_snapshot(doc: Document, sink: Box<dyn SnapshotSink>) -> MockRelay {
+        let relay = MockRelay::new(doc);
+        if let Ok(mut room) = relay.room.lock() {
+            room.snapshot_sink = Some(sink);
         }
         relay
     }
@@ -75,6 +100,29 @@ impl MockRelay {
     /// The last receipt a commit produced.
     pub fn last_commit(&self) -> Option<CommitReceipt> {
         lock(&self.room).ok().and_then(|room| room.commits.last().copied())
+    }
+
+    /// The last durable snapshot the relay took, if any.
+    pub fn last_snapshot(&self) -> Option<Snapshot> {
+        lock(&self.room).ok().and_then(|room| room.last_snapshot.clone())
+    }
+
+    /// The version the last snapshot captured, if any.
+    pub fn snapshot_version(&self) -> Option<u64> {
+        lock(&self.room).ok().and_then(|room| room.last_snapshot.as_ref().map(|snapshot| snapshot.version))
+    }
+
+    /// Serialise the authoritative document and make that version the compaction point.
+    ///
+    /// The sink runs first: an encoder that fails stored nothing, so the journal is untouched and
+    /// the room keeps serving the whole tail. On success the operation is atomic with the
+    /// compaction — the journal through the snapshot version is dropped, and a peer behind it
+    /// resyncs from the document (the same path as [`MockRelay::compact`]). A snapshot does not
+    /// move the sequence, the journal's surviving operations or the roles.
+    pub fn snapshot(&self) -> Result<Snapshot, Refusal> {
+        let mut room = lock(&self.room)?;
+        let snapshot = room.snapshot()?;
+        Ok(snapshot)
     }
 
     /// Drop the journal entries through `through`, as a compaction would.
@@ -171,8 +219,13 @@ impl Session for MockClient {
         if !self.started {
             return Err(Refusal::new(RefusalCode::NotJoined, "the peer has not joined a session"));
         }
-        lock(&self.room)?.presence.insert(self.peer.clone(), at);
+        lock(&self.room)?.publish_presence(&self.peer, at);
         Ok(())
+    }
+
+    fn presence_since(&mut self, since: u64) -> Result<Vec<PresenceEntry>, Refusal> {
+        let room = lock(&self.room)?;
+        Ok(room.presence_since(since))
     }
 
     fn peers(&self) -> Vec<Peer> {
@@ -193,9 +246,13 @@ struct Room {
     /// The highest version a compacted journal dropped: a peer behind it cannot be served.
     first_served: u64,
     roles: BTreeMap<String, Role>,
-    presence: BTreeMap<String, Option<Presence>>,
+    presence: PresenceBoard,
+    /// The presence entries in publish order, capped at [`PRESENCE_HISTORY`].
+    presence_events: Vec<PresenceEntry>,
     replicas: BTreeMap<String, u8>,
     sink: Option<Box<dyn CommitSink>>,
+    snapshot_sink: Option<Box<dyn SnapshotSink>>,
+    last_snapshot: Option<Snapshot>,
     commits: Vec<CommitReceipt>,
 }
 
@@ -207,9 +264,12 @@ impl Room {
             journal: Vec::new(),
             first_served: 0,
             roles: BTreeMap::new(),
-            presence: BTreeMap::new(),
+            presence: PresenceBoard::new(),
+            presence_events: Vec::new(),
             replicas: BTreeMap::new(),
             sink: None,
+            snapshot_sink: None,
+            last_snapshot: None,
             commits: Vec::new(),
         }
     }
@@ -234,7 +294,53 @@ impl Room {
     }
 
     fn peers(&self) -> Vec<Peer> {
-        self.roles.iter().map(|(id, role)| Peer { id: id.clone(), role: *role, at: self.presence.get(id).cloned().flatten() }).collect()
+        let mut peers: Vec<Peer> = self
+            .roles
+            .iter()
+            .map(|(id, role)| {
+                let at = self.presence.get(id).and_then(|entry| entry.at);
+                Peer { id: id.clone(), role: *role, at }
+            })
+            .collect();
+        peers.sort_by(|a, b| a.id.cmp(&b.id));
+        peers
+    }
+
+    /// Stamp and fan out one peer's presence. The role comes from the room, not the caller.
+    fn publish_presence(&mut self, peer: &str, at: Option<Presence>) -> PresenceEntry {
+        let role = self.role_of(peer);
+        let entry = self.presence.publish(peer, role, at);
+        self.presence_events.push(entry.clone());
+        if self.presence_events.len() > PRESENCE_HISTORY {
+            let excess = self.presence_events.len() - PRESENCE_HISTORY;
+            self.presence_events.drain(..excess);
+        }
+        entry
+    }
+
+    /// Presence entries after `since`. When the log no longer reaches `since`, the current board
+    /// is the handoff: presence is latest-wins, so the state is enough to catch up.
+    fn presence_since(&self, since: u64) -> Vec<PresenceEntry> {
+        let Some(first) = self.presence_events.first() else {
+            return if since == 0 { self.presence.handoff() } else { Vec::new() };
+        };
+        if since.saturating_add(1) < first.clock {
+            return self.presence.handoff();
+        }
+        self.presence_events.iter().filter(|entry| entry.clock > since).cloned().collect()
+    }
+
+    /// Serialise the document through the sink, then compact through its version.
+    fn snapshot(&mut self) -> Result<Snapshot, Refusal> {
+        let Some(sink) = self.snapshot_sink.as_mut() else {
+            return Err(crate::snapshot::no_sink());
+        };
+        let bytes = sink.snapshot(&self.doc, self.head).map_err(|error| Refusal::new(RefusalCode::Unsupported, error))?;
+        let snapshot = Snapshot { version: self.head, bytes };
+        self.journal.retain(|delivery| delivery.version > snapshot.version);
+        self.first_served = self.first_served.max(snapshot.version);
+        self.last_snapshot = Some(snapshot.clone());
+        Ok(snapshot)
     }
 
     fn submit(&mut self, peer: &str, edit: Edit, base: u64) -> Result<Accepted, Refusal> {

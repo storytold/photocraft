@@ -4,7 +4,8 @@
 use std::sync::{Arc, Mutex};
 
 use photocraft_collab_adapter::{
-    Actor, ChangeSet, CommitReceipt, CommitSink, DocSession, Edit, MockRelay, PropertyDelta, RefusalCode, Role, Session, StructuralDelta, diff, is_server_id,
+    Actor, ChangeSet, CommitReceipt, CommitSink, DocSession, Edit, FailingSnapshot, Link, MockRelay, Presence, PropertyDelta, RefusalCode, Role, Session,
+    SnapshotSink, StructuralDelta, diff, is_server_id,
 };
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, LayerId};
@@ -313,4 +314,168 @@ fn a_compacted_journal_makes_the_replica_resync_without_losing_its_undo() {
     bob.undo().expect("bob undoes his step after the resync");
     assert_eq!(pixel(&bob.doc, layer, 100, 100), pixel(&bob.doc, layer, 500, 500));
     assert_eq!(pixel(&bob.doc, layer, 10, 10), [255, 0, 0, 255]);
+}
+
+/// A sink the snapshot test inspects after the relay called it.
+struct RecordingSnapshot {
+    seen: Arc<Mutex<Vec<(u64, usize)>>>,
+}
+
+impl SnapshotSink for RecordingSnapshot {
+    fn snapshot(&mut self, doc: &Document, version: u64) -> Result<Vec<u8>, String> {
+        self.seen.lock().map_err(|_| "poisoned".to_owned())?.push((version, doc.layers.len()));
+        Ok(vec![7; 32])
+    }
+}
+
+/// Presence is ephemeral: it never spends a version, is fanned out to the other peers, is
+/// latest-wins per peer and keeps the relay's role rather than the publisher's claim.
+#[test]
+fn presence_is_ephemeral_latest_wins_and_fanned_out() {
+    let relay = MockRelay::new(base());
+    let mut alice = attach(&relay, "alice", 1, Role::Owner);
+    let mut bob = attach(&relay, "bob", 2, Role::Editor);
+    let mut viewer = attach(&relay, "viewer", 3, Role::Viewer);
+    let layer = alice.doc.layers[0].id;
+
+    let first = Presence { layer: Some(layer), cursor: Some((10.0, 20.0)) };
+    alice.publish_presence(Some(first)).expect("an owner publishes his cursor");
+    assert_eq!(bob.presence_updates().expect("bob reads presence"), 1);
+    let entry = bob.presence().into_iter().find(|entry| entry.peer == "alice").expect("bob sees alice");
+    assert_eq!(entry.role, Role::Owner, "the role is the relay's, not the frame's");
+    assert_eq!(entry.at, Some(first));
+    assert_eq!(relay.head(), 0, "presence never spends a version");
+    assert_eq!(relay.journal_len(), 0, "presence is never journalled");
+
+    // A viewer may publish presence even though he may not edit.
+    let at = Presence { layer: None, cursor: Some((1.0, 2.0)) };
+    viewer.publish_presence(Some(at)).expect("a viewer publishes presence");
+    alice.presence_updates().expect("alice reads presence");
+    let entry = alice.presence().into_iter().find(|entry| entry.peer == "viewer").expect("alice sees the viewer");
+    assert_eq!(entry.role, Role::Viewer);
+    assert_eq!(entry.at, Some(at));
+
+    // The latest cursor replaces the previous one: one entry per peer, not a list.
+    let moved = Presence { layer: Some(layer), cursor: Some((30.0, 40.0)) };
+    alice.publish_presence(Some(moved)).expect("alice moves");
+    bob.presence_updates().expect("bob reads the move");
+    let alice_entries: Vec<_> = bob.presence().into_iter().filter(|entry| entry.peer == "alice").collect();
+    assert_eq!(alice_entries.len(), 1, "presence is latest-wins per peer");
+    assert_eq!(alice_entries[0].at, Some(moved));
+    assert_eq!(relay.head(), 0, "still no version");
+}
+
+/// A durable snapshot serialises the document, becomes the compaction point and lets a peer that
+/// fell behind resync from the document without losing its undo stack.
+#[test]
+fn a_snapshot_compacts_the_journal_and_resyncs_a_peer_that_fell_behind() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let relay = MockRelay::with_snapshot(base(), Box::new(RecordingSnapshot { seen: Arc::clone(&seen) }));
+    let mut alice = attach(&relay, "alice", 1, Role::Editor);
+    let mut bob = attach(&relay, "bob", 2, Role::Editor);
+    let layer = alice.doc.layers[0].id;
+
+    bob.submit("paint.stroke", stroke(&bob.doc, layer, 100, 100, GREEN)).expect("bob paints");
+    alice.sync().expect("alice sees green");
+    alice.submit("paint.stroke", stroke(&alice.doc, layer, 10, 10, RED)).expect("alice paints");
+    assert_eq!(bob.version(), 1, "bob has not seen alice's dab");
+
+    let snapshot = relay.snapshot().expect("the relay writes a snapshot");
+    assert_eq!(snapshot.version, 2);
+    assert_eq!(snapshot.bytes, vec![7; 32]);
+    assert_eq!(relay.journal_len(), 0, "the journal behind the snapshot is dropped");
+    assert_eq!(relay.snapshot_version(), Some(2));
+    assert_eq!(relay.last_snapshot(), Some(snapshot));
+    assert_eq!(seen.lock().expect("the sink").as_slice(), [(2u64, 2usize)]);
+    assert_eq!(relay.head(), 2, "a snapshot is not an operation");
+
+    // Bob at version 1 is behind the compaction point: the incremental join cannot be served, so
+    // he rebuilds from the document and keeps the undo stack he earned before.
+    bob.reconnect(Box::new(relay.connect("bob"))).expect("bob resyncs from the document");
+    assert_eq!(bob.version(), 2);
+    assert_eq!(pixel(&bob.doc, layer, 100, 100), [0, 255, 0, 255]);
+    assert_eq!(pixel(&bob.doc, layer, 10, 10), [255, 0, 0, 255]);
+    assert!(bob.can_undo(), "the resync kept bob's history");
+
+    bob.undo().expect("bob undoes his own dab after the resync");
+    assert_eq!(relay.head(), 3, "the inverse is a new operation over the compacted room");
+    assert_eq!(pixel(&bob.doc, layer, 100, 100), pixel(&bob.doc, layer, 500, 500));
+    assert_eq!(pixel(&bob.doc, layer, 10, 10), [255, 0, 0, 255], "alice's red is untouched");
+}
+
+/// A failed snapshot sink stores nothing and leaves the journal alone; a relay without a sink
+/// refuses the same way.
+#[test]
+fn a_failed_snapshot_keeps_the_journal_and_a_relay_without_a_sink_refuses() {
+    let relay = MockRelay::with_snapshot(base(), Box::new(FailingSnapshot("the store is full".to_owned())));
+    let mut alice = attach(&relay, "alice", 1, Role::Editor);
+    let layer = alice.doc.layers[0].id;
+    alice.submit("paint.stroke", stroke(&alice.doc, layer, 10, 10, RED)).expect("alice paints");
+
+    let refused = relay.snapshot().expect_err("the sink fails");
+    assert_eq!(refused.code, RefusalCode::Unsupported);
+    assert_eq!(relay.journal_len(), 1, "the journal was not compacted");
+    assert_eq!(relay.snapshot_version(), None);
+
+    let bare = MockRelay::new(base());
+    assert_eq!(bare.snapshot().expect_err("no sink configured").code, RefusalCode::Unsupported);
+}
+
+/// A cut link refuses before anything leaves the process; reopening and resending over a fresh
+/// backend converges the two clients, and presence follows the same link.
+#[test]
+fn two_clients_over_a_link_survive_a_cut_and_resend() {
+    let relay = MockRelay::new(base());
+    let mut alice = Link::connect(Box::new(relay.connect("alice")));
+    let mut bob = Link::connect(Box::new(relay.connect("bob")));
+    let join = alice.join(Role::Owner, None).expect("alice joins over the link");
+    let document = join.document.expect("a fresh join ships the document");
+    bob.join(Role::Editor, None).expect("bob joins over the link");
+    let layer = document.layers[0].id;
+
+    let set = stroke(&document, layer, 10, 10, RED);
+    alice.submit(Edit::new("paint.stroke", set), 0).expect("alice paints over the link");
+    alice.publish_presence(Some(Presence { layer: Some(layer), cursor: Some((5.0, 6.0)) })).expect("alice publishes presence");
+    let seen = bob.presence_since(0).expect("presence crosses the same link");
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].peer, "alice");
+
+    bob.cut();
+    assert!(!bob.is_open());
+    let changes = stroke(&document, layer, 100, 100, GREEN);
+    let refused = bob.submit(Edit::new("paint.stroke", changes.clone()), 0).expect_err("a cut link refuses");
+    assert_eq!(refused.code, RefusalCode::Offline);
+    assert_eq!(relay.head(), 1, "nothing was sequenced while the link was cut");
+
+    bob.reopen(Box::new(relay.connect("bob")));
+    assert!(bob.is_open());
+    let join = bob.join(Role::Editor, Some(1)).expect("bob rejoins and replays the missed operation");
+    assert_eq!(join.replay.len(), 1);
+    bob.submit(Edit::new("paint.stroke", changes), 1).expect("the resent dab lands");
+    assert_eq!(relay.head(), 2);
+
+    let tail = alice.receive(1).expect("alice reads bob's dab");
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail[0].author, "bob");
+    let document = relay.document().expect("a document");
+    assert_eq!(pixel(&document, layer, 10, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(&document, layer, 100, 100), [0, 255, 0, 255]);
+}
+
+/// A reconnect hands over the current presence board, so a peer that missed the fan-out still
+/// sees who is in the document when it comes back.
+#[test]
+fn a_reconnect_hands_over_presence() {
+    let relay = MockRelay::new(base());
+    let mut alice = attach(&relay, "alice", 1, Role::Editor);
+    let mut bob = attach(&relay, "bob", 2, Role::Viewer);
+    let layer = alice.doc.layers[0].id;
+
+    let at = Presence { layer: Some(layer), cursor: Some((11.0, 12.0)) };
+    alice.publish_presence(Some(at)).expect("alice publishes presence");
+    // Bob never read the fan-out; the reconnect still hands him the current state.
+    bob.reconnect(Box::new(relay.connect("bob"))).expect("bob rejoins");
+    let entry = bob.presence().into_iter().find(|entry| entry.peer == "alice").expect("bob sees alice after the reconnect");
+    assert_eq!(entry.at, Some(at));
+    assert_eq!(entry.role, Role::Editor);
 }
