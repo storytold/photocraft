@@ -172,7 +172,7 @@ pub fn commit(app: &mut PhotocraftApp) {
 /// commit, adds "Free Transform" with the layer unchanged; on a pixel layer nothing; Esc nothing). Checked before the
 /// session's commit. Everything not measured closes without a step as before: other layer kinds, several layers, a
 /// selection, a path, a mask or channel, a placed or copied layer, the Edit › Transform modes and the Warp phase.
-/// (Edit › Transform › Scale opens the Free box itself here, so it counts as Free Transform.)
+/// (Edit › Transform › Scale counts as Free Transform here.)
 fn untouched_smart_step(app: &PhotocraftApp, t: &FreeTransform) -> bool {
     use craft::behavior::geometry::TransformMode;
     use craft::draw::ui::transform::TransformPhase;
@@ -182,7 +182,7 @@ fn untouched_smart_step(app: &PhotocraftApp, t: &FreeTransform) -> bool {
         && t.target.is_none()
         && t.made.is_none()
         && t.content_aware.is_none()
-        && t.session.current_mode() == TransformMode::Free
+        && matches!(t.session.current_mode(), TransformMode::Free | TransformMode::Scale)
         && t.session.phase() == TransformPhase::Box
         && !crate::frame_tool::frame_transform(t)
         && app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer))).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)))
