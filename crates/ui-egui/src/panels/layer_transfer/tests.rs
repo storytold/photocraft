@@ -381,3 +381,27 @@ fn a_transfer_over_one_of_two_tabs_of_a_document_shows_that_tabs_view() {
     super::over_tab(h.state_mut(), &ctx, first);
     assert_eq!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the hovered tab's view is shown");
 }
+
+#[test]
+fn a_tiled_drop_target_is_the_view_under_the_pointer() {
+    // source-doc, dest-doc's first view and its second view (in front) side by side. The drop target over the first
+    // view's pane is that view, not the document's front view: the release activates it (#21700 review).
+    let (mut h, _) = harness();
+    let ctx = h.ctx.clone();
+    let dest = h.state().session.documents()[1].doc.id;
+    let source = h.state().session.documents()[0].doc.id;
+    h.state_mut().session.set_active(1);
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    h.run_steps(2);
+    let first = crate::state::ViewKey::first(dest);
+    assert_ne!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the new view is in front");
+    crate::canvas::document_windows::activate_view(h.state_mut(), crate::state::ViewKey::first(source));
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.threeUpVertical", json!({})).unwrap();
+    h.run_steps(3);
+    let cells = crate::canvas::document_area::arranged_view_cells(h.state(), h.state().last_canvas_rect).expect("the views are tiled");
+    assert_eq!(cells.len(), 3, "{cells:?}");
+    for (host, d, rect) in cells {
+        let (view, index, _) = super::target_at(h.state(), rect.center()).expect("a pane is a drop target");
+        assert_eq!((index, view.view), (d, host.view), "the pane's own view");
+    }
+}

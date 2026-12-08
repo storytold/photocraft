@@ -250,8 +250,8 @@ fn closing_a_second_view_in_a_focused_window_of_tabs_activates_the_view_left_in_
     assert_eq!(crate::canvas::document_windows::active_key(desktop.h.state()), Some(second));
     // What the window's close button reports in the pass it is pressed (the OS close itself is not simulated here).
     let ctx = desktop.h.ctx.clone();
-    let closed = vec![super::ClosedView { key: second, window, focused: true }];
-    super::close_views(desktop.h.state_mut(), &ctx, closed);
+    let closed = vec![super::ClosedView { key: second, window, focused: true, tab: false }];
+    super::close_views(desktop.h.state_mut(), &ctx, closed, None);
     let state = desktop.h.state();
     let floating = ViewKey::first(floating_id);
     assert_eq!(state.ui.document_windows.floating.len(), 1, "the window stays");
@@ -262,4 +262,79 @@ fn closing_a_second_view_in_a_focused_window_of_tabs_activates_the_view_left_in_
         Some(floating),
         "the focused window's remaining view is the active one, not Docked's other view"
     );
+}
+
+/// Docked's second view as the shown and active tab of Floating's window (Window › Arrange › New Window for Document,
+/// the new view joining the floating window in front). Returns the second view and the window.
+fn second_view_in_floating_window(desktop: &mut Desktop) -> (ViewKey, u64) {
+    let docked_id = desktop.h.state().session.documents()[desktop.index("Docked")].doc.id;
+    let view = desktop.h.state().ui.views[desktop.index("Docked")].clone();
+    let floating_id = desktop.h.state().session.documents()[desktop.index("Floating")].doc.id;
+    let state = desktop.h.state_mut();
+    let second = state.ui.extra_views.mint(docked_id);
+    state.ui.extra_views.insert(second, view);
+    let (group, _) =
+        state.ui.document_windows.floating.iter_mut().find(|(g, _)| g.documents.contains(&ViewKey::first(floating_id))).expect("Floating's window");
+    group.documents.push(second);
+    group.shown = Some(second);
+    let window = group.id;
+    crate::canvas::document_windows::activate_view(state, second);
+    desktop.steps(3);
+    assert_eq!(crate::canvas::document_windows::active_key(desktop.h.state()), Some(second));
+    (second, window)
+}
+
+#[test]
+fn closing_the_second_views_tab_in_a_focused_window_of_tabs_activates_the_view_left_in_it() {
+    // The tab's × closes only the second view; the window stays, showing Floating, and keeps the keyboard, so Floating
+    // becomes the active document, as with the window's close button (#21700 review).
+    let mut desktop = Desktop::new(&["Docked", "Floating"], &["Docked"]);
+    let (second, window) = second_view_in_floating_window(&mut desktop);
+    let floating = ViewKey::first(desktop.h.state().session.documents()[desktop.index("Floating")].doc.id);
+    let ctx = desktop.h.ctx.clone();
+    let mut events = vec![craft::ui::tabs::DocumentTabsEvent::CloseRequested(crate::canvas::tabs::DocTab::View(second))];
+    let mut closed = Vec::new();
+    super::take_view_closes(&mut events, window, true, &mut closed);
+    assert!(events.is_empty(), "the close goes through the window's closes");
+    super::close_views(desktop.h.state_mut(), &ctx, closed, None);
+    let state = desktop.h.state();
+    assert_eq!(state.ui.document_windows.floating[0].0.documents, vec![floating], "only the second view's tab went");
+    assert_eq!(crate::canvas::document_windows::active_key(state), Some(floating), "the focused window's remaining view is active");
+    // An unfocused window's tab close leaves the active view alone.
+    let mut desktop = Desktop::new(&["Docked", "Floating"], &["Docked"]);
+    let (second, window) = second_view_in_floating_window(&mut desktop);
+    let docked = ViewKey::first(desktop.h.state().session.documents()[desktop.index("Docked")].doc.id);
+    let ctx = desktop.h.ctx.clone();
+    let mut closed = Vec::new();
+    super::take_view_closes(
+        &mut vec![craft::ui::tabs::DocumentTabsEvent::CloseRequested(crate::canvas::tabs::DocTab::View(second))],
+        window,
+        false,
+        &mut closed,
+    );
+    super::close_views(desktop.h.state_mut(), &ctx, closed, None);
+    assert_eq!(crate::canvas::document_windows::active_key(desktop.h.state()), Some(docked), "the document's other view takes over");
+}
+
+#[test]
+fn a_close_does_not_override_a_window_activated_in_the_same_pass() {
+    // Floating's window closes Docked's second view while Other's window took the keyboard in the same pass: Other's
+    // view, activated by that focus gain, stays active (#21700 review).
+    let mut desktop = Desktop::new(&["Docked", "Floating", "Other"], &["Docked"]);
+    let (second, window) = second_view_in_floating_window(&mut desktop);
+    let other = ViewKey::first(desktop.h.state().session.documents()[desktop.index("Other")].doc.id);
+    let other_window = desktop.h.state().ui.document_windows.floating.iter().find(|(g, _)| g.documents.contains(&other)).expect("Other's window").0.id;
+    crate::canvas::document_windows::activate_view(desktop.h.state_mut(), other);
+    let ctx = desktop.h.ctx.clone();
+    let closed = vec![super::ClosedView { key: second, window, focused: true, tab: false }];
+    super::close_views(desktop.h.state_mut(), &ctx, closed, Some(other_window));
+    assert_eq!(crate::canvas::document_windows::active_key(desktop.h.state()), Some(other), "the later focus choice stays");
+    // The closing window's own focus gain in that pass still hands over to the view left in it.
+    let mut desktop = Desktop::new(&["Docked", "Floating"], &["Docked"]);
+    let (second, window) = second_view_in_floating_window(&mut desktop);
+    let floating = ViewKey::first(desktop.h.state().session.documents()[desktop.index("Floating")].doc.id);
+    let ctx = desktop.h.ctx.clone();
+    let closed = vec![super::ClosedView { key: second, window, focused: true, tab: false }];
+    super::close_views(desktop.h.state_mut(), &ctx, closed, Some(window));
+    assert_eq!(crate::canvas::document_windows::active_key(desktop.h.state()), Some(floating));
 }

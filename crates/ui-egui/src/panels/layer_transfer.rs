@@ -215,7 +215,7 @@ pub fn finish(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         return;
     }
-    if let Some((dest, at)) = target {
+    if let Some((_, dest, at)) = target {
         drop(app, ctx, dest, at);
     }
     clear(ctx);
@@ -234,16 +234,17 @@ pub(crate) fn prepare(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     let Some(pos) = pointer_if_armed(app, ctx) else { return };
-    let Some((dest, _)) = target_at(app, pos) else { return };
+    let Some((view, dest, _)) = target_at(app, pos) else { return };
     if app.session.active_index() != Some(dest) && arm_move_transfer(app, ctx, dest) {
-        app.session.set_active(dest);
+        // The pane's own view: one of a document's two views shows the one released over (#16893).
+        crate::canvas::document_windows::activate_view(app, view);
         app.jobs.focus = None;
     }
 }
 
-/// The document under screen point `p` and the document point there. Arranged tiles use their
-/// own view transform, so selected pixels and plain layers both land at the visible drop point.
-fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 2]>)> {
+/// The view and document under screen point `p` and the document point there. Arranged tiles use
+/// their own view transform, so selected pixels and plain layers both land at the visible drop point.
+fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(ViewKey, usize, Option<[f64; 2]>)> {
     if !app.last_canvas_rect.contains(p) {
         return None;
     }
@@ -254,12 +255,15 @@ fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 
         Some([at.x, at.y])
     };
     match crate::canvas::document_area::arranged_view_cells(app, app.last_canvas_rect) {
-        Some(cells) => cells.into_iter().find(|(_, _, r)| r.contains(p)).map(|(host, d, _)| (d, doc_point(host))),
+        Some(cells) => cells.into_iter().find(|(_, _, r)| r.contains(p)).and_then(|(host, d, _)| {
+            let doc = app.session.documents().get(d)?.doc.id;
+            Some((ViewKey { doc, view: host.view }, d, doc_point(host)))
+        }),
         // The single canvas: the view it shows, which need not be its document's front view (that one may float).
         None => {
             let key = crate::canvas::document_area::single_canvas_key(app)?;
             let d = crate::canvas::tabs::document_index(app, key.doc)?;
-            Some((d, doc_point(CanvasHost { view: key.view, ..CanvasHost::main(d) })))
+            Some((key, d, doc_point(CanvasHost { view: key.view, ..CanvasHost::main(d) })))
         }
     }
 }
