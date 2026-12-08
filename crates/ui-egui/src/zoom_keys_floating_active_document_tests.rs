@@ -114,3 +114,79 @@ fn main_window_zoom_shortcuts_reach_a_separate_viewport() {
     invoke(&mut h, "window.document.1");
     assert_shortcuts_match_menu(&mut h, 1);
 }
+
+#[test]
+fn native_menu_zoom_uses_the_window_that_just_got_keyboard_focus() {
+    use craft::menu::{Backend, Dispatch, Event, MenuBar, NativeMenu};
+
+    struct Menu(Rc<RefCell<Vec<Event>>>);
+
+    impl Backend for Menu {
+        fn sync(&mut self, _bar: &MenuBar) {}
+        fn drain(&mut self) -> Vec<Event> {
+            std::mem::take(&mut *self.0.borrow_mut())
+        }
+        fn attach(&mut self, _dispatch: Dispatch) {}
+    }
+
+    let windows = Rc::new(RefCell::new(egui::ViewportIdMap::default()));
+    let focused = Rc::new(std::cell::Cell::new(ViewportId::ROOT));
+    let renderer_windows = Rc::clone(&windows);
+    let renderer_focus = Rc::clone(&focused);
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+        let id = viewport.ids.this;
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(500.0, 400.0));
+        let mut viewports = renderer_windows.borrow_mut();
+        if let Some(title) = &viewport.builder.title {
+            viewports.insert(id, title.clone());
+        }
+        let id_list: Vec<_> = viewports.keys().copied().chain([ViewportId::ROOT]).collect();
+        drop(viewports);
+        let active = renderer_focus.get();
+        let viewports = id_list.into_iter().map(|id| (id, native_window(rect, id == active))).collect();
+        let input = egui::RawInput { viewport_id: id, viewports, screen_rect: Some(rect), focused: id == active, ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+        output.textures_delta.clear();
+    });
+    let menu: Rc<RefCell<Vec<Event>>> = Default::default();
+    let backend = Menu(Rc::clone(&menu));
+    let mut h = Harness::builder().with_size(egui::vec2(1100.0, 780.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        cc.egui_ctx.set_embed_viewports(false);
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), documents(), Services::default());
+        app.services.native_menu = Some(NativeMenu::new(Box::new(backend)));
+        app
+    });
+    h.run_steps(4);
+    invoke(&mut h, "window.arrange.floatAllInWindows");
+    let window = |name: &str| windows.borrow().iter().find(|(_, title)| title.starts_with(name)).map(|(&id, _)| id).unwrap();
+    let source = window("C");
+    let dest = window("B");
+    let focus = |h: &mut AppHarness, active| {
+        focused.set(active);
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(500.0, 400.0));
+        h.input_mut().viewports = windows.borrow().keys().copied().chain([ViewportId::ROOT]).map(|id| (id, native_window(rect, id == active))).collect();
+    };
+    focus(&mut h, source);
+    h.run_steps(3);
+    let before = zooms(&h);
+    // AppKit supplies the shortcut with the focus change. The last completed root pass
+    // still reports the old window, while the input for this pass reports the new one.
+    focus(&mut h, dest);
+    menu.borrow_mut().push(Event::Tap(craft::keymap::Chord::parse("Cmd+=").unwrap()));
+    h.run_steps(5);
+    let after = zooms(&h);
+    assert!(after[1] > before[1], "the newly focused native canvas zooms in");
+    assert_eq!(after[2], before[2], "the previous OS window keeps its zoom");
+
+    focus(&mut h, source);
+    menu.borrow_mut().push(Event::Tap(craft::keymap::Chord::parse("Cmd+-").unwrap()));
+    h.run_steps(5);
+    let after_return = zooms(&h);
+    assert!(after_return[2] < after[2], "Zoom Out follows focus back to the first canvas");
+    assert_eq!(after_return[1], after[1]);
+}
+
+fn native_window(rect: Rect, focused: bool) -> egui::ViewportInfo {
+    egui::ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), focused: Some(focused), native_pixels_per_point: Some(1.0), ..Default::default() }
+}

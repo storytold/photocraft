@@ -54,6 +54,9 @@ impl PhotocraftApp {
     /// Shared logic body. A wrapping host owns the final reset tail after its own work.
     pub fn logic_frame(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.cap_frame_rate();
+        // The input hook still sees the last pass's window focus. Poll after egui has the current
+        // viewport facts so native key equivalents reach the window that now has the keys.
+        native_menu::poll(self, ctx);
         // Shortcuts run in this phase: a pass whose input carries an injected step acts for the
         // automation client here too.
         self.automation_input = WindowHost::of(ctx).injected_pass();
