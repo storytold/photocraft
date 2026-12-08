@@ -184,7 +184,13 @@ fn indent_xml(xml: &str) -> Option<String> {
             if item.strip_prefix("<!--").and_then(|item| item.strip_suffix("-->")).is_some_and(|body| body.contains("--") || body.ends_with('-')) {
                 return None;
             }
-            if !item.starts_with("<?xpacket") {
+            // A declaration (`<!DOCTYPE …>`, `<!bogus>`) is not checked, so the packet is shown as it is.
+            if !item.starts_with("<!--") && !item.starts_with("<?") {
+                return None;
+            }
+            // Only the `xpacket` instruction itself is left out, not `<?xpacket-note?>`.
+            let xpacket = item.strip_prefix("<?xpacket").is_some_and(|after| after.starts_with("?>") || after.starts_with(XML_SPACE));
+            if !xpacket {
                 holds(&mut content, false)?;
                 newline(&mut out, open.len());
                 out.push_str(item);
@@ -339,15 +345,16 @@ fn xml_name(name: &str) -> bool {
         && chars.all(|c| start(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}'))
 }
 
-/// `text` as one piece up to [`RAW_WHOLE_BYTES`] and [`RAW_WHOLE_LINES`], so one selection and
-/// Select All cover all of it (#21953). A longer text comes in pieces of [`RAW_PIECE_LINES`] lines
-/// for lazy display, each line cut into runs of at most [`RAW_LINE_BYTES`] bytes.
+/// `text` as one piece up to [`RAW_WHOLE_BYTES`] and [`RAW_WHOLE_LINES`] with no line over
+/// [`RAW_LINE_BYTES`], so one selection and Select All cover all of it (#21953). Another text comes
+/// in pieces of [`RAW_PIECE_LINES`] lines for lazy display, each line cut into runs of at most
+/// [`RAW_LINE_BYTES`] bytes.
 fn raw_pieces(text: &str) -> Vec<String> {
     let mut pieces = Vec::new();
     if text.is_empty() {
         return pieces;
     }
-    if text.len() <= RAW_WHOLE_BYTES && text.lines().count() <= RAW_WHOLE_LINES {
+    if text.len() <= RAW_WHOLE_BYTES && text.lines().count() <= RAW_WHOLE_LINES && text.lines().all(|line| line.len() <= RAW_LINE_BYTES) {
         pieces.push(text.to_owned());
         return pieces;
     }

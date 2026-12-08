@@ -491,6 +491,9 @@ fn rdf_end_scan(x: &str) -> Option<(usize, usize, bool)> {
                 for prefix in scopes.pop().unwrap_or_default() {
                     if let Some(b) = bindings.get_mut(&prefix) {
                         b.pop();
+                        if b.is_empty() {
+                            bindings.remove(&prefix);
+                        }
                     }
                 }
                 i = end;

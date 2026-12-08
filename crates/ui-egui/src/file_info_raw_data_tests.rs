@@ -193,6 +193,7 @@ fn a_malformed_packet_is_shown_as_it_is() {
         "<a><b k=\"\u{1}\"/></a>",
         "<a><!--\u{1}--><b/></a>",
         "<a><b>\u{FFFE}</b></a>",
+        "<a><!bogus><b/></a>",
     ] {
         assert_eq!(raw_data_text(malformed), malformed);
     }
@@ -351,6 +352,24 @@ fn a_four_megabyte_packet_lays_out_only_the_pieces_in_view() {
 }
 
 #[test]
+fn a_long_line_under_the_whole_text_budget_is_still_cut_into_runs() {
+    // Malformed, so shown as it is: one 120 KiB line, under the one-piece byte and line budgets.
+    let line = format!("<x:xmpmeta>{}", "a".repeat(120 << 10));
+    let mut h = harness(Some(&line));
+    open(&mut h);
+    show_raw_data(&mut h);
+    let shown = shown_pieces(&h);
+    assert!(!shown.is_empty());
+    assert!(shown.iter().flat_map(|piece| piece.lines()).all(|run| run.len() <= 2048), "{:?}", shown.iter().map(String::len).collect::<Vec<_>>());
+}
+
+#[test]
+fn only_the_xpacket_instruction_is_left_out() {
+    assert_eq!(raw_data_text("<?xpacket-note kept?><a/>"), "<?xpacket-note kept?>\n<a/>");
+    assert_eq!(raw_data_text("<?xpacket begin=\"\"?><a/><?xpacket end=\"w\"?>"), "<a/>");
+}
+
+#[test]
 fn one_huge_line_is_shown_in_bounded_runs() {
     let line = format!("<x:xmpmeta>{}", "é".repeat(1 << 20));
     let mut h = harness(Some(&line));
@@ -383,7 +402,8 @@ fn the_text_view_uses_the_room_the_dialog_has() {
         let dialog = rect_of(&h, Role::Dialog, "raw");
         let view = rect_of(&h, Role::Group, "Raw Data");
         let ok = rect_of(&h, Role::Button, "OK");
-        assert!(ok.top() - view.bottom() <= 16.0, "{size:?}: the view {view:?} reaches the footer {ok:?}");
+        let gap = ok.top() - view.bottom();
+        assert!((-1.0..=16.0).contains(&gap), "{size:?}: the view {view:?} reaches the footer {ok:?} without covering it");
         heights.push((dialog.height(), view.height()));
     }
     let [(tall_dialog, tall_view), (short_dialog, short_view)]: [(f32, f32); 2] = heights.clone().try_into().unwrap();
