@@ -993,11 +993,18 @@ pub fn apply_pose(b: &BrushSettings, mut p: StrokePoint) -> StrokePoint {
     if pose.enabled {
         let no_pen = !p.pressure_present;
         let no_tilt = no_pen && p.tilt_x == 0.0 && p.tilt_y == 0.0;
-        if pose.override_tilt_x || no_tilt {
+        if no_tilt {
+            p.tilt_x = pose.tilt_x;
+            p.tilt_y = pose.tilt_y;
+            // A pose with no tilt of its own leaves the mouse without a tilt reading, so Pen Tilt
+            // keeps its full value instead of treating 0,0 as a measured upright pen (#16714).
+            p.tilt_present = pose.tilt_x != 0.0 || pose.tilt_y != 0.0;
+        }
+        if pose.override_tilt_x {
             p.tilt_x = pose.tilt_x;
             p.tilt_present = true;
         }
-        if pose.override_tilt_y || no_tilt {
+        if pose.override_tilt_y {
             p.tilt_y = pose.tilt_y;
             p.tilt_present = true;
         }
@@ -1021,6 +1028,7 @@ pub fn resolve_no_pen(b: &BrushSettings, p: StrokePoint) -> StrokePoint {
         pressure_present: posed.pressure_present,
         tilt_x: posed.tilt_x,
         tilt_y: posed.tilt_y,
+        tilt_present: posed.tilt_present,
         rotation: posed.rotation,
         ..p
     }
