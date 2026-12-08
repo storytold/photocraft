@@ -71,9 +71,10 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
     }
     crate::dialogs::params::open_param(app, id, fields, fixed, move |fields: &mut DialogFields| {
         derive(&key, fields);
+        let rows = rows_for_fields(&key, &params, fields);
         // Data Sets export starts without a destination, so Enter must not write into the working directory.
         let ready = key != DATA_SETS || fields.text("dir").is_some_and(|dir| !dir.trim().is_empty());
-        let dialog = ParamDialog::command(key.clone(), title.clone(), params.clone()).ok_enabled(ready).values(Bind::bound(fields));
+        let dialog = ParamDialog::command(key.clone(), title.clone(), rows).ok_enabled(ready).values(Bind::bound(fields));
         if image_processor {
             image_processor_ui::settings_footer(dialog)
         } else if calculations {
@@ -100,6 +101,24 @@ fn derive(id: &str, fields: &mut DialogFields) {
         apply_image_source_derive(fields);
         apply_image_mask_derive(fields);
     }
+    if id == "file.automate.mergeToHdrPro" && fields.text("method") == Some("exposureGamma") && fields.number("gamma").is_some_and(|gamma| gamma > 9.0) {
+        fields.set("gamma", FieldValue::Number(9.0));
+    }
+}
+
+/// Adjusts rows whose bounds follow another value in `fields` before each pass, OK and automation write.
+pub(super) fn rows_for_fields(id: &str, params: &[Param], fields: &DialogFields) -> Vec<Param> {
+    let mut rows = params.to_vec();
+    if id == "file.automate.mergeToHdrPro" {
+        // Gamma reaches 9.99 in Local Adaptation and 9 in Exposure and Gamma, where the engine clamps it (#14016).
+        let max = if fields.text("method") == Some("exposureGamma") { 9.0 } else { 9.99 };
+        for row in &mut rows {
+            if row.key == "gamma" {
+                *row = row.clone().bounds(Some(0.01), Some(max));
+            }
+        }
+    }
+    rows
 }
 
 /// Choice options from `(id, label)` pairs whose labels are `tl!` literals at the call site.
@@ -513,11 +532,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             .enabled_when_in("mode", ["16", "8"]),
             Param::new("radius", tl!("Radius"), ParamKind::number(Some(1.0), Some(500.0), 6.0, 1.0, 0)),
             Param::new("strength", tl!("Strength"), ParamKind::number(Some(0.1), Some(4.0), 0.53, 0.01, 2)),
-            // Gamma reaches 9.99 in Local Adaptation and 9 in Exposure and Gamma, where the engine clamps it: one row
-            // for each, shown for its methods, over the one `gamma` value.
-            Param::new("gamma", tl!("Gamma"), ParamKind::number(Some(0.01), Some(9.99), 1.0, 0.01, 2))
-                .visible_when_in("method", ["localAdaptation", "equalizeHistogram", "highlightCompression"]),
-            Param::new("gamma", tl!("Gamma"), ParamKind::number(Some(0.01), Some(9.0), 1.0, 0.01, 2)).visible_when("method", "exposureGamma"),
+            Param::new("gamma", tl!("Gamma"), ParamKind::number(Some(0.01), Some(9.99), 1.0, 0.01, 2)),
             Param::new("exposure", tl!("Exposure"), ParamKind::number(Some(-5.0), Some(5.0), 0.0, 0.1, 2)),
             Param::new("detail", tl!("Detail"), ParamKind::number(Some(-100.0), Some(300.0), 30.0, 1.0, 0)),
             Param::new("shadow", tl!("Shadow"), ParamKind::number(Some(-100.0), Some(100.0), 0.0, 1.0, 0))
