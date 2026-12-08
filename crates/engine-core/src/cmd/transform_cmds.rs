@@ -79,9 +79,7 @@ pub(crate) fn whole_layer_bounds(doc: &Document, layer: &Layer) -> Rect {
     }
     let content = match &layer.content {
         LayerContent::Group(g) => g.children.iter().map(|c| whole_layer_bounds(doc, c)).fold(Rect::EMPTY, |a, b| a.union(&b)),
-        // A soft shape (Density below 100 % or a Feather) renders past its path, over the whole
-        // canvas below 100 %: its frame follows the path and stroke, as in Photoshop (#5846).
-        LayerContent::Shape(sh) if sh.has_soft_mask() => photocraft_compose::soft_shape_frame(sh, doc.pixel_format(), doc.bounds()).unwrap_or(Rect::EMPTY),
+        LayerContent::Shape(sh) => photocraft_compose::shape_transform_frame(sh, doc.pixel_format(), doc.bounds()),
         _ => layer.surface().map_or(Rect::EMPTY, photocraft_compose::bounds::content_bounds),
     };
     if content.is_empty() { layer.mask.as_ref().map_or(Rect::EMPTY, |m| photocraft_compose::bounds::content_bounds(&m.surface)) } else { content }

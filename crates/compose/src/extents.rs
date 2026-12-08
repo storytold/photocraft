@@ -219,6 +219,57 @@ pub fn hard_shape_bounds(sh: &photocraft_doc::ShapeLayer) -> Option<Rect> {
     (!r.is_empty()).then_some(r)
 }
 
+/// A conservative reach for a bounded shape, before compiling its actual fill and stroke.
+pub fn shape_render_reach(sh: &photocraft_doc::ShapeLayer) -> Option<Rect> {
+    if sh.fill.is_some() && (sh.path.inverted || (sh.density.is_finite() && sh.density < 1.0)) {
+        return None;
+    }
+    let bounds = shape_bounds(sh)?;
+    // Aligned Edges can move the path, and a miter can reach past the stroke width.
+    let miter = sh
+        .stroke
+        .as_ref()
+        .filter(|s| s.join == photocraft_doc::vector::LineJoin::Miter)
+        .map_or(0, |s| (s.width * (s.miter_limit.max(1.0) - 1.0)).ceil() as i32);
+    Some(bounds.inflate(miter.saturating_add(2)))
+}
+
+/// The transform frame of a shape includes the paint outside the canvas. A soft shape
+/// is framed by its hard outline, as when it fits entirely inside the canvas.
+pub fn shape_transform_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft_color::PixelFormat, canvas: Rect) -> Rect {
+    let cached = || sh.cache.as_ref().map_or(Rect::EMPTY, bounds::content_bounds);
+    if sh.has_soft_mask() {
+        let mut hard = sh.clone();
+        hard.density = 1.0;
+        hard.feather = 0.0;
+        hard.path.inverted = false;
+        return full_shape_frame(&hard, format, canvas).unwrap_or(Rect::EMPTY);
+    }
+    if shape_render_reach(sh).is_none_or(|reach| canvas.contains_rect(&reach)) {
+        return cached();
+    }
+    cached().union(&full_shape_frame(sh, format, canvas).unwrap_or(Rect::EMPTY))
+}
+
+fn full_shape_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft_color::PixelFormat, canvas: Rect) -> Option<Rect> {
+    let shape = photocraft_vector::CompiledShape::new(sh, photocraft_vector::DEFAULT_TOLERANCE, canvas);
+    let bounds = shape.bounds()?;
+    // Interactive framing scans edge strips. On very large or mostly empty paths, use
+    // the compiled outline bounds once the scan would need more than this much work.
+    let mut remaining = 1 << 20;
+    let mut over_budget = false;
+    let frame = trim_to_painted(bounds, |strip| {
+        let pixels = u64::from(strip.width()) * u64::from(strip.height());
+        if pixels > remaining {
+            over_budget = true;
+            return strip;
+        }
+        remaining -= pixels;
+        shape.render(format, strip).content_bounds()
+    });
+    if over_budget { Some(bounds) } else { frame }
+}
+
 /// The frame Free Transform, the Move tool's transform controls, snapping and Properties show for
 /// a soft shape (Density below 100 % or a Feather), whose rendering reaches past its path: the
 /// pixels the same shape renders in `format` over `canvas` at full Density without Feather, so
@@ -302,6 +353,21 @@ pub fn shape_bounds(sh: &photocraft_doc::ShapeLayer) -> Option<Rect> {
     Some(r)
 }
 
+/// The finite coverage of a fill layer whose vector mask hides everything outside its path.
+pub fn bounded_fill_mask_area(layer: &Layer) -> Option<Rect> {
+    if !matches!(&layer.content, LayerContent::Fill(_)) {
+        return None;
+    }
+    let mask = layer.vector_mask.as_ref().filter(|m| m.enabled && !m.path.inverted && m.density >= 1.0)?;
+    let sigma = masks::feather_sigma(mask.feather);
+    let area = if sigma > 0.0 {
+        photocraft_vector::feather::path_area(&mask.path, sigma)
+    } else {
+        photocraft_vector::fill_rasterizer(&mask.path, photocraft_vector::DEFAULT_TOLERANCE).pixel_bounds()?
+    };
+    (!area.is_empty()).then_some(area)
+}
+
 /// The layer's effective mask over `rect` (row-major), read once per tile: the pixel mask
 /// times the rasterized vector mask.
 pub(crate) fn mask_vals(layer: &Layer, rect: Rect, cx: &Ctx) -> Option<Vec<f32>> {
@@ -311,6 +377,21 @@ pub(crate) fn mask_vals(layer: &Layer, rect: Rect, cx: &Ctx) -> Option<Vec<f32>>
     {
         let mut v = photocraft_raster::scratch::take_cap(rect.width() as usize * rect.height() as usize);
         s.read_region_into(rect, &mut v);
+        if !cx.canvas.contains_rect(&rect)
+            && let Some(area) = bounded_fill_mask_area(layer).filter(|area| !cx.canvas.contains_rect(area))
+            && let Some(extended) = masks::combined_mask(layer, cx.canvas.union(&area))
+        {
+            let mut outside = photocraft_raster::scratch::take_cap(v.len());
+            extended.read_region_into(rect, &mut outside);
+            let width = rect.width() as usize;
+            for (i, (value, extra)) in v.iter_mut().zip(&outside).enumerate() {
+                let (x, y) = (rect.x0 + (i % width) as i32, rect.y0 + (i / width) as i32);
+                if !cx.canvas.contains(x, y) {
+                    *value = *extra;
+                }
+            }
+            photocraft_raster::scratch::give(outside);
+        }
         return Some(v);
     }
     let vector = layer.vector_mask.as_ref().map(|vm| cx.vector_masks.values(vm, rect));
