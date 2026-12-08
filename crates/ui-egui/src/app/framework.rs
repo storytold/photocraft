@@ -306,6 +306,9 @@ fn base_root() -> RootEnv {
     // On Windows tool pointers come as a 1x bitmap below 150 % display scaling and a 2x one from 150 %; brush tips keep
     // the canvas scale (#19624).
     root.values.set(craft::ui::runtime::cursor::WindowsToolCursorScale::OneOrTwo);
+    // The reference application's pointers are black and white in every theme: no accent tint on the painted ones
+    // (#21093).
+    root.values.set(craft::ui::primitives::DrawingCursorLook::Monochrome);
     root
 }
 
