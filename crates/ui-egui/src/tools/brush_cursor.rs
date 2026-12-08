@@ -355,7 +355,9 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
         // the pointer for a pixel tip as wide as the crosshair and leaves the outline to the app, which does not draw
         // it; so the Pencil and the Eraser's Pencil mode keep Precise's crosshair.
         let options = if block || prefs.painting == PaintingPref::Precise { options.caps_lock_precise(false) } else { options };
-        return BrushCursor::new(&tip).centre(centre).painting(painting).icon(icon).cursor(cx, &options, &space.view);
+        // A cell small enough for the framework's small tip draws it in the backdrop's tone, like the round ring.
+        let tone = ring_tone(app, cx, painting);
+        return BrushCursor::new(&tip).centre(centre).painting(painting).icon(icon).tone(tone).cursor(cx, &options, &space.view);
     }
     if app.brush_tip.is_none() {
         return arrow;

@@ -4,7 +4,7 @@
 //! the same arms around it. Driven through real egui input on the real canvas at 100 %; the assertions read the cursor
 //! the tool asked the tool host for.
 
-use craft::behavior::{Cursor, PaintedCursor};
+use craft::behavior::{Cursor, PaintedCursor, RingTone};
 use egui::Modifiers;
 use egui_kittest::Harness;
 use serde_json::json;
@@ -74,4 +74,21 @@ fn precise_keeps_the_precise_crosshair_for_a_small_tip() {
     let mut h = harness(Tool::Brush);
     h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": "precise"})).unwrap();
     assert_eq!(cursor(&mut h, 2.0), PaintedCursor::PreciseCrosshair);
+}
+
+#[test]
+fn a_small_pencil_square_takes_the_backdrop_tone_like_the_round_ring() {
+    let mut h = harness(Tool::Pencil);
+    let tone = |c: &PaintedCursor| match c {
+        PaintedCursor::SmallTip { tone, .. } => *tone,
+        other => panic!("a small tip, not {other:?}"),
+    };
+    let light = tone(&cursor(&mut h, 2.0));
+    let app = h.state_mut();
+    app.run("select.all", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let dark = tone(&cursor(&mut h, 2.0));
+    assert_ne!(light, dark, "the tip and arms follow the backdrop: {light:?} over white, {dark:?} over black");
+    assert_ne!(dark, RingTone::Themed);
 }
