@@ -121,7 +121,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
 
 /// The Type Mask tools while typing: Quick Mask's colour over the document with the glyphs clear, as Photoshop shows
 /// the selection-to-be. The glyphs are the hidden working layer's pixels.
-fn mask_tint(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId) {
+pub(crate) fn mask_tint(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId) {
     let Some(st) = app.session.active() else { return };
     let surface = text_layer(&st.doc, id).and_then(|t| t.cache.as_ref());
     let mask = GlyphMask { surface, revision: st.revision, size: [st.doc.size.width, st.doc.size.height] };
