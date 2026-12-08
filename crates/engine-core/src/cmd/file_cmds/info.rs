@@ -629,13 +629,38 @@ const EMPTY_PACKET: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNT
 
 /// File Info's Raw Data preview: the packet OK would leave on the document for the dialog's
 /// `info` ([`write_file_info`]), so the empty starting packet for a document without one (#21953).
-/// A stored packet without an RDF element (malformed) that OK would only replace with the empty
-/// starting packet is shown as it is instead.
+/// A stored packet without an RDF element (malformed) is shown as it is while no field is edited:
+/// OK then leaves it on the document. An edit shows the packet OK writes for it.
 pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
-    let written = write_file_info(xmp, info);
     match xmp {
-        Some(stored) if written == EMPTY_PACKET && !stored.trim().is_empty() => stored.to_string(),
-        _ => written,
+        Some(stored) if rdf_end_tag(stored).is_none() && !stored.trim().is_empty() && !edits_file_info(&read_file_info(xmp), info) => stored.to_string(),
+        _ => write_file_info(xmp, info),
+    }
+}
+
+/// Whether `info` changes any File Info field of `cur` ([`read_file_info`]) to other values than
+/// [`write_file_info`] would write for it. The dialog submits all fields, including unchanged ones,
+/// and its keywords as one `; `-separated text.
+fn edits_file_info(cur: &Value, info: &Value) -> bool {
+    let kind = |key: &str| INFO_FIELDS.iter().find(|(k, _, _)| *k == key).map(|(_, _, kind)| *kind);
+    cur.as_object().is_some_and(|fields| {
+        fields.iter().any(|(key, value)| {
+            info.get(key).is_some_and(|v| match kind(key) {
+                Some(kind) => field_values(kind, v) != field_values(kind, value),
+                None => v != value,
+            })
+        })
+    })
+}
+
+/// The values [`write_file_info`] writes for a field of `kind` (`Alt`, `Seq`, `Bag` or plain) given
+/// as `v`: a list, or a text (split at `;` and `,` for a list kind). Empty values are left out.
+fn field_values(kind: &str, v: &Value) -> Vec<String> {
+    match v {
+        Value::Array(a) => a.iter().filter_map(|v| v.as_str()).map(str::to_string).filter(|v| !v.is_empty()).collect(),
+        Value::String(s) if kind == "Bag" || kind == "Seq" => s.split([';', ',']).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect(),
+        Value::String(s) if !s.is_empty() => vec![s.clone()],
+        _ => Vec::new(),
     }
 }
 
@@ -666,12 +691,7 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     let get = |k: &str| info.get(k).filter(|_| changed(k)).cloned().unwrap_or(Value::Null);
     let mut body = String::new();
     for (key, prop, kind) in INFO_FIELDS {
-        let vals: Vec<String> = match get(key) {
-            Value::Array(a) => a.iter().filter_map(|v| v.as_str()).map(str::to_string).filter(|v| !v.is_empty()).collect(),
-            Value::String(s) if kind == "Bag" || kind == "Seq" => s.split([';', ',']).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect(),
-            Value::String(s) if !s.is_empty() => vec![s],
-            _ => Vec::new(),
-        };
+        let vals = field_values(kind, &get(key));
         if vals.is_empty() {
             continue;
         }

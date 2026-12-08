@@ -4658,3 +4658,22 @@ fn file_info_preview_without_xmp_is_the_packet_ok_writes() {
     assert_eq!(file_info_preview(Some(""), &json!({})), written, "an empty stored packet is no packet");
     assert_eq!(file_info_preview(Some("<x:xmpmeta>broken"), &json!({})), "<x:xmpmeta>broken");
 }
+
+/// #21942 review: an edit on a malformed stored packet is previewed as OK writes it, even when that is
+/// the empty starting packet; an unedited one still shows as stored.
+#[test]
+fn file_info_preview_of_an_edited_malformed_packet_is_what_ok_writes() {
+    let stored = r#"<x:xmpmeta><rdf:RDF><rdf:Description><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Old</rdf:li></rdf:Alt></dc:title></rdf:Description>"#;
+    let unchanged = read_file_info(Some(stored));
+    assert_eq!(unchanged["title"], "Old", "{unchanged}");
+    assert_eq!(file_info_preview(Some(stored), &unchanged), stored);
+    // As the dialog submits the unchanged fields: keywords as one text.
+    let mut submitted = unchanged.clone();
+    submitted["keywords"] = json!("");
+    assert_eq!(file_info_preview(Some(stored), &submitted), stored);
+    let mut cleared = unchanged.clone();
+    cleared["title"] = json!("");
+    let written = write_file_info(Some(stored), &cleared);
+    assert!(!written.contains("Old"), "{written}");
+    assert_eq!(file_info_preview(Some(stored), &cleared), written);
+}

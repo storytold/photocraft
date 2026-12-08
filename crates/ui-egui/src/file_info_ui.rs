@@ -89,8 +89,9 @@ const RAW_LINE_ESTIMATE: f32 = 16.0;
 
 /// The Raw Data text of a `packet`: from `<x:xmpmeta>` to `</x:xmpmeta>` without the
 /// `<?xpacket?>` lines, one element per line, indented by its depth. An element holding only text
-/// stays on one line, and text keeps its characters. A packet that is not well formed is shown as
-/// it is.
+/// stays on one line, and text keeps its characters. A packet that is not well formed, or that has an
+/// element holding text beside a comment, processing instruction or child element (mixed content,
+/// which line breaks would change), is shown as it is.
 pub(crate) fn raw_data_text(packet: &str) -> String {
     indent_xml(packet).unwrap_or_else(|| packet.to_owned())
 }
@@ -100,6 +101,24 @@ fn indent_xml(xml: &str) -> Option<String> {
     let mut out = String::with_capacity(xml.len() + xml.len() / 4);
     // The names of the open elements: an end tag must close the innermost one.
     let mut open: Vec<&str> = Vec::new();
+    // For each open element, whether it holds text and whether it holds other markup: both is mixed content.
+    let mut content: Vec<(bool, bool)> = Vec::new();
+    // Whether the document element was seen: a second one is not well formed.
+    let mut rooted = false;
+    // Marks the innermost element as holding text (`true`) or markup (`false`); `None` for mixed content.
+    let holds = |content: &mut Vec<(bool, bool)>, text: bool| -> Option<()> {
+        if let Some((has_text, has_markup)) = content.last_mut() {
+            if text {
+                *has_text = true
+            } else {
+                *has_markup = true
+            }
+            if *has_text && *has_markup {
+                return None;
+            }
+        }
+        Some(())
+    };
     // The last item was a start tag, or a start tag and its text: its end tag stays on its line.
     let mut open_line = false;
     let mut rest = xml.trim_start_matches('\u{feff}');
@@ -134,6 +153,7 @@ fn indent_xml(xml: &str) -> Option<String> {
                 if open.is_empty() {
                     return None;
                 }
+                holds(&mut content, true)?;
                 if !open_line {
                     newline(&mut out, open.len());
                 }
@@ -153,6 +173,7 @@ fn indent_xml(xml: &str) -> Option<String> {
             let (item, after) = rest.split_at(len);
             rest = after;
             if !item.starts_with("<?xpacket") {
+                holds(&mut content, false)?;
                 newline(&mut out, open.len());
                 out.push_str(item);
                 open_line = false;
@@ -163,6 +184,7 @@ fn indent_xml(xml: &str) -> Option<String> {
             if open.is_empty() {
                 return None;
             }
+            holds(&mut content, true)?;
             if !open_line {
                 newline(&mut out, open.len());
             }
@@ -174,6 +196,7 @@ fn indent_xml(xml: &str) -> Option<String> {
             if open.pop() != Some(name) {
                 return None;
             }
+            content.pop();
             if !open_line {
                 newline(&mut out, open.len());
             }
@@ -200,6 +223,13 @@ fn indent_xml(xml: &str) -> Option<String> {
             if !start_tag_well_formed(item) {
                 return None;
             }
+            if open.is_empty() {
+                if rooted {
+                    return None;
+                }
+                rooted = true;
+            }
+            holds(&mut content, false)?;
             newline(&mut out, open.len());
             out.push_str(item);
             if item.ends_with("/>") {
@@ -210,6 +240,7 @@ fn indent_xml(xml: &str) -> Option<String> {
                     return None;
                 }
                 open.push(name);
+                content.push((false, false));
                 if open.len() > RAW_MAX_DEPTH {
                     return None;
                 }
@@ -228,7 +259,7 @@ fn start_tag_well_formed(tag: &str) -> bool {
     let body = body.strip_suffix('/').unwrap_or(body);
     let is_name = |c: char| !c.is_whitespace() && !matches!(c, '=' | '"' | '\'' | '<' | '>' | '/');
     let name_end = body.find(|c: char| !is_name(c)).unwrap_or(body.len());
-    if name_end == 0 {
+    if !xml_name(&body[..name_end]) {
         return false;
     }
     let mut rest = &body[name_end..];
@@ -242,7 +273,7 @@ fn start_tag_well_formed(tag: &str) -> bool {
             return false;
         }
         let name_end = trimmed.find(|c: char| !is_name(c)).unwrap_or(trimmed.len());
-        if name_end == 0 {
+        if !xml_name(&trimmed[..name_end]) {
             return false;
         }
         if !names.insert(&trimmed[..name_end]) {
@@ -257,6 +288,15 @@ fn start_tag_well_formed(tag: &str) -> bool {
         }
         rest = &value[1 + close + 1..];
     }
+}
+
+/// Whether `name` is an XML name (XML 1.0 `Name`): a letter, `_` or `:` first, then also digits,
+/// `-`, `.` and the other name characters.
+fn xml_name(name: &str) -> bool {
+    let start = |c: char| matches!(c, ':' | '_' | 'A'..='Z' | 'a'..='z' | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}' | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}' | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}' | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}');
+    let mut chars = name.chars();
+    chars.next().is_some_and(start)
+        && chars.all(|c| start(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}'))
 }
 
 /// `text` as one piece up to [`RAW_WHOLE_BYTES`] and [`RAW_WHOLE_LINES`], so one selection and

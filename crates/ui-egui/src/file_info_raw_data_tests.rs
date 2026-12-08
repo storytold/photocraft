@@ -165,6 +165,15 @@ fn a_malformed_packet_is_shown_as_it_is() {
         "<a><![CDATA[ open </a>",
         "<",
         "",
+        "<a/><b/>",
+        "<a></a><b/>",
+        "<a><1bad/></a>",
+        "<a><b 1k=\"v\"/></a>",
+        "<a><-b/></a>",
+        "<a>one<!--note-->two</a>",
+        "<a>one<b/>two</a>",
+        "<a><!--note-->two</a>",
+        "<a>one<?pi x?></a>",
     ] {
         assert_eq!(raw_data_text(malformed), malformed);
     }
@@ -421,4 +430,12 @@ fn a_packet_under_the_budget_is_one_piece() {
     assert!(raw.lines().count() > 1024, "{} lines", raw.lines().count());
     let shown = shown_pieces(&h);
     assert!(shown.first().is_some_and(|piece| piece.lines().count() == 64 && raw.starts_with(piece.as_str())), "{}", shown.len());
+}
+
+/// #21942 review: names follow the XML name rules, so letters of any script, `_`, `:`, and after the
+/// first character digits, `-` and `.` still format; element-only content around a comment does too.
+#[test]
+fn valid_names_and_comments_between_elements_still_format() {
+    assert_eq!(raw_data_text("<_a><é-1.b x:k2=\"v\"/></_a>"), "<_a>\n   <é-1.b x:k2=\"v\"/>\n</_a>");
+    assert_eq!(raw_data_text("<a><!--note--><b>x</b></a>"), "<a>\n   <!--note-->\n   <b>x</b>\n</a>");
 }
