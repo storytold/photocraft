@@ -1,8 +1,8 @@
 use craft::behavior::ColumnWidth;
-use craft::color_ui::ui::{InfoColor, InfoMeasure, InfoPanel, InfoReadings, InfoWords, SamplerReadout};
+use craft::color_ui::ui::{InfoColor, InfoDocumentSizes, InfoMeasure, InfoPanel, InfoReadings, InfoWords, SamplerReadout};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Gap, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Divider, Text};
+use craft::ui::display::{Divider, Elide, Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout::{CellAlign, GridFit};
 use craft::ui::layout_components::{Grid, Stack};
@@ -18,6 +18,10 @@ use crate::canvas::document_display::CanvasHost;
 #[cfg(test)]
 #[path = "info_cmyk_values_tests.rs"]
 mod info_cmyk_values_tests;
+
+#[cfg(test)]
+#[path = "info_document_sizes_tests.rs"]
+mod info_document_sizes_tests;
 
 /// A missing Info readout value, as craft's Info panel draws it.
 const DASH: &str = "–";
@@ -334,17 +338,40 @@ pub(crate) fn sampler_rows(app: &mut PhotocraftApp) -> Vec<(SamplerReadout, [Lab
         .collect()
 }
 
-/// Photoshop's Info panel: colour under the pointer (RGB and CMYK, or one K row in Quick Mask), position, selection size.
+/// Whether the foreground or background Color Picker is open and samples the image (#19717). The system colour dialog
+/// that stands in for it (an external picker, #19868) never samples, so it does not count; the app's own picker shown
+/// when the system dialog cannot open does.
+pub(crate) fn tool_color_picker_open(app: &PhotocraftApp) -> bool {
+    use crate::color_picker_ui::PickTarget;
+    crate::color_picker_ui::find(app, |target| matches!(target, PickTarget::Foreground | PickTarget::Background))
+        .is_some_and(|(id, _)| app.framework.dialogs.get_by_id::<craft::color_ui::ui::ColorPickerDialog>(id).is_some_and(|picker| !picker.is_external()))
+}
+
+/// The Info panel's hint line: while the foreground or background Color Picker is open, a click on the image picks
+/// its new colour (#19717). The longer text the 32-bit picker first shows is not measured, so it is left out.
+pub(crate) fn hint(app: &PhotocraftApp) -> Option<Label> {
+    tool_color_picker_open(app).then(|| Label::from(tl!("Click image to choose new color")))
+}
+
+/// Photoshop's Info panel: colour under the pointer (RGB and CMYK, or one K row in Quick Mask), position, selection size,
+/// and the hint line.
 pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let in_quick_mask = app.session.active().is_some_and(|st| st.doc.quick_mask.is_some());
     let samplers = sampler_rows(app);
     let readings = readings(app, &samplers);
+    let has_document = readings.document.is_some();
+    let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(super::chrome_ui::fmt_bytes));
     if in_quick_mask {
-        show_quick_mask_info(ui, &readings, first_color_readout(app, readings.color));
+        show_quick_mask_info(ui, &readings, first_color_readout(app, readings.color), sizes.as_ref());
     } else {
+        let sizes = sizes.map(|[flat, layered]| InfoDocumentSizes::new(flat, layered));
+        let readings = readings.document_sizes(sizes);
         InfoPanel::new(tl!("Info"), &readings).show(ui);
     }
-    tool_hint(app, ui, readings.document.is_some());
+    if let Some(hint) = hint(app) {
+        Text::new(hint).shade(Shade::Faint).elide(Elide::End).show(ui);
+    }
+    tool_hint(app, ui, has_document);
 }
 
 /// A name and its value, or `None` for a dash — same cell shape as craft's Info panel.
@@ -378,12 +405,12 @@ fn info_block(ui: &mut Ui, [left, right]: &[Vec<InfoCell>; 2]) {
 
 /// Info panel while Quick Mask is on: the first colour half is one K row (the mask under the pointer); the second
 /// half and the rest of the panel match today's layout.
-fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout: Option<FirstColorReadout>) {
+fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout: Option<FirstColorReadout>, sizes: Option<&[String; 2]>) {
     let words = Env::of(ui).words::<InfoWords>();
-    let Some([width, height]) = readings.document else {
+    if readings.document.is_none() {
         let _ = Notice::new(Tone::Neutral, words.no_document.clone()).layout(NoticeLayout::Centred).show(ui);
         return;
-    };
+    }
     let name = |label: &Label| label.clone();
     let cmyk_names = [name(&words.c), name(&words.m), name(&words.y), name(&words.k)];
     let _ = Stack::new().label(Label::from(tl!("Info").to_owned())).show(ui, |ui, _| {
@@ -423,9 +450,11 @@ fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout:
             }
             info_block(ui, block);
         }
-        let size = words.document.fill(&[("width", &width.to_string()), ("height", &height.to_string())]);
-        Divider::horizontal().show(ui);
-        Text::new(Label::from(size)).show(ui);
+        if let Some([flat, layered]) = sizes {
+            let line = words.document_sizes.fill(&[("flattened", flat.as_str()), ("layered", layered.as_str())]);
+            Divider::horizontal().show(ui);
+            Text::new(Label::from(line)).show(ui);
+        }
         let rgb_names = [name(&words.r), name(&words.g), name(&words.b)];
         for (readout, position) in readings.samplers {
             Divider::horizontal().show(ui);
@@ -528,6 +557,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             [Some(hint), None]
         }
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
+        crate::state::Tool::PolygonLasso => [Some(polygon_lasso_hint()), None],
         crate::state::Tool::MagneticLasso => {
             let outline_open = app.canvas_tools.selection.magnetic.outline().is_some();
             crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx()), outline_open)
@@ -561,6 +591,15 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     }
 }
 
+/// The Polygonal Lasso's one-line hint: a click places a point, and the modifier keys add options.
+fn polygon_lasso_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tl!("Click to place the selection's points; Shift, Option and Command add options.")
+    } else {
+        tl!("Click to place the selection's points; Shift, Alt and Ctrl add options.")
+    }
+}
+
 #[cfg(test)]
 #[path = "../info_tool_hint_tests.rs"]
 mod info_tool_hint_tests;
@@ -568,6 +607,10 @@ mod info_tool_hint_tests;
 #[cfg(test)]
 #[path = "../info_brush_tool_hint_tests.rs"]
 mod info_brush_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_panel_polygonal_lasso_hint_tests.rs"]
+mod info_panel_polygonal_lasso_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_panel_magnetic_lasso_hint_tests.rs"]
@@ -709,6 +752,10 @@ mod info_unit_format_tests;
 #[cfg(test)]
 #[path = "info_color_samplers_toggle_tests.rs"]
 mod info_color_samplers_toggle_tests;
+
+#[cfg(test)]
+#[path = "info_color_picker_hint_tests.rs"]
+mod info_color_picker_hint_tests;
 
 #[cfg(test)]
 #[path = "info_quick_mask_tests.rs"]
