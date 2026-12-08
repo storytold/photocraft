@@ -105,4 +105,19 @@ fn other_eraser_targets_keep_their_current_alert_paths() {
     assert!(alerts(&hidden).is_empty(), "the hidden-target case keeps its presentation");
     assert_eq!(mask(&hidden), &original);
     assert_eq!(steps(&hidden), history);
+
+    // A hidden alpha channel on a masked layer with Lock All gets the hidden-channel alert, not the Lock All one.
+    let mut channel = masked("brush");
+    channel.run("layer.lockLayers", json!({"all": true})).unwrap();
+    channel.run("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+    channel.run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    channel.run("channel.setVisible", json!({"channel": "Alpha 1", "visible": false})).unwrap();
+    channel.run("channel.setVisible", json!({"channel": "composite", "visible": true})).unwrap();
+    channel.sync_views();
+    let original = mask(&channel).clone();
+    let history = steps(&channel);
+    stroke(&mut channel);
+    assert_eq!(alerts(&channel), [photocraft_engine::hidden_target::ERASER_ALPHA_HIDDEN]);
+    assert_eq!(mask(&channel), &original);
+    assert_eq!(steps(&channel), history);
 }
