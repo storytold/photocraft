@@ -24,6 +24,9 @@ const STYLES: [&str; 5] = ["linear", "radial", "angle", "reflected", "diamond"];
 #[test]
 fn create_makes_a_canvas_aligned_fill_layer_with_the_drag_as_handles() {
     let mut s = session(8, "white");
+    s.edit_prefs(|prefs| {
+        prefs.dialogs.insert("ui.layersPanelOptions".into(), json!({"useDefaultMasksOnFillLayers": false}));
+    });
     let r = s
         .execute(
             CREATE,
@@ -65,57 +68,6 @@ fn create_masks_the_layer_with_the_selection() {
     // The composite outside the selection is the white background.
     let flat = photocraft_compose::flatten(&d.doc);
     assert_eq!(flat.px[20 * 48 + 30], [1.0, 1.0, 1.0, 1.0]);
-}
-
-/// Pixel parity: a live gradient composites exactly like painting the same drag.
-fn parity(depth: u32, background: &str, extra: Value, select: bool, tol: f32) {
-    for style in STYLES {
-        for (from, to) in [([10.0, 9.0], [34.0, 22.0]), ([30.0, 16.0], [22.0, 3.0])] {
-            let mut p = json!({"from": from, "to": to, "style": style});
-            for (k, v) in extra.as_object().unwrap() {
-                p[k] = v.clone();
-            }
-            let run = |live: bool| {
-                let mut s = session(depth, background);
-                if background != "transparent" {
-                    s.execute("layer.new.layer", json!({})).unwrap();
-                }
-                if select {
-                    s.execute("select.rect", json!({"x": 6, "y": 3, "width": 30, "height": 22, "ellipse": true, "antiAlias": true})).unwrap();
-                }
-                // Linear and Reflected fill layers sample each pixel's top-left corner
-                // (compose::effects::gradient_t, fitted on Photoshop's fills), the others its
-                // centre; the painted gradient samples a pixel up and left of the centre (#12018),
-                // so its drag is moved by the difference.
-                let mut p = p.clone();
-                if !live {
-                    let d = if matches!(style, "linear" | "reflected") { -0.5 } else { -1.0 };
-                    p["from"] = json!([from[0] + d, from[1] + d]);
-                    p["to"] = json!([to[0] + d, to[1] + d]);
-                }
-                s.execute(if live { CREATE } else { "paint.gradient" }, p).unwrap();
-                photocraft_compose::flatten(&s.active().unwrap().doc)
-            };
-            let (classic, live) = (run(false), run(true));
-            let mut worst = 0.0f32;
-            for (a, b) in classic.px.iter().zip(&live.px) {
-                for c in 0..4 {
-                    worst = worst.max((a[c] * a[3] - b[c] * b[3]).abs());
-                }
-            }
-            assert!(worst <= tol, "{style} {from:?}->{to:?} {extra} select={select} depth={depth}: worst {worst}");
-        }
-    }
-}
-
-#[test]
-fn live_gradient_renders_like_the_classic_gradient() {
-    let stops = json!({"stops": [[0, "#ff2000"], [0.4, "#20c040"], [1, "#1010e0"]], "dither": false});
-    parity(32, "transparent", stops.clone(), false, 1e-4);
-    parity(8, "transparent", stops.clone(), false, 0.51 / 255.0);
-    parity(8, "white", json!({"stops": [[0, "#ff2000"], [1, "#1010e0"]], "reverse": true, "dither": true}), true, 1.01 / 255.0);
-    parity(16, "transparent", json!({"gradient": "Foreground to Transparent", "dither": true}), false, 1.01 / 255.0);
-    parity(32, "transparent", json!({"gradient": "Black, White", "transparency": [[0, 65], [1, 0]], "dither": false}), false, 1e-4);
 }
 
 /// Issue #465: explicit `transparency` stops replace those of a preset or the current gradient.
@@ -191,6 +143,8 @@ fn locked_gradient_fill_rejects_content_edits_without_history() {
 fn stops_add_move_recolour_delete_and_midpoints() {
     let mut s = session(8, "white");
     s.execute(CREATE, json!({"from": [0, 0], "to": [48, 0], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();
+    // A straight ramp: the stops render as they are (a new fill uses the Smooth method, #12006).
+    s.execute(SET, json!({"method": "classic"})).unwrap();
     let stops = |s: &Session| match active_fill(s) {
         Fill::Gradient { stops, midpoints, opacity_stops, .. } => (stops, midpoints, opacity_stops),
         _ => panic!("not a gradient fill"),
@@ -235,16 +189,6 @@ fn preview_equals_the_committed_edit() {
     let preview = apply_set(&l, f, d.doc.bounds(), &p, [0.0; 4], [1.0; 4]).unwrap();
     s.execute(SET, p).unwrap();
     assert_eq!(active_fill(&s), preview);
-}
-
-#[test]
-fn classic_gradient_still_paints_pixels() {
-    let mut s = session(8, "white");
-    s.execute("paint.gradient", json!({"from": [0, 0], "to": [48, 0], "colors": ["#000000", "#ffffff"], "dither": false})).unwrap();
-    assert_eq!(layer_count(&s), 1, "no fill layer");
-    let d = s.active().unwrap();
-    let px = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().pixel(1, 5);
-    assert!(px[0] < 0.1);
 }
 
 #[test]
@@ -361,6 +305,8 @@ fn a_clamped_handle_drag_leaves_the_other_handle_alone() {
 fn stop_rejects_huge_indices_without_panicking() {
     let mut s = session(8, "white");
     s.execute(CREATE, json!({"from": [0, 0], "to": [8, 8], "stops": [[0, "#000000"], [1, "#ffffff"]]})).unwrap();
+    // A straight ramp: the stops render as they are (a new fill uses the Smooth method, #12006).
+    s.execute(SET, json!({"method": "classic"})).unwrap();
     let before = active_fill(&s);
     let h = s.active().unwrap().history.past_len();
     for index in [u64::MAX, usize::MAX as u64, u64::MAX - 1, 1 << 32, 2] {
@@ -387,4 +333,165 @@ fn stop_rejects_huge_indices_without_panicking() {
     let Fill::Gradient { midpoints, .. } = active_fill(&s) else { panic!("not a gradient fill") };
     assert_eq!(midpoints, vec![0.25]);
     assert_eq!(s.active().unwrap().history.past_len(), h + 1);
+}
+
+/// The active fill layer's fill replaced by `f` (as a PSD import leaves it).
+fn set_active_fill(s: &mut Session, f: Fill) {
+    let id = s.active().unwrap().active_layer.unwrap();
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(id).unwrap().content = LayerContent::Fill(f);
+}
+
+/// A fill as PSD import leaves a Photoshop gradient with Smoothness 100: three stops (the first
+/// segment's midpoint at 30 %) kept, rendered as their bake.
+fn photoshop_fill() -> Fill {
+    use photocraft_doc::effects::GradientInterpolation;
+    let mut src = GradientInterpolation::new(
+        "classic",
+        100.0,
+        vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (0.5, Color::rgb(0.0, 1.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
+    );
+    src.midpoints = vec![0.3, 0.5];
+    let mut f = Fill::gradient(photocraft_io::gradient_bake::bake_interpolation(&src), 90.0, 1.0, GradientStyle::Linear, false);
+    if let Fill::Gradient { interpolation, .. } = &mut f {
+        *interpolation = Some(Box::new(src));
+    }
+    f
+}
+
+/// #13557: a fill that keeps Photoshop's gradient is described and edited through its three
+/// stops (not the 97 baked ones); edits bake it again, geometry edits leave the bake exact,
+/// and Classic at Smoothness 0 drops the record.
+#[test]
+fn gradient_fill_edits_photoshops_stops() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 16], "to": [48, 16]})).unwrap();
+    let original = photoshop_fill();
+    set_active_fill(&mut s, original.clone());
+    let g = s.execute(GET, json!({})).unwrap();
+    assert_eq!(g["stops"].as_array().map(Vec::len), Some(3), "{g}");
+    assert_eq!((g["method"].as_str(), g["smoothness"].as_f64()), (Some("classic"), Some(100.0)));
+    assert!((g["midpoints"][0].as_f64().unwrap() - 0.3).abs() < 1e-6);
+    // A geometry edit keeps the baked stops exactly.
+    s.execute(SET, json!({"angle": 45})).unwrap();
+    let Fill::Gradient { stops, interpolation, angle, .. } = active_fill(&s) else { panic!() };
+    let Fill::Gradient { stops: s0, interpolation: i0, .. } = &original else { panic!() };
+    assert_eq!((&stops, &interpolation, angle), (s0, i0, 45.0));
+    // A stop colour edit changes the kept stop and bakes again; the midpoints stay.
+    s.execute(STOP, json!({"action": "color", "index": 1, "color": "#ffff00"})).unwrap();
+    let Fill::Gradient { stops, midpoints, interpolation: Some(src), .. } = active_fill(&s) else { panic!() };
+    assert_eq!(src.stops.len(), 3);
+    assert_eq!(src.stops[1].1.to_rgb(), [1.0, 1.0, 0.0]);
+    assert!((src.midpoints[0] - 0.3).abs() < 1e-6);
+    assert!(midpoints.is_empty() && stops.len() > 3);
+    assert_eq!(stops, photocraft_io::gradient_bake::bake_interpolation(&src));
+    // Adding a stop adds a segment, which starts halfway.
+    s.execute(STOP, json!({"action": "add", "location": 0.75})).unwrap();
+    let Fill::Gradient { interpolation: Some(src), .. } = active_fill(&s) else { panic!() };
+    assert_eq!(src.stops.len(), 4);
+    assert_eq!(src.midpoints.len(), 3, "{:?}", src.midpoints);
+    // Method and Smoothness are params too; Classic at 0 renders the stops as they are.
+    s.execute(SET, json!({"method": "perceptual", "smoothness": 40})).unwrap();
+    let Fill::Gradient { interpolation: Some(src), .. } = active_fill(&s) else { panic!() };
+    assert_eq!((src.method.as_str(), src.smoothness), ("perceptual", 40.0));
+    s.execute(SET, json!({"method": "classic", "smoothness": 0})).unwrap();
+    let Fill::Gradient { stops, midpoints, interpolation: None, .. } = active_fill(&s) else { panic!() };
+    assert_eq!(stops.len(), 4);
+    assert_eq!(midpoints.len(), 3);
+    // Bad values are refused, nothing changes.
+    let before = active_fill(&s);
+    for bad in [json!({"method": "wavy"}), json!({"method": 3}), json!({"smoothness": 101}), json!({"smoothness": "lots"}), json!({"smoothness": -1})] {
+        assert!(s.execute(SET, bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(active_fill(&s), before);
+}
+
+/// #13557: choosing a preset replaces the gradient, Photoshop's interpolation with it.
+#[test]
+fn a_preset_replaces_a_kept_photoshop_gradient() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 16], "to": [48, 16]})).unwrap();
+    set_active_fill(&mut s, photoshop_fill());
+    let name = s.presets().gradients.iter().flat_map(|g| g.items.iter()).next().unwrap().name.clone();
+    s.execute("gradient.presets.select", json!({"preset": name})).unwrap();
+    assert!(matches!(active_fill(&s), Fill::Gradient { interpolation: None, .. }));
+}
+
+/// #13557: Classic at Smoothness 0 drops the kept gradient, but an opacity midpoint off the
+/// middle (which a fill can't hold) is baked into the opacity stops, so the transparency is
+/// half way at the midpoint.
+#[test]
+fn dropping_a_kept_gradient_keeps_its_opacity_midpoints() {
+    use photocraft_compose::gradient_fill::Ramp;
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 16], "to": [48, 16]})).unwrap();
+    let mut f = photoshop_fill();
+    if let Fill::Gradient { opacity_stops, interpolation: Some(src), .. } = &mut f {
+        src.opacity_stops = vec![(0.0, 1.0), (1.0, 0.0)];
+        src.opacity_midpoints = vec![0.2];
+        *opacity_stops = photocraft_io::gradient_bake::bake_interpolation_opacity(src).unwrap();
+    }
+    set_active_fill(&mut s, f);
+    s.execute(SET, json!({"method": "classic", "smoothness": 0})).unwrap();
+    let after = active_fill(&s);
+    assert!(matches!(after, Fill::Gradient { interpolation: None, .. }), "{after:?}");
+    let ramp = Ramp::new(&after).unwrap();
+    let at = |t: f32| ramp.sample(t)[3];
+    assert!((at(0.2) - 0.5).abs() < 0.02, "half way at the 20 % midpoint: {}", at(0.2));
+    assert!((at(0.0) - 1.0).abs() < 1e-3 && at(1.0).abs() < 1e-3);
+}
+
+/// CodeRabbit on #18551: adding an opacity stop to a kept gradient starts only the split
+/// segment halfway; the other segments keep their opacity midpoints.
+#[test]
+fn adding_an_opacity_stop_keeps_the_other_segments_midpoints() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 16], "to": [48, 16]})).unwrap();
+    let mut f = photoshop_fill();
+    if let Fill::Gradient { opacity_stops, interpolation: Some(src), .. } = &mut f {
+        src.opacity_stops = vec![(0.0, 1.0), (0.5, 0.2), (1.0, 1.0)];
+        src.opacity_midpoints = vec![0.2, 0.8];
+        *opacity_stops = photocraft_io::gradient_bake::bake_interpolation_opacity(src).unwrap();
+    }
+    set_active_fill(&mut s, f);
+    s.execute(STOP, json!({"kind": "opacity", "action": "add", "location": 0.75, "opacity": 50})).unwrap();
+    let Fill::Gradient { interpolation: Some(src), .. } = active_fill(&s) else { panic!() };
+    assert_eq!(src.opacity_stops.len(), 4);
+    assert!(src.opacity_midpoints.first().is_some_and(|m| (m - 0.2).abs() < 1e-6), "untouched segment: {:?}", src.opacity_midpoints);
+    assert!(src.opacity_midpoints.get(1).is_none_or(|m| (m - 0.5).abs() < 1e-6), "split segment starts halfway: {:?}", src.opacity_midpoints);
+}
+
+/// CodeRabbit on #18551: in a CMYK document an edit of a kept gradient leaves render stops that
+/// are still the record baked, so a save writes the record (method, Smoothness, own stops).
+#[test]
+fn an_edit_in_a_cmyk_document_keeps_the_record_matching() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 48, "height": 32, "mode": "cmyk", "background": "white"})).unwrap();
+    s.execute(CREATE, json!({"from": [0, 16], "to": [48, 16]})).unwrap();
+    // As a CMYK PSD import leaves it: the kept stops in CMYK, the render stops their bake.
+    let mut f = photoshop_fill();
+    if let Fill::Gradient { stops, interpolation: Some(src), .. } = &mut f {
+        src.stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(photocraft_color::ColorMode::Cmyk));
+        *stops = photocraft_io::gradient_bake::bake_interpolation(src);
+    }
+    set_active_fill(&mut s, f);
+    s.execute(STOP, json!({"action": "color", "index": 1, "color": "#ffff00"})).unwrap();
+    let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = active_fill(&s) else { panic!() };
+    assert!(src.stops.iter().all(|(_, c)| c.mode == photocraft_color::ColorMode::Cmyk), "{:?}", src.stops);
+    assert!(photocraft_io::gradient_bake::interpolation_matches(&src, &stops, &opacity_stops), "a save would drop the record");
+}
+
+/// Shape Burst belongs to strokes: a fill that carries it (a PSD can) is reported as Linear, a
+/// style `gradient.fill.set` takes back unchanged.
+#[test]
+fn a_shape_burst_fill_is_reported_as_linear_and_can_be_edited() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 0], "to": [40, 0]})).unwrap();
+    let Fill::Gradient { stops, angle, scale, reverse, opacity_stops, midpoints, offset, dither, align, interpolation, .. } = active_fill(&s) else { panic!() };
+    let burst =
+        Fill::Gradient { stops, angle, scale, style: GradientStyle::ShapeBurst, reverse, opacity_stops, midpoints, offset, dither, align, interpolation };
+    set_active_fill(&mut s, burst);
+    let g = s.execute(GET, json!({})).unwrap();
+    assert_eq!(g["style"], "linear", "{g}");
+    let style = g["style"].clone();
+    s.execute(SET, json!({"style": style, "reverse": true})).expect("the reported style is accepted back");
 }

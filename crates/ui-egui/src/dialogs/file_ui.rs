@@ -19,9 +19,9 @@ pub use print::open_print;
 pub(crate) use print::print_status;
 #[cfg(test)]
 use print::{drag_print_position, print_params, printer_list};
-pub use web::open_web;
 #[cfg(test)]
 use web::{WEB_COMMAND, download_for_web, options_of, pane_key, web_frame_document, web_params};
+pub use web::{WebTable, open_web};
 
 fn no_params(p: &Value) -> bool {
     p.as_object().is_none_or(|o| o.is_empty())
@@ -43,7 +43,10 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
         return None;
     }
     Some(match id {
-        "file.export.saveForWebLegacy" => Ok(opened(open_web(app)?)),
+        "file.export.saveForWebLegacy" => match app.session.precheck(id, params) {
+            Ok(()) => Ok(opened(open_web(app)?)),
+            Err(error) => Err(error.to_string()),
+        },
         "file.print" => {
             app.session.active()?;
             Ok(opened(open_print(app)))
@@ -92,10 +95,22 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 mod tests;
 
 #[cfg(test)]
+mod web_slice_name_tests;
+
+#[cfg(test)]
 mod custom_paper_tests;
 
 #[cfg(test)]
+mod print_label_title_tests;
+
+#[cfg(test)]
+mod print_units_tests;
+
+#[cfg(test)]
 mod contact_sheet_subfolders_tests;
+
+#[cfg(test)]
+mod droplet_play_options_tests;
 
 #[cfg(test)]
 mod web_playback_tests {
@@ -180,20 +195,19 @@ mod web_playback_tests {
         let ctx = app.ctx().clone();
         take(&mut app, &ctx);
         let first = encoded(&app, 0);
-        set_option(&mut app, id, "palette_edits", json!({"0": [255, 255, 0]}));
+        let shifted = [(first.color_table[0], [255, 255, 0])];
+        app.ui.web_table.apply(id, [(craft::ui::patterns::form_dialogs::ColorTableEdit::Shift(shifted[0].1), vec![shifted[0].0])]);
         pass(&mut app);
         take(&mut app, &ctx);
         assert!(Arc::ptr_eq(&first, &encoded(&app, 0)), "palette edits reuse the current frame's indices");
-        let edits = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedSaveForWeb>(id).unwrap().current().palette_edits.clone();
-        assert_eq!(edits.len(), 1);
+        assert_eq!(app.ui.web_table.of(id), &shifted);
         let mut previous = first;
         for (frame, rgba) in [(1, [0, 255, 0, 255]), (2, [0, 0, 255, 255]), (0, [255, 0, 0, 255])] {
             set_frame(&mut app, id, frame);
             let next = encoded(&app, 0);
             assert!(!Arc::ptr_eq(&previous, &next), "a changed frame needs fresh indexed pixels");
             assert_eq!(&next.preview[..4], &rgba);
-            let kept = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedSaveForWeb>(id).unwrap().current().palette_edits.clone();
-            assert_eq!(kept, edits);
+            assert_eq!(app.ui.web_table.of(id), &shifted, "the shifts outlast a frame change");
             assert_eq!(app.session.active().unwrap().doc.timeline.as_ref().unwrap().current, 0);
             previous = next;
         }

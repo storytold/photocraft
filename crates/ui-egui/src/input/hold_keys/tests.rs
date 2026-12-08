@@ -218,6 +218,7 @@ fn painted_paths(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<Vec<Pos2>> {
         match s {
             egui::Shape::Path(p) if !p.closed => out.push(p.points.clone()),
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::PaintChunk(v) => v.iter().map(|clipped| &clipped.shape).for_each(|s| walk(s, out)),
             _ => {}
         }
     }
@@ -371,13 +372,11 @@ fn cmd_gives_the_move_tool_only_where_the_tool_does_not_take_cmd() {
         assert_eq!(st.history.past_len(), steps + 1, "{tool:?}: one step, nothing painted");
         assert_eq!(h.state().ui.tool, tool, "{tool:?}: the tool is back");
     }
-    // The Crop and Rotate View tools go last, in an app of their own: they leave a pending crop and
-    // a turned view behind.
-    // One tool per decision the refusal comes from: the Hand, Zoom and Rotate-View families, the vector family's
-    // shared line (the Pen stands for the shapes and both path tools), and the Type tools' `is_type` line (the
-    // vertical type tool takes the same branch). Every tool's own decision is asserted in
-    // `the_command_stand_in_rule_is_the_table`, without a drag.
-    let keeps = [vec![Tool::Hand, Tool::Zoom, Tool::Pen, Tool::Type], vec![Tool::Crop, Tool::RotateView]];
+    // The Crop tool goes last in an app of its own because it leaves a pending crop behind.
+    // Test the Hand and Zoom families, the vector family's shared line (the Pen stands for the shapes and path
+    // tools), and the Type tools' `is_type` line (the vertical Type tool takes the same branch). The held Rotate
+    // View drag has its own test because its click behavior differs from the other Move stand-ins.
+    let keeps = [vec![Tool::Hand, Tool::Zoom, Tool::Pen, Tool::Type], vec![Tool::Crop]];
     for group in keeps {
         let mut h = harness(group[0]);
         for tool in group {
@@ -402,6 +401,7 @@ fn the_command_stand_in_rule_is_the_table() {
         Tool::EllipseMarquee,
         Tool::SingleRowMarquee,
         Tool::SingleColumnMarquee,
+        Tool::SelectionBrush,
         Tool::Lasso,
         Tool::PolygonLasso,
         Tool::MagneticLasso,
@@ -844,3 +844,6 @@ fn space_after_an_alt_tap_or_f10_pans_and_opens_no_menu() {
         assert_eq!(h.state().ui.tool, Tool::Brush, "f10 {f10}, clicked {clicked}: the tool comes back");
     }
 }
+
+#[path = "../../rotate_view_ctrl_move_tests.rs"]
+mod rotate_view_ctrl_move_tests;

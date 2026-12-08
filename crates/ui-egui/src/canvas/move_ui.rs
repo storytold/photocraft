@@ -767,10 +767,10 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     if dx == 0.0 && dy == 0.0 {
         return;
     }
-    // `nest`: a layer dropped on another artboard joins it (Photoshop's auto-nesting).
-    let Ok(result) =
-        app.run("layer.translate", pattern_wrap(app, json!({"dx": dx, "dy": dy, "selection": carries_selection(app), "nest": app.ui.artboard_tool.auto_nest})))
-    else {
+    // `nest`: a layer dropped on another artboard joins it, one dropped off every board leaves for
+    // the top level. Always, as in the reference application: the Artboard tool's Auto-nest Layers
+    // does not change what a Move drag does (#18155).
+    let Ok(result) = app.run("layer.translate", pattern_wrap(app, json!({"dx": dx, "dy": dy, "selection": carries_selection(app), "nest": true}))) else {
         return;
     };
     if let Some((doc, areas)) = drawn

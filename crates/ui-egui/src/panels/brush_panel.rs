@@ -254,4 +254,6 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
 }
 
 #[cfg(test)]
+mod brushes_drop_group_tests;
+#[cfg(test)]
 mod tests;
