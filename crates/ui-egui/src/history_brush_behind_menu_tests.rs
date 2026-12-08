@@ -51,6 +51,32 @@ fn choosing_behind_sets_the_tools_brush_and_the_stroke_mode() {
     assert_ne!(crate::retouch_ui::history_brush_params(&app)["mode"], "Behind");
 }
 
+/// A first History Brush starts in Normal even after a Behind Brush (CodeRabbit on #22020): Behind is
+/// each tool's own, and a History Brush Behind survives a trip to another tool.
+#[test]
+fn a_first_history_brush_does_not_inherit_the_brushs_behind() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.ui.tool = Tool::Brush;
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    choose(&mut app, Item::Behind);
+    assert!(app.session.tools.brush.behind, "the Brush is in Behind");
+    app.ui.tool = Tool::HistoryBrush;
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    assert!(!app.session.tools.brush.behind, "a first History Brush starts in Normal");
+    assert_eq!(current(&app, Tool::HistoryBrush), Some(Item::Blend(BlendMode::Normal)));
+    assert_eq!(crate::retouch_ui::history_brush_params(&app)["mode"], "Normal");
+    // The History Brush's own Behind is kept across tool changes.
+    choose(&mut app, Item::Behind);
+    app.ui.tool = Tool::Brush;
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    app.ui.tool = Tool::HistoryBrush;
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    assert!(app.session.tools.brush.behind, "kept with the History Brush");
+    assert_eq!(crate::retouch_ui::history_brush_params(&app)["mode"], "Behind");
+}
+
 #[test]
 fn the_options_bar_mode_dropdown_greys_behind_on_the_background_only() {
     let mut h = crate::options_bar_mode_wheel_tests::harness(Tool::HistoryBrush);
