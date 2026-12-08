@@ -6,6 +6,8 @@ use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::pickers::Select;
 use photocraft_doc::BlendMode;
 
+use serde_json::json;
+
 use super::labelled;
 use super::paint::PaintMode;
 use crate::PhotocraftApp;
@@ -136,6 +138,31 @@ pub(crate) fn bucket_mode_entries(app: &PhotocraftApp) -> Vec<Entry<PaintMode>> 
         .collect()
 }
 
+/// The swatch's tooltip: the pattern's name, size and, when known, the mode of the document it was defined from.
+pub(crate) fn pattern_tip(p: &photocraft_doc::Pattern) -> String {
+    let (w, h) = (p.width.to_string(), p.height.to_string());
+    match p.source_mode {
+        Some(mode) => {
+            let mode = tl!(crate::canvas::mode_name(mode));
+            crate::i18n::fmt(tl!("{name} ({w} by {h} pixels, {mode} mode)"), &[("name", p.display_name()), ("w", &w), ("h", &h), ("mode", mode)])
+        }
+        None => crate::i18n::fmt(tl!("{name} ({w} by {h} pixels)"), &[("name", p.display_name()), ("w", &w), ("h", &h)]),
+    }
+}
+
+/// The swatch of the pattern a Pattern fill uses, with its picker. Greyed while the Source is Foreground. A pick selects
+/// the pattern in the library, which is the one the fill takes (#12532).
+fn pattern_swatch(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first());
+    let id = held.map(|p| p.id.clone()).unwrap_or_default();
+    let tip = held.map(pattern_tip);
+    let on = app.ui.tool_options.bucket_fill_pattern;
+    let picked = ui.add_enabled_ui(on, |ui| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &id, tip)).inner;
+    if let Some(pattern) = picked {
+        let _ = app.run("pattern.presets.select", json!({"pattern": pattern}));
+    }
+}
+
 /// The Paint Bucket's members: Fill source, Mode, Opacity, Tolerance, Anti-alias, Contiguous and All Layers. Opacity
 /// takes whole percents 1..100 and Tolerance whole numbers 0..255; a value typed past either range becomes the
 /// closest one with the reference's alert, as does a fraction typed in Tolerance; a fraction typed in Opacity rounds
@@ -151,6 +178,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Select::new(tl!("Source").to_owned(), bind_tracked!(app.ui.tool_options => bucket_fill_pattern), &sources)
         .tooltip(tl!("Set source for fill area").to_owned())
         .show(ui);
+    pattern_swatch(app, ui);
     let o = &app.ui.tool_options;
     let shown = if o.bucket_clear {
         PaintMode::Clear

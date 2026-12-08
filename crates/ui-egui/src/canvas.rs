@@ -146,7 +146,12 @@ pub fn fmt_zoom(pct: f32) -> String {
 }
 
 pub fn mode_label(doc: &Document) -> &'static str {
-    match doc.mode {
+    mode_name(doc.mode)
+}
+
+/// The short name of a colour mode, as the title bar shows it.
+pub fn mode_name(mode: photocraft_doc::ColorMode) -> &'static str {
+    match mode {
         photocraft_doc::ColorMode::Rgb => "RGB",
         photocraft_doc::ColorMode::Grayscale => "Gray",
         photocraft_doc::ColorMode::Cmyk => "CMYK",
