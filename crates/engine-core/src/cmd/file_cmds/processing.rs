@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use super::batch_run::{BatchInput, TreeNaming, batch_inputs_tree, process_document_copies, process_tree};
+use super::batch_run::{BatchInput, TreeNaming, batch_action, batch_inputs_tree, batch_keeps_step, batch_save_point, process_document_copies, process_tree};
 use super::open::import_opened;
 use super::paths::{file_name, list_images, read_file, untitled_name};
 use super::save::SaveOpts;
@@ -8,7 +8,11 @@ use super::{
     ColorMode, Document, EngineError, Layer, LayerContent, LayerId, Result, Session, Surface, Value, buffer_surface, flattened_checked, json, size_param,
     str_param,
 };
+use crate::actions_cmds::ActionsExt;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "image_processor_action_tests.rs"]
+mod image_processor_action_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "image_processor_empty_source_tests.rs"]
 mod image_processor_empty_source_tests;
@@ -116,8 +120,9 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "source must be folder, current or open".into() }),
     };
     let output = str_param(p, "output", cmd)?.to_string();
+    let action = processor_action(s, p)?;
     if p.get("format").is_none() && ["jpeg", "psd", "tiff"].iter().any(|key| p.get(key).is_some()) {
-        return image_processor_formats(s, p, source, &output);
+        return image_processor_formats(s, p, source, &output, action.as_ref());
     }
     let format = p.get("format").and_then(Value::as_str).unwrap_or("jpg");
     // The format becomes a filename extension, never a path supplied by a caller.
@@ -130,7 +135,9 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let to_srgb = p.get("convertToSrgb").and_then(Value::as_bool).unwrap_or(false);
     let save = SaveOpts::from_params(s, p, cmd)?.or_quality(8.0);
+    let flat_format = flattens_for(format);
     let process = |scratch: &mut Session, _: &str| {
+        run_processor_action(scratch, action.as_ref(), flat_format)?;
         if to_srgb && scratch.active().is_some_and(|d| d.doc.mode != ColorMode::Rgb) {
             scratch.execute("image.mode.rgb", json!({}))?;
         }
@@ -246,12 +253,71 @@ fn processor_format(s: &Session, key: &str, extension: &'static str, options: &V
     Ok(Some(ProcessorFormat { extension, save, fit, srgb }))
 }
 
+/// The action of Run Action, resolved on the calling session before any file is touched, with the action
+/// library its steps may call.
+struct ProcessorAction {
+    steps: Vec<(String, Value)>,
+    library: crate::actions_cmds::ActionState,
+}
+
+/// `"action"` (a name or an index) and `"set"`, resolved as Batch resolves them. Without `"action"` nothing runs.
+/// A missing action or set, or a step naming a command that does not exist, is a parameter error. Save steps are
+/// left out: the Image Processor writes the files itself, as Batch does for a recorded Save.
+fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
+    if p.get("action").is_none_or(Value::is_null) {
+        return Ok(None);
+    }
+    let rebrand = |error: EngineError| match error {
+        EngineError::BadParams { msg, .. } => image_processor_param(msg),
+        other => other,
+    };
+    let index = batch_action(s.actions().playable().actions(), p).map_err(rebrand)?;
+    let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index})).map_err(rebrand)?;
+    let steps: Vec<(String, Value)> = action
+        .enabled_steps()
+        .map(|(_, step)| (step.command.clone(), step.params.clone()))
+        .filter(|(id, _)| batch_keeps_step(id) && id != "file.export.quickExport" && !batch_save_point(id))
+        .collect();
+    if let Some((id, _)) = steps.iter().find(|(id, _)| crate::commands::find(id).is_none()) {
+        return Err(image_processor_param(format!("unknown command `{id}` in the action")));
+    }
+    let library = crate::actions_cmds::ActionState { list: s.actions().list.clone(), called: s.actions().called.clone(), ..Default::default() };
+    Ok(Some(ProcessorAction { steps, library }))
+}
+
+/// Formats that hold one layer: the action sees the flattened image, as the saved file will be.
+fn flattens_for(extension: &str) -> bool {
+    matches!(extension.trim_start_matches('.').to_ascii_lowercase().as_str(), "jpg" | "jpeg")
+}
+
+/// Plays the action's steps on one image's working copy, before it is resized, converted and saved. A failed step
+/// fails that image, not the run.
+fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>, flatten: bool) -> Result<()> {
+    let Some(action) = action else { return Ok(()) };
+    if flatten && scratch.active().is_some_and(|state| state.doc.layers.len() > 1) {
+        scratch.execute("layer.flattenImage", json!({}))?;
+    }
+    *scratch.actions_mut() =
+        crate::actions_cmds::ActionState { list: action.library.list.clone(), called: action.library.called.clone(), ..Default::default() };
+    for (id, params) in &action.steps {
+        let params = crate::actions_cmds::playback_params(scratch, id, params)?;
+        let result = scratch.execute(id, params)?;
+        if let Some(limit) = crate::actions_cmds::limit_stop(&result) {
+            return Err(EngineError::BatchLimit(limit));
+        }
+        if let Some(error) = crate::actions_cmds::nested_failure(id, &result) {
+            return Err(EngineError::Other(error));
+        }
+    }
+    Ok(())
+}
+
 enum ProcessorInputs<'a> {
     Folder(Vec<BatchInput>),
     Documents(Vec<&'a crate::DocState>),
 }
 
-fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str) -> Result<Value> {
+fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str, action: Option<&ProcessorAction>) -> Result<Value> {
     // Resolve all settings and collect inputs before a format can write any files.
     let mut formats = Vec::new();
     for (key, extension) in [("jpeg", "jpg"), ("psd", "psd"), ("tiff", "tif")] {
@@ -270,10 +336,21 @@ fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str) -
         _ if s.documents().is_empty() => return Err(EngineError::NoDocument),
         _ => ProcessorInputs::Documents(s.documents().iter().map(|st| &**st).collect()),
     };
-    run_processor_formats(s, &inputs, output, formats)
+    run_processor_formats_with(s, &inputs, output, formats, action)
 }
 
+#[cfg(test)]
 fn run_processor_formats(s: &Session, inputs: &ProcessorInputs<'_>, output: &str, formats: impl IntoIterator<Item = ProcessorFormat>) -> Result<Value> {
+    run_processor_formats_with(s, inputs, output, formats, None)
+}
+
+fn run_processor_formats_with(
+    s: &Session,
+    inputs: &ProcessorInputs<'_>,
+    output: &str,
+    formats: impl IntoIterator<Item = ProcessorFormat>,
+    action: Option<&ProcessorAction>,
+) -> Result<Value> {
     let mut files = Vec::new();
     let mut errors = Vec::new();
     let opened = Cell::new(false);
@@ -286,6 +363,7 @@ fn run_processor_formats(s: &Session, inputs: &ProcessorInputs<'_>, output: &str
             {
                 return Err(EngineError::Other(format!("output would replace a source file: {out}")));
             }
+            run_processor_action(scratch, action, flattens_for(format.extension))?;
             if let Some(fit) = &format.fit {
                 fit_image(scratch, fit)?;
             }

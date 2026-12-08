@@ -34,6 +34,11 @@ pub(crate) fn nest(map: &mut Map<String, Value>) {
             map.insert(format.to_owned(), Value::Object(options));
         }
     }
+    // Run Action: the Set and Action rows count only while the checkbox is ticked.
+    if map.remove("runAction") != Some(Value::Bool(true)) {
+        map.remove("action");
+        map.remove("set");
+    }
 }
 
 /// Whether the Image Processor on the source `source` waits for the open Free Transform: document sources read
@@ -53,6 +58,9 @@ pub(crate) fn waits_for_transform(app: &PhotocraftApp, source: Option<&str>) -> 
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     if waits_for_transform(app, result.fields.text("source")) {
         return Err(Label::from(tl!("Commit or cancel the transform first")));
+    }
+    if result.fields.bool("runAction") == Some(true) && result.fields.text("action").is_none_or(str::is_empty) {
+        return Err(Label::from(tl!("Choose an action to run.")));
     }
     if FORMATS.iter().any(|format| result.fields.bool(&format!("{format}/enabled")) == Some(true)) {
         Ok(())
