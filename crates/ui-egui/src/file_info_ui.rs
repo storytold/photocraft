@@ -75,6 +75,9 @@ const RAW_PIECE_LINES: usize = 64;
 const RAW_LINE_BYTES: usize = 2048;
 /// The indent of one element level in the Raw Data text.
 const RAW_INDENT: &str = "   ";
+/// The deepest nesting the Raw Data text indents; a deeper packet is shown as it is, so the
+/// indentation can't grow with the square of its size.
+const RAW_MAX_DEPTH: usize = 64;
 /// The Raw Data text view's height in points.
 const RAW_VIEW_HEIGHT: f32 = 440.0;
 /// A Raw Data line's height before its piece was laid out, in points.
@@ -114,7 +117,8 @@ fn indent_xml(xml: &str) -> Option<String> {
         if text_len > 0 {
             let (text, after) = rest.split_at(text_len);
             rest = after;
-            if !text.trim().is_empty() {
+            // Whitespace between tags is layout, but a value of only whitespace (`<a> </a>`) is kept.
+            if !text.trim().is_empty() || (open_line && after.starts_with("</")) {
                 if open.is_empty() {
                     return None;
                 }
@@ -181,6 +185,9 @@ fn indent_xml(xml: &str) -> Option<String> {
             })?;
             let (item, after) = rest.split_at(end + 1);
             rest = after;
+            if !start_tag_well_formed(item) {
+                return None;
+            }
             newline(&mut out, open.len());
             out.push_str(item);
             if item.ends_with("/>") {
@@ -191,11 +198,44 @@ fn indent_xml(xml: &str) -> Option<String> {
                     return None;
                 }
                 open.push(name);
+                if open.len() > RAW_MAX_DEPTH {
+                    return None;
+                }
                 open_line = true;
             }
         }
     }
     open.is_empty().then_some(out)
+}
+
+/// Whether the start tag `tag` (`<name …>` or `<name …/>`) is a name followed by
+/// whitespace-separated `name = "value"` attributes in either quote.
+fn start_tag_well_formed(tag: &str) -> bool {
+    let Some(body) = tag.strip_prefix('<').and_then(|body| body.strip_suffix('>')) else { return false };
+    let body = body.strip_suffix('/').unwrap_or(body);
+    let is_name = |c: char| !c.is_whitespace() && !matches!(c, '=' | '"' | '\'' | '<' | '>' | '/');
+    let name_end = body.find(|c: char| !is_name(c)).unwrap_or(body.len());
+    if name_end == 0 {
+        return false;
+    }
+    let mut rest = &body[name_end..];
+    loop {
+        let trimmed = rest.trim_start();
+        if trimmed.is_empty() {
+            return true;
+        }
+        if trimmed.len() == rest.len() {
+            return false;
+        }
+        let name_end = trimmed.find(|c: char| !is_name(c)).unwrap_or(trimmed.len());
+        if name_end == 0 {
+            return false;
+        }
+        let Some(value) = trimmed[name_end..].trim_start().strip_prefix('=').map(str::trim_start) else { return false };
+        let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else { return false };
+        let Some(close) = value[1..].find(quote) else { return false };
+        rest = &value[1 + close + 1..];
+    }
 }
 
 /// `text` in pieces of [`RAW_PIECE_LINES`] lines for lazy display, each line cut into runs of at
@@ -574,6 +614,14 @@ impl StackDialog for FileInfoDialog {
     }
 }
 
+fn same_packet(a: Option<&Arc<str>>, b: Option<&Arc<str>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// The held OK applies through the normal command path before the host closes the dialog.
 /// A refused command keeps the draft and captured document; a successful one runs only once.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
@@ -585,6 +633,14 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         .map(StackDialog::id);
     if let Some(id) = closed {
         app.framework.dialogs.cancel_by_id(ctx, id);
+    }
+    // OK edits the document's packet as it is then, so the Raw Data page follows a packet changed while open.
+    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(dialog_id(COMMAND))
+        && let Some(state) = app.session.documents().iter().find(|state| state.doc.id == dialog.document)
+        && !same_packet(dialog.xmp.as_ref(), state.doc.metadata.xmp.as_ref())
+    {
+        dialog.xmp = state.doc.metadata.xmp.clone();
+        *dialog.raw.borrow_mut() = None;
     }
     let owner = app
         .framework

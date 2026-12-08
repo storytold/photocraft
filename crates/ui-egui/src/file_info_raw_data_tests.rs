@@ -121,6 +121,9 @@ fn raw_data_text_is_the_xmpmeta_element_indented_without_the_xpacket_lines() {
     // An already indented packet comes out the same, and text, CDATA and quoted `>` keep their characters.
     assert_eq!(raw_data_text(&text.replace('\n', "\n \n")), expected);
     let kept = r#"<x:xmpmeta><a b="1 > 0"><p:History><![CDATA[ one < two ]]></p:History><c>x &amp; y</c><d/></a></x:xmpmeta>"#;
+    assert_eq!(raw_data_text(r#"<a><v xml:space="preserve"> </v></a>"#), "<a>\n   <v xml:space=\"preserve\"> </v>\n</a>", "a value of only whitespace is kept");
+    let deep = format!("{}{}", "<a>".repeat(20_000), "</a>".repeat(20_000));
+    assert_eq!(raw_data_text(&deep), deep, "nesting past the indent budget is shown as it is");
     assert_eq!(
         raw_data_text(kept),
         "<x:xmpmeta>\n   <a b=\"1 > 0\">\n      <p:History><![CDATA[ one < two ]]></p:History>\n      <c>x &amp; y</c>\n      <d/>\n   </a>\n</x:xmpmeta>"
@@ -136,6 +139,8 @@ fn a_malformed_packet_is_shown_as_it_is() {
         "<a>",
         "< >",
         "</a>",
+        "<a><b v=unquoted/></a>",
+        "<a b=\"1\"c=\"2\"/>",
         "text outside <a/>",
         "<a b=\"unterminated",
         "<!-- open",
@@ -217,6 +222,26 @@ fn the_raw_text_is_read_only_and_ok_writes_only_the_other_pages_edits() {
     assert_eq!(state.doc.metadata.xmp, expected.doc.metadata.xmp, "OK writes what the Basic edits write");
     assert_eq!(state.history.entries().len() - history, expected.history.entries().len() - twin_history, "no history step for the typing");
     assert_eq!(raw_data_text(state.doc.metadata.xmp.as_deref().unwrap()), shown, "the page showed what OK wrote");
+}
+
+#[test]
+fn the_page_follows_a_packet_changed_while_the_dialog_is_open() {
+    let mut h = harness(Some(PACKET));
+    open(&mut h);
+    show_raw_data(&mut h);
+    assert!(fields(&mut h)["rawData"].as_str().unwrap().contains("<xmp:Rating>3</xmp:Rating>"));
+    let changed = PACKET.replace("<xmp:Rating>3</xmp:Rating>", "<xmp:Rating>5</xmp:Rating>");
+    h.state_mut()
+        .session
+        .edit("Rating", |doc, _| {
+            doc.metadata.xmp = Some(changed.into());
+            Ok(())
+        })
+        .unwrap();
+    h.run_steps(3);
+    let raw = fields(&mut h)["rawData"].as_str().unwrap().to_owned();
+    assert!(raw.contains("<xmp:Rating>5</xmp:Rating>"), "{raw}");
+    assert_eq!(shown_pieces(&h).join("\n"), raw);
 }
 
 #[test]
