@@ -166,7 +166,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     let sampler = stops::sampler(app.session.tools.foreground, app.session.tools.background);
     bind_document(app.session.active().map(|s| s.doc.id));
     let mut selection = held_selection(layer.id, &value.stops);
-    let mut overlay = GradientOverlay::new("Gradient", Bind::given(value))
+    let mut overlay = GradientOverlay::new("Gradient", Bind::given(value.clone()))
         .style(style_of(*style))
         .midpoints(true)
         .rules(StopRules::new(StopRows::Split))
