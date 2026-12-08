@@ -257,8 +257,12 @@ fn a_drag_over_the_limit_shows_no_live_copy_and_still_commits() {
     let to = 16.0 + f64::from(step); // a whole tile, so the release shares the tiles too
     crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, m);
     crate::canvas::tool_event(&mut app, ToolEvent::Move { x: to, y: 16.0, pressure: 1.0 }, m);
-    assert!(super::display_doc(&mut app, 0).is_none(), "a layer over the limit isn't copied for the frame");
-    assert!(!super::showing(&app));
+    // A layer over the limit isn't copied for the frame: the canvas shows the document as it was, or, once the
+    // drag's snapshot has arrived from its thread (whenever that is), with the moving layer hidden under it.
+    match super::display_doc(&mut app, 0) {
+        Some((shown, _)) => assert!(!shown.layer(id).unwrap().visible, "a layer over the limit isn't copied for the frame"),
+        None => assert!(!super::showing(&app)),
+    }
     crate::canvas::tool_event(&mut app, ToolEvent::Up { x: to, y: 16.0 }, m);
     let d = &app.session.active().unwrap().doc;
     assert!(d.layer(id).and_then(|l| l.surface()).is_some_and(|s| s.pixel(to as i32, 16)[3] > 0.5), "the release moved the layer");
