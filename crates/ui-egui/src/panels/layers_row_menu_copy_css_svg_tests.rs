@@ -8,7 +8,7 @@ use photocraft_doc::LayerId;
 use photocraft_engine::layer_css_cmds::ID as COPY_CSS;
 use serde_json::json;
 
-use super::{PhotoLayers, RENAME, row_menu};
+use super::{PhotoLayers, row_menu};
 use crate::PhotocraftApp;
 use crate::panels::layers_events::apply_layers_events;
 
