@@ -370,6 +370,9 @@ struct Preflight<'a, 'x> {
     rotate_view_stand_in: bool,
     /// Perspective Crop with nothing pending gives a primary ⌘ press to Move; with ⌥ as well it still draws its box.
     perspective_stand_in: bool,
+    /// The Ruler, Color Sampler, Count and Note tools give a primary ⌘ press to Move, as the painting tools do, so ⌘
+    /// shows Move's cursor over them too (#13457); with ⌥ as well they keep their own press.
+    analysis_stand_in: bool,
     /// The selected tool's own family tool takes the press: no dialog pick, open Free Transform or symmetry session
     /// stands in for it, so a press is a stroke attempt of the selected tool.
     own_tool: bool,
@@ -478,6 +481,9 @@ impl CanvasTool for Preflight<'_, '_> {
             return false;
         }
         if self.perspective_stand_in && button == PointerButton::Primary && mods.cmd && !mods.alt {
+            return false;
+        }
+        if self.analysis_stand_in && button == PointerButton::Primary && mods.cmd && !mods.alt {
             return false;
         }
         self.inner.takes(button, mods)
@@ -721,6 +727,7 @@ fn with_rig<R>(
         let alt_stand_in = alt_t.is_some();
         let rotate_view_stand_in = rotate_view && command_t.is_some();
         let perspective_stand_in = perspective_idle && command_t.is_some();
+        let analysis_stand_in = fam == Family::Analysis && command_t.is_some();
         let mut pre = Preflight {
             scope: &scope,
             inner: selected,
@@ -731,6 +738,7 @@ fn with_rig<R>(
             alt_stand_in,
             rotate_view_stand_in,
             perspective_stand_in,
+            analysis_stand_in,
             own_tool: !dialog_picked && !transform_picked && !symmetry_picked,
         };
         let mut tool_host = ToolHost::new().momentary(momentary);
