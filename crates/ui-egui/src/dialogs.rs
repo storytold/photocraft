@@ -589,6 +589,8 @@ pub(crate) fn prompts_take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// The families that take their own results (one `take(app, ctx)` each), in order.
 pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
+    // First: a system colour dialog's answer confirms or cancels its picker, which the takers below then take.
+    system_color_picker::pump,
     alerts::take,
     crate::file_open::take_open_alerts,
     discard_ui::take,
@@ -662,6 +664,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::prefs_ui::feed(app);
     raw_options_ui::poll(app);
     alerts::feed_restored_warning(app, ui.ctx());
+    find_replace_ui::show(app, ui.ctx());
     app.framework.dialogs.run(ui);
     take_results(app, &ui.ctx().clone());
 }
@@ -956,6 +959,7 @@ pub mod filter_dialog;
 pub(super) mod filter_preview_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod filter_preview_worker;
+pub(crate) mod find_replace_ui;
 pub(crate) mod format_prompts;
 pub mod gallery_ui;
 pub(crate) mod guide_edit;
@@ -1007,9 +1011,12 @@ pub mod snapshot_dialog;
 pub(crate) mod solid_fill_ui;
 pub mod stack_dialog;
 pub mod stroke_ui;
+pub(crate) mod system_color_picker;
 pub mod targa_options_ui;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_field_right_click_menu_tests;
 pub mod tiff_options_ui;
 #[cfg(test)]
 mod vector_mask_trash_skip_tests;
