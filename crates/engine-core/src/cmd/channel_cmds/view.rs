@@ -1,5 +1,5 @@
 use super::planes::color_count;
-use super::{ColorMode, DocState, Document, Serialize};
+use super::{ColorMode, DocState, Document, Serialize, Session};
 
 // ---------------------------------------------------------------------------------------------
 // View state
@@ -33,11 +33,20 @@ pub struct ChannelView {
     /// Visible alpha channels (missing entries are hidden).
     pub alpha_visible: Vec<bool>,
     pub quick_mask_hidden: bool,
+    /// The ink channel targeted when a Multichannel document entered Quick Mask, targeted
+    /// again on exit (#19853).
+    #[serde(skip)]
+    pub before_quick_mask: Option<ChannelTarget>,
     /// ⌥-click view of the active layer's mask (#196); see [`crate::mask_view_cmds`].
     pub layer_mask: Option<crate::mask_view_cmds::LayerMaskView>,
 }
 
 impl ChannelView {
+    /// Regular alpha channels share the layer-mask swatches; spot channels keep the pixel pair.
+    pub fn targets_alpha_swatches(&self, doc: &Document) -> bool {
+        matches!(self.target, ChannelTarget::Alpha(i) if doc.channels.get(i).is_some_and(|channel| channel.spot.is_none()))
+    }
+
     pub fn color_selection(&self, count: usize) -> Option<crate::color_channels::ColorChannels> {
         crate::color_channels::from_view(self, count)
     }
@@ -93,6 +102,9 @@ pub(crate) fn fix_view(st: &mut DocState) {
         v.alpha_visible.truncate(n);
         v.color_hidden.truncate(colors);
         v.selected_colors.retain(|k| *k < colors);
+        if !quick {
+            v.before_quick_mask = None;
+        }
         match v.target {
             ChannelTarget::Alpha(i) if i >= n => v.target = ChannelTarget::Composite,
             ChannelTarget::Color(k) if k >= colors || colors < 2 => v.target = ChannelTarget::Composite,
@@ -136,12 +148,19 @@ pub(super) fn touch(st: &mut DocState) {
 // ---------------------------------------------------------------------------------------------
 // Channel names and formats
 
+/// The mode used to label channel rows. Indexed documents expose one palette index
+/// channel even though their editable pixel surfaces are stored as RGB.
+pub fn display_mode(doc: &Document) -> ColorMode {
+    if doc.mode == ColorMode::Indexed { ColorMode::Indexed } else { doc.pixel_format().mode }
+}
+
 /// Colour channel names of a document mode (the rows under the composite).
 pub fn color_names(mode: ColorMode) -> &'static [&'static str] {
     match mode {
         ColorMode::Cmyk => &["Cyan", "Magenta", "Yellow", "Black"],
         ColorMode::Lab => &["Lightness", "a", "b"],
         ColorMode::Grayscale => &["Gray"],
+        ColorMode::Indexed => &["Index"],
         _ => &["Red", "Green", "Blue"],
     }
 }
@@ -152,6 +171,60 @@ pub fn composite_name(mode: ColorMode) -> &'static str {
         ColorMode::Cmyk => "CMYK",
         ColorMode::Lab => "Lab",
         ColorMode::Grayscale => "Gray",
+        ColorMode::Indexed => "Index",
         _ => "RGB",
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Undo of a step that targets the channel it creates
+
+/// Before New Channel or Calculations (Result: New Channel), which target the channel they make:
+/// the history state the step starts from and the channel view then.
+pub(crate) fn view_before_step(s: &Session) -> Option<(u64, ChannelView)> {
+    let st = s.active()?;
+    Some((st.history.row_id(st.history.past_len())?, st.channel_view.clone()))
+}
+
+/// After that step: undoing it (leaving the state it made for the one it started from) brings
+/// `before`'s view back (#14683). Kept for the step, so undo after redo brings it back again. The
+/// views of steps history no longer holds are dropped. Redo leaves the view alone; for a step that
+/// has set its final view by now, use [`keep_view_for_undo_and_redo`].
+pub(crate) fn keep_view_for_undo(s: &mut Session, before: Option<(u64, ChannelView)>) {
+    keep_view(s, before, false);
+}
+
+/// Like [`keep_view_for_undo`], and redoing the step brings back the view it left: call this once
+/// the step has set its target and eyes.
+pub(crate) fn keep_view_for_undo_and_redo(s: &mut Session, before: Option<(u64, ChannelView)>) {
+    keep_view(s, before, true);
+}
+
+fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: bool) {
+    let (Some(st), Some((from, view))) = (s.active_mut(), before) else { return };
+    let Some(to) = st.history.row_id(st.history.past_len()) else { return };
+    let history = &st.history;
+    st.undo_channel_views.retain(|(kept_from, kept_to, ..)| *kept_to != to && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
+    let after = redo.then(|| st.channel_view.clone());
+    st.undo_channel_views.push((from, to, view, after));
+}
+
+/// Undo just left the state `left` for the current one: when that undid a step with a kept view,
+/// target and show the channels it did.
+pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
+    let Some(left) = left else { return };
+    let Some(id) = st.history.row_id(st.history.past_len()) else { return };
+    let Some((_, _, view, _)) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == id && *to == left) else { return };
+    st.channel_view = view.clone();
+    fix_view(st);
+}
+
+/// Redo just left the state `left` for the current one: when that redid a step that kept the view it
+/// left, bring that view back, so its channel indices match the redone channels.
+pub(crate) fn restore_view_after_redo(st: &mut DocState, left: Option<u64>) {
+    let Some(left) = left else { return };
+    let Some(id) = st.history.row_id(st.history.past_len()) else { return };
+    let Some((_, _, _, Some(view))) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == left && *to == id) else { return };
+    st.channel_view = view.clone();
+    fix_view(st);
 }
