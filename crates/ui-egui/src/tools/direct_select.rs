@@ -271,8 +271,20 @@ fn component_selection_matches(app: &PhotocraftApp, ds: &DirectSelection) -> boo
     matches
 }
 
+fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
+    let index = app.ui.direct_selection.escape_hidden?;
+    let path = app.session.active()?.doc.paths.get(index)?;
+    (app.ui.selected_path.as_deref() == Some(path.name.as_str())).then_some(index)
+}
+
+/// Drop the first Escape's hidden handles once its saved path is no longer targeted.
+pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
+    app.ui.direct_selection.escape_hidden = escape_hidden_path(app);
+}
+
 /// Clear stale anchors and gestures. True when a gesture was running and is cancelled with them.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) -> bool {
+    clear_stale_escape(app);
     let ds = &app.ui.direct_selection;
     // A running gesture is held to the owner it began on, a selection to its own: a marquee begun with nothing
     // selected has a gesture and no selection yet.
@@ -327,9 +339,7 @@ pub(crate) fn selection(app: &PhotocraftApp, bezier: BezierTool) -> PathSelectio
     let ds = &app.ui.direct_selection;
     // Delete Anchor Point's first Esc hides the targeted path's handles while keeping its outline.
     if bezier == BezierTool::DeleteAnchor
-        && let Some(index) = ds.escape_hidden
-        && let Some(path) = app.session.active().and_then(|st| st.doc.paths.get(index))
-        && app.ui.selected_path.as_deref() == Some(path.name.as_str())
+        && let Some(index) = escape_hidden_path(app)
     {
         return PathSelection::new(Some(PathRef::Saved(index).key()), Vec::new(), None).shown(Some(Vec::new()));
     }

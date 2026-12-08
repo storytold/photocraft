@@ -234,13 +234,13 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
     let Some(st) = app.session.active() else { return };
     let (doc, active) = (st.doc.clone(), st.active_layer);
     match event {
-        PathsEvent::Select(None) => app.ui.selected_path = None,
-        PathsEvent::Select(Some(key)) => {
+        PathsEvent::Select(key) => {
             // Selecting the Work Path ends the hide from Make Selection (#6079).
-            if key == PathRef::Work {
+            if key == Some(PathRef::Work) {
                 app.ui.hidden_work_path = None;
             }
-            app.ui.selected_path = name_of(&doc, &key);
+            app.ui.selected_path = key.and_then(|key| name_of(&doc, &key));
+            crate::direct_select::clear_stale_escape(app);
         }
         PathsEvent::LoadSelection { key, operation, .. } => {
             let Some(name) = name_of(&doc, &key) else { return };

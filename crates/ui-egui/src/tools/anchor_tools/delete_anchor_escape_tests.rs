@@ -202,6 +202,48 @@ fn an_escape_during_a_direct_selection_drag_keeps_the_anchors() {
 }
 
 #[test]
+fn returning_to_a_paths_panel_target_does_not_restore_its_first_escape() {
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = app_on(cc.egui_ctx.clone());
+        let line = json!({"subpaths": [{"knots": [[600, 100], [700, 100]]}]});
+        app.run("path.set", json!({"name": "Path 2", "path": line})).unwrap();
+        crate::panel_docking::show_panel(&mut app, "paths", Some(true)).unwrap();
+        app
+    });
+    h.run_steps(8);
+    let n = steps(h.state());
+    let select_path = |h: &mut Harness<'_, Box<PhotocraftApp>>, name: &str| {
+        let pos = h.get_by_role_and_label(egui::accesskit::Role::ListItem, name).rect().left_center() + vec2(60.0, 0.0);
+        h.event(egui::Event::PointerMoved(pos));
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.step();
+        }
+        assert_eq!(h.state().ui.selected_path.as_deref(), Some(name));
+    };
+    let hidden = |h: &Harness<'_, Box<PhotocraftApp>>| selection(h.state(), BezierTool::DeleteAnchor).shown;
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(hidden(&h), Some(Vec::new()), "the first Esc hides Path 1's handles");
+
+    select_path(&mut h, "Path 2");
+    assert_eq!(hidden(&h), None, "Path 2's handles are visible");
+    select_path(&mut h, "Path 1");
+    assert_eq!(hidden(&h), None, "returning to Path 1 shows its handles again");
+
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.selected_path.as_deref(), Some("Path 1"), "the fresh first Esc keeps the path targeted");
+    assert_eq!(hidden(&h), Some(Vec::new()), "the fresh first Esc hides its handles");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.selected_path, None, "the true second Esc deselects the path");
+    assert_eq!(steps(h.state()), n, "switching paths and pressing Esc adds no History step");
+}
+
+#[test]
 fn a_newly_targeted_path_starts_at_the_first_escape_again() {
     let mut app = app();
     let line = json!({"subpaths": [{"knots": [[600, 100], [700, 100]]}]});
