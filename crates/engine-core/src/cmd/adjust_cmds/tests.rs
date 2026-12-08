@@ -82,6 +82,27 @@ fn destructive_adjustments_all_depths_and_modes_one_undo_step() {
 }
 
 #[test]
+fn shadows_highlights_rejects_unknown_keys_before_editing_pixels() {
+    let mut s = session(8, "rgb");
+    let adjusted_layer = s.active().unwrap().active_layer.unwrap();
+    let other_layer = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let pixel = |s: &Session| doc(s).layer(adjusted_layer).unwrap().surface().unwrap().rgba(3, 3);
+    let before = pixel(&s);
+
+    let id = "image.adjustments.shadowsHighlights";
+    let error = s.execute(id, json!({"layer": adjusted_layer.0, "shadowAmuont": 100})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `shadowAmuont`"), "{error}");
+    assert_eq!(pixel(&s), before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+
+    s.execute(id, json!({"layer": adjusted_layer.0, "shadowAmount": 100, "blackClip": 0, "whiteClip": 0})).unwrap();
+    assert!(changed(before, pixel(&s)) > 1e-3);
+    assert_eq!(s.active().unwrap().active_layer.unwrap().0, other_layer);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+}
+
+#[test]
 fn destructive_adjustments_respect_selection() {
     let mut s = session(8, "rgb");
     s.execute("select.all", json!({})).ok();
@@ -536,7 +557,14 @@ fn adjustment_smart_filters_take_a_selection_as_their_mask() {
     let mut s = smart_session();
     let original = flatten(&s);
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 24, "height": 32})).unwrap();
-    s.execute("image.adjustments.shadowsHighlights", json!({"shadowAmount": 100, "blackClip": 0, "whiteClip": 0})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let id = "image.adjustments.shadowsHighlights";
+    let error = s.execute(id, json!({"shadowAmuont": 100})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `shadowAmuont`"), "{error}");
+    assert!(smart_filters_of(&s).is_empty());
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+
+    s.execute(id, json!({"shadowAmount": 100, "blackClip": 0, "whiteClip": 0})).unwrap();
     let d = s.active().unwrap();
     let LayerContent::Smart(sm) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content else { panic!("not smart") };
     assert_eq!(sm.smart_filters.len(), 1);
