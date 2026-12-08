@@ -117,7 +117,7 @@ impl PhotocraftApp {
 
     /// Tries the clipboard's SVG first (richer: Path and Shape read it too), then its PDF
     /// (Pixels and Smart Object only). `Ok(true)` when either imported a fresh vector source.
-    pub(super) fn import_os_vector_clipboard(&mut self) -> Result<bool, String> {
+    pub(crate) fn import_os_vector_clipboard(&mut self) -> Result<bool, String> {
         match self.import_os_svg_clipboard() {
             Ok(true) => Ok(true),
             Ok(false) => self.import_os_pdf_clipboard(),

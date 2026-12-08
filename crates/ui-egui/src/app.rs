@@ -167,6 +167,7 @@ impl PhotocraftApp {
             clip_unmirrored: true,
             clip_external: false,
             clip_read_for_paste: false,
+            paste_as_snapshot: None,
             smart_svg: Default::default(),
             transform_preview: None,
             transform_area: None,

@@ -126,6 +126,59 @@ fn plain_paste_with_a_vector_source_offers_paste_as_instead_of_flattening() {
     assert!(matches!(&state.doc.layer(state.active_layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Raster(_)));
 }
 
+/// Confirming the Paste As prompt pastes the source it showed, even if another application put a
+/// different one on the OS clipboard while the prompt was still open (#4410 review): the dialog
+/// only carries `as`, and the explicit paste it confirms into would otherwise re-read the OS
+/// clipboard at confirm time, not at the moment the prompt opened.
+#[test]
+fn paste_as_prompt_keeps_its_own_source_if_the_clipboard_changes_while_open() {
+    const OTHER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><rect width="8" height="6" fill="#2040ff"/></svg>"##;
+    let source = Arc::new(Mutex::new(CLIP_SVG.as_bytes().to_vec()));
+    let read = source.clone();
+    let services = Services {
+        clipboard_get_svg: Some(Box::new(move || Ok(Some(read.lock().unwrap().clone())))),
+        clipboard_get_image: Some(Box::new(|| Ok(Some((8, 6, vec![0u8; 8 * 6 * 4]))))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 24, "height": 20})).unwrap();
+    app.run("edit.paste", json!({})).unwrap();
+    assert_eq!(app.ui.dialogs.len(), 1);
+    // Another app copies something else before the dialog is answered.
+    *source.lock().unwrap() = OTHER_SVG.as_bytes().to_vec();
+    let id = app.ui.dialogs[0].id;
+    crate::dialogs::confirm(&mut app, id).unwrap();
+    let pasted = app.session.clipboard.as_ref().unwrap().svg.clone().unwrap();
+    assert_eq!(pasted.as_slice(), CLIP_SVG.as_bytes(), "pastes what the prompt showed, not the clipboard's new contents");
+    assert!(app.paste_as_snapshot.is_none(), "the snapshot is consumed, not left to leak into a later paste");
+}
+
+/// The keyboard/menu ⌘V route (`menus::invoke`'s own "edit.paste" case, which reads the OS
+/// clipboard and marks the read done before calling into `app.run`) must also reach the prompt
+/// for a vector source, not just a direct `app.run("edit.paste", ...)` call (#4410 review:
+/// `clip_read_for_paste` made this path skip the dialog and flatten straight to pixels).
+#[test]
+fn keyboard_paste_with_a_vector_source_also_offers_paste_as() {
+    let services = Services {
+        clipboard_get_svg: Some(Box::new(|| Ok(Some(CLIP_SVG.as_bytes().to_vec())))),
+        clipboard_get_image: Some(Box::new(|| Ok(Some((8, 6, vec![0u8; 8 * 6 * 4]))))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 24, "height": 20})).unwrap();
+    app.sync_views();
+    let layers = app.session.active().unwrap().doc.layers.len();
+    let r = crate::menus::invoke(&mut app, &egui::Context::default(), "edit.paste", json!({})).unwrap();
+    assert_eq!(r["confirmationPending"], json!(true), "the keyboard/menu route asks too, not just a direct engine call");
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "nothing pasted until the dialog is answered");
+    assert_eq!(app.ui.dialogs.len(), 1);
+    let id = app.ui.dialogs[0].id;
+    crate::dialogs::confirm(&mut app, id).unwrap();
+    let state = app.session.active().unwrap();
+    assert_eq!(state.doc.layers.len(), layers + 1);
+    assert!(matches!(&state.doc.layer(state.active_layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Smart(_)));
+}
+
 /// A raster-only clipboard pastes immediately, exactly as before (unaffected by the new dialog).
 /// Automation states its own mode through `edit.paste`'s own `as` param and never sees the dialog,
 /// even with a vector source: an implicit mode keeps the ordinary route, as it always did.

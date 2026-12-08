@@ -126,11 +126,19 @@ impl PhotocraftApp {
                 None
             };
             if let Some(mode) = paste_as {
-                // Pixels can come from the bitmap when neither vector source can be read; vectors can't.
-                let (imported, vector_error) = match self.import_os_vector_clipboard() {
-                    Ok(imported) => (imported, None),
-                    Err(error) if mode == "pixels" => (false, Some(error)),
-                    Err(error) => return Err(error),
+                // Confirming the Paste As prompt pastes the source it snapshotted when it opened,
+                // not a fresh OS clipboard read: another application may have changed the
+                // clipboard while the prompt was open (#4410 review).
+                let (imported, vector_error) = if let Some(snapshot) = self.paste_as_snapshot.take() {
+                    self.session.clipboard = Some(snapshot);
+                    (true, None)
+                } else {
+                    // Pixels can come from the bitmap when neither vector source can be read; vectors can't.
+                    match self.import_os_vector_clipboard() {
+                        Ok(imported) => (imported, None),
+                        Err(error) if mode == "pixels" => (false, Some(error)),
+                        Err(error) => return Err(error),
+                    }
                 };
                 if mode == "pixels"
                     && !imported

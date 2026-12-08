@@ -33,6 +33,9 @@ pub fn offer(app: &mut PhotocraftApp) -> Option<Result<Value, String>> {
     if app.ui.dialogs.iter().any(|d| owns(&d.fields)) {
         return Some(Ok(json!({"confirmationPending": true})));
     }
+    // Snapshot the source now: confirming the dialog pastes this, not whatever the OS clipboard
+    // holds by then (it may have changed while the prompt was open).
+    app.paste_as_snapshot = app.session.clipboard.clone();
     // `params_of` (`filter_dialog.rs`) sends every field not prefixed `__` as the command's own
     // params, flat: `as` is `edit.paste`'s own param, not a nested one.
     let fields = json!({MARK: true, PDF_ONLY: pdf_only, "__label": "Paste", "__command": "edit.paste", "as": "smartObject"});

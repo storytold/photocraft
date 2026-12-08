@@ -658,6 +658,11 @@ pub struct PhotocraftApp {
     /// The OS clipboard was already read for the paste in flight (Edit › Paste positions it first),
     /// so `run` doesn't read it a second time.
     pub(crate) clip_read_for_paste: bool,
+    /// The clipboard source the Paste As prompt is showing, taken when it opens: confirming it
+    /// pastes this snapshot instead of reading the OS clipboard again, so another application
+    /// changing the clipboard while the prompt is open can't switch what gets pasted (#4410
+    /// review). `None` outside a pending prompt.
+    pub(crate) paste_as_snapshot: Option<photocraft_engine::edit_cmds::Clip>,
     pub(crate) smart_svg: smart_svg_ui::State,
     /// Pointer position over the canvas (document px), for the Info panel and status bar.
     pub(crate) hover_doc: Option<[f64; 2]>,

@@ -1989,3 +1989,17 @@ fn paste_into_a_position_locked_artboards_own_mask_keeps_the_place_on_the_board(
     assert_eq!(r["offset"], json!([190, 10]), "moved by B's origin minus A's");
     assert!((mask_at(&s, b, 205, 25) - lum).abs() < 2.0 / 255.0, "the same spot on B");
 }
+
+/// Paste As Smart Object (#4410 review): `validate` resolves and returns the requested `center`,
+/// which must reach the placed layer, not just the default canvas centre.
+#[test]
+fn paste_as_smart_object_honors_the_requested_center() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
+    s.clipboard = Some(Clip::from_svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#).unwrap());
+    let r = s.execute("edit.paste", json!({"as": "smartObject", "center": [170.0, 20.0]})).unwrap();
+    assert_eq!(r["as"], json!("smartObject"));
+    let bounds = r["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>();
+    let (cx, cy) = ((bounds[0] + bounds[2]) / 2.0, (bounds[1] + bounds[3]) / 2.0);
+    assert!((cx - 170.0).abs() < 1.0 && (cy - 20.0).abs() < 1.0, "centred at the requested point, not the canvas centre: {bounds:?}");
+}

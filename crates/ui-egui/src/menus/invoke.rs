@@ -547,9 +547,15 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         }
         "edit.paste" if params.as_object().is_none_or(|o| o.is_empty()) => {
             // Photoshop: paste in place when the copied area is visible, else centred in the view;
-            // images from other apps are always centred.
-            app.import_os_clipboard()?;
-            app.clip_read_for_paste = true;
+            // images from other apps are always centred. A vector source (an SVG or PDF app's
+            // clipboard) is read first, so this keyboard/menu Paste also reaches the Paste As
+            // prompt (#4410 review) below instead of always flattening it to pixels; only a
+            // raster-only clipboard marks the read as done, so the ordinary Paste below stays
+            // immediate.
+            if !app.import_os_vector_clipboard().unwrap_or(false) {
+                app.import_os_clipboard()?;
+                app.clip_read_for_paste = true;
+            }
             let external = app.clip_external;
             let visible = !external
                 && app.session.active_index().zip(app.session.clipboard.as_ref()).is_some_and(|(i, clip)| {

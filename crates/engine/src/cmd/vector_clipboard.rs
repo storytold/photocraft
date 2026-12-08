@@ -233,7 +233,7 @@ pub(super) fn paste(s: &mut Session, p: &Value, mode: Mode) -> Result<Value> {
             (None, None) => return Err(bad("this Paste mode requires original vector clipboard source")),
         };
         layer_target(s)?;
-        let mut result = crate::file_cmds::place_bytes(s, name, (*bytes).clone(), None, &json!({"smartObject": true}))?;
+        let mut result = crate::file_cmds::place_bytes(s, name, (*bytes).clone(), None, &json!({"smartObject": true, "center": center}))?;
         result["as"] = json!("smartObject");
         return Ok(result);
     }
