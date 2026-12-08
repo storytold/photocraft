@@ -15,13 +15,13 @@ fn seed(s: &Session, layer: LayerId) -> i64 {
 #[test]
 fn grain_seed_is_stable_from_the_first_preview_and_survives_reset() {
     let mut s = session(8, "rgb");
-    let layer = grain(&mut s, json!({}));
+    let menu_layer = grain(&mut s, json!({}));
+    assert_eq!(seed(&s, menu_layer), 0);
+    let layer = grain(&mut s, json!({"amount": 0}));
     assert_eq!(seed(&s, layer), 0);
     s.execute("layer.setAdjustment", json!({"layer": layer.0, "size": 55})).unwrap();
     assert_eq!(seed(&s, layer), 0);
 
-    // The open foundation PR still starts at 25. Activate from zero as the Properties controls require.
-    s.execute("layer.setAdjustment", json!({"layer": layer.0, "amount": 0})).unwrap();
     let base = adjustment_of(&s, layer);
     let params = adjust_params::to_params(&base);
     assert_eq!(adjust_params::from_params("grain", &params, None, ColorMode::Rgb).unwrap(), base);
@@ -97,4 +97,32 @@ fn different_grain_seeds_change_the_pattern_with_comparable_spread() {
 
     s.execute("layer.setAdjustment", json!({"layer": layer.0, "seed": i32::MIN})).unwrap();
     assert_eq!(photocraft_compose::flatten(doc(&s)).px, first);
+}
+
+#[test]
+fn reactivating_a_legacy_grain_layer_reuses_its_original_pattern() {
+    let mut s = session(16, "rgb");
+    paint(&mut s, |_, _| [0.5, 0.5, 0.5, 1.0]);
+    let layer = s
+        .edit("Legacy Grain fixture", |document, active| {
+            let legacy = photocraft_doc::Layer::new(
+                "Legacy Grain",
+                photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Grain {
+                    amount: 50.0,
+                    size: 25.0,
+                    roughness: 50.0,
+                    monochrome: true,
+                    seed: None,
+                }),
+            );
+            let id = legacy.id;
+            document.layers.push(legacy);
+            *active = Some(id);
+            Ok(id)
+        })
+        .unwrap();
+    let original = photocraft_compose::flatten(doc(&s)).px.clone();
+    s.execute("layer.setAdjustment", json!({"layer": layer.0, "amount": 0})).unwrap();
+    s.execute("layer.setAdjustment", json!({"layer": layer.0, "amount": 50})).unwrap();
+    assert_eq!(photocraft_compose::flatten(doc(&s)).px, original);
 }

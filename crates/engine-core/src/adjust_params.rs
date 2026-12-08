@@ -93,8 +93,8 @@ pub fn supply_gradient_map_source(params: &mut Value, source: impl FnOnce() -> V
 /// The Properties reset keeps a Grain layer's seed, including an explicitly set zero.
 pub(crate) fn defaults_for_layer(kind: &str, base: &Adjustment, mode: ColorMode) -> Result<Adjustment> {
     let mut defaults = default_for(kind, mode)?;
-    if let (Adjustment::Grain { seed: original, .. }, Adjustment::Grain { seed, .. }) = (base, &mut defaults) {
-        *seed = *original;
+    if let (Adjustment::Grain { amount, seed: original, .. }, Adjustment::Grain { seed, .. }) = (base, &mut defaults) {
+        *seed = original.or((*amount > 0.0).then_some(0));
     }
     Ok(defaults)
 }
@@ -117,11 +117,13 @@ pub(crate) fn assign_grain_seed(adjustment: &mut Adjustment, layer: LayerId) {
 /// Apply Properties params over the current layer for both live previews and the final edit.
 pub fn layer_from_params(kind: &str, p: &Value, base: &Adjustment, mode: ColorMode, layer: LayerId) -> Result<Adjustment> {
     let mut next = from_params(kind, p, Some(base), mode)?;
-    if let (Adjustment::Grain { amount: before, .. }, Adjustment::Grain { amount: after, .. }) = (base, &next)
-        && *before <= 0.0
-        && *after > 0.0
-    {
-        assign_grain_seed(&mut next, layer);
+    if let (Adjustment::Grain { amount: before, .. }, Adjustment::Grain { amount: after, seed, .. }) = (base, &mut next) {
+        if *before <= 0.0 && *after > 0.0 {
+            assign_grain_seed(&mut next, layer);
+        } else if *before > 0.0 && *after <= 0.0 && seed.is_none() {
+            // A file saved before seeds were stored was already rendering with seed zero.
+            *seed = Some(0);
+        }
     }
     Ok(next)
 }
