@@ -34,7 +34,9 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     }
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();
     panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
-    app_harness(app)
+    let mut h = app_harness(app);
+    super::info_tool_hint_tests::grow_info_group(&mut h);
+    h
 }
 
 fn hold(h: &mut Harness<'static, Box<PhotocraftApp>>, mods: Modifiers) -> Vec<&'static str> {
