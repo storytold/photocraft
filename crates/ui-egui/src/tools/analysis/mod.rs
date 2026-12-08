@@ -121,6 +121,7 @@ impl Default for AnalysisUi {
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
 pub(crate) const SET_SCALE: &str = "image.analysis.setMeasurementScale";
 pub(crate) const DEFAULT_SCALE: &str = "image.analysis.setMeasurementScale.default";
+const RECORD: &str = "image.analysis.recordMeasurements";
 
 /// Menu ids implemented by this module rather than engine command specs.
 pub fn handles(id: &str) -> bool {
@@ -133,6 +134,11 @@ pub(crate) fn enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // These menu items choose a tool; their engine counterparts read or edit a document.
         "image.analysis.rulerTool" | "image.analysis.countTool" => Some(true),
         "image.analysis.selectDataPoints" => Some(app.session.active().is_some()),
+        // With the Rectangular Marquee active it measures the selection and nothing else: greyed without one (#16542).
+        RECORD => {
+            let doc = &app.session.active()?.doc;
+            (app.ui.tool == Tool::RectMarquee && doc.selection.is_none()).then_some(false)
+        }
         DEFAULT_SCALE => Some(app.session.is_enabled(SET_SCALE)),
         _ if handles(id) => Some(true),
         _ => None,
@@ -205,9 +211,14 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         }
         "image.analysis.recordMeasurements" => {
             // The current tool picks the source, as in Photoshop.
+            if enabled(app, id) == Some(false) {
+                return Some(Err(tl!("There is no selection to measure.").to_string()));
+            }
             let source = match app.ui.tool {
                 Tool::Ruler => "ruler",
                 Tool::Count => "count",
+                // A retained ruler line or Count markers are not what the Marquee measures (#16542).
+                Tool::RectMarquee => "selection",
                 _ => "auto",
             };
             let r = app.run(id, json!({"source": source}));
@@ -332,6 +343,8 @@ pub(super) fn status_on_err(app: &mut PhotocraftApp, r: Result<Value, String>) {
     }
 }
 
+#[cfg(test)]
+mod record_marquee_source_tests;
 #[cfg(test)]
 #[path = "record_no_data_points_alert_tests.rs"]
 mod record_no_data_points_alert_tests;
