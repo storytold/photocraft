@@ -5,7 +5,7 @@ order: 27
 verified: 0.24.3
 ---
 
-Open the **Channels** panel, click the affected channel, choose **Image** ▸ **Adjustments** ▸ **Invert**, then save the file. The channel loads your original selection again.
+Deselect, click the affected channel in the **Channels** panel, choose **Image** ▸ **Adjustments** ▸ **Invert**, then save the file. The channel loads your original selection again. For a TIFF, follow the saving step below so you keep its transparency.
 
 ## Symptoms
 
@@ -16,11 +16,14 @@ Open the **Channels** panel, click the affected channel, choose **Image** ▸ **
 ## Fix
 
 1. Open the file.
-2. In the **Channels** panel, click the affected alpha channel.
-3. Choose **Image** ▸ **Adjustments** ▸ **Invert**.
-4. Choose **File** ▸ **Save**.
+2. Choose **Select** ▸ **Deselect**. If something is still selected, **Invert** only changes that part of the channel. The command is greyed out when nothing is selected.
+3. In the **Channels** panel, click the affected alpha channel.
+4. Choose **Image** ▸ **Adjustments** ▸ **Invert**.
+5. Save the file:
+   - PSD: choose **File** ▸ **Save**.
+   - TIFF: choose **File** ▸ **Save As…** and give the copy a new name. In **TIFF Options**, turn on **Save Transparency** if it is offered. It starts off for a file with alpha channels, and saving with it off fills transparent areas with white.
 
-Do this once for each affected channel. Inverting a second time brings the problem back.
+Do steps 3 and 4 once for each affected channel before you save. Inverting a channel a second time brings the problem back.
 
 Changing the channel from **Selected Areas** to **Masked Areas** does not fix it: PhotoCraft inverts the channel at the same time, so it loads the same selection as before.
 
