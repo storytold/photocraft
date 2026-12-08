@@ -35,21 +35,16 @@ pub(crate) fn request_new_gradient_preset(ctx: &egui::Context) {
 
 /// Queue the shared New Preset name dialog for a picker that creates its item through the
 /// generic browser action pipeline.
-pub(crate) fn request_new_preset(ctx: &egui::Context, panel: &str, asset: &str) {
+pub(crate) fn request_new_preset(ctx: &egui::Context, panel: &str) {
     let request_id = egui::Id::new((NEW_PRESET, panel));
     ctx.data_mut(|data| {
         data.insert_temp(request_id, true);
-        data.insert_temp(request_id.with("asset"), asset.to_owned());
         data.insert_temp(
             request_id.with("name"),
-            match panel {
-                "styles" => "Style",
-                "shapes" => "Shape",
-                "swatches" => "Swatch",
-                "toolPresets" => "Tool Preset",
-                _ => "Custom",
-            }
-            .to_owned(),
+            crate::pickers::browser::labels::PickerAsset::from_panel(panel)
+                .map(crate::pickers::browser::labels::PickerAsset::display_singular)
+                .unwrap_or("Custom")
+                .to_owned(),
         );
         if panel == "styles" {
             data.insert_temp(request_id.with("include-effects"), true);
@@ -69,7 +64,7 @@ pub(crate) fn show_new_style_dialog(ui: &mut egui::Ui, app: &mut crate::Photocra
     if actions.iter().any(|action| matches!(action, BrowserAction::New)) {
         actions.retain(|action| !matches!(action, BrowserAction::New));
         if !ctx.data(|data| data.get_temp::<bool>(request_id).unwrap_or(false)) {
-            request_new_preset(&ctx, "styles", "Style");
+            request_new_preset(&ctx, "styles");
         }
     }
     if !ctx.data(|data| data.get_temp::<bool>(request_id).unwrap_or(false)) {
@@ -108,7 +103,7 @@ pub(crate) fn show_new_style_dialog(ui: &mut egui::Ui, app: &mut crate::Photocra
     });
     let preview = preview_style.as_ref().map(|style| crate::pickers::panels::style_texture(app, &ctx, style));
     let mut decision = None;
-    show_popup_dialog(&ctx, request_id.with("modal"), "New Style Preset", egui::vec2(440.0, 100.0), |ui| {
+    show_popup_dialog(&ctx, request_id.with("modal"), tl!("New Style Preset"), egui::vec2(440.0, 100.0), |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             let (preview_rect, _) = ui.allocate_exact_size(egui::vec2(88.0, 88.0), egui::Sense::hover());
@@ -196,24 +191,19 @@ pub(crate) fn show_new_preset_dialog(ui: &mut egui::Ui, panel: &str, actions: &m
     if actions.iter().any(|action| matches!(action, BrowserAction::New)) {
         actions.retain(|action| !matches!(action, BrowserAction::New));
         if !ctx.data(|data| data.get_temp::<bool>(request_id).unwrap_or(false)) {
-            let asset = match panel {
-                "styles" => "Style",
-                "shapes" => "Shape",
-                "swatches" => "Swatch",
-                "toolPresets" => "Tool Preset",
-                _ => "Preset",
-            };
-            request_new_preset(&ctx, panel, asset);
+            request_new_preset(&ctx, panel);
         }
     }
     if !ctx.data(|data| data.get_temp::<bool>(request_id).unwrap_or(false)) {
         return;
     }
     let name_id = request_id.with("name");
-    let asset = ctx.data(|data| data.get_temp::<String>(request_id.with("asset"))).unwrap_or_else(|| "Preset".to_owned());
     let mut name = ctx.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| "Custom".to_owned());
     let mut decision = None;
-    show_group_name_editor(&ctx, request_id, &format!("New {asset} Preset"), &mut name, &mut decision);
+    let title = super::labels::PickerAsset::from_panel(panel)
+        .map(|asset| super::labels::label(super::labels::PickerAction::NewPresetTitle, asset))
+        .unwrap_or_else(|| "New Preset".into());
+    show_group_name_editor(&ctx, request_id, &title, &mut name, &mut decision);
     match decision {
         Some(true) if !name.trim().is_empty() => {
             actions.push(BrowserAction::NewNamed(name.trim().to_owned()));
@@ -237,7 +227,7 @@ pub(crate) fn show_new_gradient_preset_dialog(ui: &mut egui::Ui) -> Option<Strin
     let name_id = request_id.with("name");
     let mut name = ctx.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| "Custom".to_owned());
     let mut decision = None;
-    show_group_name_editor(&ctx, request_id, "Gradient Name", &mut name, &mut decision);
+    show_group_name_editor(&ctx, request_id, tl!("Gradient Name"), &mut name, &mut decision);
     match decision {
         Some(true) if !name.trim().is_empty() => {
             clear_group_name_dialog(&ctx, request_id, name_id);
@@ -276,9 +266,10 @@ pub(crate) fn show_new_group_dialog(ui: &mut egui::Ui, panel: &str, groups: &[Gr
     }
 
     let name_id = request_id.with("name");
-    let mut name = ctx.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| next_group_name(groups));
+    let suggested_name = suggested_group_name(crate::i18n::current(), groups);
+    let mut name = ctx.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| suggested_name.clone());
     let mut decision = None;
-    show_group_name_editor(&ctx, request_id, "Group Name", &mut name, &mut decision);
+    show_group_name_editor(&ctx, request_id, tl!("Group Name"), &mut name, &mut decision);
 
     match decision {
         Some(true) if !name.trim().is_empty() => {
@@ -450,7 +441,7 @@ fn show_group_name_editor(ctx: &egui::Context, request_id: egui::Id, title: &str
             let button_width = 72.0;
             let left_width = (ui.available_width() - button_width - 12.0).max(80.0);
             ui.allocate_ui_with_layout(egui::vec2(left_width, ui.available_height()), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.label("Name");
+                ui.label(tl!("Name"));
                 let output = egui::TextEdit::singleline(name).desired_width(left_width).cursor_at_end(true).show(ui);
                 if !ctx.data(|data| data.get_temp::<bool>(name_id.with("focused")).unwrap_or(false)) {
                     output.response.request_focus();
@@ -509,7 +500,7 @@ fn show_card_name_editor(
             }
             let middle_width = 220.0;
             ui.allocate_ui_with_layout(egui::vec2(middle_width, ui.available_height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label("Name");
+                ui.label(tl!("Name"));
                 let input_width = (ui.available_width() - 6.0).max(40.0);
                 let output = egui::TextEdit::singleline(name).desired_width(input_width).cursor_at_end(true).show(ui);
                 if !ctx.data(|data| data.get_temp::<bool>(name_id.with("focused")).unwrap_or(false)) {
@@ -637,14 +628,26 @@ fn apply_dialog_keyboard(ctx: &egui::Context, decision: &mut Option<bool>, confi
     }
 }
 
-fn next_group_name(groups: &[GroupView]) -> String {
+fn next_group_number(groups: &[GroupView]) -> u64 {
+    let prefixes = crate::i18n::Lang::all().map(|lang| format!("{} ", crate::i18n::tr(lang, "Group"))).collect::<Vec<_>>();
     let next = groups
         .iter()
-        .filter_map(|group| group.display_label().strip_prefix("Group ").and_then(|suffix| suffix.parse::<u64>().ok()))
+        .filter_map(|group| {
+            let label = group.display_label();
+            prefixes
+                .iter()
+                .find_map(|prefix| label.strip_prefix(prefix))
+                .or_else(|| group.name.strip_prefix("Group "))
+                .and_then(|suffix| suffix.parse::<u64>().ok())
+        })
         .max()
         .unwrap_or(0)
         .saturating_add(1);
-    format!("Group {next}")
+    next
+}
+
+fn suggested_group_name(lang: crate::i18n::Lang, groups: &[GroupView]) -> String {
+    format!("{} {}", crate::i18n::tr(lang, "Group"), next_group_number(groups))
 }
 
 /// Hold delete actions until the user confirms them. The popup is shared by browser context menus,
@@ -816,7 +819,7 @@ fn delete_confirmation_messages(kind: &str, single_group: bool) -> (String, Stri
         _ => ("item", "items"),
     };
     if single_group {
-        (format!("Delete the group \"{{name}}\" and its {plural}?"), format!("Delete the selected {plural}?"))
+        (format!("Delete the group \"{{name}}\" and its {plural}?"), format!("Delete the selected groups and their {plural}?"))
     } else {
         (format!("Delete the {singular} \"{{name}}\"?"), format!("Delete the selected {plural}?"))
     }
@@ -828,7 +831,7 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::{
-        delete_confirmation_messages, describe, next_copy_name, next_group_name, request_new_group, request_new_preset, show_new_group_dialog,
+        delete_confirmation_messages, describe, next_copy_name, next_group_number, request_new_group, request_new_preset, show_new_group_dialog,
         show_new_preset_dialog, show_new_style_dialog, show_popup_dialog, show_rename_selection_dialog,
     };
     use crate::pickers::browser::asset_browser::{BrowserAction, GroupView, ItemView};
@@ -867,7 +870,7 @@ mod tests {
             assert_eq!(kind, expected_kind);
             let (one, many) = delete_confirmation_messages(&kind, true);
             assert_eq!(crate::i18n::fmt(&one, &[("name", &name)]), format!("Delete the group \"Basics\" and its {plural}?"));
-            assert_eq!(many, format!("Delete the selected {plural}?"));
+            assert_eq!(many, format!("Delete the selected groups and their {plural}?"));
 
             let item_actions = vec![BrowserAction::DeleteItem { group: "Basics".into(), group_path: Vec::new(), key: "asset".into() }];
             let (kind, _) = describe(&item_actions, &[], panel);
@@ -910,14 +913,26 @@ mod tests {
     }
 
     #[test]
-    fn new_group_name_increments_the_highest_exact_group_number() {
+    fn next_group_number_increments_the_highest_exact_group_number() {
         let groups = [
             GroupView { label: String::new(), name: "Group 2".into(), root_only: false, items: Vec::new() },
             GroupView { label: String::new(), name: "Group 10".into(), root_only: false, items: Vec::new() },
             GroupView { label: String::new(), name: "Group 3 backup".into(), root_only: false, items: Vec::new() },
         ];
-        assert_eq!(next_group_name(&groups), "Group 11");
-        assert_eq!(next_group_name(&[]), "Group 1");
+        assert_eq!(next_group_number(&groups), 11);
+        assert_eq!(next_group_number(&[]), 1);
+    }
+
+    #[test]
+    fn suggested_group_name_uses_the_current_language() {
+        let de = crate::i18n::Lang::from_code("de").unwrap();
+        assert_eq!(super::suggested_group_name(de, &[]), "Gruppe 1");
+    }
+
+    #[test]
+    fn next_group_number_recognizes_names_created_in_another_language() {
+        let groups = [GroupView { label: String::new(), name: "Gruppe 11".into(), root_only: false, items: Vec::new() }];
+        assert_eq!(next_group_number(&groups), 12);
     }
 
     #[test]
@@ -991,7 +1006,7 @@ mod tests {
             Vec::new(),
         );
         crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
-        request_new_preset(&harness.ctx, "styles", "Style");
+        request_new_preset(&harness.ctx, "styles");
         harness.run_steps(3);
 
         assert!(harness.query_by_label("Name").is_some());
@@ -1016,7 +1031,7 @@ mod tests {
             (app, Vec::new()),
         );
         crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
-        request_new_preset(&harness.ctx, "styles", "Style");
+        request_new_preset(&harness.ctx, "styles");
         harness.run_steps(3);
 
         assert!(harness.query_by_label("Name:").is_some());
@@ -1054,7 +1069,7 @@ mod tests {
         assert!(harness.state().is_empty(), "opening the dialog must not create a group");
         harness.get_by_label("OK").click();
         harness.run_steps(3);
-        assert!(matches!(harness.state().as_slice(), [super::BrowserAction::CreateGroup(name)] if !name.trim().is_empty()));
+        assert!(matches!(harness.state().as_slice(), [super::BrowserAction::CreateGroup(name)] if name == "Group 5"));
     }
 
     #[test]

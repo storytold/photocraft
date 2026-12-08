@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use crate::pickers::browser::asset_browser::{BrowserAction, GroupView, ItemContextMenuArgs, ItemView};
 use crate::pickers::browser::identity::PickerNodeIdentity;
 use crate::pickers::browser::inline_rename::ItemRenameState;
+use crate::pickers::browser::labels::{Count, GroupAction, PickerAction, PickerAsset, label, menu_labels};
 use crate::pickers::browser::path_identity_model::{PickerBrowserHierarchy, PickerId};
 use crate::pickers::state::PresetUi;
 
@@ -48,7 +49,7 @@ pub(crate) struct SelectionMenuModel {
 }
 
 impl SelectionMenuModel {
-    pub(crate) fn new(asset: &str, selection: &crate::pickers::state::BrowserSelectionSnapshot) -> Self {
+    pub(crate) fn new(asset: PickerAsset, selection: &crate::pickers::state::BrowserSelectionSnapshot) -> Self {
         let rename_count = selection.targets.len();
         let delete_actions = crate::pickers::browser::selection_operations::delete_selection(selection);
         let has_headers = selection.targets.iter().any(|target| {
@@ -60,21 +61,16 @@ impl SelectionMenuModel {
         // subsume selected descendants in the actual deletion operation.
         let mixed_selection = has_headers && has_cards;
         let plural = rename_count != 1;
-        let plural_asset = if asset == "Brush" { "Brushes" } else { "" };
-        let rename_label = if mixed_selection || !has_headers {
-            format!("Rename {}…", if plural { if plural_asset.is_empty() { format!("{asset}s") } else { plural_asset.to_owned() } } else { asset.to_owned() })
+        let count = if plural { Count::Many } else { Count::One };
+        let (rename_label, delete_label) = if has_headers && !mixed_selection {
+            (crate::pickers::browser::labels::group_label(GroupAction::Rename(count)), crate::pickers::browser::labels::group_label(GroupAction::Delete(count)))
         } else {
-            format!("Rename Group{}…", if plural { "s" } else { "" })
-        };
-        let delete_label = if mixed_selection || !has_headers {
-            format!("Delete {}…", if plural { if plural_asset.is_empty() { format!("{asset}s") } else { plural_asset.to_owned() } } else { asset.to_owned() })
-        } else {
-            format!("Delete Group{}…", if plural { "s" } else { "" })
+            (label(PickerAction::Rename(count), asset), label(PickerAction::Delete(count), asset))
         };
         let rename_action = crate::pickers::browser::selection_operations::rename_selection(selection);
         let export_items = crate::pickers::browser::selection_operations::export_selection(selection);
 
-        Self { rename_label, delete_label, rename_action, delete_actions, export_items }
+        Self { rename_label: rename_label.into_owned(), delete_label: delete_label.into_owned(), rename_action, delete_actions, export_items }
     }
 }
 
@@ -82,7 +78,7 @@ impl SelectionMenuModel {
 /// Callers add only their surface-specific creation/import/export entries around this block.
 pub(crate) fn selection_actions_menu(
     ui: &mut egui::Ui,
-    asset: &str,
+    asset: PickerAsset,
     selection: &crate::pickers::state::BrowserSelectionSnapshot,
     events: &mut Vec<BrowserAction>,
 ) {
@@ -137,30 +133,26 @@ fn picker_context_menu_actions(
     panel: &str,
     selection: &crate::pickers::state::BrowserSelectionSnapshot,
     events: &mut Vec<BrowserAction>,
-) -> Option<&'static str> {
-    let Some((asset, plural, supports_append, supports_import, supports_export)) = (match panel {
-        "gradients" => Some((tl!("Gradient"), tl!("Gradients"), true, true, true)),
-        "patterns" => Some((tl!("Pattern"), tl!("Patterns"), true, true, true)),
-        "swatches" => Some((tl!("Swatch"), tl!("Swatches"), true, true, true)),
-        "brushes" | "brush-picker" => Some((tl!("Brush"), tl!("Brushes"), true, true, true)),
-        "styles" => Some((tl!("Style"), tl!("Styles"), true, false, false)),
-        "shapes" => Some((tl!("Shape"), tl!("Shapes"), true, false, false)),
-        "toolPresets" => Some((tl!("Tool Preset"), tl!("Tool Presets"), false, false, false)),
-        "cloneSource" => Some((tl!("Clone Source"), tl!("Clone Sources"), false, false, false)),
-        _ => None,
-    }) else {
+) -> Option<PickerAsset> {
+    let Some(asset) = PickerAsset::from_panel(panel) else {
         return None;
     };
+    let (supports_append, supports_import, supports_export) = match panel {
+        "gradients" | "patterns" | "swatches" | "brushes" | "brush-picker" => (true, true, true),
+        "styles" | "shapes" => (true, false, false),
+        _ => (false, false, false),
+    };
     let menu = SelectionMenuModel::new(asset, selection);
-    if crate::menu_keys::menu_item_button(ui, &format!("Append Default {plural}…"), supports_append).clicked() {
+    let labels = menu_labels(asset);
+    if crate::menu_keys::menu_item_button(ui, &labels.append, supports_append).clicked() {
         events.push(BrowserAction::AppendDefault);
         ui.close();
     }
-    if crate::menu_keys::menu_item_button(ui, &format!("Import {plural}…"), supports_import).clicked() {
+    if crate::menu_keys::menu_item_button(ui, &labels.import, supports_import).clicked() {
         events.push(BrowserAction::Import);
         ui.close();
     }
-    if crate::menu_keys::menu_item_button(ui, &format!("Export Selected {plural}…"), supports_export && !menu.export_items.is_empty()).clicked() {
+    if crate::menu_keys::menu_item_button(ui, &labels.export_selected, supports_export && !menu.export_items.is_empty()).clicked() {
         events.push(BrowserAction::ExportSelected(menu.export_items.clone()));
         ui.close();
     }
@@ -178,22 +170,24 @@ fn picker_context_menu_actions(
 fn picker_creation_actions_menu(
     ui: &mut egui::Ui,
     panel: &str,
-    asset: &str,
+    asset: PickerAsset,
     _groups: &[GroupView],
     _selection: &crate::pickers::state::BrowserSelectionSnapshot,
     _fallback: Option<super::selection::SelectionTarget>,
     events: &mut Vec<BrowserAction>,
 ) {
     let enabled = !matches!(panel, "patterns" | "cloneSource");
-    if panel != "shapes" && crate::menu_keys::menu_item_button(ui, &format!("New {asset} Preset…"), enabled).clicked() {
+    let preset_label = label(PickerAction::NewPreset, asset);
+    if panel != "shapes" && crate::menu_keys::menu_item_button(ui, &preset_label, enabled).clicked() {
         if panel == "swatches" || panel == "styles" {
-            crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel, asset);
+            crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel);
         } else {
             events.push(BrowserAction::New);
         }
         ui.close();
     }
-    if crate::menu_keys::menu_item_button(ui, &format!("New {asset} Group…"), true).clicked() {
+    let group_label = label(PickerAction::NewGroup, asset);
+    if crate::menu_keys::menu_item_button(ui, &group_label, true).clicked() {
         events.push(BrowserAction::NewGroup);
         ui.close();
     }
@@ -567,7 +561,11 @@ mod tests {
 
         for (targets, rename, delete) in cases {
             let selection = BrowserSelectionSnapshot { targets, ..Default::default() };
-            let asset = if rename.contains("Brush") { "Brush" } else { "Gradient" };
+            let asset = if rename.contains("Brush") {
+                crate::pickers::browser::labels::PickerAsset::Brush
+            } else {
+                crate::pickers::browser::labels::PickerAsset::Gradient
+            };
             let menu = SelectionMenuModel::new(asset, &selection);
             assert_eq!(menu.rename_label, rename);
             assert_eq!(menu.delete_label, delete);

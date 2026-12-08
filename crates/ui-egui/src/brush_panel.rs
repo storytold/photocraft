@@ -462,7 +462,7 @@ fn brush_menu_leading(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut cr
     ui.separator();
 
     let selection = brush_menu_selection(app, state, panel);
-    let menu = SelectionMenuModel::new(tl!("Brush"), &selection);
+    let menu = SelectionMenuModel::new(crate::pickers::browser::labels::PickerAsset::Brush, &selection);
     if crate::menu_keys::menu_item_button(ui, tl!("Rename Brush…"), menu.rename_action.is_some()).clicked() {
         if let Some(action) = menu.rename_action {
             popup_dialogs::request_rename_selection(ui.ctx(), panel, action);
@@ -559,7 +559,7 @@ fn brush_menu_trailing(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut c
         }
     }
     let selection = brush_menu_selection(app, state, panel);
-    let menu = crate::pickers::browser::context_menu::SelectionMenuModel::new(tl!("Brush"), &selection);
+    let menu = crate::pickers::browser::context_menu::SelectionMenuModel::new(crate::pickers::browser::labels::PickerAsset::Brush, &selection);
     if crate::menu_keys::menu_item_button(ui, tl!("Export Selected Brushes…"), !menu.export_items.is_empty()).clicked() {
         ui.close();
         if let Err(error) = export_selected_brushes(app, &menu.export_items)

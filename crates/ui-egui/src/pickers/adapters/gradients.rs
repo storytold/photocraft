@@ -12,6 +12,7 @@ use crate::pickers::browser::browser_actions::{expand_creation_destination, gene
 use crate::pickers::browser::browser_interaction::canvas_drop_rect;
 use crate::pickers::browser::identity::{PickerIdentityKey, PickerNodeIdentity, PickerProjectionKeys, ProjectionNodeRef};
 use crate::pickers::browser::inline_rename::ItemRenameState;
+use crate::pickers::browser::labels::{PickerAsset, menu_labels};
 use crate::pickers::footer::FooterOptions;
 use crate::pickers::preset_previews::c32;
 use crate::pickers::shell::{ShellOptions, picker_shell};
@@ -484,18 +485,19 @@ fn create_named_gradient(app: &mut PhotocraftApp, state: &mut crate::pickers::st
 
 /// Contribute the Gradients-specific actions to the shared docking header menu.
 pub(crate) fn panel_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &crate::pickers::state::PresetUi) {
-    if crate::menu_keys::menu_item_button(ui, tl!("Append Default Gradients…"), true).clicked() {
+    let labels = menu_labels(PickerAsset::Gradient);
+    if crate::menu_keys::menu_item_button(ui, &labels.append, true).clicked() {
         run(app, "gradient.presets.reset", json!({"append": true}));
         ui.close();
     }
-    if crate::menu_keys::menu_item_button(ui, tl!("Import Gradients…"), true).clicked() {
+    if crate::menu_keys::menu_item_button(ui, &labels.import, true).clicked() {
         crate::preset_files_ui::import_gradients_dialog(app);
         ui.close();
     }
     let selection = state.browser_selection_snapshot.get("gradients").cloned().unwrap_or_default();
-    let menu = crate::pickers::browser::context_menu::SelectionMenuModel::new("Gradient", &selection);
+    let menu = crate::pickers::browser::context_menu::SelectionMenuModel::new(PickerAsset::Gradient, &selection);
     let selected_names = menu.export_items;
-    if crate::menu_keys::menu_item_button(ui, tl!("Export Selected Gradients…"), !selected_names.is_empty()).clicked() {
+    if crate::menu_keys::menu_item_button(ui, &labels.export_selected, !selected_names.is_empty()).clicked() {
         export_selected_gradients_dialog(app, &selected_names);
         ui.close();
     }
@@ -601,7 +603,7 @@ mod tests {
             groups: vec!["Basics".into()],
             ..Default::default()
         };
-        let menu = crate::pickers::browser::context_menu::SelectionMenuModel::new("Gradient", &selection);
+        let menu = crate::pickers::browser::context_menu::SelectionMenuModel::new(crate::pickers::browser::labels::PickerAsset::Gradient, &selection);
         assert_eq!(menu.export_items, ["Blue 01", "Blue 02"]);
     }
 

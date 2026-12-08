@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::pickers::browser::labels::{PickerAction, PickerAsset, label};
 use crate::pickers::browser::projection::{GroupView, ItemView};
 use crate::pickers::state::PresetUi;
 
@@ -17,7 +18,8 @@ pub(crate) fn show_search_bar(ui: &mut egui::Ui, state: &mut PresetUi, panel: &s
     {
         let query = state.search.entry(panel.to_owned()).or_default();
         let tokens = crate::theme::Tokens::get(ui.ctx());
-        let hint = if panel == "brush-picker" { tl!("Search Brushes").to_owned() } else { format!("Search {}{}", panel[..1].to_uppercase(), &panel[1..]) };
+        let asset = PickerAsset::from_panel(panel).unwrap_or(PickerAsset::Brush);
+        let hint = label(PickerAction::Search, asset);
         ui.horizontal(|ui| {
             ui.add(crate::icons::image("search", 14.0, tokens.text_faint));
             let search_id = search_widget_id(ui, panel);
@@ -27,8 +29,9 @@ pub(crate) fn show_search_bar(ui: &mut egui::Ui, state: &mut PresetUi, panel: &s
             let mut style = (**ui.style()).clone();
             style.visuals.weak_text_color = Some(hint_color);
             ui.set_style(style);
-            let response =
-                ui.add(egui::TextEdit::singleline(query).id(search_id).desired_width(ui.available_width()).hint_text(egui::RichText::new(hint).italics()));
+            let response = ui.add(
+                egui::TextEdit::singleline(query).id(search_id).desired_width(ui.available_width()).hint_text(egui::RichText::new(hint.as_ref()).italics()),
+            );
             ui.set_style((*original_style).clone());
             if response.has_focus() {
                 ui.painter().rect_stroke(response.rect, tokens.radius_sm, egui::Stroke::new(1.0, tokens.accent_border), egui::StrokeKind::Inside);

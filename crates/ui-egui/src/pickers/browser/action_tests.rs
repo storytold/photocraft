@@ -189,7 +189,7 @@ fn selected_groups_are_kept_together_in_the_group_rename_batch() {
         targets: groups.iter().cloned().map(super::selection::SelectionTarget::Group).collect(),
         ..Default::default()
     };
-    let menu = SelectionMenuModel::new("Brush", &selection);
+    let menu = SelectionMenuModel::new(crate::pickers::browser::labels::PickerAsset::Brush, &selection);
 
     assert_eq!(menu.rename_label, "Rename Groups…");
     assert!(

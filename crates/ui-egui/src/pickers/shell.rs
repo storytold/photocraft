@@ -107,10 +107,10 @@ pub(crate) fn picker_shell(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut B
                     }
                 }
                 crate::pickers::footer::FooterAction::New if panel == "swatches" => {
-                    crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), &panel, "Swatch");
+                    crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), &panel);
                 }
                 crate::pickers::footer::FooterAction::New if panel == "styles" => {
-                    crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), &panel, "Style");
+                    crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), &panel);
                 }
                 crate::pickers::footer::FooterAction::New => events.push(BrowserAction::New),
                 crate::pickers::footer::FooterAction::NewGroup => events.push(BrowserAction::NewGroup),

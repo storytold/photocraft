@@ -13,6 +13,7 @@ use crate::pickers::browser::asset_browser::{
 use crate::pickers::browser::browser_actions::{generic, run};
 use crate::pickers::browser::browser_interaction::canvas_drop_rect;
 use crate::pickers::browser::identity::{PickerIdentityKey, PickerNodeIdentity, PickerProjectionKeys, ProjectionNodeRef};
+use crate::pickers::browser::labels::{PickerAsset, menu_labels};
 use crate::pickers::footer::FooterOptions;
 use crate::pickers::preset_previews::{c32, cached_texture, sample_fingerprint};
 use crate::pickers::shell::{ShellOptions, picker_shell};
@@ -224,22 +225,23 @@ pub(crate) fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
 /// Contribute the Patterns-specific actions to the shared docking header menu.
 pub(crate) fn panel_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &crate::pickers::state::PresetUi) {
-    if crate::menu_keys::menu_item_button(ui, tl!("Append Default Patterns…"), true).clicked() {
+    let labels = menu_labels(PickerAsset::Pattern);
+    if crate::menu_keys::menu_item_button(ui, &labels.append, true).clicked() {
         run(app, "pattern.presets.reset", json!({"append": true}));
         ui.close();
     }
-    if crate::menu_keys::menu_item_button(ui, tl!("Import Patterns…"), true).clicked() {
+    if crate::menu_keys::menu_item_button(ui, &labels.import, true).clicked() {
         crate::preset_files_ui::import_patterns_dialog(app);
         ui.close();
     }
     let selection = state.browser_selection_snapshot.get("patterns").cloned().unwrap_or_default();
-    let menu = crate::pickers::browser::context_menu::SelectionMenuModel::new("Pattern", &selection);
-    if crate::menu_keys::menu_item_button(ui, tl!("Export Selected Patterns…"), !menu.export_items.is_empty()).clicked() {
+    let menu = crate::pickers::browser::context_menu::SelectionMenuModel::new(PickerAsset::Pattern, &selection);
+    if crate::menu_keys::menu_item_button(ui, &labels.export_selected, !menu.export_items.is_empty()).clicked() {
         export_selected_patterns_dialog(app, &menu.export_items);
         ui.close();
     }
     let can_export = !app.session.patterns.items.is_empty() && !cfg!(target_arch = "wasm32");
-    if crate::menu_keys::menu_item_button(ui, tl!("Export Patterns…"), can_export).clicked() {
+    if crate::menu_keys::menu_item_button(ui, &labels.export_all, can_export).clicked() {
         ui.close();
         export_patterns_dialog(app);
     }

@@ -22,6 +22,7 @@ use crate::pickers::browser::asset_browser::{
 use crate::pickers::browser::browser_actions::run;
 use crate::pickers::browser::context_menu::SelectionMenuModel;
 use crate::pickers::browser::identity::{PickerIdentityKey, PickerNodeIdentity, PickerProjectionKeys, ProjectionNodeRef};
+use crate::pickers::browser::labels::{PickerAsset, menu_labels};
 use crate::pickers::footer::FooterOptions;
 use crate::pickers::shell::{ShellOptions, picker_shell};
 use crate::pickers::state::{PickerDisplayMode, PresetUi};
@@ -336,13 +337,14 @@ pub fn panel_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut Preset
     let empty = app.session.presets.swatches.iter().all(|g| g.items.is_empty());
     let selection = state.browser_selection_snapshot.get(PANEL).cloned().unwrap_or_default();
     let mut act: Option<&str> = None;
-    if crate::menu_keys::menu_item_button(ui, tl!("Append Default Swatches…"), true).clicked() {
+    let labels = menu_labels(PickerAsset::Swatch);
+    if crate::menu_keys::menu_item_button(ui, &labels.append, true).clicked() {
         act = Some("append");
     }
-    if crate::menu_keys::menu_item_button(ui, tl!("Import Swatches…"), true).clicked() {
+    if crate::menu_keys::menu_item_button(ui, &labels.import, true).clicked() {
         act = Some("import");
     }
-    if crate::menu_keys::menu_item_button(ui, tl!("Export Selected Swatches…"), !SelectionMenuModel::new("Swatch", &selection).export_items.is_empty())
+    if crate::menu_keys::menu_item_button(ui, &labels.export_selected, !SelectionMenuModel::new(PickerAsset::Swatch, &selection).export_items.is_empty())
         .clicked()
     {
         act = Some("selected");
@@ -355,7 +357,7 @@ pub fn panel_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut Preset
     let r = match a {
         "append" => app.run("swatches.reset", json!({"append": true})),
         "import" => import_dialog(app, false),
-        "selected" => export_dialog(app, "aco", Some(&SelectionMenuModel::new("Swatch", &selection).export_items)),
+        "selected" => export_dialog(app, "aco", Some(&SelectionMenuModel::new(PickerAsset::Swatch, &selection).export_items)),
         "ase" => export_dialog(app, "ase", None),
         _ => unreachable!(),
     };

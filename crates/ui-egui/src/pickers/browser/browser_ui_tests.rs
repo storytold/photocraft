@@ -277,7 +277,7 @@ fn selecting_multiple_group_headers_produces_a_group_rename_batch() {
     let selected = &harness.state().0.browser_selection[PANEL];
     assert_eq!(selected, &std::collections::BTreeSet::from([PickerId::group("A"), PickerId::group("B")]));
     let summary = harness.state().0.browser_selection_snapshot[PANEL].clone();
-    let menu = SelectionMenuModel::new("Asset", &summary);
+    let menu = SelectionMenuModel::new(crate::pickers::browser::labels::PickerAsset::Brush, &summary);
 
     assert_eq!(menu.rename_label, "Rename Groups…");
     assert!(matches!(menu.rename_action, Some(BrowserAction::BeginRenameSelection { targets }) if targets == [
@@ -312,7 +312,7 @@ fn mixed_card_and_group_shift_selection_keeps_group_in_rename_and_delete_actions
     let selected = &harness.state().0.browser_selection[PANEL];
     assert_eq!(selected, &std::collections::BTreeSet::from([PickerId::item("A", "gradient-a"), PickerId::group("B"), PickerId::item("B", "gradient-b")]));
     let summary = harness.state().0.browser_selection_snapshot[PANEL].clone();
-    let menu = SelectionMenuModel::new("Gradient", &summary);
+    let menu = SelectionMenuModel::new(crate::pickers::browser::labels::PickerAsset::Gradient, &summary);
 
     assert_eq!(menu.rename_label, "Rename Gradients…");
     assert!(

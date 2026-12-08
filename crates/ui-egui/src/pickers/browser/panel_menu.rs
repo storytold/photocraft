@@ -3,36 +3,42 @@
 use crate::PhotocraftApp;
 use crate::pickers::browser::asset_browser::BrowserAction;
 use crate::pickers::browser::context_menu::SelectionMenuModel;
+use crate::pickers::browser::labels::{PickerAction, PickerAsset, label, menu_labels};
 use crate::pickers::state::PresetUi;
 
 fn browser_actions_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut PresetUi, panel: &str) {
-    let Some((asset, prefix)) = (match panel {
-        "gradients" => Some((tl!("Gradient"), "gradient.presets")),
-        "patterns" => Some((tl!("Pattern"), "pattern.presets")),
-        "swatches" => Some((tl!("Swatch"), "swatches")),
-        "styles" => Some((tl!("Style"), "style.presets")),
-        "shapes" => Some((tl!("Shape"), "shape.presets")),
-        "toolPresets" => Some((tl!("Tool Preset"), "tool.presets")),
-        "cloneSource" => Some((tl!("Clone Source"), "cloneSource")),
+    let Some(asset_kind) = PickerAsset::from_panel(panel) else {
+        return;
+    };
+    let Some(prefix) = (match panel {
+        "gradients" => Some("gradient.presets"),
+        "patterns" => Some("pattern.presets"),
+        "swatches" => Some("swatches"),
+        "styles" => Some("style.presets"),
+        "shapes" => Some("shape.presets"),
+        "toolPresets" => Some("tool.presets"),
+        "cloneSource" => Some("cloneSource"),
         _ => None,
     }) else {
         return;
     };
     let selection_summary = state.browser_selection_snapshot.get(panel).cloned().unwrap_or_default();
-    let menu = SelectionMenuModel::new(&asset, &selection_summary);
+    let menu = SelectionMenuModel::new(asset_kind, &selection_summary);
 
     let new_preset_enabled = !matches!(panel, "patterns" | "cloneSource");
-    if panel != "shapes" && crate::menu_keys::menu_item_button(ui, &format!("New {asset} Preset…"), new_preset_enabled).clicked() {
+    let preset_label = label(PickerAction::NewPreset, asset_kind);
+    if panel != "shapes" && crate::menu_keys::menu_item_button(ui, &preset_label, new_preset_enabled).clicked() {
         if panel == "gradients" {
             crate::pickers::browser::popup_dialogs::request_new_gradient_preset(ui.ctx());
         } else if panel == "swatches" || panel == "styles" {
-            crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel, &asset);
+            crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel);
         } else {
-            crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel, &asset);
+            crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel);
         }
         ui.close();
     }
-    if crate::menu_keys::menu_item_button(ui, &format!("New {asset} Group…"), true).clicked() {
+    let group_label = label(PickerAction::NewGroup, asset_kind);
+    if crate::menu_keys::menu_item_button(ui, &group_label, true).clicked() {
         crate::pickers::browser::popup_dialogs::request_new_group(ui.ctx(), panel);
         ui.close();
     }
@@ -69,11 +75,12 @@ fn browser_actions_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut 
 }
 
 /// Keep unsupported import/export entries visible while their formats are not implemented.
-fn unavailable_asset_actions_menu(ui: &mut egui::Ui, plural: &str, include_export_all: bool) {
-    let _ = crate::menu_keys::menu_item_button(ui, &format!("Import {plural}…"), false);
-    let _ = crate::menu_keys::menu_item_button(ui, &format!("Export Selected {plural}…"), false);
+fn unavailable_asset_actions_menu(ui: &mut egui::Ui, asset: PickerAsset, include_export_all: bool) {
+    let labels = menu_labels(asset);
+    let _ = crate::menu_keys::menu_item_button(ui, &labels.import, false);
+    let _ = crate::menu_keys::menu_item_button(ui, &labels.export_selected, false);
     if include_export_all {
-        let _ = crate::menu_keys::menu_item_button(ui, &format!("Export {plural}…"), false);
+        let _ = crate::menu_keys::menu_item_button(ui, &labels.export_all, false);
     }
 }
 
@@ -98,18 +105,20 @@ pub(crate) fn shared_picker_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, pan
             "patterns" => crate::pickers::adapters::patterns::panel_menu(&mut app, ui, state),
             "swatches" => crate::pickers::adapters::swatches::panel_menu(&mut app, ui, state),
             "styles" => {
-                if crate::menu_keys::menu_item_button(ui, tl!("Append Default Styles…"), true).clicked() {
+                let label = label(PickerAction::AppendDefault, PickerAsset::Style);
+                if crate::menu_keys::menu_item_button(ui, &label, true).clicked() {
                     let _ = crate::pickers::browser::browser_actions::run(&mut app, "style.presets.reset", serde_json::json!({"append": true}));
                     ui.close();
                 }
-                unavailable_asset_actions_menu(ui, "Styles", true);
+                unavailable_asset_actions_menu(ui, PickerAsset::Style, true);
             }
             "shapes" => {
-                if crate::menu_keys::menu_item_button(ui, tl!("Append Default Shapes…"), true).clicked() {
+                let label = label(PickerAction::AppendDefault, PickerAsset::Shape);
+                if crate::menu_keys::menu_item_button(ui, &label, true).clicked() {
                     let _ = crate::pickers::browser::browser_actions::run(&mut app, "shape.presets.reset", serde_json::json!({"append": true}));
                     ui.close();
                 }
-                unavailable_asset_actions_menu(ui, "Shapes", false);
+                unavailable_asset_actions_menu(ui, PickerAsset::Shape, false);
             }
             _ => {}
         }
@@ -308,10 +317,10 @@ mod tests {
             harness.run_steps(2);
 
             let plural = if panel == "styles" { "Styles" } else { "Shapes" };
-            let append_label = format!("Append Default {plural}…");
+            let append_label = crate::i18n::t(&format!("Append Default {plural}…")).to_owned();
             let append = harness.get_by_label(&append_label);
             assert!(!append.accesskit_node().is_disabled());
-            for action in [format!("Import {plural}…"), format!("Export Selected {plural}…")] {
+            for action in [crate::i18n::t(&format!("Import {plural}…")).to_owned(), crate::i18n::t(&format!("Export Selected {plural}…")).to_owned()] {
                 assert!(harness.get_by_label(&action).accesskit_node().is_disabled(), "{panel} keeps unsupported action {action} visible but disabled");
             }
             if panel == "shapes" {
