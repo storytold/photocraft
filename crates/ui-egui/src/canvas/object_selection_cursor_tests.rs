@@ -31,8 +31,8 @@ fn object_selection_paints_the_rectangle_during_the_drag() {
 
     let mut h = harness(Tool::ObjectSelection);
     h.state_mut().ui.tool_options.object_finder = false;
-    let start = super::testing::to_screen(h.state(), [60.0, 90.0]);
-    let end = super::testing::to_screen(h.state(), [156.0, 168.0]);
+    let start = crate::canvas::testing::to_screen(h.state(), [60.0, 90.0]);
+    let end = crate::canvas::testing::to_screen(h.state(), [156.0, 168.0]);
     let bounds = egui::Rect::from_two_pos(start, end);
     let has_outline = |h: &Harness<'_, Box<PhotocraftApp>>| h.output().shapes.iter().any(|shape| is_outline(&shape.shape, bounds));
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
