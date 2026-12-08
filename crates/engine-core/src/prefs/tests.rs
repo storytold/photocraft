@@ -25,6 +25,75 @@ fn session() -> Session {
 }
 
 #[test]
+fn raw_sidecar_preference_writes_treat_scalar_and_object_updates_alike() {
+    for (ignore, legacy) in [
+        (json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true}), json!({"path": "rawDefaults.writeXmpSidecars", "value": true})),
+        (
+            json!({"path": "rawDefaults", "value": {"ignoreXmpSidecars": true, "writeXmpSidecars": true}}),
+            json!({"path": "rawDefaults", "value": {"writeXmpSidecars": true}}),
+        ),
+        (
+            json!({"path": "", "value": {"rawDefaults": {"ignoreXmpSidecars": true, "writeXmpSidecars": true}}}),
+            json!({"path": "", "value": {"rawDefaults": {"writeXmpSidecars": true}}}),
+        ),
+        (
+            json!({"path": "", "value": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.writeXmpSidecars": true}}),
+            json!({"path": "", "value": {"rawDefaults.writeXmpSidecars": true}}),
+        ),
+        (
+            json!({"values": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.writeXmpSidecars": true}}),
+            json!({"values": {"rawDefaults.writeXmpSidecars": true}}),
+        ),
+    ] {
+        let mut s = crate::session();
+        s.execute("prefs.set", ignore.clone()).unwrap();
+        let ignored = &s.prefs().raw_defaults;
+        assert!(!ignored.write_xmp_sidecars && ignored.ignore_xmp_sidecars, "{ignore}");
+
+        s.execute("prefs.set", legacy.clone()).unwrap();
+        let enabled = &s.prefs().raw_defaults;
+        assert!(enabled.write_xmp_sidecars && !enabled.ignore_xmp_sidecars, "{legacy}");
+    }
+
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    s.execute("prefs.set", json!({"path": "rawDefaults", "value": {"resolution": 240}})).unwrap();
+    assert!(s.prefs().raw_defaults.ignore_xmp_sidecars);
+
+    let bad = json!({"path": "rawDefaults.writeXmpSidecars", "value": true, "values": {"rawDefaults.ignoreXmpSidecars": "invalid"}});
+    assert!(s.execute("prefs.set", bad).is_err());
+    assert!(!s.prefs().raw_defaults.write_xmp_sidecars && s.prefs().raw_defaults.ignore_xmp_sidecars);
+
+    // In a mixed request the validated explicit Ignore value is the last one written.
+    let mixed = json!({
+        "path": "rawDefaults", "value": {"ignoreXmpSidecars": true, "writeXmpSidecars": true},
+        "values": {"rawDefaults.ignoreXmpSidecars": false},
+    });
+    s.execute("prefs.set", mixed).unwrap();
+    assert!(s.prefs().raw_defaults.write_xmp_sidecars && !s.prefs().raw_defaults.ignore_xmp_sidecars);
+
+    s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    let reply = s.execute("prefs.set", json!({"path": "rawDefaults", "value": {"writeXmpSidecars": false}})).unwrap();
+    assert_eq!(reply["rawDefaults"]["ignoreXmpSidecars"], json!(false));
+    assert!(!s.prefs().raw_defaults.write_xmp_sidecars && !s.prefs().raw_defaults.ignore_xmp_sidecars);
+}
+
+#[test]
+fn resetting_either_raw_sidecar_key_restores_the_default_choice() {
+    for path in ["rawDefaults.writeXmpSidecars", "rawDefaults.ignoreXmpSidecars"] {
+        let mut s = crate::session();
+        s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+        s.execute("prefs.set", json!({"path": "rawDefaults.resolution", "value": 240})).unwrap();
+        s.execute("prefs.reset", json!({"path": path})).unwrap();
+        let raw = &s.prefs().raw_defaults;
+        let defaults = RawDefaults::default();
+        assert_eq!(raw.write_xmp_sidecars, defaults.write_xmp_sidecars, "{path}");
+        assert_eq!(raw.ignore_xmp_sidecars, defaults.ignore_xmp_sidecars, "{path}");
+        assert_eq!(raw.resolution, 240);
+    }
+}
+
+#[test]
 fn defaults_match_photoshop() {
     let p = Preferences::default();
     assert_eq!(p.performance.history_states, 50);

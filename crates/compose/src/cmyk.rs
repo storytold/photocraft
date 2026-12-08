@@ -314,6 +314,21 @@ pub fn normal_gamma(backdrop: Cmyka, source: Cmyka, opacity: f32, gamma: f32) ->
 /// A layer's own CMYK pixels over `rect` (see [`cmyk_pixels`]), masks applied.
 fn layer_content(l: &Layer, rect: Rect, cx: &Ctx) -> CmykBuffer {
     let mut out = CmykBuffer::transparent(rect);
+    if crate::split_layer_fill(l)
+        && let LayerContent::Shape(shape) = &l.content
+    {
+        let (fill, stroke) = cx.cmyk_shapes.split(shape, cx.canvas, rect, cx.depth);
+        let (mut fills, mut strokes) = (Vec::new(), Vec::new());
+        fill.read_region_into(rect, &mut fills);
+        stroke.read_region_into(rect, &mut strokes);
+        for ((dst, fill), stroke) in out.px.iter_mut().zip(fills.as_chunks::<5>().0).zip(strokes.as_chunks::<5>().0) {
+            let mut fill = fill.map(clean);
+            fill[4] *= l.fill_opacity;
+            *dst = normal(fill, stroke.map(clean), 1.0);
+        }
+        apply_mask(l, &mut out, cx);
+        return out;
+    }
     let rendered;
     let surface = match &l.content {
         LayerContent::Fill(f) => match &l.fill_cache {
@@ -475,7 +490,8 @@ fn composite_clipped(clipped: &[Layer], base: &mut CmykBuffer, cx: &Ctx) {
             continue;
         }
         let content = layer_content(c, base.rect, cx);
-        let opacity = c.opacity * c.fill_opacity;
+        // A split shape's interior has already taken Fill inside layer_content.
+        let opacity = if crate::split_layer_fill(c) { c.opacity } else { c.opacity * c.fill_opacity };
         let gamma = super::text_gamma(c);
         let rect = base.rect;
         let w = (rect.width() as usize).max(1);
@@ -587,6 +603,9 @@ fn composite_layer(l: &Layer, clipped: &[Layer], backdrop: &mut CmykBuffer, cx: 
 /// eight ([`super::psblend::fill_is_special`]) Fill below 100% is part of the blend
 /// ([`composite_ink_fill`]), as on the RGB compositor; otherwise both are coverage.
 fn blend_into_fill(backdrop: &mut CmykBuffer, src: &CmykBuffer, l: &Layer, gamma: f32) {
+    if crate::split_layer_fill(l) {
+        return blend_into(backdrop, src, l.blend, l.opacity, gamma);
+    }
     if l.fill_opacity >= 1.0 || !super::psblend::fill_is_special(l.blend) {
         return blend_into(backdrop, src, l.blend, l.opacity * l.fill_opacity, gamma);
     }
