@@ -43,7 +43,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "layer.layerStyle.gradientOverlay",
     "layer.layerStyle.innerShadow",
     "layer.layerStyle.stroke",
-    "layer.mergeVisible",
     "layer.new.artboard",
     "layer.select",
     "layer.videoLayers.newVideoLayerFromFile",
