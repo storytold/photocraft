@@ -981,6 +981,8 @@ pub type PsdGlobalBlock = ([u8; 4], [u8; 4], Arc<Vec<u8>>);
 
 #[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct Metadata {
+    /// Opaque native-project data; not image-export metadata.
+    pub extensions: std::collections::BTreeMap<String, Arc<String>>,
     /// Historical conversion information; never consulted by native rendering or editing.
     /// Shared so document/history clones do not duplicate report entries, strings or retained payloads.
     pub import_conversion: Option<Arc<import_conversion::ImportConversion>>,
