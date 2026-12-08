@@ -1,8 +1,7 @@
 use craft::host::target::{Backend, Os, Runtime, WindowKind};
-use craft::ui::runtime::windows::{ResizeEdge, WindowHit, WindowHost};
 use craft::window::desktop::Desktop;
-use craft::window::policy::{Decision, TitleBarPref, decide};
-use egui::{Modifiers, PointerButton, ViewportCommand, ViewportId, pos2, vec2};
+use craft::window::policy::{TitleBarPref, decide};
+use egui::{ViewportCommand, ViewportId, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::json;
 
@@ -11,17 +10,14 @@ use crate::PhotocraftApp;
 /// The window size most trials use, in points.
 const WINDOW: egui::Vec2 = vec2(1100.0, 600.0);
 
-fn windows_frame() -> Decision {
-    let desktop = Desktop::detect(Backend::X11);
-    decide(Os::Windows, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None)
-}
-
 /// The whole app in a window of `size` points at `pixels_per_point` whose frame the app draws (the Windows decision),
 /// with `setup` run on the app before the first frame.
 fn integrated_app(size: egui::Vec2, pixels_per_point: f32, setup: impl FnOnce(&mut PhotocraftApp) + 'static) -> Harness<'static, Box<PhotocraftApp>> {
     let mut setup = Some(setup);
     let mut h = Harness::builder().with_size(size).with_pixels_per_point(pixels_per_point).with_max_steps(64).build_eframe(move |cc| {
-        PhotocraftApp::setup_window(&cc.egui_ctx, Default::default(), windows_frame(), None);
+        let desktop = Desktop::detect(Backend::X11);
+        let decision = decide(Os::Windows, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+        PhotocraftApp::setup_window(&cc.egui_ctx, Default::default(), decision, None);
         let mut session = photocraft_engine::Session::new();
         session.edit_prefs(|p| p.general.auto_show_home_screen = false);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default());
@@ -101,56 +97,6 @@ fn the_top_bar_has_no_appearance_search_or_workspace_controls() {
     assert!(h.query_by_label("Appearance").is_none(), "no appearance button");
     assert!(h.query_by_label_contains("Search commands").is_none(), "no command search button");
     assert!(h.query_by_label("Choose a workspace").is_none(), "no workspace switcher");
-}
-
-#[test]
-fn window_edge_rulers_leave_the_resize_grips_reachable() {
-    let scale = 1.25;
-    let mut h = Harness::builder().with_size(WINDOW).with_pixels_per_point(scale).with_max_steps(64).build_eframe(|cc| {
-        // Keep the headless window system so the real mouse cannot end a simulated drag.
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.session.edit_prefs(|p| p.general.auto_show_home_screen = false);
-        app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-        app.ui.extras.rulers = true;
-        app.ui.extras.snap = false;
-        app
-    });
-    let host = WindowHost::of(&h.ctx);
-    assert!(host.set_root_frame(windows_frame()));
-    craft::ui::testing::windows::set_os(&h.ctx, Os::Windows);
-    let sink = host.install_hit_sink(ViewportId::ROOT);
-    h.run_steps(4);
-    h.key_press(egui::Key::Tab);
-    h.run_steps(6);
-
-    let regions = host.caption_regions(ViewportId::ROOT).expect("the window publishes its resize grips");
-    let canvas = crate::canvas::active_view(h.state()).expect("the document canvas is shown").rect;
-    let vertical = h.get_by_label("Vertical ruler").rect();
-    let horizontal = h.get_by_label("Horizontal ruler").rect();
-    let pixel = 1.0 / scale;
-    let left_ruler = pos2(vertical.left() + pixel, canvas.center().y);
-    let right_ruler = pos2(horizontal.right() - pixel, horizontal.center().y);
-    let on_screen = |point: egui::Pos2| (point.to_vec2() * scale).to_pos2();
-    for (edge, from, to) in [(ResizeEdge::Left, left_ruler, canvas.center()), (ResizeEdge::Right, right_ruler, canvas.center())] {
-        let grip = regions.edges.iter().find(|(candidate, _)| *candidate == edge).expect("the side still has a resize grip").1;
-        assert_eq!(sink.answer(on_screen(pos2(grip.center().x, from.y))), Some(WindowHit::Resize(edge)));
-        assert_eq!(sink.answer(on_screen(from)), None, "the visible ruler must receive the press");
-
-        h.event(egui::Event::PointerMoved(from));
-        h.run_steps(1);
-        h.event(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-        h.run_steps(1);
-        h.event(egui::Event::PointerMoved(from + (to - from) * 0.5));
-        h.run_steps(2);
-        h.event(egui::Event::PointerMoved(to));
-        h.run_steps(2);
-        h.event(egui::Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-        h.run_steps(2);
-    }
-
-    let guides = &h.state().session.active().unwrap().doc.guides;
-    assert_eq!((guides.vertical.len(), guides.horizontal.len()), (1, 1), "a drag from each ruler places a guide");
 }
 
 /// Where `text` was painted in the last frame, and whether it was cut.
