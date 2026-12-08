@@ -57,6 +57,96 @@ fn paste_centres_pixels_from_another_document() {
 }
 
 #[test]
+fn ordinary_raster_paste_centers_cross_document_pixels_on_selection_without_a_mask() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8, "background": "white"})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("file.new", json!({"width": 100, "height": 80})).unwrap();
+    for (source_is_external, id, params, offset, masked) in [
+        (false, "edit.paste", json!({}), [32, 21], false),
+        (true, "edit.paste", json!({"center": [70, 60]}), [64, 56], false),
+        (true, "edit.pasteSpecial.pasteInto", json!({}), [32, 21], true),
+    ] {
+        if source_is_external {
+            *s.clipboard = s.clipboard.take().map(|clip| Clip { source: None, ..clip });
+        }
+        s.execute("select.rect", json!({"x": 32, "y": 21, "width": 12, "height": 8})).unwrap();
+        let result = s.execute(id, params).unwrap();
+        let st = s.active().unwrap();
+        let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        assert_eq!(layer.mask.is_some(), masked, "{id}");
+        assert_eq!(layer.surface().unwrap().content_bounds(), Rect::from_xywh(offset[0], offset[1], 12, 8), "{id}: {result}");
+    }
+}
+
+/// The reference application centres a same-document paste on the active selection too: on a moved
+/// selection, and on the copied one when the copied pixels only fill part of it (#21540).
+#[test]
+fn same_document_paste_centres_on_the_active_selection() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    let layer = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.edit("paint", |doc, a| {
+        doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::from_xywh(50, 50, 40, 20), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let paste = |s: &mut Session| {
+        s.execute("edit.paste", json!({})).unwrap();
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
+    };
+    let rect = |s: &mut Session, [x, y, w, h]: [i32; 4]| s.execute("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
+    for (copy, select, expected) in [
+        ([50, 50, 40, 20], Some([200, 150, 60, 40]), Rect::from_xywh(210, 160, 40, 20)),
+        ([30, 30, 100, 100], None, Rect::from_xywh(60, 70, 40, 20)),
+        ([30, 30, 100, 100], Some([250, 50, 100, 100]), Rect::from_xywh(280, 90, 40, 20)),
+    ] {
+        s.execute("layer.select", json!({"layer": layer})).unwrap();
+        rect(&mut s, copy);
+        s.execute("edit.copy", json!({})).unwrap();
+        if let Some(select) = select {
+            rect(&mut s, select);
+        }
+        assert_eq!(paste(&mut s), expected, "copied {copy:?}, selected {select:?}");
+    }
+    // Without a selection a same-document copy that fits keeps its place.
+    s.execute("layer.select", json!({"layer": layer})).unwrap();
+    rect(&mut s, [50, 50, 40, 20]);
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    assert_eq!(paste(&mut s), Rect::from_xywh(50, 50, 40, 20));
+}
+
+#[test]
+fn ordinary_raster_paste_centers_on_off_canvas_selection_before_clamping() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8, "background": "white"})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+
+    for (points, clamps_at_origin) in [([[200, 200], [-150, 200], [200, -150]], false), ([[100, 100], [-250, 100], [100, -250]], true)] {
+        s.execute("select.lasso", json!({"points": points, "polygonal": true})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let bounds = doc.selection.as_ref().unwrap().content_bounds();
+        assert!(bounds.x0 < 0 && bounds.y0 < 0 && !bounds.intersect(&doc.bounds()).is_empty());
+
+        let left = ((f64::from(bounds.x0) + f64::from(bounds.x1)) / 2.0 - 6.0).round() as i32;
+        let top = ((f64::from(bounds.y0) + f64::from(bounds.y1)) / 2.0 - 4.0).round() as i32;
+        assert_eq!(left < 0 && top < 0, clamps_at_origin);
+        let expected = Rect::from_xywh(left.max(0), top.max(0), 12, 8);
+
+        s.execute("edit.paste", json!({"viewportCenter": [300, 200]})).unwrap();
+        let st = s.active().unwrap();
+        let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        assert!(layer.mask.is_none());
+        assert_eq!(layer.surface().unwrap().content_bounds(), expected);
+    }
+}
+
+#[test]
 fn paste_centers_clipboard_bounds_near_coordinate_limits() {
     for origin in [i32::MAX - 512, i32::MIN + 512] {
         let clip = Clip {
