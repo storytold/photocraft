@@ -77,7 +77,7 @@ fn visible_nonempty_group_offers_and_runs_copy_css_after_update_all() {
     let copies = rows.iter().position(|entry| entry.value().is_some_and(|id| id == COPY_CSS)).expect("visible group offers Copy CSS");
     assert!(rows[copies].is_enabled());
     assert!(rows[copies - 1].is_separator());
-    assert!(rows[copies + 1].is_separator());
+    assert_eq!(copies + 1, rows.len(), "Copy CSS ends the group menu");
     assert_eq!(rows[copies - 2].value().map(String::as_str), Some(UPDATE_ALL));
     for before_css in ["layer.layerMask.enabled", "layer.layerStyle.clear"] {
         assert!(rows[..copies - 2].iter().any(|entry| entry.value().is_some_and(|id| id == before_css)));
@@ -108,13 +108,12 @@ fn the_copy_css_block_sits_after_rename_and_follows_the_layer_menu_state() {
     let shape = active(&app);
 
     let rows = menu(&app, &target(shape));
-    let tail = &rows[rows.len() - 4..];
-    assert_eq!(tail[0].value().map(String::as_str), Some(RENAME));
-    assert!(tail[1].is_separator());
-    assert_eq!(tail[2].value().map(String::as_str), Some(COPY_CSS));
-    assert_eq!(tail[2].label().as_str(), "Copy CSS");
-    assert!(tail[2].is_enabled());
-    assert!(tail[3].is_separator(), "Label Color follows this separator");
+    let copy = rows.iter().position(|entry| entry.value().is_some_and(|id| id == COPY_CSS)).expect("a shape offers Copy CSS");
+    assert_eq!(rows[copy - 2].value().map(String::as_str), Some("layer.layerStyle.clear"), "the style block precedes Copy CSS");
+    assert!(rows[copy - 1].is_separator());
+    assert_eq!(rows[copy].label().as_str(), "Copy CSS");
+    assert!(rows[copy].is_enabled());
+    assert!(rows[copy + 1].is_separator(), "Label Color follows this separator");
 
     let mut thumbnail = target(shape);
     thumbnail.part = Some(LayerPart::Pixels);
