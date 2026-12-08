@@ -39,6 +39,9 @@ pub(super) struct Resources {
     pub(super) canvas_budget: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// How that budget is split between the open documents (see [`super::residency`]).
     pub(super) residency: super::residency::Residency,
+    /// The adapter's own memory is known (a discrete card, `video_memory`): large background
+    /// canvases may then stay a quarter over [`canvas_budget`] ([`Resources::make_room`]).
+    pub(super) card_memory_known: bool,
     pub(super) encode_bgl: wgpu::BindGroupLayout,
     encode_pipeline: wgpu::RenderPipeline,
     pub(super) lut_bgl: wgpu::BindGroupLayout,
@@ -182,6 +185,16 @@ pub(super) struct Tile {
     /// A viewport page ([`GpuCanvas::upload_page`]): its id and reduction factor (document
     /// pixels per texel); `None` for a tile of a whole-document texture set.
     pub(super) page: Option<(u64, u32)>,
+}
+
+impl Tile {
+    /// The tile's rect (x, y, w, h) in mip `level`'s pixels, or `None` when it has no such level
+    /// or doesn't start on that level's grid.
+    pub(super) fn level_rect(&self, level: u32) -> Option<[u32; 4]> {
+        let [tx, ty, tw, th] = self.rect;
+        let k = 1u32.checked_shl(level)?;
+        (level < self.levels.len() as u32 && tx % k == 0 && ty % k == 0).then(|| [tx >> level, ty >> level, (tw >> level).max(1), (th >> level).max(1)])
+    }
 }
 
 fn uniform_entry(binding: u32, size: u64, vis: wgpu::ShaderStages, dynamic: bool) -> wgpu::BindGroupLayoutEntry {
@@ -380,6 +393,7 @@ impl Resources {
             compositor_focus: None,
             canvas_budget: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(canvas_budget(physical_memory(), None))),
             residency: Default::default(),
+            card_memory_known: false,
             encode_bgl,
             encode_pipeline,
         }

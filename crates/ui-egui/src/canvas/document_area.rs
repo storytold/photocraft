@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use craft::behavior::PressPhase;
 use craft::behavior::dock::Arrangement;
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::canvas::{SplitAt, SplitViews};
+use craft::ui::canvas::{PanePress, SplitAt, SplitViews};
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Elide, Text};
 use craft::ui::docking::Arranged;
@@ -21,6 +21,7 @@ use super::start_screen::start_screen;
 use super::tabs::{self, document_index, main_canvas_document, main_canvas_key};
 use super::textures::retain_gpu_documents;
 use super::{PhotocraftApp, canvas_view};
+use super::{sampling, tools};
 use crate::state::ViewKey;
 
 /// The canvas panel with the tab strip and the document, or the Home screen; then drops layers dragged onto another
@@ -29,6 +30,7 @@ use crate::state::ViewKey;
 /// outside both, before the window's body.
 pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::panels::status_bar::document_area_status(app, ui);
+    crate::transform_tool::poll_preview(app, ui.ctx());
     // Files the OS drops on the main window outside the tab strip: the Home screen has no other target (#16588).
     let dropped = super::window_drop::take(ui, ui.max_rect());
     if crate::jobs_ui::batch_preview(app, ui) {
@@ -69,6 +71,7 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     retain_gpu_documents(app);
     publish_shown(app);
+    crate::transform_tool::poll_preview(app, ctx);
     crate::cas_transform::tick(app, ctx);
     crate::background_redraw::poll_all(app);
     // Pen pressure/tilt for the tools' events (mouse = 1.0), unless Preferences › Tools › Use Tablet Pressure is off;
@@ -287,10 +290,21 @@ fn document(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
     // While the active document (or its front view) floats, a press on the main canvas activates the view it shows:
     // the canvas output reports the press, the app activates (as `SplitViews` reports `activated`).
     let host = CanvasHost { view: key.view, ..CanvasHost::main(idx) };
-    let (after, output) = canvas_view(app, ui, host, rect, view, primary);
+    // A plain Eyedropper press on another document samples it through this canvas (its view's zoom) without
+    // activating it. The active document's other view is not "inactive": its press samples and activates the view.
+    let scoped = idx != active && ((view.zoom >= 1.0 && sampling::plain_eyedropper(app, ui.ctx())) || tools::inactive_eyedropper_owns(app, host));
+    let (after, output) = if scoped {
+        let doc = app.session.documents()[idx].doc.id;
+        let zoom = f64::from(view.zoom);
+        sampling::in_inactive_document(app, doc, zoom, |app| canvas_view(app, ui, host, rect, view, primary))
+    } else {
+        canvas_view(app, ui, host, rect, view, primary)
+    };
     if !primary {
+        // `canvas_view` stores only the primary canvas's view: every other view (an inactive document's sampling drag
+        // included) keeps its scroll here.
         store_view(app, key, after);
-        if matches!(output.press.phase, PressPhase::Down { .. }) {
+        if matches!(output.press.phase, PressPhase::Down { .. }) && !(scoped && sampling::inactive_image_press(app, idx, &output)) {
             activate_view(app, key);
         }
     }
@@ -315,13 +329,30 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     let shown: Vec<Option<ViewKey>> = app.ui.document_windows.docked.iter().map(|group| group.shown).collect();
     // The panes are laid out from the dividers as this pass starts; an edit of them lands after the pass.
     let mut at = app.ui.split_at.clone();
-    let out = SplitViews::new(tl!("Documents"), layout, Bind::bound(&mut at)).count(count).active(active_pane).show(ui, |ui, _| {
+    // Keep the canvas hit targets in place before the next press. Only an accepted image press
+    // suppresses activation, so keyboard activation and the title controls keep their route.
+    let eyedropper = app.ui.tool == crate::state::Tool::Eyedropper && !app.dialog_open();
+    let plain_eyedropper = sampling::plain_eyedropper(app, ui.ctx());
+    let pane_press = if eyedropper { PanePress::Interact } else { PanePress::Select };
+    let mut sampled = None;
+    let out = SplitViews::new(tl!("Documents"), layout, Bind::bound(&mut at)).count(count).active(active_pane).pane_press(pane_press).show(ui, |ui, _| {
         for &(key, d, pane) in &panes {
             let Some(view) = view_of(app, key) else { continue };
             let tile = heights.map(|heights| TilePane::new(pane, heights));
             let canvas = tile.as_ref().map_or(pane, |tile| tile.canvas);
             let host = CanvasHost { view: key.view, ..CanvasHost::main(d) };
-            let (v, _) = canvas_view(app, ui, host, canvas, view, key == active_key);
+            // Another document's pane samples at its own view's zoom; the active document's other view is not scoped.
+            let scoped = d != active && ((plain_eyedropper && view.zoom >= 1.0) || tools::inactive_eyedropper_owns(app, host));
+            let (v, output) = if scoped {
+                let doc = app.session.documents()[d].doc.id;
+                let zoom = f64::from(view.zoom);
+                sampling::in_inactive_document(app, doc, zoom, |app| canvas_view(app, ui, host, canvas, view, false))
+            } else {
+                canvas_view(app, ui, host, canvas, view, key == active_key)
+            };
+            if scoped && sampling::inactive_image_press(app, d, &output) {
+                sampled = Some(key);
+            }
             if let Some(tile) = &tile
                 && tile.status.height() > 0.0
             {
@@ -336,7 +367,7 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
         }
     });
     app.ui.split_at = at;
-    let mut selected = out.output.activated.and_then(|pane| shown.get(pane).copied().flatten());
+    let mut selected = out.output.activated.and_then(|pane| shown.get(pane).copied().flatten()).filter(|key| Some(*key) != sampled);
     let mut closing = Vec::new();
     if let Some(heights) = heights {
         // SplitViews places a hit surface above each inactive canvas to handle its first press.
@@ -394,3 +425,7 @@ mod arrange_new_window_tab_tests;
 #[cfg(test)]
 #[path = "eyedropper_inactive_right_click_tests.rs"]
 mod eyedropper_inactive_right_click_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_inactive_document_tests.rs"]
+mod eyedropper_inactive_document_tests;

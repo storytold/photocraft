@@ -172,6 +172,9 @@ pub struct GpuCanvas {
     camera_raw_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
     compositor_build: compositor_build::Slot,
     compositor_completion: compositor_build::Completion,
+    /// The CPU compositor's composite of the lowest root layers, for the redraws the wgpu
+    /// compositor leaves to it (#6533): an edit high in the stack then composites from it up.
+    cpu_prefix: std::sync::Arc<photocraft_compose::PrefixCache>,
 }
 
 /// Whether `regenerate_mips` builds each level in a scratch texture and copies it back: on
@@ -197,6 +200,14 @@ pub fn supports_f16_canvas(adapter: &wgpu::Adapter) -> bool {
     f.allowed_usages.contains(usages) && f.flags.contains(wgpu::TextureFormatFeatureFlags::FILTERABLE)
 }
 
+/// The texture tile side for a preferred one (default [`DEFAULT_TILE`]) on a device whose
+/// textures are at most `max` texels wide: a power of two, so every tile starts on each mip
+/// level's grid (a reduced first picture is written into those levels).
+fn tile_side(preferred: Option<u32>, max: u32) -> u32 {
+    let floor_pow2 = |v: u32| 1u32 << (u32::BITS - 1 - v.max(1).leading_zeros());
+    floor_pow2(preferred.unwrap_or(DEFAULT_TILE).clamp(64, floor_pow2(max).max(64)))
+}
+
 impl GpuCanvas {
     /// Create pipelines and register resources with the egui renderer.
     pub fn new(rs: &RenderState) -> Self {
@@ -207,7 +218,7 @@ impl GpuCanvas {
     pub fn with_tile(rs: &RenderState, tile: Option<u32>) -> Self {
         let max = rs.device.limits().max_texture_dimension_2d;
         let env_tile = std::env::var("PHOTOCRAFT_GPU_TILE").ok().and_then(|v| v.parse::<u32>().ok());
-        let tile = env_tile.or(tile).unwrap_or(DEFAULT_TILE).clamp(64, max);
+        let tile = tile_side(env_tile.or(tile), max);
         let high = match std::env::var("PHOTOCRAFT_CANVAS_F16").ok().as_deref() {
             _ if !supports_f16_canvas(&rs.adapter) => HighPolicy::Off,
             Some("0") => HighPolicy::Off,
@@ -222,6 +233,7 @@ impl GpuCanvas {
         res.separate_mip_targets = separate_mip_targets(info.backend, info.vendor, std::env::var("PHOTOCRAFT_SEPARATE_MIPS").ok().as_deref());
         let vram = video_memory(&info);
         res.canvas_budget.store(canvas_budget(physical_memory(), vram), Ordering::Relaxed);
+        res.card_memory_known = vram.is_some();
         let budget = res.canvas_budget.clone();
         let defer_px = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(DEFER_PX));
         let redraw_block = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(crate::canvas::background_redraw::BLOCK));
@@ -244,6 +256,7 @@ impl GpuCanvas {
             camera_raw_started: Default::default(),
             compositor_build: Default::default(),
             compositor_completion: Default::default(),
+            cpu_prefix: Default::default(),
         }
     }
 
@@ -309,6 +322,12 @@ impl GpuCanvas {
             return None;
         }
         Some(crate::camera_raw_gpu::CameraRawGpu::new(self.rs.device.clone(), self.rs.queue.clone(), self.health.clone(), self.camera_raw.clone()))
+    }
+
+    /// The CPU compositor's prefix cache of the GPU canvas's documents (the background redraw
+    /// composites through it too).
+    pub(crate) fn cpu_prefix(&self) -> std::sync::Arc<photocraft_compose::PrefixCache> {
+        std::sync::Arc::clone(&self.cpu_prefix)
     }
 
     /// Whether [`Self::camera_raw`] started building the pass.
@@ -683,6 +702,34 @@ impl GpuCanvas {
         true
     }
 
+    /// Replace a rectangle of mip `level` of an uploaded document (`origin` and `size` in that
+    /// level's pixels, `texels` with a row stride of `stride` texels) and rebuild the levels below
+    /// it there. The next level-0 upload of the area replaces it: a redraw's reduced first picture.
+    /// Returns false if the document isn't uploaded or the buffer is too short.
+    pub fn upload_level(&self, doc: u64, level: u32, origin: [u32; 2], size: [u32; 2], stride: u32, texels: &[u8]) -> bool {
+        self.health.guard(Some(&self.rs.device), || self.upload_level_unguarded(doc, level, origin, size, stride, texels)).unwrap_or(false)
+    }
+
+    fn upload_level_unguarded(&self, doc: u64, level: u32, origin: [u32; 2], size: [u32; 2], stride: u32, texels: &[u8]) -> bool {
+        if !self.health.is_ok() {
+            return false;
+        }
+        let (device, queue) = (&self.rs.device, &self.rs.queue);
+        let mut renderer = self.rs.renderer.write();
+        let Some(res) = renderer.callback_resources.get_mut::<Resources>() else { return false };
+        let Some(d) = res.docs.get(&doc) else { return false };
+        if size[0] == 0 || size[1] == 0 {
+            return true;
+        }
+        let need = (u64::from(size[1]) - 1) * u64::from(stride) + u64::from(size[0]);
+        if stride < size[0] || (texels.len() as u64) < need * texel_bytes(d.format) {
+            return false;
+        }
+        d.write_level(queue, level, origin, size, stride, texels);
+        d.regenerate_mips_from(device, queue, res, level, [origin[0], origin[1], origin[0] + size[0], origin[1] + size[1]]);
+        true
+    }
+
     /// The texture format of uploaded document `doc`.
     fn format_of(&self, doc: u64) -> Option<wgpu::TextureFormat> {
         let r = self.rs.renderer.read();
@@ -962,7 +1009,7 @@ impl GpuCanvas {
                 out.kind = "rect";
                 return out;
             }
-            let buf = photocraft_compose::render(doc, r);
+            let buf = if key == doc.id.0 { photocraft_compose::render_cached(doc, r, &self.cpu_prefix) } else { photocraft_compose::render(doc, r) };
             let t1 = now_ms();
             if self.upload_buffer_rect(key, &texture_buffer(display, &buf)) {
                 out.kind = "rect";
@@ -991,7 +1038,15 @@ impl GpuCanvas {
         let Some(format) = self.prepare_texture(key, doc) else { return };
         let (device, queue) = (&self.rs.device, &self.rs.queue);
         let mut rgba = Vec::new();
-        let _ = photocraft_compose::render_bands(doc, doc.bounds(), 0, |band| -> Result<(), ()> {
+        let no_prefix;
+        // Only the document's own texture: a preview would take the cache over.
+        let prefix = if key == doc.id.0 {
+            &*self.cpu_prefix
+        } else {
+            no_prefix = photocraft_compose::PrefixCache::with_budget(0);
+            &no_prefix
+        };
+        let _ = photocraft_compose::render_bands_cached(doc, doc.bounds(), 0, prefix, |band| -> Result<(), ()> {
             if !self.health.is_ok() {
                 return Err(());
             }
@@ -1049,6 +1104,7 @@ impl GpuCanvas {
         if let Some(c) = res.compositor.as_mut() {
             c.retain_docs(|d| live.contains(&d.0));
         }
+        self.cpu_prefix.retain(|d| live.contains(&d.0));
         // LUTs and identity-transform signatures can outlive document textures. Prune both,
         // or a preserved-ID reopen can skip rebuilding a missing LUT.
         res.luts.retain(|k, _| live.contains(&k.0));
@@ -1129,6 +1185,12 @@ impl GpuCanvas {
     /// and debugging.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_texels(&self, key: u64) -> Option<(wgpu::TextureFormat, [u32; 2], Vec<[f32; 4]>)> {
+        self.read_level(key, 0)
+    }
+
+    /// [`Self::read_texels`] of mip `level` (its size is the tiles' level sizes put together).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_level(&self, key: u64, level: u32) -> Option<(wgpu::TextureFormat, [u32; 2], Vec<[f32; 4]>)> {
         if !self.health.is_ok() {
             return None;
         }
@@ -1136,10 +1198,11 @@ impl GpuCanvas {
         let renderer = self.rs.renderer.read();
         let d = renderer.callback_resources.get::<Resources>()?.docs.get(&key)?;
         let bpp = texel_bytes(d.format);
-        let (w, h) = (d.size[0] as usize, d.size[1] as usize);
+        let rects: Vec<[u32; 4]> = d.tiles.iter().map(|t| t.level_rect(level)).collect::<Option<_>>()?;
+        let size = rects.iter().fold([0, 0], |s, r| [s[0].max(r[0] + r[2]), s[1].max(r[1] + r[3])]);
+        let (w, h) = (size[0] as usize, size[1] as usize);
         let mut out = vec![[0.0f32; 4]; w.checked_mul(h)?];
-        for t in &d.tiles {
-            let [tx, ty, tw, th] = t.rect;
+        for (t, &[tx, ty, tw, th]) in d.tiles.iter().zip(&rects) {
             let row = (tw as u64 * bpp).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64);
             let buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("pc_canvas_readback"),
@@ -1149,7 +1212,7 @@ impl GpuCanvas {
             });
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pc_canvas_readback") });
             enc.copy_texture_to_buffer(
-                t.texture.as_image_copy(),
+                wgpu::TexelCopyTextureInfo { texture: &t.texture, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
                 wgpu::TexelCopyBufferInfo {
                     buffer: &buf,
                     layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row as u32), rows_per_image: Some(th) },
@@ -1171,7 +1234,7 @@ impl GpuCanvas {
                 }
             }
         }
-        Some((d.format, d.size, out))
+        Some((d.format, size, out))
     }
 
     /// Add the paint callback drawing `params` into `rect` (clipped by the painter's clip rect).

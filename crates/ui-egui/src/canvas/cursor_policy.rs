@@ -92,7 +92,7 @@ pub(crate) fn object_selection_cursor(bar_badge: Option<CursorBadge>, precise: b
     match bar_badge {
         Some(badge) => PaintedCursor::badged(craft::behavior::CursorIcon::Crosshair, badge).into(),
         None if precise => Cursor::Painted(PaintedCursor::Crosshair),
-        None => Cursor::Painted(PaintedCursor::outline(object_selection_rings())),
+        None => Cursor::Painted(PaintedCursor::strokes(object_selection_rings())),
     }
 }
 
@@ -358,6 +358,10 @@ mod color_replacement_cursor_tests;
 mod healing_alt_cursor_tests;
 
 #[cfg(test)]
+#[path = "../small_tip_cursor_tests.rs"]
+mod small_tip_cursor_tests;
+
+#[cfg(test)]
 #[path = "paint_bucket_cursor_tests.rs"]
 mod paint_bucket_cursor_tests;
 
@@ -372,6 +376,10 @@ mod quick_selection_cursor_tests;
 #[cfg(test)]
 #[path = "object_selection_cursor_tests.rs"]
 mod object_selection_cursor_tests;
+
+#[cfg(test)]
+#[path = "neutral_cursor_tests.rs"]
+mod neutral_cursor_tests;
 
 #[cfg(test)]
 #[path = "smart_fill_cursor_tests.rs"]
@@ -444,3 +452,7 @@ mod marquee_mode_badge_no_selection_tests;
 #[cfg(test)]
 #[path = "history_brush_source_cursor_tests.rs"]
 mod history_brush_source_cursor_tests;
+
+#[cfg(test)]
+#[path = "caps_lock_other_cursors_tests.rs"]
+mod caps_lock_other_cursors_tests;
