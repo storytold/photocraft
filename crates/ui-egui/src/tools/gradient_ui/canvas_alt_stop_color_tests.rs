@@ -119,6 +119,9 @@ fn a_raw_alt_click_and_modifier_release_batch_keeps_the_selected_stop_route() {
             before + 1,
             "raw sample history, Alt up before button up={alt_up_before_button_up}; (selected target, host gesture, foreground, stop, last command): {trace:?}"
         );
+        eprintln!(
+            "raw sample color, Alt up before button up={alt_up_before_button_up}, expected={rgb:?}; (selected target, host gesture, foreground, stop, last command): {trace:?}"
+        );
         same_rgb(stop_rgb(&app), rgb);
         assert_eq!(app.session.tools.foreground, fg, "the raw batch must not choose the foreground eyedropper");
         assert_eq!(geometry(&get(&mut app)), geometry(&old));
