@@ -479,7 +479,7 @@ fn delayed_cancel_and_confirmation_preserve_another_documents_preview() {
         queue_answer(&mut app, choice);
         app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
         let other = app.session.active().unwrap().doc.clone();
-        let newer = form(&mut app, "adobe-rgb-compat", false);
+        let newer = open_profile_form(&mut app, "adobe-rgb-compat");
         live_profile_preview(&mut app);
         let key = app.filter_preview.as_ref().unwrap().key.clone();
         let ctx = app.ctx().clone();
