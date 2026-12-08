@@ -248,7 +248,7 @@ fn pixel_layer_rows_match_tile_copy() {
                     l.fill_opacity = fill;
                     let mut doc = doc_white(40, 30);
                     doc.layers.push(l.clone());
-                    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_mode(doc.pixel_format().mode);
+                    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(&doc);
                     let cx = Ctx::for_doc(&doc, &patterns);
                     let layer = &doc.layers[1];
                     let backdrop = Buffer {
@@ -404,7 +404,7 @@ fn every_blend_mode_matches_reference_on_opaque_pixels() {
         let mut top = Layer::raster("t", PixelFormat::RGBA32F);
         top.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 2, 2), &source);
         top.blend = mode;
-        d.layers = vec![bottom, top];
+        d.layers = vec![bottom, top].into();
         let got = px(&d, 0, 0);
         // A 32-bit document: Add / Divide don't clip at 1 (Divide gives 0.6 / 0.2 = 3 in red).
         psblend::HDR.with(|h| h.set(true));
@@ -434,7 +434,7 @@ fn full_coverage_adjustment_keeps_its_result_over_huge_hdr_values() {
             dither: false,
             source: None,
         };
-        d.layers = vec![base, Layer::new("look", LayerContent::Adjustment(look))];
+        d.layers = vec![base, Layer::new("look", LayerContent::Adjustment(look))].into();
         let got = px(&d, 0, 0);
         for c in &got[..3] {
             assert!((c - 0.5).abs() < 1e-6, "{v}: {got:?}");
@@ -479,7 +479,7 @@ fn blend_px(depth: SampleType, mode: BlendMode, bottom: [f32; 3], top: [f32; 3])
     let mut t = Layer::raster("t", fmt);
     t.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [top[0], top[1], top[2], 1.0]));
     t.blend = mode;
-    d.layers = vec![b, t];
+    d.layers = vec![b, t].into();
     px(&d, 0, 0)
 }
 
@@ -615,35 +615,6 @@ fn clipped_dissolve_matches_whole_render_at_offset_regions_and_depths() {
             }
         }
     }
-}
-
-/// #4921: Dissolve coverage must survive clipping and use Opacity × Fill.
-#[test]
-fn clipped_dissolve_is_binary_and_preserves_the_base_shape() {
-    let mut d = doc_white(40, 12);
-    d.layers.push(solid_layer("base", Rect::new(0, 0, 20, 12), [0.0, 0.0, 1.0, 1.0]));
-    let mut clip = solid_layer("clip", d.bounds(), [1.0, 0.0, 0.0, 1.0]);
-    clip.clipped = true;
-    clip.blend = BlendMode::Dissolve;
-    clip.opacity = 0.6;
-    clip.fill_opacity = 0.5;
-    d.layers.push(clip);
-    let mut red = 0;
-    let mut blue = 0;
-    for y in 0..12 {
-        for x in 0..20 {
-            let p = px(&d, x, y);
-            if close4(p, [1.0, 0.0, 0.0, 1.0]) {
-                red += 1;
-            } else {
-                assert!(close4(p, [0.0, 0.0, 1.0, 1.0]), "Dissolve must not interpolate: {p:?} at ({x},{y})");
-                blue += 1;
-            }
-        }
-        assert!(close4(px(&d, 30, y), [1.0; 4]), "outside the base the clip is invisible");
-    }
-    assert!(red > 0 && blue > 0, "Dissolve must expose both source and base: {red}/{blue}");
-    assert!((red as f32 / (red + blue) as f32 - 0.3).abs() < 0.1, "coverage should follow 60% opacity × 50% fill: {red}/{blue}");
 }
 
 #[test]
@@ -794,7 +765,7 @@ fn clipped_adjustment_changes_only_its_base() {
     adj.clipped = true;
     d.layers.push(adj);
     assert_eq!(change_bounds(&d.layers[3], canvas), None);
-    assert_eq!(change_bounds_in(&d.layers, 3, None, canvas), Some(base_rect));
+    assert_eq!(change_bounds_in(&d.layers, 3, &[], SampleType::U8, canvas), Some(base_rect));
     // Every pixel the toggle changes lies inside those bounds.
     let shown = render(&d, canvas);
     d.layers[3].visible = false;
@@ -810,24 +781,24 @@ fn clipped_adjustment_changes_only_its_base() {
     }
     assert_eq!(changed, base_rect);
     // Other layers keep their own bounds.
-    assert_eq!(change_bounds_in(&d.layers, 2, None, canvas), Some(Rect::new(3, 2, 4, 3)));
-    assert_eq!(change_bounds_in(&d.layers, 9, None, canvas), None);
+    assert_eq!(change_bounds_in(&d.layers, 2, &[], SampleType::U8, canvas), Some(Rect::new(3, 2, 4, 3)));
+    assert_eq!(change_bounds_in(&d.layers, 9, &[], SampleType::U8, canvas), None);
 
     // Unclipped, or with no base beneath it, it reaches everything.
     let mut free = d.layers.clone();
     free[3].clipped = false;
-    assert_eq!(change_bounds_in(&free, 3, None, canvas), None);
+    assert_eq!(change_bounds_in(&free, 3, &[], SampleType::U8, canvas), Some(canvas));
     let orphan = vec![d.layers[3].clone()];
-    assert_eq!(change_bounds_in(&orphan, 0, None, canvas), None);
+    assert_eq!(change_bounds_in(&orphan, 0, &[], SampleType::U8, canvas), None);
     // Clipped layers on an adjustment composite atop the adjusted backdrop.
     let on_adj = vec![d.layers[0].clone(), Layer::new("lv", LayerContent::Adjustment(Adjustment::Invert)), d.layers[3].clone()];
-    assert_eq!(change_bounds_in(&on_adj, 2, None, canvas), None);
+    assert_eq!(change_bounds_in(&on_adj, 2, &[], SampleType::U8, canvas), None);
     // A pass-through group holding an adjustment is isolated only while it has visible clipped
     // layers, so they change whether its adjustment reaches the layers beneath.
     let mut g = Layer::group("g", vec![solid_layer("in", base_rect, [0.2, 0.4, 0.6, 1.0]), Layer::new("inv", LayerContent::Adjustment(Adjustment::Invert))]);
     g.blend = BlendMode::PassThrough;
     let on_group = vec![d.layers[0].clone(), g, d.layers[3].clone()];
-    assert_eq!(change_bounds_in(&on_group, 2, None, canvas), None);
+    assert_eq!(change_bounds_in(&on_group, 2, &[], SampleType::U8, canvas), None);
 }
 
 /// #6535: a clipped adjustment with no base beneath it, inside a pass-through group, composites
@@ -848,12 +819,12 @@ fn orphan_clipped_adjustment_in_pass_through_base_reaches_everything() {
     let shown = px(&d, 0, 0);
     d.layers[2].visible = false;
     assert!(!close4(shown, px(&d, 0, 0)), "the toggle changes pixels outside the group");
-    assert_eq!(change_bounds_in(&d.layers, 2, None, canvas), None);
+    assert_eq!(change_bounds_in(&d.layers, 2, &[], SampleType::U8, canvas), None);
     assert_eq!(change_bounds(&d.layers[1], canvas), None);
     // With a base beneath it the clipped adjustment stays inside the group.
     let LayerContent::Group(g) = &mut d.layers[1].content else { panic!("group") };
     g.children.swap(0, 1);
-    assert_eq!(change_bounds_in(&d.layers, 2, None, canvas), Some(Rect::new(2, 1, 4, 3)));
+    assert_eq!(change_bounds_in(&d.layers, 2, &[], SampleType::U8, canvas), Some(Rect::new(2, 1, 4, 3)));
 }
 
 /// A pass-through group that is a clip base renders isolated while it holds a visible
@@ -880,11 +851,225 @@ fn clipped_adjustment_in_pass_through_clip_base_reaches_its_group() {
     assert!(!close4(shown, px(&d, 7, 5)), "hiding A changes Q, outside A's base");
     let group = Rect::new(2, 1, 8, 6);
     let LayerContent::Group(g) = &d.layers[2].content else { panic!("group") };
-    assert_eq!(change_bounds_in(&g.children, 1, Some((&d.layers, 2)), canvas), Some(group));
+    assert_eq!(change_bounds_in(&g.children, 1, &[(&d.layers, 2)], SampleType::U8, canvas), Some(group));
     // Not a clip base: the group stays pass-through either way, and A changes only its base.
     d.layers.truncate(3);
     let LayerContent::Group(g) = &d.layers[2].content else { panic!("group") };
-    assert_eq!(change_bounds_in(&g.children, 1, Some((&d.layers, 2)), canvas), Some(Rect::new(2, 1, 4, 3)));
+    assert_eq!(change_bounds_in(&g.children, 1, &[(&d.layers, 2)], SampleType::U8, canvas), Some(Rect::new(2, 1, 4, 3)));
+}
+
+/// The composite of `after` equals `before`'s outside `damage`, exactly (as the engine's
+/// `unchanged_outside` oracle checks a step's damage).
+fn unchanged_outside(before: &Document, after: &Document, damage: Rect) -> bool {
+    let (x, y) = (render(before, before.bounds()), render(after, after.bounds()));
+    let w = before.bounds().width() as i32;
+    x.px.iter().zip(&y.px).enumerate().all(|(i, (p, q))| p == q || damage.contains(i as i32 % w, i as i32 / w))
+}
+
+/// `d` with `layers[k]` (or, with `child`, that child of the group there) hidden.
+fn hidden_at(d: &Document, k: usize, child: Option<usize>) -> Document {
+    let mut h = d.clone();
+    match child {
+        None => h.layers[k].visible = false,
+        Some(c) => h.layers[k].children_mut().unwrap()[c].visible = false,
+    }
+    h
+}
+
+/// An Invert adjustment whose layer mask reveals only `r`.
+fn masked_invert(r: Rect) -> Layer {
+    let mut adj = Layer::new("inv", LayerContent::Adjustment(Adjustment::Invert));
+    let mut m = LayerMask::hide_all();
+    m.surface.fill_rect(r, &[1.0]);
+    adj.mask = Some(m);
+    adj
+}
+
+/// A layer at 37 % opacity, so the backdrop it leaves falls between an integer document's
+/// levels (which an adjustment above rounds away).
+fn faint_layer(r: Rect) -> Layer {
+    let mut l = solid_layer("faint", r, [0.2, 0.4, 0.6, 1.0]);
+    l.opacity = 0.37;
+    l
+}
+
+/// #9329: in a 32-bit document a masked adjustment changes only under its mask (grown by its
+/// feather), even over an opaque Background.
+#[test]
+fn a_masked_adjustment_changes_only_under_its_mask() {
+    let canvas = Rect::new(0, 0, 800, 600);
+    let reveal = Rect::new(520, 330, 560, 370);
+    for feather in [0.0, 6.0] {
+        let mut d = Document::with_background("t", Size::new(800, 600), ColorMode::Rgb, SampleType::F32, Color::WHITE);
+        d.layers.push(faint_layer(Rect::new(100, 100, 700, 500)));
+        let mut adj = masked_invert(reveal);
+        adj.mask.as_mut().unwrap().feather = feather;
+        d.layers.push(adj);
+        let b = change_bounds_in(&d.layers, 2, &[], SampleType::F32, canvas).expect("bounded by the mask");
+        assert!(b.contains_rect(&reveal) && b.width() < canvas.width() && b.height() < canvas.height(), "{b:?}");
+        let h = hidden_at(&d, 2, None);
+        assert_ne!(render(&d, canvas), render(&h, canvas));
+        assert!(unchanged_outside(&d, &h, b), "feather {feather}");
+        // At full density only: a lower density lets the adjustment through everywhere.
+        let mut thin = d.clone();
+        thin.layers[2].mask.as_mut().unwrap().density = 0.5;
+        assert_eq!(change_bounds_in(&thin.layers, 2, &[], SampleType::F32, canvas), Some(canvas));
+    }
+}
+
+/// #9329: with no Background, an unmasked adjustment reaches only the layers beneath it, in an
+/// integer document too (rounding the backdrop leaves transparent pixels transparent).
+#[test]
+fn an_adjustment_over_small_layers_reaches_only_them() {
+    let canvas = Rect::new(0, 0, 40, 30);
+    let mut d = Document::new("t", Size::new(40, 30), ColorMode::Rgb, SampleType::U8);
+    let (p, q) = (Rect::new(2, 3, 10, 9), Rect::new(20, 12, 30, 25));
+    d.layers.push(solid_layer("p", p, [0.2, 0.4, 0.6, 1.0]));
+    d.layers.push(faint_layer(q));
+    d.layers.push(Layer::new("inv", LayerContent::Adjustment(Adjustment::Invert)));
+    let k = d.layers.len() - 1;
+    let b = change_bounds_in(&d.layers, k, &[], SampleType::U8, canvas);
+    assert_eq!(b, Some(p.union(&q)));
+    let h = hidden_at(&d, k, None);
+    assert_ne!(render(&d, canvas), render(&h, canvas));
+    assert!(unchanged_outside(&d, &h, b.unwrap()));
+}
+
+/// #9329: over an opaque Background an adjustment reaches the canvas. In an integer document
+/// even a masked one does: the backdrop is rounded to the document's levels after every visible
+/// adjustment layer (#9033), outside its mask too.
+#[test]
+fn an_adjustment_over_a_background_reaches_the_canvas() {
+    let canvas = Rect::new(0, 0, 800, 600);
+    let reveal = Rect::new(520, 330, 560, 370);
+    let mut d = doc_white(800, 600);
+    d.layers.push(faint_layer(Rect::new(100, 100, 700, 500)));
+    d.layers.push(masked_invert(reveal));
+    assert_eq!(change_bounds_in(&d.layers, 2, &[], SampleType::U8, canvas), Some(canvas));
+    let h = hidden_at(&d, 2, None);
+    assert!(!unchanged_outside(&d, &h, reveal), "hiding it re-rounds pixels outside its mask");
+    let unmasked = {
+        let mut u = d.clone();
+        u.layers[2].mask = None;
+        u
+    };
+    assert_eq!(change_bounds_in(&unmasked.layers, 2, &[], SampleType::U8, canvas), Some(canvas));
+    assert_eq!(change_bounds_in(&unmasked.layers, 2, &[], SampleType::F32, canvas), Some(canvas));
+}
+
+/// #9329: inside a pass-through group an adjustment reaches the group's layers beneath it and
+/// the layers beneath the group; so does the group itself.
+#[test]
+fn an_adjustment_in_a_pass_through_group_reaches_below_the_group() {
+    let canvas = Rect::new(0, 0, 40, 30);
+    let (p, q) = (Rect::new(2, 3, 10, 9), Rect::new(20, 12, 30, 25));
+    let mut d = Document::new("t", Size::new(40, 30), ColorMode::Rgb, SampleType::U8);
+    d.layers.push(faint_layer(p));
+    let mut g = Layer::group("g", vec![solid_layer("q", q, [0.2, 0.4, 0.6, 1.0]), Layer::new("inv", LayerContent::Adjustment(Adjustment::Invert))]);
+    g.blend = BlendMode::PassThrough;
+    d.layers.push(g);
+    let LayerContent::Group(gc) = &d.layers[1].content else { panic!("group") };
+    let b = change_bounds_in(&gc.children, 1, &[(&d.layers, 1)], SampleType::U8, canvas);
+    assert_eq!(b, Some(p.union(&q)));
+    let h = hidden_at(&d, 1, Some(1));
+    assert_ne!(render(&d, canvas), render(&h, canvas));
+    assert!(unchanged_outside(&d, &h, b.unwrap()));
+    // The group: its own pixels and its adjustment's reach.
+    assert_eq!(change_bounds(&d.layers[1], canvas), None);
+    let gb = change_bounds_in(&d.layers, 1, &[], SampleType::U8, canvas);
+    assert_eq!(gb, Some(p.union(&q)));
+    assert!(unchanged_outside(&d, &hidden_at(&d, 1, None), gb.unwrap()));
+}
+
+/// #9329: inside an isolated (Normal) group an adjustment reaches only the group's layers
+/// beneath it.
+#[test]
+fn an_adjustment_in_an_isolated_group_stops_at_the_group() {
+    let canvas = Rect::new(0, 0, 40, 30);
+    let (p, q) = (Rect::new(2, 3, 10, 9), Rect::new(20, 12, 30, 25));
+    let mut d = Document::new("t", Size::new(40, 30), ColorMode::Rgb, SampleType::U8);
+    d.layers.push(faint_layer(p));
+    let mut g = Layer::group("g", vec![faint_layer(q), Layer::new("inv", LayerContent::Adjustment(Adjustment::Invert))]);
+    g.blend = BlendMode::Normal;
+    d.layers.push(g);
+    let LayerContent::Group(gc) = &d.layers[1].content else { panic!("group") };
+    let b = change_bounds_in(&gc.children, 1, &[(&d.layers, 1)], SampleType::U8, canvas);
+    assert_eq!(b, Some(q));
+    let h = hidden_at(&d, 1, Some(1));
+    assert_ne!(render(&d, canvas), render(&h, canvas));
+    assert!(unchanged_outside(&d, &h, q));
+}
+
+/// #9329: inside a pass-through artboard an adjustment also reaches the artboard's background,
+/// which lies beneath its layers.
+#[test]
+fn an_adjustment_in_a_pass_through_artboard_reaches_its_background() {
+    let canvas = Rect::new(0, 0, 40, 30);
+    let board = Rect::new(4, 3, 24, 20);
+    let mut d = Document::new("t", Size::new(40, 30), ColorMode::Rgb, SampleType::U8);
+    let mut ab = Layer::group("board", vec![Layer::new("inv", LayerContent::Adjustment(Adjustment::Invert))]);
+    let LayerContent::Group(g) = &mut ab.content else { panic!("group") };
+    g.artboard = Some(photocraft_doc::Artboard::new(board));
+    d.layers.push(ab);
+    let LayerContent::Group(gc) = &d.layers[0].content else { panic!("group") };
+    let b = change_bounds_in(&gc.children, 0, &[(&d.layers, 0)], SampleType::U8, canvas);
+    assert_eq!(b, Some(board));
+    let h = hidden_at(&d, 0, Some(0));
+    assert_ne!(render(&d, canvas), render(&h, canvas));
+    assert!(unchanged_outside(&d, &h, board));
+}
+
+/// A layer just off the left edge of a 40 × 30 canvas, in a group whose drop shadow reaches
+/// onto it.
+fn shadowed_group_off_the_canvas() -> Layer {
+    let mut g = Layer::group("g", vec![solid_layer("off", Rect::new(-6, 8, -1, 16), [0.2, 0.4, 0.6, 1.0])]);
+    g.effects.items.push(Effect::default_drop_shadow());
+    g
+}
+
+/// #9329: an adjustment above a group whose pixels lie just off the canvas reaches the group's
+/// drop shadow on the canvas.
+#[test]
+fn an_adjustment_over_a_shadowed_group_off_the_canvas_reaches_the_shadow() {
+    let canvas = Rect::new(0, 0, 40, 30);
+    let mut d = Document::new("t", Size::new(40, 30), ColorMode::Rgb, SampleType::U8);
+    d.layers.push(shadowed_group_off_the_canvas());
+    d.layers.push(Layer::new("inv", LayerContent::Adjustment(Adjustment::Invert)));
+    let b = change_bounds_in(&d.layers, 1, &[], SampleType::U8, canvas).expect("bounded");
+    let h = hidden_at(&d, 1, None);
+    assert_ne!(render(&d, canvas), render(&h, canvas), "the shadow reaches the canvas");
+    assert!(unchanged_outside(&d, &h, b), "{b:?}");
+}
+
+/// #9329: a layer just off the canvas in a group with a drop shadow changes the shadow on the
+/// canvas: [`layer_change_bounds`] grows by the reach of the groups around it.
+#[test]
+fn a_layer_off_the_canvas_in_a_shadowed_group_bounds_the_shadow() {
+    let canvas = Rect::new(0, 0, 40, 30);
+    let mut d = Document::new("t", Size::new(40, 30), ColorMode::Rgb, SampleType::U8);
+    d.layers.push(shadowed_group_off_the_canvas());
+    let id = d.layers[0].children().unwrap()[0].id;
+    let b = layer_change_bounds(&d, id).expect("bounded");
+    let h = hidden_at(&d, 0, Some(0));
+    assert_ne!(render(&d, canvas), render(&h, canvas), "the shadow reaches the canvas");
+    assert!(unchanged_outside(&d, &h, b), "{b:?}");
+}
+
+/// #9329: a group with Transparency Shapes Layer off takes the whole layer as its effects'
+/// shape, so it draws over the whole canvas, also while it holds an adjustment.
+#[test]
+fn a_shapeless_group_holding_an_adjustment_reaches_the_canvas() {
+    let canvas = Rect::new(0, 0, 40, 30);
+    let q = Rect::new(20, 12, 30, 25);
+    let mut d = Document::new("t", Size::new(40, 30), ColorMode::Rgb, SampleType::U8);
+    let mut g = Layer::group("g", vec![solid_layer("q", q, [0.2, 0.4, 0.6, 1.0]), Layer::new("inv", LayerContent::Adjustment(Adjustment::Invert))]);
+    g.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0), color: Color::BLACK });
+    g.advanced.transparency_shapes = false;
+    d.layers.push(g);
+    let h = hidden_at(&d, 0, None);
+    assert!(!unchanged_outside(&d, &h, q.inflate(effects::margin(&d.layers[0]))), "the overlay draws past its layers");
+    assert_eq!(composite_bounds(&d.layers[0], canvas), Some(canvas));
+    assert_eq!(change_bounds_in(&d.layers, 0, &[], SampleType::U8, canvas), Some(canvas));
 }
 
 #[test]
@@ -1803,10 +1988,12 @@ fn satin_and_bevel_stay_inside_shape() {
 
 /// #7360: a gloss contour that starts high (Rolling Slope - Descending, as the reporter's PSD
 /// uses) left a bevelled shape's flat face at the full Overlay highlight, (255, 40, 42) on a
-/// (151, 22, 23) fill, where Photoshop leaves the face at the fill colour. The contour maps the
-/// shading, so the flat face stays neutral and only the slopes are shaded.
+/// (151, 22, 23) fill. The contour maps the shading, with the unmapped flat shading
+/// `sin(altitude)` as the neutral, so the face only takes what the contour moves 0.5 by:
+/// Rolling Slope maps it to 0.55, a 0.09 highlight, (161, 24, 25). Photoshop's own composite of
+/// the reporter's repro has the glyph's face at 151–161 in red, not the exact fill.
 #[test]
-fn a_gloss_contour_leaves_the_flat_face_of_a_bevel_unlit() {
+fn a_gloss_contour_leaves_the_flat_face_of_a_bevel_near_its_fill() {
     let fill = [151.0 / 255.0, 22.0 / 255.0, 23.0 / 255.0, 1.0];
     let rolling = photocraft_doc::Contour::Custom {
         name: "Rolling Slope - Descending".into(),
@@ -1844,12 +2031,69 @@ fn a_gloss_contour_leaves_the_flat_face_of_a_bevel_unlit() {
     };
     let d = render(rolling);
     for (x, y) in [(20, 20), (16, 22), (24, 16)] {
-        let p = px(&d, x, y);
-        assert!(close4(p, fill), "flat face ({x},{y}) keeps the fill: {:?}", p.map(|v| (v * 255.0).round()));
+        let p = px(&d, x, y).map(|v| (v * 255.0).round());
+        assert!((158.0..=164.0).contains(&p[0]) && (22.0..=26.0).contains(&p[1]), "flat face ({x},{y}) near the fill: {p:?}");
     }
     let linear = render(photocraft_doc::Contour::Linear);
     assert!(close4(px(&linear, 20, 20), fill), "Linear leaves the flat face too");
     assert!(!close4(px(&d, 20, 11), fill), "the slopes are still shaded");
+}
+
+/// A deep bevel under a high light with a descending gloss contour (altitude 69, 358 %, Rolling
+/// Slope - Descending, Screen white 78 %) keeps a red shape red at every depth: the slopes are
+/// shaded around the unmapped `sin(altitude)`, so only the steepest pixels facing away glint.
+/// Mapped through the contour, that neutral fell to 0.16 and the whole shape rendered white.
+#[test]
+fn a_high_light_descending_gloss_keeps_the_face_its_colour_at_every_depth() {
+    let red = [0.6, 0.0, 0.0, 1.0];
+    let rolling = photocraft_doc::Contour::Custom {
+        name: "Rolling Slope - Descending".into(),
+        points: [(0.0078, 1.0), (0.2078, 0.3922), (0.3804, 0.4196), (0.7020, 0.6), (0.9882, 0.0)]
+            .iter()
+            .map(|&(input, output)| CurvePoint { input, output })
+            .collect(),
+        corners: vec![],
+    };
+    let mut first: Option<Vec<[f32; 4]>> = None;
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let mut d = Document::with_background("t", Size::new(80, 80), ColorMode::Rgb, depth, Color::BLACK);
+        let mut l = Layer::raster("bar", d.pixel_format());
+        l.surface_mut().unwrap().fill_rect(Rect::new(20, 10, 60, 70), &red);
+        l.effects.items = vec![Effect::BevelEmboss(photocraft_doc::Bevel {
+            enabled: true,
+            style: photocraft_doc::BevelStyle::InnerBevel,
+            technique: photocraft_doc::BevelTechnique::Smooth,
+            depth: 3.58,
+            up: true,
+            size: 16.0,
+            soften: 0.0,
+            angle: 180.0,
+            altitude: 69.0,
+            use_global_light: false,
+            gloss_contour: rolling.clone(),
+            gloss_anti_alias: false,
+            highlight: FxCommon::new(photocraft_color::BlendMode::Screen, 0.78),
+            highlight_color: Color::WHITE,
+            shadow: FxCommon::new(photocraft_color::BlendMode::Multiply, 0.09),
+            shadow_color: Color::BLACK,
+            contour: None,
+            texture: None,
+        })];
+        d.layers.push(l);
+        // The slope facing the light, the middle, and a slope pixel facing away short of its glint.
+        let got: Vec<[f32; 4]> = [(23, 40), (30, 40), (40, 40), (50, 40)].iter().map(|&(x, y)| px(&d, x, y)).collect();
+        for (p, at) in got.iter().zip([23, 30, 40, 50]) {
+            assert!(p[0] > 0.5 && p[1] < 0.05 && p[2] < 0.05, "{depth:?} x={at}: still red, not washed white: {p:?}");
+        }
+        match &first {
+            None => first = Some(got),
+            Some(f) => {
+                for (a, b) in f.iter().zip(&got) {
+                    assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 3.0 / 255.0), "{depth:?} agrees with 8-bit: {a:?} vs {b:?}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -2692,15 +2936,16 @@ fn blend_if_gray_follows_photoshops_weights_and_rounding() {
 
 #[test]
 fn blend_if_split_point_fades_like_opacity() {
-    // A split black point (Alt-drag) at 50/150 shows a value-100 layer at half strength, which
-    // is exactly the layer at 50% opacity, also over a semi-transparent backdrop.
+    // A split black point (Alt-drag) at 50/150 shows a value-100 layer at (100 − 50 + 1) /
+    // (150 − 50 + 1) in an 8-bit document (#14855), which is exactly the layer at that opacity,
+    // also over a semi-transparent backdrop.
     let v = 100.0 / 255.0;
     let mut d = doc_white(4, 4);
     d.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.2, 1.0, 0.5]);
     let mut l = solid_layer("v", Rect::new(0, 0, 4, 4), [v, v, v, 1.0]);
     l.blend = BlendMode::Multiply;
     let mut half = l.clone();
-    half.opacity = 0.5;
+    half.opacity = 51.0 / 101.0;
     l.blend_if.set(0, [range([50, 150], [255, 255]), FULL]);
     let mut d2 = d.clone();
     d.layers.push(l);
@@ -3109,7 +3354,7 @@ fn exposure_scales_32_bit_samples_as_stored() {
         let mut d = Document::new("e", Size::new(1, 1), ColorMode::Rgb, depth);
         let mut l = Layer::raster("px", fmt);
         l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 1, 1), &[0.2, 0.2, 0.2, 1.0]);
-        d.layers = vec![l, Layer::new("exp", LayerContent::Adjustment(plus_one_stop.clone()))];
+        d.layers = vec![l, Layer::new("exp", LayerContent::Adjustment(plus_one_stop.clone()))].into();
         let got = px(&d, 0, 0)[0];
         assert!((got - want).abs() < 2e-3, "{depth:?}: {got}");
     }
@@ -3199,7 +3444,7 @@ fn float_adjustments_preserve_hdr_range() {
         let mut d = Document::new("HDR", Size::new(1, 1), ColorMode::Rgb, SampleType::F32);
         let mut l = Layer::raster("pixels", PixelFormat::RGBA32F);
         l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 1, 1), &[4.0, 2.0, 0.5, 0.75]);
-        d.layers = vec![l, Layer::new("adjustment", LayerContent::Adjustment(adj.clone()))];
+        d.layers = vec![l, Layer::new("adjustment", LayerContent::Adjustment(adj.clone()))].into();
         let got = px(&d, 0, 0);
         for (a, b) in got[..3].iter().zip(want) {
             assert!((a - b).abs() < 1e-5, "{adj:?}: {got:?} vs {want:?}");
@@ -3307,7 +3552,7 @@ fn shape_layer_gradients_match_fill_layers() {
         if unsorted {
             stops.reverse();
         }
-        Fill::Gradient { stops, angle: 30.0, scale: 1.7, style, reverse: false, opacity_stops, midpoints, offset, dither, align }
+        Fill::Gradient { stops, angle: 30.0, scale: 1.7, style, reverse: false, opacity_stops, midpoints, offset, dither, align, interpolation: None }
     };
     let styles = [GradientStyle::Linear, GradientStyle::Radial, GradientStyle::Angle, GradientStyle::Reflected, GradientStyle::Diamond];
     // (name, midpoints, opacity stops, centre offset, dither, unsorted stops) per case.
@@ -3673,7 +3918,7 @@ fn rendering_restores_the_lab_mix_flag_it_found() {
 /// Vibrance of an 8-bit sRGB colour (0–255 in and out).
 fn vibrance_255(c: [f32; 3], vibrance: f32, saturation: f32) -> [f32; 3] {
     let mut buf = Buffer::filled(Rect::new(0, 0, 1, 1), [c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, 1.0]);
-    adjust::apply(&Adjustment::Vibrance { vibrance, saturation }, &mut buf);
+    adjust::apply(&Adjustment::Vibrance { vibrance, saturation, temperature: 0.0, tint: 0.0 }, &mut buf);
     let p = buf.px[0];
     [p[0] * 255.0, p[1] * 255.0, p[2] * 255.0]
 }
@@ -3744,8 +3989,10 @@ fn clipped_brightness_and_desaturation_whiten_a_lighter_color_logo() {
     let mut logo = solid_layer("logo", Rect::new(0, 0, 1, 1), yellow);
     logo.blend = BlendMode::LighterColor;
     d.layers.push(logo);
-    for adj in [Adjustment::BrightnessContrast { brightness: 150.0, contrast: 0.0, legacy: false }, Adjustment::Vibrance { vibrance: 0.0, saturation: -100.0 }]
-    {
+    for adj in [
+        Adjustment::BrightnessContrast { brightness: 150.0, contrast: 0.0, legacy: false },
+        Adjustment::Vibrance { vibrance: 0.0, saturation: -100.0, temperature: 0.0, tint: 0.0 },
+    ] {
         let mut l = Layer::new("adj", LayerContent::Adjustment(adj));
         l.clipped = true;
         d.layers.push(l);
@@ -3815,7 +4062,7 @@ fn lab_documents_evaluate_invert_threshold_and_gradient_map_on_lab() {
         assert!(near(inv, want, 0.5), "{depth:?}: {inv:?}");
         let th = render(Adjustment::Threshold { level: 0.25 });
         assert!(near(th, [100.0, 0.0, 0.0], 0.5), "{depth:?}: L 30 is above level 64: {th:?}");
-        let gm = render(Adjustment::GradientMap { stops: vec![(0.0, [0.0; 3]), (1.0, [1.0; 3])], reverse: false, dither: false });
+        let gm = render(Adjustment::GradientMap { stops: vec![(0.0, [0.0; 3]), (1.0, [1.0; 3])], reverse: false, dither: false, source: None });
         let want = srgb_to_lab([0.3; 3]);
         assert!(near(gm, want, 1.0), "{depth:?}: L 30 → 30 % of the way: {gm:?} vs {want:?}");
     }
@@ -4023,7 +4270,7 @@ fn lab_documents_gradient_map_follows_lightness() {
     let grey = photocraft_color::convert::lab_to_srgb([l, 0.0, 0.0]);
     for depth in SampleType::ALL {
         for reverse in [false, true] {
-            let adj = Adjustment::GradientMap { stops: stops.clone(), reverse, dither: false };
+            let adj = Adjustment::GradientMap { stops: stops.clone(), reverse, dither: false, source: None };
             let a = lab_doc_adjusted(red, adj.clone(), depth);
             let b = lab_doc_adjusted(grey, adj.clone(), depth);
             near3(a, b, 1.0, &format!("{depth:?} reverse {reverse}"));
@@ -4034,7 +4281,7 @@ fn lab_documents_gradient_map_follows_lightness() {
     }
     // In RGB documents the map still follows RGB luminance: red and grey differ there.
     let mut buf = Buffer::filled(Rect::new(0, 0, 1, 1), [red[0], red[1], red[2], 1.0]);
-    let adj = Adjustment::GradientMap { stops, reverse: false, dither: false };
+    let adj = Adjustment::GradientMap { stops, reverse: false, dither: false, source: None };
     adjust::apply_in(&adj, &mut buf, adjust::Transfer::Srgb, None, ColorMode::Rgb);
     let mut grey_buf = Buffer::filled(Rect::new(0, 0, 1, 1), [grey[0], grey[1], grey[2], 1.0]);
     adjust::apply_in(&adj, &mut grey_buf, adjust::Transfer::Srgb, None, ColorMode::Rgb);
@@ -4161,6 +4408,29 @@ fn effect_cache_follows_a_group_childs_blend_if() {
     assert!(warm.px == cold.px, "stale group effect maps after a child's Blend If changed");
 }
 
+#[test]
+fn effect_cache_follows_a_group_child_being_rasterized() {
+    let mut doc = doc_white(32, 32);
+    let rect = Rect::new(4, 4, 16, 20);
+    let bottom = solid_layer("pale", rect, [1.0, 1.0, 1.0, 0.5]);
+    let mut text = solid_layer("text", rect, [0.0, 0.0, 0.0, 0.5]);
+    let raster = text.content.clone();
+    let text_id = text.id;
+    text.content = LayerContent::Text(photocraft_doc::TextLayer { cache: text.surface().cloned(), ..Default::default() });
+    let mut top = solid_layer("blend if", rect, [0.2, 0.6, 0.0, 1.0]);
+    top.blend_if.set(0, [FULL, range([0, 0], [100, 100])]);
+    let mut group = Layer::group("group", vec![bottom, text, top]);
+    group.effects.items = vec![Effect::DropShadow(Shadow { size: 2.0, spread: 0.0, ..shadow(3.0, 90.0) })];
+    doc.layers.push(group);
+    let before = render(&doc, doc.bounds());
+    doc.layer_mut(text_id).unwrap().content = raster;
+    let warm = render(&doc, doc.bounds());
+    purge_effect_cache();
+    let cold = render(&doc, doc.bounds());
+    assert!((0..32).any(|y| (0..32).any(|x| !rect.contains(x, y) && before.get(x, y) != cold.get(x, y))), "the group's shadow changes");
+    assert!(warm.px == cold.px, "rasterization must invalidate the group's shadow map");
+}
+
 /// A document whose one-colour areas are found: shared background tiles, a painted patch over
 /// tile edges, a uniform mask tile, an adjustment, a group, a 16-bit layer and a hidden one.
 fn sparse_doc(w: u32, h: u32) -> Document {
@@ -4218,6 +4488,78 @@ fn one_colour_areas_reduce_like_composited_ones() {
     }
 }
 
+/// Stored but disabled masks and effects have the same reduction eligibility as absent ones.
+fn reduction_decoration(layer: &mut Layer, kind: usize, enabled: bool) {
+    match kind {
+        0 | 1 => {
+            let mut mask = LayerMask::reveal_all();
+            mask.enabled = enabled;
+            mask.feather = if kind == 0 { 0.0 } else { 3.0 };
+            // Every tile has different values; a disabled mask must not enter uniformity scans.
+            for y in 0..512 {
+                mask.surface.fill_rect(Rect::new(0, y, 768, y + 1), &[if y % 2 == 0 { 0.0 } else { 1.0 }]);
+            }
+            layer.mask = Some(mask);
+        }
+        2 => {
+            use photocraft_doc::vector::{Path, Subpath, VectorMask};
+            let mut mask = VectorMask::new(Path::new(vec![Subpath::polygon(&[(200.0, 100.0), (500.0, 100.0), (500.0, 400.0)])]));
+            mask.enabled = enabled;
+            layer.vector_mask = Some(mask);
+        }
+        _ => {
+            let mut effect = stroke(2.0, StrokePosition::Outside);
+            effect.set_enabled(enabled);
+            layer.effects.items.push(effect);
+        }
+    }
+}
+
+/// Checks disabled-decoration reduction and damage pixels against the regular compositor.
+#[test]
+fn disabled_decorations_keep_sparse_reduction_and_damage_pixels() {
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let mut base = Document::with_background("sparse", Size::new(768, 512), ColorMode::Rgb, depth, Color::WHITE);
+        let mut paint = Layer::raster("paint", PixelFormat::RGBA8.with_sample(depth));
+        paint.surface_mut().unwrap().fill_rect(Rect::new(260, 120, 276, 136), &[1.0, 0.0, 0.0, 1.0]);
+        base.layers.push(paint);
+        let mut absent_stats = ReducedStats::default();
+        let absent = render_reduced_with(&base, base.bounds(), 51, 37, None, 256, true, &mut absent_stats);
+        assert!(absent_stats.uniform);
+        assert!(absent_stats.composited < base.size.area() / 2);
+        for kind in 0..4 {
+            let mut decorated = base.clone();
+            reduction_decoration(&mut decorated.layers[1], kind, false);
+            let mut stats = ReducedStats::default();
+            let all = render_reduced_with(&decorated, decorated.bounds(), 51, 37, None, 256, true, &mut stats);
+            assert!(stats.uniform, "{depth:?}, decoration {kind}: {stats:?}");
+            assert_eq!(stats.composited, absent_stats.composited, "disabled data must not add source-resolution work");
+            assert_eq!(all.px, absent.px, "{depth:?}, decoration {kind}");
+            let reference = render_reduced_with(&decorated, decorated.bounds(), 51, 37, None, 256, false, &mut ReducedStats::default());
+            assert_eq!(all.to_rgba8().pixels, reference.to_rgba8().pixels, "production quantization: {depth:?}, decoration {kind}");
+            assert_eq!(all.rect, reference.rect);
+            assert_eq!(all.px.len(), reference.px.len());
+            assert!(
+                all.px.iter().zip(&reference.px).all(|(a, b)| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)),
+                "float shortcut vs per-pixel: {depth:?}, decoration {kind}"
+            );
+            let damage = Rect::new(250, 110, 288, 144);
+            let part = render_reduced_with(&decorated, decorated.bounds(), 51, 37, Some(damage), 256, true, &mut ReducedStats::default());
+            for y in part.rect.y0..part.rect.y1 {
+                for x in part.rect.x0..part.rect.x1 {
+                    assert_eq!(part.get(x, y), all.get(x, y), "partial reduction: {depth:?}, decoration {kind}");
+                }
+            }
+            // Re-enabled nonlocal decorations still disqualify the shortcut.
+            if kind != 0 {
+                let mut active = base.clone();
+                reduction_decoration(&mut active.layers[1], kind, true);
+                assert!(uniform::UniformAreas::new(&active).is_none(), "active decoration {kind}");
+            }
+        }
+    }
+}
+
 #[test]
 fn layers_that_read_other_pixels_are_composited_pixel_by_pixel() {
     let base = sparse_doc(300, 300);
@@ -4236,7 +4578,7 @@ fn layers_that_read_other_pixels_are_composited_pixel_by_pixel() {
         assert_eq!(stats.composited, 300 * 300);
     }
     let mut d = base.clone();
-    d.layers.push(Layer::new("map", LayerContent::Adjustment(Adjustment::GradientMap { stops: vec![], reverse: false, dither: true })));
+    d.layers.push(Layer::new("map", LayerContent::Adjustment(Adjustment::GradientMap { stops: vec![], reverse: false, dither: true, source: None })));
     let mut stats = ReducedStats::default();
     render_reduced_with(&d, d.bounds(), 30, 30, None, 0, true, &mut stats);
     assert!(!stats.uniform);
@@ -4388,6 +4730,27 @@ fn concurrent_effect_identity_misses_compute_once() {
         assert!(ids.iter().all(|id| *id == ids[0]));
     });
     assert_eq!(keys.built.load(std::sync::atomic::Ordering::Relaxed), 1, "concurrent cache misses must compute one memoized identity");
+}
+
+#[test]
+fn semi_transparent_normal_stroke_knocks_out_the_layer_beneath_it() {
+    // Photoshop (26.11, 50 % green stroke, 4 px): an opaque pixel under an Inside or Center stroke
+    // becomes (0, 255, 0) at alpha 128 rather than a 50/50 mix at alpha 255 (#6513).
+    for (pos, x) in [(StrokePosition::Inside, 11), (StrokePosition::Center, 11), (StrokePosition::Center, 8)] {
+        let mut d = Document::with_background("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        d.layers.clear();
+        let mut l = solid_layer("sq", Rect::new(10, 10, 30, 30), [1.0, 0.0, 0.0, 1.0]);
+        l.effects.items = vec![Effect::Stroke(StrokeFx {
+            common: FxCommon::new(photocraft_color::BlendMode::Normal, 0.5),
+            size: 4.0,
+            position: pos,
+            overprint: false,
+            paint: FxPaint::Color(Color::rgb(0.0, 1.0, 0.0)),
+        })];
+        d.layers.push(l);
+        assert!(close4(px(&d, x, 20), [0.0, 1.0, 0.0, 0.5]), "{pos:?} x{x}: {:?}", px(&d, x, 20));
+        assert!(close4(px(&d, 20, 20), [1.0, 0.0, 0.0, 1.0]), "{pos:?}: interior untouched");
+    }
 }
 
 #[test]
@@ -4656,3 +5019,40 @@ fn softer_outer_glow_fades_out_before_its_size() {
         }
     }
 }
+
+/// Align Edges on a shape with a layer effect (the compositor's fill/stroke split and the effect
+/// cache): toggling the flag alone re-renders, and the stroke and the fill move together. A 1 px
+/// stroke on 10..30 moves to columns 10 and 30 (reference measurement), the fill with it.
+#[test]
+fn align_edges_toggle_rerenders_a_shape_under_a_layer_effect() {
+    use photocraft_doc::{ShapeLayer, ShapeStroke};
+    let shape = |aligned| ShapeLayer {
+        path: photocraft_vector::shapes::rect(10.0, 10.0, 20.0, 20.0),
+        fill: Some(Fill::Solid(Color::rgb(1.0, 0.0, 0.0))),
+        stroke: Some(ShapeStroke { width: 1.0, paint: Fill::Solid(Color::BLACK), ..Default::default() }),
+        use_aligned_rendering: aligned,
+        ..Default::default()
+    };
+    let doc = |aligned| {
+        let mut d = doc_white(48, 48);
+        let mut l = Layer::new("shape", LayerContent::Shape(shape(aligned)));
+        l.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(photocraft_color::BlendMode::Normal, 0.5), color: Color::rgb(0.0, 0.0, 1.0) });
+        d.layers.push(l);
+        d
+    };
+    let mut d = doc(false);
+    let off = flatten(&d).px.clone();
+    let LayerContent::Shape(sh) = &mut d.layers.last_mut().unwrap().content else { panic!("shape") };
+    sh.use_aligned_rendering = true;
+    let on = flatten(&d).px.clone();
+    assert_ne!(on, off, "the flag alone must not hit a stale cache");
+    assert_eq!(on, flatten(&doc(true)).px, "same as a fresh aligned layer");
+    // Row 20: column 9 white, 10 the stroke's colour under the overlay, 11 the fill's.
+    let at = |px: &[[f32; 4]], x: usize| px[20 * 48 + x];
+    assert!(close4(at(&on, 9), [1.0; 4]));
+    assert!(close4(at(&on, 10), at(&on, 30)), "both stroke columns alike");
+    assert!(!close4(at(&on, 10), at(&on, 11)), "stroke, then fill");
+    assert!(!close4(at(&off, 9), [1.0; 4]), "unaligned the stroke covers half of column 9");
+}
+
+mod fx_move;

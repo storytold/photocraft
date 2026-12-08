@@ -22,8 +22,20 @@ use std::sync::{Arc, RwLockReadGuard, RwLockWriteGuard};
 use photocraft_color::{ColorMode, PixelFormat, SampleType, read_sample, read_samples, write_sample};
 use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
 
+/// The bytes a surface in `fmt` keeps for pixels written over `rect`: every tile the rect
+/// touches, whole. Importers admit decoded pixels by their logical size; a narrow or scattered
+/// rect stores up to `TILE_SIZE` times more, so admission charges this instead.
+pub fn tile_storage_bytes(rect: Rect, fmt: &PixelFormat) -> u64 {
+    stored_tiles_bytes(rect.tile_count(), fmt)
+}
+
+/// The bytes `tiles` whole tiles take in `fmt`.
+pub fn stored_tiles_bytes(tiles: u64, fmt: &PixelFormat) -> u64 {
+    tiles.saturating_mul((TILE_SIZE as u64).pow(2)).saturating_mul(fmt.bytes_per_pixel() as u64)
+}
+
 /// A checked surface allocation could not be represented or reserved.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, craft_ui_macros::PlainData)]
 pub enum AllocationError {
     ScratchRead(String),
     SizeOverflow,
@@ -51,7 +63,7 @@ impl fmt::Display for AllocationError {
 impl std::error::Error for AllocationError {}
 
 /// Failure to prepare an interruptible row write.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, craft_ui_macros::PlainData)]
 pub enum RowWriteError {
     Allocation(AllocationError),
     Cancelled(Cancelled),
@@ -106,13 +118,20 @@ pub struct Tile {
 }
 
 impl Tile {
+    /// Fill a new tile with one encoded pixel, reporting size or allocation failures.
     fn try_filled(format: &PixelFormat, pixel: &[u8]) -> Result<Self, AllocationError> {
         let n = (TILE_SIZE * TILE_SIZE) as usize;
         let bytes = n.checked_mul(format.bytes_per_pixel()).ok_or(AllocationError::SizeOverflow)?;
         let mut data = scratch::try_take_exact(bytes, 0u8).ok_or(AllocationError::NotEnoughMemory { bytes })?;
         if pixel.iter().any(|&b| b != 0) {
-            for px in data.chunks_exact_mut(pixel.len()) {
+            // Fill the first row, then copy it to the other rows without another allocation.
+            let row_len = TILE_SIZE as usize * format.bytes_per_pixel();
+            let (row, rest) = data.split_at_mut(row_len);
+            for px in row.chunks_exact_mut(pixel.len()) {
                 px.copy_from_slice(pixel);
+            }
+            for dst in rest.chunks_exact_mut(row_len) {
+                dst.copy_from_slice(row);
             }
         }
         Ok(Tile::from_vec(data))
@@ -198,6 +217,34 @@ impl Tile {
         }
         (x0 != usize::MAX).then_some((x0 as u16, y0 as u16, x1 as u16, y1 as u16))
     }
+
+    /// Tile-local half-open bounds of the pixels whose alpha (the last `alpha_bytes` bytes of each
+    /// `bpp`-byte pixel) is not all zero bytes, or `None` when every pixel is clear. Works on the
+    /// raw bytes. A negative-zero f32 alpha has a non-zero byte, so it counts as covered: that is
+    /// conservative, never too tight. A layout that cannot describe the tile's pixels gives the
+    /// whole tile, for the same reason.
+    fn alpha_bounds(&self, bpp: usize, alpha_bytes: usize) -> Option<(u16, u16, u16, u16)> {
+        let bytes = self.bytes();
+        let ts = TILE_SIZE as usize;
+        if bpp == 0 || alpha_bytes == 0 || alpha_bytes > bpp || ts.checked_mul(ts).and_then(|n| n.checked_mul(bpp)) != Some(bytes.len()) {
+            return Some((0, 0, ts as u16, ts as u16));
+        }
+        let covered = |px: &[u8]| px.get(bpp - alpha_bytes..).is_some_and(|a| a.iter().any(|&b| b != 0));
+        let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+        for (y, row) in bytes.chunks_exact(ts * bpp).enumerate() {
+            // An untouched row of a clear tile is all zero bytes.
+            if row.iter().all(|&b| b == 0) {
+                continue;
+            }
+            let Some(first) = row.chunks_exact(bpp).position(covered) else { continue };
+            let Some(last) = row.chunks_exact(bpp).rposition(covered) else { continue };
+            x0 = x0.min(first);
+            x1 = x1.max(last + 1);
+            y0 = y0.min(y);
+            y1 = y + 1;
+        }
+        (x0 != usize::MAX).then_some((x0 as u16, y0 as u16, x1 as u16, y1 as u16))
+    }
     /// Byte length, without touching the pixels (they may be on disk).
     pub fn len(&self) -> usize {
         self.cell.len()
@@ -206,6 +253,13 @@ impl Tile {
         self.cell.len() == 0
     }
 }
+
+// The cell moves the bytes between memory and the scratch disk behind `&self`, and the pixels stay the same: an
+// eviction compresses and drops them under the write lock, a reload restores the same bytes, and only `&mut` writes
+// (`bytes_mut`) change them. The exception is a scratch read error: `bytes` then returns a zero placeholder, and a
+// later successful reload returns the real pixels, both through `&self`. Both transitions move
+// `spill::read_error_generation`, so views that show document pixels also key on it.
+impl craft_tracked::PlainData for Tile {}
 
 impl Clone for Tile {
     fn clone(&self) -> Self {
@@ -290,11 +344,39 @@ impl PruneCursor {
     }
 }
 
-#[derive(Clone, Debug)]
 pub struct Surface {
+    /// 0 means no number assigned yet; see [`Surface::generation`].
+    generation: std::sync::atomic::AtomicU64,
+    known_solid_selection: Option<Rect>,
     format: PixelFormat,
     default_pixel: Box<[u8]>,
     tiles: BTreeMap<TileCoord, Arc<Tile>>,
+}
+
+// `generation` names the current pixels: a read assigns the number once, and every write goes through `&mut`
+// (`note_mutation`), which clears it. A shared reference can't change the pixels or which number names them.
+impl craft_tracked::PlainData for Surface {}
+
+impl Clone for Surface {
+    fn clone(&self) -> Self {
+        // Read first so the clone and the original share one number: they hold the same pixels.
+        let generation = self.generation();
+        Self {
+            generation: std::sync::atomic::AtomicU64::new(generation),
+            known_solid_selection: self.known_solid_selection,
+            format: self.format,
+            default_pixel: self.default_pixel.clone(),
+            tiles: self.tiles.clone(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Surface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The generation identifies an edit history. Independently opened copies of the same
+        // document should retain the same content representation.
+        f.debug_struct("Surface").field("format", &self.format).field("default_pixel", &self.default_pixel).field("tiles", &self.tiles).finish()
+    }
 }
 
 /// Use stack storage when it fits, otherwise reuse a dynamically sized sample buffer.
@@ -512,6 +594,26 @@ fn decode_tile_row_rgba(fmt: &PixelFormat, t: &[u8], base: usize, dst: &mut [[f3
                 *d = [g, g, g, s[1] as f32 / 255.0];
             }
         }
+        (ColorMode::Rgb, SampleType::U16, true) => {
+            let byte_base = base * 2;
+            let src = &t[byte_base..byte_base + dst.len() * 8];
+            for (d, s) in dst.iter_mut().zip(src.as_chunks::<8>().0) {
+                *d = [
+                    u16::from_ne_bytes([s[0], s[1]]) as f32 / 65535.0,
+                    u16::from_ne_bytes([s[2], s[3]]) as f32 / 65535.0,
+                    u16::from_ne_bytes([s[4], s[5]]) as f32 / 65535.0,
+                    u16::from_ne_bytes([s[6], s[7]]) as f32 / 65535.0,
+                ];
+            }
+        }
+        (ColorMode::Grayscale, SampleType::U16, true) => {
+            let byte_base = base * 2;
+            let src = &t[byte_base..byte_base + dst.len() * 4];
+            for (d, s) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
+                let g = u16::from_ne_bytes([s[0], s[1]]) as f32 / 65535.0;
+                *d = [g, g, g, u16::from_ne_bytes([s[2], s[3]]) as f32 / 65535.0];
+            }
+        }
         (ColorMode::Cmyk, SampleType::U8, _) => {
             // Identical ink bytes share the exact ICC result; alpha is independent.
             let mut previous: Option<([u8; 4], [f32; 3])> = None;
@@ -546,7 +648,45 @@ fn decode_tile_row_rgba(fmt: &PixelFormat, t: &[u8], base: usize, dst: &mut [[f3
     }
 }
 
+// Tokens identify a particular pixel state across surfaces and copy-on-write clones.
+static NEXT_SURFACE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn fresh_surface_generation() -> u64 {
+    NEXT_SURFACE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A generation slot with no number yet; the first [`Surface::generation`] read assigns one.
+fn unassigned_generation() -> std::sync::atomic::AtomicU64 {
+    std::sync::atomic::AtomicU64::new(0)
+}
+
 impl Surface {
+    /// Equal generations identify the same pixel state, including across clones. Numbers are
+    /// assigned on first read after a mutation, so writes never touch the shared counter.
+    pub fn generation(&self) -> u64 {
+        use std::sync::atomic::Ordering::Relaxed;
+        let current = self.generation.load(Relaxed);
+        if current != 0 {
+            return current;
+        }
+        let fresh = fresh_surface_generation();
+        match self.generation.compare_exchange(0, fresh, Relaxed, Relaxed) {
+            Ok(_) => fresh,
+            Err(assigned) => assigned,
+        }
+    }
+
+    fn note_mutation(&mut self) {
+        *self.generation.get_mut() = 0;
+        self.known_solid_selection = None;
+    }
+
+    /// A rectangle proved by a full GRAY8 fill into a previously empty, zero-default surface.
+    /// Unknown after any mutation or while a scratch read failure is active.
+    pub fn known_solid_selection(&self) -> Option<Rect> {
+        if spill::any_failed() { None } else { self.known_solid_selection }
+    }
+
     /// Reads a region into a newly allocated buffer, returning an error instead of aborting if
     /// the requested pixel buffer cannot be represented or reserved.
     pub fn try_read_region(&self, r: Rect) -> Result<Vec<f32>, AllocationError> {
@@ -585,12 +725,18 @@ impl Surface {
         out.try_reserve_exact(len).map_err(|_| AllocationError::NotEnoughMemory { bytes: len })?;
         out.resize(len, 0);
         let w = r.width() as usize;
+        let zero_default = self.default_pixel.iter().all(|&b| b == 0);
         for tc in r.tiles() {
+            let tile = self.tiles.get(&tc);
+            // Missing tiles already match the zero-filled output.
+            if tile.is_none() && zero_default {
+                continue;
+            }
             let tr = tc.rect().intersect(&r);
             let span = tr.width() as usize * bpp;
             for y in tr.y0..tr.y1 {
                 let dst = (((y - r.y0) as usize) * w + (tr.x0 - r.x0) as usize) * bpp;
-                match self.tiles.get(&tc) {
+                match tile {
                     Some(t) => {
                         let src = (((y - tc.ty * TILE_SIZE) as usize) * TILE_SIZE as usize + (tr.x0 - tc.tx * TILE_SIZE) as usize) * bpp;
                         out[dst..dst + span].copy_from_slice(&t.try_bytes().map_err(AllocationError::ScratchRead)?[src..src + span]);
@@ -608,7 +754,13 @@ impl Surface {
 
     /// Transparent/zero surface.
     pub fn new(format: PixelFormat) -> Self {
-        Self { format, default_pixel: vec![0u8; format.bytes_per_pixel()].into_boxed_slice(), tiles: BTreeMap::new() }
+        Self {
+            generation: unassigned_generation(),
+            known_solid_selection: None,
+            format,
+            default_pixel: vec![0u8; format.bytes_per_pixel()].into_boxed_slice(),
+            tiles: BTreeMap::new(),
+        }
     }
 
     /// Surface whose untouched pixels read as `pixel` (normalised channel values).
@@ -630,6 +782,13 @@ impl Surface {
     pub fn tiles(&self) -> impl Iterator<Item = (&TileCoord, &Arc<Tile>)> {
         self.tiles.iter()
     }
+    /// The next stored tile in coordinate order, for bounded, resumable surface walks.
+    pub fn tile_after(&self, after: Option<TileCoord>) -> Option<(&TileCoord, &Arc<Tile>)> {
+        match after {
+            Some(c) => self.tiles.range((Bound::Excluded(c), Bound::Unbounded)).next(),
+            None => self.tiles.iter().next(),
+        }
+    }
     pub fn tile(&self, c: TileCoord) -> Option<&Arc<Tile>> {
         self.tiles.get(&c)
     }
@@ -648,6 +807,12 @@ impl Surface {
 
     /// Mutable access to a tile, allocating it (filled with the default pixel) or un-sharing it.
     pub fn tile_mut(&mut self, c: TileCoord) -> &mut Tile {
+        self.note_mutation();
+        self.tile_for_write(c)
+    }
+
+    // Region writers already advanced the generation before entering their tile loop.
+    fn tile_for_write(&mut self, c: TileCoord) -> &mut Tile {
         let fmt = self.format;
         let dp = &self.default_pixel;
         let arc = self.tiles.entry(c).or_insert_with(|| Arc::new(Tile::filled(&fmt, dp)));
@@ -657,6 +822,11 @@ impl Surface {
     /// Fallible counterpart to [`Surface::tile_mut`]. Pixel storage is reserved before changing
     /// the surface, and a shared tile is copied only after its replacement has been allocated.
     pub fn try_tile_mut(&mut self, c: TileCoord) -> Result<&mut Tile, AllocationError> {
+        self.note_mutation();
+        self.try_tile_for_write(c)
+    }
+
+    fn try_tile_for_write(&mut self, c: TileCoord) -> Result<&mut Tile, AllocationError> {
         if let Some(tile) = self.tiles.get(&c) {
             drop(tile.try_bytes().map_err(AllocationError::ScratchRead)?);
         }
@@ -684,6 +854,7 @@ impl Surface {
     /// Writes a region using fallible pixel-tile allocations. Callers that need transactional
     /// document updates should perform this on their staged document copy and commit on success.
     pub fn try_write_region(&mut self, r: Rect, data: &[f32]) -> Result<(), AllocationError> {
+        self.note_mutation();
         let n = self.channels();
         let sample = self.format.sample;
         let expected = (r.width() as usize).checked_mul(r.height() as usize).and_then(|v| v.checked_mul(n)).ok_or(AllocationError::SizeOverflow)?;
@@ -692,7 +863,7 @@ impl Surface {
         }
         for tc in r.tiles() {
             let tr = tc.rect().intersect(&r);
-            let t = self.try_tile_mut(tc)?;
+            let t = self.try_tile_for_write(tc)?;
             let mut target = t.bytes_mut();
             let span = tr.width() as usize * n;
             for y in tr.y0..tr.y1 {
@@ -704,6 +875,28 @@ impl Surface {
             }
         }
         Ok(())
+    }
+
+    /// Write and prove an exact solid selection only on a fresh zero-default GRAY8 surface.
+    /// A nonmatching input leaves the surface untouched; a failed write returns its error.
+    pub fn try_write_solid_selection(&mut self, r: Rect, data: &[f32]) -> Result<bool, AllocationError> {
+        let count = (r.width() as usize).checked_mul(r.height() as usize).ok_or(AllocationError::SizeOverflow)?;
+        if self.format != PixelFormat::GRAY8
+            || !self.tiles.is_empty()
+            || self.default_pixel.as_ref() != [0]
+            || r.is_empty()
+            || data.len() != count
+            || !data.iter().all(|v| *v == 1.0)
+            || spill::any_failed()
+        {
+            return Ok(false);
+        }
+        let generation = spill::read_error_generation();
+        self.try_write_region(r, data)?;
+        spill::check_since(generation).map_err(AllocationError::ScratchRead)?;
+        self.scratch_health().map_err(AllocationError::ScratchRead)?;
+        self.known_solid_selection = Some(r);
+        Ok(true)
     }
 
     /// Tile rects that differ between `self` and `other`: tiles present in only one, or holding
@@ -735,6 +928,32 @@ impl Surface {
 
     /// Exact bounds of pixels that differ from the default pixel.
     pub fn content_bounds(&self) -> Rect {
+        self.scan_bounds(|t| t.content_bounds(&self.default_pixel))
+    }
+
+    /// Bounds of the pixels that are not clear. When the default pixel is clear (it has alpha 0), a
+    /// clear pixel is empty whatever its stored colour, so this can be tighter than
+    /// `content_bounds`. Otherwise it equals `content_bounds`.
+    pub fn covered_bounds(&self) -> Rect {
+        if !self.default_is_clear() {
+            return self.content_bounds();
+        }
+        let sample_bytes = self.format.sample.bytes();
+        let bpp = self.format.bytes_per_pixel();
+        self.scan_bounds(|t| t.alpha_bounds(bpp, sample_bytes))
+    }
+
+    /// Whether the default pixel is clear: the surface has alpha and the default's alpha bytes are all zero.
+    /// Then [`Surface::covered_bounds`] holds every pixel that is not clear; otherwise the default is content
+    /// everywhere and it falls back to [`Surface::content_bounds`].
+    fn default_is_clear(&self) -> bool {
+        let sample_bytes = self.format.sample.bytes();
+        self.format.alpha
+            && self.default_pixel.len().checked_sub(sample_bytes).and_then(|i| self.default_pixel.get(i..)).is_some_and(|a| a.iter().all(|&b| b == 0))
+    }
+
+    /// Union of the per-tile bounds `f` finds, in surface coordinates.
+    fn scan_bounds(&self, f: impl Fn(&Tile) -> Option<(u16, u16, u16, u16)>) -> Rect {
         if self.tiles.is_empty() {
             return Rect::EMPTY;
         }
@@ -753,7 +972,7 @@ impl Surface {
             if !out.is_empty() && out.contains_rect(&origin) {
                 continue;
             }
-            if let Some((x0, y0, x1, y1)) = t.content_bounds(&self.default_pixel) {
+            if let Some((x0, y0, x1, y1)) = f(t) {
                 out = out.union(&Rect::new(x0.into(), y0.into(), x1.into(), y1.into()).translate(origin.x0, origin.y0));
             }
         }
@@ -765,6 +984,7 @@ impl Surface {
     /// large it is, and across every surface that shares `interner`. Tiles are copy-on-write, so
     /// editing one splits it off again. Returns the bytes no longer held by this surface alone.
     pub fn share_uniform_tiles(&mut self, interner: &mut TileInterner) -> usize {
+        self.note_mutation();
         let bpp = self.format.bytes_per_pixel();
         let mut saved = 0;
         for t in self.tiles.values_mut() {
@@ -787,6 +1007,7 @@ impl Surface {
 
     /// Drop tiles that are entirely the default pixel.
     pub fn prune(&mut self) {
+        self.note_mutation();
         let dp = self.default_pixel.as_ref();
         let bpp = dp.len();
         self.tiles.retain(|_, t| t.bytes().chunks_exact(bpp).any(|px| px != dp));
@@ -805,6 +1026,7 @@ impl Surface {
     /// before the last visited coordinate is not visited, one inserted after it is (and dropped
     /// when it holds only the default pixel, which reads the same as an absent tile).
     pub fn prune_batch(&mut self, cursor: &mut PruneCursor, max: usize) -> bool {
+        self.note_mutation();
         if cursor.done {
             return true;
         }
@@ -1060,12 +1282,13 @@ impl Surface {
     /// section that must not run another Rayon job on its stack. [`Surface::write_region_par`]
     /// writes the same bytes on all cores.
     pub fn write_region(&mut self, r: Rect, data: &[f32]) {
+        self.note_mutation();
         let n = self.channels();
         let w = r.width() as usize;
         assert_eq!(data.len(), w * r.height() as usize * n, "region data length mismatch");
         let sample = self.format.sample;
         for tc in r.tiles() {
-            write_tile(self.tile_mut(tc), tc, r, data, w, n, sample);
+            write_tile(self.tile_for_write(tc), tc, r, data, w, n, sample);
         }
     }
 
@@ -1075,6 +1298,7 @@ impl Surface {
     /// queued Rayon job. Callers inside a `OnceLock` initializer or another section that must
     /// not do that use [`Surface::write_region`].
     pub fn write_region_par(&mut self, r: Rect, data: &[f32]) {
+        self.note_mutation();
         let n = self.channels();
         let w = r.width() as usize;
         assert_eq!(data.len(), w * r.height() as usize * n, "region data length mismatch");
@@ -1091,6 +1315,7 @@ impl Surface {
     /// pixel), so they can be edited elsewhere, e.g. in parallel: `Arc::unwrap_or_clone` copies a
     /// tile only if an undo snapshot still shares it. Give them back with [`Surface::put_tiles`].
     pub fn take_tiles(&mut self, r: Rect) -> Vec<(TileCoord, Arc<Tile>)> {
+        self.note_mutation();
         let fmt = self.format;
         let mut blank: Option<Arc<Tile>> = None;
         r.tiles()
@@ -1104,6 +1329,7 @@ impl Surface {
     /// Fallible counterpart to [`Surface::take_tiles`]. Reserves the complete result and any
     /// default tile before removing a tile, so a reservation failure leaves the surface intact.
     pub fn try_take_tiles(&mut self, r: Rect) -> Result<Vec<(TileCoord, Arc<Tile>)>, AllocationError> {
+        self.note_mutation();
         // Counted in u64 and checked before narrowing: on 32-bit targets the grid of a sparse
         // surface's bounds can pass `usize` (and visiting it to count it takes just as long).
         let count = usize::try_from(r.tile_count()).map_err(|_| AllocationError::SizeOverflow)?;
@@ -1123,6 +1349,7 @@ impl Surface {
 
     /// Put tiles back (see [`Surface::take_tiles`]); each replaces the tile at its coordinate.
     pub fn put_tiles(&mut self, tiles: impl IntoIterator<Item = (TileCoord, Arc<Tile>)>) {
+        self.note_mutation();
         for (c, t) in tiles {
             self.tiles.insert(c, t);
         }
@@ -1141,6 +1368,14 @@ impl Surface {
         Arc::new(Tile::filled(&self.format, &enc))
     }
 
+    /// [`Self::solid_tile`] with a fallible allocation: an error instead of an abort when the
+    /// tile's pixels can't be reserved.
+    pub fn try_solid_tile(&self, px: &[f32]) -> Result<Arc<Tile>, AllocationError> {
+        let mut enc = vec![0u8; self.format.bytes_per_pixel()];
+        encode_pixel(&self.format, px, &mut enc);
+        Ok(Arc::new(Tile::try_filled(&self.format, &enc)?))
+    }
+
     /// The default pixel's encoded bytes.
     pub fn default_bytes(&self) -> &[u8] {
         &self.default_pixel
@@ -1148,6 +1383,14 @@ impl Surface {
 
     /// Fill a rectangle with one pixel value.
     pub fn fill_rect(&mut self, r: Rect, px: &[f32]) {
+        let proof_generation = (self.format == PixelFormat::GRAY8
+            && self.tiles.is_empty()
+            && self.default_pixel.as_ref() == [0]
+            && px == [1.0]
+            && !r.is_empty()
+            && !spill::any_failed())
+        .then(spill::read_error_generation);
+        self.note_mutation();
         let n = self.channels();
         let mut enc = vec![0u8; self.format.bytes_per_pixel()];
         encode_pixel(&self.format, &px[..n], &mut enc);
@@ -1163,7 +1406,7 @@ impl Surface {
                 self.tiles.insert(tc, t.clone());
                 continue;
             }
-            let mut t = self.tile_mut(tc).bytes_mut();
+            let mut t = self.tile_for_write(tc).bytes_mut();
             for y in tr.y0..tr.y1 {
                 let ly = (y - tc.ty * TILE_SIZE) as usize;
                 let lx0 = (tr.x0 - tc.tx * TILE_SIZE) as usize;
@@ -1173,6 +1416,9 @@ impl Surface {
                     p.copy_from_slice(&enc);
                 }
             }
+        }
+        if proof_generation.is_some_and(|generation| !spill::any_failed() && spill::read_error_generation() == generation) {
+            self.known_solid_selection = Some(r);
         }
     }
 
@@ -1185,12 +1431,13 @@ impl Surface {
 
     /// Write interleaved encoded bytes (same format as the surface) into `r`.
     pub fn write_interleaved(&mut self, r: Rect, bytes: &[u8]) {
+        self.note_mutation();
         let bpp = self.format.bytes_per_pixel();
         let w = r.width() as usize;
         assert_eq!(bytes.len(), w * r.height() as usize * bpp, "interleaved length mismatch");
         for tc in r.tiles() {
             let tr = tc.rect().intersect(&r);
-            let mut t = self.tile_mut(tc).bytes_mut();
+            let mut t = self.tile_for_write(tc).bytes_mut();
             let span = tr.width() as usize * bpp;
             for y in tr.y0..tr.y1 {
                 let src = (((y - r.y0) as usize) * w + (tr.x0 - r.x0) as usize) * bpp;
@@ -1207,6 +1454,7 @@ impl Surface {
     ///
     /// This enters Rayon, as [`Surface::write_region_par`] does.
     pub fn try_write_interleaved(&mut self, r: Rect, bytes: &[u8]) -> Result<(), AllocationError> {
+        self.note_mutation();
         let bpp = self.format.bytes_per_pixel();
         let w = r.width() as usize;
         let expected = w.checked_mul(r.height() as usize).and_then(|v| v.checked_mul(bpp)).ok_or(AllocationError::SizeOverflow)?;
@@ -1234,6 +1482,7 @@ impl Surface {
     where
         F: Fn(i32, i32, &mut [u8]) + Sync,
     {
+        self.note_mutation();
         self.try_prepare_rows(r, |tiles, format, default_pixel| fill_tiles(tiles, r, format, default_pixel, &fill, &|| Ok(())))
     }
 
@@ -1243,6 +1492,7 @@ impl Surface {
     where
         F: Fn(i32, i32, &mut [u8]) + Sync,
     {
+        self.note_mutation();
         self.try_prepare_rows(r, |tiles, format, default_pixel| {
             fill_tiles(tiles, r, format, default_pixel, &fill, &|| ctl.check().map_err(RowWriteError::Cancelled))
         })
@@ -1279,12 +1529,18 @@ impl Surface {
         let bpp = self.format.bytes_per_pixel();
         let w = r.width() as usize;
         let mut out = scratch::take(w * r.height() as usize * bpp, 0u8);
+        let zero_default = self.default_pixel.iter().all(|&b| b == 0);
         for tc in r.tiles() {
+            let tile = self.tiles.get(&tc);
+            // Missing tiles already match the zero-filled output.
+            if tile.is_none() && zero_default {
+                continue;
+            }
             let tr = tc.rect().intersect(&r);
             let span = tr.width() as usize * bpp;
             for y in tr.y0..tr.y1 {
                 let dst = (((y - r.y0) as usize) * w + (tr.x0 - r.x0) as usize) * bpp;
-                match self.tiles.get(&tc).map(|t| t.bytes()) {
+                match tile.map(|t| t.bytes()) {
                     Some(t) => {
                         let src = (((y - tc.ty * TILE_SIZE) as usize) * TILE_SIZE as usize + (tr.x0 - tc.tx * TILE_SIZE) as usize) * bpp;
                         out[dst..dst + span].copy_from_slice(&t[src..src + span]);
@@ -1308,7 +1564,13 @@ impl Surface {
     /// `content` must hold every pixel that isn't the default one (`content_bounds`, say): only
     /// tiles it reaches are kept.
     pub fn translated(&self, dx: i32, dy: i32, content: Rect) -> Surface {
-        let mut out = Surface { format: self.format, default_pixel: self.default_pixel.clone(), tiles: BTreeMap::new() };
+        let mut out = Surface {
+            generation: unassigned_generation(),
+            known_solid_selection: None,
+            format: self.format,
+            default_pixel: self.default_pixel.clone(),
+            tiles: BTreeMap::new(),
+        };
         let sources = || self.tiles.iter().filter(move |(c, _)| !c.rect().intersect(&content).is_empty());
         if dx % TILE_SIZE == 0 && dy % TILE_SIZE == 0 {
             let (tx, ty) = (dx / TILE_SIZE, dy / TILE_SIZE);
@@ -1336,6 +1598,7 @@ impl Surface {
     /// Applies `f` to every colour sample (not alpha), including the default pixel: a tone-curve
     /// change such as linearising when a document becomes 32-bit.
     pub fn map_color(&mut self, f: impl Fn(f32) -> f32) {
+        self.note_mutation();
         let format = self.format;
         let color = format.mode.color_channels();
         let n = format.channels();
@@ -1374,7 +1637,8 @@ impl Surface {
 
     /// Convert to another pixel format (depth and/or model; colour models via [`convert_pixel`]).
     pub fn convert(&self, to: PixelFormat) -> Surface {
-        let mut out = Surface::with_default(to, &convert_pixel(&self.format, &to, &self.default_pixel()));
+        let mut px = convert_pixel(&self.format, &to, &self.default_pixel());
+        let mut out = Surface::with_default(to, &px);
         let from_n = self.channels();
         let mut src = vec![0.0f32; from_n];
         // Each distinct tile converts once; coordinates sharing it share the result (#4531).
@@ -1391,7 +1655,7 @@ impl Surface {
                 for (k, v) in src.iter_mut().enumerate() {
                     *v = read_sample(&source, self.format.sample, i * from_n + k);
                 }
-                let px = convert_pixel(&self.format, &to, &src);
+                convert_pixel_into(&self.format, &to, &src, &mut px);
                 for (k, v) in px.iter().enumerate() {
                     write_sample(&mut dst, to.sample, i * to.channels() + k, *v);
                 }
@@ -1406,7 +1670,8 @@ impl Surface {
 
     /// Convert a surface while reserving each replacement tile fallibly.
     pub fn try_convert(&self, to: PixelFormat) -> Result<Surface, AllocationError> {
-        let mut out = Surface::with_default(to, &convert_pixel(&self.format, &to, &self.default_pixel()));
+        let mut px = convert_pixel(&self.format, &to, &self.default_pixel());
+        let mut out = Surface::with_default(to, &px);
         let from_n = self.channels();
         let mut src = Vec::new();
         src.try_reserve_exact(from_n).map_err(|_| AllocationError::NotEnoughMemory { bytes: from_n * std::mem::size_of::<f32>() })?;
@@ -1425,7 +1690,7 @@ impl Surface {
                 for (k, v) in src.iter_mut().enumerate() {
                     *v = read_sample(&source_bytes, self.format.sample, i * from_n + k);
                 }
-                let px = convert_pixel(&self.format, &to, &src);
+                convert_pixel_into(&self.format, &to, &src, &mut px);
                 for (k, v) in px.iter().enumerate() {
                     write_sample(&mut dest_bytes, to.sample, i * to.channels() + k, *v);
                 }
@@ -1470,6 +1735,19 @@ pub fn convert_pixel(from: &PixelFormat, to: &PixelFormat, px: &[f32]) -> Vec<f3
     }
     let rgba = to_rgba(from, px);
     from_rgba(to, rgba)
+}
+
+/// Fill a reusable destination pixel, preserving channels directly when only depth or alpha changes.
+fn convert_pixel_into(from: &PixelFormat, to: &PixelFormat, px: &[f32], out: &mut [f32]) {
+    if from.mode == to.mode {
+        let n = from.mode.color_channels();
+        out[..n].copy_from_slice(&px[..n]);
+        if to.alpha {
+            out[n] = if from.alpha { px[n] } else { 1.0 };
+        }
+    } else {
+        from_rgba_into(to, to_rgba(from, px), out);
+    }
 }
 
 pub fn to_rgba(format: &PixelFormat, px: &[f32]) -> [f32; 4] {

@@ -21,7 +21,10 @@ use photocraft_engine::display_color::CanvasDisplay;
 use photocraft_geom::Rect as DRect;
 
 use super::textures::texture_buffer;
-use super::{ViewXform, canvas_display, damage_since, display_doc, effect_reach, texture_key, visible_doc_rect};
+use craft::behavior::CanvasView;
+
+use super::display::{LiveProposal, display_doc_live};
+use super::{canvas_display, damage_since, effect_reach, texture_key, visible_doc_rect};
 use crate::PhotocraftApp;
 
 /// Document pixels per page side at the page's reduction.
@@ -428,6 +431,16 @@ impl Stream {
         !self.jobs.is_empty() || !self.ready.is_empty()
     }
 
+    /// No work outstanding and every page a window wants is on the GPU, exact and current. Not
+    /// `busy` alone: once the quick previews are all held, the exact pages start on a later frame
+    /// (when a worker is free), so for a while there is no work although the pages will change.
+    #[cfg(test)]
+    pub fn settled(&self) -> bool {
+        !self.busy()
+            && !self.views.is_empty()
+            && self.views.values().flat_map(|(_, wanted)| wanted).all(|p| self.pages.get(p).is_some_and(|q| q.exact && !q.dirty))
+    }
+
     /// The finished pages to upload this frame: at most [`UPLOADS_PER_FRAME`], and
     /// [`UPLOAD_BYTES_PER_FRAME`] of texels (`texel_bytes` each), the first always.
     pub fn take_uploads(&mut self, wanted: &[PageId], texel_bytes: u64) -> Vec<Done> {
@@ -604,21 +617,23 @@ fn render(
 
 /// Draw document `idx` from viewport pages when its texture set doesn't fit the GPU canvas
 /// budget: true when the view should paint [`stream_key`] with the GPU canvas.
-pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, xf: &ViewXform, zoom: f32) -> bool {
+pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, view: &CanvasView, zoom: f32, live: LiveProposal<'_>) -> bool {
     let Some(gpu) = app.gpu.clone() else { return false };
     if app.ui.view.pattern_preview || gpu.fault().is_some() {
         return false;
     }
-    let Some((revision, last_damage, id, size)) = app
-        .session
-        .documents()
-        .get(idx)
-        .map(|st| (st.revision, st.last_damage.map(|r| if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) }), st.doc.id, st.doc.size))
-    else {
+    let Some((revision, last_damage, id, size)) = app.session.documents().get(idx).map(|st| {
+        (
+            st.revision,
+            (st.damage_from(), st.last_damage.map(|r| if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) })),
+            st.doc.id,
+            st.doc.size,
+        )
+    }) else {
         return false;
     };
     let size = [size.width, size.height];
-    let (doc, raw_key) = display_doc(app, idx);
+    let (doc, raw_key) = display_doc_live(app, idx, live);
     // A size-changing preview draws as main does; a document that fits keeps its texture set.
     if [doc.size.width, doc.size.height] != size || gpu.fits_canvas(&doc) {
         if let Some(s) = app.streams.remove(&id) {
@@ -643,7 +658,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, xf:
         return false;
     }
     let (display, _) = canvas_display(app, &doc, None);
-    let display_key = texture_key(display.as_deref());
+    let display_key = texture_key(display.as_deref(), &doc);
     let now = Identity { revision, preview: raw_key, display: display_key, size };
     let seen = app.streams.get(&id).and_then(|s| s.seen);
     if seen != Some(now) {
@@ -652,7 +667,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, xf:
             .and_then(|s| damage_since(app, idx, (s.revision, s.preview ^ display_key), (revision, raw_key), display_key, last_damage));
         app.streams.entry(id).or_default().invalidate(now, damage);
     }
-    let wanted = pages(size, visible_doc_rect(xf), zoom, max_pages);
+    let wanted = pages(size, visible_doc_rect(view), zoom, max_pages);
     if gpu.texture_info(id.0).is_some() {
         // Switching from the texture set: free it, the pages are budgeted against that memory.
         gpu.release_texture_set(id.0);
@@ -718,7 +733,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, xf:
     }
     stream.stats.limit = limit;
     if stream.busy() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        craft::ui::runtime::frame::request_repaint_after(ctx, std::time::Duration::from_millis(16).as_secs_f64());
     }
     true
 }
@@ -758,6 +773,38 @@ mod tests {
             log.push((p, e, x, c));
             true
         }
+    }
+
+    #[test]
+    fn a_preview_waiting_for_a_worker_is_not_settled() {
+        let mut stream = holding(&[]);
+        let wanted = [page(4, 0, 0)];
+        let id = wanted[0];
+        let epoch = stream.epoch(id);
+        stream.uploaded(&done(id, epoch, false, 4), 100, true);
+
+        stream.view(1, &wanted);
+        stream.update(&wanted, true, |_, _, exact, _, _| {
+            assert!(exact, "the preview needs its exact replacement");
+            false
+        });
+        assert!(!stream.busy());
+        assert_eq!(stream.stats.ready, stream.stats.wanted);
+        assert!(!stream.settled());
+
+        let mut started = Vec::new();
+        stream.view(1, &wanted);
+        stream.update(&wanted, true, recorder(&mut started));
+        assert_eq!(started.len(), 1);
+        assert_eq!((started[0].0, started[0].1, started[0].2), (id, epoch, true));
+        stream.tx.send(done(id, epoch, true, 4)).unwrap();
+        stream.view(1, &wanted);
+        stream.update(&wanted, true, |_, _, _, _, _| panic!("nothing left to render"));
+        assert!(!stream.settled(), "the exact result has not been uploaded yet");
+        let uploads = stream.take_uploads(&wanted, 16);
+        assert_eq!(uploads.len(), 1);
+        stream.uploaded(&uploads[0], 100, true);
+        assert!(stream.settled());
     }
 
     #[test]
