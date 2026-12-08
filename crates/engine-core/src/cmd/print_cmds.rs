@@ -842,10 +842,28 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
             let profile = p.get("printerProfile").and_then(Value::as_str).ok_or_else(|| bad(cmd, "\"photocraftManages\" needs a \"printerProfile\""))?;
             let intent = p.get("intent").and_then(Value::as_str).unwrap_or("relative");
             let bpc = p.get("bpc").and_then(Value::as_bool).unwrap_or(true);
-            t.execute("edit.convertToProfile", json!({"profile": profile, "intent": intent, "bpc": bpc}))?;
+            match p.get("proofing").and_then(Value::as_str).unwrap_or("normal") {
+                "normal" => t.execute("edit.convertToProfile", json!({"profile": profile, "intent": intent, "bpc": bpc}))?,
+                // Hard Proofing (#14126): the document goes through the proof profile on its way to
+                // the printer, so it prints as the proof device would show it. Simulate Paper Color
+                // takes the second step through absolute colorimetric, keeping the proof paper's white.
+                "hard" => {
+                    let proof = p.get("proofProfile").and_then(Value::as_str).unwrap_or("coated-cmyk");
+                    let paper = p.get("simulatePaper").and_then(Value::as_bool).unwrap_or(false);
+                    t.execute("edit.convertToProfile", json!({"profile": proof, "intent": intent, "bpc": bpc}))?;
+                    let (second, second_bpc) = if paper { ("absolute", false) } else { (intent, bpc) };
+                    info["proofProfile"] = json!(proof);
+                    info["simulatePaper"] = json!(paper);
+                    t.execute("edit.convertToProfile", json!({"profile": profile, "intent": second, "bpc": second_bpc}))?
+                }
+                other => return Err(bad(cmd, format!("unknown proofing `{other}` (normal|hard)"))),
+            };
             info["printerProfile"] = json!(profile);
             info["intent"] = json!(intent);
             info["bpc"] = json!(bpc);
+        }
+        "printerManages" | "noColorManagement" if p.get("proofing").and_then(Value::as_str).is_some_and(|v| v != "normal") => {
+            return Err(bad(cmd, "\"proofing\": \"hard\" needs \"colorHandling\": \"photocraftManages\" and a \"printerProfile\""));
         }
         "printerManages" | "noColorManagement" => {}
         "separations" => return Err(bad(cmd, "Separations printing is not supported; use photocraftManages with a CMYK printer profile")),
@@ -1859,7 +1877,7 @@ pub fn specs() -> Vec<CommandSpec> {
             CommandSpec { id: $id, label: $label, menu: $menu, shortcut: $sc, params: $params, enabled: $enabled, journal: true, run: $run }
         };
     }
-    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement"="printerManages","printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
+    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement"="printerManages","printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"proofing":"normal|hard"="normal" (photocraftManages: hard converts the document to proofProfile, then to printerProfile),"proofProfile":profile="coated-cmyk" (hard proofing),"simulatePaper":bool=false (hard proofing: the second step is absolute colorimetric),"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
 
     vec![
         spec!("file.print", "Print…", &["File"], Some("Cmd+P"), PRINT_PARAMS, native_doc, print),
@@ -1953,3 +1971,7 @@ mod package_psd_embedded_tests;
 #[cfg(test)]
 #[path = "print_cmds/label_text_tests.rs"]
 mod label_text_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/hard_proofing_tests.rs"]
+mod hard_proofing_tests;
