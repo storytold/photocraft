@@ -871,6 +871,15 @@ pub fn any_japanese_run(t: &TextLayer, a: usize, b: usize) -> bool {
     japanese_run(t, byte_index(&t.text, a), byte_index(&t.text, b)).is_some()
 }
 
+/// Is the Japanese OpenType toggle `tag` on in the first Japanese run over characters `a..b` of
+/// `t` — the same run `toggle_japanese_feature` reads for its direction and writes? `None` when
+/// that range holds no Japanese run. The menu's Kana and Roman Italics checkmarks use this so the
+/// row and the command agree on a mixed-language selection (#18312 review).
+pub fn japanese_feature_state(t: &TextLayer, a: usize, b: usize, tag: &str) -> Option<bool> {
+    let (a, b) = (a.min(b), a.max(b));
+    japanese_run(t, byte_index(&t.text, a), byte_index(&t.text, b)).map(|style| feature_on(&style, tag))
+}
+
 /// Kana and Roman Italics need a Japanese run, like the Japanese form rows of the reference
 /// application (#18312). This is the parameterless rule the menus and `command.list` show: it holds
 /// as soon as any layer the command would target has a Japanese run, because the write itself only

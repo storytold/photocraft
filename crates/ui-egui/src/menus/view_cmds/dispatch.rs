@@ -257,6 +257,14 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "romanItalics" => photocraft_engine::type_extra_cmds::ROMAN_ITALIC_FEATURE_TAG,
         set => stylistic_set_tag(set.strip_prefix("stylisticSets.set")?)?,
     };
+    // Kana and Roman Italics write only Japanese runs, and the command's direction reads the first
+    // Japanese run of the range it writes. The row reads that same run, so a mixed-language
+    // selection, or a bare caret on a layer whose first run is English, can't show a state the
+    // click then contradicts (#18312 review).
+    if matches!(id, "type.openType.kana" | "type.openType.romanItalics") {
+        let [a, b] = crate::type_tool::target(app).and_then(|(_, range)| range).unwrap_or([0, t.text.chars().count()]);
+        return Some(photocraft_engine::type_extra_cmds::japanese_feature_state(t, a, b, tag).unwrap_or(false));
+    }
     Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
 }
 
