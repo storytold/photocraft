@@ -67,7 +67,7 @@ fn decode() -> Option<Vec<Vec<f32>>> {
             let mut values = Vec::with_capacity(table.len());
             for line in table.chunks_exact(n * 3) {
                 let mut prev = [0u8; 3];
-                for px in line.chunks_exact(3) {
+                for px in line.as_chunks::<3>().0 {
                     for (p, d) in prev.iter_mut().zip(px) {
                         *p = p.wrapping_add(*d);
                         values.push(f32::from(*p) / 255.0);
