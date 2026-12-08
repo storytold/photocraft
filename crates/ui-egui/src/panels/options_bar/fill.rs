@@ -126,7 +126,7 @@ pub(crate) fn bucket_background_normal_for_document(app: &PhotocraftApp, st: &ph
         && st.doc.depth == photocraft_doc::SampleType::U8
         && st.active_layer.is_some_and(|id| {
             let locks = st.doc.effective_locks(id);
-            st.doc.is_background(id) && !locks.pixels && !locks.all
+            st.doc.background().is_some_and(|layer| layer.id == id && layer.visible) && !locks.pixels && !locks.all
         })
 }
 

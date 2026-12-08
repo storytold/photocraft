@@ -110,6 +110,26 @@ fn tool_switch_commits_shown_normal_only_while_the_background_is_active() {
 }
 
 #[test]
+fn a_hidden_background_preserves_the_bucket_mode_on_tool_switch_and_close() {
+    for behind in [false, true] {
+        let (mut app, _, _) = app(behind);
+        app.run("file.new", json!({"width": 200, "height": 150, "background": "white"})).unwrap();
+        let background = app.session.active().unwrap().active_layer.unwrap();
+        assert!(super::bucket_background_normal(&app), "the visible Background qualifies");
+        app.run("layer.setProps", json!({"layer": background.0, "visible": false})).unwrap();
+        assert!(!super::bucket_background_normal(&app));
+        assert_eq!(brush_mode_menu::current(&app, Tool::PaintBucket), Some(if behind { Item::Behind } else { Item::Clear }));
+
+        crate::tool_memory::select(&mut app, Tool::Brush);
+        stored(&app, behind);
+        crate::tool_memory::select(&mut app, Tool::PaintBucket);
+        app.run("file.close", json!({"save": "discard"})).unwrap();
+        assert_eq!(app.session.documents().len(), 1);
+        stored(&app, behind);
+    }
+}
+
+#[test]
 fn keyboard_tool_switch_commits_the_background_mode() {
     let (mut app, background, _) = app(false);
     select(&mut app, background);
