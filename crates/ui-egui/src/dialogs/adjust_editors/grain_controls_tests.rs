@@ -10,7 +10,7 @@ use crate::PhotocraftApp;
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
-fn control<'a>(h: &'a AppHarness, role: Role, label: &str) -> Node<'a> {
+fn control<'a>(h: &'a AppHarness, role: Role, label: &'a str) -> Node<'a> {
     h.get_by_role_and_label(Role::TabPanel, "Properties").get_by_role_and_label(role, label)
 }
 
