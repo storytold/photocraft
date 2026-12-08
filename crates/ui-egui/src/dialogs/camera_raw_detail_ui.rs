@@ -337,7 +337,7 @@ impl DetailPreview {
                 return;
             }
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let base = retone(&source, raw_curve.as_ref(), area, &params, &retoned);
+                let Ok(base) = retone(&source, raw_curve.as_ref(), area, &params, &retoned, &stale) else { return None };
                 let params = if raw_curve.is_some() { without_raw_tone(&params) } else { params.clone() };
                 develop(&source, base.as_ref(), rect, &params, &inputs, &coverage, &stale).map(|surface| Tile { rect: kept(rect, area), surface })
             }));
@@ -557,16 +557,27 @@ impl DetailPreview {
 /// `None` without a curve or with neutral sliders. Kept in `kept` for the next develop with the same
 /// sliders, so a change of another setting develops only the part on screen. It retones the developed
 /// pixels, which already carry the black point, so it differs from Open only in the deepest shadows,
-/// as `retone` documents.
-fn retone(source: &Surface, curve: Option<&Arc<Vec<[f32; 2]>>>, area: PixelRect, params: &CameraRaw, kept: &Mutex<Retoned>) -> Option<Surface> {
+/// as `retone` documents. `stop` is asked before the re-tone and between the bands it writes back:
+/// [`Stopped`] when it ended early, and nothing is kept.
+fn retone(
+    source: &Surface,
+    curve: Option<&Arc<Vec<[f32; 2]>>>,
+    area: PixelRect,
+    params: &CameraRaw,
+    kept: &Mutex<Retoned>,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Surface>, Stopped> {
     let tone = raw_tone(params);
-    let curve = curve.filter(|_| !tone.is_neutral())?;
+    let Some(curve) = curve.filter(|_| !tone.is_neutral()) else { return Ok(None) };
     let mut kept = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((t, c, surface)) = kept.as_ref()
         && *t == tone
         && Arc::ptr_eq(c, curve)
     {
-        return Some(surface.clone());
+        return Ok(Some(surface.clone()));
+    }
+    if stop() {
+        return Err(Stopped);
     }
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut px = vec![[0.0f32; 4]; w * h];
@@ -581,6 +592,9 @@ fn retone(source: &Surface, curve: Option<&Arc<Vec<[f32; 2]>>>, area: PixelRect,
     let band = (65_536 / w.max(1)).max(1);
     let mut data = Vec::new();
     for (b, rows) in px.chunks(band * w.max(1)).enumerate() {
+        if stop() {
+            return Err(Stopped);
+        }
         let y0 = area.y0 + (b * band) as i32;
         let rect = PixelRect::new(area.x0, y0, area.x1, y0 + (rows.len() / w.max(1)) as i32);
         source.read_region_into(rect, &mut data);
@@ -593,9 +607,16 @@ fn retone(source: &Surface, curve: Option<&Arc<Vec<[f32; 2]>>>, area: PixelRect,
         }
         out.write_region(rect, &data);
     }
+    if stop() {
+        return Err(Stopped);
+    }
     *kept = Some((tone, curve.clone(), out.clone()));
-    Some(out)
+    Ok(Some(out))
 }
+
+/// A re-tone that ended early because its develop is no longer wanted.
+#[derive(Debug, PartialEq)]
+struct Stopped;
 
 /// The full-size result of `params` over `rect` of `base` (the source, or its re-tone when the
 /// open-time dialog applied the raw-stage sliders, see [`retone`]): at 1:1 the preview shows close to
@@ -784,7 +805,8 @@ mod tests {
         let curve = [[0.01, 0.01], [0.05, 0.12], [0.3, 0.6], [1.0, 1.0]];
         let mut params = CameraRaw::default();
         (params.shadows, params.exposure) = (80.0, 0.25);
-        let base = retone(&source, Some(&Arc::new(curve.to_vec())), area, &params, &Mutex::new(None));
+        let base =
+            retone(&source, Some(&Arc::new(curve.to_vec())), area, &params, &Mutex::new(None), &|| false).expect("a re-tone never told to stop finishes");
         let refined = develop(&source, base.as_ref(), area, &without_raw_tone(&params), &inputs(), &Coverage::None, &|| false)
             .expect("a develop never told to stop finishes");
         let mut px = vec![[0.0f32; 4]; 96 * 64];
@@ -807,6 +829,27 @@ mod tests {
         // Without a raw curve Shadows is the filter's.
         let filter = develop(&source, None, area, &params, &inputs(), &Coverage::None, &|| false).expect("a develop never told to stop finishes");
         assert_eq!(filter, photocraft_engine::lens_cmds::camera_raw_surface(&source, area, &params, &inputs()));
+    }
+
+    /// A re-tone whose develop is replaced stops before it ends and keeps nothing for the next develop.
+    #[test]
+    fn a_stopped_retone_ends_early_and_keeps_nothing() {
+        let area = PixelRect::new(0, 0, 64, 2048);
+        let source = Surface::with_default(PixelFormat::RGBA16, &[0.2, 0.3, 0.4, 1.0]);
+        let curve = Arc::new(vec![[0.01, 0.01], [0.05, 0.12], [0.3, 0.6], [1.0, 1.0]]);
+        let mut params = CameraRaw::default();
+        params.shadows = 60.0;
+        let kept = Mutex::new(None);
+        // Told to stop once it has started writing back its bands.
+        let asks = std::cell::Cell::new(0);
+        let stop = || {
+            asks.set(asks.get() + 1);
+            asks.get() > 2
+        };
+        assert_eq!(retone(&source, Some(&curve), area, &params, &kept, &stop), Err(Stopped), "a stopped re-tone reports it");
+        assert!(kept.lock().unwrap().is_none(), "and keeps no part-way surface");
+        assert!(retone(&source, Some(&curve), area, &params, &kept, &|| false).is_ok_and(|s| s.is_some()), "never told to stop, it finishes");
+        assert!(kept.lock().unwrap().is_some(), "and is kept for the next develop");
     }
 
     #[test]
