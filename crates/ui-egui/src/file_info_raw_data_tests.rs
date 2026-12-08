@@ -174,6 +174,8 @@ fn a_malformed_packet_is_shown_as_it_is() {
         "<a>one<b/>two</a>",
         "<a><!--note-->two</a>",
         "<a>one<?pi x?></a>",
+        "<?xpacket begin=\"\u{feff}\"?><?xpacket end=\"w\"?>",
+        "<!-- only a comment -->",
     ] {
         assert_eq!(raw_data_text(malformed), malformed);
     }

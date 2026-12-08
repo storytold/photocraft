@@ -96,7 +96,8 @@ pub(crate) fn raw_data_text(packet: &str) -> String {
     indent_xml(packet).unwrap_or_else(|| packet.to_owned())
 }
 
-/// `xml` one markup item per line, indented, or `None` when its tags do not nest.
+/// `xml` one markup item per line, indented, or `None` when its tags do not nest or it has no
+/// document element.
 fn indent_xml(xml: &str) -> Option<String> {
     let mut out = String::with_capacity(xml.len() + xml.len() / 4);
     // The names of the open elements: an end tag must close the innermost one.
@@ -248,7 +249,7 @@ fn indent_xml(xml: &str) -> Option<String> {
             }
         }
     }
-    open.is_empty().then_some(out)
+    (rooted && open.is_empty()).then_some(out)
 }
 
 /// Whether the start tag `tag` (`<name …>` or `<name …/>`) is a name followed by
