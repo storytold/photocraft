@@ -146,9 +146,7 @@ fn rows(sources: &[Source], f: &DialogFields) -> Vec<Param> {
 fn build(sources: Vec<Source>) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |f: &mut DialogFields| {
         let why = problem(&sources, f);
-        let mut dialog = ParamDialog::new(COMMAND, tl!("Merge Channels"), rows(&sources, f))
-            .values(Bind::bound(f))
-            .ok_enabled(why.is_none());
+        let mut dialog = ParamDialog::new(COMMAND, tl!("Merge Channels"), rows(&sources, f)).values(Bind::bound(f)).ok_enabled(why.is_none());
         if let Some(why) = why {
             dialog = dialog.ok_reason(Label::from(tl!(why)));
         }
