@@ -108,7 +108,7 @@ fn desc_bool(d: &Descriptor, key: &str) -> Option<bool> {
 pub enum Channels {
     /// Records 1..=3 are R, G, B.
     Rgb,
-    /// Record 1 is the gray channel (applied to all three display channels).
+    /// Record 1 is the gray channel (stored in `master` for Levels, or applied to all three display channels).
     Gray,
     /// Records 1..=4 are cyan, magenta, yellow, black ([`ToneSpace::Cmyk`]).
     Cmyk,
@@ -200,9 +200,17 @@ pub fn parse(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>, channels: Channels
     }
     match (&mut a, channels) {
         (_, Channels::Rgb | Channels::Cmyk | Channels::Lab) => {}
-        (Adjustment::Levels { per_channel, .. }, Channels::Gray) => {
-            let g = per_channel[0].clone();
-            *per_channel = [g.clone(), g.clone(), g];
+        (Adjustment::Levels { master, per_channel, .. }, Channels::Gray) => {
+            // Photoshop stores Grayscale Levels in record 1 with a neutral record 0, while
+            // PhotoCraft keeps Grayscale tone settings in `master` so the Properties panel,
+            // eyedroppers and commands read and edit the same record (#21294).
+            if *master == LevelsChannel::default() {
+                *master = per_channel[0].clone();
+                *per_channel = Default::default();
+            } else {
+                let g = per_channel[0].clone();
+                *per_channel = [g.clone(), g.clone(), g];
+            }
         }
         (Adjustment::Curves { per_channel, .. }, Channels::Gray) => {
             let g = per_channel[0].clone();
