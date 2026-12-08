@@ -130,7 +130,14 @@ pub fn render(f: &Fill, rect: Rect, frame: Rect) -> Vec<[f32; 4]> {
 /// [`render`] with dithered pixels rounded to `quantum` steps (the document depth's levels, see
 /// [`crate::adjustment_quantum`]), as a gradient painted into a layer of that depth stores them.
 pub fn render_quantized(f: &Fill, rect: Rect, frame: Rect, quantum: Option<f32>) -> Vec<[f32; 4]> {
-    render_ramp(f, rect, frame, Ramp::new(f), quantum)
+    let mut px = vec![[0.0f32; 4]; rect.width() as usize * rect.height() as usize];
+    render_quantized_into(f, rect, frame, quantum, &mut px);
+    px
+}
+
+/// Render into caller-owned pixels so compositor paths can use fallible pooled storage.
+pub(crate) fn render_quantized_into(f: &Fill, rect: Rect, frame: Rect, quantum: Option<f32>, px: &mut [[f32; 4]]) {
+    render_ramp_into(f, rect, frame, Ramp::new(f), quantum, px);
 }
 
 /// Native CMYK solid/gradient pixels at document depth; patterns return `None`.
@@ -155,10 +162,18 @@ pub fn render_cmyk_fill(f: &Fill, rect: Rect, frame: Rect, depth: photocraft_col
 
 fn render_ramp<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<Ramp<N>>, quantum: Option<f32>) -> Vec<[f32; N]> {
     let mut px = vec![[0.0f32; N]; rect.width() as usize * rect.height() as usize];
-    let (Some(ramp), Fill::Gradient { angle, scale, style, reverse, offset, dither: dith, .. }) = (ramp, f) else { return px };
+    render_ramp_into(f, rect, frame, ramp, quantum, &mut px);
+    px
+}
+
+fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<Ramp<N>>, quantum: Option<f32>, px: &mut [[f32; N]]) {
+    let (Some(ramp), Fill::Gradient { angle, scale, style, reverse, offset, dither: dith, .. }) = (ramp, f) else {
+        px.fill([0.0; N]);
+        return;
+    };
     let w = rect.width() as usize;
     if w == 0 {
-        return px;
+        return;
     }
     // Linear and Reflected end points on whole pixels, as Photoshop (crate::fill_layout).
     let (angle, scale, offset) = &crate::fill_layout::gradient_layout(*style, *angle, *scale, *offset, frame);
@@ -181,7 +196,6 @@ fn render_ramp<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<R
     for (j, out) in px.chunks_mut(w).enumerate() {
         row(rect.y0 + j as i32, out);
     }
-    px
 }
 
 fn frame_dims(frame: Rect) -> (f32, f32) {
@@ -200,7 +214,7 @@ fn unit_reach(style: GradientStyle, angle: f32, frame: Rect) -> f32 {
     let (w, h) = frame_dims(frame);
     let (chord, len) = gradient_units(angle, w, h);
     match style {
-        GradientStyle::Linear => chord,
+        GradientStyle::Linear | GradientStyle::ShapeBurst => chord,
         GradientStyle::Reflected => chord / 2.0,
         GradientStyle::Radial | GradientStyle::Angle | GradientStyle::Diamond => len / 2.0,
     }
@@ -213,7 +227,7 @@ pub fn handles(style: GradientStyle, angle: f32, scale: f32, offset: (f32, f32),
     let dir = [co, -s];
     let reach = unit_reach(style, angle, frame) * scale.max(1e-3);
     match style {
-        GradientStyle::Linear => {
+        GradientStyle::Linear | GradientStyle::ShapeBurst => {
             let h = reach / 2.0;
             ([c[0] - dir[0] * h, c[1] - dir[1] * h], [c[0] + dir[0] * h, c[1] + dir[1] * h])
         }
@@ -238,7 +252,7 @@ pub fn from_handles(style: GradientStyle, from: [f32; 2], to: [f32; 2], frame: R
     let angle = if len > 1e-4 { (-dy).atan2(dx).to_degrees() } else { fallback_angle };
     let len = len.max(MIN_LEN);
     let c = match style {
-        GradientStyle::Linear => [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0],
+        GradientStyle::Linear | GradientStyle::ShapeBurst => [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0],
         _ => from,
     };
     let (w, h) = frame_dims(frame);
@@ -323,6 +337,15 @@ mod tests {
         }
     }
 
+    /// A Shape Burst fill (a PSD can carry one) has Linear's handles, so the overlay sits on the ramp.
+    #[test]
+    fn shape_burst_fill_handles_are_linear_handles() {
+        let frame = Rect::new(0, 0, 40, 20);
+        assert_eq!(handles(GradientStyle::ShapeBurst, 0.0, 1.0, (0.0, 0.0), frame), handles(GradientStyle::Linear, 0.0, 1.0, (0.0, 0.0), frame));
+        let (from, to) = ([5.0, 4.0], [30.0, 12.0]);
+        assert_eq!(from_handles(GradientStyle::ShapeBurst, from, to, frame, 0.0), from_handles(GradientStyle::Linear, from, to, frame, 0.0));
+    }
+
     #[test]
     fn handles_map_to_the_ends_of_the_ramp() {
         let frame = Rect::new(0, 0, 100, 60);
@@ -349,6 +372,7 @@ mod tests {
             offset: (0.0, 0.0),
             dither: false,
             align: true,
+            interpolation: None,
         };
         let r = Ramp::new(&f).unwrap();
         // Unsorted stops are sorted; the midpoint puts 50 % gray at t = 0.25.
