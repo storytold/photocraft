@@ -36,7 +36,8 @@ mkdir -p "$DIR/hicolor/scalable/apps"
 # 512 px render instead. photocraft-small.svg stays as the source for the macOS DMG background.
 png="$DIR/hicolor/512x512/apps/ai.storyteller.photocraft.png"
 b64="$(base64 <"$png" | tr -d '\n')"
-printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><image width="512" height="512" href="data:image/png;base64,%s"/></svg>\n' "$b64" \
+# Qt 5.15's QtSvg reads xlink:href on <image>; newer renderers read href. Keep both.
+printf '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512"><image width="512" height="512" href="data:image/png;base64,%s" xlink:href="data:image/png;base64,%s"/></svg>\n' "$b64" "$b64" \
   >"$DIR/hicolor/scalable/apps/ai.storyteller.photocraft.svg"
 
 # Windows .ico.
