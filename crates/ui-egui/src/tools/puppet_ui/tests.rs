@@ -262,3 +262,21 @@ fn an_expansion_that_empties_the_mesh_is_refused() {
     assert_eq!(v["expansion"], -2.0);
     assert!(v["triangles"].as_u64().unwrap() > 0);
 }
+
+#[test]
+fn puppet_preview_has_no_pin_locations_in_the_hidden_part_of_a_linked_mask() {
+    let mut app = paint_app(100, 80, Rect::new(20, 20, 80, 60));
+    app.session.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    app.session
+        .edit("hide right side", |doc, active| {
+            let mask = doc.layer_mut(active.unwrap()).unwrap().mask.as_mut().unwrap();
+            mask.surface.fill_rect(Rect::new(48, 20, 80, 60), &[0.0]);
+            Ok(())
+        })
+        .unwrap();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx, "edit.puppetWarp").unwrap();
+    let puppet = app.distort.puppet.as_ref().unwrap();
+    assert!(puppet.solver.mesh().rest_of(point([30.0, 40.0])).is_some(), "visible pixels accept a pin");
+    assert!(puppet.solver.mesh().rest_of(point([65.0, 40.0])).is_none(), "hidden pixels do not accept a pin");
+}

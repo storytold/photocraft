@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use photocraft_algo::liquify::{LiquifyField, LiquifyStroke, apply_liquify, auto_cell};
 use photocraft_algo::perspective::{PerspectiveMap, Plane, Straighten, straighten};
-use photocraft_algo::puppet::{PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetWarp, puppet_warp, puppet_warp_with_mask, warp_with_mesh};
+use photocraft_algo::puppet::{PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetWarp, puppet_warp, puppet_warp_with_mesh_source, warp_with_mesh};
 use photocraft_algo::transform::Interp;
 use photocraft_algo::warp::{Fold, warp_mesh_gray_ctl, warp_mesh_surface_with};
 use photocraft_color::PixelFormat;
@@ -464,6 +464,54 @@ fn deform_selected(surf: &Surface, sel: Option<&Surface>, f: &dyn Fn(&Surface) -
     }
 }
 
+/// The same linked raster mask coverage feeds the live Puppet Warp texture and both mesh builders.
+/// Work one populated source tile at a time so sparse layers don't allocate their whole extent.
+pub fn puppet_masked_source(src: &Surface, layer: &Layer) -> Surface {
+    let Some(mask) = layer.mask.as_ref().filter(|m| m.linked && m.enabled) else { return src.clone() };
+    if mask.surface.tile_count() == 0 && mask.value(0, 0) >= 1.0 {
+        return src.clone();
+    }
+    let bounds = src.content_bounds();
+    let feathered = if mask.feather > 0.0 {
+        let mut raster_mask = layer.clone();
+        raster_mask.vector_mask = None;
+        photocraft_compose::masks::combined_mask(&raster_mask, bounds)
+    } else {
+        None
+    };
+    let fmt = src.format();
+    let alpha = fmt.mode.color_channels();
+    let mut out = Surface::new(PixelFormat { alpha: true, ..fmt });
+    let mut coverage = Vec::new();
+    for (tile, _) in src.tiles() {
+        let area = tile.rect().intersect(&bounds);
+        if area.is_empty() {
+            continue;
+        }
+        if let Some(feathered) = &feathered {
+            feathered.read_region_into(area, &mut coverage);
+        } else {
+            mask.values_into(area, &mut coverage);
+        }
+        if coverage.iter().all(|&v| v <= 0.0) {
+            continue;
+        }
+        let pixels = src.read_region(area);
+        let mut masked = Vec::with_capacity(coverage.len() * (alpha + 1));
+        for (pixel, &weight) in pixels.chunks_exact(fmt.channels()).zip(&coverage) {
+            let a = pixel.get(alpha).copied().unwrap_or(1.0) * weight;
+            if a > 0.0 {
+                masked.extend_from_slice(&pixel[..alpha]);
+                masked.push(a);
+            } else {
+                masked.resize(masked.len() + alpha + 1, 0.0);
+            }
+        }
+        out.write_region(area, &masked);
+    }
+    out.prune();
+    out
+}
 fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let w = puppet_params(cmd, p)?;
     let id = target(s, p)?;
@@ -475,7 +523,7 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let name = cmd.to_string();
     // A linked layer mask moves with the pixels on the same mesh (#4910): the layer's warp
     // solves the mesh once and leaves the moved mask here for the mask step.
-    let linked = s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.mask.as_ref()).filter(|m| m.linked).map(|m| m.surface.clone());
+    let linked_layer = s.active().and_then(|d| d.doc.layer(id)).filter(|l| l.mask.as_ref().is_some_and(|m| m.linked)).cloned();
     let moved_mask: Arc<Mutex<Option<Surface>>> = Arc::default();
     let left = moved_mask.clone();
     let layer_fn: LayerFn = Box::new(move |surf, sel, _, _| {
@@ -485,7 +533,9 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                 return Ok(x.clone());
             }
             let too_far = || bad(&name, "the pins stretch the content too far: the result would cover more than 2^30 pixels");
-            let (out, mask) = puppet_warp_with_mask(x, b, &w, it, linked.as_ref()).ok_or_else(too_far)?;
+            let mask = linked_layer.as_ref().and_then(|l| l.mask.as_ref());
+            let mesh_src = linked_layer.as_ref().filter(|_| mask.is_some_and(|m| m.enabled)).map(|l| puppet_masked_source(x, l));
+            let (out, mask) = puppet_warp_with_mesh_source(x, b, &w, it, mask.map(|m| &m.surface), mesh_src.as_ref()).ok_or_else(too_far)?;
             *left.lock().unwrap_or_else(PoisonError::into_inner) = mask;
             Ok(out)
         })

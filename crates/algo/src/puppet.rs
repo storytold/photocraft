@@ -1165,7 +1165,21 @@ pub fn warp_with_mesh(src: &Surface, bounds: Rect, mesh: &PuppetMesh, deformed: 
 /// mesh, as Photoshop moves a linked mask with its layer (#4910). The mask is `None` in the
 /// result when none was given.
 pub fn puppet_warp_with_mask(src: &Surface, bounds: Rect, w: &PuppetWarp, interp: Interp, mask: Option<&Surface>) -> Option<(Surface, Option<Surface>)> {
-    let (solver, v, order) = deform(src, bounds, w, ITERATIONS);
+    puppet_warp_with_mesh_source(src, bounds, w, interp, mask, None)
+}
+
+/// As [`puppet_warp_with_mask`], but derive the mesh from a masked view of the pixels.
+/// Render the unmasked source and move the editable mask separately so coverage is applied once.
+pub fn puppet_warp_with_mesh_source(
+    src: &Surface,
+    bounds: Rect,
+    w: &PuppetWarp,
+    interp: Interp,
+    mask: Option<&Surface>,
+    mesh_source: Option<&Surface>,
+) -> Option<(Surface, Option<Surface>)> {
+    let (mesh_src, mesh_bounds) = mesh_source.map_or((src, bounds), |s| (s, s.content_bounds()));
+    let (solver, v, order) = deform(mesh_src, mesh_bounds, w, ITERATIONS);
     // No triangles (an expansion that shrinks every pixel away): nothing to warp. Rendering the
     // empty mesh would drop every pixel of the layer.
     if solver.mesh.tris.is_empty() {

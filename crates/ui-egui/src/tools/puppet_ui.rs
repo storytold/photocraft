@@ -461,15 +461,32 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Res
     if app.ui.transform.is_some() {
         return Err("finish Free Transform first".into());
     }
-    let (layer, surface, _) = crate::distort_ui::active_pixels(app)?;
+    let (layer, mut surface, smart) = crate::distort_ui::active_pixels(app)?;
     let st = app.session.active().ok_or("no document")?;
     let l = st.doc.layer(layer).ok_or("no layer")?;
+    let mut rest = None;
+    if !smart && l.mask.as_ref().is_some_and(|m| m.linked && m.enabled) {
+        if let Some(selection) = &st.doc.selection {
+            let (moving, stationary) = photocraft_engine::transform_cmds::split_selected(&surface, selection).map_err(|e| e.to_string())?;
+            surface = moving;
+            rest = Some(stationary);
+        }
+        surface = photocraft_engine::distort_cmds::puppet_masked_source(&surface, l);
+    }
     let bounds = surface.content_bounds();
     if bounds.is_empty() {
         return Err("Could not use Puppet Warp: the layer is empty".into());
     }
     let opacity = l.opacity * l.fill_opacity;
-    let preview_doc = crate::distort_ui::without_layer(&st.doc, layer);
+    let preview_doc = if let Some(rest) = rest {
+        let mut doc = st.doc.clone();
+        if let Some(target) = std::sync::Arc::make_mut(&mut doc).layer_mut(layer).and_then(photocraft_doc::Layer::surface_mut) {
+            *target = rest;
+        }
+        doc
+    } else {
+        crate::distort_ui::without_layer(&st.doc, layer)
+    };
     let image = crate::distort_ui::surface_image(&surface, bounds, 2048);
     let document = st.doc.id;
     let key = app.ui.alloc_id();

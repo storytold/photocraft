@@ -617,3 +617,19 @@ fn liquify_that_displaces_nothing_leaves_no_history_step() {
         assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc), "threaded {threaded}: the document was not replaced");
     }
 }
+
+#[test]
+fn puppet_mesh_excludes_pixels_hidden_by_a_linked_mask() {
+    let mut linked = masked_session(8, &[(30, 60)]);
+    let mut unlinked = masked_session(8, &[(30, 60)]);
+    unlinked.execute("layer.layerMask.linked", json!({"linked": false})).unwrap();
+    let params = json!({"pins": [{"src": [20, 25], "dst": [26, 29]}], "mode": "rigid", "expansion": 0});
+    for session in [&mut linked, &mut unlinked] {
+        session.execute(PUPPET, params.clone()).unwrap();
+        assert!(active_surface(session).sample_channel(26, 29, 3) > 0.9, "the visible part still moved");
+    }
+    assert!(active_surface(&linked).content_bounds().x1 < active_surface(&unlinked).content_bounds().x1);
+    assert!(active_surface(&unlinked).sample_channel(50, 29, 3) > 0.9, "an unlinked mask does not trim the mesh");
+    linked.undo();
+    assert!(active_surface(&linked).sample_channel(50, 25, 3) > 0.9, "undo restores the hidden source");
+}
