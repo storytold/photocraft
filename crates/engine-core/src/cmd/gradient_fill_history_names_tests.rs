@@ -217,3 +217,18 @@ fn grayscale_properties_payloads_count_actual_stop_changes_in_editor_colors() {
         roundtrip(&mut s, SET, params, label);
     }
 }
+
+#[test]
+fn resending_sampled_opacity_preserves_the_stop_and_color_history_label() {
+    let mut s = classic_history_gradient("rgb", false);
+    s.execute(SET, json!({"transparency":[[0,0],[1,100]]})).unwrap();
+    let sampled = s.execute(STOP, json!({"action":"add","kind":"opacity","location":0.007})).unwrap()["transparency"].clone();
+    let params = json!({"stops":[[0,"#336699"],[1,"#ffffff"]],"transparency":sampled});
+    roundtrip(&mut s, SET, params, "Change gradient stop color");
+    assert_eq!(s.execute(GET, json!({})).unwrap()["transparency"], sampled);
+
+    let mut edited = sampled;
+    edited[1][1] = json!(5);
+    let params = json!({"stops":[[0,"#663399"],[1,"#ffffff"]],"transparency":edited});
+    roundtrip(&mut s, SET, params, "Edit Gradient Fill");
+}

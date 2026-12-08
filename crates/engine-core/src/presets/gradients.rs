@@ -218,6 +218,11 @@ pub fn apply_opacity(cs: Stops, opacity: &[(f32, f32)]) -> Stops {
 /// Explicit `"transparency":[[location 0..1, opacity 0..100], …]` as sorted `(location,
 /// opacity 0..1)` stops (`[]` = opaque); `None` when `p` has none.
 pub fn transparency_param(p: &Value, cmd: &str) -> Result<Option<Vec<(f32, f32)>>> {
+    transparency_param_preserving(p, cmd, &[])
+}
+
+/// Keep existing opacity values when an edit sends their unchanged percentages back.
+pub(crate) fn transparency_param_preserving(p: &Value, cmd: &str, existing: &[(f32, f32)]) -> Result<Option<Vec<(f32, f32)>>> {
     let Some(v) = p.get("transparency") else { return Ok(None) };
     let arr = v.as_array().ok_or_else(|| bad(cmd, "`transparency` is [[location, opacity %], …]"))?;
     if arr.len() > 1024 {
@@ -228,9 +233,16 @@ pub fn transparency_param(p: &Value, cmd: &str) -> Result<Option<Vec<(f32, f32)>
         let pair = s.as_array().filter(|a| a.len() == 2).ok_or_else(|| bad(cmd, "an opacity stop is [location 0..1, opacity 0..100]"))?;
         let f = |i: usize| pair.get(i).and_then(Value::as_f64).map(|v| v as f32).filter(|v| v.is_finite());
         let (Some(t), Some(o)) = (f(0), f(1)) else { return Err(bad(cmd, "opacity stops are numbers")) };
-        stops.push((t.clamp(0.0, 1.0), (o / 100.0).clamp(0.0, 1.0)));
+        stops.push((t.clamp(0.0, 1.0), o));
     }
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (index, (location, opacity)) in stops.iter_mut().enumerate() {
+        // Encoding as a percentage and dividing again can move a sampled value by one bit.
+        *opacity = match existing.get(index) {
+            Some((old_location, old_opacity)) if location == old_location && *opacity == old_opacity * 100.0 => *old_opacity,
+            _ => (*opacity / 100.0).clamp(0.0, 1.0),
+        };
+    }
     Ok(Some(stops))
 }
 

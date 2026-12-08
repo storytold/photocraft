@@ -21,7 +21,7 @@ use photocraft_io::gradient_bake;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, check_pixels_unlocked, layer_param, parse_blend};
-use crate::presets::gradients::{GradientPreset, transparency_param};
+use crate::presets::gradients::{GradientPreset, transparency_param_preserving};
 use crate::{EngineError, Result, Session};
 
 mod source;
@@ -298,7 +298,7 @@ pub fn apply_set(layer: &Layer, f: &Fill, canvas: Rect, p: &Value, fg: [f32; 4],
         }
         *stops = new;
     }
-    if let Some(new) = transparency_param(p, CMD)? {
+    if let Some(new) = transparency_param_preserving(p, CMD, opacity_stops)? {
         *opacity_stops = new;
     }
     if let Some(v) = p.get("midpoints") {
