@@ -212,8 +212,8 @@ fn roundtrips() {
     rt(Adjustment::GradientMap { stops: vec![(0.0, [0.0, 0.0, 0.0]), (1.0, [1.0, 1.0, 1.0])], reverse: false, dither: true, source: None });
     rt(Adjustment::SelectiveColor { relative: true, adjustments: std::array::from_fn(|r| [r as f32 * 10.0 - 40.0, 5.0, -100.0, 100.0]) });
     rt(Adjustment::SelectiveColor { relative: false, adjustments: [[0.0; 4]; 9] });
-    rt(Adjustment::Vibrance { vibrance: 35.0, saturation: -12.0 });
-    rt(Adjustment::Vibrance { vibrance: 0.0, saturation: 0.0 });
+    rt(Adjustment::Vibrance { vibrance: 35.0, saturation: -12.0, temperature: 60.0, tint: -40.0 });
+    rt(Adjustment::Vibrance { vibrance: 0.0, saturation: 0.0, temperature: 0.0, tint: 0.0 });
     rt(Adjustment::ColorBalance { shadows: [20.0, -10.0, 5.0], midtones: [-15.0, 10.0, 30.0], highlights: [0.0, 5.0, -100.0], preserve_luminosity: true });
     rt(Adjustment::ColorBalance { shadows: [0.0; 3], midtones: [100.0, 0.0, 0.0], highlights: [0.0; 3], preserve_luminosity: false });
     rt(Adjustment::BlackWhite { weights: [40.0, 60.0, 40.0, 60.0, 20.0, 80.0], tint: None });
@@ -717,10 +717,26 @@ fn vdesc(d: Descriptor) -> Vec<u8> {
 fn vibrance_golden_block() {
     let d = vdesc(Descriptor::new("null").with("vibrance", Value::Integer(-40)).with("Strt", Value::Integer(25)));
     assert_eq!(&d[..4], &[0, 0, 0, 16], "descriptor version 16");
-    assert_eq!(parse(b"vibA", &d, None, Channels::Rgb), Adjustment::Vibrance { vibrance: -40.0, saturation: 25.0 });
+    assert_eq!(parse(b"vibA", &d, None, Channels::Rgb), Adjustment::Vibrance { vibrance: -40.0, saturation: 25.0, temperature: 0.0, tint: 0.0 });
     // Photoshop omits zero values.
     let only = vdesc(Descriptor::new("null").with("Strt", Value::Integer(10)));
-    assert_eq!(parse(b"vibA", &only, None, Channels::Rgb), Adjustment::Vibrance { vibrance: 0.0, saturation: 10.0 });
+    assert_eq!(parse(b"vibA", &only, None, Channels::Rgb), Adjustment::Vibrance { vibrance: 0.0, saturation: 10.0, temperature: 0.0, tint: 0.0 });
+    // #18836: a `vibA` that carries temperature and tint reads both, and the writer puts them back.
+    let warm = vdesc(
+        Descriptor::new("null")
+            .with("vibrance", Value::Integer(20))
+            .with("Strt", Value::Integer(-5))
+            .with("temperature", Value::Integer(60))
+            .with("tint", Value::Integer(-40)),
+    );
+    let adj = Adjustment::Vibrance { vibrance: 20.0, saturation: -5.0, temperature: 60.0, tint: -40.0 };
+    assert_eq!(parse(b"vibA", &warm, None, Channels::Rgb), adj);
+    assert_eq!(write(&adj), vec![(*b"vibA", warm)]);
+    // Zeros keep the old two-key bytes: an untouched Vibrance layer writes exactly what it did before.
+    assert_eq!(
+        write(&Adjustment::Vibrance { vibrance: 20.0, saturation: -5.0, temperature: 0.0, tint: 0.0 }),
+        vec![(*b"vibA", vdesc(Descriptor::new("null").with("vibrance", Value::Integer(20)).with("Strt", Value::Integer(-5))))]
+    );
     // Other descriptor versions are rejected (kept raw).
     let mut v = d.clone();
     v[3] = 17;
@@ -789,17 +805,93 @@ fn non_rgb_ignores_channel_records() {
 }
 
 #[test]
-fn gray_uses_first_channel_record_for_all() {
-    let lc = LevelsChannel { in_black: 44.0 / 255.0, ..Default::default() };
-    let a = Adjustment::Levels {
+fn gray_levels_reads_first_channel_record_into_master() {
+    let lc = LevelsChannel { in_black: 44.0 / 255.0, in_white: 214.0 / 255.0, gamma: 1.3, out_black: 10.0 / 255.0, out_white: 245.0 / 255.0 };
+    let stray = LevelsChannel { in_black: 20.0 / 255.0, ..Default::default() };
+    // Photoshop stores Grayscale Levels in record 1 with a neutral record 0.
+    let ps = Adjustment::Levels {
         master: LevelsChannel::default(),
-        per_channel: [lc.clone(), Default::default(), Default::default()],
+        per_channel: [lc.clone(), stray.clone(), Default::default()],
         space: ToneSpace::Rgb,
         black: LevelsChannel::default(),
     };
-    let b = write(&a);
+    let b = write(&ps);
     match parse(&b[0].0, &b[0].1, None, Channels::Gray) {
-        Adjustment::Levels { per_channel, .. } => assert_eq!(per_channel, [lc.clone(), lc.clone(), lc]),
+        Adjustment::Levels { master, per_channel, .. } => {
+            assert_eq!(master, lc);
+            assert_eq!(per_channel, <[LevelsChannel; 3]>::default());
+        }
+        other => panic!("{other:?}"),
+    }
+    // A file that already stores the gray adjustment in record 0 keeps it in `master`.
+    let pc = Adjustment::Levels {
+        master: lc.clone(),
+        per_channel: [Default::default(), stray, Default::default()],
+        space: ToneSpace::Rgb,
+        black: LevelsChannel::default(),
+    };
+    let b = write(&pc);
+    match parse(&b[0].0, &b[0].1, None, Channels::Gray) {
+        Adjustment::Levels { master, per_channel, .. } => {
+            assert_eq!(master, lc);
+            assert_eq!(per_channel, <[LevelsChannel; 3]>::default());
+        }
+        other => panic!("{other:?}"),
+    }
+    // If both record 0 and record 1 are non-default, keep both so rendering matches.
+    let extra = LevelsChannel { in_white: 230.0 / 255.0, ..Default::default() };
+    let both = Adjustment::Levels {
+        master: lc.clone(),
+        per_channel: [extra.clone(), Default::default(), Default::default()],
+        space: ToneSpace::Rgb,
+        black: LevelsChannel::default(),
+    };
+    let b = write(&both);
+    match parse(&b[0].0, &b[0].1, None, Channels::Gray) {
+        Adjustment::Levels { master, per_channel, .. } => {
+            assert_eq!(master, lc);
+            assert_eq!(per_channel, [extra.clone(), extra.clone(), extra]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn gray_curves_reads_first_channel_record_into_master() {
+    let pts = |v: &[(u8, u8)]| v.iter().map(|&(i, o)| CurvePoint { input: f32::from(i) / 255.0, output: f32::from(o) / 255.0 }).collect::<Vec<_>>();
+    let line = || pts(&[(0, 0), (255, 255)]);
+    let gray = pts(&[(0, 20), (128, 160), (255, 240)]);
+    let curves = |master: Vec<CurvePoint>, first: Vec<CurvePoint>| Adjustment::Curves {
+        master,
+        per_channel: [first, pts(&[(0, 40), (255, 255)]), line()],
+        space: ToneSpace::Rgb,
+        black: Vec::new(),
+        pencil: false,
+    };
+    let read = |a: &Adjustment| {
+        let b = write(a);
+        match parse(&b[0].0, &b[0].1, None, Channels::Gray) {
+            Adjustment::Curves { master, per_channel, .. } => (master, per_channel),
+            other => panic!("{other:?}"),
+        }
+    };
+    // Photoshop's layout: the gray curve in record 1 behind a straight record 0.
+    assert_eq!(read(&curves(line(), gray.clone())), (gray.clone(), [line(), line(), line()]));
+    // A gray curve already in record 0 stays there.
+    assert_eq!(read(&curves(gray.clone(), line())), (gray.clone(), [line(), line(), line()]));
+    // Both records bent: both kept, so the rendering does not change.
+    let extra = pts(&[(0, 0), (200, 255)]);
+    assert_eq!(read(&curves(gray.clone(), extra.clone())), (gray, [extra.clone(), extra.clone(), extra]));
+    // A pencil-drawn map: a straight 256-entry record 0 counts as neutral too.
+    let mut block = vec![1, 0, 1, 0, 0, 0, 0b11];
+    block.extend(0..=255u8);
+    let drawn: Vec<u8> = (0..=255u8).map(|k| k / 2 + 64).collect();
+    block.extend_from_slice(&drawn);
+    match parse(b"curv", &block, None, Channels::Gray) {
+        Adjustment::Curves { master, per_channel, .. } => {
+            assert_eq!(master, curve_map(&drawn.iter().map(|&b| f32::from(b) / 255.0).collect::<Vec<_>>()));
+            assert_eq!(per_channel, [line(), line(), line()]);
+        }
         other => panic!("{other:?}"),
     }
 }

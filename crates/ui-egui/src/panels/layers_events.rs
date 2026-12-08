@@ -477,6 +477,11 @@ fn activate(
                 },
                 _ => "layer.layerStyle.blendingOptions",
             };
+            // A double click whose selecting click came in the same pass still has that selection queued: run it first,
+            // so the enable check sees the clicked layer (the Background greys Layer Style), not the one active before.
+            if active != Some(id) && !actions.is_empty() {
+                run_actions(app, ctx, std::mem::take(actions));
+            }
             if crate::menus::is_enabled(app, command) {
                 // Null params: run like the menu item, dialog included.
                 actions.push((command.into(), Value::Null));
@@ -770,6 +775,7 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             continue;
         }
         if p.is_null()
+            || id == "layer.new.frameFromLayers"
             || (id == crate::new_layer_ui::COMMAND && crate::new_layer_ui::from_footer_request(&p))
             || id == "layer.newFillLayer.solidColor"
             || id == photocraft_engine::pattern_fill_cmds::CREATE

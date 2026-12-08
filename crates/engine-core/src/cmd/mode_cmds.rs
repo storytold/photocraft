@@ -245,12 +245,11 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         // while the UNROUNDED turned bounding box sits flush at the new canvas's origin - on a
         // 400x300 canvas turned 30° that lands x=100 at 236.60 and y=50 at 43.30, both within
         // 0.15 px of the reference's 236.49 and 43.19 (the exact rule is not settled, so no
-        // further refinement is guessed). The content itself is centred in the ROUNDED canvas,
-        // so on a non-right angle the guides hug the unrounded geometry, up to a pixel off the
-        // painted edge - as measured. Guide COLOURS for a turned canvas were not measured and
-        // stay cleared as today; guides that end up off the new canvas follow the same rule
-        // continued, they are kept. The turned Crop and Straighten pass keep_guides=false: not
-        // measured there, so they drop guides exactly as they do today.
+        // further refinement is guessed). With flush Image Rotation, the pixels share that
+        // unrounded origin. Indexed and artboard documents still centre the pixels in the
+        // rounded canvas, which can leave a subpixel offset from the guides. Guide colours
+        // stay cleared, and off-canvas guides keep their transformed positions. Turned Crop
+        // and Straighten with cropping enabled centre the content and drop guides (keep_guides=false).
         if !keep_guides {
             doc.guides = Default::default();
         } else if sn.abs() > 1e-9 && cs.abs() > 1e-9 {
