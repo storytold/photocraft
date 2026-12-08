@@ -541,7 +541,7 @@ fn box_command(id: &str) -> bool {
 }
 
 /// `None` for other commands or when not transforming.
-pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json::Value, String>> {
+pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
     let warping = app.ui.transform.as_ref()?.session.warp().is_some();
     if committing(app).is_some() {
         return box_command(id).then(|| Err(if warping { STILL_WARPING } else { STILL_APPLYING }.into()));
@@ -556,6 +556,9 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
             let preset = preset_for_command(id)?;
             if warping {
                 return Some(Err("Commit or cancel the transform first".into()));
+            }
+            if let Err(error) = photocraft_engine::check_command_parameter_keys(id, params) {
+                return Some(Err(error.to_string()));
             }
             let now = app.nudge_bundle.now;
             if let Some(t) = app.ui.transform.as_mut() {
