@@ -164,6 +164,31 @@ fn old_form_preferences_are_fallbacks_and_never_override_a_committed_conversion(
 }
 
 #[test]
+fn a_no_op_conversion_keeps_legacy_form_fallbacks() {
+    let mut app = app();
+    document(&mut app, "rgb");
+    app.run("edit.assignProfile", json!({"profile": "display-p3"})).unwrap();
+    let mut legacy = DialogFields::new();
+    legacy.set("profile", FieldValue::Text("display-p3".into()));
+    legacy.set("intent", FieldValue::Text("absolute".into()));
+    let ctx = app.ctx().clone();
+    let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
+    set_saved_value(&ctx, &key, Some(legacy));
+    let (id, fields) = opened(&mut app);
+    assert_eq!(fields["profile"], "display-p3");
+    assert_eq!(fields["intent"], "absolute");
+    let history = app.session.active().unwrap().history.past_len();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    passes(&mut app);
+    assert_eq!(app.session.active().unwrap().history.past_len(), history, "the current profile was already Display P3");
+    assert!(!app.session.prefs().dialogs.contains_key(COMMAND), "no conversion replaced the legacy fallbacks");
+    let (id, fields) = opened(&mut app);
+    assert_eq!(fields["profile"], "display-p3");
+    assert_eq!(fields["intent"], "absolute");
+    cancel(&mut app, id);
+}
+
+#[test]
 fn legacy_engine_fields_and_unmeasured_destination_memory_keep_their_existing_behavior() {
     let mut session = photocraft_engine::Session::new();
     session.edit_prefs(|prefs| {

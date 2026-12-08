@@ -17,7 +17,7 @@ use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::{DialogId, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
-use craft::ui::runtime::memory::{SaveKey, saved_value};
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::NumberField;
@@ -1505,7 +1505,11 @@ fn finish(
             // Block ignores the sampled tip. Brush mode uses it and starts a fresh stroke sequence.
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
-        result.remember(ctx);
+        if cmd == CONVERT_PROFILE {
+            remember_convert_profile(ctx, result);
+        } else {
+            result.remember(ctx);
+        }
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {
             crate::actions::resume(app, token)?;
@@ -1514,6 +1518,27 @@ fn finish(
         abandon(app, token);
     }
     outcome
+}
+
+/// Retain legacy fallbacks for rows excluded from form memory. Newly remembered rows, including
+/// a profile chosen for an unmeasured source, take precedence over those fallbacks.
+fn remember_convert_profile(ctx: &egui::Context, result: &ParamResult) {
+    let id = SaveKey::named(super::params::memory_scope(CONVERT_PROFILE));
+    let previous = saved_value::<Option<DialogFields>>(ctx, &id);
+    result.remember(ctx);
+    let (Some(previous), Some(mut saved)) = (previous, saved_value::<Option<DialogFields>>(ctx, &id)) else { return };
+    let mut restored = false;
+    for key in ["profile", "intent", "bpc", "dither", "flatten"] {
+        if saved.get(key).is_none()
+            && let Some(legacy) = previous.get(key)
+        {
+            saved.set(key, legacy.clone());
+            restored = true;
+        }
+    }
+    if restored {
+        set_saved_value(ctx, &id, Some(saved));
+    }
 }
 
 /// A disabled form sends false, but #14260's committed-command memory must retain the held choice.
