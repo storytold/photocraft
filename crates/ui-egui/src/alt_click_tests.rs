@@ -335,16 +335,24 @@ fn the_no_source_alert_after_a_grabbed_alt_click_names_the_remedy() {
         let dialogs = h.state().framework.dialogs.open_dialogs();
         dialogs.iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string)).collect()
     };
-    for grabbed in [true, false] {
+    // After the grab, an ⌥-click that reaches the canvas with the Brush means the desktop no longer takes it.
+    for (grabbed, brush_alt_click) in [(true, false), (false, false), (true, true)] {
         let mut h = harness(two_colours());
         h.state_mut().ui.tool = Tool::CloneStamp;
         if grabbed {
             grabbed_alt_click(&mut h, 50.0, 50.0, true);
         }
+        if brush_alt_click {
+            h.state_mut().ui.tool = Tool::Brush;
+            click(&mut h, 50.0, 50.0, Modifiers::ALT);
+            h.state_mut().ui.tool = Tool::CloneStamp;
+        }
         click(&mut h, 60.0, 50.0, Modifiers::NONE);
         let shown = alerts(&h);
-        assert_eq!(shown.len(), 1, "grabbed={grabbed}: one alert: {shown:?}");
-        assert_eq!(shown[0].contains(crate::alt_grab::message()), grabbed, "grabbed={grabbed}: {shown:?}");
+        assert_eq!(shown.len(), 1, "grabbed={grabbed} brush={brush_alt_click}: one alert: {shown:?}");
+        // macOS doesn't move windows with Option-drag: no hint there.
+        let hint = grabbed && !brush_alt_click && !cfg!(target_os = "macos");
+        assert_eq!(shown[0].contains(crate::alt_grab::message()), hint, "grabbed={grabbed} brush={brush_alt_click}: {shown:?}");
     }
 }
 

@@ -220,7 +220,9 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
     } else {
         tl!("Could not use the clone stamp tool because the area to clone has not been defined (Alt-click to define a source point).")
     };
-    let message = if app.ui.alt_click_grabbed { format!("{message}\n\n{}", crate::alt_grab::message()) } else { message.to_string() };
+    // macOS doesn't move windows with Option-drag, so the hint can only be a false detection there.
+    let message =
+        if app.ui.alt_click_grabbed && !cfg!(target_os = "macos") { format!("{message}\n\n{}", crate::alt_grab::message()) } else { message.to_string() };
     let _ = crate::dialogs::alerts::alert(app, message);
     true
 }
