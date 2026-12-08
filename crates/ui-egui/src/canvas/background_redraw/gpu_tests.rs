@@ -284,6 +284,26 @@ fn a_redraw_finishing_after_memory_usage_drops_keeps_nothing_over_it() {
     assert!(g.harness.state().kept.entries.is_empty(), "a composite was kept over the current cap");
 }
 
+/// #10126: the CPU compositor's prefix cache stays within what Memory Usage leaves, as kept
+/// composites do, rather than a fixed amount for the document's life.
+#[test]
+fn the_prefix_cache_holds_nothing_when_memory_usage_leaves_nothing() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = cpu_only_document(g.harness.state_mut(), SMALL_W, SMALL_H);
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    settle(&mut g);
+    let bytes = |g: &Gpu| g.harness.state().gpu.as_ref().expect("gpu canvas").cpu_prefix().bytes();
+    assert!(bytes(&g) > 0, "the redraw filled the cache");
+    // Less than the document's memory_bytes: nothing is left beside its pixels and History.
+    g.harness.state_mut().session.edit_prefs(|p| p.performance.memory_usage_mb = 1);
+    let levels = g.harness.state().session.active().and_then(|st| st.active_layer).expect("layer");
+    g.harness.state_mut().run("layer.setAdjustment", json!({"layer": levels.0, "gamma": 0.8})).expect("settings");
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+    assert_eq!(bytes(&g), 0, "composites cached over Memory Usage");
+}
+
 /// Color Settings › "Blend Text Colors Using Gamma" isn't part of the document, but type layers
 /// composite with it: a state drawn before it changed is composited again, not uploaded from
 /// blocks drawn with the old gamma. Only the session's setting changes here, not the process-wide

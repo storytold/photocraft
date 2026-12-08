@@ -24,8 +24,13 @@ use photocraft_geom::Rect;
 
 use super::Buffer;
 
-/// Default memory a [`PrefixCache`] may hold (f32 RGBA: 16 bytes a pixel, 32 MP).
+/// Most memory a [`PrefixCache`] may hold (f32 RGBA: 16 bytes a pixel, 32 MP); the canvas lowers
+/// it to what Memory Usage leaves.
+#[cfg(not(target_arch = "wasm32"))]
 pub const PREFIX_CACHE_BYTES: u64 = 512 << 20;
+/// Most memory a [`PrefixCache`] may hold in the web build's 4 GB address space (4 MP).
+#[cfg(target_arch = "wasm32")]
+pub const PREFIX_CACHE_BYTES: u64 = 64 << 20;
 
 /// Composites of a document's lowest root layers, tile by tile (see the module docs). Shared by
 /// the threads of a render: each tile takes the lock only to look up or store its entry.
@@ -47,6 +52,9 @@ struct Inner {
     /// them, so a render still running on an older document (a background redraw an edit
     /// restarted) can't hand its tiles to a newer one.
     generation: u64,
+    /// The scratch read-error generation the entries were stored under: a scratch tile failing
+    /// or recovering since clears them, as the other pixel caches are discarded then.
+    scratch: u64,
     /// Tiles served from a cached composite since the cache was made.
     hits: u64,
 }
@@ -56,6 +64,8 @@ struct Inner {
 pub(crate) struct Prepared {
     pub at: usize,
     generation: u64,
+    /// The scratch read-error generation when the render prepared.
+    scratch: u64,
 }
 
 struct Entry {
@@ -85,7 +95,17 @@ fn boundary(layers: &[Layer], k: usize) -> bool {
 impl PrefixCache {
     /// A cache holding at most `bytes` of composites (0 turns it off).
     pub fn with_budget(bytes: u64) -> Self {
-        let inner = Inner { context: None, layers: Vec::new(), checkpoint: None, tiles: HashMap::new(), bytes: 0, budget: bytes, generation: 0, hits: 0 };
+        let inner = Inner {
+            context: None,
+            layers: Vec::new(),
+            checkpoint: None,
+            tiles: HashMap::new(),
+            bytes: 0,
+            budget: bytes,
+            generation: 0,
+            scratch: photocraft_raster::spill::read_error_generation(),
+            hits: 0,
+        };
         Self { inner: Mutex::new(inner) }
     }
 
@@ -141,6 +161,13 @@ impl PrefixCache {
             inner.clear();
             return None;
         }
+        // Composites stored before a scratch tile failed or recovered may not match what the
+        // layers read now.
+        let scratch = photocraft_raster::spill::read_error_generation();
+        if inner.scratch != scratch {
+            inner.clear();
+            inner.scratch = scratch;
+        }
         // Keeping every non-layer field makes any other change to the document clear the cache.
         let mut context = doc.clone();
         let layers: Vec<Layer> = std::mem::take(&mut context.layers).into_iter().collect();
@@ -185,7 +212,7 @@ impl PrefixCache {
         inner.context = Some(context);
         inner.layers = layers;
         inner.checkpoint = checkpoint;
-        checkpoint.map(|at| Prepared { at, generation: inner.generation })
+        checkpoint.map(|at| Prepared { at, generation: inner.generation, scratch })
     }
 
     /// The cached composite of tile `t` for render `p` and the root layer index it holds the
@@ -207,10 +234,11 @@ impl PrefixCache {
 
     /// Keeps `buf`, tile `t`'s composite of root layers `..at`: replacing the tile's entry, or as
     /// a new one while the budget has room (evicting others for it would let a refresh larger
-    /// than the budget evict its own next hits).
+    /// than the budget evict its own next hits). Not while a scratch tile is unreadable, or when
+    /// one failed or recovered since `p` prepared: `buf` may hold its placeholder pixels.
     pub(crate) fn store(&self, t: Rect, p: Prepared, buf: &Buffer) {
         let mut inner = self.lock();
-        if p.generation != inner.generation {
+        if p.generation != inner.generation || photocraft_raster::spill::any_failed() || photocraft_raster::spill::read_error_generation() != p.scratch {
             return;
         }
         let size = bytes_of(t);
@@ -219,7 +247,9 @@ impl PrefixCache {
         if after > inner.budget {
             return;
         }
-        inner.tiles.insert(t, Entry { generation: p.generation, at: p.at, buf: Arc::new(buf.clone()) });
+        // The cache is optional: without memory for the copy the tile is just not kept.
+        let Ok(copy) = buf.try_clone() else { return };
+        inner.tiles.insert(t, Entry { generation: p.generation, at: p.at, buf: Arc::new(copy) });
         inner.bytes = after;
     }
 }

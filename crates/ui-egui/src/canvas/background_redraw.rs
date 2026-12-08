@@ -263,6 +263,13 @@ fn keep_cap(app: &PhotocraftApp, doc: DocId) -> u64 {
     budget.saturating_sub(used)
 }
 
+/// Bytes the CPU compositor's prefix cache may hold while it draws document `doc`: what
+/// [`keep_cap`] leaves beside the kept composites, at most
+/// [`photocraft_compose::PREFIX_CACHE_BYTES`].
+pub(crate) fn prefix_budget(app: &PhotocraftApp, doc: DocId) -> u64 {
+    keep_cap(app, doc).saturating_sub(app.kept.bytes()).min(photocraft_compose::PREFIX_CACHE_BYTES)
+}
+
 /// Whether full CPU refreshes run in the background here.
 pub(crate) fn enabled(app: &PhotocraftApp) -> bool {
     cfg!(not(target_arch = "wasm32")) && app.background_jobs
