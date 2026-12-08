@@ -137,6 +137,7 @@ pub(crate) mod params {
         ParamFamily { cancel: Some(layer_from_background_ui::cancel), ..ParamFamily::new(layer_from_background_ui::owns, layer_from_background_ui::run) },
         ParamFamily::new(new_group_ui::owns, new_group_ui::run),
         ParamFamily { check: Some(count_group_name_ui::check), ..ParamFamily::new(count_group_name_ui::owns, count_group_name_ui::run) },
+        ParamFamily::new(crate::tools::symmetry_ui::owns_segments, crate::tools::symmetry_ui::run_segments),
         ParamFamily { check: Some(duplicate_layer_ui::check), ..ParamFamily::new(duplicate_layer_ui::owns, duplicate_layer_ui::run) },
         ParamFamily::new(snapshot_dialog::owns, snapshot_dialog::run),
         ParamFamily::new(raw_options_ui::owns, raw_options_ui::run),
@@ -185,6 +186,12 @@ pub(crate) mod params {
         ParamFamily {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == crate::view_cmds::dialogs::DATA_SETS, crate::view_cmds::dialogs::data_sets_run)
+        },
+        // Layer Comps to Files holds OK until its destination is judged, so a refusal leaves the dialog open (#13953).
+        ParamFamily {
+            check: Some(crate::view_cmds::dialogs::comps_destination_check),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == "file.export.layerCompsToFiles", filter_dialog::run)
         },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
         crate::prefs_ui::PRESETS_FAMILY,
@@ -250,6 +257,14 @@ pub(crate) mod params {
         save: Option<SaveKey>,
         build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
     ) -> DialogId {
+        let captured = if matches!(key, "layer.new.frameFromLayers" | "layer.frame.convert") {
+            // These forms describe the opening document; switching tabs must not redirect OK.
+            let mut captured = captured.as_object().cloned().unwrap_or_default();
+            captured.insert("frameDocument".into(), serde_json::json!(app.session.active().map(|st| st.doc.id.0)));
+            Value::Object(captured)
+        } else {
+            captured
+        };
         let canvas = app.session.active_index().map(|idx| CanvasHost::primary(app, idx).canvas_id());
         let dialog = HostedParamDialog::new(app.ctx(), key, fields, move |fields| {
             let mut dialog = build(fields).history(true);
@@ -261,6 +276,17 @@ pub(crate) mod params {
                 None => dialog,
             }
         });
+        // Keep Scale Effects' Preview within this app run, including when the dialog is cancelled (#14994).
+        let dialog = if key == crate::filter_dialog::SCALE_EFFECTS {
+            let ctx = app.ctx();
+            let preview = egui::Id::unique("scale effects preview");
+            let dialog = if ctx.data(|data| data.get_temp(preview)).unwrap_or(true) { dialog } else { dialog.preview_off() };
+            dialog.on_close_values(move |ctx, _, on| {
+                ctx.data_mut(|data| data.insert_temp(preview, on));
+            })
+        } else {
+            dialog
+        };
         // A family without a check closes at OK; one with a check holds OK until `answer_held` judged it.
         let dialog = if family_for(key).is_some_and(|family| family.check.is_some()) { dialog.held_ok() } else { dialog };
         app.framework.captured.insert(key.to_owned(), captured);
@@ -270,6 +296,22 @@ pub(crate) mod params {
     /// The per-open state the dialog `key` was opened with, `Value::Null` when it had none.
     pub(crate) fn captured(app: &PhotocraftApp, key: &str) -> Value {
         app.framework.captured.get(key).cloned().unwrap_or(Value::Null)
+    }
+
+    /// Frame forms keep their opening document. Other families retain their own targeting
+    /// policies: File Info, for example, can edit an inactive document.
+    fn check_frame_document(app: &PhotocraftApp, key: &str) -> Result<(), Label> {
+        let captured = captured(app, key);
+        if let Some(document) = captured.get("frameDocument")
+            && !document.as_u64().is_some_and(|id| app.session.active().is_some_and(|st| st.doc.id.0 == id))
+        {
+            return Err(Label::from(tl!("The active document changed. Return to the original document or reopen the dialog.")));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_frame_dialog(app: &PhotocraftApp, id: DialogId) -> Result<(), Label> {
+        key_of(app, id).map_or(Ok(()), |key| check_frame_document(app, &key))
     }
 
     /// Runs the families on the parameter dialogs that finished, then answers the held OKs and the requests the open
@@ -284,7 +326,9 @@ pub(crate) mod params {
             };
             match result {
                 DialogResult::Ok(result) => {
-                    if let Some(family) = family {
+                    if let Err(error) = check_frame_document(app, &key) {
+                        crate::notices::error(app, error.as_str().to_owned());
+                    } else if let Some(family) = family {
                         (family.run)(app, ctx, result);
                     }
                 }
@@ -321,19 +365,21 @@ pub(crate) mod params {
     fn answer_held(app: &mut PhotocraftApp) {
         for id in hosted(app) {
             let Some(result) = dialog_mut(app, id).and_then(HostedParamDialog::take_ok) else { continue };
-            let answer = if crate::actions::is_editor(app, id) {
-                // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
-                // values OK runs.
-                let params = crate::filter_dialog::command_params(&result.key, &result.fields);
-                // Refuse blank Define Pattern and Brush Preset names before checking the step.
-                let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
-                named.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))
-            } else {
-                match family_for(&result.key).and_then(|family| family.check) {
-                    Some(check) => check(app, &result),
-                    None => Ok(()),
+            let answer = check_frame_document(app, &result.key).and_then(|()| {
+                if crate::actions::is_editor(app, id) {
+                    // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
+                    // values OK runs.
+                    let params = crate::filter_dialog::command_params(&result.key, &result.fields);
+                    // Refuse blank Define Pattern and Brush Preset names before checking the step.
+                    let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
+                    named.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))
+                } else {
+                    match family_for(&result.key).and_then(|family| family.check) {
+                        Some(check) => check(app, &result),
+                        None => Ok(()),
+                    }
                 }
-            };
+            });
             if let Some(dialog) = dialog_mut(app, id) {
                 dialog.answer_ok(answer);
             }
@@ -505,6 +551,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     rasterize_prompt::answer,
+    crate::tools::perspective_crop_ui::answer,
     live_shape_prompt::answer,
     video_transform_prompt::answer,
     replace_layer_mask_prompt::answer,
@@ -542,6 +589,8 @@ pub(crate) fn prompts_take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// The families that take their own results (one `take(app, ctx)` each), in order.
 pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
+    // First: a system colour dialog's answer confirms or cancels its picker, which the takers below then take.
+    system_color_picker::pump,
     alerts::take,
     crate::file_open::take_open_alerts,
     discard_ui::take,
@@ -626,6 +675,7 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
     if app.framework.dialogs.get_dyn(id).is_none() {
         return Err(format!("no dialog {}", id.value()));
     }
+    params::check_frame_dialog(app, id).map_err(|error| error.as_str().to_owned())?;
     // Automation confirming a dialog that stands for a command is judged as that command, whichever way the answer
     // arrives (a control request or synthetic input).
     #[cfg(not(target_arch = "wasm32"))]
@@ -959,6 +1009,7 @@ pub mod snapshot_dialog;
 pub(crate) mod solid_fill_ui;
 pub mod stack_dialog;
 pub mod stroke_ui;
+pub(crate) mod system_color_picker;
 pub mod targa_options_ui;
 #[cfg(test)]
 mod tests;

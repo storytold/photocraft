@@ -15,6 +15,10 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "contentAwareMove.noPixelsSelected",
     "contentAwareFill.customSampling",
     "quickMask.noPixelsSelected",
+    "ellipseMarquee.noPixelsSelected",
+    "rectMarquee.noPixelsSelected",
+    "polygonLasso.noPixelsSelected",
+    "magicWand.noPixelsSelected",
     "objectSelection.notFound",
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",
@@ -22,9 +26,13 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.vectorMask.trash",
     "layer.vectorMask.replace",
     "smartObject.editContents.hint",
+    "symmetry.unsupportedTool",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
+
+const RAW_SIDECAR_WRITE: &str = "rawDefaults.writeXmpSidecars";
+const RAW_SIDECAR_IGNORE: &str = "rawDefaults.ignoreXmpSidecars";
 
 // ------------------------------------------------------------------ commands
 
@@ -40,6 +48,16 @@ fn prefs_get(s: &mut Session, p: &Value) -> Result<Value> {
     let path = p.get("path").and_then(Value::as_str).unwrap_or("");
     let v = super::saved::prefs_view(s);
     get_path(&v, path).cloned().ok_or_else(|| bad("prefs.get", format!("unknown preference `{path}`")))
+}
+
+fn raw_sidecar_keys(path: &str, value: &Value) -> (bool, bool) {
+    let raw = match path {
+        "" => value.get("rawDefaults"),
+        "rawDefaults" => Some(value),
+        _ => None,
+    };
+    let sets_key = |key: &str, leaf: &str| path == key || raw.is_some_and(|raw| raw.get(leaf).is_some()) || (path.is_empty() && value.get(key).is_some());
+    (sets_key(RAW_SIDECAR_WRITE, "writeXmpSidecars"), sets_key(RAW_SIDECAR_IGNORE, "ignoreXmpSidecars"))
 }
 
 fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
@@ -69,12 +87,14 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Preserve the historical API: a client setting writeXmpSidecars still means that
     // adjacent sidecars are used, with `false` meaning read-only. The new ignore choice is
-    // expressed by setting only ignoreXmpSidecars; it also disables automatic sidecar writes.
-    let legacy_sidecar_choice = changes.iter().any(|(path, _)| path == "rawDefaults.writeXmpSidecars");
-    let ignore_sidecars = changes.iter().rev().find(|(path, _)| path == "rawDefaults.ignoreXmpSidecars").and_then(|(_, value)| value.as_bool());
-    if ignore_sidecars == Some(true) {
+    // explicit and takes precedence over the legacy key in the same request.
+    let (sets_write, sets_ignore) = changes.iter().fold((false, false), |(write, ignore), (path, value)| {
+        let (sets_write, sets_ignore) = raw_sidecar_keys(path, value);
+        (write || sets_write, ignore || sets_ignore)
+    });
+    if sets_ignore && s.prefs().raw_defaults.ignore_xmp_sidecars {
         s.prefs.edit(|prefs| prefs.raw_defaults.write_xmp_sidecars = false);
-    } else if ignore_sidecars.is_none() && legacy_sidecar_choice {
+    } else if !sets_ignore && sets_write {
         s.prefs.edit(|prefs| prefs.raw_defaults.ignore_xmp_sidecars = false);
     }
     if color_changed && let Err(e) = crate::color_cmds::validate_settings(&s.color().settings) {
@@ -142,8 +162,10 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
         Some(path) => {
             let mut next = s.prefs().clone();
             next.reset(Some(path)).map_err(|e| bad("prefs.reset", e))?;
-            if path == "rawDefaults.writeXmpSidecars" {
-                next.raw_defaults.ignore_xmp_sidecars = false;
+            if matches!(path, RAW_SIDECAR_WRITE | RAW_SIDECAR_IGNORE) {
+                let defaults = super::RawDefaults::default();
+                next.raw_defaults.write_xmp_sidecars = defaults.write_xmp_sidecars;
+                next.raw_defaults.ignore_xmp_sidecars = defaults.ignore_xmp_sidecars;
             }
             s.edit_prefs(|p| *p = next);
         }
