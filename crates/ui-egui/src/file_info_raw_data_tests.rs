@@ -127,6 +127,16 @@ fn raw_data_text_is_the_xmpmeta_element_indented_without_the_xpacket_lines() {
         "<a>\n   <xmp:Label> <![CDATA[ ]]></xmp:Label>\n   <b><![CDATA[x]]> </b>\n</a>",
         "whitespace next to CDATA is part of the value"
     );
+    assert_eq!(
+        raw_data_text("<a><v xml:space=\"preserve\">\n </v></a>"),
+        "<a>\n   <v xml:space=\"preserve\">\n </v>\n</a>",
+        "a value of only whitespace keeps its line break"
+    );
+    assert_eq!(
+        raw_data_text("<x:xmpmeta>\n <rdf:RDF>\n </rdf:RDF>\n</x:xmpmeta>"),
+        "<x:xmpmeta>\n   <rdf:RDF>\n   </rdf:RDF>\n</x:xmpmeta>",
+        "an empty RDF container's line break is layout"
+    );
     let deep = format!("{}{}", "<a>".repeat(20_000), "</a>".repeat(20_000));
     assert_eq!(raw_data_text(&deep), deep, "nesting past the indent budget is shown as it is");
     assert_eq!(

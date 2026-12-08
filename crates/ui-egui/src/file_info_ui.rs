@@ -123,9 +123,10 @@ fn indent_xml(xml: &str) -> Option<String> {
             rest = after;
             // Whitespace between tags is layout, but a value of only whitespace (`<a> </a>`) is kept,
             // and so is whitespace next to CDATA (`<a> <![CDATA[x]]></a>`): both are part of the value.
-            // A line break in an element without a value (`<rdf:RDF>\n </rdf:RDF>`, the empty starting
-            // packet) is layout: the end tag goes on its own line.
-            if text.trim().is_empty() && open_line && after.starts_with("</") && text.contains('\n') {
+            // A line break in an empty RDF container (`<rdf:RDF>\n </rdf:RDF>`, the empty starting
+            // packet) is layout: the end tag goes on its own line. A property keeps such a value.
+            let container = open.last().is_some_and(|name| matches!(*name, "x:xmpmeta" | "rdf:RDF" | "rdf:Description" | "rdf:Bag" | "rdf:Seq" | "rdf:Alt"));
+            if container && text.trim().is_empty() && open_line && after.starts_with("</") && text.contains('\n') {
                 open_line = false;
                 continue;
             }
