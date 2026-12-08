@@ -197,6 +197,10 @@ type Prompted = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 /// The unsaved-changes prompt for `command` over `app`'s dirty documents, as `os` draws it (with
 /// the file dialogs answered at the end of each frame, as the app does).
 fn prompt_for(app: Box<PhotocraftApp>, command: &str, os: craft::host::target::Os) -> Prompted {
+    prompt_for_params(app, command, &Value::Null, os)
+}
+
+fn prompt_for_params(app: Box<PhotocraftApp>, command: &str, params: &Value, os: craft::host::target::Os) -> Prompted {
     let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(800.0, 600.0)).build_ui_state(
         |ui, app| {
             // As `ui_frame` starts: a pass carrying injected input acts for the automation client.
@@ -208,7 +212,7 @@ fn prompt_for(app: Box<PhotocraftApp>, command: &str, os: craft::host::target::O
     );
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     craft::ui::testing::windows::set_os(&h.ctx, os);
-    assert!(intercept(h.state_mut(), command, &Value::Null));
+    assert!(intercept(h.state_mut(), command, params));
     // The first pass opens the question, the second draws it, the third shows it to the access tree.
     h.run_steps(3);
     h
@@ -816,4 +820,45 @@ fn prompted_bucket_background_close_waits_for_save_and_keeps_the_mode_when_save_
         assert!(!h.state().ui.tool_options.bucket_clear && !h.state().ui.tool_options.bucket_behind);
         assert_eq!(h.state().ui.tool_options.bucket_blend_mode, photocraft_doc::BlendMode::Normal);
     }
+}
+
+#[test]
+fn prompted_bucket_close_keeps_original_active_identity_after_save_or_discard() {
+    for behind in [false, true] {
+        for originally_active in [false, true] {
+            for choice in ["save", "dontSave"] {
+                let mut app = dirty_bucket_background(behind, None);
+                let closing = doc_id(&app, 0);
+                app.session.active_mut().unwrap().path = Some("/pics/bucket.psd".into());
+                app.services.export = Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((b"out".to_vec(), Vec::new()))));
+                app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+                app.background_jobs = false;
+                app.run("file.new", json!({"width": 8, "height": 8, "name": "Other"})).unwrap();
+                let other = doc_id(&app, 1);
+                if originally_active {
+                    app.session.set_active(0);
+                }
+                let mut h = prompt_for_params(app, "file.close", &json!({"document": 0}), craft::host::target::Os::Windows);
+                answer(&mut h, choice, false);
+                assert!(h.state().session.documents().iter().all(|state| state.doc.id != closing), "{choice}");
+                assert_eq!(h.state().session.active().map(|state| state.doc.id), Some(other));
+                assert_eq!(h.state().ui.tool_options.bucket_clear, !originally_active && !behind, "{choice}, active={originally_active}");
+                assert_eq!(h.state().ui.tool_options.bucket_behind, !originally_active && behind, "{choice}, active={originally_active}");
+                assert!(h.state().close_request_active.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_refused_prompt_close_restores_its_enclosing_origin_context() {
+    let mut app = dirty_bucket_background(false, None);
+    let origin = app.session.active().unwrap().doc.id;
+    let ctx = app.ctx().clone();
+    app.close_request_active = Some(None);
+    let result = invoke_after_prompt(&mut app, &ctx, "file.close", json!({"document": 99}), Some(origin));
+    assert!(result.is_err());
+    assert_eq!(app.close_request_active, Some(None));
+    assert_eq!(app.session.active().map(|state| state.doc.id), Some(origin));
+    assert!(app.ui.tool_options.bucket_clear);
 }

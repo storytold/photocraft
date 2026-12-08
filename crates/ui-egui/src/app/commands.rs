@@ -239,9 +239,16 @@ impl PhotocraftApp {
         ) && on_active_layer;
         // A close commits the displayed bucket mode only after the active Background-only
         // document really leaves the session. Closing an inactive document keeps the stored mode.
-        let bucket_background = (self.ui.tool == state::Tool::PaintBucket && crate::panels::options_bar::fill::bucket_background_normal(self))
-            .then(|| self.session.active().filter(|st| st.doc.layers.len() == 1).map(|st| st.doc.id))
-            .flatten();
+        let bucket_background = if matches!(id, "file.close" | "file.closeAll" | "file.closeOthers") {
+            // Consume only this close's origin, so a nested action/close qualifies at its own execution.
+            let original_active = self.close_request_active.take().unwrap_or_else(|| self.session.active().map(|state| state.doc.id));
+            (self.ui.tool == state::Tool::PaintBucket && crate::panels::options_bar::fill::bucket_background_normal(self))
+                .then(|| self.session.active().filter(|st| st.doc.layers.len() == 1).map(|st| st.doc.id))
+                .flatten()
+                .filter(|closed| Some(*closed) == original_active)
+        } else {
+            None
+        };
         let r = if id == "actions.play" {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
