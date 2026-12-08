@@ -7,9 +7,10 @@ use craft::theme::Variant;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{LeastWidth, Props as _, Show as _, TooltipSpec, clicked};
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamDialog, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
-use serde_json::{Map, Value};
+use photocraft_engine::actions_cmds::{Action, ActionsExt};
+use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 
@@ -18,6 +19,120 @@ pub(crate) const COMMAND: &str = "file.scripts.imageProcessor";
 
 /// The formats the Image Processor saves.
 const FORMATS: [&str; 3] = ["jpeg", "psd", "tiff"];
+
+/// Escaped choice ids use the library revision and absolute index so two equal names remain separate.
+const INDEX_PREFIX: &str = "action@";
+const NAME_PREFIX: &str = "action:";
+
+pub(crate) struct ActionChoices {
+    sets: Vec<String>,
+    actions: Vec<ActionChoice>,
+}
+
+struct ActionChoice {
+    id: String,
+    name: String,
+    set: Option<String>,
+}
+
+impl ActionChoices {
+    pub(crate) fn new(app: &PhotocraftApp) -> Self {
+        let list = app.session.actions().playable();
+        Self::from_actions(list.revision(), list.sets(), list.actions())
+    }
+
+    fn from_actions(revision: u64, sets: Vec<&str>, actions: &[Action]) -> Self {
+        let mut seen_in_set = std::collections::HashSet::new();
+        let mut seen_names = std::collections::HashSet::new();
+        let actions = actions
+            .iter()
+            .enumerate()
+            .map(|(index, action)| {
+                // Name-based commands pick the first match. Loose actions look through all sets by name.
+                let first_in_set = seen_in_set.insert((action.set.as_deref(), action.name.as_str()));
+                let first_by_name = seen_names.insert(action.name.as_str());
+                let loose_name_is_ambiguous = action.set.is_none() && !first_by_name;
+                let id = if !first_in_set || loose_name_is_ambiguous {
+                    format!("{INDEX_PREFIX}{revision}:{index}")
+                } else if action.name.starts_with(INDEX_PREFIX) || action.name.starts_with(NAME_PREFIX) {
+                    format!("{NAME_PREFIX}{}", action.name)
+                } else {
+                    action.name.clone()
+                };
+                ActionChoice { id, name: action.name.clone(), set: action.set.clone() }
+            })
+            .collect();
+        Self { sets: sets.into_iter().map(str::to_owned).collect(), actions }
+    }
+
+    pub(crate) fn rows(&self, fields: &mut DialogFields) -> Vec<Param> {
+        let mut rows = vec![Param::section(tl!("Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
+        let mut sets: Vec<(&str, &str)> = self.sets.iter().map(|name| (name.as_str(), name.as_str())).collect();
+        if !sets.is_empty() && self.actions.iter().any(|action| action.set.is_none()) {
+            sets.insert(0, ("", tl!("Ungrouped")));
+        }
+        let selected_set = match sets.first() {
+            None => {
+                fields.remove("set");
+                None
+            }
+            Some(&(first, _)) => {
+                let selected = current_choice(fields, "set", &sets, first);
+                rows.push(choice_row("set", tl!("Set"), &sets, selected).resets(["action"]));
+                (!selected.is_empty()).then_some(selected)
+            }
+        };
+
+        let actions: Vec<_> =
+            self.actions.iter().filter(|action| action.set.as_deref() == selected_set).map(|action| (action.id.as_str(), action.name.as_str())).collect();
+        let row = if let Some(&(first, _)) = actions.first() {
+            let selected = current_choice(fields, "action", &actions, first);
+            choice_row("action", tl!("Action"), &actions, selected)
+        } else {
+            fields.remove("action");
+            choice_row("action", tl!("Action"), &[("", "")], "").disabled()
+        };
+        rows.push(row);
+        rows
+    }
+}
+
+fn current_choice<'a>(fields: &mut DialogFields, key: &str, choices: &[(&'a str, &str)], default: &'a str) -> &'a str {
+    if let Some(&(id, _)) = choices.iter().find(|(id, _)| fields.text(key) == Some(id)) {
+        return id;
+    }
+    fields.set(key, default.to_owned());
+    default
+}
+
+fn choice_row(key: &str, label: &str, choices: &[(&str, &str)], selected: &str) -> Param {
+    let mut long_names = Vec::new();
+    let options = choices
+        .iter()
+        .map(|&(id, name)| {
+            let label = if let Some((end, _)) = name.char_indices().nth(24) {
+                long_names.push((id, name));
+                format!("{}...", &name[..end])
+            } else {
+                name.to_owned()
+            };
+            (id.to_owned(), Label::from(label))
+        })
+        .collect();
+    let mut row = Param::new(key, Label::from(label.to_owned()), ParamKind::choice(options, Some(selected.to_owned()))).enabled_when("runAction", true);
+    for (id, name) in long_names {
+        row = row.option_description(id, name.to_owned());
+        if id == selected {
+            row = row.tooltip(name.to_owned());
+        }
+    }
+    row
+}
+
+fn indexed_action(id: &str) -> Option<(u64, usize)> {
+    let (revision, index) = id.strip_prefix(INDEX_PREFIX)?.split_once(':')?;
+    Some((revision.parse().ok()?, index.parse().ok()?))
+}
 
 /// Folds the `<format>/<option>` values into the `{jpeg: {..}, psd: {..}, tiff: {..}}` objects the command takes.
 pub(crate) fn nest(map: &mut Map<String, Value>) {
@@ -38,6 +153,16 @@ pub(crate) fn nest(map: &mut Map<String, Value>) {
     if map.remove("runAction") != Some(Value::Bool(true)) {
         map.remove("action");
         map.remove("set");
+    } else if let Some((_, index)) = map.get("action").and_then(Value::as_str).and_then(indexed_action) {
+        map.insert("action".into(), json!(index));
+        map.remove("set");
+    } else {
+        if let Some(name) = map.get("action").and_then(Value::as_str).and_then(|id| id.strip_prefix(NAME_PREFIX)) {
+            map.insert("action".into(), json!(name));
+        }
+        if map.get("set").and_then(Value::as_str) == Some("") {
+            map.remove("set");
+        }
     }
 }
 
@@ -59,8 +184,16 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     if waits_for_transform(app, result.fields.text("source")) {
         return Err(Label::from(tl!("Commit or cancel the transform first")));
     }
-    if result.fields.bool("runAction") == Some(true) && result.fields.text("action").is_none_or(str::is_empty) {
-        return Err(Label::from(tl!("Choose an action to run.")));
+    if result.fields.bool("runAction") == Some(true) {
+        let set = result.fields.text("set").filter(|set| !set.is_empty());
+        let list = app.session.actions().playable();
+        let valid = result.fields.text("action").filter(|id| !id.is_empty()).is_some_and(|id| match indexed_action(id) {
+            Some((revision, index)) => revision == list.revision() && list.action(index).is_some_and(|action| action.set.as_deref() == set),
+            None => list.actions().iter().any(|action| action.name == id.strip_prefix(NAME_PREFIX).unwrap_or(id) && action.set.as_deref() == set),
+        });
+        if !valid {
+            return Err(Label::from(tl!("Choose an action to run.")));
+        }
     }
     if FORMATS.iter().any(|format| result.fields.bool(&format!("{format}/enabled")) == Some(true)) {
         Ok(())

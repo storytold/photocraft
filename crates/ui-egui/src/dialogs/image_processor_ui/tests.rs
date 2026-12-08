@@ -7,11 +7,16 @@ use crate::{PhotocraftApp, Services};
 fn open() -> (Box<PhotocraftApp>, egui::Context, DialogId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 40, "height": 20})).unwrap();
+    let (ctx, id) = open_dialog(&mut app);
+    (app, ctx, id)
+}
+
+fn open_dialog(app: &mut PhotocraftApp) -> (egui::Context, DialogId) {
     let ctx = app.ctx().clone();
-    let reply = crate::menus::invoke(&mut app, &ctx, super::COMMAND, json!({})).unwrap();
+    let reply = crate::menus::invoke(app, &ctx, super::COMMAND, json!({})).unwrap();
     let want = reply["dialog"].as_str().expect("the reply names a dialog").to_owned();
     let id = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|id| id.value().to_string() == want).expect("the dialog is open");
-    (app, ctx, id)
+    (ctx, id)
 }
 
 fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, key: &str, value: Value) {
@@ -112,4 +117,58 @@ fn run_plays_the_ticked_action_and_only_then() {
         reds.push(written_red(directory.path()));
     }
     assert!(reds[0] > 0.8 && reds[1] < 0.2, "only the ticked run inverts the red image: {reds:?}");
+}
+
+#[test]
+fn changing_set_limits_the_hosted_action_row_and_runs_its_choice() {
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 40, "height": 20, "background": "#ff0000"})).unwrap();
+    let list = &mut app.session.actions_mut().list;
+    list.push(Action { set: Some("First".into()), ..Action::new("Leave red", Vec::new()) }).unwrap();
+    list.new_set("Empty").unwrap();
+    list.push(Action { set: Some("Second".into()), ..Action::new("Invert red", vec![ActionStep::new("image.adjustments.invert", json!({}))]) }).unwrap();
+    let (ctx, id) = open_dialog(&mut app);
+    let output = tempfile::tempdir().unwrap();
+    set(&mut app, &ctx, id, "output", json!(output.path()));
+    set(&mut app, &ctx, id, "runAction", json!(true));
+    set(&mut app, &ctx, id, "set", json!("Second"));
+    assert!(app.framework.dialogs.set_json_field(&ctx, id, "action", json!("Leave red")).is_err(), "an action from the previous set must not be offered");
+    set(&mut app, &ctx, id, "set", json!("Empty"));
+    assert!(app.framework.dialogs.set_json_field(&ctx, id, "action", json!("Invert red")).is_err(), "an empty set offers no action");
+    set(&mut app, &ctx, id, "set", json!("Second"));
+    set(&mut app, &ctx, id, "action", json!("Invert red"));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert!(written_red(output.path()) < 0.2, "the chosen set's action inverts the export");
+}
+
+#[test]
+fn action_rows_keep_duplicates_in_panel_order_with_distinct_targets() {
+    use craft::ui::patterns::form_dialogs::{DialogFields, ParamKind};
+    use photocraft_engine::actions_cmds::Action;
+
+    let make = |set: &str, name: &str| Action { set: Some(set.into()), ..Action::new(name, Vec::new()) };
+    // The picker receives library rows. The pinned SDK currently renames repeats on import, so supply repeated rows here.
+    let long = "A deliberately long action name for the Image Processor";
+    let long_set = "A deliberately long set name for the Image Processor";
+    let choices = super::ActionChoices::from_actions(
+        7,
+        vec![long_set, "Other"],
+        &[make(long_set, "Repeat"), make("Other", "Elsewhere"), make(long_set, long), make(long_set, "Repeat")],
+    );
+    let mut fields = DialogFields::new();
+    let rows = choices.rows(&mut fields);
+    let options = |ix: usize| match &rows[ix].kind {
+        ParamKind::Choice { options, .. } => options.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect::<Vec<_>>(),
+        other => panic!("expected a choice row, got {other:?}"),
+    };
+    assert_eq!(options(2).iter().map(|(id, _)| *id).collect::<Vec<_>>(), [long_set, "Other"]);
+    assert!(options(2)[0].1.ends_with("..."));
+    let action_options = options(3);
+    assert_eq!(action_options.iter().map(|(_, label)| *label).collect::<Vec<_>>(), ["Repeat", "A deliberately long acti...", "Repeat"]);
+    assert_ne!(action_options[0].0, action_options[2].0);
+    let mut map = json!({"runAction": true, "set": long_set, "action": action_options[2].0}).as_object().unwrap().clone();
+    super::nest(&mut map);
+    assert_eq!(Value::Object(map), json!({"action": 3}), "the second Repeat addresses its own library slot");
 }
