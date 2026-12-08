@@ -36,6 +36,33 @@ fn rejected(s: &mut Session, id: &str, key: &str, value: Value) {
 }
 
 #[test]
+fn hue_saturation_accepts_colorize_hues_and_keeps_shift_bounds() {
+    let id = "image.adjustments.hueSaturation";
+    let mut s = session(8);
+    let doc = s.active().unwrap().doc.clone();
+    for (colorize, accepted, rejected) in [(false, [-180.0, 180.0], [-180.01, 189.0]), (true, [0.0, 360.0], [-0.01, 360.01])] {
+        for hue in accepted {
+            s.precheck(id, &json!({"hue":hue,"colorize":colorize})).unwrap();
+        }
+        for hue in rejected {
+            let error = s.execute(id, json!({"hue":hue,"colorize":colorize})).unwrap_err();
+            assert!(matches!(error, EngineError::BadParams { .. }) && error.to_string().contains("`hue`"), "{error}");
+            assert!(Arc::ptr_eq(&s.active().unwrap().doc, &doc));
+        }
+    }
+    rejected(&mut s, id, "hue", json!(189.0));
+    let sample = |s: &Session| {
+        let state = s.active().unwrap();
+        state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap().read_region(Rect::new(4, 4, 5, 5))
+    };
+    let before = sample(&s);
+    s.execute(id, json!({"hue":189.0,"saturation":64.0,"lightness":28.0,"colorize":true})).unwrap();
+    let after = sample(&s);
+    assert_ne!(after, before);
+    assert!(after[2] > after[1] && after[1] > after[0], "189 degrees yields a blue-leaning cyan: {after:?}");
+}
+
+#[test]
 fn every_core_filter_rejects_unknown_keys_without_editing() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);
