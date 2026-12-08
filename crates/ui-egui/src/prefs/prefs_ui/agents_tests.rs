@@ -20,7 +20,7 @@ fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
 fn linked_app(switch: AgentSwitch) -> (Box<PhotocraftApp>, tempfile::TempDir, Arc<Mutex<Vec<AgentSettings>>>) {
     let (mut app, _) = app_with_store();
     let dir = tempfile::tempdir().unwrap();
-    app.services.agent_link = Some(AgentLink::new(Some(dir.path().to_path_buf()), "PhotoCraft test"));
+    app.services.agent_link = Some(link_over(dir.path()));
     app.services.agent_switch = Some(switch);
     let asked: Arc<Mutex<Vec<AgentSettings>>> = Arc::default();
     let seen = asked.clone();
@@ -30,6 +30,30 @@ fn linked_app(switch: AgentSwitch) -> (Box<PhotocraftApp>, tempfile::TempDir, Ar
         (services, (settings.read_root == "/missing").then(|| "Automation Read Folder is not used".to_string()))
     }));
     (app, dir, asked)
+}
+
+fn link_over(dir: &std::path::Path) -> AgentLink {
+    AgentLink::new(Some(dir.to_path_buf()), "PhotoCraft test")
+}
+
+/// How many starts a check that expects the link to listen allows.
+const STARTS: usize = 4;
+
+/// One upkeep pass that should start the link, tried again while the start fails. On Windows the
+/// start creates the token file through whoami and PowerShell, which craft-libs ends after 10 s; a
+/// busy runner took that long, and the link then waits for a settings change before it tries again
+/// (#21400, storytold/craft-libs#5388). A fresh link over the same folder is that change. A link
+/// that fails every start still fails the check, which names its status.
+fn tick_to_start(app: &mut PhotocraftApp, ctx: &egui::Context, dir: &std::path::Path) {
+    tick(app, ctx);
+    for _ in 1..STARTS {
+        let failed = app.services.agent_link.as_ref().is_some_and(|link| link.status().port.is_none() && link.status().problem.is_some());
+        if !failed {
+            return;
+        }
+        app.services.agent_link = Some(link_over(dir));
+        tick(app, ctx);
+    }
 }
 
 fn port(app: &PhotocraftApp) -> Option<u16> {
@@ -44,7 +68,7 @@ fn link_status(app: &PhotocraftApp) -> Option<AgentLinkStatus> {
 
 #[test]
 fn preferences_start_and_stop_the_agent_link_and_the_policy_follows() {
-    let (mut app, _dir, asked) = linked_app(AgentSwitch::fixed(false, false));
+    let (mut app, dir, asked) = linked_app(AgentSwitch::fixed(false, false));
     let ctx = egui::Context::default();
     // Off as saved: nothing listens, agent requests get nothing.
     tick(&mut app, &ctx);
@@ -53,7 +77,7 @@ fn preferences_start_and_stop_the_agent_link_and_the_policy_follows() {
     assert!(asked.lock().unwrap().is_empty());
     // On: the control channel and the policy over the chosen folder, without a restart.
     app.run("prefs.set", json!({"values": {"integrations.connectAgents": true, "integrations.readRoot": "/work"}})).unwrap();
-    tick(&mut app, &ctx);
+    tick_to_start(&mut app, &ctx, dir.path());
     assert!(port(&app).is_some() && app.control.is_some(), "{:?}", link_status(&app));
     assert!(app.services.automation_command.is_some());
     assert!(app.session.automation_gate.is_some(), "actions agents record keep the policy");
@@ -83,13 +107,13 @@ fn preferences_start_and_stop_the_agent_link_and_the_policy_follows() {
 /// turning it off there stops it again, and a Control Port saved before doesn't keep it on.
 #[test]
 fn with_the_flag_the_launcher_switch_alone_turns_the_agent_link_on_and_off() {
-    let (mut app, _dir, asked) = linked_app(AgentSwitch::fixed(true, false));
+    let (mut app, dir, asked) = linked_app(AgentSwitch::fixed(true, false));
     app.run("prefs.set", json!({"values": {"integrations.connectAgents": true}})).unwrap();
     let ctx = egui::Context::default();
     tick(&mut app, &ctx);
     assert!(port(&app).is_none(), "a saved Control Port needs the launcher's switch");
     app.services.agent_switch = Some(AgentSwitch::fixed(true, true));
-    tick(&mut app, &ctx);
+    tick_to_start(&mut app, &ctx, dir.path());
     let on = port(&app);
     assert!(on.is_some() && app.control.is_some(), "the launcher's switch alone starts it: {:?}", link_status(&app));
     tick(&mut app, &ctx);
@@ -103,12 +127,12 @@ fn with_the_flag_the_launcher_switch_alone_turns_the_agent_link_on_and_off() {
 /// Control Port saved in the preferences keeps its connection.
 #[test]
 fn without_the_flag_the_launcher_switch_means_nothing() {
-    let (mut app, _dir, _) = linked_app(AgentSwitch::fixed(false, true));
+    let (mut app, dir, _) = linked_app(AgentSwitch::fixed(false, true));
     let ctx = egui::Context::default();
     tick(&mut app, &ctx);
     assert!(port(&app).is_none(), "the launcher's switch needs the flag");
     app.run("prefs.set", json!({"values": {"integrations.connectAgents": true}})).unwrap();
-    tick(&mut app, &ctx);
+    tick_to_start(&mut app, &ctx, dir.path());
     assert!(port(&app).is_some(), "a saved Control Port still counts: {:?}", link_status(&app));
 }
 
