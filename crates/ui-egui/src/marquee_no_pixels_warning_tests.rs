@@ -197,7 +197,7 @@ fn fixed_size_intersect_clicks_commit_without_warning_but_drags_still_warn() {
             app.ui.tool_options.marquee_style = "fixedSize".into();
             app.ui.tool_options.marquee_width = 8.0;
             app.ui.tool_options.marquee_height = 8.0;
-            app.ui.selection_mode = 3;
+            app.ui.set_selection_mode(3);
             let before = history(&app).0;
             if dragged {
                 drag(&mut app, 12.0, 12.0, Modifiers::NONE);
