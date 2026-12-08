@@ -227,33 +227,37 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     use super::sidecar::{Stored, store_sidecar};
     let others = app.raw_shelf.iter().filter(|held| held.raw.document != raw.document);
     let documents: Vec<_> = std::iter::once(raw.document).chain(others.clone().map(|held| held.raw.document)).collect();
+    let shown_edited = has_done_edits(raw, Some((settings, original)));
+    let held_edited = |held: &HeldRaw| has_done_edits(&held.raw, held.kept.as_ref().map(|(current, original)| (current, original)));
+    let mut skipped_edits = false;
     let stored: Vec<Stored> = if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
-        let shown_edited = settings != raw.initial_auto.as_deref().unwrap_or(original) || raw.demosaic != raw.developed_with;
-        let held_edited = others.clone().any(|held| {
-            held.kept.as_ref().is_some_and(|(settings, original)| settings != held.raw.initial_auto.as_deref().unwrap_or(original))
-                || held.raw.demosaic != held.raw.developed_with
-        });
-        if shown_edited || held_edited {
+        if shown_edited || others.clone().any(held_edited) {
             app.ui.status = tl!("RAW Defaults is set to ignore sidecars. Choose Open to apply your edits.").to_string();
             app.ui.status_error = true;
             return json!({"done": false, "saved": []});
         }
         Vec::new()
     } else {
-        let mut raws = vec![(raw.clone(), settings.clone())];
+        let mut raws = vec![(raw.clone(), settings.clone(), shown_edited)];
         for held in others {
             let mut held_raw = held.raw.clone();
             let p = match &held.kept {
                 Some((p, _)) => p.clone(),
                 None => first_settings(app, &mut held_raw).0,
             };
-            raws.push((held_raw, p));
+            raws.push((held_raw, p, held_edited(held)));
         }
-        raws.iter().map(|(raw, p)| store_sidecar(app, raw, p)).collect()
+        raws.iter()
+            .map(|(raw, p, edited)| {
+                let result = store_sidecar(app, raw, p);
+                skipped_edits |= *edited && result == Stored::Skipped;
+                result
+            })
+            .collect()
     };
     let saved: Vec<&String> = stored.iter().filter_map(|s| if let Stored::Written(name) = s { Some(name) } else { None }).collect();
-    // A failed write (already in a notice) keeps the dialog and every raw open, so no edit is lost.
-    if stored.contains(&Stored::Failed) {
+    // Keep the whole filmstrip if a write failed or an edited raw could not write a sidecar.
+    if skipped_edits || stored.contains(&Stored::Failed) {
         app.ui.status = tl!("Some settings could not be saved; the raws stay open").to_string();
         app.ui.status_error = true;
         return json!({"done": false, "saved": saved});
@@ -275,4 +279,8 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     }
     app.sync_views();
     json!({"done": true, "saved": saved})
+}
+
+fn has_done_edits(raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>) -> bool {
+    settings.is_some_and(|(current, original)| current != raw.initial_auto.as_deref().unwrap_or(original)) || raw.demosaic != raw.developed_with
 }

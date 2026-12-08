@@ -1522,6 +1522,38 @@ fn done_saves_the_sidecar_and_opens_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn done_keeps_an_edited_raw_when_its_sidecar_is_skipped_after_another_write() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("done-mixed-skip", None);
+    let foreign = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    let foreign_sidecar = sidecar_path(&foreign);
+    std::fs::write(&foreign, &dng).unwrap();
+    std::fs::write(&foreign_sidecar, LIGHTROOM_SIDECAR).unwrap();
+    let ctx = app.ctx().clone();
+    app.open_file(&raw_path, &dng).unwrap();
+    app.open_file(&foreign, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+    filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 35}}})).unwrap().unwrap();
+    filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
+    let docs = app.session.documents().len();
+
+    assert!(done(&mut app, &ctx).is_err());
+    assert_eq!(app.session.documents().len(), docs);
+    assert_eq!(shown(&app).contrast, 20);
+    let held = app.raw_shelf.iter().find(|held| held.raw.path.as_deref() == Some(foreign.as_str())).expect("edited raw stays in the filmstrip");
+    assert_eq!(held.kept.as_ref().map(|(settings, _)| settings.contrast), Some(35));
+    assert_eq!(std::fs::read_to_string(&foreign_sidecar).unwrap(), LIGHTROOM_SIDECAR);
+    let writes = written.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].0, sidecar_path(&raw_path));
+    let mut saved = CameraRaw::default();
+    photocraft_io::camera_raw_xmp::load(&mut saved, &writes[0].1).unwrap();
+    assert_eq!(saved.contrast, 20);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A sidecar that can't be written keeps the dialog and the raw open with their settings;
 /// default settings are nothing to save, not an error.
 #[test]
