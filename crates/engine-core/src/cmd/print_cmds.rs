@@ -1468,8 +1468,13 @@ fn render_and_spool(
     options.push(("media".into(), media));
     options.retain(|(key, _)| key != "orientation-requested");
     options.push(("orientation-requested".into(), if p.get("orientation").and_then(Value::as_str) == Some("landscape") { "4" } else { "3" }.into()));
-    let selected_printer = p.get("printer").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
-    let driver_settings = match (selected_printer.as_deref(), printer_settings(p)?) {
+    let printer_settings = printer_settings(p)?;
+    let selected_printer = match p.get("printer").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+        Some(printer) => Some(printer.to_string()),
+        None if cfg!(windows) && printer_settings.is_some() => Some(printer_name(p)?),
+        None => None,
+    };
+    let driver_settings = match (selected_printer.as_deref(), printer_settings) {
         (Some(printer), Some(settings)) => Some(craft_print::DriverSettings::new(printer, settings)),
         _ => None,
     };
@@ -1503,6 +1508,7 @@ fn render_and_spool(
     let mut backend = Value::Null;
     if (send || system_dialog) && !dry {
         if system_dialog {
+            require_printing_enabled()?;
             let open = dialog.ok_or_else(|| other("the system print dialog is unavailable in this environment"))?;
             let settings = SystemPrintSettings {
                 title: job.title.clone(),

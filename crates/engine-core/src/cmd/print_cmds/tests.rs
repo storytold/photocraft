@@ -995,6 +995,9 @@ fn disabled_printing_never_spools() {
     assert!(super::printing_disabled());
     let e = s.execute("file.print", json!({})).unwrap_err().to_string();
     assert!(e.contains("printing is disabled"), "{e}");
+    *s.system_print_dialog_mut() = Some(std::sync::Arc::new(|_, _| Ok(SystemPrintOutcome::Printed)));
+    let e = s.execute("file.print", json!({"systemDialog": true})).unwrap_err().to_string();
+    assert!(e.contains("printing is disabled"), "{e}");
     assert!(s.execute("file.printOneCopy", json!({})).is_err());
     // Nor does it ask a driver for its page: on a Windows runner that call can hang, holding SPOOLER.
     let e = s.execute("file.print.page", json!({})).unwrap_err().to_string();

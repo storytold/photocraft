@@ -6519,6 +6519,7 @@ dependencies = [
  "craft-cms",
  "craft-image-codecs",
  "craft-nightly",
+ "craft-print",
  "craft-svg",
  "craft-update",
  "craft-xml",

@@ -1198,10 +1198,11 @@ supports them. Paper orientation is sent explicitly to CUPS and is represented b
 dimensions for Windows. **Auto-Rotate Image** is on by default: when artwork and page orientations
 differ, the image rotates 90 degrees counterclockwise and the preview shows that rotation; turn it
 off to keep the document's original direction. The driver receives the PDF's exact physical sheet size so it does
-not scale PhotoCraft's layout twice. The OS-specific driver preferences are not a unified native per-job
-dialog: CUPS settings are applied to the submitted job, while Windows' preferences are saved as
-that printer's defaults. Windows raster printing does not establish physical-printer colour
-fidelity; test critical photo output with the actual printer and its profile.
+not scale PhotoCraft's layout twice. The Windows Print Settings button retains per-job
+`printerSettings` returned by the driver's `DocumentProperties` path; it does not edit the
+printer's saved defaults. CUPS settings are applied to the submitted job. Windows raster printing
+does not establish physical-printer colour fidelity; test critical photo output with the actual
+printer and its profile.
 
 Position and Size follows the [Photoshop print workflow](https://helpx.adobe.com/photoshop/desktop/print/position-and-scale-images-for-printing.html):
 Top and Left display the current position while Center is enabled. Deselect Center to edit

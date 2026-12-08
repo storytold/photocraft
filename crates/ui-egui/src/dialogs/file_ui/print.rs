@@ -735,8 +735,12 @@ pub(super) fn print_confirm(app: &mut PhotocraftApp, f: &DialogFields) -> Result
         params["labelText"] = json!(title);
     }
     let saves_pdf = params.get("output").and_then(Value::as_str).is_some_and(|path| !path.is_empty());
-    params["systemDialog"] =
-        json!(photocraft_engine::print_cmds::PrintExt::system_print_dialog(&*app.session).is_some() && !saves_pdf && f.bool("dryRun") != Some(true));
+    params["systemDialog"] = json!(
+        photocraft_engine::print_cmds::PrintExt::system_print_dialog(&*app.session).is_some()
+            && !saves_pdf
+            && f.bool("dryRun") != Some(true)
+            && !params.get("printServer").and_then(Value::as_str).is_some_and(|server| !server.is_empty())
+    );
     let r = app.run("file.print", params)?;
     if r["pending"] != json!(true) {
         print_status(app, &r);
