@@ -349,7 +349,8 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
         // The framework hides the pointer for a cell as wide as the crosshair and leaves the cell to the tool: the
         // canvas shows it after the tools run (`brush_feedback::show_tip_cell`).
         if cursor == Cursor::Painted(PaintedCursor::Hidden) {
-            app.tip_cell = brush.tip_cell();
+            let cell = Rect::new(x0, y0, x1, y1);
+            app.tip_cell = Some(crate::tools::brush_feedback::TipCellOutline { cell, round, upright: space.view.axis_aligned() });
         }
         return cursor;
     }

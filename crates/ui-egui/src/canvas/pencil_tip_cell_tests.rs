@@ -20,31 +20,38 @@ fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
     }
 }
 
-/// The stroked, unfilled squares and circles painted this frame that hold `at` and are no wider than `widest` points.
-fn outlines_around(h: &H, at: Pos2, widest: f32) -> Vec<Rect> {
+/// The stroked, unfilled marks painted this frame that hold `at` and are no wider than `widest` points, each as the
+/// points round it: a rect's four corners, a closed line's vertices, a circle's bounding box.
+fn marks_around(h: &H, at: Pos2, widest: f32) -> Vec<Vec<Pos2>> {
     let mut all = Vec::new();
     for clipped in &h.output().shapes {
         flatten(&clipped.shape, &mut all);
     }
+    let corners = |r: Rect| vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
     all.iter()
         .filter_map(|shape| match shape {
-            Shape::Rect(r) if r.stroke.width > 0.0 && r.fill.a() == 0 => Some(r.rect),
-            Shape::Circle(c) if c.stroke.width > 0.0 && c.fill.a() == 0 => Some(Rect::from_center_size(c.center, egui::Vec2::splat(c.radius * 2.0))),
+            Shape::Rect(r) if r.stroke.width > 0.0 && r.fill.a() == 0 => Some(corners(r.rect)),
+            Shape::Circle(c) if c.stroke.width > 0.0 && c.fill.a() == 0 => Some(corners(Rect::from_center_size(c.center, egui::Vec2::splat(c.radius * 2.0)))),
+            Shape::Path(p) if p.closed && p.stroke.width > 0.0 && p.fill.a() == 0 => Some(p.points.clone()),
             _ => None,
         })
-        .filter(|rect| rect.contains(at) && rect.width() <= widest)
+        .filter(|points| {
+            let bounds = Rect::from_points(points);
+            bounds.contains(at) && bounds.width() <= widest
+        })
         .collect()
 }
 
-/// Hovers document point (100, 150) with `tool` in `eraser_mode` at `zoom` and a `size` tip; returns the cursor the
-/// tool asked for and the outlines drawn around the pointer.
-fn hovered(tool: Tool, eraser_mode: &str, zoom: f32, size: f32) -> (Cursor, Vec<Rect>) {
+/// Hovers document point (100, 150) with `tool` in `eraser_mode` at `zoom`, the view turned `rotation` degrees, and a
+/// `size` tip; returns the cursor the tool asked for and the outlines drawn around the pointer.
+fn hovered_turned(tool: Tool, eraser_mode: &str, zoom: f32, size: f32, rotation: f32) -> (Cursor, Vec<Vec<Pos2>>) {
     let mut h = harness(tool);
     h.state_mut().ui.tool_options.eraser_mode = eraser_mode.into();
     h.state_mut().session.tools.brush.size = size;
     let v = &mut h.state_mut().ui.views[0];
     v.zoom = zoom;
     v.center = [100.0, 150.0];
+    v.rotation = rotation;
     v.clear_pending();
     h.run_steps(2);
     // After a move, so the pass is drawn fresh at the pointer.
@@ -52,10 +59,18 @@ fn hovered(tool: Tool, eraser_mode: &str, zoom: f32, size: f32) -> (Cursor, Vec<
     hover(&mut h, 100.0, 150.0, Modifiers::NONE);
     let cursor = h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone()).expect("the tool cursor over the canvas");
     let at = screen(&h, 100.0, 150.0);
-    // The cell is at most the tip (or the Block's square) wide on screen, with the outline's halo; the document's edge is
-    // far wider.
+    // The cell is at most the tip (or the Block's square) wide on screen, turned, with the outline's halo; the
+    // document's edge is far wider.
+    let widest = size.max(32.0) * zoom * std::f32::consts::SQRT_2 + 8.0;
+    (cursor, marks_around(&h, at, widest))
+}
+
+/// Hovers document point (100, 150) with `tool` in `eraser_mode` at `zoom` and a `size` tip; returns the cursor the
+/// tool asked for and the outlines drawn around the pointer.
+fn hovered(tool: Tool, eraser_mode: &str, zoom: f32, size: f32) -> (Cursor, Vec<Rect>) {
+    let (cursor, marks) = hovered_turned(tool, eraser_mode, zoom, size, 0.0);
     let widest = size.max(32.0) * zoom + 8.0;
-    (cursor, outlines_around(&h, at, widest))
+    (cursor, marks.iter().map(|points| Rect::from_points(points)).filter(|rect| rect.width() <= widest).collect())
 }
 
 /// At 100 % and zoomed in, for each tool whose tip is a pixel cell.
@@ -67,5 +82,31 @@ fn a_hidden_pointer_shows_the_tip_cell_outline() {
         let (cursor, outlines) = hovered(tool, mode, zoom, size);
         assert_eq!(cursor, Cursor::Painted(PaintedCursor::Hidden), "{tool:?} {mode} at {zoom}x: a cell as wide as the crosshair hides the pointer");
         assert!(!outlines.is_empty(), "{tool:?} {mode} at {zoom}x, size {size}: the hidden pointer's place shows the tip cell's outline");
+    }
+}
+
+/// In a view turned 45°, the outline follows the turned cell: a square's edges run along the cell's slanted edges, not
+/// an upright box around it, and a disc is no wider than the cell.
+#[test]
+fn a_turned_view_outlines_the_turned_cell() {
+    // A size 3 Pencil is a square cell; a size 40 one a disc.
+    let (cursor, marks) = hovered_turned(Tool::Pencil, "brush", 16.0, 3.0, 45.0);
+    assert_eq!(cursor, Cursor::Painted(PaintedCursor::Hidden), "a turned cell as wide as the crosshair still hides the pointer");
+    assert!(!marks.is_empty(), "the hidden pointer's place shows the tip cell's outline");
+    for points in &marks {
+        let slanted = (0..points.len()).all(|i| {
+            let edge = points[(i + 1) % points.len()] - points[i];
+            edge.x.abs() > 1.0 && edge.y.abs() > 1.0
+        });
+        assert!(slanted, "every edge of the square cell's outline runs along the turned cell: {points:?}");
+    }
+    let (size, zoom) = (40.0, 1.0);
+    let (cursor, marks) = hovered_turned(Tool::Pencil, "brush", zoom, size, 45.0);
+    assert_eq!(cursor, Cursor::Painted(PaintedCursor::Hidden));
+    assert!(!marks.is_empty(), "the hidden pointer's place shows the round tip cell's outline");
+    for points in &marks {
+        let width = Rect::from_points(points).width();
+        // The halo reaches a few points past the cell; the upright box round the turned cell is √2 as wide.
+        assert!(width <= size * zoom + 8.0, "the disc's outline is no wider than the cell, {width} points");
     }
 }

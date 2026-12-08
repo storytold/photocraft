@@ -5,11 +5,11 @@
 //! checks. The module is `brush_feedback` because `crate::tool_feedback` is the canvas's own.
 
 use craft::behavior::geometry::Homography;
-use craft::behavior::kurbo::Point;
+use craft::behavior::kurbo::{self, Point, Shape as _};
 use craft::behavior::{Cursor, PaintedCursor};
 use craft::ui::canvas::RasterDisplay;
-use craft::ui::canvas_controls::StraightLinePreview;
-use craft::ui::canvas_controls::brush::SourceMarker;
+use craft::ui::canvas_controls::brush::{SourceMarker, TipCell};
+use craft::ui::canvas_controls::{HoverOutline, HoverShape, StraightLinePreview};
 use craft::ui::contract::Show as _;
 use craft::ui::style::DataColor;
 
@@ -84,12 +84,31 @@ fn show_smoothing_string(ui: &mut egui::Ui, app: &PhotocraftApp, rect: egui::Rec
         .show_at(ui, rect);
 }
 
+/// The pixel cell of the Pencil, or the Eraser in Pencil or Block mode, under a pointer the tool's cursor hid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TipCellOutline {
+    /// The cell, in document units.
+    pub(crate) cell: kurbo::Rect,
+    /// A disc rather than a square.
+    pub(crate) round: bool,
+    /// The view turned a multiple of 90°, so the cell's edges lie along the screen's axes.
+    pub(crate) upright: bool,
+}
+
 /// The pixel cell of the Pencil, or the Eraser in Pencil or Block mode, in the place of the pointer the tool's cursor
 /// hid this pass (`brush_cursor::cursor`): without it nothing shows where the pointer is (#21130). Called after the
 /// tools run, with the cursor they asked for; `app.tip_cell` is cleared before they run.
 pub(crate) fn show_tip_cell(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect, cursor: Option<&Cursor>) {
-    let Some(cell) = app.tip_cell.take() else { return };
-    if cursor == Some(&Cursor::Painted(PaintedCursor::Hidden)) {
-        cell.show_at(ui, rect);
+    let Some(tip) = app.tip_cell.take() else { return };
+    if cursor != Some(&Cursor::Painted(PaintedCursor::Hidden)) {
+        return;
     }
+    if tip.upright {
+        TipCell::new(tip.cell, tip.round).show_at(ui, rect);
+        return;
+    }
+    // `TipCell` outlines the cell's screen bounding box, which in a turned view is wider than the cell and upright;
+    // the same halo-and-line outline along the turned cell's own edges instead.
+    let path = if tip.round { kurbo::Circle::new(tip.cell.center(), tip.cell.width() / 2.0).to_path(1e-3) } else { tip.cell.to_path(0.0) };
+    HoverOutline::new(tl!("Tip cell"), Some(HoverShape::Path(path))).show_at(ui, rect);
 }
