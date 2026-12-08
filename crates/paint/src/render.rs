@@ -1356,6 +1356,12 @@ impl StrokeRenderer {
         self.generator.smoothing_string()
     }
 
+    /// Pulled String Mode's brush end and string length (see
+    /// [`Smoother::pulled_string`](crate::dynamics::Smoother::pulled_string)).
+    pub fn pulled_string(&self) -> Option<([f64; 2], f64)> {
+        self.generator.pulled_string()
+    }
+
     /// Feed input points (any chunking gives the same result).
     pub fn push(&mut self, pts: &[StrokePoint]) {
         self.generator.push(pts, &mut self.dab_buf, &mut self.dual_buf);
