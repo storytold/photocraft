@@ -1,4 +1,5 @@
 use super::budget::canvas_texture_bytes;
+use super::residency::alloc_with_room;
 use super::resources::{DocTextures, Resources, Tile, f32_bytes};
 use super::texels::texel_bytes;
 use super::{Ordering, WHOLE_MIP_SIDE, wgpu};
@@ -72,23 +73,36 @@ impl DocTextures {
         if bytes > res.canvas_budget.load(Ordering::Relaxed) {
             return None;
         }
-        let (set, error) = catch_gpu_errors(device, || Self::create(device, res, size, tile, format));
-        if let Some(e) = error {
-            log::warn!("{} MB of canvas textures failed ({e}); larger canvases are drawn on the CPU", bytes >> 20);
-            res.canvas_budget.fetch_min(bytes.saturating_sub(1), Ordering::Relaxed);
-            return None;
-        }
-        Some(set)
+        Self::try_create(device, res, size, tile, format).inspect_err(|e| Self::lower_budget(res, bytes, e)).ok()
     }
 
     /// [`DocTextures::new`] for key `key`, first freeing the textures of documents no window
-    /// shows when the open documents' together wouldn't fit the canvas budget.
+    /// shows when the open documents' together wouldn't fit the canvas budget, and freeing
+    /// strictly within it and trying once more when the GPU refuses the set
+    /// ([`alloc_with_room`]).
     pub(super) fn new_for(device: &wgpu::Device, res: &mut Resources, key: u64, size: [u32; 2], tile: u32, format: wgpu::TextureFormat) -> Option<Self> {
         let bytes = canvas_texture_bytes(size, tile, texel_bytes(format));
-        if bytes <= res.canvas_budget.load(Ordering::Relaxed) {
-            res.make_room(key, bytes);
+        if bytes > res.canvas_budget.load(Ordering::Relaxed) {
+            return None;
         }
-        Self::new(device, res, size, tile, format)
+        alloc_with_room(res, |r, strict| r.make_room(key, bytes, strict), |r| Self::try_create(device, r, size, tile, format))
+            .inspect_err(|e| Self::lower_budget(res, bytes, e))
+            .ok()
+    }
+
+    /// The texture set, or the GPU's error (the set it refused already dropped).
+    fn try_create(device: &wgpu::Device, res: &Resources, size: [u32; 2], tile: u32, format: wgpu::TextureFormat) -> Result<Self, wgpu::Error> {
+        match catch_gpu_errors(device, || Self::create(device, res, size, tile, format)) {
+            (_, Some(e)) => Err(e),
+            (set, None) => Ok(set),
+        }
+    }
+
+    /// Lower the canvas budget below a `bytes` set the GPU refused (`e`), so that canvas and
+    /// larger ones are drawn on the CPU canvas.
+    fn lower_budget(res: &Resources, bytes: u64, e: &wgpu::Error) {
+        log::warn!("{} MB of canvas textures failed ({e}); larger canvases are drawn on the CPU", bytes >> 20);
+        res.canvas_budget.fetch_min(bytes.saturating_sub(1), Ordering::Relaxed);
     }
 
     fn create(device: &wgpu::Device, res: &Resources, size: [u32; 2], tile: u32, format: wgpu::TextureFormat) -> Self {

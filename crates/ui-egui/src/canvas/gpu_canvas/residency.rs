@@ -36,19 +36,37 @@ impl DocTextures {
 
 impl Resources {
     /// Free the textures of documents no window shows ([`Residency::victims`]) so that `key`
-    /// can hold `bytes` within the canvas budget.
-    pub(super) fn make_room(&mut self, key: u64, bytes: u64) {
+    /// can hold `bytes` within the canvas budget; `strict` keeps to the budget with no allowance
+    /// (after an allocation the allowance let through failed, [`alloc_with_room`]). True when
+    /// anything was freed.
+    pub(super) fn make_room(&mut self, key: u64, bytes: u64, strict: bool) -> bool {
         let budget = self.canvas_budget.load(Ordering::Relaxed);
-        // A quarter over the budget only on a card whose own memory is known: the budget is 3/8
-        // of it (`vram_share`), so that stays under half. Otherwise (integrated or software
-        // adapters, or a card that can't be read) the budget comes from system memory, which
-        // the textures share, and it is kept to.
-        let allowance = if self.card_memory_known { budget / 4 } else { 0 };
+        // A quarter over the budget only on a card whose own memory is known. The budget is 3/8
+        // of it (`vram_share`), and so is `memory_budget`'s, which leaves a quarter of the card
+        // free (#4536); the allowance shrinks that to about a sixth. Otherwise (integrated or
+        // software adapters, or a card that can't be read) the budget comes from system memory,
+        // which the textures share, and it is kept to.
+        let allowance = if self.card_memory_known && !strict { budget / 4 } else { 0 };
         let held: Vec<(u64, u64)> = self.docs.iter().map(|(k, d)| (*k, d.bytes())).collect();
-        for k in self.residency.victims(&held, key, bytes, budget, allowance) {
+        let victims = self.residency.victims(&held, key, bytes, budget, allowance);
+        for k in &victims {
             log::debug!("freeing the display textures of background key {k:#x} for {key:#x}");
-            self.docs.remove(&k);
+            self.docs.remove(k);
         }
+        !victims.is_empty()
+    }
+}
+
+/// `alloc` with room made first by `make_room(s, strict)` (true when it freed anything). The
+/// first pass may keep a large background set within the allowance over the budget whose memory
+/// the GPU turns out to need: when the allocation fails, background sets are freed strictly
+/// within the budget and it is tried once more, before the caller takes the failure as the
+/// GPU's limit (which lowers the canvas budget for the session).
+pub(super) fn alloc_with_room<S, T, E>(s: &mut S, mut make_room: impl FnMut(&mut S, bool) -> bool, mut alloc: impl FnMut(&S) -> Result<T, E>) -> Result<T, E> {
+    make_room(s, false);
+    match alloc(s) {
+        Err(_) if make_room(s, true) => alloc(s),
+        out => out,
     }
 }
 
@@ -253,5 +271,33 @@ mod tests {
         // Past the allowance even without the small set: the least recently shown large set
         // goes (1, not 2), and only as many as needed.
         assert_eq!(ask(&[(1, 6 * GB), (2, 6 * GB), (3, GB)], 8 * GB, 2 * GB), vec![3, 1], "least recently shown large set next");
+    }
+
+    /// A GPU that can't hold the large background set the allowance kept and the new set
+    /// together: the failed allocation frees that set strictly and succeeds, rather than the
+    /// failure being taken as the GPU's limit (which lowers the canvas budget for the session).
+    #[test]
+    fn a_failed_allocation_frees_the_kept_large_set_before_giving_up() {
+        struct Gpu {
+            r: Residency,
+            held: Vec<(u64, u64)>,
+            memory: u64,
+        }
+        let mut gpu = Gpu { r: Residency::default(), held: vec![(1, 6 * GB)], memory: 6 * GB + GB / 4 };
+        for d in 1..=2 {
+            gpu.r.publish(&[(d, GB)]);
+        }
+        let (budget, ask) = (6 * GB, GB / 2);
+        let room = |g: &mut Gpu, strict: bool| {
+            let victims = g.r.victims(&g.held, 2, ask, budget, if strict { 0 } else { budget / 4 });
+            g.held.retain(|(k, _)| !victims.contains(k));
+            !victims.is_empty()
+        };
+        let alloc = |g: &Gpu| {
+            let used: u64 = g.held.iter().map(|(_, b)| b).sum();
+            if used + ask <= g.memory { Ok(()) } else { Err(()) }
+        };
+        assert!(alloc_with_room(&mut gpu, room, alloc).is_ok(), "retried after freeing the large set");
+        assert!(gpu.held.is_empty(), "the large background set was freed");
     }
 }
