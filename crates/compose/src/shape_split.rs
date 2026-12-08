@@ -128,9 +128,10 @@ impl CompiledSplit {
         // Fit the whole shape (the stroke's outer edge) to pixels once, never each part
         // to its own bounds. Compiling also builds any feather plane before tiling.
         let aligned = photocraft_vector::align_edges::aligned_shape(sh, DEFAULT_TOLERANCE);
+        // `None` also means the whole shape is already aligned: neither part may realign alone.
         let base = aligned.as_ref().unwrap_or(sh);
-        let fill = ShapeLayer { stroke: None, cache: None, ..base.clone() };
-        let stroke = ShapeLayer { fill: None, cache: None, ..base.clone() };
+        let fill = ShapeLayer { stroke: None, cache: None, use_aligned_rendering: false, ..base.clone() };
+        let stroke = ShapeLayer { fill: None, cache: None, use_aligned_rendering: false, ..base.clone() };
         Self {
             fill: CompiledShape::new(&fill, DEFAULT_TOLERANCE, canvas),
             stroke: CompiledShape::new(&stroke, DEFAULT_TOLERANCE, canvas),
@@ -495,5 +496,26 @@ mod tests {
         // Off: both parts at their stored place.
         let (fill, _) = split(&ShapeLayer { use_aligned_rendering: false, ..sh.clone() }, canvas, SampleType::U8).unwrap();
         assert_eq!([alpha(&fill, 9), alpha(&fill, 10), alpha(&fill, 29), alpha(&fill, 30)], [0.0, 1.0, 1.0, 0.0]);
+    }
+
+    /// Align Edges on a shape whose stroke already ends on whole pixels (a 1 px stroke around
+    /// 10.5..30.5 reaches 10..31): nothing moves, so the fill must not snap to its own bounds.
+    #[test]
+    fn align_edges_leaves_both_parts_in_place_when_the_whole_shape_is_already_aligned() {
+        let canvas = Rect::new(0, 0, 48, 48);
+        let sh = ShapeLayer {
+            path: photocraft_vector::shapes::rect(10.5, 10.5, 20.0, 20.0),
+            fill: Some(Fill::Solid(Color::BLACK)),
+            stroke: Some(ShapeStroke { width: 1.0, ..Default::default() }),
+            use_aligned_rendering: true,
+            ..Default::default()
+        };
+        let alpha = |s: &Surface, x| photocraft_raster::to_rgba(&s.format(), &s.pixel(x, 20))[3];
+        let aligned = split(&sh, canvas, SampleType::U8).unwrap();
+        let stored = split(&ShapeLayer { use_aligned_rendering: false, ..sh.clone() }, canvas, SampleType::U8).unwrap();
+        for x in [9, 10, 11, 29, 30, 31] {
+            assert!((alpha(&aligned.0, x) - alpha(&stored.0, x)).abs() < 0.01, "fill moved at column {x}");
+            assert!((alpha(&aligned.1, x) - alpha(&stored.1, x)).abs() < 0.01, "stroke moved at column {x}");
+        }
     }
 }
