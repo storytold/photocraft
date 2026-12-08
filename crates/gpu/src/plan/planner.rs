@@ -232,6 +232,10 @@ fn check_effect_gradients(items: &[&Effect]) -> Result<(), Unsupported> {
             _ => None,
         };
         if let Some(gradient) = gradient {
+            // Shape Burst follows the stroke's distance field, which only the CPU compositor reads (#14999).
+            if matches!(effect, Effect::Stroke(_)) && gradient.style == photocraft_doc::GradientStyle::ShapeBurst {
+                return Err(Unsupported("Shape Burst gradient stroke (composited on the CPU)".into()));
+            }
             check_gradient_stops(&gradient.stops)?;
             check_gradient_stops(&gradient.opacity_stops)?;
         }
@@ -845,43 +849,50 @@ impl<'a> Planner<'a> {
             return self.effects_hiding(layer, &visible_clipped, backdrop, false);
         }
 
-        if let LayerContent::Shape(sh) = &layer.content
-            && !visible_clipped.is_empty()
-            && let Some((fill, stroke)) = photocraft_compose::shape_split::split(sh, self.cx.canvas, self.cx.depth)
+        let split_fill = photocraft_compose::split_layer_fill(layer);
+        let clip = self.local_clip(layer);
+        let shape_clip = clip.filter(|_| visible_clipped.is_empty());
+        // Skip an empty plain shape before building its passes. With clipped layers, still
+        // walk their plans so an unsupported advanced blend is reported.
+        if shape_clip.is_some_and(|c| c.is_empty()) {
+            return Ok(backdrop);
+        }
+        let start = self.passes.len();
+        if (split_fill || !visible_clipped.is_empty())
+            && let Some(content) = self.stroked_shape(layer, &visible_clipped, shape_clip)?
         {
-            // The vector stroke goes above the clipped layers: the fill is the clipping base,
-            // the stroke is laid over the clipped result, then the masks apply to both
-            // (compose::shape_parts).
-            let content = self.shape_part(layer, Role::Fill, fill);
-            let content = self.clip_onto(&visible_clipped, content)?;
-            let stroke = self.shape_part(layer, Role::Stroke, stroke);
             let mut p = Pass::new(Kernel::Blend, 0);
-            p.a = Some(content);
-            p.b = Some(stroke);
-            let mut content = self.emit(p);
-            if let Some(m) = self.mask_use(layer) {
-                let mut p = Pass::new(Kernel::Mask, 0);
-                p.a = Some(content);
-                p.mask = Some(m);
-                content = self.emit(p);
-            }
-            let mut p = Pass::new(Kernel::Blend, 0);
-            p.a = Some(backdrop);
+            p.a = Some(if shape_clip.is_some() { self.retain(backdrop) } else { backdrop });
             p.b = Some(content);
             p.mode = layer.blend;
             p.opacity = layer.opacity;
-            p.fill = layer.fill_opacity;
-            p.flags = shapeless_flag(layer);
-            if p.flags != 0 {
-                p.mask = self.mask_use(layer);
+            p.fill = if split_fill { 1.0 } else { layer.fill_opacity };
+            // Below full Fill a stroked shape's split fill is already faded, and the CPU
+            // blends the result plainly (`blend_into`), without the whole-layer shape.
+            if !split_fill {
+                p.flags = shapeless_flag(layer);
+                if p.flags != 0 {
+                    p.mask = self.mask_use(layer);
+                }
             }
-            return Ok(self.emit(p));
+            p.clip = shape_clip;
+            if let Some(clip) = shape_clip {
+                for pass in &mut self.passes[start..] {
+                    if pass.clip.is_none() && !matches!(pass.kernel, Kernel::Clear | Kernel::CopyFull) {
+                        pass.clip = Some(clip);
+                    }
+                }
+            }
+            let merged = self.emit(p);
+            return Ok(match shape_clip {
+                Some(clip) => self.write_back(backdrop, merged, clip),
+                None => merged,
+            });
         }
 
         // A layer that covers little of the canvas composites only over its bounds and is
         // copied back into the backdrop (#125): a layout with hundreds of small text and shape
         // layers otherwise shades every layer over every chunk.
-        let clip = self.local_clip(layer);
         if clip.is_some_and(|c| c.is_empty()) {
             // Nothing to draw (an empty layer, or a group of them).
             for c in &visible_clipped {
@@ -971,6 +982,30 @@ impl<'a> Planner<'a> {
             p.tex = Some(TexUse { layer: layer.id, role, surface: SurfaceRef::Derived(std::sync::Arc::new(surface)) });
         }
         self.emit(p)
+    }
+
+    /// Clip to the unfaded interior, then apply Fill before painting the vector stroke.
+    /// The layer masks apply once to both parts.
+    fn stroked_shape(&mut self, layer: &'a Layer, clipped: &[&'a Layer], clip: Option<Rect>) -> Result<Option<Slot>, Unsupported> {
+        let LayerContent::Shape(shape) = &layer.content else { return Ok(None) };
+        let Some((fill, stroke)) = photocraft_compose::shape_split::split(shape, self.cx.canvas, self.cx.depth) else { return Ok(None) };
+        let content = self.shape_part(layer, Role::ShapeFill, fill);
+        let mut content = self.clip_onto(clipped, content)?;
+        if photocraft_compose::split_layer_fill(layer) {
+            content = self.fx_init(clip.unwrap_or(self.cx.canvas), content, None, INIT_SCALE, layer.fill_opacity);
+        }
+        let stroke = self.shape_part(layer, Role::Stroke, stroke);
+        let mut over = Pass::new(Kernel::Blend, 0);
+        over.a = Some(content);
+        over.b = Some(stroke);
+        content = self.emit(over);
+        if let Some(mask) = self.mask_use(layer) {
+            let mut masked = Pass::new(Kernel::Mask, 0);
+            masked.a = Some(content);
+            masked.mask = Some(mask);
+            content = self.emit(masked);
+        }
+        Ok(Some(content))
     }
 
     /// render_content for non-adjustment layers.
@@ -1116,7 +1151,13 @@ impl<'a> Planner<'a> {
         if has_effects(layer) {
             return self.effects_hiding(layer, &[], base, true);
         }
-        let content = self.content(layer)?;
+        let (content, opacity) = if photocraft_compose::split_layer_fill(layer)
+            && let Some(content) = self.stroked_shape(layer, &[], None)?
+        {
+            (content, layer.opacity)
+        } else {
+            (self.content(layer)?, opacity)
+        };
         let mut p = Pass::new(Kernel::Atop, 0);
         p.a = Some(base);
         p.b = Some(content);
@@ -1235,7 +1276,7 @@ impl<'a> Planner<'a> {
         };
         let (mut content, vstroke) = match split {
             Some((fill, stroke)) => {
-                let f = self.shape_part(layer, Role::Fill, fill);
+                let f = self.shape_part(layer, Role::ShapeFill, fill);
                 let s = self.shape_part(layer, Role::Stroke, stroke);
                 (f, Some(s))
             }
@@ -1523,7 +1564,7 @@ impl<'a> Planner<'a> {
             p.b = Some(self.retain(content));
             p.c = Some(s);
             p.adjust_kind = INIT_VSTROKE;
-            p.opacity = layer.fill_opacity;
+            p.opacity = if photocraft_compose::split_layer_fill(layer) { 1.0 } else { layer.fill_opacity };
             p.clip = Some(clip);
             l = self.emit(p);
         }

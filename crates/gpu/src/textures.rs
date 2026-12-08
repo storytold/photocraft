@@ -72,9 +72,9 @@ impl TexKind {
             // Only an `F_COVER` record reads a hiding mask, which must tell near-full and
             // near-empty coverage apart from full and none.
             Role::HidingMask if f != PixelFormat::GRAY8 => TexKind::R32F,
-            Role::Content | Role::Fill | Role::Stroke if f == PixelFormat::RGBA8 => TexKind::Rgba8Direct,
-            Role::Content | Role::Fill | Role::Stroke if f.sample == SampleType::U8 => TexKind::Rgba8,
-            Role::Content | Role::Fill | Role::Stroke => TexKind::Rgba16F,
+            Role::Content | Role::ShapeFill | Role::Stroke if f == PixelFormat::RGBA8 => TexKind::Rgba8Direct,
+            Role::Content | Role::ShapeFill | Role::Stroke if f.sample == SampleType::U8 => TexKind::Rgba8,
+            Role::Content | Role::ShapeFill | Role::Stroke => TexKind::Rgba16F,
             Role::Mask | Role::VisibleMask | Role::HidingMask if f == PixelFormat::GRAY8 => TexKind::R8Direct,
             Role::Mask | Role::VisibleMask | Role::HidingMask if f.sample == SampleType::F32 => TexKind::R32F,
             Role::Mask | Role::VisibleMask | Role::HidingMask => TexKind::R16F,

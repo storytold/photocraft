@@ -225,7 +225,7 @@ fn roundtrips() {
     rt(Adjustment::ChannelMixer { matrix: [[0.4, 0.4, 0.2, 0.1], [0.0, 1.0, 0.0, 0.0], [-2.0, 0.0, 2.0, 0.0]], monochrome: true, cmyk: None });
     let id = craft_cms::lutfile::LutFile::identity(5).unwrap();
     let cube = craft_cms::lutfile::write_cube(&id).into_bytes();
-    let source = Some(LutSource { format: LutFormat::Cube, bytes: std::sync::Arc::new(cube) });
+    let source = Some(LutSource { format: LutFormat::Cube, bytes: std::sync::Arc::new(cube), data_order_bgr: false, table_order_rgb: false });
     rt(Adjustment::ColorLookup { name: "Look.cube".into(), lut: Some(std::sync::Arc::new(id.data)), size: 5, tetrahedral: false, dither: true, source });
 }
 
@@ -344,7 +344,12 @@ fn color_lookup_table_without_matching_file_is_saved_as_cube_named_to_match() {
         size: 2,
         tetrahedral: false,
         dither: false,
-        source: Some(LutSource { format: LutFormat::ThreeDl, bytes: std::sync::Arc::new(b"\xFF not a lut".to_vec()) }),
+        source: Some(LutSource {
+            format: LutFormat::ThreeDl,
+            bytes: std::sync::Arc::new(b"\xFF not a lut".to_vec()),
+            data_order_bgr: false,
+            table_order_rgb: false,
+        }),
     };
     assert_eq!(desc_text(&written_clrl(&junk), "LUT3DFileName").as_deref(), Some("Junk.cube"));
     assert_eq!(cube_file_name("a.b.3dl"), "a.b.cube");
@@ -784,17 +789,93 @@ fn non_rgb_ignores_channel_records() {
 }
 
 #[test]
-fn gray_uses_first_channel_record_for_all() {
-    let lc = LevelsChannel { in_black: 44.0 / 255.0, ..Default::default() };
-    let a = Adjustment::Levels {
+fn gray_levels_reads_first_channel_record_into_master() {
+    let lc = LevelsChannel { in_black: 44.0 / 255.0, in_white: 214.0 / 255.0, gamma: 1.3, out_black: 10.0 / 255.0, out_white: 245.0 / 255.0 };
+    let stray = LevelsChannel { in_black: 20.0 / 255.0, ..Default::default() };
+    // Photoshop stores Grayscale Levels in record 1 with a neutral record 0.
+    let ps = Adjustment::Levels {
         master: LevelsChannel::default(),
-        per_channel: [lc.clone(), Default::default(), Default::default()],
+        per_channel: [lc.clone(), stray.clone(), Default::default()],
         space: ToneSpace::Rgb,
         black: LevelsChannel::default(),
     };
-    let b = write(&a);
+    let b = write(&ps);
     match parse(&b[0].0, &b[0].1, None, Channels::Gray) {
-        Adjustment::Levels { per_channel, .. } => assert_eq!(per_channel, [lc.clone(), lc.clone(), lc]),
+        Adjustment::Levels { master, per_channel, .. } => {
+            assert_eq!(master, lc);
+            assert_eq!(per_channel, <[LevelsChannel; 3]>::default());
+        }
+        other => panic!("{other:?}"),
+    }
+    // A file that already stores the gray adjustment in record 0 keeps it in `master`.
+    let pc = Adjustment::Levels {
+        master: lc.clone(),
+        per_channel: [Default::default(), stray, Default::default()],
+        space: ToneSpace::Rgb,
+        black: LevelsChannel::default(),
+    };
+    let b = write(&pc);
+    match parse(&b[0].0, &b[0].1, None, Channels::Gray) {
+        Adjustment::Levels { master, per_channel, .. } => {
+            assert_eq!(master, lc);
+            assert_eq!(per_channel, <[LevelsChannel; 3]>::default());
+        }
+        other => panic!("{other:?}"),
+    }
+    // If both record 0 and record 1 are non-default, keep both so rendering matches.
+    let extra = LevelsChannel { in_white: 230.0 / 255.0, ..Default::default() };
+    let both = Adjustment::Levels {
+        master: lc.clone(),
+        per_channel: [extra.clone(), Default::default(), Default::default()],
+        space: ToneSpace::Rgb,
+        black: LevelsChannel::default(),
+    };
+    let b = write(&both);
+    match parse(&b[0].0, &b[0].1, None, Channels::Gray) {
+        Adjustment::Levels { master, per_channel, .. } => {
+            assert_eq!(master, lc);
+            assert_eq!(per_channel, [extra.clone(), extra.clone(), extra]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn gray_curves_reads_first_channel_record_into_master() {
+    let pts = |v: &[(u8, u8)]| v.iter().map(|&(i, o)| CurvePoint { input: f32::from(i) / 255.0, output: f32::from(o) / 255.0 }).collect::<Vec<_>>();
+    let line = || pts(&[(0, 0), (255, 255)]);
+    let gray = pts(&[(0, 20), (128, 160), (255, 240)]);
+    let curves = |master: Vec<CurvePoint>, first: Vec<CurvePoint>| Adjustment::Curves {
+        master,
+        per_channel: [first, pts(&[(0, 40), (255, 255)]), line()],
+        space: ToneSpace::Rgb,
+        black: Vec::new(),
+        pencil: false,
+    };
+    let read = |a: &Adjustment| {
+        let b = write(a);
+        match parse(&b[0].0, &b[0].1, None, Channels::Gray) {
+            Adjustment::Curves { master, per_channel, .. } => (master, per_channel),
+            other => panic!("{other:?}"),
+        }
+    };
+    // Photoshop's layout: the gray curve in record 1 behind a straight record 0.
+    assert_eq!(read(&curves(line(), gray.clone())), (gray.clone(), [line(), line(), line()]));
+    // A gray curve already in record 0 stays there.
+    assert_eq!(read(&curves(gray.clone(), line())), (gray.clone(), [line(), line(), line()]));
+    // Both records bent: both kept, so the rendering does not change.
+    let extra = pts(&[(0, 0), (200, 255)]);
+    assert_eq!(read(&curves(gray.clone(), extra.clone())), (gray, [extra.clone(), extra.clone(), extra]));
+    // A pencil-drawn map: a straight 256-entry record 0 counts as neutral too.
+    let mut block = vec![1, 0, 1, 0, 0, 0, 0b11];
+    block.extend(0..=255u8);
+    let drawn: Vec<u8> = (0..=255u8).map(|k| k / 2 + 64).collect();
+    block.extend_from_slice(&drawn);
+    match parse(b"curv", &block, None, Channels::Gray) {
+        Adjustment::Curves { master, per_channel, .. } => {
+            assert_eq!(master, curve_map(&drawn.iter().map(|&b| f32::from(b) / 255.0).collect::<Vec<_>>()));
+            assert_eq!(per_channel, [line(), line(), line()]);
+        }
         other => panic!("{other:?}"),
     }
 }

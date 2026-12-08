@@ -50,9 +50,39 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
     if ids.is_empty() {
         return Err("no layer selected".into());
     }
+    // Greyed in these document modes, for more than one selected layer, for a smart object and for a
+    // hidden shape, as measured in the reference application (#18301). Other modes and other hidden
+    // layers were not measured.
+    use photocraft_color::ColorMode;
+    let mode = match st.doc.mode {
+        ColorMode::Cmyk => Some("CMYK"),
+        ColorMode::Grayscale => Some("Grayscale"),
+        ColorMode::Lab => Some("Lab"),
+        ColorMode::Indexed => Some("Indexed Color"),
+        _ => None,
+    };
+    if let Some(mode) = mode {
+        return Err(format!("not available in {mode} mode"));
+    }
+    if ids.len() > 1 {
+        return Err("more than one layer is selected".into());
+    }
+    let selected = st.doc.walk().into_iter().map(|(_, _, l)| l).find(|l| ids.contains(&l.id)).ok_or("no layer selected")?;
+    // A fill layer with a vector mask is a shape here too.
+    let shape = match &selected.content {
+        LayerContent::Shape(_) => true,
+        LayerContent::Fill(_) => selected.vector_mask.is_some(),
+        _ => false,
+    };
+    if matches!(selected.content, LayerContent::Smart(_)) {
+        return Err("the layer is a smart object".into());
+    }
+    if shape && !selected.visible {
+        return Err("the shape layer is hidden".into());
+    }
     // Photoshop greys Copy CSS out for a fill layer without a shape (measured), and for an
     // adjustment layer, which has nothing to place either.
-    if st.doc.walk().iter().any(|(_, _, l)| ids.contains(&l.id) && has_css(l)) { Ok(()) } else { Err("no selected layer has CSS".into()) }
+    if has_css(selected) { Ok(()) } else { Err("no selected layer has CSS".into()) }
 }
 
 /// Whether a layer can have a rule (one with nothing to place still gets none).
@@ -374,3 +404,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "layer_css_enabled_states_tests.rs"]
+mod enabled_states_tests;

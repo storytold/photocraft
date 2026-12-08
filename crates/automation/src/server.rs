@@ -3,6 +3,7 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
@@ -22,6 +23,8 @@ use crate::live::{Live, LiveConfig, Target};
 use crate::security::MAX_BATCH_STEPS;
 use crate::{AuthorizedWorkspace, AutomationError, files};
 
+const HEADLESS_FILE_TOOL_ERROR: &str = "This tool is only available in headless mode. Start MCP with --headless to use it.";
+
 /// Where tools are executed.
 pub enum Backend {
     /// In-process engine session.
@@ -37,6 +40,7 @@ pub enum Backend {
 pub struct PhotocraftMcp {
     backend: Arc<Backend>,
     tool_router: ToolRouter<Self>,
+    last_headless_catalog: Arc<AtomicBool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -133,9 +137,12 @@ pub struct ExportDataSetsParams {
     /// Document index from `session_list` (default: the active document).
     #[serde(default)]
     pub index: Option<usize>,
-    /// Export format (default png).
+    /// Format name (default `psd`, a layered PSD); another bare name such as `png`, `jpg` or `psb` writes each data set in that format, as Save As writes it.
     #[serde(default)]
     pub format: Option<String>,
+    /// File extension of the written PSDs: `.psd` (default) or `.PSD`.
+    #[serde(default)]
+    pub extension: Option<String>,
     /// Only these data sets, by name; default every one of them.
     #[serde(default, rename = "data_sets")]
     pub data_sets: Option<Vec<String>>,
@@ -271,6 +278,12 @@ pub struct SelectParams {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListParams {
+    /// Only the command with this exact id. Omit `compact` to include its parameter docs and disabled reason.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Return only id, label and current enabled state for each matching command.
+    #[serde(default)]
+    pub compact: Option<bool>,
     /// Only commands whose id, label or keywords contain this text (case-insensitive).
     #[serde(default)]
     pub filter: Option<String>,
@@ -284,7 +297,7 @@ pub struct ListParams {
 pub struct RunParams {
     /// Command id, e.g. `layer.new.layer`, `filter.blur.gaussianBlur`.
     pub id: String,
-    /// Command parameters as a JSON object (see the `params` doc in `command_list`).
+    /// Command parameters as a JSON object (see `command_list` with this id for the `params` doc).
     #[serde(default)]
     pub params: Option<Value>,
     /// Wait for a long command (filters, Content-Aware Fill, Photomerge, …) to finish (default
@@ -319,12 +332,15 @@ pub struct BatchParams {
 #[derive(JsonSchema)]
 #[allow(dead_code)]
 struct PointerEvent {
-    /// `down`, `move` (default) or `up`.
+    /// `down`, `move` (default), `up` or `wait`.
     kind: Option<PointerKind>,
     /// Document x in pixels.
     x: f64,
     /// Document y in pixels.
     y: f64,
+    /// Seconds (0..10) the pointer rests at this point after the event, button as left, so timed
+    /// tools such as Zoom's press-and-hold advance. With `kind: "wait"` the event only rests.
+    wait: Option<f64>,
     /// Pen pressure 0..1 (default 1).
     pressure: Option<f64>,
     /// A simulated pen's tilt, as a stylus reports it.
@@ -343,13 +359,14 @@ enum PointerKind {
     Down,
     Move,
     Up,
+    Wait,
 }
 
 /// Strict: an argument the tool doesn't forward is an error, not silently dropped.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PointerParams {
-    /// Events in document coordinates: `[{"kind":"down|move|up","x":..,"y":..,"pressure":..}]`.
+    /// Events in document coordinates: `[{"kind":"down|move|up|wait","x":..,"y":..,"wait":..,"pressure":..}]`.
     #[schemars(with = "Vec<PointerEvent>")]
     pub events: Vec<Value>,
     /// Modifier keys, e.g. `{"shift":true}` (also `alt`, `command`, `ctrl`, `space`).
@@ -380,7 +397,8 @@ pub struct UiSetParams {
     /// brushesView, brushPicker ([x, y] opens the Brush Preset picker there, null closes it),
     /// brushPickerName, brushPickerStroke, brushPickerTip (the picker card's parts, at least one
     /// on), brushPickerScale (the picker footer's card-scale slider, 0.15 to 2, 1 the standard),
-    /// brushSize, gradientBlendMode
+    /// brushSize, selectionBrush ({mode: add or subtract, opacity 1..100, size 1..5000, hardness
+    /// 0..100}, the Selection Brush's options bar; subtract needs a selection), gradientBlendMode
     /// (a blend mode name, for the Gradient tool), gradientClassic (bool), eyedropperSampleSize
     /// ("point" or 1, 3, 5, 11, 31, 51, 101), eyedropperSample (current, currentAndBelow, all,
     /// allNoAdjustments, currentAndBelowNoAdjustments), eyedropperRing (bool), cropOverlay (thirds,
@@ -398,7 +416,8 @@ pub struct UiSetParams {
     /// polygon's sides), frameTarget (frame, content or both: what the selected frame's handles
     /// edit). camTransformOnDrop (bool,
     /// the Content-Aware Move tool's Transform On Drop). tileGrid (bool, a developer overlay of the
-    /// active layer's storage tiles). layerFilter (an object patching by ("kind", "name", "effect",
+    /// active layer's storage tiles). objectShowAllObjects (bool, the Object Selection tool's Show all
+    /// objects toggle; a switch to another tool turns it off). layerFilter (an object patching by ("kind", "name", "effect",
     /// "mode", "attribute", "color", "smartObject" or "artboard", which lists the artboards that
     /// hold the selected layers), kinds (a list of layer kinds), name (matches part of the layer
     /// name), effect ("bevelEmboss", "stroke", "innerShadow", "innerGlow", "satin", "overlay",
@@ -604,14 +623,6 @@ fn place_options(p: &PlaceParams) -> Value {
     Value::Object(opts)
 }
 
-fn bridge_only(name: &str) -> Result<CallToolResult, McpError> {
-    Ok(fail(format!(
-        "`{name}` drives the live GUI and needs bridge mode: start the app with \
-         `photocraft --control <port> --control-token-file <path>`, then run \
-         `photocraft-cli mcp --bridge 127.0.0.1:<port> --control-token-file <path>`"
-    )))
-}
-
 impl PhotocraftMcp {
     pub fn headless() -> Self {
         Self::with_backend(Backend::Headless(Arc::new(Mutex::new(Headless::new()))))
@@ -637,12 +648,15 @@ impl PhotocraftMcp {
 
     pub fn with_backend(backend: Backend) -> Self {
         let mut tool_router = Self::tool_router();
+        if matches!(&backend, Backend::Headless(_)) {
+            tool_router.map.retain(|name, _| !name.starts_with("ui_") && name != "control_call");
+        }
         for route in tool_router.map.values_mut() {
             let mut schema = (*route.attr.input_schema).clone();
             strict_schema(&mut schema);
             route.attr.input_schema = Arc::new(schema);
         }
-        PhotocraftMcp { backend: Arc::new(backend), tool_router }
+        PhotocraftMcp { backend: Arc::new(backend), tool_router, last_headless_catalog: Arc::default() }
     }
 
     /// Serve MCP over stdin/stdout until the client disconnects.
@@ -691,6 +705,23 @@ impl PhotocraftMcp {
             },
             Backend::Headless(_) => None,
         }
+    }
+
+    fn gui_unavailable(&self, name: &str) -> Result<CallToolResult, McpError> {
+        let message = if matches!(&*self.backend, Backend::Live(_)) {
+            format!(
+                "`{name}` needs the PhotoCraft desktop app, and this MCP session is running headless. \
+                 Save any headless work you want to keep before restarting. \
+                 Open PhotoCraft with agent connections allowed, then restart this MCP session."
+            )
+        } else {
+            format!(
+                "`{name}` drives the live GUI and needs bridge mode: start the app with \
+                 `photocraft --control <port> --control-token-file <path>`, then run \
+                 `photocraft-cli mcp --bridge 127.0.0.1:<port> --control-token-file <path>`"
+            )
+        };
+        Ok(fail(message))
     }
 
     /// Where calls go now: the backend's session or app, or the live mode's last resolve.
@@ -830,16 +861,8 @@ impl PhotocraftMcp {
     )]
     async fn doc_place(&self, Parameters(p): Parameters<PlaceParams>) -> Result<CallToolResult, McpError> {
         let opts = place_options(&p);
-        // Bridge mode runs the app on this machine, which reads the path itself like any command.
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("path".into(), Value::String(p.path.clone()));
-        }
         let (path, index) = (p.path, p.index);
-        if let Some(r) = self.headless_op(move |h| h.place(index, &path, &opts)).await {
-            return to_result(r);
-        }
-        self.run_command("file.placeEmbedded".into(), bridge_params, true).await
+        self.headless_op(move |h| h.place(index, &path, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(
@@ -851,25 +874,12 @@ impl PhotocraftMcp {
             opts.insert("layer".into(), v);
         }
         let opts = Value::Object(opts);
-        // Bridge mode runs the app on this machine, which reads the path itself like any command.
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("path".into(), Value::String(p.path.clone()));
-        }
         let (path, index) = (p.path, p.index);
-        if let Some(r) = self.headless_op(move |h| h.replace_smart_object(index, &path, &opts)).await {
-            return to_result(r);
-        }
-        // The app's command runs on its active document: an `index` it cannot honour is refused
-        // rather than dropped, or another document's contents would be replaced.
-        if index.is_some() {
-            return Ok(fail("`index` is only supported in headless mode; in bridge mode select the document in the app first"));
-        }
-        self.run_command("layer.smartObjects.replaceContents".into(), bridge_params, true).await
+        self.headless_op(move |h| h.replace_smart_object(index, &path, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(
-        description = "Export each layer as a file; groups are walked (a group gets no file, each layer in it does, named <prefix>_<group index>s_<index>_<name>). Returns files and skipped: [{layer, name, reason}] for hidden layers (visible_only, including the layers of a hidden group) and adjustments with no pixels of their own. Workspace exports resolve beneath the write root, also return count of written files, and reject existing files instead of overwriting them. Trusted-local/bridge exports use the engine command's file access policy."
+        description = "Export each layer as a file; groups are walked (a group gets no file, each layer in it does, named <prefix>_<group index>s_<index>_<name>). Returns files and skipped: [{layer, name, reason}] for hidden layers (visible_only, including the layers of a hidden group) and adjustments with no pixels of their own. Workspace exports resolve beneath the write root, also return count of written files, and reject existing files instead of overwriting them. Trusted-local exports use the engine command's file access policy."
     )]
     async fn doc_export_layers(&self, Parameters(p): Parameters<ExportLayersParams>) -> Result<CallToolResult, McpError> {
         let mut opts = serde_json::Map::new();
@@ -889,23 +899,18 @@ impl PhotocraftMcp {
             opts.insert("maximizeCompatibility".into(), json!(v));
         }
         let opts = Value::Object(opts);
-        // Bridge mode runs the app on this machine, which writes its own paths like any command.
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("dir".into(), Value::String(p.dir.clone()));
-        }
         let (dir, index) = (p.dir, p.index);
-        if let Some(r) = self.headless_op(move |h| h.export_layers(index, &dir, &opts)).await {
-            return to_result(r);
-        }
-        self.run_command("file.export.layersToFiles".into(), bridge_params, true).await
+        self.headless_op(move |h| h.export_layers(index, &dir, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(
-        description = "Export every data set of the document as its own flattened file beneath the write root (the capability-scoped Export Data Sets). The batch is planned first, so colliding filenames are refused before any file is written."
+        description = "Export every data set of the document as its own file (a layered PSD unless `format` names another) beneath the write root (the capability-scoped Export Data Sets). The batch is planned first, so colliding filenames are refused before any file is written."
     )]
     async fn doc_export_data_sets(&self, Parameters(p): Parameters<ExportDataSetsParams>) -> Result<CallToolResult, McpError> {
         let mut opts = serde_json::Map::new();
+        if let Some(v) = p.extension {
+            opts.insert("extension".into(), json!(v));
+        }
         if let Some(v) = p.format {
             opts.insert("format".into(), json!(v));
         }
@@ -916,15 +921,8 @@ impl PhotocraftMcp {
             opts.insert("naming".into(), json!(v));
         }
         let opts = Value::Object(opts);
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("dir".into(), Value::String(p.dir.clone()));
-        }
         let (dir, index) = (p.dir, p.index);
-        if let Some(r) = self.headless_op(move |h| h.export_data_sets(index, &dir, &opts)).await {
-            return to_result(r);
-        }
-        self.run_command("file.export.dataSetsAsFiles".into(), bridge_params, true).await
+        self.headless_op(move |h| h.export_data_sets(index, &dir, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(description = "Import a data set CSV from the read root into the document (the capability-scoped Import Variable Data Sets).")]
@@ -934,15 +932,8 @@ impl PhotocraftMcp {
             opts.insert("delimiter".into(), json!(v));
         }
         let opts = Value::Object(opts);
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("path".into(), Value::String(p.path.clone()));
-        }
         let (path, index) = (p.path, p.index);
-        if let Some(r) = self.headless_op(move |h| h.import_data_sets(index, &path, &opts)).await {
-            return to_result(r);
-        }
-        self.run_command("file.import.variableDataSets".into(), bridge_params, true).await
+        self.headless_op(move |h| h.import_data_sets(index, &path, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(description = "Create a new document (defaults: 1920x1080 RGB 8-bit white).")]
@@ -1053,18 +1044,19 @@ impl PhotocraftMcp {
         }
     }
 
-    #[tool(description = "List engine commands. Returns a JSON array (no wrapper object) of {id, label, menu: [path], \
-        shortcut: string|null, params: doc string, enabled: bool, disabledReason: string|null, needsDocument: bool}. \
-        `disabledReason` says why a command is off (null when enabled); `needsDocument` is true when it is off because no \
-        document is open: create or open one first (doc_new, doc_open).")]
+    #[tool(description = "Discover engine commands with {\"compact\": true} for rows with id, label and enabled. \
+        Pass {\"id\": \"command.id\"} for one exact command's full row, including its params doc and disabled reason. \
+        All modes return a bare JSON array. Full rows (the default) have id, label, menu, shortcut, params, enabled, \
+        disabledReason and needsDocument. A lookup with no matching command returns an empty array. \
+        When needsDocument is true, open or create one with doc_open or doc_new.")]
     async fn command_list(&self, Parameters(p): Parameters<ListParams>) -> Result<CallToolResult, McpError> {
-        let all = if let Some(r) = self.headless_op(|h| Ok(h.command_list())).await {
-            r
+        let (all, headless) = if let Some(r) = self.headless_op(|h| Ok(h.command_list())).await {
+            (r, true)
         } else {
             let Some(b) = self.bridge_client() else {
                 return Ok(no_backend());
             };
-            b.call_read("engine.commands", json!({})).await
+            (b.call_read("engine.commands", json!({})).await, false)
         };
         let all = match all {
             Ok(v) => v,
@@ -1072,12 +1064,23 @@ impl PhotocraftMcp {
         };
         let needle = p.filter.map(|f| f.to_lowercase());
         let enabled_only = p.enabled_only.unwrap_or(false);
+        let compact = p.compact.unwrap_or(false);
+        let params = json!({});
         let items: Vec<Value> = into_command_rows(all)
             .into_iter()
             .filter(|c| {
-                needle.as_ref().is_none_or(|n| photocraft_engine::commands::list_entry_matches(c, n))
+                let Some(id) = c.get("id").and_then(Value::as_str) else { return false };
+                let allowed = if headless {
+                    id == "file.export.renderVideo" || crate::workspace::authorize_engine_command(id, &params).is_ok()
+                } else {
+                    crate::workspace::authorize_desktop_engine_command(id, &params).is_ok()
+                };
+                allowed
+                    && p.id.as_deref().is_none_or(|requested| id == requested)
+                    && needle.as_ref().is_none_or(|n| photocraft_engine::commands::list_entry_matches(c, n))
                     && (!enabled_only || c.get("enabled").and_then(Value::as_bool).unwrap_or(true))
             })
+            .map(|c| if compact { json!({"id": c["id"], "label": c["label"], "enabled": c["enabled"]}) } else { c })
             .collect();
         Ok(ok_json(&Value::Array(items)))
     }
@@ -1118,7 +1121,7 @@ impl PhotocraftMcp {
     async fn ui_inspect(&self) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call_read("ui.inspect", json!({})).await),
-            None => bridge_only("ui_inspect"),
+            None => self.gui_unavailable("ui_inspect"),
         }
     }
 
@@ -1126,7 +1129,7 @@ impl PhotocraftMcp {
     async fn ui_screenshot(&self, Parameters(p): Parameters<ScreenshotParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => self.screenshot(&b, p.max_side).await,
-            None => bridge_only("ui_screenshot"),
+            None => self.gui_unavailable("ui_screenshot"),
         }
     }
 
@@ -1145,7 +1148,7 @@ impl PhotocraftMcp {
                 }
                 to_result(b.call("ui.pointer", params).await)
             }
-            None => bridge_only("ui_pointer"),
+            None => self.gui_unavailable("ui_pointer"),
         }
     }
 
@@ -1153,7 +1156,7 @@ impl PhotocraftMcp {
     async fn ui_menu_invoke(&self, Parameters(p): Parameters<MenuParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call("ui.menu.invoke", json!({"id": p.id})).await),
-            None => bridge_only("ui_menu_invoke"),
+            None => self.gui_unavailable("ui_menu_invoke"),
         }
     }
 
@@ -1163,7 +1166,7 @@ impl PhotocraftMcp {
     async fn ui_set(&self, Parameters(p): Parameters<UiSetParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call("ui.set", p.fields).await),
-            None => bridge_only("ui_set"),
+            None => self.gui_unavailable("ui_set"),
         }
     }
 
@@ -1171,7 +1174,7 @@ impl PhotocraftMcp {
     async fn control_call(&self, Parameters(p): Parameters<ControlParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call(&p.method, p.params.unwrap_or_else(|| json!({}))).await),
-            None => bridge_only("control_call"),
+            None => self.gui_unavailable("control_call"),
         }
     }
 }
@@ -1306,7 +1309,7 @@ impl PhotocraftMcp {
         if let Some(q) = p.quality.filter(|q| !(1..=100).contains(q)) {
             return Ok(fail(format!("`quality` must be a whole number from 1 to 100, got {q}")));
         }
-        let dds_compression = match p.dds_compression.as_deref().map(|c| (c, photocraft_io::DdsCompression::from_name(c))) {
+        let dds_compression = match p.dds_compression.as_deref().map(|c| (c, photocraft_io::dds_compression(c))) {
             None => None,
             Some((_, Some(c))) => Some(c),
             Some((c, None)) => return Ok(fail(format!("`ddsCompression` must be none, bc1, bc2 or bc3, got {c:?}"))),

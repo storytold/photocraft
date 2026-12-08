@@ -133,8 +133,8 @@ pub enum Role {
     VisibleMask,
     /// The layer's masks that hide its effects, under Layer / Vector Mask Hides Effects.
     HidingMask,
-    /// A stroked shape's fill alone; its full content uses `Content`.
-    Fill,
+    /// A stroked shape's interior, separate from the combined content used by Blend If.
+    ShapeFill,
     /// A stroked shape's stroke alone.
     Stroke,
     /// A 32-bit base's pixels at full precision, read only by its `F_COVER` record.
