@@ -1074,7 +1074,9 @@ fn fs_lerp(in: VOut) -> @location(0) vec4<f32> {
         let al = clamp(pm.a, 0.0, 1.0);
         if (al <= 0.0) { return vec4(0.0); }
         let rgb = pm.rgb / al;
-        if ((op.flags & F_HDR) != 0u) { return vec4(rgb, al); }
+        // A 32-bit pass-through group keeps HDR values; the knockout correction clamps inside
+        // its shape, as compose::advanced::knockout_with does at every depth.
+        if ((op.flags & F_HDR) != 0u && op.p0.x <= 0.5) { return vec4(rgb, al); }
         return vec4(clamp(rgb, vec3(0.0), vec3(1.0)), al);
     }
     if ((op.flags & F_MIX_C) != 0u) {

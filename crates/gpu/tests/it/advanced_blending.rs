@@ -107,6 +107,30 @@ fn partial_opacity_knockout_keeps_hdr_pixels_outside_its_shape() {
     }
 }
 
+/// Inside a partial-opacity knockout's shape the CPU clamps the opacity correction to [0, 1],
+/// also in a 32-bit document, where the pass-through clip reconstruction keeps HDR values.
+#[test]
+fn partial_opacity_knockout_clamps_hdr_inside_its_shape() {
+    let Some(mut g) = gpu() else { return };
+    for knockout in KNOCKOUTS {
+        let mut d = doc(SampleType::F32, false);
+        let mut bottom = Layer::raster("hdr", d.pixel_format());
+        bottom.surface_mut().unwrap().write_region(d.bounds(), &[2.0, 1.5, 1.25, 1.0].repeat(48 * 40));
+        d.layers.push(bottom);
+        let rect = Rect::new(6, 5, 42, 35);
+        let mut l = Layer::raster("knockout", d.pixel_format());
+        l.surface_mut().unwrap().write_region(rect, &[0.3, 0.6, 0.9, 1.0].repeat((rect.width() * rect.height()) as usize));
+        l.advanced.knockout = knockout;
+        l.opacity = 0.5;
+        d.layers.push(l);
+        // Half the backdrop added back to half the layer goes above 1 in every channel.
+        let cpu = photocraft_compose::render(&d, d.bounds());
+        let inside = &cpu.px[20 * 48 + 24];
+        assert!(inside[..3].iter().all(|&v| v <= 1.0 + 1e-3), "the CPU clamps inside the shape ({knockout:?}): {inside:?}");
+        run(&mut g, &d, "HDR inside a partial-opacity knockout", knockout);
+    }
+}
+
 /// The CPU knocks out wherever the shape's alpha is positive, which clamps a backdrop above 1,
 /// however small the alpha is; a half-float upload rounds an alpha of 2^-25 or less to zero.
 #[test]
