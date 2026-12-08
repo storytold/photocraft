@@ -4,18 +4,41 @@ use photocraft_doc::vector::PathOp;
 
 // ------------------------------------------------------------------ Define Brush / Custom Shape
 
-pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
-    let typed = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
-    // The default counts the defaults stored this session; presets that merely share the name don't raise it (#18228). A
-    // number a preset already uses is skipped, since storing under that name would replace that preset; the store matches
-    // names ignoring ASCII case, so this does too.
+/// Whether `name` is one File > New gives: "Untitled" or "Untitled-<n>".
+fn untitled(name: &str) -> bool {
+    name == "Untitled" || name.strip_prefix("Untitled-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The next "Sampled Brush N" number. It counts the defaults stored this session; presets that merely share the name
+/// don't raise it (#18228). A number a preset already uses is skipped, since storing under that name would replace that
+/// preset; the store matches names ignoring ASCII case, so this does too.
+fn next_sampled(s: &Session) -> u32 {
     let mut number = s.tools.sampled_brushes.saturating_add(1);
-    while typed.is_none() && s.tools.presets.iter().any(|b| b.name.eq_ignore_ascii_case(&format!("Sampled Brush {number}"))) {
+    while s.tools.presets.iter().any(|b| b.name.eq_ignore_ascii_case(&format!("Sampled Brush {number}"))) {
         number = number.saturating_add(1);
     }
-    let name = typed.map_or_else(|| format!("Sampled Brush {number}"), str::to_string);
+    number
+}
+
+/// The name Define Brush Preset gives a brush without one, which its dialog starts from: the active document's name as
+/// it is stored (#14278), or "Sampled Brush N" for a document still named "Untitled" or "Untitled-<n>" (#18228).
+pub fn brush_default_name(s: &Session) -> String {
+    match s.active().map(|st| st.doc.name.as_str()).filter(|name| !name.trim().is_empty() && !untitled(name)) {
+        Some(name) => name.to_string(),
+        None => format!("Sampled Brush {}", next_sampled(s)),
+    }
+}
+
+pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    let typed = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
+    let number = next_sampled(s);
+    let sampled = format!("Sampled Brush {number}");
+    let default = brush_default_name(s);
+    let name = typed.map_or_else(|| default.clone(), str::to_string);
     let defined = s.execute("brush.defineFromSelection", json!({"name": name}))?;
-    if typed.is_none() {
+    // A default "Sampled Brush N" stored raises the count, also when the dialog sends it back unchanged; a name typed
+    // over it does not.
+    if default == sampled && name.eq_ignore_ascii_case(&sampled) {
         s.tools.sampled_brushes = number;
     }
     Ok(defined)

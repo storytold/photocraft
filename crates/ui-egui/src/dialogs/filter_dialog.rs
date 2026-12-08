@@ -575,6 +575,10 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     if command == "edit.definePattern" {
         map.insert("name".into(), json!(photocraft_engine::pattern_cmds::default_name(&app.session)));
     }
+    // Define Brush Preset starts from the name the brush would get: the document's (#14278).
+    if command == "edit.defineBrushPreset" {
+        map.insert("name".into(), json!(photocraft_engine::edit_menu_cmds::brush_default_name(&app.session)));
+    }
     // The reference application's Artboard from Layers opens at the next Artboard N and the
     // selected layers' size every time, never a remembered size; past the field's 32000 px
     // range, 0 keeps the bounds.
@@ -862,6 +866,7 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     let params = params(app, command, spec.params);
     let fields = fields(app, command, &params);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
+    let params = if command == "edit.defineBrushPreset" { brush_name_row(&fields, params) } else { params };
     let captured = if command == MATCH_COLOR {
         json!(app.session.active().map(|st| (st.doc.id, st.active_layer)))
     } else if command == rows::LENS_BLUR {
@@ -890,6 +895,41 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         reconcile_match_color(app);
     }
     Ok(id)
+}
+
+/// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name
+/// at once (#14278), as Define Pattern's does.
+fn brush_name_row(fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
+    use craft::ui::contract::{Props as _, ShowContainer as _};
+    let initial = fields.text("name").unwrap_or_default().to_owned();
+    let name = Param::custom("name", Label::Empty, move |ui, fields, cx| {
+        let name = fields.text("name").unwrap_or_default().to_owned();
+        craft::ui::layout_components::Row::new()
+            .show(ui, |ui, _| {
+                craft::ui::form::Field::new(tl!("Name:")).show(ui, |ui, _| {
+                    let shown =
+                        craft::ui::text::TextField::new(tl!("Name:"), Bind::given(name.clone())).width_chars(24).default_stop().select_on_focus().show(ui);
+                    if let Some(value) = shown.value() {
+                        fields.set("name", FieldValue::Text(value.clone()));
+                    }
+                    cx.gesture(&shown.events);
+                    cx.unparsed(shown.unparsed);
+                });
+            })
+            .output
+    })
+    .opens_with(FieldValue::Text(initial))
+    .on_set(|fields, key, value| {
+        let name = value.as_str().ok_or_else(|| "name must be text".to_owned())?;
+        fields.set(key, FieldValue::Text(name.to_owned()));
+        Ok(())
+    })
+    .not_remembered()
+    .full_width();
+    if let Some(row) = params.iter_mut().find(|p| p.key == "name") {
+        *row = name;
+    }
+    params
 }
 
 /// A filter dialog for `command` whose parameters follow `spec` (registry notation) instead of the
