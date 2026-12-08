@@ -2270,3 +2270,35 @@ fn a_recorded_cmyk_channel_mixer_step_reports_the_editors_refusal() {
     assert_eq!(result, Err(crate::adjust_editors::values::CMYK_MIXER_UNAVAILABLE.to_string()));
     assert_eq!(app.framework.dialogs.open_dialogs().len(), open, "no editor opened");
 }
+
+#[test]
+fn bucket_close_qualification_follows_actual_action_steps_including_nested_actions() {
+    for behind in [false, true] {
+        for add_layer in [false, true] {
+            for nested in [false, true] {
+                let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+                app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+                app.ui.tool = crate::state::Tool::PaintBucket;
+                app.ui.tool_options.bucket_clear = !behind;
+                app.ui.tool_options.bucket_behind = behind;
+                let mut commands = Vec::new();
+                if add_layer {
+                    commands.push(("layer.new.layer".into(), json!({})));
+                }
+                commands.push(("file.close".into(), json!({"save": "discard"})));
+                add_action(&mut app, new_action("Close", commands));
+                let index = if nested {
+                    add_action(&mut app, new_action("Outer", vec![("actions.play".into(), json!({"action": 0}))]));
+                    1
+                } else {
+                    0
+                };
+                let result = app.run("actions.play", json!({"action": index})).unwrap();
+                assert!(result.get("failed").is_none(), "{result}");
+                assert!(app.session.documents().is_empty());
+                assert_eq!(app.ui.tool_options.bucket_clear, add_layer && !behind, "add={add_layer}, nested={nested}");
+                assert_eq!(app.ui.tool_options.bucket_behind, add_layer && behind, "add={add_layer}, nested={nested}");
+            }
+        }
+    }
+}
