@@ -20,7 +20,8 @@ use crate::state::Tool;
 /// Does the Move tool drag (and do the arrow keys nudge) the selected pixels of the active layer
 /// rather than the whole layer, with `tool` in effect? With a selection, as in Photoshop; a layer
 /// whose pixels can't float (type, shape, Smart Object, group, position-locked), a hidden layer or
-/// several selected layers still move whole, as without one. The canvas cursor asks before the
+/// several selected layers still move whole, as without one, and a targeted unlinked vector mask
+/// moves alone. The canvas cursor asks before the
 /// press, and the ⌘ stand-in (the host's `StandInKey::Command`) runs the Move tool for a press made
 /// with ⌘ held, also when ⌘ comes with the event (#2768).
 pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> bool {
@@ -29,7 +30,10 @@ pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> boo
         && app.ui.transform.is_none()
         && st.doc.selection.is_some()
         && st.selected_layers().len() <= 1
-        && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.visible)
+        && st
+            .active_layer
+            .and_then(|id| st.doc.layer(id))
+            .is_some_and(|l| l.visible && !(app.vector_mask_targeted() && photocraft_engine::layer_multi_cmds::moves_mask_alone(l, MoveAim::VectorMask)))
         && app.session.is_enabled("select.float")
 }
 
@@ -102,9 +106,11 @@ fn shift_bytes(s: &photocraft_raster::Surface) -> u64 {
     written.min(reach).saturating_mul(t * t).saturating_mul(s.format().bytes_per_pixel() as u64)
 }
 
-/// The pixel memory a live drag frame writes for the move targets `ids` of `doc`, counting what `moved_target` shifts: a target whose unlinked mask is dragged alone
-/// (`aim`) copies that mask only (a vector mask is a path, no pixels) and its descendants stay put; any other target shifts its
-/// content and linked mask (and a smart object's filter mask), and every layer inside it likewise (a group's contents move whole).
+/// The pixel memory a live drag frame writes for the move targets `ids` of `doc`, counting what
+/// `moved_target` shifts: a target whose unlinked mask is dragged alone (`aim`) copies that mask
+/// only (a vector mask is a path, no pixels) and its descendants stay put; any other target shifts
+/// its content and linked mask (and a smart object's filter mask), and every layer inside it
+/// likewise (a group's contents move whole).
 fn live_bytes(doc: &Document, ids: &[LayerId], aim: MoveAim) -> u64 {
     let mut total = 0u64;
     for id in ids {
@@ -435,7 +441,13 @@ impl MovePreview {
             return Some(self.canvas);
         }
         let b = self.bounds?;
-        Some(if b.is_empty() { b } else { b.translate(d.0, d.1).inflate(1).intersect(&self.canvas) })
+        if b.is_empty() {
+            return Some(b);
+        }
+        // A layer whose mask moves alone stays put and changes there, however far the mask goes.
+        let moved = b.translate(d.0, d.1);
+        let reach = if self.alone.is_empty() { moved } else { moved.union(&b) };
+        Some(reach.inflate(1).intersect(&self.canvas))
     }
 }
 

@@ -1056,6 +1056,39 @@ fn a_mask_dragged_alone_leaves_linked_layers_in_the_preview() {
     assert!(shown.layer(partner).unwrap().surface().unwrap().sample_channel(8, 8, 3) > 0.9, "the linked layer stays");
 }
 
+/// The layer under a mask dragged alone stays put, so the preview redraws it there however far the
+/// mask has gone.
+#[test]
+fn a_mask_drag_redraws_where_the_layer_stays() {
+    let (mut app, _) = vector_masked(false);
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 20.0, pressure: 1.0 }, m);
+    let mut keys = Vec::new();
+    for x in [4.0, 3.0] {
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x, y: 20.0, pressure: 1.0 }, m);
+        keys.push(super::display_doc(&mut app, 0).unwrap().1);
+    }
+    let st = app.session.active().unwrap();
+    let r = super::damage(&app, st.doc.id, st.revision, keys[0], keys[1]).unwrap();
+    assert!(r.contains(40, 20), "{r:?}");
+}
+
+/// With a selection, a targeted unlinked vector mask still moves alone: no pixels are cut.
+#[test]
+fn a_selection_does_not_turn_a_vector_mask_drag_into_a_pixel_move() {
+    let (mut app, path) = vector_masked(false);
+    app.session.execute("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.ui.vector_mask_target = true;
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 30.0, y: 20.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 30.0, y: 20.0 }, m);
+    let st = app.session.active().unwrap();
+    let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(l.surface().unwrap().sample_channel(8, 8, 3) > 0.9, "the pixels stay");
+    assert!(l.vector_mask.as_ref().unwrap().path != path, "the mask moved");
+}
+
 /// A layer of red pixels (8..48)² under a targeted vector mask, with the Move tool on.
 fn vector_masked(linked: bool) -> (Box<PhotocraftApp>, photocraft_doc::Path) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
