@@ -2,13 +2,11 @@
 //! controls of what is targeted: a mask, the document, an adjustment, an artboard, a frame or a layer.
 
 use craft::behavior::IconId;
-use craft::ui::buttons::Button;
-use craft::ui::choice::Switch;
-use craft::ui::contract::{Bind, Props as _, Show as _, Sizing, clicked};
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
 
 use photocraft_doc::{Layer, LayerContent, LayerId};
+#[cfg(test)]
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -144,34 +142,12 @@ fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     }
 }
 
-/// An adjustment layer's controls: its scope, its editor, its visibility and Reset. The scope comes
-/// first so it stays reachable before tall editors (#5231); adjustment layers affect the stack by
-/// default and clipping limits them to their base.
+/// An adjustment layer's controls: its editor, then the row of icon buttons (clip, view previous state, reset,
+/// visibility, delete) the reference application ends them with (#18411).
 fn adjustment_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &photocraft_doc::Adjustment) {
-    let layer = |app: &PhotocraftApp| app.session.active().and_then(|s| s.doc.layer(id).map(|l| (l.clipped, l.visible)));
-    if let Some((clipped, _)) = layer(app)
-        && let Some(&on) = Switch::new(Bind::given(clipped)).label(tl!("Clip to layer below")).show(ui).events.committed()
-    {
-        let _ = app.run("layer.setProps", json!({"layer": id.0, "clipped": on}));
-    }
-    ui.add_space(6.0);
     crate::adjust_editors::layer_editor(app, ui, id, adj);
     ui.add_space(6.0);
-    if let Some((_, visible)) = layer(app)
-        && let Some(&on) = Switch::new(Bind::given(visible)).label(tl!("Adjustment visible")).show(ui).events.committed()
-    {
-        let _ = app.run("layer.setProps", json!({"layer": id.0, "visible": on}));
-    }
-    ui.add_space(6.0);
-    if clicked(&Button::new(tl!("Reset to defaults")).sizing(Sizing::FillWidth).show(ui)) {
-        // Photoshop's two-step Reset where measured (Color Balance), else the defaults.
-        let params = crate::adjust_editors::layer_reset(app, id, adj);
-        let _ = app.run("layer.setAdjustment", params);
-        app.live_adjust = None;
-        if matches!(adj, photocraft_doc::Adjustment::BlackWhite { .. }) {
-            crate::adjust_editors::black_white_presets::clear_custom(ui);
-        }
-    }
+    super::adjustment_bottom_row::row(app, ui, id, adj);
 }
 
 #[cfg(test)]

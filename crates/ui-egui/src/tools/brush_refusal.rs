@@ -63,6 +63,7 @@ pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         // The Paint Bucket's click (#12537).
         Tool::PaintBucket => Some(tl!("paint bucket")),
         Tool::ColorReplacement => Some(tl!("Color Replacement tool")),
+        Tool::MixerBrush => Some(tl!("Mixer Brush tool")),
         Tool::Gradient if app.ui.tool_options.gradient_classic => Some(tl!("gradient tool")),
         _ => None,
     }
@@ -112,13 +113,15 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     {
         return Some(tl!(why).to_owned());
     }
-    // The Background Eraser's target alerts (#18094): a layer mask gets the composite alert, an alpha
-    // channel or the Quick Mask the alpha alert. A hidden target keeps today's status-bar refusal.
-    if !hidden
-        && tool == Tool::BackgroundEraser
-        && let Some(why) = photocraft_engine::eraser_cmds::background_eraser_target_refusal(&app.session, &json!({"target": crate::canvas::paint_target(app)}))
-    {
-        return Some(tl!(why).to_owned());
+    if tool == Tool::BackgroundEraser {
+        use photocraft_engine::hidden_target::{BACKGROUND_ERASER_HIDDEN, refusal};
+
+        let params = app.with_mask_target("paint.backgroundEraser", json!({}));
+        return match refusal(&app.session, "paint.backgroundEraser", &params) {
+            Some(BACKGROUND_ERASER_HIDDEN) => Some(tl!(BACKGROUND_ERASER_HIDDEN).to_owned()),
+            Some(_) => None,
+            None => photocraft_engine::eraser_cmds::background_eraser_target_refusal(&app.session, &params).map(|why| tl!(why).to_owned()),
+        };
     }
     let name = tool_name(app, tool)?;
     // The Art History Brush's (#12638) and the Color Replacement tool's (#11924) hidden alerts were measured on a
@@ -231,6 +234,10 @@ pub(super) mod brush_refusal_alert_tests;
 mod brush_locked_mask_alert_tests;
 
 #[cfg(test)]
+#[path = "../mixer_brush_refusal_alert_tests.rs"]
+mod mixer_brush_refusal_alert_tests;
+
+#[cfg(test)]
 #[path = "../brush_adjustment_content_tests.rs"]
 mod brush_adjustment_content_tests;
 
@@ -249,9 +256,10 @@ mod eraser_hidden_alpha_alert_tests {
     #[test]
     fn eraser_alerts_once_per_hidden_channel_attempt_and_still_erases_a_visible_channel() {
         let mut app = app(Tool::Eraser);
-        app.run("tools.setColors", json!({"background": "#00c800"})).unwrap();
         app.run("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
         app.run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+        // A targeted alpha channel uses the mask swatch pair, so seed that pair.
+        app.run("tools.setColors", json!({"background": "#00c800"})).unwrap();
         app.run("channel.setVisible", json!({"channel": "Alpha 1", "visible": false})).unwrap();
         app.run("channel.setVisible", json!({"channel": "composite", "visible": true})).unwrap();
         app.sync_views();
@@ -386,7 +394,7 @@ mod background_eraser_target_alert_tests {
     }
 
     #[test]
-    fn a_vector_mask_only_layer_still_erases_and_a_hidden_layer_keeps_the_status_bar() {
+    fn a_vector_mask_only_layer_still_erases() {
         let mut app = app(Tool::BackgroundEraser);
         app.run("layer.vectorMask.revealAll", json!({})).unwrap();
         app.sync_views();
@@ -394,15 +402,9 @@ mod background_eraser_target_alert_tests {
         stroke(&mut app);
         assert!(alerts(&app).is_empty(), "no alert: {:?}", alerts(&app));
         assert_eq!(steps(&app), before + 1, "the stroke was applied");
-
-        let mut hidden = masked();
-        let id = active(&hidden);
-        hidden.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-        hidden.ui.mask_target = true;
-        let before = steps(&hidden);
-        stroke(&mut hidden);
-        assert!(alerts(&hidden).is_empty(), "hidden layer keeps the status bar");
-        assert_eq!(hidden.ui.status, photocraft_engine::hidden_target::HIDDEN);
-        assert_eq!(steps(&hidden), before);
     }
 }
+
+#[cfg(test)]
+#[path = "background_eraser_refusal_alerts_tests.rs"]
+mod background_eraser_refusal_alerts_tests;

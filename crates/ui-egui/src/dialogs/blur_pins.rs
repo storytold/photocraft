@@ -263,10 +263,20 @@ pub(crate) fn blur_row(kind: BlurKind, bounds: [f64; 4], canvas: [f64; 4], on_ob
     })
 }
 
+/// Whether the Blur Gallery pins are drawn and take input: View › Show › Edit Pins hides them, and hides only these (the
+/// pin warp's pins stay). Show Extras is not part of this gate: the pins show with Extras off today and the issue
+/// (#18535) did not measure otherwise.
+pub(crate) fn pins_shown(app: &PhotocraftApp) -> bool {
+    app.ui.view.show.edit_pins
+}
+
 /// The pins over the canvas while a Blur Gallery dialog is the top dialog. Called among the canvas body's controls
 /// with the canvas's rect. Each pass reads the pins from the dialog's fields and writes back only its own edit, so a
 /// second pass in one frame applies only the input it has.
 pub(crate) fn overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
+    if !pins_shown(app) {
+        return;
+    }
     let top = app.framework.dialogs.stack().top();
     let kind = app.framework.dialogs.get::<HostedParamDialog>().filter(|d| Some(d.id()) == top).and_then(|d| d.key()).and_then(kind_of);
     let Some(kind) = kind else { return };

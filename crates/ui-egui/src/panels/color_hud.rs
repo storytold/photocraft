@@ -1,4 +1,4 @@
-//! Photoshop's HUD Color Picker (#6098): with a painting tool, Shift+Alt+right-click on the
+//! Photoshop's HUD Color Picker (#6098): with a supported tool, Shift+Alt+right-click on the
 //! canvas opens a floating saturation/value square with a hue strip to its right, placed so the
 //! current colour sits under the pointer (as the reference application does).
 //! While the right button stays down, moving the pointer over the HUD picks the foreground colour
@@ -20,7 +20,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::paint_mouse::has_brush_picker;
-use crate::state::UiState;
+use crate::state::{Tool, UiState};
 
 /// The HUD Color Picker while it is open.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -32,6 +32,9 @@ pub struct Hud {
     /// Begun by a real right-press: it ends when the right button comes up. One opened through
     /// the control channel ends with its Up event instead.
     pub hold: bool,
+    /// The tool and document that own a HUD opened independently of a paint gesture.
+    #[serde(skip)]
+    canvas_tool: Option<(Tool, photocraft_doc::DocId)>,
 }
 
 /// Is the HUD open?
@@ -43,7 +46,16 @@ pub fn is_open(ui: &UiState) -> bool {
 /// gesture (see [`Hud::hold`]).
 pub fn open(app: &mut PhotocraftApp, at: [f32; 2], hold: bool) {
     let fg = app.session.tools.foreground;
-    app.ui.color_hud = Some(Hud { anchor: at, start: fg, hold });
+    app.ui.color_hud = Some(Hud { anchor: at, start: fg, hold, canvas_tool: None });
+}
+
+/// Opens the HUD for a selected tool only when this press starts over the active image.
+pub(crate) fn open_for_canvas_tool(app: &mut PhotocraftApp, tool: Tool, at: egui::Pos2, [x, y]: [f64; 2]) {
+    let Some(active) = app.session.active() else { return };
+    let (width, height) = (f64::from(active.doc.size.width), f64::from(active.doc.size.height));
+    if (0.0..width).contains(&x) && (0.0..height).contains(&y) {
+        app.ui.color_hud = Some(Hud { anchor: [at.x, at.y], start: app.session.tools.foreground, hold: true, canvas_tool: Some((tool, active.doc.id)) });
+    }
 }
 
 /// Close the HUD, keeping the picked colour.
@@ -62,7 +74,11 @@ pub fn release(ui: &mut UiState) {
 /// only on a pass the pointer moved in, so every reported pick is written.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(hud) = app.ui.color_hud else { return };
-    if !has_brush_picker(app.ui.tool) {
+    let tool_still_owns_hud = match hud.canvas_tool {
+        Some((tool, doc)) => tool == app.ui.tool && app.session.active().is_some_and(|active| doc == active.doc.id),
+        None => has_brush_picker(app.ui.tool),
+    };
+    if !tool_still_owns_hud {
         close(&mut app.ui);
         return;
     }
@@ -96,6 +112,10 @@ fn set_foreground(app: &mut PhotocraftApp, rgba: [f32; 4], event: &EditEvent<Srg
         app.ui.status = e;
     }
 }
+
+#[cfg(test)]
+#[path = "../canvas/color_hud_tools_tests.rs"]
+mod color_hud_tools_tests;
 
 #[cfg(test)]
 mod tests {
