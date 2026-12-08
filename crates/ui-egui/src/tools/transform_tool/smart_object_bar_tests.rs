@@ -61,3 +61,24 @@ fn only_free_transform_changes_a_smart_objects_bar() {
     assert!(shown(&smart, SKEW), "Edit > Transform > Skew keeps today's bar");
     assert!(!shown(&smart, ANTI_ALIAS));
 }
+
+#[test]
+fn a_warped_smart_object_still_gets_the_smart_object_bar_while_its_mask_does_not() {
+    let mut smart = harness(true);
+    smart.state_mut().run("edit.transform.warp", json!({"style": "arc", "bend": 30})).unwrap();
+    smart.run_steps(2);
+    open(&mut smart, "edit.freeTransform");
+    assert!(smart.state().ui.transform.as_ref().unwrap().placed.is_none(), "a stored warp opens without a placed box");
+    assert!(!shown(&smart, SKEW) && !shown(&smart, INTERPOLATION));
+    let anti_alias = smart.get_by_role_and_label(Role::CheckBox, ANTI_ALIAS);
+    assert!(anti_alias.accesskit_node().is_disabled());
+    crate::transform_tool::cancel(smart.state_mut());
+
+    // Transforming an unlinked layer mask on that smart object keeps the ordinary pixel/mask bar.
+    smart.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
+    smart.state_mut().run("layer.layerMask.linked", json!({"linked": false})).unwrap();
+    smart.state_mut().ui.mask_target = true;
+    open(&mut smart, "edit.freeTransform");
+    assert!(shown(&smart, SKEW) && shown(&smart, INTERPOLATION));
+    assert!(!shown(&smart, ANTI_ALIAS));
+}
