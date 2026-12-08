@@ -102,12 +102,10 @@ fn shift_bytes(s: &photocraft_raster::Surface) -> u64 {
     written.min(reach).saturating_mul(t * t).saturating_mul(s.format().bytes_per_pixel() as u64)
 }
 
-/// Whether the pixel memory a live drag frame writes for the move targets `ids` of `doc` exceeds
-/// `limit`, counting what `moved_target` shifts: a target whose unlinked mask is dragged alone
+/// The pixel memory a live drag frame writes for the move targets `ids` of `doc`, counting what `moved_target` shifts: a target whose unlinked mask is dragged alone
 /// (`aim`) copies that mask only (a vector mask is a path, no pixels) and its descendants stay put; any other target shifts its
 /// content and linked mask (and a smart object's filter mask), and every layer inside it likewise (a group's contents move whole).
-fn exceeds(doc: &Document, ids: &[LayerId], limit: u64, aim: impl Into<MoveAim>) -> bool {
-    let aim = aim.into();
+fn live_bytes(doc: &Document, ids: &[LayerId], aim: MoveAim) -> u64 {
     let mut total = 0u64;
     for id in ids {
         let Some(root) = doc.layer(*id) else { continue };
@@ -128,11 +126,19 @@ fn exceeds(doc: &Document, ids: &[LayerId], limit: u64, aim: impl Into<MoveAim>)
             };
             total = total.saturating_add(content).saturating_add(mask).saturating_add(filter_mask);
         }
-        if total > limit {
-            return true;
-        }
     }
-    false
+    total
+}
+
+/// Whether the layers moving `whole` and the masks of `alone` moving by themselves write more than
+/// `limit` between them.
+fn over_live_limit(doc: &Document, whole: &[LayerId], alone: &[LayerId], aim: MoveAim, limit: u64) -> bool {
+    live_bytes(doc, whole, MoveAim::Layer).saturating_add(live_bytes(doc, alone, aim)) > limit
+}
+
+#[cfg(test)]
+fn exceeds(doc: &Document, ids: &[LayerId], limit: u64, aim: impl Into<MoveAim>) -> bool {
+    over_live_limit(doc, &[], ids, aim.into(), limit)
 }
 
 /// Preview keys of move drags: `BASE + n`, one per offset shown (see `canvas::display_doc`).
@@ -496,7 +502,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let canvas = doc.bounds();
         let moving = with_descendants(&doc, &ids);
         let bounds = bounds.map(|b| moving.iter().filter_map(|id| shape_reach(doc.layer(*id)?, canvas)).fold(b, |acc, r| acc.union(&r)));
-        let too_big = exceeds(&doc, &whole, LIVE_LIMIT, MoveAim::Layer) || exceeds(&doc, &alone, LIVE_LIMIT, aim) || costly_to_redraw(&doc, bounds);
+        let too_big = over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
         // Preview tiles the canvas, which one picture can't follow: those drags keep the outline.
         let snapshot = if too_big && aim == MoveAim::Layer && !pattern { bounds.and_then(|b| start_snapshot(&doc, &moving, b)) } else { None };

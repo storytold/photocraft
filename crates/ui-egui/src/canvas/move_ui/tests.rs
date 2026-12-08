@@ -311,6 +311,33 @@ fn the_estimate_counts_reachable_target_tiles_and_what_moved_target_copies() {
     assert!(!super::exceeds(&st.doc, &[id], super::LIVE_LIMIT / 4, true), "dragging the unlinked mask alone copies the mask only");
 }
 
+/// Layers moving whole and masks moving alone spend one budget between them.
+#[test]
+fn whole_layers_and_lone_masks_share_the_live_limit() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    let whole = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("layer.layerMask.hideAll", json!({})).unwrap();
+    app.session.execute("layer.layerMask.linked", json!({"linked": false})).unwrap();
+    let alone = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            doc.layer_mut(alone).unwrap().mask.as_mut().unwrap().surface.fill_rect(Rect::new(8, 8, 16, 16), &[1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    let aim = super::MoveAim::Mask;
+    // The smallest limit each group fits in on its own.
+    let fits = |w: &[_], a: &[_]| (0..64).map(|p| 1u64 << p).find(|&l| !super::over_live_limit(doc, w, a, aim, l)).unwrap();
+    let larger = fits(&[whole], &[]).max(fits(&[], &[alone]));
+    assert!(fits(&[], &[alone]) > 1, "the mask costs something");
+    assert!(super::over_live_limit(doc, &[whole], &[alone], aim, larger), "together they are over what either fits in");
+}
+
 /// A group moves its contents whole; a group's unlinked mask dragged alone leaves them where they are.
 #[test]
 fn the_estimate_follows_a_group_into_its_contents() {
