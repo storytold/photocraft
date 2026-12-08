@@ -76,6 +76,9 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 
 /// Reset Tool: `tool`'s options, its selection mode and its brush.
 fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
+    if option_keys(tool).contains(&"type_size") {
+        app.ui.type_size_default_choice = None;
+    }
     if tool == Tool::Type
         && let Some(document) = app.session.active_tracked()
     {
@@ -121,6 +124,7 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
 /// Reset All Tools: every option except Zoom In/Out, the selection mode and every tool's brush.
 fn reset_all(app: &mut PhotocraftApp) {
     app.ui.type_size_overrides.clear();
+    app.ui.type_size_default_choice = None;
     crate::transform_tool::set_reference_point(app, false);
     crate::frame_tool::clear(app);
     app.ui.frame_tool = Default::default();

@@ -516,3 +516,58 @@ fn a_real_new_window_canvas_creates_type_at_its_own_zoom() {
     assert_eq!(text.char_runs()[0].style.size_pt, 25.0);
     assert_eq!(h.state().0.ui.views[0].zoom, 1.0, "creation did not borrow or rewrite the main view");
 }
+
+#[test]
+fn cancelling_in_another_document_restores_only_the_still_owned_shared_default() {
+    for automatic in [false, true] {
+        for later in ["untouched", "same-size", "different-size", "font", "reset", "reset-vertical", "reset-mask", "reset-vertical-mask"] {
+            let mut app = app(1.0, 72.0);
+            app.ui.tool_options.type_size = 77.0;
+            app.run("prefs.set", json!({"path": "type.setDefaultFontSizeAutomatically", "value": automatic})).unwrap();
+            let change = |size| TypeBarChange::Character(CharacterChange::Size(size));
+            let id = GestureId::new(27);
+            let before = if automatic { 50.0 } else { 77.0 };
+            let proposed = if later.starts_with("reset") { 50.0 } else { 30.0 };
+            type_tool::values::apply_bar_events(
+                &mut app,
+                &[EditEvent::begin(id, Mixed::Same(change(before)), "Size".into(), None), EditEvent::update(id, change(proposed))],
+            );
+            app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+            let expected = match later {
+                "same-size" => {
+                    type_tool::defaults::apply_defaults(&mut app, &json!({"size": 30.0}));
+                    30.0
+                }
+                "different-size" => {
+                    type_tool::defaults::apply_defaults(&mut app, &json!({"size": 42.0}));
+                    42.0
+                }
+                "font" => {
+                    type_tool::defaults::apply_defaults(&mut app, &json!({"font": "Example Family"}));
+                    77.0
+                }
+                "reset" | "reset-vertical" | "reset-mask" | "reset-vertical-mask" => {
+                    app.ui.tool = match later {
+                        "reset-vertical" => Tool::VerticalType,
+                        "reset-mask" => Tool::HorizontalTypeMask,
+                        "reset-vertical-mask" => Tool::VerticalTypeMask,
+                        _ => Tool::Type,
+                    };
+                    let ctx = app.ctx().clone();
+                    crate::menus::invoke(&mut app, &ctx, "tool.reset", json!({})).unwrap();
+                    50.0
+                }
+                _ => 77.0,
+            };
+            let cancel = EditEvent::cancel(id, CancelReason::Escape, Some(Mixed::Same(change(before))));
+            type_tool::values::apply_bar_events(&mut app, std::slice::from_ref(&cancel));
+            assert_eq!(app.ui.tool_options.type_size, expected, "automatic={automatic}, later={later}");
+            if later == "font" {
+                assert_eq!(app.ui.tool_options.type_font, "Example Family");
+            }
+            app.run("prefs.set", json!({"path": "type.setDefaultFontSizeAutomatically", "value": false})).unwrap();
+            assert_eq!(type_tool::TypeSnapshot::live(&app).options.type_size, expected, "preference-off creation uses the uncancelled shared default");
+            assert!(super::gesture_matches_document(&app, &cancel), "the foreign cancellation also removes its saved gesture");
+        }
+    }
+}

@@ -78,6 +78,9 @@ pub(crate) fn remember_size_choice(app: &mut PhotocraftApp, size: f32) {
     }
     if let Some(document) = app.session.active_tracked().map(|st| st.source()) {
         app.ui.type_size_overrides.insert(document, size);
+        app.ui.type_size_default_choice = Some((document, size));
+    } else {
+        app.ui.type_size_default_choice = None;
     }
 }
 
@@ -86,6 +89,7 @@ struct SizeGesture {
     document: u64,
     previous: Option<f32>,
     stored_size: f32,
+    previous_default_choice: Option<(u64, f32)>,
 }
 
 fn size_gesture_key(id: &craft::behavior::GestureId) -> egui::Id {
@@ -106,7 +110,12 @@ pub(super) fn begin_size_gestures<T>(app: &mut PhotocraftApp, events: &[EditEven
     let Some(document) = app.session.active_tracked().map(|st| st.source()) else { return };
     for event in events {
         if let EditEvent::Begin { id, .. } = event {
-            let saved = SizeGesture { document, previous: app.ui.type_size_overrides.get(&document).copied(), stored_size: app.ui.tool_options.type_size };
+            let saved = SizeGesture {
+                document,
+                previous: app.ui.type_size_overrides.get(&document).copied(),
+                stored_size: app.ui.tool_options.type_size,
+                previous_default_choice: app.ui.type_size_default_choice,
+            };
             app.ctx().data_mut(|data| data.insert_temp(size_gesture_key(id), saved));
         }
     }
@@ -122,8 +131,11 @@ pub(super) fn finish_size_gestures<T>(app: &mut PhotocraftApp, events: &[EditEve
             }
             EditEvent::Cancel { .. } => {
                 if let Some(saved) = app.ctx().data_mut(|data| data.remove_temp::<SizeGesture>(draft)) {
-                    if app.session.active_tracked().is_some_and(|document| document.source() == saved.document) {
+                    // A different active tab does not itself replace the shared default.
+                    // A later choice (even the same numeric size) or a reset does.
+                    if app.ui.type_size_default_choice.is_some_and(|(owner, size)| owner == saved.document && app.ui.tool_options.type_size == size) {
                         app.ui.tool_options.type_size = saved.stored_size;
+                        app.ui.type_size_default_choice = saved.previous_default_choice;
                     }
                     match saved.previous {
                         Some(size) => {
