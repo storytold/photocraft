@@ -168,9 +168,10 @@ fn the_newest_letter_wins_and_release_restores_the_original() {
     let mut h = harness(Tool::Brush);
     down(&mut h, Key::E);
     down(&mut h, Key::L);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
+    // L picks the lasso slot's first tool, the Selection Brush (#20339).
+    assert_eq!(h.state().ui.tool, Tool::SelectionBrush);
     up(&mut h, Key::E);
-    assert_eq!(h.state().ui.tool, Tool::Lasso, "L is still held");
+    assert_eq!(h.state().ui.tool, Tool::SelectionBrush, "L is still held");
     up(&mut h, Key::L);
     assert_eq!(h.state().ui.tool, Tool::Brush);
 }

@@ -441,6 +441,42 @@ fn selection_tools_send_their_bar_values() {
     }
 }
 
+#[test]
+fn object_selection_finder_click_on_a_uniform_background_selects_the_whole_canvas() {
+    // #12863: an Object Finder click on a flat white Background selects the canvas in one
+    // step; it no longer answers "No object found there".
+    let mut app = app();
+    app.ui.tool = Tool::ObjectSelection;
+    app.ui.tool_options.object_finder = true;
+    let m = egui::Modifiers::NONE;
+    tool_event(&mut app, ToolEvent::Down { x: 50.0, y: 30.0, pressure: 1.0 }, m);
+    tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 30.0 }, m);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let st = app.session.active().unwrap();
+    let sel = st.doc.selection.as_ref().expect("the whole canvas is selected");
+    assert!(sel.sample_channel(1, 1, 0) > 0.99 && sel.sample_channel(98, 58, 0) > 0.99, "every corner of the 100 x 60 canvas");
+    assert!(app.ui.status.is_empty(), "no empty-result message for a click that selects: {:?}", app.ui.status);
+}
+
+#[test]
+fn object_selection_finder_click_that_finds_nothing_stays_silent() {
+    // #12863 (shared with #12861): a click that finds nothing selects nothing, shows no
+    // message and adds no History step.
+    let mut app = app();
+    app.run("paint.pencil", json!({"points": [[20, 10]], "size": 8, "color": "#ff0000"})).unwrap();
+    app.ui.tool = Tool::ObjectSelection;
+    app.ui.tool_options.object_finder = true;
+    let before = app.session.active().unwrap().history.past_len();
+    let m = egui::Modifiers::NONE;
+    tool_event(&mut app, ToolEvent::Down { x: 85.0, y: 45.0, pressure: 1.0 }, m);
+    tool_event(&mut app, ToolEvent::Up { x: 85.0, y: 45.0 }, m);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert!(app.ui.status.is_empty(), "silent: {:?}", app.ui.status);
+    let st = app.session.active().unwrap();
+    assert!(st.doc.selection.is_none(), "nothing selected");
+    assert_eq!(st.history.past_len(), before, "no history step");
+}
+
 /// Bug #668: setting the source (⌥-click) leaves nothing on the canvas; the marker shows while a stroke is painted.
 #[test]
 fn clone_marker_shows_only_while_painting() {
@@ -505,7 +541,7 @@ fn patch_cursor_shows_the_selection_mode_badge() {
         assert_eq!(badge(&app, outside, shift()), Some(CursorBadge::Add), "{tool:?}");
         assert_eq!(badge(&app, outside, alt), Some(CursorBadge::Subtract), "{tool:?}");
         assert_eq!(badge(&app, outside, both), Some(CursorBadge::Intersect), "{tool:?}");
-        app.ui.selection_mode = 1;
+        app.ui.set_selection_mode(1);
         assert_eq!(badge(&app, outside, none), Some(CursorBadge::Add), "{tool:?}: the options-bar mode outside the selection");
         let over = (tool == Tool::Patch).then_some(CursorBadge::Arrow);
         assert_eq!(badge(&app, [20.0, 30.0], none), over, "{tool:?}: a press over the selection drags the patch (Patch shows an arrow, #12130)");
@@ -870,6 +906,118 @@ fn history_source_caption_names_the_source() {
     app.run("edit.undo", json!({})).unwrap();
     app.run("paint.pencil", json!({"points": [[10, 10]], "size": 1, "color": "#0000ff"})).unwrap();
     assert!(matches!(source_caption(&app), SourceCaption::Deleted), "discarded redo state");
+}
+
+/// The bar names a state source as the History panel's row does (§16): the Content-Aware Move step names are
+/// translated, a snapshot the user named the same way stays literal.
+#[test]
+fn history_source_caption_translates_application_step_names_only() {
+    use crate::retouch_ui::bar::history::{SourceCaption, source_caption};
+
+    let catalog = "\tContent-Aware Move Tool\tOutil Déplacement basé sur le contenu\n";
+    let french = crate::i18n::fixture_lang("fr", catalog);
+    let named = |app: &PhotocraftApp| match source_caption(app) {
+        SourceCaption::Named(name) => name,
+        _ => String::new(),
+    };
+    let mut app = app();
+    app.run("select.lasso", json!({"points": [[4, 4], [20, 4], [4, 20]], "historyName": "Content-Aware Move Tool"})).unwrap();
+    let row = app.session.active().unwrap().history.entries().iter().position(|s| s == "Content-Aware Move Tool").unwrap();
+    app.run("history.setSource", json!({"state": row})).unwrap();
+    assert_eq!(named(&app), "Content-Aware Move Tool");
+    assert_eq!(crate::i18n::with_language(french, || named(&app)), "Outil Déplacement basé sur le contenu");
+
+    app.run("history.newSnapshot", json!({"name": "Content-Aware Move Tool"})).unwrap();
+    let snapshot = app.session.active().unwrap().snapshots().last().map(|s| s.id).unwrap();
+    app.run("history.setSource", json!({"snapshot": snapshot})).unwrap();
+    assert_eq!(crate::i18n::with_language(french, || named(&app)), "Content-Aware Move Tool", "a snapshot name stays literal");
+}
+
+/// #12453: the Content-Aware Move Tool may drag the selection past the canvas edge (one pixel of it
+/// stays on the canvas); the Patch Tool keeps the whole outline on the canvas.
+#[test]
+fn content_aware_move_offset_may_reach_past_the_edge_but_patch_stays_inside() {
+    let mut app = app();
+    app.run("select.rect", json!({"x": 40, "y": 20, "width": 20, "height": 20})).unwrap();
+    app.ui.tool = Tool::ContentAwareMove;
+    // Selection x 40..60 on a 100 px canvas: left until its last column (x 59) sits at x 0.
+    assert_eq!(patch_offset(&mut app, [50.0, 30.0], [-500.0, 30.0]), [-59, 0]);
+    // Right until its first column (x 40) sits at x 99.
+    assert_eq!(patch_offset(&mut app, [50.0, 30.0], [600.0, 30.0]), [59, 0]);
+    // Selection y 20..40 on a 60 px canvas.
+    assert_eq!(patch_offset(&mut app, [50.0, 30.0], [50.0, -500.0]), [0, -39]);
+    assert_eq!(patch_offset(&mut app, [50.0, 30.0], [50.0, 500.0]), [0, 39]);
+    // A drag that stays within these limits is untouched.
+    assert_eq!(patch_offset(&mut app, [50.0, 30.0], [20.0, 35.0]), [-30, 5]);
+    // The Patch Tool keeps the strict clamp.
+    app.ui.tool = Tool::Patch;
+    assert_eq!(patch_offset(&mut app, [50.0, 30.0], [-500.0, 30.0]), [-40, 0]);
+    assert_eq!(patch_offset(&mut app, [50.0, 30.0], [600.0, 30.0]), [40, 0]);
+}
+
+#[test]
+fn patch_offset_with_no_room_or_an_empty_selection_does_not_panic() {
+    let mut app = app();
+    app.ui.tool = Tool::ContentAwareMove;
+    // No selection at all.
+    assert_eq!(patch_offset(&mut app, [0.0, 0.0], [5.0, 5.0]), [5, 5]);
+    // A selection covering the whole canvas: at least one pixel stays on it, so any drag up to
+    // the canvas size is allowed, and a huge one is held there.
+    app.run("select.all", json!({})).unwrap();
+    assert_eq!(patch_offset(&mut app, [0.0, 0.0], [1e9, -1e9]), [99, -59]);
+    assert_eq!(patch_offset(&mut app, [0.0, 0.0], [f64::NAN, f64::INFINITY]), [0, 0]);
+    app.ui.tool = Tool::Patch;
+    assert_eq!(patch_offset(&mut app, [0.0, 0.0], [1e9, -1e9]), [0, 0]);
+}
+
+/// The clamp follows the tool the drag started with, not the toolbar's current one.
+#[test]
+fn patch_offset_follows_the_drags_own_tool() {
+    // The Patch drag keeps the whole outline on the canvas. Content-Aware Move keeps one pixel there.
+    for (pressed, toolbar, expected) in [(Tool::Patch, Tool::ContentAwareMove, [-40, 0]), (Tool::ContentAwareMove, Tool::Patch, [-59, 0])] {
+        let mut app = app();
+        app.run("select.rect", json!({"x": 40, "y": 20, "width": 20, "height": 20})).unwrap();
+        app.ui.tool = pressed;
+        tool_event(&mut app, ToolEvent::Down { x: 50.0, y: 30.0, pressure: 1.0 }, egui::Modifiers::NONE);
+        assert_eq!(app.canvas_tools.retouch.press().map(|press| press.tool), Some(pressed));
+        app.ui.tool = toolbar;
+        assert_eq!(patch_offset(&mut app, [50.0, 30.0], [-500.0, 30.0]), expected);
+    }
+}
+
+/// #12453: an inverted selection (Select All minus a hole near the edge) is planned by the engine over
+/// the canvas, so the drag clamp uses the canvas too, not the bounds of the unselected hole.
+#[test]
+fn content_aware_move_drag_clamp_uses_the_canvas_for_an_inverted_selection() {
+    let mut app = app();
+    app.ui.tool = Tool::ContentAwareMove;
+    let mut sel = photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
+    sel.write_interleaved(photocraft_geom::Rect::new(90, 20, 98, 40), &[0u8; 8 * 20]);
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).selection = Some(sel);
+    // Clamped to the hole's bounds this would stop at 9 (100 - 90 - 1); on the canvas a one pixel
+    // overlap allows up to 99.
+    assert_eq!(patch_offset(&mut app, [50.0, 30.0], [70.0, 30.0]), [20, 0]);
+    assert_eq!(patch_offset(&mut app, [50.0, 30.0], [1000.0, 30.0]), [99, 0]);
+    assert_eq!(patch_offset(&mut app, [50.0, 30.0], [-1000.0, 30.0]), [-99, 0]);
+}
+
+/// Transform On Drop boxes the area the engine plans over: the canvas for an inverted selection, not the
+/// bounds of its unselected hole (which would also be skipped for a Select All without tiles).
+#[test]
+fn transform_on_drop_box_uses_the_canvas_for_an_inverted_selection() {
+    let mut app = app();
+    app.ui.tool = Tool::ContentAwareMove;
+    let mut sel = photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
+    sel.write_interleaved(photocraft_geom::Rect::new(90, 20, 98, 40), &[0u8; 8 * 20]);
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).selection = Some(sel);
+    assert!(crate::cam_transform::begin(&mut app, [5, 0]));
+    assert_eq!(app.ui.cam_transform.as_ref().unwrap().session.rect(), craft::behavior::kurbo::Rect::new(5.0, 0.0, 105.0, 60.0));
+    // A plain Select All has no tiles at all; the box still comes up.
+    app.ui.cam_transform = None;
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).selection =
+        Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
+    assert!(crate::cam_transform::begin(&mut app, [5, 0]));
+    assert_eq!(app.ui.cam_transform.as_ref().unwrap().session.rect(), craft::behavior::kurbo::Rect::new(5.0, 0.0, 105.0, 60.0));
 }
 
 /// An empty Clone Source slot refuses to paint, as with no source at all: the ⌥-click point left

@@ -20,7 +20,7 @@ use crate::color_cmds::swatch_in_doc;
 use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
 use crate::content_sampling::{content_aware, content_aware_options};
 pub use crate::pixel_fill::greyed_modes;
-use crate::pixel_fill::{Blend, Source, blend_into, check_mode_available, keep_in_color_table, read_rgba, snap_black_white};
+use crate::pixel_fill::{Blend, Source, blend_into, check_mode_available, keep_in_color_table, snap_black_white};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
@@ -97,9 +97,9 @@ fn flag(p: &Value, k: &str, d: bool) -> Result<bool> {
     }
 }
 
-/// A Multichannel document as the conversion leaves it: ink channels and no layer to fill.
+/// A Multichannel image whose pixels live in the ink channels, including its empty Background row.
 fn inks_only(doc: &photocraft_doc::Document) -> bool {
-    doc.mode == ColorMode::Multichannel && doc.layers.is_empty()
+    doc.is_multichannel_inks_only()
 }
 
 /// Edit › Fill's precondition: a pixel layer or a targeted channel, or an 8-bit Multichannel document, whose ink
@@ -121,7 +121,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::QuickMask {
         check_quick_mask(contents, mode, preserve)?;
     }
-    // A Multichannel document has no layer: a fill of its pixels goes into every ink channel (#17479).
+    // The empty Background is structural: image fills still go into every ink channel (#17479).
     let inks = !channel && crate::channel_cmds::gray_target(p).is_none() && s.active().is_some_and(|st| inks_only(&st.doc));
     if inks && s.active().is_some_and(|st| st.doc.depth != SampleType::U8) {
         return Err(EngineError::Other("Fill into every channel of a 16- or 32-bit Multichannel document is not supported yet; target one channel".into()));
@@ -160,9 +160,28 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(|id| st.doc.layer(id))
         .and_then(|l| l.surface())
         .map_or(doc_bounds, |surf| surf.content_bounds().union(&doc_bounds));
-    let area = sel.as_ref().map_or(whole, |m| m.content_bounds().intersect(&doc_bounds));
+    // With no selection a layer inside an artboard is filled over the board only, as in the
+    // reference application (#17467); masks and channels keep the whole canvas. So does a layer
+    // whose pixels reach past its board, a case not measured there (an empty layer is inside).
+    let board = id
+        .filter(|_| !crate::commands::is_mask_target(p))
+        .and_then(|id| {
+            let pixels = st.doc.layer(id)?.surface().map_or(Rect::EMPTY, |sf| sf.content_bounds());
+            let board = st.doc.artboard_of(id)?;
+            let rect = st.doc.layer(board)?.artboard()?.rect;
+            // Overlapping top-level boards, and a board inside the layer's board (a PSD can hold
+            // one), are not measured either: they keep the whole canvas.
+            let overlaps = st.doc.layers.iter().any(|l| l.id != board && l.artboard().is_some_and(|a| !a.rect.intersect(&rect).is_empty()));
+            let path = st.doc.path_of(id)?;
+            let nested = (2..path.len()).any(|n| path.get(..n).and_then(|p| st.doc.layer_at(p)).is_some_and(|l| l.artboard().is_some()));
+            (rect.contains_rect(&pixels) && !overlaps && !nested).then_some(rect)
+        })
+        .map_or(whole, |r| r.intersect(&whole));
+    let area = sel.as_ref().map_or(board, |m| m.content_bounds().intersect(&doc_bounds));
     let mut out = json!({ "contents": contents });
     let restore = contents == "history";
+    // The History source document, kept for the fill: its surface is read a tile at a time.
+    let history_doc;
     let source = match contents {
         // As the document takes the swatch: its gray profile's value in a Grayscale document (#11940, #17469).
         "foreground" => color_source(s, swatch_in_doc(s, s.tools.foreground), 0),
@@ -228,20 +247,20 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "history" => {
             // A History panel row `state` or a `snapshot`, else the History Brush's source.
-            let source_doc = crate::history_source::paint_source(st, p, CMD)?;
-            if !crate::history_source::same_mode_and_depth(st, &source_doc) {
+            history_doc = crate::history_source::paint_source(st, p, CMD)?;
+            if !crate::history_source::same_mode_and_depth(st, &history_doc) {
                 return Err(EngineError::Other(
                     "Fill with History needs a source of the document's colour mode and bit depth: set a matching source in the History panel".into(),
                 ));
             }
-            match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
-                Ok(src) => Source::Pixels(area, read_rgba(src, area, "reading Fill's history source")?),
+            match crate::channel_cmds::read_target_surface(history_doc.as_ref(), id, p) {
+                Ok(src) => Source::Surface(src),
                 // A pixel layer the source state lacks (a new, duplicated or flattened layer) counts as transparent
                 // there, as in the reference application; the Background (after Flatten Image) takes white, not the
                 // background colour (#17465). Masks and channels the source lacks stay an error.
                 Err(_)
                     if let Some(lid) =
-                        id.filter(|&l| crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && source_doc.layer(l).is_none()) =>
+                        id.filter(|&l| crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && history_doc.layer(l).is_none()) =>
                 {
                     Source::Color(if st.doc.is_background(lid) { [1.0; 4] } else { [0.0; 4] })
                 }
@@ -340,12 +359,12 @@ fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
     [r, g, b, c[3]]
 }
 
-/// A fill colour as a Multichannel document takes it (#17479): its grey in Gray Gamma 2.2, the one
-/// value the reference writes into every channel (RGB 200,30,30 gives 104 and 30,30,200 gives 64).
-/// A failed conversion keeps the colour.
+/// A fill colour as a Multichannel document takes it (#17479, #19721): its grey in the working Gray space of
+/// Color Settings, the one value the reference writes into every channel (RGB 200,30,30 gives 82 with the default
+/// Dot Gain 20 % and 104 with Gray Gamma 2.2; the Spot working space plays no part). A failed conversion keeps the colour.
 fn multichannel_grey(s: &Session, c: [f32; 4]) -> [f32; 4] {
     use crate::color_cmds::ColorExt;
-    let dst = std::sync::Arc::new(craft_cms::Builtin::GrayGamma22.profile().clone());
+    let dst = s.color().working(ColorMode::Grayscale);
     let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
     let Ok(t) = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts) else { return c };
     let mut out = [0.0f32; 16];
@@ -539,7 +558,7 @@ fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
 }
 
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.
-fn color_source(s: &Session, c: [f32; 4], role: usize) -> Source {
+fn color_source(s: &Session, c: [f32; 4], role: usize) -> Source<'static> {
     match s.tools.picked_role_cmyk(role) {
         Some(cmyk) if c[3] >= 1.0 => Source::Cmyk { rgba: c, cmyk },
         _ => Source::Color(c),
@@ -578,6 +597,9 @@ mod duotone_grey_value_tests;
 mod fill_quick_mask_mode_gray_tests;
 
 #[cfg(test)]
+mod artboard_area_tests;
+
+#[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
 mod fill_dissolve_opacity_rounding_tests;
 
@@ -586,6 +608,9 @@ mod indexed_palette_tests;
 
 #[cfg(test)]
 mod multichannel_fill_tests;
+
+#[cfg(test)]
+mod multichannel_fill_grey_level_tests;
 
 #[cfg(test)]
 #[path = "../fill_quick_mask_gray_weights_tests.rs"]

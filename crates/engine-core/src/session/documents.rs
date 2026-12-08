@@ -37,6 +37,11 @@ impl Session {
         &self.docs
     }
 
+    /// IDs of the documents still open, in the order they opened. Moving tabs does not change this order.
+    pub fn document_opening_order(&self) -> &[photocraft_doc::DocId] {
+        &self.open_document_order
+    }
+
     /// Changes whenever a document is opened, closed, renamed or moved to another position.
     pub fn documents_generation(&self) -> u64 {
         self.documents_generation
@@ -174,12 +179,19 @@ impl Session {
 
     pub fn sync_tools_mask_target(&mut self) {
         let mask = self.active().is_some_and(|st| st.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask);
-        self.tools.target_mask(mask);
+        self.set_tools_mask_target(mask);
     }
 
-    /// Switch the swatches to the Quick Mask pair while the active document is in Quick Mask and
-    /// back otherwise ([`ToolState::quick_mask`](crate::ToolState::quick_mask)).
+    /// Synchronize the swatches with the mask target supplied by the canvas and the active alpha channel.
+    pub fn set_tools_mask_target(&mut self, mask: bool) {
+        let alpha = self.active().is_some_and(|st| st.channel_view.targets_alpha_swatches(&st.doc));
+        self.tools.target_mask_with_alpha(mask, alpha);
+    }
+
+    /// Refresh the underlying alpha-channel swatches, then show the independent Quick Mask pair
+    /// while Quick Mask is active ([`ToolState::quick_mask`](crate::ToolState::quick_mask)).
     pub fn sync_tools_quick_mask(&mut self) {
+        self.set_tools_mask_target(self.tools.mask_targeted);
         let on = self.active().is_some_and(|st| st.doc.quick_mask.is_some());
         self.tools.quick_mask(on);
     }
@@ -189,7 +201,7 @@ impl Session {
     pub fn move_document(&mut self, from: usize, to: usize) -> Option<usize> {
         let active = self.active().map(|d| d.doc.id);
         let to = move_item(&mut self.docs, from, to)?;
-        // The Window menu lists the documents by position: a move changes what each entry opens (#16252).
+        // A move changes the tab indices the Window menu's document commands target (#16252).
         if to != from {
             self.documents_generation = self.documents_generation.wrapping_add(1);
         }

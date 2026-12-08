@@ -1,14 +1,81 @@
 use super::*;
 
+/// The folders `roots` made on this thread, removed when the thread ends. Each test runs on
+/// its own thread, so a test's folders go when it returns or panics.
+struct RemovedAtThreadExit(Vec<PathBuf>);
+
+impl Drop for RemovedAtThreadExit {
+    fn drop(&mut self) {
+        for base in &self.0 {
+            // A test that panicked may have left a folder read-only.
+            if std::fs::remove_dir_all(base).is_err() {
+                make_writable(base);
+                let _ = std::fs::remove_dir_all(base);
+            }
+        }
+    }
+}
+
+/// Makes `dir` and every folder below it writable, without following symlinks.
+#[cfg(unix)]
+fn make_writable(dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755));
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            make_writable(&entry.path());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn make_writable(_: &std::path::Path) {}
+
+thread_local! {
+    static MADE: std::cell::RefCell<RemovedAtThreadExit> = const { std::cell::RefCell::new(RemovedAtThreadExit(Vec::new())) };
+}
+
+fn roots_base(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("photocraft-workspace-{}-{name}", std::process::id()))
+}
+
 fn roots(name: &str) -> (PathBuf, PathBuf, AuthorizedWorkspace) {
-    let base = std::env::temp_dir().join(format!("photocraft-workspace-{}-{name}", std::process::id()));
+    let base = roots_base(name);
     let inside = base.join("inside");
     let outside = base.join("outside");
     let _ = std::fs::remove_dir_all(&base);
+    MADE.with_borrow_mut(|made| made.0.push(base.clone()));
     std::fs::create_dir_all(&inside).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
     let workspace = AuthorizedWorkspace::new(Some(&inside), Some(&inside)).unwrap();
     (inside, outside, workspace)
+}
+
+#[test]
+fn roots_folders_are_removed_when_the_test_thread_ends() {
+    for (name, panics, read_only) in [("roots-cleanup", false, false), ("roots-cleanup-panic", true, false), ("roots-cleanup-read-only", true, true)] {
+        let joined = std::thread::spawn(move || {
+            let (inside, outside, workspace) = roots(name);
+            workspace.write("out.png", b"x").unwrap();
+            std::fs::create_dir(inside.join("frames")).unwrap();
+            std::fs::write(outside.join("other.txt"), b"x").unwrap();
+            assert!(roots_base(name).is_dir());
+            #[cfg(unix)]
+            if read_only {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::write(inside.join("frames/1.png"), b"x").unwrap();
+                std::fs::set_permissions(inside.join("frames"), std::fs::Permissions::from_mode(0o555)).unwrap();
+            }
+            #[cfg(not(unix))]
+            let _ = read_only;
+            if panics {
+                panic!("a failing test");
+            }
+        })
+        .join();
+        assert_eq!(joined.is_err(), panics);
+        assert!(!roots_base(name).exists(), "{name}: {} was left behind", roots_base(name).display());
+    }
 }
 
 #[test]
@@ -173,10 +240,17 @@ fn write_stream_seeks_back_and_keeps_the_original_on_failure() {
 
 /// #14355: files PhotoCraft can read but never writes (notes, data, rich text, read-only image
 /// formats such as XPM or DICOM) are not "a kind PhotoCraft writes", by name or by their bytes (#9439).
+/// JPEG 2000 has a decoder in the codecs but no export entry, so it is read-only too, also when
+/// its bytes start like a JPEG. A camera raw starts like a TIFF and is refused by its name.
 #[test]
 fn write_refuses_to_replace_files_photocraft_reads_but_does_not_write() {
     let (inside, _, workspace) = roots("read-only-kinds");
-    let files: [(&str, &[u8]); 7] = [
+    let files: [(&str, &[u8]); 12] = [
+        ("scan.jp2", b"keep"),
+        ("IMG_0001.dng", b"II*\x00\x08\x00\x00\x00 keep"),
+        ("IMG_0002.NEF", b"MM\x00*\x00\x00\x00\x08 keep"),
+        ("photo.jp2", b"\xFF\xD8\xFF\xE0\x00\x02\xFF\xC0 keep"),
+        ("SCAN.JP2", b"\xFF\xD8\xFF\xE0\x00\x02\xFF\xC0 keep"),
         ("notes.md", b"# keep"),
         ("data.csv", b"a,b\n1,2\n"),
         ("letter.rtf", b"{\\rtf1 keep}"),
@@ -195,6 +269,103 @@ fn write_refuses_to_replace_files_photocraft_reads_but_does_not_write() {
         .collect();
     assert!(replaced.is_empty(), "replaced: {replaced:?}");
     assert!(temp_files(&inside).is_empty());
+}
+
+/// Export writes JPEG-LS, so a `.jls` file can be saved over, and so can a file without an
+/// extension whose frame header is JPEG-LS's, also when metadata segments put that header past
+/// the first bytes, or about 192 KiB in.
+#[test]
+fn write_replaces_jpeg_ls_files() {
+    let (inside, _, workspace) = roots("jpeg-ls");
+    let jpeg_ls_after_metadata = |segments: usize, len: u16| {
+        let mut bytes = b"\xFF\xD8".to_vec();
+        for _ in 0..segments {
+            bytes.extend_from_slice(&[0xFF, 0xE1]);
+            bytes.extend_from_slice(&len.to_be_bytes());
+            bytes.resize(bytes.len() + usize::from(len) - 2, 0);
+        }
+        bytes.extend_from_slice(b"\xFF\xF7 keep");
+        bytes
+    };
+    let (some_metadata, large_metadata) = (jpeg_ls_after_metadata(1, 1000), jpeg_ls_after_metadata(3, u16::MAX));
+    let files: [(&str, &[u8]); 4] = [("scan.jls", b"keep"), ("LOG", b"\xFF\xD8\xFF\xF7 keep"), ("SCAN", &some_metadata), ("SCAN2", &large_metadata)];
+    for (name, bytes) in files {
+        std::fs::write(inside.join(name), bytes).unwrap();
+        workspace.write(name, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert_eq!(std::fs::read(inside.join(name)).unwrap(), b"\x89PNG\r\n\x1a\n", "{name}");
+    }
+}
+
+/// A file without an extension that starts like a JPEG and reaches a scan before any frame
+/// header, or pads a marker with a long run of fill bytes, is not judged a JPEG.
+#[test]
+fn write_refuses_to_replace_a_broken_jpeg_without_an_extension() {
+    let (inside, _, workspace) = roots("broken-jpeg");
+    let mut long_fill = b"\xFF\xD8".to_vec();
+    long_fill.resize(long_fill.len() + 1000, 0xFF);
+    long_fill.extend_from_slice(b"\xC0 keep");
+    let files: [(&str, &[u8]); 2] = [("SCAN_FIRST", b"\xFF\xD8\xFF\xDA\x00\x02\xFF\xC0 keep"), ("LONG_FILL", &long_fill)];
+    for (name, bytes) in files {
+        std::fs::write(inside.join(name), bytes).unwrap();
+        assert!(workspace.write(name, b"\x89PNG\r\n\x1a\n").is_err(), "{name}");
+        assert_eq!(std::fs::read(inside.join(name)).unwrap(), bytes, "{name}");
+    }
+}
+
+/// A JPEG saved under a name without an extension is judged by its bytes and can be saved over,
+/// also when about 192 KiB of embedded profile comes ahead of its frame header, and when stray
+/// bytes sit between its segments.
+#[test]
+fn write_replaces_a_jpeg_without_an_extension() {
+    let (inside, _, workspace) = roots("jpeg-by-bytes");
+    let image = photocraft_codecs::Image::from_u8(2, 2, photocraft_codecs::ChannelLayout::Rgb, vec![200; 12]).unwrap();
+    let jpeg = photocraft_codecs::encode(&image, photocraft_codecs::Format::Jpeg, &Default::default()).unwrap();
+    let mut large_profile = b"\xFF\xD8".to_vec();
+    for _ in 0..3 {
+        large_profile.extend_from_slice(&[0xFF, 0xE2, 0xFF, 0xFF]);
+        large_profile.resize(large_profile.len() + usize::from(u16::MAX) - 2, 0);
+    }
+    large_profile.extend_from_slice(&jpeg[2..]);
+    // Two stray bytes after the first segment that follows the start-of-image marker.
+    let first_segment_end = 4 + usize::from(u16::from_be_bytes([jpeg[4], jpeg[5]]));
+    let mut stray = jpeg[..first_segment_end].to_vec();
+    stray.extend_from_slice(b"\x00\x00");
+    stray.extend_from_slice(&jpeg[first_segment_end..]);
+    for (name, bytes) in [("PHOTO", &jpeg), ("PROFILED", &large_profile), ("STRAY", &stray)] {
+        std::fs::write(inside.join(name), bytes).unwrap();
+        workspace.write(name, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert_eq!(std::fs::read(inside.join(name)).unwrap(), b"\x89PNG\r\n\x1a\n", "{name}");
+    }
+}
+
+/// The frame marker of an extensionless JPEG is found after up to 4,096 markers, with up to 64
+/// stray and fill bytes together ahead of each; one more and the file is not judged a JPEG.
+#[test]
+fn write_judges_a_jpeg_without_an_extension_up_to_the_marker_limits() {
+    let (inside, _, workspace) = roots("jpeg-limits");
+    let with = |segments: usize, stray: usize, fill: usize| {
+        let mut bytes = b"\xFF\xD8".to_vec();
+        for _ in 0..segments {
+            bytes.extend_from_slice(b"\xFF\xE1\x00\x02");
+        }
+        bytes.resize(bytes.len() + stray, 0);
+        bytes.push(0xFF);
+        bytes.resize(bytes.len() + fill, 0xFF);
+        bytes.extend_from_slice(b"\xC0 keep");
+        bytes
+    };
+    for (name, bytes, replaced) in [
+        ("SEGMENTS", with(4096, 0, 0), true),
+        ("SEGMENTS2", with(4097, 0, 0), false),
+        ("FILL", with(0, 0, 64), true),
+        ("FILL2", with(0, 0, 65), false),
+        ("STRAY", with(1, 32, 32), true),
+        ("STRAY2", with(1, 33, 32), false),
+    ] {
+        std::fs::write(inside.join(name), &bytes).unwrap();
+        assert_eq!(workspace.write(name, b"\x89PNG\r\n\x1a\n").is_ok(), replaced, "{name}");
+        assert_eq!(std::fs::read(inside.join(name)).unwrap() != bytes, replaced, "{name}");
+    }
 }
 
 /// A writer that panics leaves the original and no temporary file behind.
@@ -699,9 +870,9 @@ fn filesystem_commands_fail_closed() {
         "layer.smartObjects.replaceContents",
         "layer.smartObjects.relinkToFile",
         "layer.smartObjects.convertToLinked",
-        "measurementLog.export",
         "layer.videoLayers.reloadFrame",
         "edit.colorSettings",
+        "edit.importProfile",
     ] {
         assert!(authorize_engine_command(id, &serde_json::json!({})).is_err());
     }
@@ -713,6 +884,20 @@ fn filesystem_commands_fail_closed() {
     }
     for id in ["layer.smartObjects.editContents", "layer.smartObjects.convertToLayers"] {
         assert!(authorize_engine_command(id, &serde_json::json!({"path": "/outside/source.psb"})).is_err(), "{id}");
+    }
+}
+
+#[test]
+fn measurement_log_export_authorization_requires_a_path_free_headless_request() {
+    const ID: &str = "measurementLog.export";
+    for params in [serde_json::Value::Null, serde_json::json!({}), serde_json::json!({"rows": []})] {
+        assert!(authorize_engine_command(ID, &params).is_ok(), "{params}");
+        assert!(authorize_desktop_engine_command(ID, &params).is_err(), "{params}");
+    }
+    for path in [serde_json::json!("measurements.csv"), serde_json::Value::Null, serde_json::json!(42)] {
+        let params = serde_json::json!({"path": path});
+        assert!(authorize_engine_command(ID, &params).is_err(), "{params}");
+        assert!(authorize_desktop_engine_command(ID, &params).is_err(), "{params}");
     }
 }
 
@@ -815,6 +1000,8 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("style.presets.exportAsl", serde_json::json!({"path": 5})),
         ("layer.layerStyle.contours.load", serde_json::json!({"path": "/outside/set.shc"})),
         ("layer.layerStyle.contours.save", serde_json::json!({"path": "/outside/set.shc"})),
+        ("curves.presets.save", serde_json::json!({"path": "/outside/Curve.pcrv", "curves": {"points": [[0, 0], [255, 255]]}})),
+        ("curves.presets.load", serde_json::json!({"path": "/outside/Curve.pcrv"})),
     ] {
         assert!(authorize_engine_command(id, &params).is_err(), "{id}: {params}");
     }
@@ -832,6 +1019,8 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("style.presets.exportAsl", serde_json::json!({"group": "Basics"})),
         ("layer.layerStyle.contours.load", serde_json::json!({"data": "QUJD"})),
         ("layer.layerStyle.contours.save", serde_json::json!({"names": ["a"]})),
+        ("curves.presets.load", serde_json::json!({"data": "QUJD"})),
+        ("curves.presets.save", serde_json::json!({"curves": {"points": [[0, 0], [255, 255]]}})),
     ] {
         assert!(authorize_engine_command(id, &params).is_ok(), "{id}: {params}");
     }
@@ -877,6 +1066,7 @@ fn registry_filesystem_path_params_are_classified() {
         "path": "/outside/photocraft-probe",
         "file": "/outside/photocraft-probe.icc",
         "mapPath": "/outside/photocraft-probe.png",
+        "profilePath": "/outside/photocraft-probe.lcp",
         "profile": "/outside/photocraft-probe.icc",
         "workingRgb": "/outside/photocraft-probe.icc",
         "workingCmyk": "/outside/photocraft-probe.icc",
@@ -1083,9 +1273,14 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
             | "select.toWorkPath"
             | "layer.vectorMask.add"
             | "layer.vectorMask.edit"
+            | "layer.vectorMask.moveTo"
             | "layer.vectorMask.info"
             | "layer.vectorMask.currentPath"
             | "paint.symmetryFromPath"
+            // "New Symmetry Path" and "Transform Path" name History steps; a path symmetry's
+            // source is a document path (#17381).
+            | "paint.setSymmetry"
+            | "paint.transformSymmetry"
             | "edit.defineCustomShape"
             // `"as":"path"` pastes the clipboard as a vector path (#10694).
             | "edit.paste"
@@ -1629,4 +1824,17 @@ fn csh_import_with_inline_data_ignores_an_unreadable_path() {
 fn only_a_person_agrees_to_a_models_terms() {
     let id = photocraft_engine::subject_model_cmds::INSTALL_CMD;
     assert!(authorize_desktop_engine_command(id, &serde_json::json!({"acceptTerms": true})).is_err());
+}
+
+// LCP profiles can be supplied as bounded inline XML in a sandbox. A file path must still
+// pass through the workspace's file capability, including a bare relative file name.
+#[test]
+fn lens_profile_file_paths_are_ambient_reads() {
+    for path in ["outside.lcp", "/outside/profile.lcp", "profile"] {
+        let params = serde_json::json!({"profilePath": path});
+        assert!(authorize_engine_command("filter.lensCorrection", &params).is_err());
+        assert!(authorize_desktop_engine_command("filter.lensCorrection", &params).is_err());
+    }
+    assert!(authorize_engine_command("filter.lensCorrection", &serde_json::json!({"profilePath": ""})).is_ok());
+    assert!(authorize_engine_command("filter.lensCorrection", &serde_json::json!({"profileXml": "<CameraProfiles/>"})).is_ok());
 }
