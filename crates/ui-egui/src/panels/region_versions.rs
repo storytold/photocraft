@@ -67,8 +67,9 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key());
     // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry), and ⇧ held
     // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar. The Selection
-    // Brush's Enter asks the bar's Opacity field to take the keyboard (#20341).
-    let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app), app.ui.focus_selection_brush_opacity);
+    // Brush's and the Brush's Enter ask the bar's Opacity field to take the keyboard (#20341, #17611).
+    let focus = (app.ui.focus_selection_brush_opacity, app.ui.focus_brush_opacity);
+    let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app), focus);
     let hidden = app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id)));
     let paths = (app.ui.pen.as_ref().map(|p| p.draft.knots.len()), hidden);
     // The bar's right end: the Search button shows whether the search is open (Escape closes it without a command), and
@@ -363,6 +364,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     );
     let editing = (text_target(app), ui.pen.as_ref().map(|p| p.draft.knots.len()), crate::canvas::tools::in_gesture(app), crop, task_bars);
     let previews = (
+        crate::transform_tool::preview_ready(app),
         adjustment_preview(app),
         crate::adjustment_bottom_row::canvas_key(app),
         crate::canvas::filter_preview::canvas_key(app),

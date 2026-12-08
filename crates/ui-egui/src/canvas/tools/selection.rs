@@ -1090,6 +1090,10 @@ mod single_line_marquee_intersect_empty_tests;
 mod selection_duplicate_history_tests;
 
 #[cfg(test)]
+#[path = "lasso_outline_drag_cursor_tests.rs"]
+mod lasso_outline_drag_cursor_tests;
+
+#[cfg(test)]
 #[path = "selection_precise_intersect_badge_tests.rs"]
 mod selection_precise_intersect_badge_tests;
 
@@ -1100,6 +1104,10 @@ mod magic_wand_cursor_tests;
 #[cfg(test)]
 #[path = "lasso_straight_segment_cursor_tests.rs"]
 mod lasso_straight_segment_cursor_tests;
+
+#[cfg(test)]
+#[path = "selection_ctrl_move_cursor_tests.rs"]
+mod selection_ctrl_move_cursor_tests;
 
 #[cfg(test)]
 mod tests {

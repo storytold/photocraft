@@ -198,7 +198,7 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
         crate::dialogs::alerts::alert(app, tl!(CONTROLS_LOCKED));
         return ControlsPress::Refused;
     }
-    match crate::transform_tool::begin(app, ctx) {
+    match crate::transform_tool::begin_from_controls(app, ctx) {
         Ok(()) => ControlsPress::Started,
         Err(e) => {
             app.ui.status = e;
