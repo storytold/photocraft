@@ -513,7 +513,11 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             .enabled_when_in("mode", ["16", "8"]),
             Param::new("radius", tl!("Radius"), ParamKind::number(Some(1.0), Some(500.0), 6.0, 1.0, 0)),
             Param::new("strength", tl!("Strength"), ParamKind::number(Some(0.1), Some(4.0), 0.53, 0.01, 2)),
-            Param::new("gamma", tl!("Gamma"), ParamKind::number(Some(0.01), Some(9.99), 1.0, 0.01, 2)),
+            // Gamma reaches 9.99 in Local Adaptation and 9 in Exposure and Gamma, where the engine clamps it: one row
+            // for each, shown for its methods, over the one `gamma` value.
+            Param::new("gamma", tl!("Gamma"), ParamKind::number(Some(0.01), Some(9.99), 1.0, 0.01, 2))
+                .visible_when_in("method", ["localAdaptation", "equalizeHistogram", "highlightCompression"]),
+            Param::new("gamma", tl!("Gamma"), ParamKind::number(Some(0.01), Some(9.0), 1.0, 0.01, 2)).visible_when("method", "exposureGamma"),
             Param::new("exposure", tl!("Exposure"), ParamKind::number(Some(-5.0), Some(5.0), 0.0, 0.1, 2)),
             Param::new("detail", tl!("Detail"), ParamKind::number(Some(-100.0), Some(300.0), 30.0, 1.0, 0)),
             Param::new("shadow", tl!("Shadow"), ParamKind::number(Some(-100.0), Some(100.0), 0.0, 1.0, 0))
