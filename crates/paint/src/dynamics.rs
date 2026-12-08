@@ -89,10 +89,21 @@ pub(crate) fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
         },
         tilt_x: a.tilt_x + (b.tilt_x - a.tilt_x) * ff,
         tilt_y: a.tilt_y + (b.tilt_y - a.tilt_y) * ff,
-        rotation: a.rotation + (b.rotation - a.rotation) * ff,
+        rotation: turn_toward(a.rotation, b.rotation, ff),
         wheel: a.wheel + (b.wheel - a.wheel) * ff,
         time: a.time + (b.time - a.time) * f,
     }
+}
+
+/// Barrel rotation `from` turned toward `to` by the fraction `f`: linearly when they are at most half a
+/// turn apart, else the shorter way round, in `0..360` (359.6° to 0.4° passes 0°, not 180°).
+#[inline]
+pub(crate) fn turn_toward(from: f32, to: f32, f: f32) -> f32 {
+    if (to - from).abs() <= 180.0 {
+        return from + (to - from) * f;
+    }
+    let d = (to - from + 540.0).rem_euclid(360.0) - 180.0;
+    (from + d * f).rem_euclid(360.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -1048,10 +1059,12 @@ impl DabGenerator {
         self
     }
 
-    /// Does the stroke change with time while the pointer is held still (airbrush Build-up, or
-    /// smoothing still catching up)? The canvas then keeps feeding it the held point.
+    /// Does the stroke change with time while the pointer is held still (airbrush Build-up,
+    /// smoothing still catching up, or Smooth Curves holding back the segment to the last point)?
+    /// The canvas then keeps feeding it the held point; a repeat of it lets the curve draw that
+    /// segment.
     pub fn wants_time(&self) -> bool {
-        self.walker.interval.is_some() || self.smoother.lagging()
+        self.walker.interval.is_some() || self.smoother.lagging() || self.curve.as_ref().is_some_and(crate::stroke_curve::CurveFit::pending)
     }
 
     /// See [`Smoother::string`].

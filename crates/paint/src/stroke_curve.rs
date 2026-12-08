@@ -46,12 +46,6 @@ fn extrapolate(a: &StrokePoint, b: &StrokePoint, c: &StrokePoint) -> StrokePoint
     StrokePoint { x: 3.0 * a.x - 3.0 * b.x + c.x, y: 3.0 * a.y - 3.0 * b.y + c.y, ..*a }
 }
 
-/// `from` turned toward `to` by the fraction `f`, the shorter way round, in `0..360`.
-fn turn_toward(from: f32, to: f32, f: f32) -> f32 {
-    let d = (to - from + 540.0).rem_euclid(360.0) - 180.0;
-    (from + d * f).rem_euclid(360.0)
-}
-
 /// Knot step of the centripetal parametrisation (√distance), never 0.
 fn knot(a: &StrokePoint, b: &StrokePoint) -> f64 {
     (a.x - b.x).hypot(a.y - b.y).sqrt().max(1e-6)
@@ -74,7 +68,6 @@ fn segment(p0: &StrokePoint, p1: &StrokePoint, p2: &StrokePoint, p3: &StrokePoin
         let u = i as f64 / n as f64;
         let mut q = if i == n { *p2 } else { lerp_pt(p1, p2, u) };
         if i < n {
-            q.rotation = turn_toward(p1.rotation, p2.rotation, u as f32);
             // Barry–Goldman pyramid.
             let t = t1 + (t2 - t1) * u;
             let a1 = mix(q0, q1, t0, t1, t);
@@ -128,6 +121,11 @@ impl CurveFit {
         }
     }
 
+    /// Is a segment waiting for the point after it? A held pen's repeat of its last point draws it.
+    pub fn pending(&self) -> bool {
+        self.hist.len() >= 2
+    }
+
     /// End of stroke (or a rest): draw the last waiting segment.
     pub fn finish(&mut self, out: &mut Vec<StrokePoint>) {
         let n = self.hist.len();
@@ -163,10 +161,12 @@ mod tests {
 
     /// Points on a circle of radius `r`, `n` of them over a quarter turn.
     fn arc(r: f64, n: usize) -> Vec<StrokePoint> {
-        (0..=n).map(|i| {
-            let a = std::f64::consts::FRAC_PI_2 * i as f64 / n as f64;
-            pt(r * a.cos(), r * a.sin())
-        }).collect()
+        (0..=n)
+            .map(|i| {
+                let a = std::f64::consts::FRAC_PI_2 * i as f64 / n as f64;
+                pt(r * a.cos(), r * a.sin())
+            })
+            .collect()
     }
 
     #[test]
@@ -236,5 +236,29 @@ mod tests {
         assert_eq!(fit_points(&[pt(3.0, 4.0)]).len(), 1);
         assert!(fit_points(&[]).is_empty());
         assert_eq!(fit_points(&[pt(f64::NAN, 0.0), pt(1.0, 1.0)]).len(), 1);
+    }
+
+    #[test]
+    fn the_dab_walker_turns_barrel_rotation_the_shorter_way_round_too() {
+        let (mut a, mut b) = (pt(0.0, 0.0), pt(40.0, 0.0));
+        (a.rotation, b.rotation) = (359.6, 0.4);
+        let between: Vec<f32> = (1..10).map(|i| crate::dynamics::lerp_pt(&a, &b, f64::from(i) / 10.0).rotation).collect();
+        assert!(between.iter().all(|r| *r >= 359.6 || *r <= 0.4), "{between:?}");
+    }
+
+    #[test]
+    fn a_held_pen_asks_for_time_until_the_curve_reaches_it() {
+        let brush = crate::BrushSettings { smooth_curves: true, ..crate::BrushSettings::default() };
+        let mut generator = crate::dynamics::DabGenerator::new(&brush, 1.0);
+        let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+        let to = pt(60.0, 0.0);
+        generator.push(&[pt(0.0, 0.0), to], &mut dabs, &mut dual);
+        let reached = |dabs: &[crate::Dab]| dabs.iter().map(|d| d.center.x).fold(f64::NEG_INFINITY, f64::max);
+        assert!(reached(&dabs) < to.x / 2.0, "the segment to the held point waits for the next point: {}", reached(&dabs));
+        assert!(generator.wants_time(), "so a held pen asks for a repeat of its point");
+        // The canvas's repeat of the held point.
+        generator.push(&[StrokePoint { time: 16.0, ..to }], &mut dabs, &mut dual);
+        assert!(reached(&dabs) > to.x / 2.0, "the repeat draws the segment: {}", reached(&dabs));
+        assert!(!generator.wants_time(), "and nothing waits any more");
     }
 }
