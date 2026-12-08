@@ -1586,12 +1586,19 @@ fn mismatch(image: &str, e: &PreviewError) -> Option<String> {
     off.then(|| format!("{e:?}"))
 }
 
+/// Whether the dialog of `command` shows a live preview at its values `params` ([`previews`] and
+/// not [`draws_new_clouds`]).
+fn previews_at(command: &str, params: &Value) -> bool {
+    previews(command) && !draws_new_clouds(command, || params.clone())
+}
+
 /// #2063, every previewed command: the live preview at the factor [`preview_factor`] picks
 /// for a 1/4 proxy shows what OK applies: the same features at the same size, on smooth,
 /// sharp and noisy images, at the defaults and at small and large pixel sizes.
 #[test]
 fn every_preview_shows_what_ok_applies() {
-    let cases: Vec<_> = previewed_cases().into_iter().filter(|(id, _, p)| preview_factor(id, p, 4) > 1 && !APPROXIMATE_AT_PROXY.contains(id)).collect();
+    let cases: Vec<_> =
+        previewed_cases().into_iter().filter(|(id, _, p)| previews_at(id, p) && preview_factor(id, p, 4) > 1 && !APPROXIMATE_AT_PROXY.contains(id)).collect();
     // One thread per test image: about 270 filter runs at 256 x 256.
     let bad: Vec<String> = std::thread::scope(|scope| {
         let runs: Vec<_> = test_images(256)
@@ -1613,6 +1620,37 @@ fn every_preview_shows_what_ok_applies() {
         runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
     });
     assert!(bad.is_empty(), "previews that differ from the result:\n{}", bad.join("\n"));
+}
+
+/// #11338: Clouds and Difference Clouds with seed 0 draw new clouds on every run, so their dialog
+/// shows no preview while the seed is 0 (it could not show the clouds OK draws), and OK keeps seed
+/// 0 so Last Filter and a recorded step draw new clouds again. A chosen seed previews as before.
+#[test]
+fn clouds_dialog_previews_only_a_chosen_seed() {
+    let previewing = |app: &PhotocraftApp, id: DialogId| app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog").is_previewing();
+    for command in ["filter.render.clouds", "filter.render.differenceClouds"] {
+        let mut app = new_app();
+        app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+        let id = open(&mut app, command).unwrap();
+        passes(&mut app, 2);
+        assert_eq!(field_json(&app, id, "seed").as_f64(), Some(0.0), "{command}");
+        assert!(!previewing(&app, id), "{command}: seed 0 shows no preview");
+        set(&mut app, id, "seed", json!(7));
+        passes(&mut app, 2);
+        assert!(previewing(&app, id), "{command}: a chosen seed previews");
+        set(&mut app, id, "seed", json!(0));
+        passes(&mut app, 2);
+        assert!(!previewing(&app, id), "{command}: back to seed 0");
+        assert!(ok(&mut app, id), "{command}");
+        let (ran, p) = app.session.journal.last().cloned().unwrap();
+        assert_eq!((ran.as_str(), p["seed"].as_f64()), (command, Some(0.0)), "{command}: OK keeps seed 0");
+    }
+    // Other seeded filters treat seed 0 as a seed and keep their preview.
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let id = open(&mut app, "filter.render.fibers").unwrap();
+    passes(&mut app, 2);
+    assert!(previewing(&app, id), "Fibers previews at seed 0");
 }
 
 /// The table behind [`every_preview_shows_what_ok_applies`]: every previewed command at a

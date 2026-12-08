@@ -225,6 +225,13 @@ pub(crate) fn previews(command: &str) -> bool {
     command.starts_with("filter.") || PREVIEWED.contains(&command)
 }
 
+/// Clouds and Difference Clouds with seed 0 (or none) in their values `params`: they draw new clouds
+/// on every run (#11338), so no preview could show what OK draws. Their dialog shows none until a
+/// seed is chosen, as option (a) in the issue thread settled.
+fn draws_new_clouds(command: &str, params: impl FnOnce() -> Value) -> bool {
+    matches!(command, "filter.render.clouds" | "filter.render.differenceClouds") && params().get("seed").and_then(Value::as_f64).is_none_or(|seed| seed == 0.0)
+}
+
 /// Whether the open Convert to Profile dialog currently asks to preview the active document.
 /// Read the live checkbox, since a worker result may arrive late or remain while OK commits.
 pub(crate) fn convert_profile_previewing(app: &PhotocraftApp) -> bool {
@@ -717,11 +724,12 @@ fn builder(
             listed.1.clone()
         };
         let params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
+        let previewing = preview && !draws_new_clouds(&key, || command_params(&key, fields));
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
             .reset_to(reset.clone())
             .layout(layout_of(&key))
-            .previews(preview)
+            .previews(previewing)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
             .alert_title(tl!("PhotoCraft"));
