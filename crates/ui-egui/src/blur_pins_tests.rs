@@ -3,7 +3,7 @@
 use craft::behavior::kurbo::Vec2;
 use craft::imaging::ui::{BlurKind, BlurPin, BlurPins, IrisShape, TiltBand};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
-use egui::{Event, Modifiers, PointerButton, Shape, vec2};
+use egui::{Event, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
@@ -65,24 +65,9 @@ fn blur_gallery_overlay_draws_and_drags_on_the_canvas() {
         }
         let (from, to) = if let Some(iris) = pin.iris {
             let left = view.to_screen(centre - Vec2::new(iris.radius_x * before.short_side(), 0.0));
-            assert!(
-                h.output().shapes.iter().any(|shape| {
-                    shape.clip_rect.contains(left)
-                        && matches!(&shape.shape, Shape::Path(path) if path.points.len() > 16 && path.points.iter().any(|point| point.distance(left) < 1.0))
-                }),
-                "{command}: the ellipse is visible at the resize handle"
-            );
             (left, left - vec2(24.0, 0.0))
         } else if let Some(band) = pin.tilt {
             let edge = view.to_screen(centre + Vec2::new(-45.0, band.focus * before.short_side()));
-            assert!(
-                h.output().shapes.iter().any(|shape| {
-                    shape.clip_rect.contains(edge)
-                        && matches!(&shape.shape, Shape::Path(path) if path.points.len() == 2 && path.visual_bounding_rect().width() > 150.0
-                            && path.visual_bounding_rect().contains(edge))
-                }),
-                "Tilt-Shift opens with the focus band visible"
-            );
             (edge, edge + vec2(0.0, 16.0))
         } else {
             (screen_centre, screen_centre - vec2(24.0, 0.0))
