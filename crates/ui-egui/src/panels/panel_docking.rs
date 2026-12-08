@@ -397,7 +397,19 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         if panels_hidden {
             area = area.hide(if hide_toolbar { HidePanels::All } else { HidePanels::Except(&keeps_toolbar) });
         }
-        area.flyout(Bind::given(flyout)).show(ui)
+        // Hiding the toolbar with its side's panels leaves that side's edge reveal strip free, as the shell does for the
+        // sides it hides itself: the canvas then takes the same room as after Tab.
+        if hide_toolbar {
+            let mut room = ui.max_rect();
+            if crate::direction::is_rtl() {
+                room.max.x -= craft::ui::shell::EDGE_REVEAL_STRIP;
+            } else {
+                room.min.x += craft::ui::shell::EDGE_REVEAL_STRIP;
+            }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| area.flyout(Bind::given(flyout)).show(ui)).inner
+        } else {
+            area.flyout(Bind::given(flyout)).show(ui)
+        }
     };
     #[cfg(test)]
     probe::record_windows(&ctx, app.ui.docking.layout(), &output.windows);
