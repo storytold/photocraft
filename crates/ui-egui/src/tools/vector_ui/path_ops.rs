@@ -745,8 +745,9 @@ pub(crate) enum PathSelectionEvent {
     /// A press at the document point, with Shift held.
     Press { at: [f64; 2], shift: bool },
     /// The release: the drag from `start` to `end`, pulled `snap` further by View › Snap To, with the
-    /// press-time owner `drain` set (none when no owner was set).
-    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], owner: Option<super::VectorOwner> },
+    /// press-time owner `drain` set (none when no owner was set). `duplicate` for a press with ⌥
+    /// alone ([`duplicates`]).
+    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], owner: Option<super::VectorOwner>, duplicate: bool },
 }
 
 /// A Path Selection drag in progress.
@@ -881,7 +882,7 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
         let Some(d) = self.tool.drag.take() else { return };
         let end = doc_point(pointer, cx).unwrap_or(d.last);
         let snap = self.snap_at(&d, end, cx);
-        self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, snap, owner: d.owner });
+        self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, snap, owner: d.owner, duplicate: duplicates(d.mods) });
     }
 
     fn cancel(&mut self, _reason: craft::behavior::CancelReason, _cx: &mut craft::ui::canvas::ToolContext<'_>) {
@@ -943,6 +944,11 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
         return None;
     }
     let [dx, dy] = snapped_offset(d.start, d.last, d.snap).filter(|o| o.iter().all(|v| v.is_finite()))?;
+    if duplicates(d.mods)
+        && let Some((r, path)) = crate::path_components::duplicated_selected(app, [dx, dy])
+    {
+        return Some((preview_kind(app, doc, r, &path)?, path));
+    }
     if let Some((r, path)) = crate::path_components::moved_selected(app, [dx, dy]) {
         return Some((preview_kind(app, doc, r, &path)?, path));
     }
@@ -975,11 +981,19 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
 }
 
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
-    path_selection_finish_snapped(app, start, end, [0.0; 2]);
+    path_selection_finish_snapped(app, start, end, [0.0; 2], false);
 }
 
-/// [`path_selection_finish`] for a drag View › Snap To pulled `snap` further than the pointer went (#19817).
-pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], snap: [f64; 2]) {
+/// Whether a Path Selection drag pressed with `mods` duplicates what it drags (#13280): ⌥ alone.
+/// ⌥ with ⇧, ⌘ or Ctrl was not measured and moves as before.
+pub(super) fn duplicates(mods: craft::keymap::Mods) -> bool {
+    mods.alt && !mods.shift && !mods.cmd && !mods.ctrl
+}
+
+/// [`path_selection_finish`] for a drag View › Snap To pulled `snap` further than the pointer went (#19817). With
+/// `duplicate` (an ⌥-drag), copies of the selected components move instead, or of the component under `start` when
+/// none is selected (#13280).
+pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], snap: [f64; 2], duplicate: bool) {
     let tol = 6.0 / f64::from(app.point_zoom().max(0.01));
     let Some([dx, dy]) = snapped_offset(start, end, snap) else {
         let Some(st) = app.session.active() else { return };
@@ -997,6 +1011,19 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
     // A snap that pulls the path back to where it started moves nothing, so it leaves no History step.
     if snap != [0.0; 2] && dx == 0.0 && dy == 0.0 {
         return;
+    }
+    if duplicate {
+        // A press that selected the shape layer above has not picked its component yet.
+        if crate::path_components::selected(app).is_none() {
+            crate::path_components::press(app, start, false);
+        }
+        if let Some(r) = crate::path_components::duplicate_selected(app, [dx, dy]) {
+            if let Err(e) = r {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+            return;
+        }
     }
     // Selected components move on their own (`path_components`); with none, the whole path.
     if let Some(r) = crate::path_components::move_selected(app, [dx, dy]) {

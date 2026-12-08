@@ -127,7 +127,8 @@ pub fn move_anchors(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 2]) -> Res
 /// keeps its source's operation, as measured in the reference (#13211: a copy of the first
 /// subpath, stored Exclude, stays Exclude). A copy of a joined subpath takes its component's
 /// stored operation instead, so it stands on its own rather than joining whichever component is
-/// last. Returns the copies' anchors.
+/// last. When the subpath before a joined one is copied too, the copies stay joined, so a whole
+/// component is copied as one (#13280). Returns the copies' anchors.
 pub fn duplicate_subpaths(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 2]) -> Result<Vec<[usize; 2]>, String> {
     let mut subs = Vec::with_capacity(anchors.len());
     for &[s, k] in anchors {
@@ -137,9 +138,12 @@ pub fn duplicate_subpaths(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 2]) 
     subs.sort_unstable();
     subs.dedup();
     let mut copies = Vec::new();
+    let mut copied: Option<usize> = None;
     for s in subs {
         let Some(mut sp) = path.subpaths.get(s).cloned() else { continue };
-        if sp.op == PathOp::Join {
+        let joins_previous_copy = copied.is_some_and(|c| c.checked_add(1) == Some(s));
+        copied = Some(s);
+        if sp.op == PathOp::Join && !joins_previous_copy {
             // The operation stored on the component's first subpath (`Path::components`).
             sp.op = path.subpaths.get(..s).unwrap_or_default().iter().rev().map(|h| h.op).find(|&op| op != PathOp::Join).unwrap_or(PathOp::Combine);
         }

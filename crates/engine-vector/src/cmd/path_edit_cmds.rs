@@ -127,27 +127,31 @@ fn move_anchors(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(bad(CMD, "`duplicate` must be true or false")),
     };
-    let sub = anchors.first().map(|a| a[0]).ok_or_else(|| bad(CMD, "`anchors` must list [subpath, knot] pairs"))?;
-    if duplicate && anchors.iter().any(|a| a[0] != sub) {
-        return Err(bad(CMD, "`duplicate` takes all the anchors of one subpath"));
-    }
     if duplicate && p.get("curvature").and_then(Value::as_bool).unwrap_or(false) {
         return Err(bad(CMD, "`duplicate` and `curvature` can't be combined"));
     }
-    let label = step_name(CMD, p, if duplicate { "Drag Path" } else { "Drag Anchor Points" }, &["Drag Path", "Drag Anchor Point", "Nudge Path"])?;
+    let label =
+        step_name(CMD, p, if duplicate { "Drag Path" } else { "Drag Anchor Points" }, &["Drag Path", "Drag Anchor Point", "Nudge Path", "Duplicate Paths"])?;
     let curvature = p.get("curvature").and_then(Value::as_bool).unwrap_or(false);
     edit_path(s, CMD, p, label, |path| {
         if duplicate {
-            // Direct Selection's and Add Anchor Point's ⌥-drag (#13211, #12709): the copy goes
-            // last and moves; the source stays. The copy keeps the source's operation, but a copy
-            // of a joined subpath takes its component's (`edit::duplicate_subpaths`), so it stands
-            // alone instead of joining whichever component is last.
-            let count = path.subpaths.get(sub).ok_or_else(|| format!("no subpath {sub} (the path has {})", path.subpaths.len()))?.knots.len();
-            let mut knots: Vec<usize> = anchors.iter().map(|a| a[1]).collect();
-            knots.sort_unstable();
-            knots.dedup();
-            if !knots.iter().copied().eq(0..count) {
-                return Err("`duplicate` takes all the anchors of one subpath".into());
+            // Direct Selection's and Add Anchor Point's ⌥-drag (#13211, #12709) and Path
+            // Selection's on the selected components (#13280): the copies go last and move; the
+            // sources stay. A copy keeps its source's operation, but a copy of a joined subpath
+            // whose component head is not copied too takes its component's
+            // (`edit::duplicate_subpaths`), so it stands alone instead of joining whichever
+            // component is last.
+            let mut subs: Vec<usize> = anchors.iter().map(|a| a[0]).collect();
+            subs.sort_unstable();
+            subs.dedup();
+            for sub in subs {
+                let count = path.subpaths.get(sub).ok_or_else(|| format!("no subpath {sub} (the path has {})", path.subpaths.len()))?.knots.len();
+                let mut knots: Vec<usize> = anchors.iter().filter(|a| a[0] == sub).map(|a| a[1]).collect();
+                knots.sort_unstable();
+                knots.dedup();
+                if !knots.iter().copied().eq(0..count) {
+                    return Err("`duplicate` takes every anchor of each subpath it copies".into());
+                }
             }
             return edit::duplicate_subpaths(path, &anchors, d).map(|_| ());
         }
@@ -361,7 +365,7 @@ pub fn specs() -> Vec<CommandSpec> {
         journal: true,
     };
     vec![
-        spec("path.moveAnchors", "Drag Anchor Points", r#""anchors":[[subpath,knot],…],"move":[dx,dy],"curvature":bool=false (anchors move with their handles; Direct Selection drag. curvature = the Curvature Pen's drag: every smooth knot of the touched subpaths gets its handles recomputed so the curve flows through the anchors),"duplicate":bool=false (anchors = all of one subpath's; that subpath is copied, with its operation (a joined subpath's copy takes its component's), as the path's last subpath, and the copy's anchors move instead; the source stays; Direct Selection's ⌥-drag on a segment, Add Anchor Point's ⌥-drag; not with curvature),"stepName":"Drag Path"|"Drag Anchor Point"|"Nudge Path"? (History step name; the Convert Point tool sends "Drag Path" when it drags a whole path, Direct Selection "Drag Anchor Point" when it drags one anchor and "Nudge Path" for its arrow-key nudges, Add Anchor Point "Drag Path" when it duplicates a subpath; default "Drag Anchor Points", "Drag Path" with duplicate; any other value is refused)"#.into(), move_anchors),
+        spec("path.moveAnchors", "Drag Anchor Points", r#""anchors":[[subpath,knot],…],"move":[dx,dy],"curvature":bool=false (anchors move with their handles; Direct Selection drag. curvature = the Curvature Pen's drag: every smooth knot of the touched subpaths gets its handles recomputed so the curve flows through the anchors),"duplicate":bool=false (anchors = every anchor of each subpath to copy; those subpaths are copied, in order, with their operations (a joined subpath's copy takes its component's unless the subpath before it is copied too), as the path's last subpaths, and the copies' anchors move instead; the sources stay; Direct Selection's ⌥-drag on a segment, Add Anchor Point's ⌥-drag, Path Selection's ⌥-drag on the selected components; not with curvature),"stepName":"Drag Path"|"Drag Anchor Point"|"Nudge Path"|"Duplicate Paths"? (History step name; the Convert Point tool sends "Drag Path" when it drags a whole path, Direct Selection "Drag Anchor Point" when it drags one anchor and "Nudge Path" for its arrow-key nudges, Add Anchor Point "Drag Path" when it duplicates a subpath, Path Selection "Duplicate Paths" when it duplicates components; default "Drag Anchor Points", "Drag Path" with duplicate; any other value is refused)"#.into(), move_anchors),
         spec(
             "path.moveHandle",
             "Drag Control Point",

@@ -251,6 +251,54 @@ pub(crate) fn move_selected(app: &mut PhotocraftApp, d: [f64; 2]) -> Option<Resu
     Some(moved)
 }
 
+/// Path Selection's ⌥-drag by `d` (#13280): copies of the selected components, moved by `d`, go
+/// last in the path they are in (a shape layer's copies stay in that layer); the sources stay and
+/// the copies become the selection. One History step, "Duplicate Paths". `None` with no component
+/// selected on the path Path Selection edits.
+pub(crate) fn duplicate_selected(app: &mut PhotocraftApp, d: [f64; 2]) -> Option<Result<(), String>> {
+    let (r, mut path, anchors) = duplicating_selected(app)?;
+    // Where the copies land: the command copies the same way.
+    let copies = photocraft_vector::edit::duplicate_subpaths(&mut path, &anchors, d);
+    let mut params = r.params(app);
+    params["anchors"] = json!(anchors);
+    params["move"] = json!(d);
+    params["duplicate"] = json!(true);
+    params["stepName"] = json!("Duplicate Paths");
+    let duplicated = run_selected_command(app, "path.moveAnchors", params);
+    if duplicated.is_ok()
+        && let Ok(copies) = copies
+    {
+        let signature = crate::direct_select::path_of(app, &r).map(|p| selection_signature(&p));
+        app.ui.direct_selection =
+            DirectSelection { target: Some(r), anchors: copies, owner: crate::direct_select::Owner::current(app), signature, ..Default::default() };
+    }
+    Some(duplicated)
+}
+
+/// The path [`duplicate_selected`] copies components of and every anchor of the selected
+/// components, ordered by subpath and knot.
+fn duplicating_selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<[usize; 2]>)> {
+    let (r, path, heads) = selected(app)?;
+    if target(app).map(|(t, _)| t) != Some(r) {
+        return None;
+    }
+    let anchors: Vec<[usize; 2]> = path
+        .components()
+        .into_iter()
+        .filter(|c| heads.contains(&c.start))
+        .flatten()
+        .flat_map(|s| (0..path.subpaths.get(s).map_or(0, |sp| sp.knots.len())).map(move |k| [s, k]))
+        .collect();
+    (!anchors.is_empty()).then_some((r, path, anchors))
+}
+
+/// The path [`duplicate_selected`] leaves after a drag by `d`, for the drag's live preview.
+pub(crate) fn duplicated_selected(app: &PhotocraftApp, d: [f64; 2]) -> Option<(PathRef, Path)> {
+    let (r, mut path, anchors) = duplicating_selected(app)?;
+    photocraft_vector::edit::duplicate_subpaths(&mut path, &anchors, d).ok()?;
+    Some((r, path))
+}
+
 /// The path [`move_selected`] moves components of, with some but not all of them selected.
 fn moving_selected(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     let (r, path, heads) = selected(app)?;
@@ -312,3 +360,7 @@ mod path_selection_enter_escape_tests;
 #[cfg(test)]
 #[path = "path_selection_delete_key_tests.rs"]
 mod path_selection_delete_key_tests;
+
+#[cfg(test)]
+#[path = "path_selection_alt_duplicate_tests.rs"]
+mod path_selection_alt_duplicate_tests;
