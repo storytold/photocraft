@@ -62,13 +62,24 @@ fn app() -> Box<PhotocraftApp> {
     app
 }
 
+/// Shows the 64 x 48 document at 100 % with its centre (32, 24) at the centre of the view, set by hand: Overscroll is
+/// on, so no clamp moves it. A drop at the centre of the canvas's content rect lands on (32, 24).
+fn known_view(app: &mut PhotocraftApp) {
+    app.session.prefs.edit(|prefs| prefs.tools.overscroll = true);
+    crate::canvas::testing::frame(app);
+    let view = &mut app.ui.views[0];
+    (view.zoom, view.center) = (1.0, [32.0, 24.0]);
+    view.clear_pending();
+    crate::canvas::testing::frame(app);
+}
+
 /// The events that use a preset: Patterns select on a click and fill on a double click or a drop; Styles apply,
 /// Shift adding the effects, and a drop styles the active layer; Gradients select, rename on a double click (#17724)
 /// and apply on a drop; Shapes pick, place and place at a drop; Tool Presets apply.
 #[test]
 fn each_panel_uses_a_preset_its_own_way() {
     let mut app = app();
-    crate::canvas::testing::frame(&mut app);
+    known_view(&mut app);
     let shift = Mods { shift: true, ..Mods::default() };
     let none = Mods::default();
     let at = pos2(10.0, 20.0);
@@ -98,7 +109,7 @@ fn each_panel_uses_a_preset_its_own_way() {
     }
     // A shape dropped on the canvas lands in a square centred on the drop, of 30 % of the shorter side.
     let drop = canvas_drop_rect(&app).center();
-    let c = crate::canvas::document_display::doc_point_at(&app, drop).expect("the drop is on the canvas");
+    let c = craft::behavior::kurbo::Point::new(32.0, 24.0);
     let side = (48.0_f64 * 0.3).max(8.0);
     let expected = json!({"preset": "Star", "fill": shape_fill(&app), "useAlignedRendering": app.ui.tool_options.align_edges, "rect": [c.x - side / 2.0, c.y - side / 2.0, side, side]});
     assert_eq!(panel_act(&app, SHAPES, &PresetEvent::drop_at(item("Star"), drop, none)), run("shape.presets.place", expected));
@@ -111,13 +122,13 @@ fn each_panel_uses_a_preset_its_own_way() {
 fn preset_drops_map_through_the_ruler_inset() {
     let mut app = app();
     app.ui.extras.rulers = true;
-    crate::canvas::testing::frame(&mut app);
+    known_view(&mut app);
     let rect = canvas_drop_rect(&app);
     let centre = rect.center();
     assert!(rect.contains(centre));
     assert!(!rect.contains(pos2(rect.left() - 4.0, centre.y)), "the ruler strip is no drop target");
     let doc = crate::canvas::document_display::doc_point_at(&app, centre).expect("the canvas centre is on the document");
-    assert!((doc.x - 32.0).abs() < 1.0 && (doc.y - 24.0).abs() < 1.0, "the canvas centre is the document centre: {doc:?}");
+    assert!((doc.x - 32.0).abs() < 1.0 && (doc.y - 24.0).abs() < 1.0, "the centre of the rect inside the rulers is the view's centre: {doc:?}");
 }
 
 /// Runs one egui pass of `ctx` with `f`.
