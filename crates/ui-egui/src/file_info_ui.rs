@@ -210,7 +210,8 @@ fn indent_xml(xml: &str) -> Option<String> {
 }
 
 /// Whether the start tag `tag` (`<name …>` or `<name …/>`) is a name followed by
-/// whitespace-separated `name = "value"` attributes in either quote, each name at most once.
+/// whitespace-separated `name = "value"` attributes in either quote, each name at most once and no
+/// value holding a `<`.
 fn start_tag_well_formed(tag: &str) -> bool {
     let Some(body) = tag.strip_prefix('<').and_then(|body| body.strip_suffix('>')) else { return false };
     let body = body.strip_suffix('/').unwrap_or(body);
@@ -239,6 +240,10 @@ fn start_tag_well_formed(tag: &str) -> bool {
         let Some(value) = trimmed[name_end..].trim_start().strip_prefix('=').map(str::trim_start) else { return false };
         let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else { return false };
         let Some(close) = value[1..].find(quote) else { return false };
+        // A literal `<` is not allowed in an attribute value (a quoted `>` is).
+        if value[1..1 + close].contains('<') {
+            return false;
+        }
         rest = &value[1 + close + 1..];
     }
 }

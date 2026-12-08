@@ -148,6 +148,7 @@ fn a_malformed_packet_is_shown_as_it_is() {
         "<a b=\"1\"c=\"2\"/>",
         r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><a k="1" k="2"/></x:xmpmeta>"#,
         "<a k='1' j=\"2\" k = \"3\"></a>",
+        "<a><b k=\"<\"/></a>",
         "text outside <a/>",
         "<a b=\"unterminated",
         "<!-- open",
