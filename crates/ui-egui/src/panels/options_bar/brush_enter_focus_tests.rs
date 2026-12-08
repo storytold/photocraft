@@ -1,8 +1,8 @@
 //! #17611: with the Brush, Enter on the canvas puts the keyboard in the options bar's Opacity field
 //! with its whole text selected, as in the reference application: typing 37 and Enter then sets
-//! 37 %, a second Enter leaves the value unchanged, Tab goes on to Flow, a selection stays, and an
-//! Enter pressed during a stroke changes nothing. No history state is added. That Enter in the
-//! field also gives the keyboard back is #16808's, for every options bar field.
+//! 37 % and the keyboard leaves the field, a second Enter leaves the field with the value
+//! unchanged, Tab goes on to Flow, a selection stays, and an Enter pressed during a stroke changes
+//! nothing. No history state is added.
 
 use egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::Harness;
@@ -67,6 +67,7 @@ fn enter_puts_the_keyboard_in_opacity_and_typing_replaces_its_value() {
     h.run_steps(1);
     press_key(&mut h, Key::Enter);
     assert!((opacity(&h) - 0.37).abs() < 1e-4, "Opacity took the typed value: {}", opacity(&h));
+    assert_ne!(focused(&h).as_deref(), Some("Opacity"), "Enter gives the keyboard back");
     let st = h.state();
     assert_eq!(st.ui.tool, Tool::Brush);
     assert!(st.session.active().unwrap().doc.selection.is_some(), "the selection stays");
@@ -80,6 +81,7 @@ fn enter_twice_changes_nothing() {
     press_key(&mut h, Key::Enter);
     assert_eq!(focused(&h).as_deref(), Some("Opacity"));
     press_key(&mut h, Key::Enter);
+    assert_ne!(focused(&h).as_deref(), Some("Opacity"), "the second Enter leaves the field");
     assert_eq!(steps(&h), before, "no history state");
     assert!((opacity(&h) - 1.0).abs() < 1e-4, "Opacity is unchanged: {}", opacity(&h));
 }

@@ -50,6 +50,18 @@ impl PaintMode {
 /// The Brush's Opacity field, which Enter on the canvas puts the keyboard in (#17611).
 const BRUSH_OPACITY: DocKey = DocKey::new("photocraft.brush-opacity");
 
+/// Where the bar keeps the egui widget of the Brush's Opacity text once the Brush's Enter has put the
+/// keyboard there (#17611).
+fn brush_opacity_widget() -> egui::Id {
+    egui::Id::new("photocraft.brush-opacity-widget")
+}
+
+/// Whether Enter without a modifier went down in this pass, whether or not a field took it.
+fn plain_enter_pressed(ui: &egui::Ui) -> bool {
+    let enter = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if modifiers.is_none());
+    ui.input(|input| input.events.iter().any(enter) || input.raw.events.iter().any(enter))
+}
+
 /// The framework's tool for `tool`; `None` for a tool without a paint bar.
 fn paint_tool(tool: Tool) -> Option<PaintTool> {
     Some(match tool {
@@ -392,10 +404,21 @@ fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
     if let Some(eraser) = props.eraser.as_mut() {
         bar = bar.eraser_mode(eraser);
     }
+    // A plain Enter in the Opacity field the Brush's Enter put the keyboard in commits the value and
+    // gives the keyboard back (#17611). Read before the bar runs, while the field still holds the focus.
+    let opacity_widget = ui.data(|data| data.get_temp::<egui::Id>(brush_opacity_widget()));
+    let leave_opacity = opacity_widget.filter(|id| brush && ui.memory(|memory| memory.has_focus(*id)) && plain_enter_pressed(ui));
     let out = bar.show(ui);
     // A measuring run moves no focus: the request is made again until a run takes it.
     if brush && props.focus_opacity && focus::request(ui.ctx(), FocusTarget::Doc(BRUSH_OPACITY)) {
+        // The request moved egui's focus in this pass: the widget holding it is Opacity's text.
+        if let Some(widget) = ui.memory(|memory| memory.focused()) {
+            ui.data_mut(|data| data.insert_temp(brush_opacity_widget(), widget));
+        }
         props.out.send(PaintEvent::OpacityFocused);
+    }
+    if let Some(widget) = leave_opacity {
+        ui.memory_mut(|memory| memory.surrender_focus(widget));
     }
     if let (Some(_), Some(mode)) = (out.eraser_mode, props.eraser) {
         props.out.send(PaintEvent::EraserMode(mode));
