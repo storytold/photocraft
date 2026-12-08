@@ -143,7 +143,7 @@ impl PrefixCache {
         }
         // Keeping every non-layer field makes any other change to the document clear the cache.
         let mut context = doc.clone();
-        let layers = std::mem::take(&mut context.layers);
+        let layers: Vec<Layer> = std::mem::take(&mut context.layers).into_iter().collect();
         let same = inner.context.as_ref() == Some(&context);
         // The lowest root layer changed since the last render (a layer added or removed changes
         // the stack from where the counts part).

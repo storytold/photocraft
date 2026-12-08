@@ -1,6 +1,6 @@
 use super::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, craft::ui::contract::MemoProps, craft::ui::contract::PlainData)]
 pub enum Tool {
     Move,
     Artboard,
@@ -11,6 +11,8 @@ pub enum Tool {
     SingleRowMarquee,
     /// Selects one pixel column down the whole canvas at the clicked x.
     SingleColumnMarquee,
+    /// Paints the selection with a round brush (#20339), the first tool of the lasso slot.
+    SelectionBrush,
     Lasso,
     PolygonLasso,
     MagneticLasso,
@@ -52,6 +54,8 @@ pub enum Tool {
     Blur,
     Sharpen,
     Smudge,
+    /// Paints an adjustment layer's mask, making the layer on the first stroke (#12519).
+    AdjustmentBrush,
     Dodge,
     Burn,
     Sponge,
@@ -71,21 +75,117 @@ pub enum Tool {
     EllipseShape,
     Triangle,
     Polygon,
+    /// The shape flyout's Star Tool (#11377): a live polygon shape with a star ratio.
+    Star,
     Line,
     CustomShape,
     Slice,
     SliceSelect,
     Frame,
+    /// The toolbar's "•••" button made current by a plain click while Extra Tools is empty (#17833): a tool that does
+    /// nothing on the canvas and has no options or letter. It is not in [`Tool::ALL`], so no toolbar slot, Edit Toolbar
+    /// list or shortcut page shows it.
+    EditToolbar,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 68] = [
+    /// Stable identifier used by tool-selection commands.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Move => "move",
+            Self::Artboard => "artboard",
+            Self::RectMarquee => "rectMarquee",
+            Self::EllipseMarquee => "ellipseMarquee",
+            Self::SingleRowMarquee => "singleRowMarquee",
+            Self::SingleColumnMarquee => "singleColumnMarquee",
+            Self::SelectionBrush => "selectionBrush",
+            Self::Lasso => "lasso",
+            Self::PolygonLasso => "polygonLasso",
+            Self::MagneticLasso => "magneticLasso",
+            Self::MagicWand => "magicWand",
+            Self::Crop => "crop",
+            Self::PerspectiveCrop => "perspectiveCrop",
+            Self::Eyedropper => "eyedropper",
+            Self::ColorSampler => "colorSampler",
+            Self::Ruler => "ruler",
+            Self::Note => "note",
+            Self::Count => "count",
+            Self::Brush => "brush",
+            Self::Pencil => "pencil",
+            Self::MixerBrush => "mixerBrush",
+            Self::ColorReplacement => "colorReplacement",
+            Self::Eraser => "eraser",
+            Self::BackgroundEraser => "backgroundEraser",
+            Self::MagicEraser => "magicEraser",
+            Self::Gradient => "gradient",
+            Self::PaintBucket => "paintBucket",
+            Self::Type => "type",
+            Self::VerticalType => "verticalType",
+            Self::HorizontalTypeMask => "horizontalTypeMask",
+            Self::VerticalTypeMask => "verticalTypeMask",
+            Self::Hand => "hand",
+            Self::RotateView => "rotateView",
+            Self::Zoom => "zoom",
+            Self::Remove => "remove",
+            Self::SpotHealing => "spotHealing",
+            Self::Healing => "healing",
+            Self::Patch => "patch",
+            Self::ContentAwareMove => "contentAwareMove",
+            Self::RedEye => "redEye",
+            Self::CloneStamp => "cloneStamp",
+            Self::PatternStamp => "patternStamp",
+            Self::HistoryBrush => "historyBrush",
+            Self::ArtHistoryBrush => "artHistoryBrush",
+            Self::Blur => "blur",
+            Self::Sharpen => "sharpen",
+            Self::Smudge => "smudge",
+            Self::AdjustmentBrush => "adjustmentBrush",
+            Self::Dodge => "dodge",
+            Self::Burn => "burn",
+            Self::Sponge => "sponge",
+            Self::QuickSelection => "quickSelection",
+            Self::ObjectSelection => "objectSelection",
+            Self::Pen => "pen",
+            Self::FreeformPen => "freeformPen",
+            Self::CurvaturePen => "curvaturePen",
+            Self::AddAnchorPoint => "addAnchorPoint",
+            Self::DeleteAnchorPoint => "deleteAnchorPoint",
+            Self::ConvertPoint => "convertPoint",
+            Self::PathSelection => "pathSelection",
+            Self::DirectSelection => "directSelection",
+            Self::Rectangle => "rectangle",
+            Self::EllipseShape => "ellipseShape",
+            Self::Triangle => "triangle",
+            Self::Polygon => "polygon",
+            Self::Star => "star",
+            Self::Line => "line",
+            Self::CustomShape => "customShape",
+            Self::Slice => "slice",
+            Self::SliceSelect => "sliceSelect",
+            Self::Frame => "frame",
+            Self::EditToolbar => "editToolbar",
+        }
+    }
+
+    /// Resolve an exact tool identifier, the Edit Toolbar pseudo-tool's too.
+    pub fn from_id(id: &str) -> Option<Self> {
+        if id == Self::EditToolbar.id() {
+            return Some(Self::EditToolbar);
+        }
+        static IDS: std::sync::OnceLock<std::collections::HashMap<&'static str, Tool>> = std::sync::OnceLock::new();
+        IDS.get_or_init(|| Self::ALL.into_iter().filter(|tool| Self::from_name(tool.id()) == Some(*tool)).map(|tool| (tool.id(), tool)).collect())
+            .get(id)
+            .copied()
+    }
+
+    pub const ALL: [Tool; 71] = [
         Tool::Move,
         Tool::Artboard,
         Tool::RectMarquee,
         Tool::EllipseMarquee,
         Tool::SingleRowMarquee,
         Tool::SingleColumnMarquee,
+        Tool::SelectionBrush,
         Tool::Lasso,
         Tool::PolygonLasso,
         Tool::MagneticLasso,
@@ -99,8 +199,8 @@ impl Tool {
         Tool::Count,
         Tool::Brush,
         Tool::Pencil,
-        Tool::MixerBrush,
         Tool::ColorReplacement,
+        Tool::MixerBrush,
         Tool::Eraser,
         Tool::BackgroundEraser,
         Tool::MagicEraser,
@@ -113,8 +213,8 @@ impl Tool {
         Tool::Hand,
         Tool::RotateView,
         Tool::Zoom,
-        Tool::Remove,
         Tool::SpotHealing,
+        Tool::Remove,
         Tool::Healing,
         Tool::Patch,
         Tool::ContentAwareMove,
@@ -126,6 +226,7 @@ impl Tool {
         Tool::Blur,
         Tool::Sharpen,
         Tool::Smudge,
+        Tool::AdjustmentBrush,
         Tool::Dodge,
         Tool::Burn,
         Tool::Sponge,
@@ -143,6 +244,7 @@ impl Tool {
         Tool::EllipseShape,
         Tool::Triangle,
         Tool::Polygon,
+        Tool::Star,
         Tool::Line,
         Tool::CustomShape,
         Tool::Slice,
@@ -170,6 +272,7 @@ impl Tool {
             Tool::Ruler => "Ruler Tool",
             Tool::Note => "Note Tool",
             Tool::Count => "Count Tool",
+            Tool::SelectionBrush => "Selection Brush Tool",
             Tool::Lasso => "Lasso Tool",
             Tool::PolygonLasso => "Polygonal Lasso Tool",
             Tool::MagneticLasso => "Magnetic Lasso Tool",
@@ -201,6 +304,7 @@ impl Tool {
             Tool::Blur => "Blur Tool",
             Tool::Sharpen => "Sharpen Tool",
             Tool::Smudge => "Smudge Tool",
+            Tool::AdjustmentBrush => "Adjustment Brush Tool",
             Tool::Dodge => "Dodge Tool",
             Tool::Burn => "Burn Tool",
             Tool::Sponge => "Sponge Tool",
@@ -218,8 +322,10 @@ impl Tool {
             Tool::EllipseShape => "Ellipse Tool",
             Tool::Triangle => "Triangle Tool",
             Tool::Polygon => "Polygon Tool",
+            Tool::Star => "Star Tool",
             Tool::Line => "Line Tool",
             Tool::CustomShape => "Custom Shape Tool",
+            Tool::EditToolbar => "Edit Toolbar",
         }
     }
     pub fn is_type(self) -> bool {
@@ -254,6 +360,7 @@ impl Tool {
                 | Tool::Blur
                 | Tool::Sharpen
                 | Tool::Smudge
+                | Tool::AdjustmentBrush
                 | Tool::Dodge
                 | Tool::Burn
                 | Tool::Sponge
@@ -267,7 +374,7 @@ impl Tool {
             Tool::Brush | Tool::Pencil | Tool::MixerBrush | Tool::ColorReplacement => 'B',
             Tool::Eraser | Tool::BackgroundEraser | Tool::MagicEraser => 'E',
             Tool::Eyedropper | Tool::ColorSampler | Tool::Ruler | Tool::Note | Tool::Count => 'I',
-            Tool::Lasso | Tool::PolygonLasso | Tool::MagneticLasso => 'L',
+            Tool::SelectionBrush | Tool::Lasso | Tool::PolygonLasso | Tool::MagneticLasso => 'L',
             Tool::MagicWand => 'W',
             Tool::Crop | Tool::PerspectiveCrop | Tool::Slice | Tool::SliceSelect => 'C',
             Tool::Frame => 'K',
@@ -280,13 +387,18 @@ impl Tool {
             Tool::CloneStamp | Tool::PatternStamp => 'S',
             Tool::HistoryBrush | Tool::ArtHistoryBrush => 'Y',
             Tool::Blur | Tool::Sharpen | Tool::Smudge => '\0',
+            // Its own slot without a letter: no Shift+letter cycle reaches it.
+            Tool::AdjustmentBrush => '\0',
             // In the Marquee flyout, but M cycles only the Rectangular and Elliptical Marquee.
             Tool::SingleRowMarquee | Tool::SingleColumnMarquee => '\0',
             Tool::Dodge | Tool::Burn | Tool::Sponge => 'O',
             Tool::QuickSelection | Tool::ObjectSelection => 'W',
-            Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint => 'P',
+            Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen => 'P',
+            // In the Pen flyout, but P never reaches them.
+            Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint => ' ',
             Tool::PathSelection | Tool::DirectSelection => 'A',
-            Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Line | Tool::CustomShape => 'U',
+            Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line | Tool::CustomShape => 'U',
+            Tool::EditToolbar => ' ',
         }
     }
     /// Glyph drawn in the toolbar (vector icons come later).
@@ -300,7 +412,7 @@ impl Tool {
             Tool::Eraser => "⌫",
             Tool::Eyedropper => "💧",
             Tool::ColorSampler => "◎",
-            Tool::Lasso | Tool::PolygonLasso | Tool::MagneticLasso => "L",
+            Tool::SelectionBrush | Tool::Lasso | Tool::PolygonLasso | Tool::MagneticLasso => "L",
             Tool::MagicWand => "W",
             Tool::Crop => "C",
             Tool::Gradient | Tool::PaintBucket => "G",
@@ -311,11 +423,23 @@ impl Tool {
             _ => "•",
         }
     }
+    /// The tool `s` names: its variant name, that name without "marquee", or its label, in any case and with spaces,
+    /// `_` and `-` ignored. The first tool of [`Tool::ALL`] a spelling names wins; the Edit Toolbar pseudo-tool resolves
+    /// too, after them, so a tool preset made while it is current reads back (#17833).
     pub fn from_name(s: &str) -> Option<Tool> {
-        let n = s.to_ascii_lowercase().replace([' ', '_', '-'], "");
-        Tool::ALL.into_iter().find(|t| {
-            let a = format!("{t:?}").to_ascii_lowercase();
-            n == a || n == a.replace("marquee", "") || n == t.label().to_ascii_lowercase().replace(' ', "")
-        })
+        // Panels resolve tool names per row as they draw, and the command gate per tool command: one table instead of
+        // formatting every tool's names per lookup.
+        static NAMES: std::sync::OnceLock<std::collections::HashMap<String, Tool>> = std::sync::OnceLock::new();
+        let names = NAMES.get_or_init(|| {
+            let mut names = std::collections::HashMap::new();
+            for t in Tool::ALL.into_iter().chain([Tool::EditToolbar]) {
+                let a = format!("{t:?}").to_ascii_lowercase();
+                for spelling in [a.replace("marquee", ""), t.label().to_ascii_lowercase().replace(' ', ""), a] {
+                    names.entry(spelling).or_insert(t);
+                }
+            }
+            names
+        });
+        names.get(&s.to_ascii_lowercase().replace([' ', '_', '-'], "")).copied()
     }
 }
