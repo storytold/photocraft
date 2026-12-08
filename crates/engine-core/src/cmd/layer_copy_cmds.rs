@@ -79,14 +79,34 @@ fn prepare_shapes(layers: &mut [Layer], doc: &Document, new_canvas: bool) {
 /// including another opening of the same file), the pixels convert to `dest`'s profile and
 /// bit depth, and the type points at `dest`'s text styles.
 pub(crate) fn adapt_copies(s: &Session, copies: &mut Document, dest: &Document) -> Result<()> {
-    adapt_copies_with(copies, dest, s.color().settings.intent(), s.color().settings.bpc)?;
+    let color = CopyColor::new(s, copies, dest);
+    adapt_copies_with(copies, dest, &color)?;
     adopt_text_styles(copies, &dest.text_styles)
 }
 
-/// [`adapt_copies`] with Color Settings' intent and black point compensation passed in, so it
-/// can run on a worker, and without the text styles: a copy made as a job adopts those as it
-/// lands, against the destination's styles as they are then.
-fn adapt_copies_with(copies: &mut Document, dest: &Document, intent: craft_cms::Intent, bpc: bool) -> Result<()> {
+/// How the copies' pixels convert, read from the session before the work starts so it can run on
+/// a worker: both sides as the session reads them (an untagged document, source or destination,
+/// is taken in its working space, #14224, so the copies keep their look on the destination's
+/// canvas instead of landing as raw numbers), with Color Settings' intent and black point
+/// compensation.
+struct CopyColor {
+    untagged: std::sync::Arc<craft_cms::Profile>,
+    dest: std::sync::Arc<craft_cms::Profile>,
+    intent: craft_cms::Intent,
+    bpc: bool,
+}
+
+impl CopyColor {
+    fn new(s: &Session, source: &Document, dest: &Document) -> Self {
+        let color = s.color();
+        Self { untagged: color.untagged_profile(source), dest: color.document_profile(dest), intent: color.settings.intent(), bpc: color.settings.bpc }
+    }
+}
+
+/// [`adapt_copies`] with the colour conversion read beforehand ([`CopyColor`]), so it can run on
+/// a worker, and without the text styles: a copy made as a job adopts those as it lands, against
+/// the destination's styles as they are then.
+fn adapt_copies_with(copies: &mut Document, dest: &Document, color: &CopyColor) -> Result<()> {
     remap_link_groups(copies, dest)?;
     let mut contents = HashMap::new();
     let smart_ids: Vec<_> = copies.walk().into_iter().filter_map(|(_, _, l)| matches!(l.content, LayerContent::Smart(_)).then_some(l.id)).collect();
@@ -97,7 +117,7 @@ fn adapt_copies_with(copies: &mut Document, dest: &Document, intent: craft_cms::
             sm.contents_id = *contents.entry(sm.contents_id).or_insert_with(SmartContentsId::fresh);
         }
     }
-    convert_copies(copies, dest, intent, bpc)
+    convert_copies(copies, dest, color)
 }
 
 /// Give the copies' link groups IDs `dest` doesn't use. Link-group IDs are scoped to a document:
@@ -131,10 +151,9 @@ fn remap_link_groups(copies: &mut Document, dest: &Document) -> Result<()> {
 
 /// The copies' pixels in `dest`'s colour profile and bit depth, type at its resolution, and their
 /// shapes made ready for it (the rest of [`adapt_copies_with`]).
-fn convert_copies(copies: &mut Document, dest: &Document, intent: craft_cms::Intent, bpc: bool) -> Result<()> {
+fn convert_copies(copies: &mut Document, dest: &Document, color: &CopyColor) -> Result<()> {
     if (copies.mode, &copies.icc_profile) != (dest.mode, &dest.icc_profile) {
-        let profile = crate::color_cmds::document_profile(dest);
-        crate::color_cmds::convert_document(copies, &profile, intent, bpc)?;
+        crate::color_cmds::convert_document_from(copies, &color.untagged, &color.dest, color.intent, color.bpc)?;
     }
     if copies.depth != dest.depth {
         crate::image_cmds::for_each_surface(&mut copies.layers, true, &mut |surf, _| {
@@ -331,8 +350,9 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         point(p, "offset")?.map_or((0.0, 0.0), |o| (o[0], o[1]))
     };
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
-    let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
-    let label = if ids.len() == 1 { "Duplicate Layer" } else { "Duplicate Layers" };
+    let color = CopyColor::new(s, &sdoc, &ddoc);
+    // One layer or several, the step is "Duplicate Layer" (#14611).
+    let label = "Duplicate Layer";
     // Converting the copies to the destination's profile and depth and shifting them into place
     // touch every pixel: a large layer took 0.7 s on the UI thread. As a job they are made on a
     // worker (the source stays locked) and land as one history step in the destination.
@@ -343,7 +363,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         true,
         move |ctx| {
             ctx.progress(0.0, "Converting layers");
-            adapt_copies_with(&mut copies, &work_dest, intent, bpc)?;
+            adapt_copies_with(&mut copies, &work_dest, &color)?;
             ctx.check()?;
             ctx.progress(0.5, "Placing layers");
             translate_copies(&mut copies, &work_dest, dx, dy);
@@ -444,7 +464,12 @@ pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Va
     if !layered(sdoc.mode) {
         return Err(EngineError::Other(format!("layers can't be duplicated with a {:?} document", sdoc.mode)));
     }
-    let doc_name = p.get("documentName").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| format!("{} copy", sdoc.name));
+    let doc_name = p
+        .get("documentName")
+        .and_then(Value::as_str)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::cmd::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n)));
     let mut nd = Document::new(doc_name, sdoc.size, sdoc.mode, sdoc.depth);
     nd.resolution_dpi = sdoc.resolution_dpi;
     nd.icc_profile.clone_from(&sdoc.icc_profile);
