@@ -513,17 +513,6 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
     [g, g, g, c[3]]
 }
 
-/// The reference flat 8-bit grey level for an RGB colour painted onto a mask or channel of an 8-
-/// or 16-bit RGB document (#17637): `0.30 R + 0.59 G + 0.11 B` rounded ties-to-even onto an 8-bit
-/// level, so green `0,200,0` writes flat 118, blue `0,0,255` writes 28, red `255,0,0` writes 76,
-/// and every neutral grey stays unchanged (and 8-bit stroke dithering preserves exact 8-bit
-/// levels).
-fn mask_rgb_gray(c: [f32; 4]) -> [f32; 4] {
-    let level = ((0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])) * 255.0).round_ties_even();
-    let g = (level / 255.0).clamp(0.0, 1.0) as f32;
-    [g, g, g, c[3]]
-}
-
 /// The Brush's colour on a mask or channel target:
 /// - In an 8- or 16-bit Grayscale document (#17644), a layer mask takes the foreground's grey in
 ///   the document's grey space ([`pencil_gray_in_doc`]), as the reference paints it (RGB 0,200,0
