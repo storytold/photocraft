@@ -1566,6 +1566,7 @@ fn render_and_spool(
     let mut backend = Value::Null;
     if (send || system_dialog) && !dry {
         if system_dialog {
+            require_printing_enabled()?;
             let open = dialog.ok_or_else(|| other("the system print dialog is unavailable in this environment"))?;
             let settings = SystemPrintSettings {
                 title: job.title.clone(),
