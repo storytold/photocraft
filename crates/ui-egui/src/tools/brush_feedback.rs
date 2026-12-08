@@ -17,8 +17,10 @@ use crate::state::Tool;
 
 /// Shows the brush feedback over the canvas body. `rect` is the body's rect and `pointer` its
 /// hover position this pass; the parts that follow the pointer show only on the active document's
-/// main canvas. Called once per pass after the displays, in the order the parts stack.
-pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect, pointer: Option<egui::Pos2>) {
+/// main canvas. `active` is whether this canvas shows the active document: the Object Finder's
+/// preview is that document's, so only its canvases show it. Called once per pass after the
+/// displays, in the order the parts stack.
+pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect, pointer: Option<egui::Pos2>, active: bool) {
     crate::stroke_trail::show(ui, app, rect);
     show_source_marker(ui, app, rect);
     let at = pointer.filter(|p| rect.contains(*p)).and_then(|p| crate::canvas::document_display::doc_point_at(app, p));
@@ -31,7 +33,9 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect,
     }
     show_clone_overlay(ui, app, at, rect);
     show_smoothing_string(ui, app, rect);
-    crate::object_finder::show(ui, app, at);
+    if active {
+        crate::object_finder::show(ui, app, rect, at);
+    }
     if let Some(at) = at {
         let shift = craft::ui::runtime::pointer::mods(ui.ctx()).shift;
         let tool = app.ui.tool;
