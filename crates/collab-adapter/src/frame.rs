@@ -12,7 +12,8 @@
 //!   compressed patch does not fit is refused ([`FrameError::TileTooLarge`]) instead of being
 //!   sent unbounded.
 //! * **Decoded size.** [`decode`] refuses a frame that declares more than the caller's decoded
-//!   limit before decompressing, sets the decoder's window bound to that limit and reads no more
+//!   limit before decompressing, sets the decoder's window bound to at least the encoder's window
+//!   (a zstd frame declares its window regardless of the payload's size) and reads no more
 //!   than the declared length. A frame crafted to expand without bound costs at most the limit.
 //!
 //! The payload is versioned and validated on the way in: the format byte, the default pixel
@@ -60,6 +61,11 @@ pub const DEFAULT_FRAME_LIMIT: usize = 512 * 1024;
 /// A patch frame is sparse pixels, so eight mebibytes is far beyond any single operation; the
 /// bound exists to stop a crafted frame from expanding, not to fit a real one.
 pub const DEFAULT_DECODED_LIMIT: usize = 8 * 1024 * 1024;
+
+/// The zstd window the fast encoder declares. A decoder must allow at least this much even when
+/// the caller's payload bound is smaller: the window is a property of the frame header, not of the
+/// bytes it holds, so a strict payload bound would otherwise refuse a valid small frame.
+const ENCODER_WINDOW: u64 = 128 * 1024;
 
 const HEADER: usize = 9;
 const TAG_PATCH: u8 = 0;
@@ -200,7 +206,7 @@ fn compress(tiles: &[TileDelta]) -> Result<Vec<u8>, FrameError> {
 
 fn decompress(bytes: &[u8], declared: usize, decoded_limit: usize) -> Result<Vec<u8>, FrameError> {
     let mut decoder = ruzstd::decoding::FrameDecoder::new();
-    decoder.set_max_window_size(decoded_limit as u64);
+    decoder.set_max_window_size((decoded_limit as u64).max(ENCODER_WINDOW));
     let stream = ruzstd::decoding::StreamingDecoder::new_with_decoder(bytes, decoder).map_err(|error| FrameError::Compression(error.to_string()))?;
     // Read at most one byte past the declared length: a stream that keeps producing bytes after
     // its declared end is refused, and it cannot make this allocation grow past `declared + 1`.

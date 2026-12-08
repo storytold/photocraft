@@ -8,7 +8,7 @@ use photocraft_collab_adapter::{
 };
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, LayerId};
-use photocraft_geom::{Rect, Size, TileCoord};
+use photocraft_geom::{Rect, Size};
 
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
@@ -37,9 +37,7 @@ fn stroke(doc: &Document, layer: LayerId, x: i32, y: i32, rgba: [f32; 4]) -> Cha
 
 fn pixel(doc: &Document, layer: LayerId, x: i32, y: i32) -> [u8; 4] {
     let surface = doc.layer(layer).and_then(|l| l.surface()).expect("a raster surface");
-    let bytes = surface.tile(TileCoord::new(0, 0)).expect("the tile exists").bytes().to_vec();
-    let at = (y as usize * 256 + x as usize) * 4;
-    [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
+    surface.rgba(x, y).map(|channel| (channel * 255.0).round() as u8)
 }
 
 fn same(a: &Document, b: &Document) -> bool {
