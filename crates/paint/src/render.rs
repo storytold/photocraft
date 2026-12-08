@@ -122,9 +122,10 @@ pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
 }
 
 /// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
-/// projected extent independently so the old circular anchoring cannot leave every pixel outside.
+/// rotated extent independently so the old circular anchoring cannot leave every pixel outside.
+/// Brush Projection retains its existing center: these extents do not include its compression.
 fn aliased_dab_center(d: &Dab, enlarged: bool) -> (f32, f32) {
-    if !enlarged || d.roundness >= 1.0 || d.radius <= 0.0 {
+    if !enlarged || d.roundness >= 1.0 || d.radius <= 0.0 || d.proj_scale < 0.999 {
         return grid_center(d.center.x, d.center.y, 2.0 * d.radius);
     }
     let ro = d.roundness.max(0.5 / d.radius).min(1.0);

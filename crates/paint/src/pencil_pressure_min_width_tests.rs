@@ -149,3 +149,33 @@ fn float_pencil_keeps_its_minimum_at_the_pressure_floor_boundary() {
         assert!(above >= at, "the minimum also holds just above the boundary: {at} -> {above}, preset={preset}");
     }
 }
+
+#[test]
+fn projected_enlarged_ellipse_retains_its_opaque_pixel() {
+    let mut missing = Vec::new();
+    for preset in [false, true] {
+        let mut brush = BrushSettings { roundness: 1.0 / 3.0, angle: 30.0, ..pencil(5.0, preset) };
+        brush.shape_dynamics.enabled = true;
+        brush.shape_dynamics.brush_projection = true;
+        let point = StrokePoint { tilt_y: 87.0, ..StrokePoint::new(50.0, 50.0, 0.01) };
+        let generated = crate::dabs(&crate::Stroke { brush: brush.clone(), points: vec![point] });
+        assert!(!generated.is_empty());
+        assert!(generated[0].proj_scale < 0.1, "the case must exercise strong Brush Projection");
+        for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+            let mut surface = Surface::new(format);
+            render_stroke(&mut surface, &brush, &[point], None, false, 1.0);
+            let mut painted = 0;
+            for y in 44..57 {
+                for x in 44..57 {
+                    let alpha = surface.rgba(x, y)[3];
+                    assert!(alpha == 0.0 || alpha == 1.0, "Pencil ink must stay opaque: {alpha}");
+                    painted += usize::from(alpha > 0.0);
+                }
+            }
+            if painted == 0 {
+                missing.push((preset, format));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "projected pressure-floor ellipse disappeared: {missing:?}");
+}
