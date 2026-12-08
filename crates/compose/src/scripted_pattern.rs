@@ -650,14 +650,14 @@ impl RandomFill {
         if len == 0 || size.0 == 0 || size.1 == 0 {
             return out;
         }
-        for (i, t) in self.layout(size, rect, path).iter().enumerate() {
-            self.paint(tile, size, rect, (i, t), &mut out);
+        for (i, t) in self.placements(size, rect, path).enumerate() {
+            self.paint(tile, size, rect, (i, &t), &mut out);
         }
         out
     }
 
-    /// Where the tiles go, in drawing order.
-    fn layout(&self, size: (u32, u32), rect: Rect, path: Option<&[Polyline]>) -> Vec<Placed> {
+    /// Generate each tile in drawing order without retaining the full layout.
+    fn placements(&self, size: (u32, u32), rect: Rect, path: Option<&[Polyline]>) -> impl Iterator<Item = Placed> + use<> {
         let finite = |v: f64, d: f64| if v.is_finite() { v } else { d };
         // At the f32 precision the placement maps with; anything below the 0.1 limit takes the limit.
         let scale = |v: f64, d: f64| f64::from(finite(v, d).max(0.1) as f32);
@@ -693,24 +693,23 @@ impl RandomFill {
             sum += s.2;
             ends.push(sum);
         }
-        (0..count)
-            .map(|_| {
-                let centre = if on_path {
-                    let at = rng.unit() * length;
-                    let i = ends.partition_point(|e| *e < at).min(pieces.len() - 1);
-                    let (p, q, l) = pieces[i];
-                    let t = ((at - (ends[i] - l)) / l).clamp(0.0, 1.0);
-                    // Uniform over the disc of Max distance around the point on the path.
-                    let (r, phi) = (distance * rng.unit().sqrt(), rng.unit() * std::f64::consts::TAU);
-                    (p.0 + (q.0 - p.0) * t + r * phi.cos(), p.1 + (q.1 - p.1) * t + r * phi.sin())
-                } else {
-                    (f64::from(rect.x0) - margin + rng.unit() * rw, f64::from(rect.y0) - margin + rng.unit() * rh)
-                };
-                let scale = f64::from((lo + rng.unit() * (hi - lo)) as f32);
-                let angle = if self.rotate { f64::from((rng.unit() * 360.0 - 180.0) as f32) } else { 0.0 };
-                Placed { centre, scale, angle }
-            })
-            .collect()
+        let rotate = self.rotate;
+        (0..count).map(move |_| {
+            let centre = if on_path {
+                let at = rng.unit() * length;
+                let i = ends.partition_point(|e| *e < at).min(pieces.len() - 1);
+                let (p, q, l) = pieces[i];
+                let t = ((at - (ends[i] - l)) / l).clamp(0.0, 1.0);
+                // Uniform over the disc of Max distance around the point on the path.
+                let (r, phi) = (distance * rng.unit().sqrt(), rng.unit() * std::f64::consts::TAU);
+                (p.0 + (q.0 - p.0) * t + r * phi.cos(), p.1 + (q.1 - p.1) * t + r * phi.sin())
+            } else {
+                (f64::from(rect.x0) - margin + rng.unit() * rw, f64::from(rect.y0) - margin + rng.unit() * rh)
+            };
+            let scale = f64::from((lo + rng.unit() * (hi - lo)) as f32);
+            let angle = if rotate { f64::from((rng.unit() * 360.0 - 180.0) as f32) } else { 0.0 };
+            Placed { centre, scale, angle }
+        })
     }
 
     /// Composites tile number `index`, placed as `t`, over `out`.
