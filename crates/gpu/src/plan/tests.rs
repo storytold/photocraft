@@ -12,7 +12,7 @@ fn nested_pass_through_groups_with_clipped_layers_are_not_planned_exponentially(
         layers = vec![group, clipped];
     }
     let mut doc = Document::new("nest", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
-    doc.layers = layers;
+    doc.layers = layers.into();
     let started = std::time::Instant::now();
     let Err(error) = plan(&doc) else { panic!("2^30 plannings must be refused") };
     assert!(error.0.contains("too many nested layers"), "{}", error.0);
@@ -23,6 +23,22 @@ fn nested_pass_through_groups_with_clipped_layers_are_not_planned_exponentially(
 fn stops_closer_than_one_lut_step_stay_on_the_cpu() {
     assert!(check_gradient_stops(&[(0.4999_f32, ()), (0.5, ())]).is_err());
     assert!(check_gradient_stops(&[(0.0_f32, ()), (1.0, ())]).is_ok());
+}
+
+#[test]
+fn grayscale_gradient_map_at_8_and_16_bits_falls_back_to_the_cpu() {
+    let adj = Adjustment::GradientMap { stops: vec![(0.0, [1.0, 0.0, 0.0]), (1.0, [0.0, 0.0, 1.0])], reverse: false, dither: false, source: None };
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut doc = Document::new("gray", Size::new(4, 4), ColorMode::Grayscale, depth);
+        doc.layers.push(Layer::new("map", LayerContent::Adjustment(adj.clone())));
+        assert!(plan(&doc).unwrap_err().0.contains("Grayscale"), "{depth:?}");
+        // RGB and 32-bit Grayscale keep the shader's plain stop-colour LUT.
+        doc.mode = ColorMode::Rgb;
+        assert!(plan(&doc).is_ok(), "{depth:?} in RGB");
+        doc.mode = ColorMode::Grayscale;
+        doc.depth = SampleType::F32;
+        assert!(plan(&doc).is_ok(), "32-bit Grayscale");
+    }
 }
 
 #[test]
@@ -224,6 +240,31 @@ fn stroke_emboss_defers_to_the_cpu() {
     assert!(plan(&d).is_ok());
 }
 
+/// A Shape Burst stroke follows the stroke's distance field, which only the CPU compositor reads,
+/// so the GPU defers it and both show the same pixels (#14999); the other styles stay on the GPU.
+#[test]
+fn shape_burst_stroke_defers_to_the_cpu() {
+    use photocraft_doc::{Effect, FxCommon, FxPaint, Gradient, GradientStyle, StrokeFx, StrokePosition};
+    let mut d = Document::with_background("t", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut l = Layer::raster("stroked", d.pixel_format());
+    l.surface_mut().unwrap().fill_rect(Rect::new(2, 2, 5, 5), &[1.0, 0.0, 0.0, 1.0]);
+    let stroke = |style| {
+        Effect::Stroke(StrokeFx {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            size: 2.0,
+            position: StrokePosition::Outside,
+            paint: FxPaint::Gradient(Gradient { style, ..Gradient::default() }),
+            overprint: false,
+        })
+    };
+    l.effects.items.push(stroke(GradientStyle::Linear));
+    d.layers.push(l);
+    assert!(plan(&d).is_ok(), "other gradient styles stay on the GPU");
+    d.layers[1].effects.items[0] = stroke(GradientStyle::ShapeBurst);
+    let err = plan(&d).unwrap_err();
+    assert!(err.0.contains("Shape Burst"), "{err}");
+}
+
 #[test]
 fn effects_are_planned_in_place() {
     let mut d = Document::with_background("t", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
@@ -334,6 +375,28 @@ fn blend_if_plans_on_the_gpu() {
     // Outside RGB, Grayscale and Duotone the setting round-trips without applying.
     d.mode = ColorMode::Lab;
     assert_eq!(blend_if(&d), 0);
+}
+
+/// #14855: the Blend If pass marks 8-bit RGB documents in `p4.z`, where `compose.wgsl`'s `bi_ramp`
+/// fades a split point over both ends as `BlendRange::weight_8bit` does; deeper documents and
+/// Grayscale keep the plain ramp.
+#[test]
+fn blend_if_marks_eight_bit_documents_for_the_split_fade() {
+    for (mode, depth, levels) in [
+        (ColorMode::Rgb, SampleType::U8, 1.0),
+        (ColorMode::Rgb, SampleType::U16, 0.0),
+        (ColorMode::Rgb, SampleType::F32, 0.0),
+        (ColorMode::Grayscale, SampleType::U8, 0.0),
+    ] {
+        let mut d = Document::with_background("t", Size::new(8, 8), mode, depth, Color::WHITE);
+        let mut l = Layer::raster("bi", d.pixel_format());
+        l.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+        l.blend_if.set(0, [photocraft_doc::BlendRange { black: [40, 90], white: [255, 255] }, photocraft_doc::BlendRange::FULL]);
+        d.layers.push(l);
+        let plan = plan(&d).unwrap();
+        let pass = plan.passes.iter().find(|p| p.flags & F_BLEND_IF != 0).expect("a Blend If pass");
+        assert_eq!(pass.extra[2], levels, "{mode:?} {depth:?}");
+    }
 }
 
 #[test]
