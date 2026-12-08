@@ -2489,6 +2489,27 @@ fn translate_wrap_keeps_a_mixed_groups_selection_on_the_raw_delta_with_its_child
     assert_eq!(sel, Some(Rect::new(9, 1, 11, 2)), "the selection followed the group a canvas over");
 }
 
+/// A raster child dragged with a shape linked to its mixed group moves as part of that group, so
+/// the carried selection keeps the raw delta, as the canvas showed it.
+#[test]
+fn translate_wrap_keeps_the_selection_on_the_raw_delta_when_a_link_carries_the_childs_group() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 4, "background": "transparent"})).unwrap();
+    let raster = rect_layer(&mut s, Rect::new(5, 1, 6, 2));
+    s.execute("shape.create", json!({"kind": "rect", "rect": [1, 1, 2, 2]})).unwrap();
+    s.execute("layer.select", json!({"layer": raster.0, "mode": "add"})).unwrap();
+    let group = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    let outside = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [3, 2, 1, 1]})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.select", json!({"layer": group.0, "mode": "add"})).unwrap();
+    s.execute("layer.linkLayers", json!({})).unwrap();
+    s.execute("layer.select", json!({"layer": raster.0})).unwrap();
+    s.execute("layer.select", json!({"layer": outside.0, "mode": "add"})).unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 2, "height": 1})).unwrap();
+    s.execute("layer.translate", json!({"dx": 8, "dy": 0, "wrap": true, "selection": true})).unwrap();
+    let sel = doc(&s).selection.as_ref().map(|m| m.content_bounds());
+    assert_eq!(sel, Some(Rect::new(9, 1, 11, 2)), "the selection followed the group a canvas over");
+}
+
 /// A group that also holds a shape keeps its linked mask on the raw delta, so the mask still
 /// covers the shape after a wrap move.
 #[test]
