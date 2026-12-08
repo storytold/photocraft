@@ -621,7 +621,7 @@ struct Stopped;
 /// The full-size result of `params` over `rect` of `base` (the source, or its re-tone when the
 /// open-time dialog applied the raw-stage sliders, see [`retone`]): at 1:1 the preview shows close to
 /// what Open will make. The selection or mask `coverage` mixes it with `source`. `stop` is asked between the develop's
-/// stages: `None` when it ended early.
+/// stages and before each row it mixes: `None` when it ended early.
 fn develop(
     source: &Surface,
     base: Option<&Surface>,
@@ -640,6 +640,9 @@ fn develop(
     let mut original = Vec::new();
     let mut row = Vec::new();
     for y in rect.y0..rect.y1 {
+        if stop() {
+            return None;
+        }
         let line = PixelRect::new(rect.x0, y, rect.x1, y + 1);
         source.read_region_into(line, &mut original);
         result.read_region_into(line, &mut row);
@@ -850,6 +853,29 @@ mod tests {
         assert!(kept.lock().unwrap().is_none(), "and keeps no part-way surface");
         assert!(retone(&source, Some(&curve), area, &params, &kept, &|| false).is_ok_and(|s| s.is_some()), "never told to stop, it finishes");
         assert!(kept.lock().unwrap().is_some(), "and is kept for the next develop");
+    }
+
+    /// A develop replaced while it mixes the selection's coverage stops there instead of mixing every row.
+    #[test]
+    fn a_develop_stopped_while_mixing_coverage_ends_early() {
+        let area = PixelRect::new(0, 0, 32, 64);
+        let source = Surface::with_default(PixelFormat::RGBA8, &[0.2, 0.3, 0.4, 1.0]);
+        let params = exposure_only(0.5);
+        let mask = || Coverage::Selection(Surface::with_default(PixelFormat::GRAY8, &[0.5]));
+        // How often the engine's stages ask, so the stop below comes only after they are all done.
+        let engine_asks = std::cell::Cell::new(0);
+        develop(&source, None, area, &params, &inputs(), &Coverage::None, &|| {
+            engine_asks.set(engine_asks.get() + 1);
+            false
+        })
+        .expect("a develop never told to stop finishes");
+        let asks = std::cell::Cell::new(0);
+        let stop = || {
+            asks.set(asks.get() + 1);
+            asks.get() > engine_asks.get()
+        };
+        assert!(develop(&source, None, area, &params, &inputs(), &mask(), &stop).is_none(), "told to stop while mixing, it ends early");
+        assert!(develop(&source, None, area, &params, &inputs(), &mask(), &|| false).is_some(), "never told to stop, it finishes");
     }
 
     #[test]
