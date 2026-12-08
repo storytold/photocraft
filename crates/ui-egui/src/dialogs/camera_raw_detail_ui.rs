@@ -95,8 +95,8 @@ pub(crate) struct DetailPreview {
     tiles_order: u64,
     /// Counts the parts that landed, so the after picture's revision changes with each.
     landed: u64,
-    /// The develop running: its order and the part it refines.
-    pending: Option<(u64, PixelRect, Receiver<DetailResult>)>,
+    /// The develop running: its order, the part it refines, its result and the flag that stops it.
+    pending: Option<(u64, PixelRect, Receiver<DetailResult>, Arc<AtomicBool>)>,
     cancel: Arc<AtomicBool>,
     pub(crate) error: Option<String>,
     failed_revision: Option<u64>,
@@ -207,6 +207,11 @@ impl DetailPreview {
     pub(crate) fn want(&mut self, ctx: &Context, order: u64, params: &CameraRaw, inputs: &DevelopInputs, visible: PixelRect) {
         if !self.wanted.as_ref().is_some_and(|w| w.params == *params && w.inputs == *inputs) {
             self.wanted = Some(Wanted { order, params: params.clone(), inputs: *inputs, ctx: ctx.clone() });
+            // The develop of older settings is not shown any more: it stops at its next stage, and the develop of these
+            // settings starts behind it.
+            if let Some((_, _, _, stop)) = self.pending.take() {
+                stop.store(true, Ordering::Relaxed);
+            }
         }
         self.visible = visible.intersect(&self.area);
         self.active = true;
@@ -261,7 +266,7 @@ impl DetailPreview {
     /// Takes a finished develop off the worker: kept when it is the wanted one, dropped when the
     /// settings moved on while it ran. A failure of the wanted develop is reported and not retried.
     fn poll(&mut self) {
-        let Some((requested, _, rx)) = &self.pending else { return };
+        let Some((requested, _, rx, _)) = &self.pending else { return };
         let requested = *requested;
         let result = match rx.try_recv() {
             Ok(result) => result,
@@ -321,20 +326,27 @@ impl DetailPreview {
         let params = params.clone();
         let inputs = DevelopInputs { pixel_scale: 1.0, ..*inputs };
         let cancel = self.cancel.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
         let ctx = ctx.clone();
         let (tx, rx) = std::sync::mpsc::channel::<DetailResult>();
         let work = move || {
-            if cancel.load(Ordering::Relaxed) {
+            // The dialog closed, or newer settings replaced this develop.
+            let stale = || cancel.load(Ordering::Relaxed) || stopped.load(Ordering::Relaxed);
+            if stale() {
                 return;
             }
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let base = retone(&source, raw_curve.as_ref(), area, &params, &retoned);
+                let Ok(base) = retone(&source, raw_curve.as_ref(), area, &params, &retoned, &stale) else { return None };
                 let params = if raw_curve.is_some() { without_raw_tone(&params) } else { params.clone() };
-                Tile { rect: kept(rect, area), surface: develop(&source, base.as_ref(), rect, &params, &inputs, &coverage) }
-            }))
-            .map(|tile| (revision, tile))
-            .map_err(|_| "RAW Develop detail preview failed; the proxy remains available".into());
-            if !cancel.load(Ordering::Relaxed) {
+                develop(&source, base.as_ref(), rect, &params, &inputs, &coverage, &stale).map(|surface| Tile { rect: kept(rect, area), surface })
+            }));
+            let result = match result {
+                Ok(Some(tile)) => Ok((revision, tile)),
+                Ok(None) => return,
+                Err(_) => Err("RAW Develop detail preview failed; the proxy remains available".into()),
+            };
+            if !stale() {
                 let _ = tx.send(result);
                 ctx.request_repaint();
             }
@@ -348,7 +360,7 @@ impl DetailPreview {
                 let _guard = WORKER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 work();
             }) {
-                Ok(_) => self.pending = Some((revision, rect, rx)),
+                Ok(_) => self.pending = Some((revision, rect, rx, stop)),
                 Err(e) => {
                     self.error = Some(format!("Cannot start RAW Develop preview: {e}"));
                     self.failed_revision = Some(revision);
@@ -369,7 +381,13 @@ impl DetailPreview {
     /// The part the running develop refines, for the tests.
     #[cfg(test)]
     pub(crate) fn developing(&self) -> Option<PixelRect> {
-        self.pending.as_ref().map(|(_, rect, _)| *rect)
+        self.pending.as_ref().map(|(_, rect, _, _)| *rect)
+    }
+
+    /// The order of the running develop, for the tests.
+    #[cfg(test)]
+    pub(crate) fn developing_order(&self) -> Option<u64> {
+        self.pending.as_ref().map(|(order, _, _, _)| *order)
     }
 
     /// The refined parts the after picture shows, for the tests.
@@ -539,16 +557,27 @@ impl DetailPreview {
 /// `None` without a curve or with neutral sliders. Kept in `kept` for the next develop with the same
 /// sliders, so a change of another setting develops only the part on screen. It retones the developed
 /// pixels, which already carry the black point, so it differs from Open only in the deepest shadows,
-/// as `retone` documents.
-fn retone(source: &Surface, curve: Option<&Arc<Vec<[f32; 2]>>>, area: PixelRect, params: &CameraRaw, kept: &Mutex<Retoned>) -> Option<Surface> {
+/// as `retone` documents. `stop` is asked before the re-tone and between the bands it writes back:
+/// [`Stopped`] when it ended early, and nothing is kept.
+fn retone(
+    source: &Surface,
+    curve: Option<&Arc<Vec<[f32; 2]>>>,
+    area: PixelRect,
+    params: &CameraRaw,
+    kept: &Mutex<Retoned>,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Surface>, Stopped> {
     let tone = raw_tone(params);
-    let curve = curve.filter(|_| !tone.is_neutral())?;
+    let Some(curve) = curve.filter(|_| !tone.is_neutral()) else { return Ok(None) };
     let mut kept = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((t, c, surface)) = kept.as_ref()
         && *t == tone
         && Arc::ptr_eq(c, curve)
     {
-        return Some(surface.clone());
+        return Ok(Some(surface.clone()));
+    }
+    if stop() {
+        return Err(Stopped);
     }
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut px = vec![[0.0f32; 4]; w * h];
@@ -563,6 +592,9 @@ fn retone(source: &Surface, curve: Option<&Arc<Vec<[f32; 2]>>>, area: PixelRect,
     let band = (65_536 / w.max(1)).max(1);
     let mut data = Vec::new();
     for (b, rows) in px.chunks(band * w.max(1)).enumerate() {
+        if stop() {
+            return Err(Stopped);
+        }
         let y0 = area.y0 + (b * band) as i32;
         let rect = PixelRect::new(area.x0, y0, area.x1, y0 + (rows.len() / w.max(1)) as i32);
         source.read_region_into(rect, &mut data);
@@ -575,23 +607,42 @@ fn retone(source: &Surface, curve: Option<&Arc<Vec<[f32; 2]>>>, area: PixelRect,
         }
         out.write_region(rect, &data);
     }
+    if stop() {
+        return Err(Stopped);
+    }
     *kept = Some((tone, curve.clone(), out.clone()));
-    Some(out)
+    Ok(Some(out))
 }
+
+/// A re-tone that ended early because its develop is no longer wanted.
+#[derive(Debug, PartialEq)]
+struct Stopped;
 
 /// The full-size result of `params` over `rect` of `base` (the source, or its re-tone when the
 /// open-time dialog applied the raw-stage sliders, see [`retone`]): at 1:1 the preview shows close to
-/// what Open will make. The selection or mask `coverage` mixes it with `source`.
-fn develop(source: &Surface, base: Option<&Surface>, rect: PixelRect, params: &CameraRaw, inputs: &DevelopInputs, coverage: &Coverage) -> Surface {
-    let mut result = photocraft_engine::lens_cmds::camera_raw_surface(base.unwrap_or(source), rect, params, inputs);
+/// what Open will make. The selection or mask `coverage` mixes it with `source`. `stop` is asked between the develop's
+/// stages and before each row it mixes: `None` when it ended early.
+fn develop(
+    source: &Surface,
+    base: Option<&Surface>,
+    rect: PixelRect,
+    params: &CameraRaw,
+    inputs: &DevelopInputs,
+    coverage: &Coverage,
+    stop: &dyn Fn() -> bool,
+) -> Option<Surface> {
+    let mut result = photocraft_engine::lens_cmds::camera_raw_surface_until(base.unwrap_or(source), rect, params, inputs, stop)?;
     if matches!(coverage, Coverage::None) {
-        return result;
+        return Some(result);
     }
     let width = rect.width() as usize;
     let channels = source.channels();
     let mut original = Vec::new();
     let mut row = Vec::new();
     for y in rect.y0..rect.y1 {
+        if stop() {
+            return None;
+        }
         let line = PixelRect::new(rect.x0, y, rect.x1, y + 1);
         source.read_region_into(line, &mut original);
         result.read_region_into(line, &mut row);
@@ -609,7 +660,7 @@ fn develop(source: &Surface, base: Option<&Surface>, rect: PixelRect, params: &C
         }
         result.write_region(line, &row);
     }
-    result
+    Some(result)
 }
 
 /// Pixels per band [`display_image`] reads and colour-converts at once: at least `craft-cms`'s
@@ -735,9 +786,12 @@ mod tests {
         let mut params = CameraRaw::default();
         (params.exposure, params.texture, params.grain_amount) = (0.5, 15.0, 30.0);
         let expected = photocraft_engine::lens_cmds::camera_raw_surface(&source, area, &params, &inputs());
-        assert_eq!(develop(&source, None, area, &params, &inputs(), &Coverage::None), expected);
+        assert_eq!(develop(&source, None, area, &params, &inputs(), &Coverage::None, &|| false).expect("a develop never told to stop finishes"), expected);
         let mask = Surface::with_default(PixelFormat::GRAY8, &[0.0]);
-        assert_eq!(develop(&source, None, area, &params, &inputs(), &Coverage::Selection(mask)), source);
+        assert_eq!(
+            develop(&source, None, area, &params, &inputs(), &Coverage::Selection(mask), &|| false).expect("a develop never told to stop finishes"),
+            source
+        );
     }
     #[test]
     fn a_raw_open_refines_raw_stage_sliders_from_the_whole_frame() {
@@ -754,8 +808,10 @@ mod tests {
         let curve = [[0.01, 0.01], [0.05, 0.12], [0.3, 0.6], [1.0, 1.0]];
         let mut params = CameraRaw::default();
         (params.shadows, params.exposure) = (80.0, 0.25);
-        let base = retone(&source, Some(&Arc::new(curve.to_vec())), area, &params, &Mutex::new(None));
-        let refined = develop(&source, base.as_ref(), area, &without_raw_tone(&params), &inputs(), &Coverage::None);
+        let base =
+            retone(&source, Some(&Arc::new(curve.to_vec())), area, &params, &Mutex::new(None), &|| false).expect("a re-tone never told to stop finishes");
+        let refined = develop(&source, base.as_ref(), area, &without_raw_tone(&params), &inputs(), &Coverage::None, &|| false)
+            .expect("a develop never told to stop finishes");
         let mut px = vec![[0.0f32; 4]; 96 * 64];
         source.read_rgba_into(area, &mut px);
         let tone = photocraft_io::raw::Tone { shadows: 80.0, ..Default::default() };
@@ -774,8 +830,52 @@ mod tests {
             retoned.rgba(10, 30)
         );
         // Without a raw curve Shadows is the filter's.
-        let filter = develop(&source, None, area, &params, &inputs(), &Coverage::None);
+        let filter = develop(&source, None, area, &params, &inputs(), &Coverage::None, &|| false).expect("a develop never told to stop finishes");
         assert_eq!(filter, photocraft_engine::lens_cmds::camera_raw_surface(&source, area, &params, &inputs()));
+    }
+
+    /// A re-tone whose develop is replaced stops before it ends and keeps nothing for the next develop.
+    #[test]
+    fn a_stopped_retone_ends_early_and_keeps_nothing() {
+        let area = PixelRect::new(0, 0, 64, 2048);
+        let source = Surface::with_default(PixelFormat::RGBA16, &[0.2, 0.3, 0.4, 1.0]);
+        let curve = Arc::new(vec![[0.01, 0.01], [0.05, 0.12], [0.3, 0.6], [1.0, 1.0]]);
+        let mut params = CameraRaw::default();
+        params.shadows = 60.0;
+        let kept = Mutex::new(None);
+        // Told to stop once it has started writing back its bands.
+        let asks = std::cell::Cell::new(0);
+        let stop = || {
+            asks.set(asks.get() + 1);
+            asks.get() > 2
+        };
+        assert_eq!(retone(&source, Some(&curve), area, &params, &kept, &stop), Err(Stopped), "a stopped re-tone reports it");
+        assert!(kept.lock().unwrap().is_none(), "and keeps no part-way surface");
+        assert!(retone(&source, Some(&curve), area, &params, &kept, &|| false).is_ok_and(|s| s.is_some()), "never told to stop, it finishes");
+        assert!(kept.lock().unwrap().is_some(), "and is kept for the next develop");
+    }
+
+    /// A develop replaced while it mixes the selection's coverage stops there instead of mixing every row.
+    #[test]
+    fn a_develop_stopped_while_mixing_coverage_ends_early() {
+        let area = PixelRect::new(0, 0, 32, 64);
+        let source = Surface::with_default(PixelFormat::RGBA8, &[0.2, 0.3, 0.4, 1.0]);
+        let params = exposure_only(0.5);
+        let mask = || Coverage::Selection(Surface::with_default(PixelFormat::GRAY8, &[0.5]));
+        // How often the engine's stages ask, so the stop below comes only after they are all done.
+        let engine_asks = std::cell::Cell::new(0);
+        develop(&source, None, area, &params, &inputs(), &Coverage::None, &|| {
+            engine_asks.set(engine_asks.get() + 1);
+            false
+        })
+        .expect("a develop never told to stop finishes");
+        let asks = std::cell::Cell::new(0);
+        let stop = || {
+            asks.set(asks.get() + 1);
+            asks.get() > engine_asks.get()
+        };
+        assert!(develop(&source, None, area, &params, &inputs(), &mask(), &stop).is_none(), "told to stop while mixing, it ends early");
+        assert!(develop(&source, None, area, &params, &inputs(), &mask(), &|| false).is_some(), "never told to stop, it finishes");
     }
 
     #[test]
@@ -787,19 +887,19 @@ mod tests {
         preview.wanted = Some(Wanted { order: 2, params: CameraRaw::default(), inputs: inputs(), ctx: Context::default() });
         preview.active = true;
         let (tx, rx) = std::sync::mpsc::channel();
-        preview.pending = Some((1, whole, rx));
+        preview.pending = Some((1, whole, rx, Arc::default()));
         tx.send(Ok((1, tile(&source)))).unwrap();
         preview.poll();
         assert!(preview.tiles.is_empty());
         assert!(!preview.pending());
         let (tx, rx) = std::sync::mpsc::channel();
-        preview.pending = Some((1, whole, rx));
+        preview.pending = Some((1, whole, rx, Arc::default()));
         tx.send(Err("old failure".into())).unwrap();
         preview.poll();
         assert_eq!(preview.failed_revision, Some(1), "a failure must not suppress the new revision");
         assert!(preview.error.is_none(), "an old failure is not the wanted develop's");
         let (tx, rx) = std::sync::mpsc::channel();
-        preview.pending = Some((2, whole, rx));
+        preview.pending = Some((2, whole, rx, Arc::default()));
         tx.send(Ok((2, tile(&source)))).unwrap();
         preview.refresh();
         assert_eq!((preview.tiles_order, preview.tiles.len()), (2, 1));
@@ -880,7 +980,7 @@ mod tests {
                 source.write_region(area, &pixels);
                 let mut params = CameraRaw::default();
                 (params.exposure, params.sharpen_amount, params.grain_amount) = (0.5, 20.0, 30.0);
-                let full = develop(&source, None, area, &params, &inputs(), &Coverage::None);
+                let full = develop(&source, None, area, &params, &inputs(), &Coverage::None, &|| false).expect("a develop never told to stop finishes");
                 let expected = photocraft_engine::lens_cmds::camera_raw_surface(&source, area, &params, &inputs());
                 assert_eq!(full, expected);
                 let mut preview = DetailPreview::new(source, area, Coverage::None);
