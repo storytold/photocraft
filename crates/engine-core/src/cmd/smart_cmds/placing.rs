@@ -224,18 +224,25 @@ fn any_layer(l: &Layer, f: &dyn Fn(&Layer) -> bool) -> bool {
 }
 
 /// Builds the smart-object layer replacing `l` in `doc`: the layer (with its mask, effects and
-/// fill opacity) becomes a nested document cropped to its rendered bounds. Visibility, clipping and
-/// label stay on the smart layer; the layer's own opacity and blend mode stay on the contents and the
-/// smart layer is left at 100 % with that blend mode (#18463). The cache is the exact composite, so
+/// fill opacity) becomes a nested document cropped to its rendered bounds; visibility, opacity,
+/// blend mode, clipping and label stay on the smart layer. The cache is the exact composite, so
 /// the document looks the same before and after.
 pub fn layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
-    single_layer_to_smart(doc, l, |inner| layers_to_smart(doc, &l.name, vec![inner]))
+    single_layer_to_smart(doc, l, false, |inner| layers_to_smart(doc, &l.name, vec![inner]))
+}
+
+/// Convert to Smart Object's build (#18463): the layer's own opacity and blend mode move into the
+/// contents and the smart object is left at 100 % with that blend mode. The cache is the exact
+/// composite, so the document looks the same before and after.
+fn layer_to_smart_folding_presentation(doc: &Document, l: &Layer) -> Result<Layer> {
+    single_layer_to_smart(doc, l, true, |inner| layers_to_smart(doc, &l.name, vec![inner]))
 }
 
 /// The empty Smart Object used by Frame from Layers. With no ink to crop, keep the document size
-/// and a transparent cache, but split layer properties the same way as ordinary conversion.
+/// and a transparent cache, but keep the presentation on the smart layer as ordinary frame
+/// conversion does.
 pub(crate) fn empty_layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
-    single_layer_to_smart(doc, l, |inner| {
+    single_layer_to_smart(doc, l, false, |inner| {
         let mut source = Document::new(format!("{}.pcraft", l.name), doc.size, doc.mode, doc.depth);
         source.resolution_dpi = doc.resolution_dpi;
         source.icc_profile = doc.icc_profile.clone();
@@ -249,10 +256,16 @@ pub(crate) fn empty_layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
     })
 }
 
-fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) -> Result<Layer>) -> Result<Layer> {
+fn single_layer_to_smart(doc: &Document, l: &Layer, fold_presentation: bool, build: impl FnOnce(Layer) -> Result<Layer>) -> Result<Layer> {
     let background = doc.is_background(l.id);
     let mut inner = l.clone();
     inner.visible = true;
+    if !fold_presentation {
+        inner.opacity = 1.0;
+        if !(inner.is_group() && inner.blend == BlendMode::PassThrough) {
+            inner.blend = BlendMode::Normal;
+        }
+    }
     inner.clipped = false;
     inner.locks = Default::default();
     if background {
@@ -263,7 +276,7 @@ fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) ->
         out.name = "Layer 0".into();
     }
     out.visible = l.visible;
-    out.opacity = 1.0;
+    out.opacity = if fold_presentation { 1.0 } else { l.opacity };
     out.blend = if l.blend == BlendMode::PassThrough { BlendMode::Normal } else { l.blend };
     out.clipped = l.clipped;
     out.label = l.label;
@@ -348,7 +361,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         let l = doc.layer(top).ok_or(EngineError::NoLayer(top))?;
         let source_opacity = l.opacity;
         let so = if ids.len() == 1 {
-            layer_to_smart(doc, l)?
+            layer_to_smart_folding_presentation(doc, l)?
         } else {
             let children = ids.iter().map(|id| doc.layer(*id).cloned().ok_or(EngineError::NoLayer(*id))).collect::<Result<Vec<_>>>()?;
             layers_to_smart(doc, &l.name, children)?
