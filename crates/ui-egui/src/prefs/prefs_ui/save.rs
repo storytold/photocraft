@@ -11,6 +11,15 @@ use super::{PhotocraftApp, prefs};
 /// The notice a failed preferences write posts; a later successful write removes it.
 const SAVE_FAILED_TITLE: &str = "Preferences can't be saved";
 
+/// An older preferences file's UI font size and favourite themes belong to the suite now: copied once, then dropped
+/// from the preferences, whose next save has neither key.
+fn copy_legacy_appearance(app: &mut PhotocraftApp) {
+    if app.session.prefs().interface.has_legacy() {
+        let (font_size, favorites) = app.session.edit_prefs(|prefs| prefs.interface.take_legacy());
+        app.framework.copy_legacy(font_size, favorites);
+    }
+}
+
 /// Per-frame upkeep: theme sync, persistence, autosave and the history log. `now` is the
 /// caller's monotonic clock (logic also runs on hidden ticks, where egui's input time is that of
 /// the last UI pass).
@@ -25,8 +34,9 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
     recovery(app);
     sync_rulers(app);
     sync_display_scale(app, ctx);
+    copy_legacy_appearance(app);
     sync_appearance(app, ctx);
-    crate::theme::set_ui_font_size(ctx, app.session.prefs().interface.ui_font_size);
+    crate::theme::set_ui_font_size(ctx, crate::theme::ui_font_size_of(app.framework.selection().text_size));
     presets_store(app);
     sync_tooltips(app, ctx);
     app.sync_recent();

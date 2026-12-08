@@ -436,7 +436,7 @@ fn system_theme_menu_choice_stays_checked_as_the_appearance_changes() {
             .then(SelectionChange::theme_light(ThemeId::parse("craft.adwaita").unwrap())),
     );
     appearance_frame(&mut app, &ctx, Some(egui::Theme::Light));
-    pick_theme(&mut app, &ctx, &ThemeChoice::System);
+    pick_theme(&mut app, &ctx, &ThemeChoice::Mode(ModeChoice::System));
     appearance_frame(&mut app, &ctx, Some(egui::Theme::Light));
     let interface = app.session.prefs().interface.clone();
     let saved = saved_text(&store).unwrap();
@@ -444,8 +444,10 @@ fn system_theme_menu_choice_stays_checked_as_the_appearance_changes() {
     for appearance in [Some(egui::Theme::Light), Some(egui::Theme::Dark), None] {
         appearance_frame(&mut app, &ctx, appearance);
         let rows = theme_rows(&app);
-        assert_eq!(theme_row(&rows, &ThemeChoice::System).kind, ItemKind::Radio(true));
-        for item in rows.iter().filter(|item| item.command != ThemeChoice::System.command() && item.command != ThemeChoice::NextMode.command()) {
+        assert_eq!(theme_row(&rows, &ThemeChoice::Mode(ModeChoice::System)).kind, ItemKind::Radio(true));
+        for item in
+            rows.iter().filter(|item| item.command != ThemeChoice::Mode(ModeChoice::System).command() && item.command != ThemeChoice::NextMode.command())
+        {
             assert_eq!(item.kind, ItemKind::Radio(false), "{}", item.label);
         }
         assert_eq!(app.framework.selection().mode, ModeChoice::System);
@@ -460,7 +462,7 @@ fn system_theme_menu_choice_stays_checked_as_the_appearance_changes() {
         assert_palette(&ctx, &AppTheme::solarized_dark());
         let rows = theme_rows(&app);
         assert_eq!(theme_row(&rows, &solarized).kind, ItemKind::Radio(true));
-        assert_eq!(theme_row(&rows, &ThemeChoice::System).kind, ItemKind::Radio(false));
+        assert_eq!(theme_row(&rows, &ThemeChoice::Mode(ModeChoice::System)).kind, ItemKind::Radio(false));
         assert_eq!(app.framework.selection().mode, ModeChoice::Dark);
         assert_eq!(app.framework.selection().theme.light.as_str(), "craft.adwaita");
     }
@@ -487,24 +489,84 @@ fn preferences_appearance_page_applies_a_theme_to_the_app_entry_only_on_apply() 
 }
 
 #[test]
-fn theme_star_saves_favorite_and_menu_groups_it() {
+fn theme_star_marks_a_suite_wide_favorite_and_the_menu_lists_it() {
     use egui_kittest::kittest::Queryable;
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
     h.get_by_label("Classic").hover();
     h.run_steps(2);
     h.get_by_label("Add to Favorites: Classic").click();
-    h.run_steps(2);
-    // The window has no Apply button (#17014): apply as the control channel does and keep it open.
-    apply_window(h.state_mut()).unwrap();
-    h.run_steps(2);
-    assert_eq!(h.state().session.prefs().interface.favorite_themes, vec!["craft.classic"]);
+    h.run_steps(4);
+    // A favourite is a library change: it is written at once, with no OK, and every app has it.
+    let classic = ThemeId::parse("craft.classic").unwrap();
+    assert_eq!(h.state().framework.favorites(), vec![classic.clone()]);
     assert!(h.query_by_label("Remove from Favorites: Classic").is_some());
-    let nodes = theme_menu(h.state()).favorite_items(&ThemeLabels::default(), CommandRef::new("edit.preferences.interface"));
-    let listed: Vec<_> = nodes.iter().filter_map(|node| if let Node::Item(item) = node { Some(item.command.clone()) } else { None }).collect();
-    let classic = ThemeChoice::theme(ThemeId::parse("craft.classic").unwrap(), false);
-    assert!(listed.contains(&classic.command()), "{listed:?}");
-    assert_eq!(listed.len(), 2, "the settings row and the one favourite: {listed:?}");
+    let listed: Vec<_> = theme_rows(h.state()).into_iter().map(|item| item.command).collect();
+    assert!(listed.contains(&ThemeChoice::theme(classic, false).command()), "the favourite row is in the menu: {listed:?}");
+}
+
+/// An older preferences file's UI font size and favourite themes move to the suite once: the font size into PhotoCraft's
+/// own choice, the favourites into the suite's, and the next save has neither key.
+#[test]
+fn an_older_font_size_and_favorites_are_copied_to_the_suite_once() {
+    let (mut app, store) = app_with_json(&json!({"interface": {"uiFontSize": "large", "favoriteThemes": ["classic"], "language": "en"}}));
+    let ctx = egui::Context::default();
+    PhotocraftApp::setup_context(&ctx, AppTheme::pro());
+    for _ in 0..4 {
+        tick(&mut app, &ctx);
+    }
+    assert_eq!(app.framework.selection().text_size, craft::theme::TextSize::Large);
+    assert_eq!(app.framework.favorites(), vec![ThemeId::parse("craft.classic").unwrap()]);
+    assert!(!app.session.prefs().interface.has_legacy(), "taken once");
+    app.run("prefs.set", json!({"values": {"interface.language": "de"}})).unwrap();
+    for _ in 0..2 {
+        tick(&mut app, &ctx);
+    }
+    for key in ["uiFontSize", "favoriteThemes"] {
+        assert!(stored(&store)["interface"].get(key).is_none(), "{key} is dropped from the saved file");
+    }
+}
+
+/// The open window shows its draft in PhotoCraft only; Cancel drops it, and OK writes PhotoCraft's own entry.
+#[test]
+fn the_open_preferences_window_previews_its_draft_and_cancel_drops_it() {
+    use egui_kittest::kittest::Queryable;
+    let (_, files) = app_with_store();
+    let mut h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |app| {
+        app.framework.choose(SelectionChange::theme_light(ThemeId::parse("craft.adwaita").unwrap()));
+    });
+    h.get_all_by_label("Classic").next().expect("the Classic row").click();
+    h.run_steps(4);
+    assert_eq!(h.state().framework.selection().theme.light.as_str(), "craft.classic", "the draft shows while the window is open");
+    assert_eq!(h.state().framework.suite().shown(&app_scope()).theme_light.as_ref().map(ThemeId::as_str), Some("craft.adwaita"), "nothing is written");
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert!(!window_open(h.state()));
+    assert_eq!(h.state().framework.selection().theme.light.as_str(), "craft.adwaita", "Cancel shows the choice again");
+}
+
+/// Apply to All Apps writes the suite's choice and clears the field from PhotoCraft's own, so every app shows it.
+#[test]
+fn applying_to_all_apps_writes_the_suite_and_clears_photocrafts_own_field() {
+    use egui_kittest::kittest::Queryable;
+    let (_, files) = app_with_store();
+    let mut h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |app| {
+        app.framework.choose(SelectionChange::size(craft::theme::Size::Compact));
+    });
+    h.get_by_label("All Apps").click();
+    h.run_steps(2);
+    {
+        use egui::accesskit::Role;
+        h.get_by_role_and_label(Role::ComboBox, "Size").click();
+        h.run_steps(2);
+        h.get_by_label("Comfortable").click();
+        h.run_steps(4);
+    }
+    apply_window(h.state_mut()).unwrap();
+    h.run_steps(4);
+    let app = h.state_mut();
+    assert_eq!(app.framework.suite().accepted().suite.size, Some(craft::theme::Size::Comfortable));
+    assert_eq!(app.framework.suite().shown(&app_scope()).size, Some(craft::theme::Size::Comfortable), "PhotoCraft's own Compact is cleared");
 }
 
 /// #17096: Comfortable picked in the Appearance page's Size row stays picked and is written to PhotoCraft's own choice; before,
@@ -803,7 +865,7 @@ fn intermediate_ui_scale_choices_can_be_applied_from_preferences() {
 }
 
 #[test]
-fn ui_font_size_commands_follow_themes_and_dpi_and_reset_live() {
+fn ui_font_size_follows_themes_and_dpi_and_the_text_size_choice() {
     let (mut app, _) = app_with_store();
     let ctx = egui::Context::default();
     PhotocraftApp::setup_context(&ctx, AppTheme::pro());
@@ -812,7 +874,8 @@ fn ui_font_size_commands_follow_themes_and_dpi_and_reset_live() {
     for (theme, scale, expected) in
         [("pro", "100", 1.0), ("studio", "auto", 1.5), ("studioLight", "200", 2.0), ("proMedium", "100", 1.0), ("classic", "auto", 1.5)]
     {
-        app.run("prefs.set", json!({"values": {"interface.uiFontSize": "large", "interface.uiScale": scale}})).unwrap();
+        app.run("prefs.set", json!({"values": {"interface.uiScale": scale}})).unwrap();
+        app.framework.choose(SelectionChange::text_size(craft::theme::TextSize::Large));
         pick_named(&mut app, &ctx, theme);
         for _ in 0..3 {
             ctx.run_ui(input.clone(), |ui| tick(&mut app, ui.ctx())).textures_delta.clear();
@@ -820,7 +883,7 @@ fn ui_font_size_commands_follow_themes_and_dpi_and_reset_live() {
         assert!((ctx.pixels_per_point() - expected).abs() < 1e-4);
         assert_eq!(ctx.fonts(|f| f.definitions().font_data["Inter"].tweak.scale), 16.0 / 12.0);
     }
-    app.run("prefs.reset", json!({"path": "interface.uiFontSize"})).unwrap();
+    app.framework.choose(SelectionChange::text_size(craft::theme::TextSize::Small));
     for _ in 0..2 {
         ctx.run_ui(input.clone(), |ui| tick(&mut app, ui.ctx())).textures_delta.clear();
     }
@@ -1972,28 +2035,29 @@ fn painted_texts(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>) -> Vec<
     out
 }
 
-/// #15553: Preferences › Interface labels Appearance Mode once: the Appearance page draws the row with its own label,
-/// and the window adds none.
+/// #15553: Preferences › Interface labels the Appearance group's Mode row once: the group draws its rows with their own
+/// labels, and the window adds none.
 #[test]
-fn the_appearance_mode_row_shows_its_label_once() {
+fn the_appearance_group_labels_its_rows_once() {
     let (_, files) = app_with_store();
     let h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
-    let shown = painted_texts(&h).into_iter().filter(|(text, _)| text == "Appearance Mode").count();
-    assert_eq!(shown, 1, "\"Appearance Mode\" is painted once");
+    let texts = painted_texts(&h);
+    for label in ["Mode", "Size"] {
+        assert_eq!(texts.iter().filter(|(text, _)| text == label).count(), 1, "{label:?} is painted once");
+    }
 }
 
-/// #15554: Preferences › Interface shows Appearance (the mode and the canvas), then Presentation (language, font size,
-/// scale), then Options, and the rows of all three share one label column.
+/// #15554: Preferences › Interface shows Appearance (the shared group), Canvas, Presentation (language, scale), then Options, and the rows of all three share one label column.
 #[test]
-fn the_interface_page_lists_appearance_presentation_then_options_on_one_label_column() {
+fn the_interface_page_lists_appearance_canvas_presentation_then_options_on_one_label_column() {
     let (_, files) = app_with_store();
     let h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
     let texts = painted_texts(&h);
     let at = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name:?} is painted"));
-    let order = ["Appearance", "Appearance Mode", "Canvas color", "Presentation", "Language", "UI font size", "UI scale", "Options", "Show tooltips"];
+    let order = ["Appearance", "Mode", "UI Font Size", "Canvas", "Canvas color", "Presentation", "Language", "UI scale", "Options", "Show tooltips"];
     let tops: Vec<f32> = order.iter().map(|name| at(name).top()).collect();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "top to bottom {order:?}: {tops:?}");
-    let ends: Vec<f32> = ["Appearance Mode", "Language", "Notification Duration (seconds)"].iter().map(|name| at(name).right()).collect();
+    let ends: Vec<f32> = ["Mode", "Language", "Notification Duration (seconds)"].iter().map(|name| at(name).right()).collect();
     assert!(ends.iter().all(|end| (end - ends[0]).abs() < 0.5), "one right-aligned label column: {ends:?}");
 }
 

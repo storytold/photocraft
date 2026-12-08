@@ -16,10 +16,17 @@ fn live_lookup_finds_engine_and_shell_commands() {
     }
 }
 
-/// The Appearance menu's current choice. `ThemeMenu` keeps it private; its `Debug` text names it.
-fn current_choice(app: &PhotocraftApp) -> String {
-    let text = format!("{:?}", crate::prefs_ui::theme_menu(app));
-    text.split("current: ").nth(1).unwrap_or_default().to_string()
+/// The mode radio the Appearance menu checks.
+fn checked_mode(app: &PhotocraftApp) -> Option<craft::theme::ModeChoice> {
+    use craft::menu::{ItemKind, Node};
+    let nodes = crate::prefs_ui::theme_menu(app).items(&craft::menu::ThemeLabels::default());
+    nodes.iter().find_map(|node| match node {
+        Node::Item(item) if item.kind == ItemKind::Radio(true) => match ThemeChoice::from_command(&item.command) {
+            Some(ThemeChoice::Mode(mode)) => Some(mode),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 #[test]
@@ -35,12 +42,12 @@ fn sync_with_system_menu_keeps_the_chosen_slots_and_its_checkmark() {
     assert_eq!(app.framework.selection().mode, ModeChoice::System);
     assert_eq!(app.framework.selection().theme.dark.as_str(), "craft.studio");
     assert_eq!(app.framework.selection().theme.light.as_str(), "craft.classic");
-    assert!(current_choice(&app).starts_with("System"), "the system row is the checked radio");
+    assert_eq!(checked_mode(&app), Some(ModeChoice::System), "the system row is the checked radio");
 
     let studio = ThemeChoice::theme(ThemeId::parse("craft.studio").unwrap(), true).command();
     invoke(&mut app, &ctx, &studio.id, studio.params.clone()).unwrap();
     assert_eq!(app.framework.selection().mode, ModeChoice::Dark);
-    assert!(current_choice(&app).starts_with("Theme"), "picking a theme leaves Auto: {}", current_choice(&app));
+    assert_eq!(checked_mode(&app), Some(ModeChoice::Dark), "picking a theme leaves Sync with System");
 }
 
 /// What a case expects of one menu row.

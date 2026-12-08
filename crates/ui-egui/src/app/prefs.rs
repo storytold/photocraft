@@ -16,8 +16,9 @@ impl PhotocraftApp {
     /// mode, in PhotoCraft's own choice in the suite: where every pick goes. The suite loads a
     /// library theme picked this way.
     fn save_theme_choice(&mut self, id: &craft::theme::ThemeId, dark: bool) {
-        let change = craft::menu::ThemeChoice::theme(id.clone(), dark).change(self.framework.selection());
-        self.framework.choose(change);
+        if let Some(change) = craft::menu::ThemeChoice::theme(id.clone(), dark).change(self.framework.selection()) {
+            self.framework.choose(change);
+        }
     }
 
     /// Refuses theme `id` for `ui.set` and Window › Theme when the suite doesn't know it.

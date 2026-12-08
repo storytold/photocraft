@@ -38,8 +38,9 @@ pub(super) fn selected_theme(selection: &Selection, system: Option<egui::Theme>)
 
 /// Next Mode: the mode after the one shown (System, Light, Dark, System), in PhotoCraft's own choice.
 pub(crate) fn cycle_appearance(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let change = ThemeChoice::NextMode.change(app.framework.selection());
-    app.framework.choose(change);
+    if let Some(change) = ThemeChoice::NextMode.change(app.framework.selection()) {
+        app.framework.choose(change);
+    }
     sync_appearance(app, ctx);
 }
 
@@ -63,8 +64,7 @@ pub(crate) fn step_brightness(app: &mut PhotocraftApp, ctx: &egui::Context, ligh
 /// The Appearance menu's rows: the built-in themes and the library themes shown in apps, in both modes, the current
 /// choice and the favourites.
 pub fn theme_menu(app: &PhotocraftApp) -> ThemeMenu {
-    let favorites: Vec<ThemeId> = app.session.prefs().interface.favorite_themes.iter().filter_map(|f| ThemeId::parse(f).ok()).collect();
-    ThemeMenu::of(&app.framework.suite().snapshot().app_themes(), app.framework.selection()).favorites(&favorites)
+    ThemeMenu::of(&app.framework.themes(), app.framework.selection()).favorites(&app.framework.favorites())
 }
 
 /// The OS's light or dark mode, `None` where it gives no answer.

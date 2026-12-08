@@ -10,6 +10,7 @@
 //! `font-manager`, `menu`, `timeline` and `print`, plus `dialogs` on native targets.
 
 use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::prefs::UiFontSize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -17,8 +18,8 @@ use craft::host::target::{Backend, ShellInfo};
 use craft::host::{AppInfo, Files, Host, SectionStore};
 use craft::i18n::Direction;
 use craft::keymap::Overrides;
-use craft::theme::{AppDefaults, AppId, AppSizes, ComponentSet, ModeChoice, Selection, Size, SuiteChoice, ThemeId, ThemePair, resolve_sized};
-use craft::theme_store::{Scope, SelectionChange, SuiteClient, SuiteView};
+use craft::theme::{AppDefaults, AppId, AppSizes, ComponentSet, ModeChoice, Selection, Size, ThemeId, ThemePair, resolve_sized};
+use craft::theme_store::{AppearanceAction, AppearanceDraft, SelectionChange, SuiteClient, SuiteView};
 use craft::ui::contract::{MemoProps, Tracked};
 use craft::ui::dialog::DialogHost;
 use craft::ui::fonts::UiFonts;
@@ -28,7 +29,7 @@ use craft::ui::runtime::focus::TabReach;
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::runtime::install::WheelModifiers;
 use craft::ui::runtime::{InstallError, InstallSpec};
-use craft::ui::shell::embed;
+use craft::ui::shell::{SuiteFollow, embed};
 use craft::window::policy::Decision;
 // Tests run headless: the desktop pointer and mouse buttons Windows tells are those of the machine running them, not
 // the test's, so tests see no desktop services on any platform, as on Linux.
@@ -153,13 +154,13 @@ pub struct Framework {
     pub(crate) refused: bool,
     /// The commands the runtime's components ran since the last frame, for the action recorder in `logic`.
     pub(crate) delivered: Vec<Fired>,
-    /// The suite's theme selection, shared with the other Craft apps.
-    suite: SuiteClient,
-    /// What PhotoCraft shows of the suite's selection: its own choice over the suite's, with its defaults filling the
-    /// rest. Refreshed when the suite moves and when PhotoCraft chooses, so a frame reads it without a clone of the suite.
-    selection: Selection,
+    /// The suite's theme selection, shared with the other Craft apps: PhotoCraft's own choice over the suite's, with
+    /// its defaults filling the rest.
+    follow: SuiteFollow,
     /// Whether `sync_theme` has run since the suite was opened.
     started: bool,
+    /// Whether the Preferences window previews a draft: a library theme it picks shows before the suite has loaded it.
+    previewing: bool,
     /// How many times `theme_for` ran, for tests that count resolves.
     #[cfg(test)]
     pub(crate) theme_resolves: std::sync::atomic::AtomicUsize,
@@ -191,11 +192,6 @@ fn app_id() -> AppId {
     AppId::parse("photocraft").unwrap_or_else(|_| unreachable!("a lowercase word is an app id"))
 }
 
-/// The suite scope PhotoCraft's own choice lives in.
-fn scope() -> Scope {
-    Scope::App(app_id())
-}
-
 /// PhotoCraft's theme in the dark mode when nobody chose one: Pro (Medium Gray).
 const DEFAULT_DARK: &str = "craft.artcraft";
 /// PhotoCraft's theme in the light mode when nobody chose one: Pro (Light).
@@ -222,6 +218,7 @@ pub(crate) fn default_choice() -> SelectionChange {
         theme_dark: Some(defaults.theme.dark),
         mode: Some(defaults.mode),
         size: Some(defaults.size),
+        text_size: Some(craft::theme::TextSize::default()),
         ..SelectionChange::default()
     }
 }
@@ -314,9 +311,9 @@ impl Framework {
             fired: Vec::new(),
             refused: false,
             delivered: Vec::new(),
-            suite: SuiteClient::memory(),
-            selection: SuiteChoice::default().with_defaults(&defaults()),
+            follow: SuiteFollow::new(SuiteClient::memory(), app_id(), defaults()),
             started: false,
+            previewing: false,
             #[cfg(test)]
             theme_resolves: Default::default(),
         }
@@ -360,8 +357,7 @@ impl Framework {
         let mut root = root
             .mode(if theme.is_dark() { ModeChoice::Dark } else { ModeChoice::Light })
             .scale(Scale::new(crate::prefs_ui::interface_zoom(session.prefs().interface.ui_scale, ctx)))
-            .direction(if rtl { Direction::Rtl } else { Direction::Ltr })
-            .density(self.selection.size);
+            .direction(if rtl { Direction::Rtl } else { Direction::Ltr });
         // Read each frame, so a preference change shows at once.
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
         // Framework tooltips do not consult the egui style delay used by legacy controls.
@@ -392,37 +388,22 @@ impl Framework {
         use craft::theme_store::{StoreOptions, SuiteDir, SuiteWatch};
         let ctx = ctx.clone();
         let options = StoreOptions::new(concat!("photocraft ", env!("CARGO_PKG_VERSION")));
-        self.suite = SuiteClient::new(SuiteWatch::open(&SuiteDir::resolve(false), options, move || ctx.request_repaint()));
+        let client = SuiteClient::new(SuiteWatch::open(&SuiteDir::resolve(false), options, move || ctx.request_repaint()));
+        self.follow = SuiteFollow::new(client, app_id(), defaults());
         self.started = false;
-        self.refresh_selection();
-    }
-
-    /// Replaces the suite with `client`, for tests that read a prepared folder.
-    #[cfg(test)]
-    pub(crate) fn use_suite(&mut self, client: SuiteClient) {
-        self.suite = client;
-        self.started = false;
-        self.refresh_selection();
     }
 
     /// Takes the suite's news: a snapshot another app's write produced, or the answer to PhotoCraft's own. Returns
     /// whether the theme on screen may need to change. The first call after the suite opens always says yes.
     pub(crate) fn sync_theme(&mut self) -> bool {
-        let moved = self.suite.sync();
+        let moved = self.follow.sync();
         let first = !std::mem::replace(&mut self.started, true);
-        if moved || first {
-            self.refresh_selection();
-        }
         moved || first
     }
 
-    fn refresh_selection(&mut self) {
-        self.selection = self.suite.shown(&scope()).with_defaults(&defaults());
-    }
-
-    /// What PhotoCraft shows of the suite's selection: the theme of each mode, the mode and the size.
+    /// What PhotoCraft shows of the suite's selection: the theme of each mode, the mode, the size and the text size.
     pub(crate) fn selection(&self) -> &Selection {
-        &self.selection
+        self.follow.selection()
     }
 
     /// Writes `change` to PhotoCraft's own choice; the suite's and the other apps' stay as they are. It shows at once.
@@ -430,13 +411,59 @@ impl Framework {
         if change.is_empty() {
             return;
         }
-        self.suite.change(scope(), change);
-        self.refresh_selection();
+        self.follow.choose(change);
+        self.follow.sync();
     }
 
-    /// The view of PhotoCraft's own choice for the Appearance page: every field shown, PhotoCraft's defaults included.
+    /// The view the Appearance group edits a draft over: every field shown, PhotoCraft's defaults included.
     pub(crate) fn view(&self) -> SuiteView {
-        SuiteView { shown: self.selection.clone().into(), ..self.suite.view(&scope()) }
+        let view = self.follow.view();
+        SuiteView { shown: view.shown.clone().with_defaults(&defaults()).into(), ..view }
+    }
+
+    /// Shows `draft` in PhotoCraft only while Preferences is open; `None` shows the choice again.
+    pub(crate) fn preview(&mut self, draft: Option<&AppearanceDraft>) {
+        self.previewing = draft.is_some();
+        self.follow.preview(draft);
+        self.follow.sync();
+    }
+
+    /// Writes the Appearance group's draft (OK or Apply) and ends the preview.
+    pub(crate) fn commit(&mut self, draft: AppearanceDraft) {
+        self.previewing = false;
+        self.follow.commit(draft);
+        self.follow.sync();
+    }
+
+    /// Runs an action of the group: Import, Remove or a favourite.
+    pub(crate) fn run(&mut self, action: AppearanceAction) {
+        self.follow.run(action);
+    }
+
+    /// The theme an import installed while Preferences previewed, once.
+    pub(crate) fn take_imported(&mut self) -> Option<ThemeId> {
+        self.follow.take_imported()
+    }
+
+    /// The themes the Appearance menu lists, and the suite-wide favourites.
+    pub(crate) fn themes(&self) -> Vec<craft::theme::ThemeDef> {
+        self.follow.themes()
+    }
+
+    pub(crate) fn favorites(&self) -> Vec<ThemeId> {
+        self.follow.client().accepted().favorites.iter().cloned().collect()
+    }
+
+    /// Copies what an older preferences file held of the UI font size and the favourite themes into the suite, once:
+    /// the font size into PhotoCraft's own choice, the favourites into the suite's.
+    pub(crate) fn copy_legacy(&mut self, font_size: Option<UiFontSize>, favorites: Vec<String>) {
+        if let Some(size) = font_size {
+            self.follow.choose(SelectionChange::text_size(crate::theme::text_size_of(size)));
+        }
+        for id in favorites.iter().filter_map(|id| ThemeId::parse(id).ok()) {
+            self.follow.run(AppearanceAction::Favorite(id, true));
+        }
+        self.follow.sync();
     }
 
     /// The theme `id` to show in the dark or light mode: PhotoCraft's palette for it, else its
@@ -449,7 +476,9 @@ impl Framework {
         if let Some(theme) = AppTheme::palette(id, dark) {
             return theme;
         }
-        let Some(def) = self.suite.theme(id) else {
+        // Under a Preferences preview the draft may pick a library theme the suite has not loaded yet.
+        let def = if self.previewing { self.follow.client().preview(id) } else { self.follow.client().theme(id) };
+        let Some(def) = def else {
             let defaults = defaults().theme;
             return AppTheme::palette(if dark { &defaults.dark } else { &defaults.light }, dark).unwrap_or_default();
         };
@@ -458,9 +487,9 @@ impl Framework {
         AppTheme::resolved(Arc::new(def), dark, &resolved)
     }
 
-    /// The suite: the Preferences window's theme rows read it, and tests put themes in its library.
+    /// The suite: its snapshot, notices and the library, to read.
     pub(crate) fn suite(&self) -> &SuiteClient {
-        &self.suite
+        self.follow.client()
     }
 
     /// Whether `shown` is what [`theme_for`](Self::theme_for) gives for the slot id `slot` in
@@ -475,11 +504,12 @@ impl Framework {
 
     /// Whether theme `id` can show now: the suite has it as a built-in or a loaded library theme.
     pub(crate) fn theme_availability(&self, id: &ThemeId) -> Result<(), ThemeUnavailable> {
-        if self.suite.has_theme(id) {
+        let suite = self.follow.client();
+        if suite.has_theme(id) || (self.previewing && suite.in_library(id)) {
             Ok(())
-        } else if self.suite.is_loading(id) {
+        } else if suite.is_loading(id) {
             Err(ThemeUnavailable::Loading)
-        } else if self.suite.in_library(id) {
+        } else if suite.in_library(id) {
             Err(ThemeUnavailable::NotPicked)
         } else {
             Err(ThemeUnavailable::Unknown)
@@ -691,12 +721,17 @@ impl PhotocraftApp {
         let gate = crate::menus::command_gate(self);
         let latched = self.ui.shell.latched;
         crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
-        embed::before_input(ctx, |output: FrameOutput| {
+        embed::before_input(ctx, |mut output: FrameOutput| {
+            // `.crafttheme` files dropped on any window go to the suite follow before PhotoCraft's own drop handling.
+            self.framework.follow.take_dropped(&mut output);
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
             self.framework.fired.extend(output.fired);
             self.framework.delivered.extend(output.delivered);
             self.framework.refused |= output.refused;
-            self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched)
+            let mut input = self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched);
+            // The followed mode, contrast, motion, size, text size and theme go to the root; the drops are claimed.
+            self.framework.follow.frame(ctx, &mut input);
+            input
         });
     }
 

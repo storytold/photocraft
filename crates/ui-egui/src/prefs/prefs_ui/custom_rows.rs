@@ -4,9 +4,8 @@
 //! written before Apply or OK.
 
 use craft::behavior::{IconId, NumberCodec, PaintedCursor};
-use craft::theme::ThemeId;
 use craft::theme::variant::Tone;
-use craft::theme_store::{SelectionChange, SuiteView};
+use craft::theme_store::{AppearanceAction, AppearanceDraft, SuiteView};
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
@@ -14,11 +13,11 @@ use craft::ui::display::{Picture, PictureSize, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::preferences::PathSetting;
-use craft::ui::patterns::preferences::appearance::AppearancePage;
+use craft::ui::patterns::preferences::appearance::AppearanceGroup;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::painted_image;
 use craft::ui::runtime::cursor::CursorBitmap;
-use craft::ui::runtime::env::{Env, Label, Word, system_appearance};
+use craft::ui::runtime::env::{Env, Label, Word};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::{GroupBox, Section};
 use craft::ui::style::TypeRole;
@@ -43,7 +42,6 @@ const GPU_ADAPTER: &str = "performance.gpuAdapter";
 const SCRATCH_DISKS: &str = "scratchDisks.disks";
 /// The Appearance row: PhotoCraft's theme choice lives in the suite, outside the preferences, so the row has a key of its own.
 pub(super) const APPEARANCE: &str = "interface.appearance";
-const FAVORITE_THEMES: &str = "interface.favoriteThemes";
 const RAW_XMP_SIDECARS: &str = "rawDefaults.writeXmpSidecars";
 const RAW_IGNORE_XMP_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
@@ -59,19 +57,42 @@ pub(super) const AGENTS_PAGE: &str = "integrations";
 /// The scratch disk entry that names the system's temporary folder rather than a path.
 const SYSTEM_TEMP: &str = "(system temp)";
 
-/// The Appearance row's edits, shared by every pass's `PrefsCustom` and the dialog: the draft the row shows over
-/// PhotoCraft's choice, and what Apply moved out of it for the dialog to write to the suite.
+/// The Appearance group's draft and what the window files for the app, shared by every pass's `PrefsCustom` and the
+/// dialog: the draft the group edits (previewed while the window is open), the drafts Apply committed for the dialog
+/// to write to the suite, and the group's actions (Import, Remove, a favourite) for the app to run.
 #[derive(Clone, Default)]
-pub(super) struct AppearanceDraft(Arc<Mutex<(SelectionChange, SelectionChange)>>);
+pub(super) struct AppearanceHost(Arc<Mutex<AppearanceState>>);
 
-impl AppearanceDraft {
-    fn lock(&self) -> std::sync::MutexGuard<'_, (SelectionChange, SelectionChange)> {
+#[derive(Default)]
+struct AppearanceState {
+    draft: AppearanceDraft,
+    applied: Vec<AppearanceDraft>,
+    actions: Vec<AppearanceAction>,
+}
+
+impl AppearanceHost {
+    fn lock(&self) -> std::sync::MutexGuard<'_, AppearanceState> {
         self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Moves what Apply committed out, for the dialog to write.
-    pub(super) fn take_applied(&self) -> SelectionChange {
-        std::mem::take(&mut self.lock().1)
+    /// The draft the group shows.
+    pub(super) fn draft(&self) -> AppearanceDraft {
+        self.lock().draft.clone()
+    }
+
+    /// Changes the draft: an imported theme picked in it.
+    pub(super) fn edit(&self, change: impl FnOnce(&mut AppearanceDraft)) {
+        change(&mut self.lock().draft);
+    }
+
+    /// Moves what Apply committed out, in order, for the dialog to write.
+    pub(super) fn take_applied(&self) -> Vec<AppearanceDraft> {
+        std::mem::take(&mut self.lock().applied)
+    }
+
+    /// Moves the group's actions out, for the app to run.
+    pub(super) fn take_actions(&self) -> Vec<AppearanceAction> {
+        std::mem::take(&mut self.lock().actions)
     }
 }
 
@@ -80,7 +101,7 @@ impl AppearanceDraft {
 #[derive(Clone)]
 pub(super) struct PrefsCustom {
     suite: SuiteView,
-    appearance: AppearanceDraft,
+    appearance: AppearanceHost,
     picker_open: bool,
     // Shared only by clones for this Preferences pass; never a global pending picker request.
     pending_color: Arc<Mutex<Option<ColorRequest>>>,
@@ -103,7 +124,7 @@ impl PrefsCustom {
 
     /// The rows for the next pass. `picker_open` is the dialog host's answer: whether a Color Picker opened from the
     /// window is open.
-    pub(super) fn new(app: &PhotocraftApp, picker_open: bool, appearance: AppearanceDraft) -> Self {
+    pub(super) fn new(app: &PhotocraftApp, picker_open: bool, appearance: AppearanceHost) -> Self {
         let mut gpu_info = app.perf.gpu_info.lines();
         gpu_info.extend(gpu_memory_lines(app));
         PrefsCustom {
@@ -124,26 +145,26 @@ impl PrefsCustom {
 }
 
 // Every custom row and page writes a draft only: none has state of its own to report changed. The Appearance row's
-// draft is PhotoCraft's choice in the suite.
+// draft is the suite's `AppearanceDraft`, which OK and Apply commit.
 impl CustomSettings<PrefPages> for PrefsCustom {
     fn differs(&self) -> bool {
-        !self.appearance.lock().0.is_empty()
+        self.appearance.lock().draft != AppearanceDraft::default()
     }
 
     fn apply(&mut self, _saved: &PrefPages) -> Result<(), String> {
         let mut state = self.appearance.lock();
-        let draft = std::mem::take(&mut state.0);
-        state.1 = std::mem::take(&mut state.1).then(draft);
+        let draft = std::mem::take(&mut state.draft);
+        state.applied.push(draft);
         Ok(())
     }
 
     fn cancel(&mut self) {
-        self.appearance.lock().0 = SelectionChange::default();
+        self.appearance.lock().draft = AppearanceDraft::default();
     }
 
     fn reset_page(&mut self, page: &str) {
         if page == "interface" {
-            self.appearance.lock().0 = crate::app::framework::default_choice();
+            self.appearance.lock().draft = AppearanceDraft { change: crate::app::framework::default_choice(), ..AppearanceDraft::default() };
         }
     }
 
@@ -164,7 +185,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
             "tools.tabletInput" => tablet_input_row(ui, draft),
-            APPEARANCE => self.appearance_row(ui, draft),
+            APPEARANCE => self.appearance_row(ui),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             RECENT_FONTS => recent_fonts_row(ui, draft),
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
@@ -598,25 +619,14 @@ impl PrefsCustom {
         }
     }
 
-    /// The Appearance page over PhotoCraft's own choice in the suite. Its edits go into the dialog's appearance draft,
-    /// so OK and Apply write them to PhotoCraft's entry like any row and Cancel drops them; the favourites are a
-    /// preference and go into the settings draft.
-    fn appearance_row(&self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-        let mut change = self.appearance.lock().0.clone();
-        let favorites: Vec<ThemeId> = draft.get::<Vec<String>>(FAVORITE_THEMES).unwrap_or_default().iter().filter_map(|s| ThemeId::parse(s).ok()).collect();
-        // Unknown OS answer previews light, which is what Auto resolves to then.
-        let system_dark = system_appearance(ui.ctx()).appearance.mode == Some(craft::theme::Mode::Dark);
-        let out = AppearancePage::new(&self.suite, Bind::bound(&mut change)).favorites(&favorites).text_size(false).system_dark(system_dark).show(ui);
-        self.appearance.lock().0 = change;
-        if let Some(id) = out.favorite_toggled {
-            let mut saved: Vec<String> = draft.get(FAVORITE_THEMES).unwrap_or_default();
-            if let Some(at) = saved.iter().position(|f| f == id.as_str()) {
-                saved.remove(at);
-            } else {
-                saved.push(id.as_str().to_owned());
-            }
-            draft.set(FAVORITE_THEMES, &saved);
-        }
+    /// The Appearance group over PhotoCraft's choice in the suite. It edits the dialog's appearance draft: the app shows
+    /// it while the window is open, OK and Apply write it and Cancel drops it. The group's library actions run at once.
+    fn appearance_row(&self, ui: &mut egui::Ui) {
+        let mut draft = self.appearance.draft();
+        let out = AppearanceGroup::new(&self.suite, Bind::bound(&mut draft)).show(ui);
+        let mut state = self.appearance.lock();
+        state.draft = draft;
+        state.actions.extend(out.action);
     }
 }
 

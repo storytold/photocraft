@@ -195,12 +195,12 @@ fn a_saved_serbian_language_migrates_to_sr_latn() {
 fn pre_id_favorite_names_read_as_ids_and_the_suite_owned_keys_are_dropped() {
     let mut s = crate::session();
     let saved = json!({
-        "interface": {"appearanceMode": "dark", "darkTheme": "Pro (Medium Gray)", "lightTheme": "gnome", "density": "comfortable", "theme": "pro", "favoriteThemes": ["breezeDark"]},
+        "interface": {"appearanceMode": "dark", "darkTheme": "Pro (Medium Gray)", "lightTheme": "gnome", "density": "comfortable", "theme": "pro", "favoriteThemes": ["breezeDark"], "uiFontSize": "large"},
     });
     s.load_prefs_json(&saved.to_string()).unwrap();
-    assert_eq!(s.prefs().interface.favorite_themes, ["craft.breeze"]);
+    assert!(s.prefs().interface.has_legacy());
     let resaved: Value = serde_json::from_str(&s.prefs_to_json()).unwrap();
-    for key in ["appearanceMode", "darkTheme", "lightTheme", "density", "theme"] {
+    for key in ["appearanceMode", "darkTheme", "lightTheme", "density", "theme", "favoriteThemes", "uiFontSize"] {
         assert!(resaved["interface"].get(key).is_none(), "{key} is no preference");
     }
 }
@@ -223,21 +223,6 @@ fn old_workspace_command_ids_read_as_the_workspace_set_ids() {
     assert_eq!(p.alternate_shortcuts.get("workspace.reset"), Some(&vec!["F10".to_string()]), "{:?}", p.alternate_shortcuts);
     assert_eq!(p.menus.colors.get("workspace.new").map(String::as_str), Some("red"), "{:?}", p.menus.colors);
     assert_eq!(p.menus.hidden, ["workspace.delete", "window.workspace.motion"]);
-}
-
-#[test]
-fn favorite_themes_persist_and_reject_invalid_lists() {
-    let mut s = crate::session();
-    assert!(s.prefs().interface.favorite_themes.is_empty());
-    s.execute("prefs.set", json!({"path": "interface.favoriteThemes", "value": ["classic", "studio"]})).unwrap();
-    assert_eq!(s.prefs().interface.favorite_themes, vec!["craft.classic", "craft.studio"]);
-    let mut restored = crate::session();
-    restored.load_prefs_json(&s.prefs_to_json()).unwrap();
-    assert_eq!(restored.prefs().interface.favorite_themes, vec!["craft.classic", "craft.studio"]);
-    for invalid in [json!("classic"), json!(["bad id"]), json!(["classic", "classic"]), json!([23])] {
-        assert!(s.execute("prefs.set", json!({"path": "interface.favoriteThemes", "value": invalid})).is_err());
-        assert_eq!(s.prefs().interface.favorite_themes, vec!["craft.classic", "craft.studio"]);
-    }
 }
 
 #[test]

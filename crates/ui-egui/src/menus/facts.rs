@@ -101,7 +101,8 @@ struct PrefFacts<'a> {
     appearance: &'static str,
     /// The identity of the suite snapshot the theme rows come from (the built-ins and the library themes shown in apps).
     theme_rows: u64,
-    favorite_themes: &'a Vec<String>,
+    /// The identity of the suite's favourite themes the menu lists.
+    favorite_themes: u64,
 }
 
 /// The shell's state the rules read.
@@ -184,7 +185,12 @@ impl<'a> MenuFacts<'a> {
                     craft::theme::ModeChoice::Dark => "dark",
                 },
                 theme_rows: std::sync::Arc::as_ptr(app.framework.suite().snapshot()) as usize as u64,
-                favorite_themes: &prefs.interface.favorite_themes,
+                favorite_themes: {
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    app.framework.suite().accepted().favorites.hash(&mut hasher);
+                    hasher.finish()
+                },
             },
             shown: ShownFacts {
                 last_transform_mode: super::state::last_transform_mode(app),

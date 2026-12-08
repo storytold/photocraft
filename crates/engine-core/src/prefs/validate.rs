@@ -3,7 +3,7 @@ use super::{
     Ask, BrushTipOutlineWeight, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ExportLocation, ExportMetadata, FontPreview, GpuBackend,
     GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor, PlaybackPerformance, PointSize,
     PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput,
-    TextEngine, TypeUnit, UiFontSize, UiScale, Unit, Value, WhenAppClosed,
+    TextEngine, TypeUnit, UiScale, Unit, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
@@ -104,7 +104,6 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "interface.canvasColor" => CanvasColor::NAMES,
         "interface.canvasBorder" => CanvasBorder::NAMES,
         "interface.uiScale" => UiScale::NAMES,
-        "interface.uiFontSize" => UiFontSize::NAMES,
         "historyLog.destination" => LogDestination::NAMES,
         "historyLog.detail" => LogDetail::NAMES,
         "fileHandling.imagePreviews" | "fileHandling.maximizePsdCompatibility" => Ask::NAMES,
@@ -252,20 +251,6 @@ pub(super) fn set_path(root: &mut Value, path: &str, value: Value) -> std::resul
 
 /// Validate one value for `path` before it is stored (choices, ranges, colours).
 pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), String> {
-    if path == "interface.favoriteThemes" {
-        let items = v.as_array().ok_or("`interface.favoriteThemes` must be a list of theme ids")?;
-        if items.len() > super::theme_ids::MAX_FAVORITES {
-            return Err("`interface.favoriteThemes` contains too many themes".into());
-        }
-        let mut seen = Vec::with_capacity(items.len());
-        for item in items {
-            let (id, _) = item.as_str().and_then(super::theme_ids::parse).ok_or_else(|| format!("unknown favorite theme `{item}`"))?;
-            if seen.contains(&id) {
-                return Err(format!("duplicate favorite theme `{}`", id.as_str()));
-            }
-            seen.push(id);
-        }
-    }
     if matches!(path, "performance.renderingMode" | "performance.memoryUsagePercent") && v.is_null() {
         return Ok(()); // Legacy policy, resolved from useGpu and gpuBackend.
     }

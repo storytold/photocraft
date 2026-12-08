@@ -938,24 +938,35 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
     }
 }
 
-/// Appearance › Sync with System, a theme in a mode, or the next mode.
+/// Appearance › a mode, a theme in a mode, the next mode, Import Theme… or Appearance Settings….
 fn theme_command(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
-    match ThemeChoice::from_command(&CommandRef::with_params(THEME_COMMAND, params.clone())) {
-        Some(ThemeChoice::System) => {
-            let change = ThemeChoice::System.change(app.framework.selection());
-            app.framework.choose(change);
-            crate::prefs_ui::sync_appearance(app, ctx);
-            Ok(Value::Null)
-        }
-        Some(ThemeChoice::Theme { id, dark, .. }) => {
+    let Some(choice) = ThemeChoice::from_command(&CommandRef::with_params(THEME_COMMAND, params.clone())) else {
+        return Err(format!("unknown theme parameters {params}"));
+    };
+    match choice {
+        ThemeChoice::Theme { id, dark, .. } => {
             app.check_theme(&id)?;
             Ok(app.pick_theme(ctx, &id, dark).map_or(Value::Null, |note| json!({"note": note})))
         }
-        Some(ThemeChoice::NextMode) => {
+        ThemeChoice::NextMode => {
             crate::prefs_ui::cycle_appearance(app, ctx);
             Ok(Value::Null)
         }
-        _ => Err(format!("unknown theme parameters {params}")),
+        ThemeChoice::Import => {
+            app.framework.run(craft::theme_store::AppearanceAction::Import);
+            Ok(Value::Null)
+        }
+        ThemeChoice::Settings => {
+            crate::prefs_ui::open_preferences(app, "interface");
+            Ok(Value::Null)
+        }
+        choice => {
+            if let Some(change) = choice.change(app.framework.selection()) {
+                app.framework.choose(change);
+            }
+            crate::prefs_ui::sync_appearance(app, ctx);
+            Ok(Value::Null)
+        }
     }
 }
 

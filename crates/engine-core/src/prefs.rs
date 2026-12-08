@@ -343,10 +343,6 @@ impl Default for General {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Interface {
-    /// Theme ids starred in Preferences › Interface; #13581 decides where they show.
-    #[serde(deserialize_with = "theme_ids::themes")]
-    pub favorite_themes: Vec<String>,
-    /// Compact or Comfortable controls, shared with the other Craft apps like the mode and themes (#17096).
     /// Pasteboard colour in standard screen mode (`canvasCustomColor` when "custom").
     pub canvas_color: CanvasColor,
     pub canvas_custom_color: String,
@@ -356,7 +352,6 @@ pub struct Interface {
     /// languages belongs to the shell (`ui-egui` i18n); an unknown code falls back to `auto`.
     /// Command ids and the control protocol stay English.
     pub language: String,
-    pub ui_font_size: UiFontSize,
     pub ui_scale: UiScale,
     /// Show the repeating dot pattern on the canvas surround (including the empty workspace).
     /// Disable for a uniform background, for example on OLED displays (#2264).
@@ -389,12 +384,32 @@ pub struct Interface {
     pub notification_auto_hide: bool,
     /// Seconds a notice stays on screen before it hides itself (Auto Hide Notifications).
     pub notification_duration_seconds: u32,
+    /// The UI font size an older file saved, until the app copies it into its own choice in the suite
+    /// ([`Interface::take_legacy`]). Never saved: the next save drops the key.
+    #[serde(rename = "uiFontSize", skip_serializing)]
+    legacy_ui_font_size: Option<UiFontSize>,
+    /// The favourite themes an older file saved, until the app copies them into the suite's favourites
+    /// ([`Interface::take_legacy`]). Never saved: the next save drops the key.
+    #[serde(rename = "favoriteThemes", deserialize_with = "theme_ids::themes", skip_serializing)]
+    legacy_favorite_themes: Vec<String>,
+}
+
+impl Interface {
+    /// What an older file saved of the UI font size and the favourite themes, once: both moved to the suite, so the
+    /// fields are empty afterwards and the next save has neither key.
+    pub fn take_legacy(&mut self) -> (Option<UiFontSize>, Vec<String>) {
+        (self.legacy_ui_font_size.take(), std::mem::take(&mut self.legacy_favorite_themes))
+    }
+
+    /// Whether [`take_legacy`](Self::take_legacy) has something to copy.
+    pub fn has_legacy(&self) -> bool {
+        self.legacy_ui_font_size.is_some() || !self.legacy_favorite_themes.is_empty()
+    }
 }
 
 impl Default for Interface {
     fn default() -> Self {
         Self {
-            favorite_themes: Vec::new(),
             canvas_color: CanvasColor::Default,
             canvas_custom_color: "#282828".into(),
             show_canvas_dots: true,
@@ -402,7 +417,6 @@ impl Default for Interface {
             canvas_border: CanvasBorder::DropShadow,
             ui_scale: UiScale::Auto,
             language: "auto".into(),
-            ui_font_size: UiFontSize::Small,
             show_channels_in_color: false,
             dynamic_color_sliders: true,
             show_menu_colors: true,
@@ -412,6 +426,8 @@ impl Default for Interface {
             system_title_bar: false,
             show_file_name_in_title: true,
             notification_auto_hide: true,
+            legacy_ui_font_size: None,
+            legacy_favorite_themes: Vec::new(),
             notification_duration_seconds: 6,
         }
     }

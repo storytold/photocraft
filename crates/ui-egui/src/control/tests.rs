@@ -939,7 +939,7 @@ fn ui_set_theme_picks_a_library_theme_the_suite_has_not_loaded() {
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
-    app.framework.suite().watch().request(Op::Import { bytes: std::sync::Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false });
+    app.framework.suite().watch().request(Op::Import { bytes: std::sync::Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false, show_in_apps: true });
     app.framework.sync_theme();
 
     let r = call(&mut app, &ctx, "ui.set", json!({"theme": SAMPLE_THEME_ID}));
@@ -984,17 +984,12 @@ fn a_size_written_to_the_suite_is_shown_by_photocraft() {
 /// mode's default, and once settled a frame resolves nothing.
 #[test]
 fn an_unknown_slot_theme_shows_the_mode_default_without_resolving_each_frame() {
-    use craft::theme_store::{StoreOptions, SuiteDir, SuiteWatch};
+    use craft::theme::{ModeChoice, ThemeId};
+    use craft::theme_store::SelectionChange;
     use std::sync::atomic::Ordering;
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("selection.json"),
-        json!({"schema_version": 2, "revision": 1, "apps": {"photocraft": {"theme": {"dark": "user.deleted"}, "mode": "dark"}}}).to_string(),
-    )
-    .unwrap();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
-    app.framework.use_suite(craft::theme_store::SuiteClient::new(SuiteWatch::open(&SuiteDir::at(dir.path()), StoreOptions::new("photocraft test"), || {})));
+    app.framework.choose(SelectionChange::theme_dark(ThemeId::parse("user.deleted").unwrap()).then(SelectionChange::mode(ModeChoice::Dark)));
     let frame = |app: &mut PhotocraftApp| {
         let changed = app.framework.sync_theme();
         if changed {
@@ -1010,7 +1005,7 @@ fn an_unknown_slot_theme_shows_the_mode_default_without_resolving_each_frame() {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert_eq!(app.framework.selection().theme.dark.as_str(), "user.deleted", "the suite's folder was read");
+    assert_eq!(app.framework.selection().theme.dark.as_str(), "user.deleted", "the choice was written");
     for _ in 0..10 {
         if !frame(&mut app) {
             break;

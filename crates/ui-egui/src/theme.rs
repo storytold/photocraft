@@ -1032,6 +1032,26 @@ fn ui_font_size(ctx: &egui::Context) -> UiFontSize {
     ctx.data(|d| d.get_temp::<UiFontSize>(ui_fonts_id())).unwrap_or_default()
 }
 
+/// The suite's text size step for an older preferences file's UI font size.
+pub(crate) fn text_size_of(size: UiFontSize) -> craft::theme::TextSize {
+    match size {
+        UiFontSize::Tiny => craft::theme::TextSize::Tiny,
+        UiFontSize::Small => craft::theme::TextSize::Small,
+        UiFontSize::Medium => craft::theme::TextSize::Medium,
+        UiFontSize::Large => craft::theme::TextSize::Large,
+    }
+}
+
+/// The font size PhotoCraft's own faces scale by for the suite's text size step.
+pub(crate) fn ui_font_size_of(size: craft::theme::TextSize) -> UiFontSize {
+    match size {
+        craft::theme::TextSize::Tiny => UiFontSize::Tiny,
+        craft::theme::TextSize::Small => UiFontSize::Small,
+        craft::theme::TextSize::Medium => UiFontSize::Medium,
+        craft::theme::TextSize::Large => UiFontSize::Large,
+    }
+}
+
 fn font_scale(size: UiFontSize) -> f32 {
     match size {
         UiFontSize::Tiny => 10.0 / 12.0,
