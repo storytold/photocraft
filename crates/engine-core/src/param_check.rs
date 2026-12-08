@@ -59,7 +59,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "layer.mergeVisible",
     "layer.new.artboard",
     "layer.select",
-    "layer.videoLayers.interpretFootage",
     "layer.videoLayers.newVideoLayerFromFile",
     "layer.videoLayers.replaceFootage",
     "path.addToSelection",
