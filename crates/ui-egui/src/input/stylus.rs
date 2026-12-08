@@ -8,8 +8,9 @@
 //!   `egui::Event::Touch { force }` alongside the emulated pointer. The runtime's pen source reads
 //!   it and gives each pointer move its [`PointerSample`]. winit drops the pen's tilt and
 //!   rotation, so those stay 0, and reports pressure 0 (a tap lighter than the pen's first
-//!   pressure level) as no force, which the pen source reads as pressure 0 once it knows a pen is
-//!   in use. The desktop app's pointer message hook
+//!   pressure level, a stroke's last moves as the pen lifts) as no force, which the runtime reads
+//!   as pressure 0 at a pen's press and as the contact's last force after it (#21432), never as a
+//!   mouse's full pressure. The desktop app's pointer message hook
 //!   (`photocraft-tablet`) reports which end of the pen is in use through `Services::pen_end`.
 //! - **Web**: eframe forwards touch force but not pen pointer events, so the web runner listens
 //!   to `pointerdown`/`pointermove` itself and writes `pressure`, `tiltX`, `tiltY`, `twist` and
@@ -19,10 +20,11 @@
 //!   the eraser end into the [`StylusFeed`] before winit handles each event.
 //! - **Linux X11**: the desktop app reads XInput2 raw valuator events on its own X connection
 //!   (`photocraft-tablet`, x11rb) and writes them into the [`StylusFeed`].
-//! - **Linux Wayland**: compositors give a pen only to clients that bind `zwp_tablet_v2`, which
-//!   winit doesn't (it would have to share winit's connection), so with a pen attached the
-//!   desktop app opens its window through Xwayland, which reports tablet valuators to the X11
-//!   reader. `PHOTOCRAFT_NATIVE_WAYLAND=1` keeps native Wayland, where the pen has no input.
+//! - **Linux Wayland**: compositors give a pen only to clients that bind `zwp_tablet_v2`, and
+//!   then as tablet events instead of pointer events. The desktop app binds it on winit's
+//!   connection (`photocraft-tablet`) and, before each frame, adds the pen's moves and presses to
+//!   the window's input and writes each move's pressure, tilt, rotation and eraser end into the
+//!   [`StylusFeed`] (`Services::tablet_poll`).
 //!
 //! Preferences › Tools › Use Tablet Pressure off makes a pen paint like a mouse. Flipping the pen
 //! to its eraser end selects the Eraser tool and flipping back restores the previous tool, as in
@@ -151,6 +153,8 @@ pub struct Stylus {
     pub(crate) pen_contacts: PenContacts,
     /// Tilt X, tilt Y, rotation of each point of the current drag (parallel to its points).
     pub(crate) stroke: Vec<[f32; 3]>,
+    /// Whether each drag point carried pen pressure, independent of its numeric value.
+    pressure_present: Vec<bool>,
     /// Time in milliseconds of each point of the current drag (parallel to its points), from the
     /// pointers' times. Speed spacing, airbrush build-up and smoothing catch-up use it.
     pub(crate) times: Vec<f64>,
@@ -177,6 +181,7 @@ impl Stylus {
             peak: 0.0,
             pen_contacts: PenContacts::default(),
             stroke: Vec::new(),
+            pressure_present: Vec::new(),
             times: Vec::new(),
         }
     }
@@ -256,6 +261,27 @@ impl Stylus {
         }
     }
 
+    /// A stroke-local tip patch: neither the Eraser nor the source tool's saved brush changes.
+    /// The regular tool swap keeps the outgoing painting brush in `tool_brushes`; before that
+    /// first swap its brush is still the session owner. Explicit tool choices clear the return tool.
+    pub(crate) fn eraser_tip_params(app: &crate::PhotocraftApp) -> Option<serde_json::Value> {
+        use crate::state::Tool;
+        if !app.session.prefs().tools.erase_with_brush_tip_on_stylus_eraser || app.ui.tool != Tool::Eraser {
+            return None;
+        }
+        let source = app.stylus.tool_before_eraser.filter(|tool| tool.is_brushlike())?;
+        let brush = if app.ui.brush_tool == source { &*app.session.tools.brush } else { &app.ui.tool_brushes.iter().find(|(tool, _)| *tool == source)?.1 };
+        let tip = serde_json::to_value(&*brush.tip).ok()?;
+        // Supplying the existing dual size prevents merge_brush's size-coupling resize. The
+        // Eraser retains spacing, dynamics/pressure overrides, transfer, pose and its dual tip.
+        Some(serde_json::json!({
+            "size": brush.size, "hardness": brush.hardness, "tip": tip,
+            "angle": brush.angle, "roundness": brush.roundness,
+            "flipX": brush.flip_x, "flipY": brush.flip_y,
+            "dualBrush": {"size": app.session.tools.brush.dual_brush.size}
+        }))
+    }
+
     /// Pressure for the next tool event (1 for a mouse).
     pub fn pressure(&self) -> f32 {
         self.sample().map_or(1.0, |s| s.pressure)
@@ -279,13 +305,16 @@ impl Stylus {
     pub(crate) fn begin_stroke(&mut self) {
         self.peak = self.pose.map_or(0.0, |p| p.pressure);
         self.stroke.clear();
+        self.pressure_present.clear();
         self.times.clear();
         self.record_point();
     }
 
     /// Record the tilt/rotation and time of a point just added to the drag.
     pub(crate) fn record_point(&mut self) {
-        let s = self.sample().unwrap_or_default();
+        let sample = self.sample();
+        self.pressure_present.push(sample.is_some());
+        let s = sample.unwrap_or_default();
         self.stroke.push([s.tilt_x, s.tilt_y, s.rotation]);
         self.times.push(self.time_ms);
     }
@@ -306,9 +335,20 @@ impl Stylus {
         self.times.get(i).or(self.times.last()).copied().unwrap_or(0.0)
     }
 
+    /// One recorded point for both the live renderer and the command it commits.
+    pub(crate) fn stroke_point(&self, i: usize, p: &[f64; 3]) -> photocraft_paint::StrokePoint {
+        let mut sp = photocraft_paint::StrokePoint::new(p[0], p[1], p[2] as f32);
+        sp.pressure_present = self.pressure_present.get(i).or(self.pressure_present.last()).copied().unwrap_or(true);
+        let t = self.stroke.get(i).or(self.stroke.last()).copied().unwrap_or_default();
+        (sp.tilt_x, sp.tilt_y, sp.rotation) = (t[0], t[1], t[2]);
+        sp.time = self.point_ms(i) - self.point_ms(0);
+        sp
+    }
+
     /// Stroke points for `paint.stroke`: `[x, y, pressure]`, extended with
     /// `tiltX, tiltY, rotation` when the drag carried any tilt or rotation, and with `timeMs`
-    /// (from the drag's first point) when its points carry times.
+    /// (from the drag's first point) when its points carry times. Mouse samples also carry
+    /// wheel and an explicit absent-pressure marker, so pressure 1 stays distinct from no pen.
     pub fn stroke_points(&self, points: &[[f64; 3]]) -> Vec<Vec<f64>> {
         let has_pose = self.stroke.iter().any(|t| t.iter().any(|v| *v != 0.0));
         let t0 = self.point_ms(0);
@@ -324,6 +364,15 @@ impl Stylus {
                 }
                 if has_time {
                     v.push(self.point_ms(i) - t0);
+                }
+                if !self.stroke_point(i, p).pressure_present {
+                    // Preserve the first eight legacy fields; the ninth records provenance.
+                    if v.len() < 6 {
+                        v.resize(6, 0.0);
+                    }
+                    v.resize(7, self.point_ms(i) - t0);
+                    v.push(1.0);
+                    v.push(0.0);
                 }
                 v
             })
@@ -395,3 +444,7 @@ pub(crate) fn pen_hold_is_no_right_click(ctx: &egui::Context, pen_down: bool) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../stylus_eraser_brush_tip_tests.rs"]
+mod stylus_eraser_brush_tip_tests;

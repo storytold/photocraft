@@ -6,15 +6,18 @@
 //! a change; OK writes the preferences once ([`save_keys`], then the menus), and the runtime's
 //! keymap follows the new shortcut preferences (`shortcut_dispatch::overrides`).
 //!
-//! The Toolbar tab is not here: Edit › Toolbar opens the toolbar drawer.
+//! The Toolbar tab is not here: Edit › Toolbar opens Customize Toolbar.
 
 use photocraft_engine::actions_cmds::ActionsExt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use craft::keymap::import::kys;
-use craft::keymap::{Builtins, CommandRef, ImportOptions, Keymap, NoneDefined, Overrides, Profiles, Scopes, reserved};
+use craft::keymap::{Binding, Builtins, CommandRef, ImportOptions, Keymap, NoneDefined, Overrides, Profiles, Scopes, reserved};
 use craft::menu::Row;
-use craft::menu::shortcuts::{Area, ConflictMode, DialogState, DialogTab, Format, Options, Outcome, ShortcutWords, ShortcutsDialog, kys_error_text};
+use craft::menu::shortcuts::{
+    Area, CellEdit, ConflictMode, DialogState, DialogTab, Format, Options, Outcome, ShortcutWords, ShortcutsDialog, UndoButtons, kys_error_text,
+};
+use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
@@ -23,7 +26,7 @@ use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::runtime::windows;
 use photocraft_engine::keymap_defs;
-use photocraft_engine::prefs::{MenuCustomization, Preferences};
+use photocraft_engine::prefs::{MENU_COLORS, MenuCustomization, Preferences};
 use photocraft_engine::shortcut_sets::DEFAULTS_NAME;
 use serde_json::{Map, Value, json};
 
@@ -31,9 +34,6 @@ use crate::PhotocraftApp;
 
 /// The id of the `.kys` format in the dialog's import and export lists.
 const KYS_FORMAT: &str = "kys";
-
-/// The colours Edit › Menus gives an item; `none` is no colour.
-const COLORS: [&str; 8] = ["none", "red", "orange", "yellow", "green", "blue", "violet", "gray"];
 
 /// The open Keyboard Shortcuts and Menus dialog, at `app.prefs_rt.shortcuts`.
 pub(crate) struct ShortcutsSession {
@@ -50,7 +50,17 @@ pub(crate) struct ShortcutsSession {
     /// the same frame finds nothing to review.
     pub(crate) pending_import: Option<String>,
     /// The user's answers to earlier import questions, for the next import of this session.
-    pub(crate) remembered: BTreeMap<String, CommandRef>,
+    pub(crate) remembered: ImportAnswers,
+    /// Use Legacy Channel Shortcuts as ticked in the dialog (#14325): stored on OK, dropped by Cancel.
+    pub(crate) legacy_channel: bool,
+}
+
+/// The user's answers to an import's questions: the command of each foreign entry and the chord text of each key or
+/// modifier code, `None` for "No equivalent".
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ImportAnswers {
+    pub(crate) targets: BTreeMap<String, Option<CommandRef>>,
+    pub(crate) codes: BTreeMap<String, Option<String>>,
 }
 
 /// What the Menus tab edits: the hidden items and the colour of each item, by command id.
@@ -87,15 +97,22 @@ pub(crate) fn draft_keymap(app: &PhotocraftApp) -> Keymap {
         Some(rows) => rows.to_vec(),
         None => crate::shortcut_dispatch::command_rows(app),
     };
-    Keymap::new(rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows()).collect(), Scopes::new(), platform)
-        .with_reserved(reserved::system(platform))
-        .with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
+    let mut rows: Vec<_> = rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows()).collect();
+    // A run started with Use Legacy Undo Shortcuts lists the undo keys it uses as their defaults (#14319).
+    crate::shortcut_dispatch::legacy_undo_defaults(&mut rows, app.session.prefs().legacy_undo_keys);
+    Keymap::new(rows, Scopes::new(), platform).with_reserved(reserved::system(platform)).with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
 }
 
 /// How a `.kys` set is read for review and for the offer: rows without a key leave their command
 /// alone, and the user's earlier answers come first.
-pub(crate) fn import_options(remembered: &BTreeMap<String, CommandRef>) -> ImportOptions {
-    ImportOptions { remembered: remembered.clone(), none_defined: NoneDefined::Keep, suggest: true, ..ImportOptions::default() }
+pub(crate) fn import_options(answers: &ImportAnswers) -> ImportOptions {
+    ImportOptions {
+        remembered: answers.targets.clone(),
+        codes: answers.codes.clone(),
+        none_defined: NoneDefined::Keep,
+        suggest: true,
+        ..ImportOptions::default()
+    }
 }
 
 /// The text of a set file's bytes, or why it is not one.
@@ -115,7 +132,8 @@ pub fn open(app: &mut PhotocraftApp, tab: u64) {
         keymap: draft_keymap(app),
         menus: MenusDraft::of(&prefs.menus),
         pending_import: None,
-        remembered: BTreeMap::new(),
+        remembered: ImportAnswers::default(),
+        legacy_channel: prefs.use_legacy_channel_shortcuts,
     };
     app.prefs_rt.shortcuts = Some(session);
 }
@@ -161,7 +179,9 @@ pub(crate) fn queue_import(app: &mut PhotocraftApp, text: String) {
 }
 
 /// The dialog's options: Photoshop's Shortcuts For areas, the conflict bar, `.kys` files in and
-/// out, and the summary.
+/// out, the summary, one Undo button that steps the last change and turns into Redo (#14314), and
+/// a pressed key that waits in its cell for Accept, with the instructions under the list while no
+/// cell is being edited (#14310).
 fn options() -> Options {
     let kys = Format::new(KYS_FORMAT, "Photoshop Keyboard Shortcuts (.kys)", &["kys", "psp"]);
     Options::default().with(|o| {
@@ -171,7 +191,22 @@ fn options() -> Options {
         o.import_formats = vec![kys];
         o.export_formats = vec![kys];
         o.summary = true;
+        o.undo = UndoButtons::Toggle;
+        o.cell_edit = CellEdit::Pending;
+        o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
+        o.instructions = Some(
+            tl!("To change a shortcut: choose the set to change, or make a copy with New Set. Click the command's shortcut, press the keys, then press Accept or Enter. OK saves the set.")
+                .to_string(),
+        );
     })
+}
+
+/// The warning on a free function key with modifiers waiting in a shortcut cell: an action can be
+/// given the same key, and the action's key then wins over the command's (#14310).
+fn action_key_note(binding: &Binding) -> Option<String> {
+    let chord = binding.trigger.chord;
+    (chord.is_function_key() && !chord.mods.is_none() && !binding.trigger.is_hold())
+        .then(|| tl!("This key is free, but an action can be given it too, and then the action runs instead of this command.").to_string())
 }
 
 /// The dialog over the session's parts for one pass.
@@ -191,7 +226,7 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let rows = crate::menus::base_rows(app);
     let options = options();
     let builtins = builtins();
-    let ShortcutsSession { state, profiles, keymap, menus, pending_import, remembered } = &mut session;
+    let ShortcutsSession { state, profiles, keymap, menus, pending_import, remembered, legacy_channel } = &mut session;
     if let Some(text) = pending_import.take() {
         review(ui, state, dialog(keymap, profiles, &builtins, &options), &text, remembered);
     }
@@ -199,11 +234,22 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
         dialog(keymap, profiles, &builtins, &options).ok(ui, state);
     }
     let mut tabs = [menus_tab(&rows, menus)];
-    let output = dialog(keymap, profiles, &builtins, &options).tabs(&mut tabs).show(ui, state);
+    let was_legacy = app.session.prefs().use_legacy_undo_shortcuts;
+    let mut legacy = was_legacy;
+    let output = dialog(keymap, profiles, &builtins, &options)
+        .tabs(&mut tabs)
+        .under_sets(|ui| {
+            legacy_undo_row(ui, &mut legacy);
+            legacy_channel_row(ui, legacy_channel);
+        })
+        .show(ui, state);
     drop(tabs);
+    if legacy != was_legacy {
+        set_legacy_undo(app, legacy);
+    }
     match output.outcome {
         Some(Outcome::Ok) => {
-            if let Err(e) = save_keys(app, keymap, profiles).and_then(|_| save_menus(app, menus)) {
+            if let Err(e) = save_keys(app, keymap, profiles).and_then(|_| save_menus(app, menus)).and_then(|_| save_legacy_channel(app, *legacy_channel)) {
                 app.ui.status = crate::i18n::fmt(tl!("The keyboard shortcuts were not saved: {error}"), &[("error", &e)]);
                 app.ui.status_error = true;
             }
@@ -214,7 +260,10 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
             save_text(app, state, &format!("{name}.kys"), kys::write(&name, &exported));
         }
         Some(Outcome::Summary { name, html, .. }) => save_text(app, state, &format!("{name}.html"), html),
-        Some(Outcome::Remembered(answers)) => remembered.extend(answers),
+        Some(Outcome::Remembered { targets, codes, .. }) => {
+            remembered.targets.extend(targets);
+            remembered.codes.extend(codes);
+        }
         _ => {}
     }
     if state.is_open() {
@@ -222,9 +271,51 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     }
 }
 
+/// The alert ticking Use Legacy Undo Shortcuts shows.
+pub(crate) const LEGACY_UNDO_NOTE: &str = "This change will take effect the next time you start PhotoCraft.";
+
+/// Use Legacy Undo Shortcuts (#14319), under the Set row. The keys of this run were chosen when it started, so the
+/// list and the set don't change.
+fn legacy_undo_row(ui: &mut egui::Ui, on: &mut bool) {
+    let shown = Checkbox::new(Bind::given(*on)).label(tl!("Use Legacy Undo Shortcuts").to_string()).show(ui);
+    if let Some(&value) = shown.events.value() {
+        *on = value;
+    }
+}
+
+/// Use Legacy Channel Shortcuts (#14325), below Use Legacy Undo Shortcuts. No message; the list and the set don't
+/// change (100% still shows ⌘1): only the key dispatch follows it ([`crate::shortcut_dispatch::overrides`]).
+fn legacy_channel_row(ui: &mut egui::Ui, on: &mut bool) {
+    let shown = Checkbox::new(Bind::given(*on)).label(tl!("Use Legacy Channel Shortcuts").to_string()).show(ui);
+    if let Some(&value) = shown.events.value() {
+        *on = value;
+    }
+}
+
+/// OK stores the dialog's Use Legacy Channel Shortcuts; it takes effect at once.
+fn save_legacy_channel(app: &mut PhotocraftApp, on: bool) -> Result<Value, String> {
+    if app.session.prefs().use_legacy_channel_shortcuts == on {
+        return Ok(Value::Null);
+    }
+    app.run("prefs.set", json!({"path": "useLegacyChannelShortcuts", "value": on})).map_err(|e| e.to_string())
+}
+
+/// Stores Use Legacy Undo Shortcuts at once, outside the dialog's OK and Cancel: it is read at the next launch.
+/// Ticking it says so in an alert with OK; unticking says nothing.
+fn set_legacy_undo(app: &mut PhotocraftApp, on: bool) {
+    if let Err(e) = app.run("prefs.set", json!({"path": "useLegacyUndoShortcuts", "value": on})) {
+        app.ui.status = e.to_string();
+        app.ui.status_error = true;
+        return;
+    }
+    if on {
+        crate::dialogs::alerts::alert(app, tl!(LEGACY_UNDO_NOTE));
+    }
+}
+
 /// Opens the review of the set `text` holds (a `.kys` file, or craft-keymap JSON), or shows why it
 /// cannot be read.
-fn review(ui: &egui::Ui, state: &mut DialogState, dialog: ShortcutsDialog<'_>, text: &str, remembered: &BTreeMap<String, CommandRef>) {
+fn review(ui: &egui::Ui, state: &mut DialogState, dialog: ShortcutsDialog<'_>, text: &str, remembered: &ImportAnswers) {
     if text.trim_start().starts_with(['{', '[']) {
         if let Err(e) = dialog.import_json(ui, state, text) {
             state.show_error(e.to_string());
@@ -312,7 +403,7 @@ fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft) -> bool {
         draft.hidden.clear();
     }
     let items: Vec<&Row> = rows.iter().filter(|row| row.label != "---").collect();
-    let colors: Vec<Entry<&'static str>> = COLORS.iter().map(|c| Entry::new(*c, *c)).collect();
+    let colors = menu_color_entries();
     let height = ui.spacing().interact_size.y;
     // PLAN: the framework `Table` draws a value in each cell and cannot hold a Checkbox or a Select, so the rows are laid out by hand.
     egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, height, items.len(), |ui, range| {
@@ -340,7 +431,7 @@ fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft) -> bool {
                             }
                         }
                         let current = draft.colors.get(id).map_or("none", String::as_str).to_owned();
-                        let current = COLORS.iter().copied().find(|c| *c == current).unwrap_or("none");
+                        let current = MENU_COLORS.iter().copied().find(|c| *c == current).unwrap_or("none");
                         let picked = Select::new(tl!("Color").to_string(), Bind::given(current), &colors).show(ui);
                         if let Some(&color) = picked.events.value() {
                             if color == "none" {
@@ -355,6 +446,46 @@ fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft) -> bool {
         }
     });
     *draft != before
+}
+
+/// The Menus tab's Color list (#14336), as the reference application has it: None, a separator,
+/// then the eleven colours with their names capitalised and a swatch each (the colour a menu row
+/// takes on a light menu, as measured).
+fn menu_color_entries() -> Vec<Entry<&'static str>> {
+    let mut entries = Vec::with_capacity(MENU_COLORS.len() + 1);
+    for c in MENU_COLORS {
+        let mut name = c.to_owned();
+        if let Some(first) = name.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        let entry = Entry::new(c, tl!(&name).to_string());
+        entries.push(match menu_color_swatch(c) {
+            Some([r, g, b]) => entry.swatch(Srgba::rgb(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0)),
+            None => entry,
+        });
+        if c == "none" {
+            entries.push(Entry::separator());
+        }
+    }
+    entries
+}
+
+/// The swatch of an Edit › Menus colour: a light menu row's colour in the reference application.
+fn menu_color_swatch(c: &str) -> Option<[u8; 3]> {
+    Some(match c {
+        "red" => [243, 197, 198],
+        "orange" => [243, 223, 197],
+        "yellow" => [237, 243, 197],
+        "green" => [198, 243, 197],
+        "seafoam" => [205, 255, 252],
+        "blue" => [197, 217, 243],
+        "indigo" => [183, 185, 247],
+        "magenta" => [233, 161, 193],
+        "fuchsia" => [221, 172, 221],
+        "violet" => [218, 197, 243],
+        "gray" => [221, 221, 221],
+        _ => return None,
+    })
 }
 
 /// Test hook: adds `binding` to `command` in the open dialog's draft keymap, as the dialog's own edit does.

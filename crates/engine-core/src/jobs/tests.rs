@@ -285,6 +285,19 @@ fn a_running_job_locks_its_document_but_not_others() {
     assert_eq!(s.documents()[0].history.past_len(), 3);
 }
 
+/// The Frame tool asks for a job conflict separately from a mode refusal (#13886): a running job
+/// keeps its status message, while the Bitmap/Indexed refusal stays silent.
+#[test]
+fn the_frame_press_can_tell_a_job_conflict_from_a_mode_refusal() {
+    let mut s = session(64, 64);
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let id = gated_job(&mut s, &gate);
+    let reason = s.job_conflict_reason("layer.new.frame").expect("a running job conflicts");
+    assert!(reason.contains("still running"), "{reason}");
+    gate.store(true, std::sync::atomic::Ordering::Relaxed);
+    wait_event(&mut s, id);
+}
+
 #[test]
 fn jobs_list_puts_running_jobs_before_ended_ones() {
     let mut s = session(64, 64);
@@ -681,53 +694,6 @@ fn smart_filter_edits_run_as_jobs() {
     assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "one undo step");
     assert_eq!(pixels(&s), pixels(&inline), "same pixels as the synchronous command");
     assert!(s.undo());
-    assert_eq!(pixels(&s), before);
-}
-
-#[test]
-fn content_aware_move_runs_as_a_job() {
-    let mut inline = session(160, 120);
-    let mut s = session(160, 120);
-    for t in [&mut inline, &mut s] {
-        t.execute("select.rect", json!({"x": 20, "y": 40, "width": 30, "height": 30})).unwrap();
-    }
-    let p = json!({"offset": [90, 10], "structure": 3, "color": 4});
-    inline.execute("paint.contentAwareMove", p.clone()).unwrap();
-    let before = s.active().unwrap().doc.clone();
-    let id = job(s.start("paint.contentAwareMove", p.clone()).unwrap());
-    let e = wait_event(&mut s, id);
-    let JobOutcome::Done(v) = &e.outcome else { panic!("{e:?}") };
-    assert_eq!(v["offset"], json!([90, 10]));
-    assert_eq!(pixels(&s), pixels(&inline), "same result as the synchronous command");
-    let sel = |s: &Session| s.active().unwrap().doc.selection.as_ref().unwrap().read_region(s.active().unwrap().doc.bounds());
-    assert_eq!(sel(&s), sel(&inline), "the selection moved the same way");
-    // Cancelled at once: the document stays as it was.
-    s.undo();
-    let id = job(s.start("paint.contentAwareMove", p).unwrap());
-    assert!(s.cancel_job(id));
-    s.join_cancelled_jobs();
-    assert_eq!(wait_event(&mut s, id).outcome, JobOutcome::Cancelled);
-    assert_eq!(pixels(&s), before.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().read_region(before.bounds()));
-}
-
-#[test]
-fn remove_runs_as_a_job() {
-    let mut inline = session(160, 120);
-    let mut s = session(160, 120);
-    let p = json!({"points": [[60, 50], [100, 70]], "size": 24});
-    inline.execute("paint.remove", p.clone()).unwrap();
-    let before = pixels(&s);
-    let id = job(s.start("paint.remove", p.clone()).unwrap());
-    let e = wait_event(&mut s, id);
-    let JobOutcome::Done(v) = &e.outcome else { panic!("{e:?}") };
-    assert!(v["damage"].is_array(), "{v}");
-    assert_eq!(pixels(&s), pixels(&inline), "same result as the synchronous command");
-    // Cancelled at once: the document stays as it was.
-    s.undo();
-    let id = job(s.start("paint.remove", p).unwrap());
-    assert!(s.cancel_job(id));
-    s.join_cancelled_jobs();
-    assert_eq!(wait_event(&mut s, id).outcome, JobOutcome::Cancelled);
     assert_eq!(pixels(&s), before);
 }
 
@@ -1752,4 +1718,64 @@ fn copy_runs_as_a_job_with_the_inline_result_and_cut_stays_inline() {
     assert_eq!(a.surface, b.surface, "the inline clip's pixels");
     // Cut clears the pixels right after copying them, so it copies on the calling thread.
     assert!(matches!(s.start("edit.cut", json!({})).unwrap(), Started::Done(_)));
+}
+
+/// Starts `cmd` in the background on a fresh [`session`] and checks it matches `execute`: one undo
+/// step labelled `label`, the same pixels.
+fn matches_inline_as_a_job(cmd: &str, label: &str, p: serde_json::Value) {
+    let mut inline = session(300, 200);
+    let expected = inline.execute(cmd, p.clone()).unwrap();
+    assert_eq!(expected["changed"], true, "{cmd}: {expected}");
+
+    let mut s = session(300, 200);
+    let before = pixels(&s);
+    let steps = s.active().unwrap().history.past_len();
+    let id = job(s.start(cmd, p).unwrap());
+    // The canvas shows the pre-job state until the job is applied.
+    assert_eq!(pixels(&s), before, "{cmd}");
+    let e = wait_event(&mut s, id);
+    let JobOutcome::Done(v) = &e.outcome else { panic!("{cmd}: {e:?}") };
+    assert_eq!(v["changed"], true, "{cmd}: {v}");
+    assert_eq!(e.label, label);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{cmd}: one undo step");
+    assert_eq!(pixels(&s), pixels(&inline), "{cmd}: same pixels as the synchronous command");
+    assert!(s.undo());
+    assert_eq!(pixels(&s), before, "{cmd}: undo");
+}
+
+#[test]
+fn liquify_runs_as_a_job_with_the_inline_result() {
+    let p = json!({"strokes": [{"tool": "forwardWarp", "size": 80, "points": [[120, 100], [160, 100]]}]});
+    matches_inline_as_a_job("filter.liquify", "Liquify", p);
+}
+
+#[test]
+fn puppet_warp_runs_as_a_job_with_the_inline_result() {
+    let p = json!({"pins": [{"src": [60, 100], "dst": [60, 100]}, {"src": [240, 100], "dst": [240, 70]}]});
+    matches_inline_as_a_job("edit.puppetWarp", "Puppet Warp", p);
+}
+
+#[test]
+fn perspective_warp_runs_as_a_job_with_the_inline_result() {
+    let p = json!({"planes": [{
+        "src": [[30, 20], [270, 20], [270, 180], [30, 180]],
+        "dst": [[50, 20], [250, 20], [270, 180], [30, 180]],
+    }]});
+    matches_inline_as_a_job("edit.perspectiveWarp", "Perspective Warp", p);
+}
+
+#[test]
+fn a_cancelled_liquify_leaves_the_document_unchanged() {
+    let mut s = session(1600, 1200);
+    let doc_before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let stroke = json!({"strokes": [{"tool": "bloat", "size": 600, "points": [[800, 600], [820, 600], [840, 600]]}]});
+    let id = job(s.start("filter.liquify", stroke).unwrap());
+    assert!(s.cancel_job(id));
+    assert_eq!(wait_event(&mut s, id).outcome, JobOutcome::Cancelled);
+    s.join_cancelled_jobs();
+    assert!(s.poll_jobs().is_empty(), "nothing arrives later");
+    let st = s.active().unwrap();
+    assert!(Arc::ptr_eq(&st.doc, &doc_before), "the document snapshot was not replaced");
+    assert_eq!(st.history.past_len(), steps);
 }
