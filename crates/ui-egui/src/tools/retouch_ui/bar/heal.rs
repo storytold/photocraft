@@ -137,18 +137,21 @@ pub(super) fn content_aware_move(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> 
 
 /// Spot Healing's options.
 pub(super) fn spot_healing(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let (mut spot_type, sample_all) = bind_tracked!(app.ui.tool_options => spot_type, sample_all.spot_healing);
-    Field::new(tl!("Type")).show(ui, |ui, _| {
-        radios(
-            ui,
-            tl!("Type"),
-            spot_type.reborrowed(),
-            &[("contentAware", tl!("Content-Aware")), ("createTexture", tl!("Create Texture")), ("proximityMatch", tl!("Proximity Match"))],
-        );
-    });
-    Divider::vertical().show(ui);
-    check(ui, tl!("Sample All Layers"), sample_all, true, None);
-    None
+    {
+        let (mut spot_type, sample_all) = bind_tracked!(app.ui.tool_options => spot_type, sample_all.spot_healing);
+        Field::new(tl!("Type")).show(ui, |ui, _| {
+            radios(
+                ui,
+                tl!("Type"),
+                spot_type.reborrowed(),
+                &[("contentAware", tl!("Content-Aware")), ("createTexture", tl!("Create Texture")), ("proximityMatch", tl!("Proximity Match"))],
+            );
+        });
+        Divider::vertical().show(ui);
+        check(ui, tl!("Sample All Layers"), sample_all, true, None);
+    }
+    // Angle and Pressure for Size edit the Spot Healing Brush's own brush, as the Healing Brush's do (#12565).
+    healing_brush_controls(ui, app)
 }
 
 /// The measured Healing angle discards a typed fraction rather than rounding it. The shared
@@ -174,7 +177,7 @@ impl NumberValue for HealingAngle {
     }
 }
 
-/// Healing-only Angle and Pressure for Size, after Sample. The shell switches in the active
+/// The Healing Brush's and Spot Healing Brush's Angle and Pressure for Size. The shell switches in the active
 /// tool's brush; the same keyed command path as Brush Settings keeps the other tools independent.
 fn healing_brush_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     let before = (*app.session.tools.brush).clone();

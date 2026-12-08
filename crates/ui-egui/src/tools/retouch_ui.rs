@@ -1112,6 +1112,9 @@ mod remove_subtract_mode_tests;
 #[cfg(test)]
 #[path = "../spot_healing_alt_click_tests.rs"]
 mod spot_healing_alt_click_tests;
+#[cfg(test)]
+#[path = "../spot_healing_bar_angle_pressure_tests.rs"]
+mod spot_healing_bar_angle_pressure_tests;
 
 #[cfg(test)]
 #[path = "../selection_brush_tool_tests.rs"]
