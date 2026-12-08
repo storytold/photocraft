@@ -19,7 +19,6 @@ use crate::{EngineError, Result};
 /// them more): not checked until their doc is completed. The list may only shrink. Each engine
 /// crate lists its own commands and hands the list to the install ([`crate::registry::Install::incomplete`]).
 pub(crate) const INCOMPLETE: &[&str] = &[
-    "actions.duplicate",
     "actions.photoshopStep",
     "actions.play",
     "actions.record",
