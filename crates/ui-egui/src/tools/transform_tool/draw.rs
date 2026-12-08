@@ -147,7 +147,9 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
             } else {
                 // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.
                 let id = super::box_id(ui);
-                let show = |ui: &mut egui::Ui| TransformOverlay::new("Free Transform", &t.session, &settings).id(id).show_at(ui, rect);
+                let [_, puppet_warp] = crate::canvas_tool_menu::transform_app_rows();
+                let rows = [puppet_warp];
+                let show = |ui: &mut egui::Ui| TransformOverlay::new("Free Transform", &t.session, &settings).id(id).menu_rows(&rows).show_at(ui, rect);
                 let shown = match box_menu_words(t, &pv.doc) {
                     Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
                     None => show(ui),
@@ -524,3 +526,7 @@ mod warp_grid_type_tests;
 #[cfg(test)]
 #[path = "context_menu_path_label_tests.rs"]
 mod context_menu_path_label_tests;
+
+#[cfg(test)]
+#[path = "context_menu_entries_tests.rs"]
+mod context_menu_entries_tests;
