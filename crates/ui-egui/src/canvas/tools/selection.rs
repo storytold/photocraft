@@ -1052,6 +1052,10 @@ mod selection_duplicate_history_tests;
 mod lasso_outline_drag_cursor_tests;
 
 #[cfg(test)]
+#[path = "selection_precise_intersect_badge_tests.rs"]
+mod selection_precise_intersect_badge_tests;
+
+#[cfg(test)]
 #[path = "../magic_wand_cursor_tests.rs"]
 mod magic_wand_cursor_tests;
 
