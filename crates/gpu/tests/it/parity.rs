@@ -950,6 +950,34 @@ fn adjustment_layers() {
 }
 
 #[test]
+fn grain_on_a_canvas_larger_than_one_gpu_cell_matches_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let size = Size::new(PAGED_LIMIT + 41, PAGED_LIMIT + 23);
+    let mut doc = Document::new("Grain across GPU cells", size, ColorMode::Rgb, SampleType::U16);
+    // The generated stripes straddle a page boundary. The crop's scale differs from the full canvas.
+    let crop = Rect::from_xywh(PAGED_LIMIT as i32 - 14, 19, 45, 28);
+    let mut backdrop = Layer::raster("Colour and neutral stripes", doc.pixel_format());
+    for (row, rgba) in [[0.0, 0.0, 0.0, 1.0], [0.375, 0.5, 0.625, 1.0], [0.5, 0.5, 0.5, 1.0], [1.0, 1.0, 1.0, 1.0]].into_iter().enumerate() {
+        backdrop.surface_mut().unwrap().fill_rect(Rect::from_xywh(crop.x0, crop.y0 + row as i32 * 7, crop.width(), 7), &rgba);
+    }
+    doc.layers.push(backdrop);
+    doc.layers.push(Layer::new(
+        "Grain",
+        LayerContent::Adjustment(Adjustment::Grain { amount: 87.0, size: 61.0, roughness: 31.0, monochrome: false, seed: Some(-61) }),
+    ));
+
+    let sampled = diff_rect_full(&mut g, &doc, crop, "cropped Grain").unwrap_or_else(|e| panic!("{e}"));
+    let whole = check_full(&mut g, &doc, "whole Grain");
+    assert!(whole.paged_stats.cells > 1, "the test did not exercise GPU cells");
+    let width = size.width as usize;
+    let cropped_whole: Vec<_> =
+        (crop.y0 as usize..crop.y1 as usize).flat_map(|y| &whole.whole[y * width + crop.x0 as usize..y * width + crop.x1 as usize]).copied().collect();
+    assert_eq!(sampled.whole.len(), cropped_whole.len());
+    let (diff, pixel) = worst_diff(&sampled.whole, &cropped_whole);
+    assert!(diff <= TOL, "cropping changed the grain at pixel {pixel} by {diff}");
+}
+
+#[test]
 fn groups_masks_and_clipping() {
     let Some(mut g) = gpu() else { return };
     let child = |seed, mode| {

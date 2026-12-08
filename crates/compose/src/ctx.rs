@@ -172,7 +172,7 @@ impl<'a> Ctx<'a> {
             };
             adjust::apply_tone(buf, *space, luts, identity, extrapolate);
         } else {
-            adjust::apply_in(adj, buf, self.transfer, Some(self.depth), self.mode);
+            adjust::apply_in_canvas(adj, buf, self.transfer, Some(self.depth), self.mode, self.canvas);
         }
     }
 }

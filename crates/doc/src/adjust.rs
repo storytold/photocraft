@@ -350,10 +350,8 @@ pub enum Adjustment {
         relative: bool,
         adjustments: [[f32; 4]; 9],
     },
-    /// Film grain over what is below (#1748): smooth noise placed by document position, so a tile
-    /// and the GPU get the same grain, strongest in the midtones. `amount`, `size` and `roughness`
-    /// in percent (0..=100); `monochrome` adds one grain to all channels, otherwise each channel
-    /// gets its own.
+    /// Monochrome film grain over what is below (#1748), keyed to the document pixel grid.
+    /// Amount, Size and Roughness run from 0 to 100; Size scales with the canvas.
     Grain {
         #[serde(default = "grain_default_amount")]
         amount: f32,
@@ -361,6 +359,7 @@ pub enum Adjustment {
         size: f32,
         #[serde(default = "grain_default_roughness")]
         roughness: f32,
+        /// Stored for compatibility with earlier Grain layers; rendering uses a shared RGB delta.
         #[serde(default = "grain_default_monochrome")]
         monochrome: bool,
         /// An unassigned seed renders as 0. An explicit 0 remains assigned.
