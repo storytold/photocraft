@@ -536,6 +536,22 @@ fn external_clipboard_enables_and_centres_paste() {
     assert!(!crate::menus::is_enabled(&plain, "edit.paste"));
 }
 
+#[test]
+fn external_clipboard_paste_prefers_the_selection_to_the_view_center() {
+    let (os, reads) = (OsClip::default(), Arc::default());
+    let mut app = app_with_os_clipboard(&os, &reads);
+    *os.lock().unwrap() = Some((6, 4, [255u8, 0, 0, 255].repeat(24)));
+    app.ui.views[0].center = [40.0, 20.0];
+    app.run("select.rect", serde_json::json!({"x": 9, "y": 43, "width": 6, "height": 4})).unwrap();
+    let ctx = app.ctx().clone();
+    let result = crate::menus::invoke(&mut app, &ctx, "edit.paste", serde_json::json!({})).unwrap();
+    assert_eq!(result["offset"], serde_json::json!([9, 43]));
+    let st = app.session.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(layer.mask.is_none());
+    assert_eq!(layer.surface().unwrap().rgba(14, 46), [1.0, 0.0, 0.0, 1.0]);
+}
+
 /// An image copied in another app opens as its own document through File › New from Clipboard.
 #[test]
 fn os_clipboard_image_becomes_a_new_document() {

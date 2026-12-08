@@ -49,8 +49,21 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
 /// selected is already in [`version`]; the hidden path is held as its document's place, since its content can only
 /// change with the document's revision, which `version` holds too.
 pub(crate) fn options_bar(app: &PhotocraftApp) -> u64 {
-    let sessions =
-        (crate::transform_tool::bar_key(app), crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
+    options_bar_of(app, crate::transform_tool::bar_key(app))
+}
+
+/// The layout version of the options bar ([`options_bar`] with the open Free Transform's [`bar_layout_key`] in place of
+/// its live box): a Free Transform drag changes the values of the bar's fields in every frame and not what the bar
+/// shows, so the bar keeps its layout through the drag instead of measuring itself again in every frame (#21698).
+///
+/// [`bar_layout_key`]: crate::transform_tool::bar_layout_key
+pub(crate) fn options_bar_layout(app: &PhotocraftApp) -> u64 {
+    options_bar_of(app, crate::transform_tool::bar_layout_key(app))
+}
+
+/// [`options_bar`] with `transform` as the open Free Transform's key.
+fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
+    let sessions = (transform, crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
     let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key());
     // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry), and ⇧ held
     // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar. The Selection
@@ -128,7 +141,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// rollover outlines on the canvas, which effects lists and groups are open (view state off the document's revision,
 /// the active document's `Tracked` revision, #15709), a pending crop's rows and the background colour they show, the Smart Filter row picked on its own and what it is asked to do in its next
 /// pass (open a row for renaming, focus its Name filter, reveal a layer, follow the Move tool's pick), the Info panel the pointer's document pixel, the zoom and the Eyedropper's Sample
-/// Size it samples at and the Crop tool's frame size, the Clone Source panel the pairing at the last hover point, the
+/// Size it samples at, the Crop tool's frame size and the Zoom tool's hint inputs, the Clone Source panel the pairing at the last hover point, the
 /// Modifier Keys panel the latched keys, which their use releases, the Properties panel the colour its well's open
 /// Color Picker previews and the answer that picker left, the Histogram the adjustment preview it counts and the
 /// histograms its worker lands (`histogram_panel::update`, with no command). Brush
@@ -152,7 +165,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
             let pointer = app.hover_doc.map(|at| at.map(f64::to_bits));
             let sample = (app.current_zoom().to_bits(), app.ui.tool_options.eyedropper.size.pixels());
-            version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers))
+            // The Zoom tool's hint reads the options bar's direction and a drag's end (#17963).
+            version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers, super::info::zoom_hint_inputs(app)))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => version(app, app.ui.shell.latched),

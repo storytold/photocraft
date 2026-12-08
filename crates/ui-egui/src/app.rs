@@ -143,6 +143,7 @@ impl PhotocraftApp {
             layer_style_child: None,
             color_targets: HashMap::new(),
             color_answers: Vec::new(),
+            system_picks: Default::default(),
             screen_pick: Default::default(),
             caf: None,
             liquify: None,
@@ -239,6 +240,7 @@ impl PhotocraftApp {
             prefs_rt: Default::default(),
             updates_rt: Default::default(),
             discard: None,
+            close_request_active: None,
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
@@ -271,6 +273,7 @@ impl PhotocraftApp {
         photocraft_raster::spill::use_test_volume_space();
         // Saved preferences are in place before the first frame; recovery starts in upkeep.
         prefs_ui::load(&mut app);
+        paint_mouse::initialize_new_brush(&mut app);
         // The workspace set reads the loaded preferences (and moves the earlier saves into it).
         crate::workspace_ui::load(&mut app);
         layers_panel_ui::restore_options(&mut app);
@@ -318,14 +321,14 @@ impl eframe::App for PhotocraftApp {
         self.logic_frame(ctx, frame);
     }
 
-    /// Drain the platform's optional WinTab queue before the frame's input is processed.
+    /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
         self.framework_before_input(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::on_input(raw_input);
         if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
-            tablet_poll(raw_input.focused);
+            tablet_poll(ctx, raw_input);
         }
         // An undecorated window gets its caption back when the toolkit changes its flags
         // (maximize, restore, …): take it off again before the frame is laid out (#2246).

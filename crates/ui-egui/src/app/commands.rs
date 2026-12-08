@@ -91,6 +91,14 @@ impl PhotocraftApp {
         self.paste_bitmap_read = None;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
+        // A new symmetry ends the sessions that frame the one it replaced, so their move can't land
+        // on it: the handles and a Transform Symmetry box. A command that fails keeps them.
+        if r.is_ok() && matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable" | "paint.symmetryLastUsed") {
+            self.ui.symmetry_transform = None;
+            if crate::symmetry_ui::in_box(self) {
+                transform_tool::cancel(self);
+            }
+        }
         // One-shot state must not survive an early intercept/authorization return either.
         self.clip_read_for_paste = false;
         // A command that took the selection away puts the Selection Brush's bar back on Add at once, so a later
@@ -112,9 +120,8 @@ impl PhotocraftApp {
         if !vector_ui::cancel_stale(self) {
             return Err(self.ui.status.clone());
         }
-        if matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable") {
-            self.ui.symmetry_transform = None;
-        }
+        // The symmetry sessions are cleared after the command (see `run_command`), and the
+        // clipboard's one-shot flag is taken after the intercepts below, which may set it.
         if self.automation_input
             && let Some(authorize) = self.services.automation_command.as_ref()
         {
@@ -268,6 +275,22 @@ impl PhotocraftApp {
             id,
             "layer.vectorMask.add" | "layer.vectorMask.fromPath" | "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll" | "layer.vectorMask.currentPath"
         ) && on_active_layer;
+        // A close commits the displayed bucket mode only after the active Background-only
+        // document really leaves the session. Closing an inactive document keeps the stored mode.
+        let bucket_background = if matches!(id, "file.close" | "file.closeAll" | "file.closeOthers") {
+            // Consume only this close's origin, so a nested action/close qualifies at its own execution.
+            let original_active = self.close_request_active.take().unwrap_or_else(|| self.session.active().map(|state| state.doc.id));
+            original_active
+                .and_then(|origin| self.session.documents().iter().find(|st| st.doc.id == origin))
+                .filter(|st| {
+                    self.ui.tool == state::Tool::PaintBucket
+                        && st.doc.layers.len() == 1
+                        && crate::panels::options_bar::fill::bucket_background_normal_for_document(self, st)
+                })
+                .map(|st| st.doc.id)
+        } else {
+            None
+        };
         let r = if id == "actions.play" {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
@@ -275,6 +298,9 @@ impl PhotocraftApp {
         } else {
             jobs_ui::run(self, id, params)
         };
+        if r.is_ok() && bucket_background.is_some_and(|closed| self.session.documents().iter().all(|st| st.doc.id != closed)) {
+            self.ui.tool_options.set_bucket_normal();
+        }
         let creates_adjustment_or_fill = id.starts_with("layer.newAdjustmentLayer.") || id.starts_with("layer.newFillLayer.");
         self.sync_command_side_effects(id, &r, creates_active_mask, creates_active_vector_mask, creates_adjustment_or_fill, path_mask);
         self.perf.last_command = id.to_string();

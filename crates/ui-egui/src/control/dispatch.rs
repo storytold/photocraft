@@ -240,6 +240,11 @@ fn shell_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
     Some(match req.method.as_str() {
         "ui.set" => ui_set(app, ctx, p),
         "ui.window.open" => {
+            // A modal dialog acts on the document it opened for: switching documents under it would apply its
+            // result to the wrong one (#13165).
+            if app.dialog_open() {
+                return Some(err("ui.window.open is unavailable while a modal dialog is open; close the dialog first"));
+            }
             if let Some(d) = u64_param(p, "document")
                 && !app.session.set_active(d as usize)
             {
@@ -455,6 +460,7 @@ struct ToolSet {
     eyedropper_ring: Option<bool>,
     cam_transform_on_drop: Option<bool>,
     move_show_transform: Option<bool>,
+    object_show_all_objects: Option<bool>,
     tile_grid: Option<bool>,
     layer_filter: Option<craft::layers::ui::filter::LayerFilter>,
     pen_mode: Option<craft::draw::ui::shape::VectorMode>,
@@ -484,6 +490,8 @@ impl ToolSet {
             // Content-Aware Move's Transform On Drop checkbox.
             cam_transform_on_drop: bool_field(p, "camTransformOnDrop")?,
             move_show_transform: bool_field(p, "moveShowTransform")?,
+            // Object Selection's Show all objects toggle (#18430).
+            object_show_all_objects: bool_field(p, "objectShowAllObjects")?,
             // Developer overlay of the active layer's storage tiles (tile_overlay.rs).
             tile_grid: bool_field(p, "tileGrid")?,
             layer_filter: p.get("layerFilter").map(|v| crate::layer_filter_ui::patched(&app.ui.layer_filter, v)).transpose()?,
@@ -548,6 +556,9 @@ impl ToolSet {
         if let Some(on) = self.move_show_transform {
             app.ui.tool_options.move_show_transform = on;
         }
+        if let Some(on) = self.object_show_all_objects {
+            app.ui.tool_options.object_show_all_objects = on;
+        }
         if let Some(on) = self.tile_grid {
             app.ui.view.tile_grid = on;
         }
@@ -562,7 +573,7 @@ impl ToolSet {
         }
         let o = &mut app.ui.tool_options;
         if let Some(style) = self.marquee_style {
-            o.marquee_style = style;
+            o.set_marquee_style(&style);
         }
         if let Some([w, h]) = self.marquee_size {
             (o.marquee_width, o.marquee_height) = (w, h);
@@ -650,10 +661,13 @@ fn marquee_params(app: &PhotocraftApp, p: &Value) -> std::result::Result<(Option
             let Some([w, h]) = numbers.filter(|n| n.iter().all(f32_range)) else {
                 return Err("marqueeSize must be [width, height] of two finite numbers".into());
             };
-            let range = crate::tool_memory::style_range(style.as_deref().unwrap_or(&app.ui.tool_options.marquee_style));
+            let style_now = style.as_deref().unwrap_or(&app.ui.tool_options.marquee_style);
+            let range = crate::tool_memory::style_range(style_now);
             if ![w, h].iter().all(|n| range.contains(&(*n as f32))) {
                 return Err(format!("marqueeSize must be within {} and {} for this style", range.start(), range.end()));
             }
+            // A ratio keeps 3 decimals, as the options bar's fields do.
+            let [w, h] = if style_now == "fixedSize" { [w, h] } else { [w, h].map(craft::ui::bars::ConstraintFields::ratio) };
             Some([w as f32, h as f32])
         }
     };
@@ -925,7 +939,7 @@ impl PanelSet {
         self.apply_mask_targets(app);
         // Selection tools' options-bar mode: 0 New, 1 Add, 2 Subtract, 3 Intersect.
         if let Some(m) = self.selection_mode {
-            app.ui.selection_mode = m.min(3) as u8;
+            app.ui.set_selection_mode(m.min(3) as u8);
         }
     }
 
@@ -1340,7 +1354,13 @@ enum PointerKind {
     Down,
     Move,
     Up,
+    /// Rest at the event's document point without changing the button: holds and timed tools (Zoom's
+    /// press-and-hold) advance for `wait` seconds of wall time.
+    Wait,
 }
+
+/// Seconds an event's `wait` may rest; matches the framework synthetic move's rest ceiling.
+const POINTER_WAIT_MAX: f64 = 10.0;
 
 /// One validated `ui.pointer` event: document point, pressure, and the simulated pen's tilt and rotation in degrees.
 struct PointerStep {
@@ -1350,6 +1370,8 @@ struct PointerStep {
     pressure: f32,
     tilt: [f32; 2],
     rotation: f32,
+    /// Seconds the pointer rests at this point after the event (or as the whole `wait` event).
+    wait: f64,
 }
 
 struct ParsedPointer {
@@ -1364,7 +1386,8 @@ struct ParsedPointer {
 /// its next pass and the reply does not wait for that. The tool host families own every interception (dialog
 /// pickers, Color Range, the preview locator, context menus, Move transform controls). The host takes the
 /// whole queue on its next pass; a held Space is queued with the events (`hold`, then `let_go`), so it is down for
-/// exactly the events between them.
+/// exactly the events between them. An event's `wait` (or a `kind: "wait"` event) rests the pointer at that
+/// document point for that many seconds so timed tools (Zoom press-and-hold) advance while the button stays down.
 ///
 /// The exception: with a Color Picker as the top dialog its press and drag steps sample at the request, here, so the
 /// events never reach the window's input, where the dialog's own controls would take them (#16747).
@@ -1425,9 +1448,10 @@ fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
                     crate::dialogs::canvas_input::pick_color(app, [step.x, step.y]);
                 }
                 // A release ends the gesture without sampling (as the dialog tool's release does), and a
-                // move before any press is a hover: the picker's pipette samples neither.
+                // move before any press is a hover: the picker's pipette samples neither. A wait rests
+                // without sampling.
                 PointerKind::Up => held = false,
-                PointerKind::Move => {}
+                PointerKind::Move | PointerKind::Wait => {}
             }
         }
         ctx.request_repaint();
@@ -1441,8 +1465,23 @@ fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     if space {
         ToolHost::inject(ctx, canvas, ToolInput::hold(Key::Space));
     }
+    // The pen's reading a rest keeps: the last press or move's, so a held pressure-sensitive tool goes on as pressed.
+    let mut pen = None;
     for step in &parsed.events {
-        ToolHost::inject(ctx, canvas, tool_input(&view, step, button, mods));
+        match step.kind {
+            PointerKind::Wait => {
+                ToolHost::inject(ctx, canvas, rest_input(&view, step, pen.unwrap_or_else(|| pen_sample(step)), mods));
+            }
+            _ => {
+                if matches!(step.kind, PointerKind::Down | PointerKind::Move) {
+                    pen = Some(pen_sample(step));
+                }
+                ToolHost::inject(ctx, canvas, tool_input(&view, step, button, mods));
+                if step.wait > 0.0 {
+                    ToolHost::inject(ctx, canvas, rest_input(&view, step, pen.unwrap_or_else(|| pen_sample(step)), mods));
+                }
+            }
+        }
     }
     if space {
         ToolHost::inject(ctx, canvas, ToolInput::let_go(Key::Space));
@@ -1459,14 +1498,28 @@ fn tool_mods(m: egui::Modifiers) -> Mods {
 /// The tool host's input for one step: the document point on the canvas's screen, with the pen's reading.
 fn tool_input(view: &CanvasView, step: &PointerStep, button: PointerButton, mods: Mods) -> ToolInput {
     let at = view.to_screen(Point::new(step.x, step.y));
-    let mut sample = PointerSample::new(step.pressure);
-    sample.tilt = step.tilt.map(f32::to_radians);
-    sample.rotation = step.rotation.to_radians();
+    let sample = pen_sample(step);
     match step.kind {
         PointerKind::Down => ToolInput::down(button, at).mods(mods).sample(sample),
         PointerKind::Move => ToolInput::moved(at).mods(mods).sample(sample),
         PointerKind::Up => ToolInput::up(at).mods(mods),
+        PointerKind::Wait => rest_input(view, step, sample, mods),
     }
+}
+
+/// The simulated pen's reading of one step: pressure, and tilt and rotation in radians.
+fn pen_sample(step: &PointerStep) -> PointerSample {
+    let mut sample = PointerSample::new(step.pressure);
+    sample.tilt = step.tilt.map(f32::to_radians);
+    sample.rotation = step.rotation.to_radians();
+    sample
+}
+
+/// A resting move at the step's document point with the pen's reading `pen`: the button state from earlier downs
+/// stays held, and a pressure-sensitive tool repeats at the pressure it was pressed with.
+fn rest_input(view: &CanvasView, step: &PointerStep, pen: PointerSample, mods: Mods) -> ToolInput {
+    let at = view.to_screen(Point::new(step.x, step.y));
+    ToolInput::moved(at).mods(mods).sample(pen).rest(step.wait)
 }
 
 fn parse_pointer(p: &Value) -> std::result::Result<ParsedPointer, String> {
@@ -1487,19 +1540,21 @@ fn parse_pointer(p: &Value) -> std::result::Result<ParsedPointer, String> {
 
 fn parse_pointer_event(i: usize, e: &Value) -> std::result::Result<PointerStep, String> {
     let name = format!("events[{i}]");
-    let e = input_object(e, Some(&name), &["kind", "x", "y", "pressure", "tiltX", "tiltY", "rotation"])?;
+    let e = input_object(e, Some(&name), &["kind", "x", "y", "pressure", "tiltX", "tiltY", "rotation", "wait"])?;
     let num = |k: &str, range| input_number(&e, k, &format!("{name}.{k}"), range);
     let (x, y) = (num("x", None)?.unwrap_or(0.0), num("y", None)?.unwrap_or(0.0));
     let pressure = num("pressure", Some((0.0, 1.0)))?.unwrap_or(1.0) as f32;
-    let kind = match input_choice(&e, "kind", &format!("{name}.kind"), &["down", "move", "up"])?.unwrap_or("move") {
+    let kind = match input_choice(&e, "kind", &format!("{name}.kind"), &["down", "move", "up", "wait"])?.unwrap_or("move") {
         "down" => PointerKind::Down,
         "up" => PointerKind::Up,
+        "wait" => PointerKind::Wait,
         _ => PointerKind::Move,
     };
     let degrees = |k: &str, range| num(k, Some(range)).map(|v| v.map_or(0.0, |v| v as f32));
     let tilt = [degrees("tiltX", (-90.0, 90.0))?, degrees("tiltY", (-90.0, 90.0))?];
     let rotation = degrees("rotation", (0.0, 360.0))?;
-    Ok(PointerStep { kind, x, y, pressure, tilt, rotation })
+    let wait = num("wait", Some((0.0, POINTER_WAIT_MAX)))?.unwrap_or(0.0);
+    Ok(PointerStep { kind, x, y, pressure, tilt, rotation, wait })
 }
 
 // ---- the application: open, save, quit ----
