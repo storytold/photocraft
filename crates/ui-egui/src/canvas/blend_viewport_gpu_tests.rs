@@ -44,34 +44,34 @@ fn blend_hover_pattern_tiles_and_multiple_views_reuse_current_pixels() {
     let ctx = app.ctx().clone();
     let a = DRect::new(181, 50, 331, 125);
     let b = DRect::new(0, 50, 75, 125);
-    assert!(ensure_gpu(&mut app, &ctx, 0, a, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, a, None, 1.0));
     app.ui.view.pattern_preview = true;
     crate::blend_preview::hover(&mut app, &[photocraft_doc::LayerId(layer)], Some(BlendMode::Multiply));
-    assert!(ensure_gpu(&mut app, &ctx, 0, a, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, a, None, 1.0));
     let bounds = app.session.active().unwrap().doc.bounds();
     assert_visible_pixels(&mut app, &[bounds]);
     crate::blend_preview::hover(&mut app, &[photocraft_doc::LayerId(layer)], None);
-    assert!(ensure_gpu(&mut app, &ctx, 0, a, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, a, None, 1.0));
     assert_visible_pixels(&mut app, &[bounds]);
 
     app.ui.view.pattern_preview = false;
     for mode in [BlendMode::Multiply, BlendMode::Screen] {
         crate::blend_preview::hover(&mut app, &[photocraft_doc::LayerId(layer)], Some(mode));
-        assert!(ensure_gpu(&mut app, &ctx, 0, a, None));
-        assert!(ensure_gpu(&mut app, &ctx, 0, b, None));
+        assert!(ensure_gpu(&mut app, &ctx, 0, a, None, 1.0));
+        assert!(ensure_gpu(&mut app, &ctx, 0, b, None, 1.0));
         for visible in [a, b, a, b] {
             app.perf.last_refresh_px = 0;
-            assert!(ensure_gpu(&mut app, &ctx, 0, visible, None));
+            assert!(ensure_gpu(&mut app, &ctx, 0, visible, None, 1.0));
             assert_eq!(app.perf.last_refresh_px, 0, "unchanged views must retain coverage together");
             assert_visible_pixels(&mut app, &[visible.intersect(&bounds)]);
         }
     }
     // Enabling periodic display during an existing hover must catch up the unseen gap too.
     app.ui.view.pattern_preview = true;
-    assert!(ensure_gpu(&mut app, &ctx, 0, a, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, a, None, 1.0));
     assert_visible_pixels(&mut app, &[bounds]);
     crate::blend_preview::hover(&mut app, &[photocraft_doc::LayerId(layer)], None);
-    assert!(ensure_gpu(&mut app, &ctx, 0, a, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, a, None, 1.0));
     assert_visible_pixels(&mut app, &[bounds]);
 }
 
@@ -89,16 +89,16 @@ fn blend_hover_during_background_redraw_restores_committed_pixels() {
     app.run("layer.layerStyle.bevelEmboss", json!({"style": "stroke", "size": 6, "depth": 200})).unwrap();
     let ctx = app.ctx().clone();
     let visible = DRect::new(256, 256, 512, 512);
-    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None, 1.0));
     assert!(!app.redraws.is_empty(), "fixture must start a deferred full redraw");
     crate::blend_preview::hover(&mut app, &[photocraft_doc::LayerId(layer)], Some(BlendMode::Multiply));
-    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None, 1.0));
     let panned = DRect::new(2048, 1024, 2304, 1280);
-    assert!(ensure_gpu(&mut app, &ctx, 0, panned, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, panned, None, 1.0));
     settle_redraw(&mut app);
     assert_visible_pixels(&mut app, &[panned]);
     crate::blend_preview::hover(&mut app, &[photocraft_doc::LayerId(layer)], None);
-    assert!(ensure_gpu(&mut app, &ctx, 0, panned, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, panned, None, 1.0));
     settle_redraw(&mut app);
     let bounds = app.session.active().unwrap().doc.bounds();
     assert_visible_pixels(&mut app, &[bounds]);
@@ -170,7 +170,7 @@ fn check_blend_viewport(cpu_fallback: bool, multiple_layers: bool) {
     }
     let ctx = app.ctx().clone();
     let visible = DRect::new(64, 64, 128, 128);
-    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None, 1.0));
     assert!(app.redraws.is_empty(), "small fixture must finish synchronously");
     if cpu_fallback {
         assert!(!app.perf.last_refresh.starts_with("gpu"), "fixture must exercise CPU composition fallback");
@@ -179,38 +179,38 @@ fn check_blend_viewport(cpu_fallback: bool, multiple_layers: bool) {
     let gpu = app.gpu.clone().unwrap();
     let original = gpu.read_texels(id.0).unwrap();
     crate::blend_preview::hover(&mut app, &layers, Some(BlendMode::Multiply));
-    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None, 1.0));
     println!("BLEND_VIEWPORT kind={} pixels={} expected={} adapter={:?}", app.perf.last_refresh, app.perf.last_refresh_px, 64 * 64, app.perf.gpu_info);
     assert_eq!(app.perf.last_refresh_px, 64 * 64, "hover must not recomposite offscreen pixels of a full-canvas layer");
     assert_visible_pixels(&mut app, &[visible]);
     app.perf.last_refresh_px = 0;
-    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None, 1.0));
     assert_eq!(app.perf.last_refresh_px, 0, "unchanged view and mode must reuse the texture");
     let zoomed_out = DRect::new(32, 32, 160, 160);
-    assert!(ensure_gpu(&mut app, &ctx, 0, zoomed_out, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, zoomed_out, None, 1.0));
     assert_eq!(app.perf.last_refresh_px, 128 * 128, "zooming out catches up the larger visible area");
     let panned = DRect::new(160, 64, 224, 128);
-    assert!(ensure_gpu(&mut app, &ctx, 0, panned, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, panned, None, 1.0));
     assert_eq!(app.perf.last_refresh_px, 64 * 64, "newly exposed pixels must catch up without a mode change");
     crate::blend_preview::hover(&mut app, &layers, Some(BlendMode::Screen));
-    assert!(ensure_gpu(&mut app, &ctx, 0, panned, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, panned, None, 1.0));
     assert_eq!(app.perf.last_refresh_px, 64 * 64);
-    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None, 1.0));
     assert_eq!(app.perf.last_refresh_px, 64 * 64, "returning view must show the current mode");
     assert_visible_pixels(&mut app, &[visible, panned]);
     crate::blend_preview::hover(&mut app, &layers, None);
-    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None, 1.0));
     assert_eq!(gpu.read_texels(id.0).unwrap(), original, "cancel must restore the whole texture, including previously previewed offscreen pixels");
     crate::blend_preview::hover(&mut app, &layers, Some(BlendMode::Multiply));
-    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None, 1.0));
     app.run("layer.setProps", json!({"layer":layer,"blend":"Multiply"})).unwrap();
-    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None, 1.0));
     let bounds = app.session.active().unwrap().doc.bounds();
     assert_visible_pixels(&mut app, &[bounds]);
     app.run("file.new", json!({"width":256,"height":192,"background":"white"})).unwrap();
-    assert!(ensure_gpu(&mut app, &ctx, 1, visible, None));
+    assert!(ensure_gpu(&mut app, &ctx, 1, visible, None, 1.0));
     app.session.set_active(0);
     app.sync_views();
-    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None));
+    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None, 1.0));
     assert_visible_pixels(&mut app, &[bounds]);
 }

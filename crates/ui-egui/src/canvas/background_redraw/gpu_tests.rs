@@ -772,3 +772,120 @@ fn a_flipped_view_records_why_it_draws_on_the_cpu() {
     g.harness.run_steps(3);
     assert!(on_gpu_canvas(&g), "back on the GPU");
 }
+
+/// [`cpu_only_document`] at [`SMALL_W`] × [`SMALL_H`], its view at `zoom` over the whole document
+/// instead of fitted.
+fn zoomed_out_document(g: &mut Gpu, zoom: f32) -> DocId {
+    let app = g.harness.state_mut();
+    let doc = cpu_only_document(app, SMALL_W, SMALL_H);
+    app.sync_views();
+    let idx = app.session.active_index().expect("document");
+    let view = &mut app.ui.views[idx];
+    (view.zoom, view.center) = (zoom, [SMALL_W as f32 / 2.0, SMALL_H as f32 / 2.0]);
+    view.pending.clear();
+    doc
+}
+
+/// Frames until `doc`'s reduced first picture has landed; its mip level.
+fn land_reduced_picture(g: &mut Gpu, doc: DocId) -> u32 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let r = g.harness.state().redraws.get(&doc).expect("the redraw runs");
+        if let Some((level, _, _)) = &r.shown {
+            return *level;
+        }
+        assert!(r.preview.is_some(), "the redraw has a reduced first picture");
+        assert!(std::time::Instant::now() < deadline, "the reduced picture didn't land");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        g.harness.step();
+    }
+}
+
+#[test]
+fn a_zoomed_out_redraw_shows_a_reduced_picture_before_its_blocks() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    // 4×3 blocks shown at 20%: level 2.
+    let doc = zoomed_out_document(&mut g, 0.2);
+    // The worker draws the reduced picture, then is held before its first batch of blocks.
+    let held = start_held_redraw(&mut g, doc);
+    let level = land_reduced_picture(&mut g, doc);
+    assert_eq!(level, 2);
+    let r = g.harness.state().redraws.get(&doc).expect("the redraw runs");
+    assert_eq!(r.left, r.blocks.len(), "the reduced picture came before every block");
+    let (_, size, early) = g.observer.read_level(doc.0, level).expect("level");
+    assert_eq!(size, [SMALL_W >> level, SMALL_H >> level]);
+    drop(held);
+    settle(&mut g);
+    let (_, _, done) = g.observer.read_level(doc.0, level).expect("level");
+    // The document is flat colour, so the reduced picture is already the finished level (the
+    // texture starts out transparent).
+    assert!(done.iter().all(|t| t[3] > 0.99), "the finished level is opaque");
+    let differ = early.iter().zip(&done).filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| (x - y).abs() > 2.0 / 255.0)).count();
+    assert_eq!(differ, 0, "{differ} texels of the reduced picture differ from the finished level");
+    assert_eq!(g.harness.state().perf.last_refresh, "background");
+    assert_matches_synchronous(&mut g, doc);
+}
+
+#[test]
+fn a_finished_block_leaves_the_reduced_picture_of_its_pending_neighbours_alone() {
+    pending_blocks_keep_the_reduced_picture(false);
+}
+
+#[test]
+fn a_redraw_continued_on_the_same_state_keeps_putting_its_reduced_picture_back() {
+    // Started again on the same document (#5561 review): the landed picture went with the old
+    // redraw, so finished blocks' mip rebuilds left seams in their pending neighbours.
+    pending_blocks_keep_the_reduced_picture(true);
+}
+
+/// Each block landing after the reduced picture leaves the picture whole under every pending
+/// block; with `continued`, the redraw is first started again on the same state once it is in.
+/// The test hands the blocks over itself, one a frame, so every frame has finished and pending
+/// blocks however fast the machine composites them.
+fn pending_blocks_keep_the_reduced_picture(continued: bool) {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    // Flat colour: the reduced picture is opaque everywhere, and the texture starts transparent.
+    let doc = zoomed_out_document(&mut g, 0.2);
+    let held = start_held_redraw(&mut g, doc);
+    let level = land_reduced_picture(&mut g, doc);
+    let k = 1 << level;
+    let ctx = g.harness.ctx.clone();
+    let app = g.harness.state_mut();
+    let d = app.session.active().expect("document").doc.clone();
+    let (display, _) = crate::canvas::canvas_display(app, &d, None);
+    if continued {
+        // The app's own canvas: its block side is the one the running redraw was cut with.
+        let gpu = app.gpu.clone().expect("the app's GPU canvas");
+        start(app, &ctx, &gpu, d.clone(), display.clone(), d.bounds(), 1.0, d.bounds(), None, 0.0);
+        assert!(app.redraws.get(&doc).is_some_and(|r| r.shown.is_some()), "the continued redraw keeps the landed picture");
+    }
+    // The held worker stops; the blocks come from here instead.
+    let r = app.redraws.get_mut(&doc).expect("the redraw runs");
+    r.stop.store(true, Ordering::Relaxed);
+    let (tx, rx) = std::sync::mpsc::channel();
+    r.rx = rx;
+    let (format, blocks) = (r.format, r.blocks.clone());
+    assert!(r.pending.iter().all(|p| *p), "no block landed before the reduced picture");
+    drop(held);
+    for (i, b) in blocks.iter().enumerate() {
+        let texels = crate::gpu_canvas::display_texels(format, display.as_deref(), &photocraft_compose::render(&d, *b));
+        tx.send(Piece::Block { block: i, texels }).expect("the redraw takes blocks");
+        g.harness.step();
+        let r = g.harness.state().redraws.get(&doc).expect("the redraw runs until its channel closes");
+        assert_eq!(r.left, blocks.len() - i - 1, "block {i} landed");
+        // Every pending block's part of the level is still the opaque reduced picture, edges included.
+        let (_, size, texels) = g.observer.read_level(doc.0, level).expect("level");
+        for p in r.blocks.iter().zip(&r.pending).filter(|(_, p)| **p).map(|(b, _)| reduce(*b, k)) {
+            let clear = (p.y0..p.y1)
+                .flat_map(|y| (p.x0..p.x1).map(move |x| (x, y)))
+                .filter(|&(x, y)| texels[y as usize * size[0] as usize + x as usize][3] < 0.99)
+                .count();
+            assert_eq!(clear, 0, "after block {i}: {clear} texels of pending block {p:?} (level {level}) lost the reduced picture");
+        }
+    }
+    drop(tx);
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+}
