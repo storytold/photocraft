@@ -46,6 +46,10 @@ pub mod values;
 #[cfg(test)]
 mod curves_preset_menu_tests;
 
+#[cfg(test)]
+#[path = "adjust_vibrance_field_input_tests.rs"]
+mod adjust_vibrance_field_input_tests;
+
 pub(crate) use session::PropertiesAdjust;
 pub use session::{layer_editor, layer_reset};
 
