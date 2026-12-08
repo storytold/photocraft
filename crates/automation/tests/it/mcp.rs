@@ -1,5 +1,6 @@
 //! Spin the MCP server in-process (tokio duplex), call tools as a client.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 
 use base64::Engine as _;
@@ -93,15 +94,11 @@ async fn lists_expected_tools() {
         "command_list",
         "command_run",
         "command_batch",
-        "ui_inspect",
-        "ui_screenshot",
-        "ui_pointer",
-        "ui_menu_invoke",
-        "ui_set",
-        "control_call",
     ] {
         assert!(names.contains(&n.to_string()), "missing tool {n}: {names:?}");
     }
+    assert!(!names.iter().any(|name| name.starts_with("ui_") || name == "control_call"));
+    assert!(client.call_tool(CallToolRequestParams::new("ui_screenshot")).await.is_err());
     for t in &tools {
         assert!(t.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "tool name `{}`", t.name);
         assert!(t.description.as_ref().is_some_and(|d| !d.is_empty()));
@@ -165,6 +162,15 @@ async fn command_list_filters() {
     let all = json_of(&call(&client, "command_list", json!({})).await);
     let n_all = all.as_array().unwrap().len();
     assert!(n_all > 20);
+    for id in ["file.openAs", "file.placeEmbedded", "file.export.quickExport", "file.automate.photomerge"] {
+        assert!(!all.as_array().unwrap().iter().any(|row| row["id"] == id), "{id}");
+    }
+    for filter in ["rotate", "rotation"] {
+        let rows = json_of(&call(&client, "command_list", json!({"filter": filter})).await);
+        for id in ["image.imageRotation.90cw", "edit.transform.rotate90Cw"] {
+            assert!(rows.as_array().unwrap().iter().any(|row| row["id"] == id), "{filter}: {id}");
+        }
+    }
     let blur = json_of(&call(&client, "command_list", json!({"filter": "blur"})).await);
     assert!(!blur.as_array().unwrap().is_empty() && blur.as_array().unwrap().len() < n_all);
     assert!(blur.as_array().unwrap().iter().all(|c| c["params"].is_string()));
@@ -180,6 +186,35 @@ async fn command_list_filters() {
     assert!(layer["disabledReason"].as_str().is_some_and(|r| r.starts_with("no document")), "{layer}");
     let new = all.as_array().unwrap().iter().find(|c| c["id"] == "file.new").unwrap();
     assert_eq!((new["needsDocument"].clone(), new["disabledReason"].clone()), (json!(false), Value::Null), "{new}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_list_supports_compact_discovery_and_exact_lookup() {
+    let client = connect(PhotocraftMcp::headless()).await;
+    let all = json_of(&call(&client, "command_list", json!({})).await);
+    let compact = json_of(&call(&client, "command_list", json!({"compact": true})).await);
+    assert!(compact.to_string().len() < all.to_string().len());
+    let full_rows = all.as_array().unwrap();
+    let compact_rows = compact.as_array().unwrap();
+    assert_eq!(compact_rows.len(), full_rows.len());
+    for (short, full) in compact_rows.iter().zip(full_rows) {
+        assert_eq!(*short, json!({"id": full["id"], "label": full["label"], "enabled": full["enabled"]}));
+    }
+
+    let id = "layer.new.layer";
+    let row = full_rows.iter().find(|row| row["id"] == id).unwrap();
+    assert!(row["params"].is_string() && row["disabledReason"].is_string());
+    let exact = json_of(&call(&client, "command_list", json!({"id": id})).await);
+    assert_eq!(exact, json!([row]));
+    let enabled = json_of(&call(&client, "command_list", json!({"id": id, "enabled_only": true})).await);
+    assert_eq!(enabled, json!([]));
+    let denied = json_of(&call(&client, "command_list", json!({"id": "file.openAs"})).await);
+    assert_eq!(denied, json!([]));
+    let partial = json_of(&call(&client, "command_list", json!({"id": "layer.new"})).await);
+    assert_eq!(partial, json!([]));
+    let filtered = json_of(&call(&client, "command_list", json!({"filter": "ellipse", "compact": true})).await);
+    assert!(filtered.as_array().unwrap().iter().any(|row| row["id"] == "select.rect"));
     client.cancel().await.unwrap();
 }
 
@@ -221,7 +256,7 @@ fn strict_schema_problems(path: &str, schema: &Value, out: &mut Vec<String>) {
 async fn tool_schemas_pass_strict_validators() {
     // #1782: `ui_pointer`'s `items: true` and `command_batch`'s `$ref`/`$defs` made strict
     // providers (e.g. Moonshot via Volcano Ark) reject the whole request.
-    let client = connect(PhotocraftMcp::headless()).await;
+    let client = connect(PhotocraftMcp::bridge("127.0.0.1:1", CONTROL_TOKEN).unwrap()).await;
     let tools = client.list_all_tools().await.unwrap();
     let mut problems = Vec::new();
     for t in &tools {
@@ -235,6 +270,9 @@ async fn tool_schemas_pass_strict_validators() {
     for k in ["kind", "x", "y", "pressure"] {
         assert!(event["properties"][k].is_object(), "ui_pointer event field {k}: {event}");
     }
+    // #19482: `wait` and `kind: "wait"` are how an agent holds a timed tool (Zoom press-and-hold).
+    assert!(event["properties"]["wait"].is_object(), "ui_pointer event field wait: {event}");
+    assert!(event["properties"]["kind"].to_string().contains("\"wait\""), "ui_pointer kind lists wait: {event}");
     let step = &schema("command_batch")["properties"]["steps"]["items"];
     assert!(step["properties"]["id"]["description"].as_str().is_some_and(|d| d.contains("layer.new.layer")), "{step}");
     client.cancel().await.unwrap();
@@ -294,7 +332,7 @@ fn ui_set_fields() -> Vec<String> {
 /// three fields missing when the issue was filed.
 #[tokio::test(flavor = "multi_thread")]
 async fn ui_set_description_names_every_accepted_field() {
-    let client = connect(PhotocraftMcp::headless()).await;
+    let client = connect(PhotocraftMcp::bridge("127.0.0.1:1", CONTROL_TOKEN).unwrap()).await;
     let tools = client.list_all_tools().await.unwrap();
     let tool = tools.iter().find(|t| t.name == "ui_set").expect("ui_set tool");
     let schema = Value::Object((*tool.input_schema).clone());
@@ -311,13 +349,14 @@ async fn errors_are_tool_errors_not_crashes() {
     let r = call(&client, "command_run", json!({"id": "no.such.command"})).await;
     assert_eq!(r.is_error, Some(true));
     assert!(text(&r).contains("unknown command"));
+    // #3674: the error names the nearest registered id.
+    let r = call(&client, "command_run", json!({"id": "engine.commands"})).await;
+    assert_eq!(r.is_error, Some(true));
+    assert!(text(&r).contains("did you mean `command.list`"), "{}", text(&r));
     let r = call(&client, "doc_inspect", json!({"index": 0})).await;
     assert_eq!(r.is_error, Some(true));
     let r = call(&client, "doc_open", json!({"path": "/definitely/missing.png"})).await;
     assert_eq!(r.is_error, Some(true));
-    let r = call(&client, "ui_inspect", json!({})).await;
-    assert_eq!(r.is_error, Some(true));
-    assert!(text(&r).contains("bridge"));
     let r = call(&client, "doc_export", json!({})).await;
     assert_eq!(r.is_error, Some(true));
     // Quality 0 is refused, not clamped to 1 (serde already refuses 500, -1 and "85").
@@ -356,6 +395,8 @@ async fn bridge_doc_save_rejects_headless_only_options_instead_of_saving_with_de
         json!({"path": "out.jpg", "quality": 50}),
         json!({"path": "out.png", "format": "png"}),
         json!({"path": "out.tif", "tiffLayers": true}),
+        json!({"path": "out.pcraft", "pcraftFullComposite": true}),
+        json!({"path": "out.pcraft", "pcraftFullComposite": false}),
         json!({"path": "out.pcraft", "index": 0}),
     ] {
         let r = call(&client, "doc_save", params.clone()).await;
@@ -429,9 +470,11 @@ async fn bridge_doc_save_forwards_dds_options() {
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
     let saved = json_of(&call(&client, "doc_save", json!({"path": "out.dds", "ddsCompression": "DXT5", "ddsMipmaps": true})).await);
     assert_eq!(saved, json!({"saved": {"path": "out.dds", "ddsCompression": "bc3", "ddsMipmaps": true}}));
-    let r = call(&client, "doc_save", json!({"path": "out.dds", "ddsCompression": "bc7"})).await;
-    assert_eq!(r.is_error, Some(true), "{}", text(&r));
-    assert!(text(&r).contains("ddsCompression"), "{}", text(&r));
+    for bad in ["bc7", "bc4", "ATI2"] {
+        let r = call(&client, "doc_save", json!({"path": "out.dds", "ddsCompression": bad})).await;
+        assert_eq!(r.is_error, Some(true), "{bad}: {}", text(&r));
+        assert!(text(&r).contains("ddsCompression"), "{bad}: {}", text(&r));
+    }
     client.cancel().await.unwrap();
     app.abort();
 }
@@ -453,13 +496,133 @@ async fn headless_doc_save_writes_dds_options() {
         let bytes = std::fs::read(dir.join(params["path"].as_str().unwrap())).unwrap();
         assert_eq!((&bytes[84..88], u32::from_le_bytes(bytes[28..32].try_into().unwrap())), (&fourcc[..], mips), "{params}");
     }
-    let r = call(&client, "doc_export", json!({"path": "bad.dds", "ddsCompression": "bc7"})).await;
-    assert_eq!(r.is_error, Some(true), "{}", text(&r));
-    assert!(!dir.join("bad.dds").exists());
+    for bad in ["bc7", "bc5", "ati1"] {
+        let r = call(&client, "doc_export", json!({"path": "bad.dds", "ddsCompression": bad})).await;
+        assert_eq!(r.is_error, Some(true), "{bad}: {}", text(&r));
+        assert!(!dir.join("bad.dds").exists(), "{bad}");
+    }
     client.cancel().await.unwrap();
     cleanup(&dir);
 }
 
+/// TIFF Options (#8827) reach the app's `app.save` through the bridge; a bad compression is
+/// refused before anything is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_doc_save_forwards_tiff_options() {
+    let (addr, app) = fake_app().await;
+    let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
+    let saved = json_of(&call(&client, "doc_save", json!({"path": "out.tif", "tiffCompression": "lzw", "tiffTransparency": false, "tiffPyramid": true})).await);
+    assert_eq!(saved, json!({"saved": {"path": "out.tif", "tiffCompression": "lzw", "tiffTransparency": false, "tiffPyramid": true}}));
+    for bad in [json!({"path": "out.tif", "tiffCompression": "jpeg"}), json!({"path": "out.tif", "tiffPyramid": "yes"})] {
+        let r = call(&client, "doc_save", bad.clone()).await;
+        assert_eq!(r.is_error, Some(true), "{bad}: {}", text(&r));
+    }
+    client.cancel().await.unwrap();
+    app.abort();
+}
+
+/// Headless `doc_save`/`doc_export` write the TIFF Options asked for (#8827): compression,
+/// Save Transparency and Save Image Pyramid.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_doc_save_writes_tiff_options() {
+    let dir = tmp("tiff-options");
+    let client = connect(headless_in(&dir)).await;
+    call(&client, "doc_new", json!({"width": 200, "height": 100, "background": "transparent"})).await;
+    // (params, compression tag, alpha, directories)
+    for (tool, params, compression, alpha, dirs) in [
+        ("doc_export", json!({"path": "plain.tif"}), 1, true, 1),
+        ("doc_export", json!({"path": "lzw.tif", "tiffCompression": "lzw"}), 5, true, 1),
+        ("doc_save", json!({"path": "zip.tif", "tiffCompression": "zip", "tiffTransparency": false}), 8, false, 1),
+        ("doc_save", json!({"path": "pyr.tif", "tiffPyramid": true, "tiffTransparency": true}), 1, true, 3),
+    ] {
+        let r = call(&client, tool, params.clone()).await;
+        assert_ne!(r.is_error, Some(true), "{params}: {}", text(&r));
+        let bytes = std::fs::read(dir.join(params["path"].as_str().unwrap())).unwrap();
+        let info = photocraft_codecs::tiff_info(&bytes).unwrap();
+        assert!(info.pages.iter().all(|p| p.compression == compression), "{params}: {:?}", info.pages);
+        assert_eq!(info.pages.len(), dirs, "{params}");
+        assert_eq!(photocraft_codecs::decode(&bytes).unwrap().layout().has_alpha(), alpha, "{params}");
+    }
+    for bad in [json!({"path": "bad.tif", "tiffCompression": "jpeg"}), json!({"path": "bad.tif", "tiffTransparency": "off"})] {
+        let r = call(&client, "doc_export", bad.clone()).await;
+        assert_eq!(r.is_error, Some(true), "{bad}: {}", text(&r));
+    }
+    assert!(!dir.join("bad.tif").exists());
+    client.cancel().await.unwrap();
+    cleanup(&dir);
+}
+
+/// #8064: headless `doc_save`/`doc_export` take `maximizeCompatibility` for a layered PSD/PSB's
+/// merged image: false writes Photoshop's placeholder and says so in resource 1057; unset, the
+/// real image. A value that isn't a boolean is refused before anything is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_doc_save_takes_maximize_compatibility() {
+    let dir = tmp("maximize-compat");
+    let client = connect(headless_in(&dir)).await;
+    call(&client, "doc_new", json!({"width": 64, "height": 32, "background": "white"})).await;
+    let r = call(&client, "command_run", json!({"id": "layer.new.layer", "params": {}})).await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    for (tool, params, real) in [
+        ("doc_export", json!({"path": "default.psd"}), true),
+        ("doc_export", json!({"path": "off.psd", "maximizeCompatibility": false}), false),
+        ("doc_save", json!({"path": "off.psb", "maximizeCompatibility": false}), false),
+        ("doc_save", json!({"path": "on.psd", "maximizeCompatibility": true}), true),
+    ] {
+        let r = call(&client, tool, params.clone()).await;
+        assert_ne!(r.is_error, Some(true), "{params}: {}", text(&r));
+        let bytes = std::fs::read(dir.join(params["path"].as_str().unwrap())).unwrap();
+        assert_eq!(craft_psd::PsdFile::from_bytes(&bytes).unwrap().has_real_merged_data(), Some(real), "{params}");
+    }
+    let r = call(&client, "doc_export", json!({"path": "bad.psd", "maximizeCompatibility": "no"})).await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(!dir.join("bad.psd").exists());
+    client.cancel().await.unwrap();
+    cleanup(&dir);
+}
+
+/// #8064: `doc_export_layers` takes `maximizeCompatibility` too, for PSD/PSB layer files.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_doc_export_layers_takes_maximize_compatibility() {
+    let dir = tmp("export-layers-maximize-compat");
+    let client = connect(headless_in(&dir)).await;
+    json_of(&call(&client, "doc_new", json!({"width": 16, "height": 16, "background": "white", "name": "card"})).await);
+    json_of(&call(&client, "command_run", json!({"id": "layer.new.layer", "params": {"name": "Ink"}})).await);
+    for (sub, params, real) in
+        [("on", json!({"dir": "on", "format": "psd"}), true), ("off", json!({"dir": "off", "format": "psd", "maximizeCompatibility": false}), false)]
+    {
+        let result = json_of(&call(&client, "doc_export_layers", params.clone()).await);
+        assert_eq!(result["count"], 2, "{params}: {result}");
+        let files = result["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2, "{params}: {result}");
+        for file in files {
+            let file = file.as_str().unwrap();
+            assert!(file.starts_with(sub), "{file}");
+            let bytes = std::fs::read(dir.join(file)).unwrap();
+            assert_eq!(craft_psd::PsdFile::from_bytes(&bytes).unwrap().has_real_merged_data(), Some(real), "{params}: {file}");
+        }
+    }
+    let r = call(&client, "doc_export_layers", json!({"dir": "bad", "format": "psd", "maximizeCompatibility": "no"})).await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    client.cancel().await.unwrap();
+    cleanup(&dir);
+}
+
+/// #8064: `maximizeCompatibility` reaches the app's `app.save` through the bridge; unset, nothing
+/// is sent and the app's preference decides.
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_doc_save_forwards_maximize_compatibility() {
+    let (addr, app) = fake_app().await;
+    let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
+    let saved = json_of(&call(&client, "doc_save", json!({"path": "out.psd", "maximizeCompatibility": false})).await);
+    assert_eq!(saved, json!({"saved": {"path": "out.psd", "maximizeCompatibility": false}}));
+    let saved = json_of(&call(&client, "doc_save", json!({"path": "out.psd"})).await);
+    assert_eq!(saved, json!({"saved": {"path": "out.psd"}}));
+    client.cancel().await.unwrap();
+    app.abort();
+}
+
+/// An oversized app reply drops the connection with a budget error and never retries the
+/// operation on a fresh, authenticated connection.
 #[tokio::test(flavor = "multi_thread")]
 async fn bridge_response_budget_drops_connection_without_retrying_the_operation() {
     use photocraft_automation::{BridgeClient, budgets::MAX_RESPONSE_BYTES};
@@ -469,12 +632,8 @@ async fn bridge_response_budget_drops_connection_without_retrying_the_operation(
         let (sock, _) = listener.accept().await.unwrap();
         let (read, mut write) = sock.into_split();
         let mut reader = BufReader::new(read);
+        crate::bridge::serve_handshake(&mut reader, &mut write).await;
         let mut line = String::new();
-        reader.read_line(&mut line).await.unwrap();
-        let auth: Value = serde_json::from_str(&line).unwrap();
-        let reply = json!({"id": auth["id"], "ok": true, "result": {"authenticated": true}});
-        write.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
-        line.clear();
         reader.read_line(&mut line).await.unwrap();
         let request: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(request["method"], "engine.execute");
@@ -633,6 +792,49 @@ async fn save_without_path_never_flattens_over_the_opened_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ordered_read_roots_preserve_save_identity_over_mcp() {
+    let base = tmp("ordered-read-roots");
+    let library = base.join("library");
+    let work = base.join("work");
+    for (root, width, background) in [(&library, 11, "white"), (&work, 7, "black")] {
+        std::fs::create_dir_all(root).unwrap();
+        let mut fixture = photocraft_automation::Headless::new();
+        fixture.command_run("file.new", json!({"width": width, "height": 5, "background": background})).unwrap();
+        fixture.command_run("layer.new.layer", json!({"name": "Source marker"})).unwrap();
+        let bytes = photocraft_automation::files::save_bytes(&fixture.session.active().unwrap().doc, "same.pcraft", None, &Default::default()).unwrap().0;
+        std::fs::write(root.join("same.pcraft"), bytes).unwrap();
+    }
+    let original_library = std::fs::read(library.join("same.pcraft")).unwrap();
+    let original_work = std::fs::read(work.join("same.pcraft")).unwrap();
+    let workspace = AuthorizedWorkspace::with_read_roots([library.as_path(), work.as_path()], Some(work.as_path())).unwrap();
+    let client = connect(PhotocraftMcp::headless_with_workspace(workspace)).await;
+
+    assert_eq!(json_of(&call(&client, "doc_open", json!({"path": "same.pcraft"})).await)["width"], 11);
+    json_of(&call(&client, "command_run", json!({"id": "layer.new.layer", "params": {"name": "Library edit"}})).await);
+    let before = json_of(&call(&client, "session_list", json!({})).await);
+    assert!(before["documents"][0]["path"].is_null());
+    assert_eq!(before["documents"][0]["dirty"], true);
+    let denied = call(&client, "doc_save", json!({})).await;
+    assert_eq!(denied.is_error, Some(true));
+    assert!(text(&denied).contains("pass `path`"), "{}", text(&denied));
+    assert_eq!(json_of(&call(&client, "session_list", json!({})).await), before);
+    assert_eq!(std::fs::read(library.join("same.pcraft")).unwrap(), original_library);
+    assert_eq!(std::fs::read(work.join("same.pcraft")).unwrap(), original_work);
+
+    json_of(&call(&client, "doc_save", json!({"path": "same.pcraft"})).await);
+    json_of(&call(&client, "command_run", json!({"id": "layer.new.layer", "params": {"name": "Work edit"}})).await);
+    assert_eq!(json_of(&call(&client, "doc_save", json!({})).await)["path"], "same.pcraft");
+    let reopened = json_of(&call(&client, "doc_open", json!({"path": work.join("same.pcraft").to_string_lossy()})).await);
+    assert_eq!(reopened["width"], 11);
+    assert_eq!(json_of(&call(&client, "doc_inspect", json!({})).await)["layers"][0]["name"], "Work edit");
+    assert_eq!(json_of(&call(&client, "session_list", json!({})).await)["documents"][0]["dirty"], false);
+    assert_eq!(std::fs::read(library.join("same.pcraft")).unwrap(), original_library);
+    assert_ne!(std::fs::read(work.join("same.pcraft")).unwrap(), original_work);
+    client.cancel().await.unwrap();
+    cleanup(&base);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn filesystem_policy_rejects_absolute_and_escaping_paths_before_effects() {
     let base = tmp("filesystem-policy");
     let root = base.join("workspace");
@@ -697,7 +899,7 @@ async fn doc_place_is_capability_scoped() {
     assert_eq!(placed, 3, "the absolute path beneath the root places as well");
     let refused = call(&client, "doc_place", json!({"path": outside.join("outside.png").to_string_lossy()})).await;
     assert_eq!(refused.is_error, Some(true));
-    assert!(text(&refused).contains("must be inside the automation root"), "{}", text(&refused));
+    assert!(text(&refused).contains("must be inside an automation read root"), "{}", text(&refused));
     let after = json_of(&call(&client, "doc_inspect", json!({})).await)["layers"].as_array().unwrap().len();
     assert_eq!(after, placed, "nothing outside the root was placed");
     // The ambient command keeps its refusal: the capability-scoped method is the only way in.
@@ -730,7 +932,7 @@ async fn doc_replace_smart_object_is_capability_scoped() {
     assert_ne!(replaced.is_error, Some(true), "{}", text(&replaced));
     let refused = call(&client, "doc_replace_smart_object", json!({"path": outside.join("outside.png").to_string_lossy(), "layer": layer})).await;
     assert_eq!(refused.is_error, Some(true));
-    assert!(text(&refused).contains("must be inside the automation root"), "{}", text(&refused));
+    assert!(text(&refused).contains("must be inside an automation read root"), "{}", text(&refused));
     let ambient = call(&client, "command_run", json!({"id": "layer.smartObjects.replaceContents", "params": {"path": "inside.png", "layer": layer}})).await;
     assert_eq!(ambient.is_error, Some(true));
     assert!(text(&ambient).contains("ambient filesystem paths"), "{}", text(&ambient));
@@ -766,14 +968,26 @@ async fn doc_exports_and_data_set_import_are_capability_scoped() {
         .await,
     );
 
-    let layers = call(&client, "doc_export_layers", json!({"dir": "layers", "prefix": "card"})).await;
+    let params = json!({"dir": "layers", "prefix": "card"});
+    let refused = call(&client, "doc_export_layers", params.clone()).await;
+    assert_eq!(refused.is_error, Some(true), "{}", text(&refused));
+    assert!(text(&refused).contains("Layers to Files needs a document with multiple layers."), "{}", text(&refused));
+    let layers_dir = root.join("layers");
+    assert!(!layers_dir.exists() || std::fs::read_dir(&layers_dir).unwrap().next().is_none());
+
+    json_of(&call(&client, "command_run", json!({"id": "layer.new.layer", "params": {"name": "Ink"}})).await);
+    let layers = call(&client, "doc_export_layers", params).await;
     assert_ne!(layers.is_error, Some(true), "{}", text(&layers));
-    assert_eq!(json_of(&layers)["count"], 1, "{}", text(&layers));
-    assert_eq!(std::fs::read_dir(root.join("layers")).unwrap().count(), 1);
-    let sets = call(&client, "doc_export_data_sets", json!({"dir": "sets", "format": "png"})).await;
+    assert_eq!(json_of(&layers)["count"], 2, "{}", text(&layers));
+    assert_eq!(std::fs::read_dir(layers_dir).unwrap().count(), 2);
+    let sets = call(&client, "doc_export_data_sets", json!({"dir": "sets"})).await;
     assert_ne!(sets.is_error, Some(true), "{}", text(&sets));
     assert_eq!(json_of(&sets)["count"], 2, "{}", text(&sets));
     assert_eq!(std::fs::read_dir(root.join("sets")).unwrap().count(), 2);
+    // The MCP tool takes `extension` (deny_unknown_fields) and writes `.PSD` files.
+    let upper = call(&client, "doc_export_data_sets", json!({"dir": "upper", "extension": ".PSD"})).await;
+    assert_ne!(upper.is_error, Some(true), "{}", text(&upper));
+    assert!(json_of(&upper)["files"].as_array().unwrap().iter().all(|f| f.as_str().unwrap().ends_with(".PSD")), "{}", text(&upper));
     // A colliding template is refused before any file of the batch is written.
     let clash = call(&client, "doc_export_data_sets", json!({"dir": "clash", "naming": "{document}"})).await;
     assert_eq!(clash.is_error, Some(true), "{}", text(&clash));
@@ -812,22 +1026,22 @@ async fn doc_export_layers_reports_skipped_layers() {
     let hidden = json_of(&call(&client, "command_run", json!({"id": "layer.new.layer", "params": {"name": "Hidden"}})).await)["layer"].clone();
     json_of(&call(&client, "command_run", json!({"id": "layer.setProps", "params": {"visible": false}})).await);
     let result = json_of(&call(&client, "doc_export_layers", json!({"dir": "layers"})).await);
-    assert_eq!(result["count"], 1);
-    assert_eq!(result["files"], json!(["layers/card_0001_Background.png"]));
+    assert_eq!(result["count"], 2);
+    assert_eq!(result["files"], json!(["layers/card_0001_Levels_α.png", "layers/card_0002_Background.png"]));
     assert_eq!(
         result["skipped"],
         json!([
-            {"layer": hidden, "name": "Hidden", "reason": "hidden by visibleOnly"},
-            {"layer": adjustment, "name": "Levels/α", "reason": "adjustment layer has no pixels of its own"}
+            {"layer": hidden, "name": "Hidden", "reason": "hidden by visibleOnly"}
         ])
     );
     let all = json_of(&call(&client, "doc_export_layers", json!({"dir": "all", "visible_only": false})).await);
-    assert_eq!(all["count"], 2);
-    assert_eq!(all["skipped"].as_array().unwrap().len(), 1);
-    assert_eq!(std::fs::read_dir(base.join("layers")).unwrap().count(), 1);
-    assert_eq!(std::fs::read_dir(base.join("all")).unwrap().count(), 2);
+    assert_eq!(all["count"], 3);
+    assert_eq!(all["skipped"].as_array().unwrap().len(), 0);
+    assert_eq!(std::fs::read_dir(base.join("layers")).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(base.join("all")).unwrap().count(), 3);
     // Every top-level layer is still accounted for when none can be exported.
     json_of(&call(&client, "command_run", json!({"id": "layer.setProps", "params": {"layer": background, "visible": false}})).await);
+    json_of(&call(&client, "command_run", json!({"id": "layer.setProps", "params": {"layer": adjustment, "visible": false}})).await);
     let none = json_of(&call(&client, "doc_export_layers", json!({"dir": "none"})).await);
     assert_eq!(none["files"], json!([]));
     assert_eq!(none["count"], 0);
@@ -882,7 +1096,7 @@ async fn smart_object_commands_refuse_real_linked_files_without_changing_the_ses
     session.execute("file.new", json!({"width": 16, "height": 8, "background": "white"})).unwrap();
     let layer = session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap()["layer"].clone();
     let state = session.active_mut().unwrap();
-    let LayerContent::Smart(smart) = &mut std::sync::Arc::make_mut(&mut state.doc).layers[0].content else { panic!("smart object") };
+    let LayerContent::Smart(smart) = &mut std::sync::Arc::make_mut(state.doc_mut()).layers[0].content else { panic!("smart object") };
     smart.source = SmartSource::Linked { path: dir.join("external.png").to_string_lossy().into_owned() };
     std::fs::write(dir.join("parent.pcraft"), photocraft_engine::smart_cmds::encode_source(&state.doc).unwrap()).unwrap();
     let client = connect(headless_in(&dir)).await;
@@ -908,11 +1122,16 @@ async fn fake_app() -> (String, tokio::task::JoinHandle<Vec<Value>>) {
     fake_app_with_screenshot(None).await
 }
 
+/// A fake app on one connection: it authenticates with the real [`ServerHandshake`], then
+/// answers the control methods the bridge tests use, returning the requests it saw.
+///
+/// [`ServerHandshake`]: photocraft_automation::security::ServerHandshake
 async fn fake_app_with_screenshot(screenshot_png: Option<Vec<u8>>) -> (String, tokio::task::JoinHandle<Vec<Value>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let h = tokio::spawn(async move {
         let mut seen = Vec::new();
+        let mut handshake = photocraft_automation::security::ServerHandshake::new();
         let mut authenticated = false;
         let (sock, _) = listener.accept().await.unwrap();
         let (r, mut w) = sock.into_split();
@@ -922,12 +1141,10 @@ async fn fake_app_with_screenshot(screenshot_png: Option<Vec<u8>>) -> (String, t
             let id = req["id"].clone();
             let method = req["method"].as_str().unwrap_or("").to_owned();
             let reply = match method.as_str() {
-                "auth" if req["params"]["token"] == CONTROL_TOKEN => {
-                    authenticated = true;
-                    json!({"id": id, "ok": true, "result": {"authenticated": true}})
-                }
                 _ if !authenticated => {
-                    json!({"id": id, "ok": false, "error": "authentication required"})
+                    let (reply, step) = handshake.reply(&line, CONTROL_TOKEN);
+                    authenticated = step == photocraft_automation::security::AuthStep::Authenticated;
+                    reply
                 }
                 "ui.inspect" => {
                     json!({"id": id, "ok": true, "result": {"tool": "brush", "panels": ["layers"]}})
@@ -988,6 +1205,8 @@ async fn bridge_forwards_to_control_protocol() {
     app.abort();
 }
 
+/// #1007: an edit whose reply is lost is not resent, and the next call reconnects and
+/// authenticates again.
 #[tokio::test(flavor = "multi_thread")]
 async fn bridge_lost_reply_does_not_replay_an_edit_and_next_call_reconnects() {
     use photocraft_automation::{BridgeClient, Headless};
@@ -1006,12 +1225,8 @@ async fn bridge_lost_reply_does_not_replay_an_edit_and_next_call_reconnects() {
                 let (socket, _) = listener.accept().await.unwrap();
                 let (read, mut write) = socket.into_split();
                 let mut reader = BufReader::new(read);
+                crate::bridge::serve_handshake(&mut reader, &mut write).await;
                 let mut line = String::new();
-                reader.read_line(&mut line).await.unwrap();
-                let (auth, authenticated) = photocraft_automation::security::authentication_reply(&line, CONTROL_TOKEN);
-                assert!(authenticated, "each connection must authenticate");
-                write.write_all(format!("{auth}\n").as_bytes()).await.unwrap();
-                line.clear();
                 reader.read_line(&mut line).await.unwrap();
                 let request: Value = serde_json::from_str(&line).unwrap();
                 seen.push(request["params"]["command"].as_str().unwrap().to_owned());
@@ -1112,24 +1327,34 @@ async fn bridge_previews_reject_document_indices() {
     assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));
 }
 
-/// Bridge mode runs Replace Contents on the app's active document, so an `index` is refused
-/// before anything reaches the app rather than dropped (it would replace another document's
-/// contents); without one the command is forwarded as before.
+pub(super) const HEADLESS_FILE_TOOLS: [(&str, &str); 5] = [
+    ("doc_place", "path"),
+    ("doc_replace_smart_object", "path"),
+    ("doc_import_data_sets", "path"),
+    ("doc_export_layers", "dir"),
+    ("doc_export_data_sets", "dir"),
+];
+
 #[tokio::test(flavor = "multi_thread")]
-async fn bridge_replace_smart_object_rejects_a_document_index() {
+async fn bridge_hides_and_refuses_headless_file_tools() {
     let (addr, app) = fake_app().await;
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
-    let refused = call(&client, "doc_replace_smart_object", json!({"path": "new.png", "index": 1})).await;
-    assert_eq!(refused.is_error, Some(true), "{}", text(&refused));
-    assert!(text(&refused).contains("index"), "{}", text(&refused));
-    let forwarded = call(&client, "doc_replace_smart_object", json!({"path": "new.png", "layer": 7})).await;
-    assert_ne!(forwarded.is_error, Some(true), "{}", text(&forwarded));
+    // Open the mock app's single connection so it can report everything it saw.
+    assert_eq!(call(&client, "ui_inspect", json!({})).await.is_error, Some(false));
+    let tools = client.list_all_tools().await.unwrap();
+    for (name, argument) in HEADLESS_FILE_TOOLS {
+        assert!(!tools.iter().any(|tool| tool.name == name), "{name}");
+        for params in [json!({(argument): "example"}), json!({(argument): "example", "index": 1})] {
+            let result = call(&client, name, params).await;
+            assert_eq!(result.is_error, Some(true), "{name}: {}", text(&result));
+            assert!(text(&result).contains("headless"), "{name}: {}", text(&result));
+        }
+    }
     client.cancel().await.unwrap();
     let seen = tokio::time::timeout(std::time::Duration::from_secs(5), app).await.unwrap().unwrap();
-    let executed: Vec<&Value> = seen.iter().filter(|request| request["method"] == "engine.execute").collect();
-    assert_eq!(executed.len(), 1, "the indexed call must not reach the app: {seen:?}");
-    assert_eq!(executed[0]["params"]["command"], "layer.smartObjects.replaceContents");
-    assert_eq!(executed[0]["params"]["params"], json!({"path": "new.png", "layer": 7}));
+    let commands: Vec<_> =
+        seen.iter().filter_map(|request| request["method"].as_str()).filter(|method| !matches!(*method, "auth" | "auth.challenge")).collect();
+    assert_eq!(commands, ["ui.inspect"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1161,6 +1386,7 @@ fn bridge_rejects_non_loopback() {
     assert!(PhotocraftMcp::bridge("localhost:1", "short").is_err());
 }
 
+/// A bridge with the wrong token stops at the app's challenge proof, before any control method.
 #[tokio::test(flavor = "multi_thread")]
 async fn bridge_rejects_wrong_token_before_control_methods() {
     let (addr, app) = fake_app().await;
@@ -1168,7 +1394,8 @@ async fn bridge_rejects_wrong_token_before_control_methods() {
     let client = connect(PhotocraftMcp::bridge(&addr, wrong).unwrap()).await;
     let r = call(&client, "ui_inspect", json!({})).await;
     assert_eq!(r.is_error, Some(true));
-    assert!(text(&r).contains("authentication required"), "{}", text(&r));
+    // The app's challenge proof does not match the client's token, so nothing more is sent.
+    assert!(text(&r).contains("did not prove it holds this control token"), "{}", text(&r));
     client.cancel().await.unwrap();
     app.abort();
 }
@@ -1191,6 +1418,58 @@ async fn command_batch_description_exposes_non_atomic_semantics_when_tools_are_l
     for contract in ["in order", "Not an atomic transaction", "first error", "stop_on_error is false", "no rollback"] {
         assert!(description.contains(contract), "command_batch description omits `{contract}`: {description}");
     }
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_edit_parameters_do_not_modify_the_document() {
+    let client = connect(PhotocraftMcp::headless()).await;
+    json_of(&call(&client, "doc_new", json!({"width": 8, "height": 8})).await);
+    let before = json_of(&call(&client, "doc_inspect", json!({})).await);
+    for (id, params, expected) in [
+        ("image.adjustments.desaturate", json!({"amount": 50}), "unknown parameter"),
+        ("image.adjustments.desaturate", json!([]), "object"),
+        ("document.pixel", json!({"x": 0}), "y must be a number"),
+        ("image.crop", json!({"deleteCroppedPixels": "false"}), "must be true or false"),
+    ] {
+        let step = json!({"id": id, "params": params});
+        let reply = call(&client, "command_run", step.clone()).await;
+        assert_eq!(reply.is_error, Some(true), "{id}: {}", text(&reply));
+        assert!(text(&reply).contains(expected), "{id}: {}", text(&reply));
+        let batch = json_of(&call(&client, "command_batch", json!({"steps": [step]})).await);
+        assert_eq!(batch["failed"], 1, "{batch}");
+        assert!(batch["results"][0]["error"].as_str().unwrap().contains(expected), "{batch}");
+    }
+    let after = json_of(&call(&client, "doc_inspect", json!({})).await);
+    assert_eq!(after["history"], before["history"]);
+    assert_eq!(after["width"], 8);
+    assert_eq!(after["height"], 8);
+    client.cancel().await.unwrap();
+}
+
+/// The headless session's gate is no reason to refuse a crop frame past the canvas: the Crop tool
+/// extends the canvas that way, and Reveal All always crops to a frame larger than the canvas.
+#[tokio::test(flavor = "multi_thread")]
+async fn gated_sessions_still_crop_past_the_canvas() {
+    let client = connect(PhotocraftMcp::headless()).await;
+    json_of(&call(&client, "doc_new", json!({"width": 8, "height": 8})).await);
+    let size = |doc: &Value| (doc["width"].as_u64().unwrap(), doc["height"].as_u64().unwrap());
+    let run = |id: &'static str, params: Value| {
+        let client = &client;
+        async move {
+            let reply = call(client, "command_run", json!({"id": id, "params": params})).await;
+            assert_ne!(reply.is_error, Some(true), "{id}: {}", text(&reply));
+        }
+    };
+    run("image.crop", json!({"x": -2, "y": 0, "width": 10, "height": 8})).await;
+    let extended = size(&json_of(&call(&client, "doc_inspect", json!({})).await));
+    assert!(extended.0 > 8, "an extending crop widens the canvas: {extended:?}");
+    run("image.crop", json!({"x": 2, "y": 0, "width": 4, "height": 8, "deleteCroppedPixels": false})).await;
+    let cropped = size(&json_of(&call(&client, "doc_inspect", json!({})).await));
+    assert!(cropped.0 < extended.0, "{cropped:?}");
+    run("image.revealAll", json!({})).await;
+    let revealed = size(&json_of(&call(&client, "doc_inspect", json!({})).await));
+    assert!(revealed.0 > cropped.0, "Reveal All brings the hidden pixels back: {revealed:?}");
     client.cancel().await.unwrap();
 }
 
@@ -1252,10 +1531,14 @@ async fn command_batch_step_without_waiting_starts_a_background_job() {
 async fn bridge_command_batch_forwards_each_steps_wait() {
     let (addr, app) = fake_app().await;
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
-    let r = json_of(&call(&client, "command_batch", json!({"steps": [{"id": "filter.blur.gaussianBlur", "wait": false}, {"id": "layer.new.layer"}]})).await);
-    assert_eq!(r["completed"], 2, "{r}");
+    let steps = json!([{"id": "filter.blur.gaussianBlur", "wait": false}, {"id": "layer.new.layer"}, {"id": "view.zoomIn"}]);
+    let r = json_of(&call(&client, "command_batch", json!({"steps": steps})).await);
+    assert_eq!(r["completed"], 3, "{r}");
     assert_eq!(r["results"][0]["result"]["wait"], false, "{r}");
-    assert_eq!(r["results"][1]["result"]["wait"], true, "{r}");
+    // A waited engine command starts without waiting too: the bridge polls a job it starts (#8130).
+    assert_eq!(r["results"][1]["result"]["wait"], false, "{r}");
+    // A UI command can't be polled, so the app waits on it.
+    assert_eq!(r["results"][2]["result"]["wait"], true, "{r}");
     client.cancel().await.unwrap();
     app.abort();
 }
@@ -1335,6 +1618,64 @@ async fn convention_tools_have_titles_hints_and_strict_schemas() {
         assert_eq!(value["inputSchema"]["additionalProperties"], false, "{value}");
     }
     client.cancel().await.unwrap();
+}
+
+/// The hints say what each tool does, not just that hints exist (#8129): `jobs_list` was
+/// advertised as destructive. A new tool fails here until it is classified.
+#[tokio::test(flavor = "multi_thread")]
+async fn convention_tool_hints_match_what_each_tool_does() {
+    // (read-only, destructive, idempotent)
+    const READ: (bool, bool, bool) = (true, false, true);
+    const ADDS: (bool, bool, bool) = (false, false, false);
+    const EDITS: (bool, bool, bool) = (false, true, false);
+    let shared = [
+        ("agent_folders", READ),
+        ("command_list", READ),
+        ("doc_inspect", READ),
+        ("session_list", READ),
+        ("render_preview", READ),
+        ("doc_render_preview", READ),
+        ("jobs_list", READ),
+        ("doc_new", ADDS),
+        ("doc_open", ADDS),
+        ("doc_select", (false, false, true)),
+        ("doc_save", EDITS),
+        ("doc_export", EDITS),
+        ("doc_close", EDITS),
+        ("command_run", EDITS),
+        ("command_batch", EDITS),
+        ("jobs_cancel", EDITS),
+    ];
+    let headless_only = [
+        ("doc_place", ADDS),
+        ("doc_export_layers", ADDS),
+        ("doc_export_data_sets", ADDS),
+        ("doc_replace_smart_object", EDITS),
+        ("doc_import_data_sets", EDITS),
+    ];
+    let bridge_only =
+        [("ui_inspect", READ), ("ui_screenshot", READ), ("ui_pointer", EDITS), ("ui_menu_invoke", EDITS), ("ui_set", EDITS), ("control_call", EDITS)];
+    for (mode, server, extra) in [
+        ("headless", PhotocraftMcp::headless(), headless_only.as_slice()),
+        ("bridge", PhotocraftMcp::bridge("127.0.0.1:1", CONTROL_TOKEN).unwrap(), bridge_only.as_slice()),
+    ] {
+        let mut expected: BTreeMap<_, _> = shared.iter().chain(extra).copied().collect();
+        let client = connect(server).await;
+        for tool in client.list_all_tools().await.unwrap() {
+            let name = tool.name.as_ref();
+            let (read_only, destructive, idempotent) = expected.remove(name).unwrap_or_else(|| panic!("unexpected or duplicate {mode} tool: {name}"));
+            let value = serde_json::to_value(&tool).unwrap();
+            let hints = &value["annotations"];
+            assert_eq!(hints["readOnlyHint"], read_only, "{mode} {name}: {hints}");
+            assert_eq!(hints["destructiveHint"], destructive, "{mode} {name}: {hints}");
+            assert_eq!(hints["idempotentHint"], idempotent, "{mode} {name}: {hints}");
+            assert_eq!(hints["openWorldHint"], false, "{mode} {name}");
+            let description = tool.description.as_deref().unwrap_or_default();
+            assert!(!description.contains("  "), "{mode} {name}: a run of spaces in {description:?}");
+        }
+        assert!(expected.is_empty(), "missing {mode} tools: {:?}", expected.keys());
+        client.cancel().await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

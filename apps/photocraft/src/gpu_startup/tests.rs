@@ -1,45 +1,53 @@
 use super::*;
 use GpuBackend::*;
 
+const NVIDIA: u32 = 0x10de;
+const AMD: u32 = 0x1002;
+const WARP: u32 = 0x1414;
+
 fn crashed(backend: &str, adapter_backend: &str) -> Marker {
     Marker { backend: backend.into(), adapter: "Intel(R) UHD Graphics".into(), adapter_backend: adapter_backend.into(), ..Default::default() }
 }
 
+/// Writes `json` as the settings folder `dir`'s older preferences file (no `config.toml`), and
+/// returns Performance as the launch reads it (`services::saved_prefs`).
+fn launch_performance(dir: &Path, json: &str) -> photocraft_engine::prefs::Performance {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(photocraft_engine::prefs::LEGACY_PREFS_FILE), json).unwrap();
+    photocraft_engine::prefs::read_saved(Some(dir)).prefs.performance
+}
+
+/// Performance without a settings folder.
+fn default_performance() -> photocraft_engine::prefs::Performance {
+    photocraft_engine::prefs::read_saved(None).prefs.performance
+}
+
 #[test]
 fn low_latency_drawing_is_read_before_the_window_opens_and_defaults_off() {
-    let dir = std::env::temp_dir().join(format!("photocraft-low-latency-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("preferences.json");
-    let read = |json: &str| {
-        std::fs::write(&file, json).unwrap();
-        read_low_latency(Some(&file))
-    };
+    let dir = temp_dir("low-latency");
+    let read = |json: &str| launch_performance(&dir, json).low_latency_drawing;
     assert!(read(r#"{"performance":{"lowLatencyDrawing":true}}"#));
     assert!(!read(r#"{"performance":{"lowLatencyDrawing":false}}"#));
     assert!(!read(r#"{"performance":{"lowLatencyDrawing":"nope"}}"#), "garbage keeps the default (off)");
     assert!(!read("not json"));
-    assert!(!read_low_latency(None), "no settings file: the default (off)");
+    assert!(!default_performance().low_latency_drawing, "no settings folder: the default (off)");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn display_server_preference_is_read_before_the_window_opens() {
     use photocraft_engine::prefs::LinuxDisplayServer;
-    let dir = std::env::temp_dir().join(format!("photocraft-display-server-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("preferences.json");
-    let read = |json: &str| {
-        std::fs::write(&file, json).unwrap();
-        read_display_server(Some(&file))
-    };
+    let dir = temp_dir("display-server");
+    let read = |json: &str| launch_performance(&dir, json).linux_display_server;
     assert_eq!(read(r#"{"performance":{"linuxDisplayServer":"x11"}}"#), LinuxDisplayServer::X11);
     assert_eq!(read(r#"{"performance":{"linuxDisplayServer":"auto","gpuBackend":"vulkan"}}"#), LinuxDisplayServer::Auto);
-    // Unknown values, other types, broken JSON and a missing file all start as Auto.
+    // Unknown values, other types, broken JSON and no settings folder all start as Auto.
     assert_eq!(read(r#"{"performance":{"linuxDisplayServer":"wayland"}}"#), LinuxDisplayServer::Auto);
     assert_eq!(read(r#"{"performance":{"linuxDisplayServer":11}}"#), LinuxDisplayServer::Auto);
+    // A bad value beside it resets only itself, as when the app loads the file (#6611).
+    assert_eq!(read(r#"{"performance":{"linuxDisplayServer":"x11","cacheLevels":"four"}}"#), LinuxDisplayServer::X11);
     assert_eq!(read("{not json"), LinuxDisplayServer::Auto);
-    assert_eq!(read_display_server(Some(&dir.join("missing.json"))), LinuxDisplayServer::Auto);
-    assert_eq!(read_display_server(None), LinuxDisplayServer::Auto);
+    assert_eq!(default_performance().linux_display_server, LinuxDisplayServer::Auto);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -201,18 +209,15 @@ fn adapter_names_match_loosely_and_the_environment_wins() {
 
 #[test]
 fn gpu_adapter_is_read_before_the_window_opens() {
-    let dir = std::env::temp_dir().join(format!("photocraft-gpu-adapter-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("preferences.json");
-    let read = |json: &str| {
-        std::fs::write(&file, json).unwrap();
-        read_gpu_adapter(Some(&file))
-    };
+    let dir = temp_dir("gpu-adapter");
+    let read = |json: &str| gpu_adapter(&launch_performance(&dir, json));
     assert_eq!(read(r#"{"performance":{"gpuAdapter":"nvidia"}}"#), "nvidia");
     assert_eq!(read(r#"{"performance":{"gpuAdapter":7}}"#), "");
+    // A bad value beside it resets only itself, as when the app loads the file (#6611).
+    assert_eq!(read(r#"{"performance":{"gpuAdapter":"nvidia","cacheLevels":"four"}}"#), "nvidia");
     assert_eq!(read(r#"{"performance":{}}"#), "");
     assert_eq!(read("not json"), "");
-    assert_eq!(read_gpu_adapter(None), "");
+    assert_eq!(gpu_adapter(&default_performance()), "");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -266,9 +271,6 @@ fn qualcomm_on_windows_defaults_to_dx12() {
 #[test]
 fn auto_on_windows_with_an_intel_adapter_leaves_vulkan_out_of_the_instance() {
     use wgpu::{Backend as B, DeviceType as T};
-    const NVIDIA: u32 = 0x10de;
-    const AMD: u32 = 0x1002;
-    const WARP: u32 = 0x1414;
     let auto = plan(Auto, None, None, false, Os::Windows);
     let dx12_gl = Some(wgpu::Backends::DX12 | wgpu::Backends::GL);
     assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![INTEL, WARP]), dx12_gl);
@@ -284,6 +286,8 @@ fn auto_on_windows_with_an_intel_adapter_leaves_vulkan_out_of_the_instance() {
     for (p, os) in [
         (plan(Auto, None, Some("vulkan"), false, Os::Windows), Os::Windows),
         (plan(Auto, None, None, true, Os::Windows), Os::Windows),
+        (plan(Cpu, None, None, false, Os::Windows), Os::Windows),
+        (plan(Dx12, None, None, false, Os::Windows), Os::Windows),
         (plan(Vulkan, None, None, false, Os::Windows), Os::Windows),
         (plan(Auto, Some(&crashed("auto", "vulkan")), None, false, Os::Windows), Os::Windows),
         (plan(Auto, None, None, false, Os::Other), Os::Other),
@@ -297,6 +301,140 @@ fn auto_on_windows_with_an_intel_adapter_leaves_vulkan_out_of_the_instance() {
     assert_eq!(i, 0);
     assert_eq!(dx12_default_applied(&listed, i, Os::Windows, true), Some("Intel"));
     assert_eq!(dx12_default_applied(&listed, i, Os::Windows, false), None);
+}
+
+/// Ruling Intel out requires reading every adapter, including software and Qualcomm entries.
+/// An empty successful enumeration also rules Intel out.
+#[test]
+fn dxgi_scan_rules_out_intel_only_after_all_adapters_are_read() {
+    use std::cell::Cell;
+    let read = Cell::new(0);
+    let vendors = [NVIDIA, AMD, WARP, QUALCOMM_DXGI];
+    let scan = vendors.into_iter().map(|vendor| {
+        read.set(read.get() + 1);
+        Ok::<_, &str>(vendor)
+    });
+    assert_eq!(has_intel_vendor(scan), Ok(false));
+    assert_eq!(read.get(), vendors.len());
+    assert_eq!(has_intel_vendor(std::iter::empty::<Result<u32, &str>>()), Ok(false));
+}
+
+/// Intel triggers the original probe regardless of adapter ordering. Once found, later
+/// adapters cannot change that decision and must not be queried.
+#[test]
+fn dxgi_scan_finds_intel_alone_or_after_a_discrete_adapter() {
+    for vendors in [vec![INTEL], vec![NVIDIA, INTEL], vec![AMD, WARP, INTEL]] {
+        let scan = vendors.iter().copied().map(Ok::<_, &str>);
+        let after_intel = std::iter::from_fn(|| -> Option<Result<u32, &str>> { panic!("no adapter should be queried after Intel is found") });
+        assert_eq!(has_intel_vendor(scan.chain(after_intel)), Ok(true), "vendors: {vendors:?}");
+    }
+}
+
+/// Enumeration and descriptor errors must propagate even after valid non-Intel adapters;
+/// no later entry may hide an inconclusive scan or turn it into a successful partial list.
+#[test]
+fn dxgi_scan_preserves_errors_instead_of_returning_a_partial_list() {
+    for error in ["adapter enumeration", "adapter description"] {
+        assert_eq!(has_intel_vendor([Err(error)]), Err(error));
+        let scan = [Ok(NVIDIA), Err(error)].into_iter();
+        let after_error = std::iter::from_fn(|| -> Option<Result<u32, &str>> { panic!("no adapter should be queried after a detection error") });
+        assert_eq!(has_intel_vendor(scan.chain(after_error)), Err(error));
+    }
+}
+
+/// The non-Intel fast path must never initialize D3D12 or override the automatic backends.
+#[test]
+fn complete_non_intel_scan_skips_the_d3d12_probe() {
+    let auto = plan(Auto, None, None, false, Os::Windows);
+    for vendors in [vec![], vec![NVIDIA], vec![AMD, WARP], vec![QUALCOMM_DXGI]] {
+        let scan = has_intel_vendor(vendors.iter().copied().map(Ok::<_, &str>));
+        let selected =
+            windows_auto_backends(&auto, Os::Windows, || dx12_vendors_after_scan(scan, || panic!("a complete non-Intel scan must skip D3D12 initialization")));
+        assert_eq!(selected, None, "vendors: {vendors:?}");
+    }
+}
+
+/// Intel-only and hybrid systems must call the original probe once and preserve its filtered
+/// list, including when it rejects a legacy Intel adapter or returns no usable adapters.
+#[test]
+fn intel_scan_keeps_the_original_d3d12_capability_filter() {
+    use std::cell::Cell;
+    let auto = plan(Auto, None, None, false, Os::Windows);
+    for raw in [vec![INTEL], vec![NVIDIA, INTEL]] {
+        // A legacy Intel adapter (e.g. Haswell) can exist in DXGI but be excluded by wgpu.
+        // Keep that original answer, rather than treating every DXGI Intel adapter as DX12.
+        for filtered in [vec![INTEL, WARP], vec![NVIDIA, WARP], vec![]] {
+            let calls = Cell::new(0);
+            let selected = windows_auto_backends(&auto, Os::Windows, || {
+                let scan = has_intel_vendor(raw.iter().copied().map(Ok::<_, &str>));
+                let found = dx12_vendors_after_scan(scan, || {
+                    calls.set(calls.get() + 1);
+                    filtered.clone()
+                });
+                assert_eq!(found, filtered, "raw DXGI vendors: {raw:?}");
+                found
+            });
+            assert_eq!(calls.get(), 1, "raw DXGI vendors: {raw:?}");
+            let expected = filtered.contains(&INTEL).then_some(wgpu::Backends::DX12 | wgpu::Backends::GL);
+            assert_eq!(selected, expected, "raw DXGI vendors: {raw:?}; filtered: {filtered:?}");
+        }
+    }
+}
+
+/// Every detection failure must call the original probe exactly once, whose Intel result
+/// alone decides whether Vulkan is excluded, including failures after non-Intel entries.
+#[test]
+fn detection_errors_keep_the_original_probe_and_its_backend_decision() {
+    use std::cell::Cell;
+    let auto = plan(Auto, None, None, false, Os::Windows);
+    let scans = [
+        Err("DXGI factory"),
+        has_intel_vendor([Err("adapter enumeration")]),
+        has_intel_vendor([Ok(NVIDIA), Err("adapter enumeration")]),
+        has_intel_vendor([Ok(AMD), Err("adapter description")]),
+    ];
+    for scan in scans {
+        for filtered in [vec![INTEL], vec![NVIDIA], vec![]] {
+            let calls = Cell::new(0);
+            let selected = windows_auto_backends(&auto, Os::Windows, || {
+                dx12_vendors_after_scan(scan, || {
+                    calls.set(calls.get() + 1);
+                    filtered.clone()
+                })
+            });
+            assert_eq!(calls.get(), 1, "scan: {scan:?}; filtered: {filtered:?}");
+            let expected = filtered.contains(&INTEL).then_some(wgpu::Backends::DX12 | wgpu::Backends::GL);
+            assert_eq!(selected, expected, "scan: {scan:?}; filtered: {filtered:?}");
+        }
+    }
+}
+
+/// Compare the guarded and original Intel decisions on real Windows adapters without loading
+/// Vulkan. Physical Intel and hybrid configurations still need separate hardware validation.
+#[cfg(windows)]
+#[test]
+fn native_dxgi_fast_path_preserves_the_d3d12_intel_decision() {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backend_options.dx12.shader_compiler = dx12_compiler(None, None);
+    let original = wgpu_dx12_vendors(&desc);
+    let guarded = dx12_vendors(&desc);
+    assert_eq!(guarded.contains(&INTEL), original.contains(&INTEL));
+}
+
+/// The audited descriptor must match the Windows SDK ABI before GetDesc1 writes into it.
+/// Check both pointer widths so the vendor field stays at the documented byte offset.
+#[cfg(windows)]
+#[test]
+fn native_dxgi_adapter_descriptor_matches_the_sdk_layout() {
+    use std::mem::{align_of, offset_of, size_of};
+    use winsafe::DXGI_ADAPTER_DESC1;
+    assert_eq!(offset_of!(DXGI_ADAPTER_DESC1, VendorId), 256);
+    assert_eq!(offset_of!(DXGI_ADAPTER_DESC1, DedicatedVideoMemory), 272);
+    let (size, alignment, luid, flags) = if size_of::<usize>() == 8 { (312, 8, 296, 304) } else { (296, 4, 284, 292) };
+    assert_eq!(size_of::<DXGI_ADAPTER_DESC1>(), size);
+    assert_eq!(align_of::<DXGI_ADAPTER_DESC1>(), alignment);
+    assert_eq!(offset_of!(DXGI_ADAPTER_DESC1, AdapterLuid), luid);
+    assert_eq!(offset_of!(DXGI_ADAPTER_DESC1, flags), flags);
 }
 
 #[test]
@@ -523,18 +661,12 @@ fn unwritable_config_dir_is_not_fatal() {
 #[test]
 fn prefs_are_read_leniently() {
     let dir = temp_dir("prefs");
-    std::fs::create_dir_all(&dir).unwrap();
-    let p = dir.join("preferences.json");
-    assert_eq!(read_rendering_prefs(None), (Auto, RenderingMode::Auto));
-    assert_eq!(read_rendering_prefs(Some(&p)), (Auto, RenderingMode::Auto));
-    std::fs::write(&p, r#"{"performance": {"gpuBackend": "dx12", "useGpu": false}, "interface": {}}"#).unwrap();
-    assert_eq!(read_rendering_prefs(Some(&p)), (Dx12, RenderingMode::Cpu));
-    std::fs::write(&p, r#"{"performance": {"gpuBackend": "quantum"}}"#).unwrap();
-    assert_eq!(read_rendering_prefs(Some(&p)), (Auto, RenderingMode::Auto));
-    std::fs::write(&p, r#"{"performance": {"useGpu": false, "renderingMode": "gpu"}}"#).unwrap();
-    assert_eq!(read_rendering_prefs(Some(&p)), (Auto, RenderingMode::Gpu));
-    std::fs::write(&p, "{not json").unwrap();
-    assert_eq!(read_rendering_prefs(Some(&p)), (Auto, RenderingMode::Auto));
+    let read = |json: &str| rendering_prefs(&launch_performance(&dir, json));
+    assert_eq!(rendering_prefs(&default_performance()), (Auto, RenderingMode::Auto));
+    assert_eq!(read(r#"{"performance": {"gpuBackend": "dx12", "useGpu": false}, "interface": {}}"#), (Dx12, RenderingMode::Cpu));
+    assert_eq!(read(r#"{"performance": {"gpuBackend": "quantum"}}"#), (Auto, RenderingMode::Auto));
+    assert_eq!(read(r#"{"performance": {"useGpu": false, "renderingMode": "gpu"}}"#), (Auto, RenderingMode::Gpu));
+    assert_eq!(read("{not json"), (Auto, RenderingMode::Auto));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -592,4 +724,199 @@ fn intel_macs_skip_the_indirect_validation_shaders() {
         let egui_wgpu::WgpuSetup::CreateNew(create) = &setup else { panic!("a new instance") };
         assert!(!create.instance_descriptor.flags.contains(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL));
     }
+}
+
+/// #12401: a start that ends without a driver crash clears its marker, or puts back the one a
+/// crashed previous start left, so the next start still steps past that backend.
+#[test]
+fn a_start_ended_without_a_crash_releases_its_marker() {
+    for previous in [None, Some(crashed("auto", "vulkan"))] {
+        let dir = temp_dir(if previous.is_some() { "release-previous" } else { "release-clean" });
+        let (_, s) = Sentinel::begin(&dir);
+        let mut s = s.expect("sentinel");
+        s.write(Marker { backend: "gl".into(), ..Default::default() }).unwrap();
+        let shared: SharedSentinel = Arc::new(Mutex::new(Some(s)));
+        release_without_crash(&shared, previous.as_ref());
+        assert!(shared.lock().unwrap().is_none(), "the sentinel is released");
+        let (prev, s) = begin_when_unlocked(&dir);
+        assert_eq!(prev.crashed(), previous.as_ref(), "not this start's gl marker");
+        s.expect("sentinel").finish();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The child process of [`termination_signals_are_not_graphics_crashes`]: with
+/// `PHOTOCRAFT_TEST_TERMINATION_DIR` set it starts as the app does (marker written, signals taken
+/// over), says so on stdout and waits to be signalled. Without it, it does nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn termination_child() {
+    let Some(dir) = std::env::var_os("PHOTOCRAFT_TEST_TERMINATION_DIR") else { return };
+    let dir = PathBuf::from(dir);
+    let (previous, s) = Sentinel::begin(&dir);
+    let mut s = s.expect("sentinel");
+    s.write(Marker { backend: "auto".into(), adapter: "Mesa Intel(R) Iris(R) Graphics 5100".into(), adapter_backend: "gl".into(), ..Default::default() })
+        .unwrap();
+    let shared: SharedSentinel = Arc::new(Mutex::new(Some(s)));
+    let taken = if std::env::var_os("PHOTOCRAFT_TEST_TERMINATION_FAIL_INT").is_some() {
+        release_on_termination_with(shared, previous.crashed().cloned(), |signals, signal| {
+            if signal == async_signal::Signal::Int {
+                return Err(std::io::Error::other("SIGINT registration failed in the test"));
+            }
+            signals.add_signals([signal])
+        })
+    } else {
+        release_on_termination(shared, previous.crashed().cloned())
+    };
+    println!("ready taken={taken}");
+    std::thread::sleep(std::time::Duration::from_secs(30));
+    panic!("not signalled");
+}
+
+/// #12401: SIGTERM, SIGINT or SIGHUP before the first frames clear the marker (the process still
+/// ends, with 128 + the signal's number), or put back a crashed previous start's; SIGKILL, which
+/// can't be caught, still leaves this start's marker as a crash does.
+#[cfg(target_os = "linux")]
+#[test]
+fn termination_signals_are_not_graphics_crashes() {
+    use std::io::BufRead;
+    /// Kills the child if an assertion fails before it ended.
+    struct Reap(std::process::Child);
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    // `ignored`: the signals the child starts with ignored, as `nohup` starts it with SIGHUP ignored
+    // (kept across `exec`). Returns the child and whether it took the signals over.
+    let start_with = |dir: &Path, ignored: &str, fail_int: bool| -> (Reap, bool) {
+        let exe = std::env::current_exe().unwrap();
+        let args = ["--exact", "gpu_startup::tests::termination_child", "--nocapture", "--test-threads=1"];
+        use async_signal::Signal::{Hup, Int, Term};
+        let reset = [("HUP", Hup), ("INT", Int), ("TERM", Term)]
+            .into_iter()
+            .any(|(name, signal)| inherited_ignored(signal) && !ignored.split_ascii_whitespace().any(|ign| ign == name));
+        let mut command = if reset {
+            // A shell cannot undo signals inherited ignored; GNU env can reset them before exec.
+            let mut env = std::process::Command::new("env");
+            env.arg("--default-signal=HUP,INT,TERM");
+            if !ignored.is_empty() {
+                env.arg("sh");
+            }
+            env
+        } else if !ignored.is_empty() {
+            std::process::Command::new("sh")
+        } else {
+            std::process::Command::new(&exe)
+        };
+        if !ignored.is_empty() {
+            command.args(["-c", &format!("trap '' {ignored}; exec \"$0\" \"$@\"")]);
+        }
+        if reset || !ignored.is_empty() {
+            command.arg(exe);
+        }
+        command.args(args);
+        if fail_int {
+            command.env("PHOTOCRAFT_TEST_TERMINATION_FAIL_INT", "1");
+        } else {
+            command.env_remove("PHOTOCRAFT_TEST_TERMINATION_FAIL_INT");
+        }
+        let child =
+            command.env("PHOTOCRAFT_TEST_TERMINATION_DIR", dir).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let mut child = Reap(child);
+        let mut out = std::io::BufReader::new(child.0.stdout.take().unwrap());
+        let mut line = String::new();
+        while out.read_line(&mut line).unwrap() > 0 && !line.contains("ready") {
+            line.clear();
+        }
+        assert!(line.contains("ready"), "the child started");
+        (child, line.contains("taken=true"))
+    };
+    let start = |dir: &Path, ignore_hup: bool| -> Reap {
+        let (child, taken) = start_with(dir, if ignore_hup { "HUP" } else { "" }, false);
+        assert!(taken, "the signals are taken over");
+        child
+    };
+    let send = |child: &Reap, signal: &str| {
+        let sent = std::process::Command::new("kill").args([&format!("-{signal}"), &child.0.id().to_string()]).status().expect("the kill command");
+        assert!(sent.success());
+    };
+    let run = |dir: &Path, signal: &str| -> std::process::ExitStatus {
+        let mut child = start(dir, false);
+        send(&child, signal);
+        child.0.wait().unwrap()
+    };
+    use std::os::unix::process::ExitStatusExt;
+    for (signal, number) in [("TERM", 15), ("INT", 2), ("HUP", 1)] {
+        let dir = temp_dir(&format!("signal-{signal}"));
+        assert_eq!(run(&dir, signal).code(), Some(128 + number), "SIG{signal} ends the process");
+        assert_eq!(begin_when_unlocked(&dir).0, Previous::Clean, "SIG{signal} is not a crash");
+        // After a real crash on Vulkan, a signalled start on GL keeps the Vulkan crash on record.
+        let (_, s) = Sentinel::begin(&dir);
+        let mut s = s.expect("sentinel");
+        s.write(crashed("auto", "vulkan")).unwrap();
+        drop(s);
+        run(&dir, signal);
+        assert_eq!(begin_when_unlocked(&dir).0.crashed(), Some(&crashed("auto", "vulkan")), "SIG{signal} after a crash");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // Started with SIGHUP ignored (`nohup`), a closed terminal leaves it running; SIGTERM still
+    // releases the marker.
+    let dir = temp_dir("signal-nohup");
+    let mut child = start(&dir, true);
+    send(&child, "HUP");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(child.0.try_wait().unwrap().is_none(), "an ignored SIGHUP stays ignored");
+    send(&child, "TERM");
+    assert_eq!(child.0.wait().unwrap().code(), Some(128 + 15));
+    assert_eq!(begin_when_unlocked(&dir).0, Previous::Clean, "SIGTERM after an ignored SIGHUP");
+    let _ = std::fs::remove_dir_all(&dir);
+    // Started with all three ignored, nothing is taken over (reported as such) and none of them
+    // ends the process.
+    let dir = temp_dir("signal-all-ignored");
+    let (child, taken) = start_with(&dir, "HUP INT TERM", false);
+    assert!(!taken, "no signal is taken over when all were inherited ignored");
+    for signal in ["HUP", "INT", "TERM"] {
+        send(&child, signal);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut child = child;
+    assert!(child.0.try_wait().unwrap().is_none(), "ignored signals stay ignored");
+    drop(child);
+    let _ = std::fs::remove_dir_all(&dir);
+    // If adding SIGINT fails after SIGTERM was already registered, SIGTERM still cleans up
+    // and SIGINT still has its default disposition.
+    for (signal, number) in [("TERM", 15), ("INT", 2)] {
+        let dir = temp_dir(&format!("signal-partial-{signal}"));
+        let (mut child, taken) = start_with(&dir, "", true);
+        assert!(taken, "the successful registrations are kept");
+        send(&child, signal);
+        let status = child.0.wait().unwrap();
+        let (previous, sentinel) = begin_when_unlocked(&dir);
+        if signal == "TERM" {
+            assert_eq!(status.code(), Some(128 + number));
+            assert_eq!(previous, Previous::Clean);
+        } else {
+            assert_eq!(status.signal(), Some(number));
+            assert!(previous.crashed().is_some());
+        }
+        sentinel.expect("sentinel").finish();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let dir = temp_dir("signal-KILL");
+    assert_eq!(run(&dir, "KILL").signal(), Some(9));
+    assert_eq!(begin_when_unlocked(&dir).0.crashed().map(|m| m.adapter_backend.as_str()), Some("gl"), "SIGKILL is still a crash");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #12401: the signals a parent left ignored are read from the `SigIgn` mask (bit n - 1 for n).
+#[test]
+fn ignored_signals_are_read_from_the_status_mask() {
+    let status = "Name:\tphotocraft\nSigBlk:\t0000000000000001\nSigIgn:\t0000000000001001\nSigCgt:\t0000000000000000\n";
+    assert!(ignored_in_status(status, 1), "SIGHUP");
+    assert!(ignored_in_status(status, 13), "SIGPIPE");
+    assert!(!ignored_in_status(status, 2) && !ignored_in_status(status, 15), "SIGINT and SIGTERM");
+    assert!(!ignored_in_status(status, 0) && !ignored_in_status(status, 65));
+    assert!(!ignored_in_status("SigIgn:\tnot hex\n", 1) && !ignored_in_status("", 1));
 }

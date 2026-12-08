@@ -1,4 +1,4 @@
-use super::*;
+use super::{BlendMode, Document, GlobalLight, Layer, LayerId, Pattern, Rect, Slot, Surface, Transfer};
 
 /// Pipeline (fragment entry point) of a pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -134,7 +134,9 @@ impl Kernel {
 pub enum Role {
     Content,
     Mask,
-    /// A stroked shape's stroke alone (its fill uses `Content`).
+    /// A stroked shape's interior, separate from the combined content used by Blend If.
+    ShapeFill,
+    /// A stroked shape's stroke alone.
     Stroke,
 }
 
