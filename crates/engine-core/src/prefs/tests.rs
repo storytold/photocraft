@@ -1337,9 +1337,12 @@ fn workflow_presets_sharing_a_name_are_refused() {
     assert_eq!(prefs.raw_defaults.workflow_presets.len(), 2);
 }
 
-/// History is capped at 70 % of the machine's memory: the 8 GB default holds on a 16 GB
-/// machine, an 8 GB one gets 5.6 GB, and an unknown machine the preference as set. Expected
-/// values are literal byte counts in `u64`, fitted to `usize` so 32-bit targets saturate.
+/// History is capped at the Memory Usage percent of the machine's memory (70 % by default and
+/// when unset): the 8 GB default holds on a 16 GB machine, an 8 GB one gets 5.6 GB (3.2 GB at
+/// 40 %), and an unknown machine the preference as set. Expected values are literal byte counts
+/// in `u64`, fitted to `usize` so 32-bit targets saturate. Native only: the web build caps the
+/// preference itself.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn history_budget_stays_within_the_machine() {
     fn fit(bytes: u64) -> usize {
@@ -1353,9 +1356,9 @@ fn history_budget_stays_within_the_machine() {
         (None, default),
         (Some(0), default),
         (Some(64 * gib), default),
-        (Some(16 * gib), default),          // 70 % is 12_025_908_426
-        (Some(8 * gib), 6_012_954_213),     // 8_589_934_592 / 10 * 7, rounded down first
-        (Some(1_000_000_007), 700_000_000), // not divisible by 10
+        (Some(16 * gib), default),          // 70 % is 12_025_908_370
+        (Some(8 * gib), 6_012_954_150),     // 8_589_934_592 / 100 * 70, rounded down first
+        (Some(1_000_000_007), 700_000_000), // not divisible by 100
         (Some(1000), 700),                  // very small
         (Some(u64::MAX), default),          // 70 % is past a 32-bit usize
     ] {
@@ -1365,16 +1368,22 @@ fn history_budget_stays_within_the_machine() {
     assert_eq!(small.history_budget_for(Some(8 * gib)), 1_073_741_824);
     let huge = Performance { memory_usage_mb: u32::MAX, ..Performance::default() };
     assert_eq!(huge.history_budget_for(Some(u64::MAX)), fit(4_503_599_626_321_920));
-    assert_eq!(huge.history_budget_for(Some(8 * gib)), fit(6_012_954_213));
+    assert_eq!(huge.history_budget_for(Some(8 * gib)), fit(6_012_954_150));
+    let forty = Performance { memory_usage_percent: Some(40), ..Performance::default() };
+    assert_eq!(forty.history_budget_for(Some(8 * gib)), fit(3_435_973_800));
+    assert_eq!(forty.history_budget_for(Some(16 * gib)), fit(6_871_947_640), "below the 8 GB preference");
+    let unset = Performance { memory_usage_percent: None, ..Performance::default() };
+    assert_eq!(unset.history_budget_for(Some(8 * gib)), fit(6_012_954_150), "unset falls back to 70 %");
 }
 
-/// The public budget is the testable one on this machine, and never past 70 % of its memory.
+/// The public budget is the testable one on this machine, and never past the default 70 % of its
+/// memory.
 #[test]
 fn history_budget_bytes_uses_this_machine() {
     let p = Performance::default();
     let ram = crate::memory::physical_memory();
     assert_eq!(p.history_budget_bytes(), p.history_budget_for(ram));
     if let Some(ram) = ram.filter(|&r| r > 0) {
-        assert!(p.history_budget_bytes() as u64 <= ram / 10 * 7);
+        assert!(p.history_budget_bytes() as u64 <= ram / 100 * 70);
     }
 }

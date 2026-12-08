@@ -759,9 +759,9 @@ impl Default for Export {
 /// [`Performance::memory_usage_mb`]'s default.
 pub const DEFAULT_MEMORY_USAGE_MB: u32 = 8192;
 
-/// Share of the machine's memory History is capped at, in tenths: 7 means 7/10 (70 %),
-/// Photoshop's default Memory Usage.
-pub const MEMORY_USAGE_SHARE_TENTHS: u64 = 7;
+/// [`Performance::memory_usage_percent`]'s default, in percent of the machine's memory: also the
+/// share History is capped at when the percent is unset.
+pub const DEFAULT_MEMORY_USAGE_PERCENT: u8 = 70;
 
 /// The most Memory Usage the web build honours, in MB: a wasm module's linear memory tops out at
 /// 4 GiB, so a larger allowance (the desktop default is 8 GiB) would never trim anything. The
@@ -866,7 +866,8 @@ impl Performance {
     }
 
     /// Pixel memory a document and its History may hold (Memory Usage), in bytes: beyond it
-    /// the oldest history states are dropped. Never more than [`MEMORY_USAGE_SHARE_TENTHS`] of
+    /// the oldest history states are dropped. Never more than the Memory Usage percent
+    /// ([`Performance::memory_usage_percent`], [`DEFAULT_MEMORY_USAGE_PERCENT`] when unset) of
     /// this machine's memory when it is known ([`crate::memory::physical_memory`]): the 8 GB
     /// default would otherwise let History fill an 8 GB machine. When the machine's memory is
     /// unknown or reported as 0, the stored preference is used unchanged.
@@ -875,12 +876,16 @@ impl Performance {
     }
 
     /// [`Self::history_budget_bytes`] on a machine with `ram` bytes: the smaller of the
-    /// preference and `ram / 10 * 7` (integer division, so it rounds down). `None` and `Some(0)`
+    /// preference and `ram / 100 * percent` (integer division, so it rounds down; the percent
+    /// clamped to 1-95, as [`photocraft_raster::memory::budgets`] does for the process ceiling). `None` and `Some(0)`
     /// mean unknown and give the preference. Saturates at `usize::MAX` on 32-bit targets.
     pub fn history_budget_for(&self, ram: Option<u64>) -> usize {
         let pref = (self.effective_memory_usage_mb() as usize).saturating_mul(1 << 20);
         match ram.filter(|&r| r > 0) {
-            Some(ram) => pref.min(usize::try_from(ram / 10 * MEMORY_USAGE_SHARE_TENTHS).unwrap_or(usize::MAX)),
+            Some(ram) => {
+                let percent = u64::from(self.memory_usage_percent.unwrap_or(DEFAULT_MEMORY_USAGE_PERCENT).clamp(1, 95));
+                pref.min(usize::try_from(ram / 100 * percent).unwrap_or(usize::MAX))
+            }
             None => pref,
         }
     }
@@ -916,7 +921,7 @@ impl Default for Performance {
     fn default() -> Self {
         Self {
             memory_usage_mb: DEFAULT_MEMORY_USAGE_MB,
-            memory_usage_percent: Some(70),
+            memory_usage_percent: Some(DEFAULT_MEMORY_USAGE_PERCENT),
             history_states: 50,
             cache_levels: 4,
             cache_tile_size: 8192,
