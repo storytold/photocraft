@@ -20,7 +20,7 @@ pub(crate) fn default(tool: Tool) -> Option<String> {
     (tool.key() != '\0').then(|| tool.key().to_string())
 }
 
-#[cfg(test)]
+/// The key that selects `tool` now: the user's own, else its letter.
 pub(crate) fn shortcut(app: &PhotocraftApp, tool: Tool) -> Option<String> {
     crate::shortcuts::effective_shortcut(app, &id(tool), default(tool).as_deref())
 }
@@ -63,10 +63,14 @@ pub(crate) fn preview_mode_def() -> CommandDef {
 
 /// The Toggle Preview Mode key going down or up (#18431). With the Object Selection tool active and a document open,
 /// key down turns Show all objects on and key up turns it off, whatever it was before, as the reference application
-/// does; a repeat of the held key changes nothing. With another tool or no document the key does nothing. The drain
-/// calls it for every fired command, so the runtime's typing rule already kept text fields out.
+/// does; a repeat of the held key changes nothing. With another tool or no document the key does nothing. A tool
+/// held over Object Selection for the moment (a held tool letter, e.g. H) still lets the key up turn it off, so the
+/// overlay does not stay on once that tool springs back. The drain calls it for every fired command, so the runtime's
+/// typing rule already kept text fields out.
 pub(crate) fn preview_mode_key(app: &mut PhotocraftApp, phase: FirePhase) {
-    if app.ui.tool != Tool::ObjectSelection || app.session.active().is_none() {
+    let held_over = app.ui.spring.as_ref().is_some_and(|s| s.tool == app.ui.tool && s.previous == Tool::ObjectSelection);
+    let object_selection = app.ui.tool == Tool::ObjectSelection || (phase == FirePhase::Release && held_over);
+    if !object_selection || app.session.active().is_none() {
         return;
     }
     match phase {

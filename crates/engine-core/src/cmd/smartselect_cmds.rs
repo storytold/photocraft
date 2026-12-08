@@ -504,6 +504,15 @@ impl Sampler for CanvasMemo<'_> {
         }
     }
 }
+/// Object Selection's rectangle search: the object GrabCut finds inside `rect` (document pixels),
+/// sampling `layer` (or the composite). `select.object` with `"rect"` and the Adjustment Brush's
+/// "Choose an object" drag (#17620) share it, so both find the same object.
+pub fn find_object_in_rect(doc: &Document, layer: Option<LayerId>, all_layers: bool, rect: Rect) -> Option<Region> {
+    with_doc_sampler(doc, layer, all_layers, |smp, doc| grabcut::object_select(smp, doc.bounds(), rect, OBJECT_SELECT_WORK_PX))
+}
+
+/// Working-resolution budget (pixels) of [`find_object_in_rect`].
+const OBJECT_SELECT_WORK_PX: usize = 160_000;
 
 /// Most objects remembered by [`ObjectFinderCache`].
 pub const OBJECT_FINDER_ENTRIES: usize = 12;
@@ -631,6 +640,20 @@ pub fn point_reports_sampled_pixels_error(doc: &Document, layer: Option<LayerId>
     let Some(surf) = l.surface() else { return false };
     let content = surf.content_bounds();
     content.is_empty() || (!doc.bounds().contains(area.x0, area.y0) && content.intersect(&area).is_empty())
+}
+
+/// Where a `select.object` point click on the active document answers #5246's message: as
+/// [`point_reports_sampled_pixels_error`] with the layer's pixels as the edit target, and with a
+/// targeted layer mask or single channel wherever the sampled layer has no pixels, as before
+/// #12863 (those targets keep their earlier answers, #15472 review). The click and the Object
+/// Finder hover both ask this, so they agree for every target.
+pub fn click_reports_sampled_pixels_error(s: &Session, all_layers: bool, area: Rect) -> bool {
+    let Some(d) = s.active() else { return false };
+    if pixels_targeted(s) {
+        point_reports_sampled_pixels_error(&d.doc, d.active_layer, all_layers, area)
+    } else {
+        empty_sampled_area(&d.doc, d.active_layer, all_layers, area).is_some()
+    }
 }
 
 /// Hard Edge off: [`soften_edge`]'s horizontal taps in 256ths, for the pixels two and one to the
@@ -810,6 +833,9 @@ fn single_opaque_area(surf: &photocraft_raster::Surface, area: Rect) -> bool {
         let px = smp.rgba(band);
         for row in px.chunks_exact(bw.max(1)) {
             cur.clear();
+            // The first run above that can still touch a run of this row: both rows' runs are sorted and
+            // disjoint, so a run above that ends before one run starts ends before every later one too.
+            let mut lo = 0usize;
             let mut x = 0;
             while x < row.len() {
                 if row[x][3] < 0.5 {
@@ -826,7 +852,10 @@ fn single_opaque_area(surf: &photocraft_raster::Surface, area: Rect) -> bool {
                 let id = parent.len() as u32;
                 parent.push(id);
                 // 8-connected: a run above touches this one when their spans overlap or meet at a corner.
-                for &(_, _, other) in prev.iter().filter(|(a, b, _)| *a <= x && start <= *b) {
+                while prev.get(lo).is_some_and(|r| r.1 < start) {
+                    lo += 1;
+                }
+                for &(_, _, other) in prev.get(lo..).unwrap_or_default().iter().take_while(|r| r.0 <= x) {
                     let (ra, rb) = (run_root(&mut parent, id), run_root(&mut parent, other));
                     if ra != rb
                         && let Some(slot) = parent.get_mut(ra as usize)
@@ -953,7 +982,7 @@ fn object_at_point(s: &mut Session, p: &Value, (x, y): (f32, f32)) -> Result<Val
     // with pixels elsewhere is answered like the reference application instead (#12863), not
     // by the error.
     let here = Rect::from_xywh(px, py, 1, 1);
-    if point_reports_sampled_pixels_error(&d.doc, d.active_layer, all_layers, here) {
+    if click_reports_sampled_pixels_error(s, all_layers, here) {
         check_sampled_pixels(&d.doc, d.active_layer, all_layers, here)?;
     }
     let group = plain_group_active(s, all_layers);
@@ -1037,7 +1066,7 @@ fn object_selection(s: &mut Session, p: &Value) -> Result<Value> {
     }
     check_sampled_pixels(&d.doc, d.active_layer, all_layers, rect)?;
     let canvas = d.doc.bounds();
-    let found = with_sampler(s, all_layers, |smp, doc| grabcut::object_select(smp, doc.bounds(), rect, 160_000))?;
+    let found = find_object_in_rect(&d.doc, d.active_layer, all_layers, rect);
     apply(s, "Object Selection", object_edge(canvas, p, found.as_ref()).as_deref(), mode(p, "replace"))
 }
 

@@ -63,6 +63,13 @@ impl<'a> PickerInput<'a> {
         Self { source: brush_source(presets, parts), recent: brush_source(presets, tip_only()), current, values, tip, face }
     }
 
+    /// The Selection Brush's input (#16848): its head is Size and Hardness alone, with no tip widget (no angle or
+    /// roundness), whatever tip the brush holds. Its field opens the compact form, without the presets.
+    fn size_and_hardness(mut self) -> Self {
+        self.values = BrushPickerValues::new(f64::from(self.face.size), Some(f64::from(self.face.hardness)));
+        self
+    }
+
     /// Every row's key, in list order, in the scope of `ui`.
     fn keys(&self, ui: &egui::Ui) -> Vec<BrushKey> {
         self.source.rows(ui.ctx(), &Env::of(ui)).iter().map(|r| r.key.clone()).collect()
@@ -310,6 +317,8 @@ struct FieldProps<'a> {
     current: Option<BrushKey>,
     enabled: bool,
     clone_stamp: bool,
+    /// The Selection Brush's field: the compact form with Size and Hardness only (#16848).
+    size_and_hardness: bool,
     state: &'a mut Tracked<BrushPickerState<BrushKey>>,
     compact: Option<CompactInput<'a>>,
     out: Outbox<'a, FieldEvent>,
@@ -321,8 +330,9 @@ struct FieldEvent(BrushPresetPickerOutput<BrushKey>, Vec<BrushKey>, Option<Compa
 
 /// The closed picker field of the options bar, which opens the popover. `enabled` is false for the Eraser in Block
 /// mode, which paints with no brush. The Color Replacement tool's field opens the compact form, the same popup as its
-/// canvas right-click (#11931), and so does Quick Selection's (#12928). A memoized view: it runs when the presets, the brush's tip or face, the current
-/// preset, the picker's state or the compact rows' inputs change, while its popover is open, or when input reaches it.
+/// canvas right-click (#11931), and so does Quick Selection's (#12928); the Selection Brush's opens it with Size and
+/// Hardness alone (#16848). A memoized view: it runs when the presets, the brush's tip or face, the current preset,
+/// the picker's state or the compact rows' inputs change, while its popover is open, or when input reaches it.
 pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bool) {
     let mut sent = Vec::new();
     let tools = &app.session.tools;
@@ -333,13 +343,9 @@ pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bo
         current: current_key(tools),
         enabled,
         clone_stamp: app.ui.tool == Tool::CloneStamp,
+        size_and_hardness: app.ui.tool == Tool::SelectionBrush,
         state: &mut app.ui.brush_picker_state,
-        // The Background Eraser's field is #15857's.
-        compact: if matches!(app.ui.tool, Tool::ColorReplacement | Tool::QuickSelection) {
-            compact_input(app.ui.tool, &tools.brush, &app.ui.tool_options)
-        } else {
-            None
-        },
+        compact: compact_input(app.ui.tool, &tools.brush, &app.ui.tool_options),
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("brush-preset-field", props, field_view).show(ui);
@@ -355,7 +361,11 @@ pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bo
 fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
     let mut compact = props.compact.map(|(tool, brush, tolerance)| CompactRows::new(tool, brush, tolerance));
     let mut input = PickerInput::new(props.presets, props.tip, props.face, props.current.clone(), props.state.parts);
+    if props.size_and_hardness {
+        input = input.size_and_hardness();
+    }
     let picker = input.picker(bind_tracked!(props.state)).enabled(props.enabled);
+    let picker = if props.size_and_hardness { picker.compact(true) } else { picker };
     let out = with_rows(picker, compact.as_mut()).show(ui);
     if props.clone_stamp && !out.open {
         let face = &out.response;
@@ -398,6 +408,10 @@ fn default_settings() -> BrushPickerSettings {
 /// framework clamps the scale and turns the parts on when none is.
 pub fn restore(app: &mut PhotocraftApp) {
     let mut saved = app.session.prefs().brush_picker.clone();
+    if saved.is_null() {
+        app.ui.brush_picker_state.restore(&default_settings());
+        return;
+    }
     crate::tool_memory::upgrade_picker_view(&mut saved);
     let mut merged = serde_json::to_value(default_settings()).unwrap_or(Value::Null);
     if let (Some(base), Some(over)) = (merged.as_object_mut(), saved.as_object()) {
@@ -460,34 +474,59 @@ pub fn open_settings(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The options-bar button beside the brush field that shows and hides the Brush Settings panel (Photoshop's "Toggle
-/// the Brush Settings panel"). It runs Window › Brush Settings (F5).
+/// The options-bar button beside the brush field that shows and hides Brush Settings (F5).
 pub(crate) fn settings_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    panel_toggle(ui, app, PanelToggle::BrushSettings);
+}
+
+/// Healing's button beside the brush field runs the existing Window > Clone Source command.
+pub(crate) fn clone_source_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    panel_toggle(ui, app, PanelToggle::CloneSource);
+}
+
+/// Which existing panel the options-bar button controls.
+#[derive(Clone, Copy)]
+enum PanelToggle {
+    BrushSettings,
+    CloneSource,
+}
+
+fn panel_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp, panel: PanelToggle) {
+    let (key, id, command) = match panel {
+        PanelToggle::BrushSettings => ("brush-settings-toggle", "brushSettings", "window.panel.brushSettings"),
+        PanelToggle::CloneSource => ("clone-source-toggle", "cloneSource", "window.panel.cloneSource"),
+    };
     let mut toggled = Vec::new();
-    let props = ToggleProps { shown: crate::panel_docking::is_shown(app, "brushSettings"), toggled: Outbox::new(&mut toggled) };
-    let _ = MemoView::new("brush-settings-toggle", props, toggle_view).show(ui);
+    let props = ToggleProps {
+        clone_source: matches!(panel, PanelToggle::CloneSource),
+        shown: crate::panel_docking::is_shown(app, id),
+        toggled: Outbox::new(&mut toggled),
+    };
+    let _ = MemoView::new(key, props, toggle_view).show(ui);
     if !toggled.is_empty()
-        && let Err(e) = crate::menus::invoke(app, ui.ctx(), "window.panel.brushSettings", json!({}))
+        && let Err(e) = crate::menus::invoke(app, ui.ctx(), command, json!({}))
     {
         app.ui.status = e;
     }
 }
 
-/// Every input of the Brush Settings toggle.
+/// Every input of a panel toggle.
 #[derive(MemoProps)]
 struct ToggleProps<'a> {
+    clone_source: bool,
     shown: bool,
     toggled: Outbox<'a, ()>,
 }
 
-/// The Brush Settings toggle's view.
+/// The panel toggle's view; only its panel kind and open state invalidate an idle replay.
 fn toggle_view(props: &mut ToggleProps<'_>, ui: &mut egui::Ui) {
+    let (label, tip, icon) = if props.clone_source {
+        (tl!("Toggle the Clone Source panel"), tl!("Toggle the Clone Source panel"), "sampler")
+    } else {
+        (tl!("Toggle the Brush Settings panel"), tl!("Toggle the Brush Settings panel  (F5)"), "adjustments")
+    };
     let mut on = props.shown;
-    ToggleButton::new(tl!("Toggle the Brush Settings panel"), Bind::bound(&mut on))
-        .icon(craft::behavior::IconId::new("adjustments"))
-        .icon_only()
-        .tooltip(tl!("Toggle the Brush Settings panel  (F5)"))
-        .show(ui);
+    ToggleButton::new(label, Bind::bound(&mut on)).icon(craft::behavior::IconId::new(icon)).icon_only().tooltip(tip).show(ui);
     if on != props.shown {
         props.toggled.send(());
     }

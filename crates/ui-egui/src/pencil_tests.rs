@@ -105,22 +105,25 @@ fn shift_clicked_one_pixel_line_uses_the_clicked_pixels_not_subpixel_positions()
     let fractions = [("TL", (0.05, 0.05)), ("TR", (0.95, 0.05)), ("BL", (0.05, 0.95)), ("BR", (0.95, 0.95)), ("C", (0.5, 0.5))];
     let starts = [&fractions[0], &fractions[1], &fractions[2], &fractions[3]];
 
+    let paint = |start: (f64, f64), end: (f64, f64)| {
+        let mut app = app();
+        app.run("tools.setBrush", json!({"brush": {"size": 1.0, "hardness": 1.0}})).unwrap();
+        for (point, mods) in [(start, Modifiers::NONE), (end, Modifiers::SHIFT)] {
+            tool_event(&mut app, ToolEvent::Down { x: point.0, y: point.1, pressure: 1.0 }, mods);
+            tool_event(&mut app, ToolEvent::Up { x: point.0, y: point.1 }, mods);
+        }
+        let painted_layer = layer(&app);
+        let surface = painted_layer.surface().unwrap();
+        (0..80).flat_map(|y| (0..120).map(move |x| (x, y))).filter(|&(x, y)| surface.rgba(x, y)[3] > 0.0).collect::<Vec<_>>()
+    };
+    let centered = paint((10.5, 10.5), (60.5, 45.5));
+    assert!(centered.contains(&(10, 10)) && centered.contains(&(60, 45)), "the control paints both clicked pixels");
+
     for (start_name, start_fraction) in starts {
         for (end_name, end_fraction) in fractions {
-            let paint = |raw: bool| {
-                let mut app = app();
-                app.run("tools.setBrush", json!({"brush": {"size": 1.0, "hardness": 1.0}})).unwrap();
-                let at = |origin: f64, fraction: f64| origin + if raw { fraction } else { 0.5 };
-                let start = (at(10.0, start_fraction.0), at(10.0, start_fraction.1));
-                let end = (at(60.0, end_fraction.0), at(45.0, end_fraction.1));
-                for (point, mods) in [(start, Modifiers::NONE), (end, Modifiers::SHIFT)] {
-                    tool_event(&mut app, ToolEvent::Down { x: point.0, y: point.1, pressure: 1.0 }, mods);
-                    tool_event(&mut app, ToolEvent::Up { x: point.0, y: point.1 }, mods);
-                }
-                (0..80).flat_map(|y| (0..120).map(move |x| (x, y))).filter(|&(x, y)| rgba(&app, x, y)[3] > 0.0).collect::<Vec<_>>()
-            };
-
-            assert_eq!(paint(true), paint(false), "{start_name}->{end_name}");
+            let start = (10.0 + start_fraction.0, 10.0 + start_fraction.1);
+            let end = (60.0 + end_fraction.0, 45.0 + end_fraction.1);
+            assert_eq!(paint(start, end), centered, "{start_name}->{end_name}");
         }
     }
 }
@@ -244,6 +247,32 @@ fn erase_to_history_in_pencil_mode_ignores_the_brush_modes_flow() {
     assert_eq!(crate::retouch_ui::history_brush_params(&app)["flow"], json!(50.0));
     app.ui.tool_options.eraser_mode = "pencil".into();
     assert_eq!(crate::retouch_ui::history_brush_params(&app)["flow"], json!(100.0));
+}
+
+#[test]
+fn an_eraser_stroke_from_another_color_mode_opens_one_alert() {
+    for (mode, option, modifiers) in [("image.mode.cmyk", true, Modifiers::NONE), ("image.mode.indexedColor", false, Modifiers::ALT)] {
+        let mut app = app();
+        app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+        app.run("history.setSource", json!({"state": 1})).unwrap();
+        app.run(mode, json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#ffffff"})).unwrap();
+        app.ui.tool = Tool::Eraser;
+        app.ui.tool_options.erase_to_history = option;
+        let before = app.session.active().unwrap().doc.clone();
+        let steps = app.session.active().unwrap().history.past_len();
+        drag(&mut app, &[(55.0, 40.0), (65.0, 40.0)], modifiers);
+        let dialogs = app.framework.dialogs.open_dialogs();
+        assert_eq!(dialogs.len(), 1, "{mode}");
+        let dialog = &dialogs[0];
+        assert!(dialog.fields.as_ref().unwrap()["message"].as_str().unwrap().contains("current color mode"));
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+        assert!(app.session.active().unwrap().doc == before);
+        let id = dialog.id;
+        let ctx = app.ctx().clone();
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        assert!(app.framework.dialogs.is_empty());
+    }
 }
 
 /// ⌥ at the press reverses Erase to History for that stroke, and the option itself stays as it was.
