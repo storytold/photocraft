@@ -66,6 +66,22 @@ fn the_overlay_is_no_history_step_and_undo_leaves_it() {
     assert_eq!(st.doc.mask_overlay, Some(st.mask_overlay));
 }
 
+/// Undo and Redo called on the session directly, not through a command, also leave the live
+/// overlay in the document a save writes.
+#[test]
+fn direct_undo_and_redo_keep_the_live_overlay_in_the_document() {
+    let mut s = crate::session();
+    new_doc(&mut s);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("channel.options", json!({"channel": "mask", "color": "#00ff00", "opacity": 30})).unwrap();
+    assert!(s.undo());
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.mask_overlay, Some(st.mask_overlay), "after undo");
+    assert!(s.redo());
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.mask_overlay, Some(st.mask_overlay), "after redo");
+}
+
 /// Undoing a selection step taken before the overlay was confirmed brings back a history state
 /// without it, which is no edit: a saved document stays clean.
 #[test]
@@ -107,6 +123,24 @@ fn a_saved_psd_reopens_with_its_own_overlay() {
     let opened = photocraft_io::import("blue.psd", &std::fs::read(&path).unwrap()).unwrap();
     s.add_document(opened.document, Some(path));
     assert_eq!(shown(&mut s), json!({"color": "#0000ff", "opacity": 60.0}));
+}
+
+/// A document that only inherited its overlay and never set one still writes it into its file: the
+/// copy reopens with that value after another document confirmed another one.
+#[test]
+fn a_saved_copy_keeps_an_inherited_overlay() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("inherited.psd").to_string_lossy().into_owned();
+    let mut s = crate::session();
+    new_doc(&mut s);
+    s.execute("channel.options", json!({"channel": "mask", "color": "#0000ff", "opacity": 60})).unwrap();
+    new_doc(&mut s);
+    let inherited = shown(&mut s);
+    s.execute("file.saveACopy", json!({"path": path})).unwrap();
+    s.execute("channel.options", json!({"channel": "mask", "color": "#00ff00", "opacity": 20})).unwrap();
+    let opened = photocraft_io::import("inherited.psd", &std::fs::read(&path).unwrap()).unwrap();
+    s.add_document(opened.document, Some(path));
+    assert_eq!(shown(&mut s), inherited);
 }
 
 /// A document whose overlay was never set keeps the one it started with once another document

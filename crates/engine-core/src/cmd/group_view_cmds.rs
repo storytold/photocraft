@@ -230,7 +230,7 @@ mod tests {
     fn others_leaves_frames_closed() {
         let (mut s, inner, outer) = session();
         let pixels = s.execute("layer.new.layer", json!({"name": "framed"})).unwrap()["layer"].as_u64().unwrap();
-        let frame = s.execute("layer.new.frameFromLayers", json!({"layer": pixels})).unwrap()["layer"].as_u64().unwrap();
+        let frame = s.execute("layer.new.frame", json!({"x": 0, "y": 0, "width": 8, "height": 8, "layer": pixels})).unwrap()["layer"].as_u64().unwrap();
         assert!(!expanded(&s, frame), "a frame starts as one closed row");
         s.execute(ID, json!({"layer": inner, "others": true, "expanded": true})).unwrap();
         assert!(expanded(&s, outer) && !expanded(&s, frame), "Open Other Groups opens groups, not frames");

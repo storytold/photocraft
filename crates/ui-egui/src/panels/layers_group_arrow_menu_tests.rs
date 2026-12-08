@@ -98,6 +98,14 @@ fn the_arrow_menu_words_follow_this_group_and_the_others() {
         let values: Vec<_> = menu.iter().map(|e| e.value().cloned()).collect();
         assert_eq!(values, [Some(GROUP_THIS.to_string()), Some(GROUP_OTHERS.to_string())], "two entries, no separator");
     }
+    // A closed frame is no closed other group: the command leaves frames alone, so the entry keeps closing.
+    app.run("layer.setExpanded", json!({"all": true, "expanded": true})).unwrap();
+    let pixels = app.run("layer.new.layer", json!({"name": "framed"})).unwrap()["layer"].as_u64().unwrap();
+    let frame = app.run("layer.new.frame", json!({"x": 0, "y": 0, "width": 8, "height": 8, "layer": pixels})).unwrap()["layer"].as_u64().unwrap();
+    let frame_open =
+        |app: &PhotocraftApp| matches!(&app.session.active().unwrap().doc.layer(LayerId(frame)).unwrap().content, LayerContent::Group(g) if g.expanded);
+    assert!(!frame_open(&app), "a frame starts as one closed row");
+    assert_eq!(labels(&menu_at(&app, &arrow(a))), ["Close This Group", "Close All Other Groups"], "a closed frame is not counted");
     // The name area keeps the group's layer menu.
     let row = menu_at(&app, &MenuTarget::new(Some(LayerRowKey::Layer(a))));
     assert!(!row.iter().any(|e| e.value().is_some_and(|v| v == GROUP_THIS || v == GROUP_OTHERS)));

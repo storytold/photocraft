@@ -51,18 +51,52 @@ fn paste_enabled(s: &Session) -> std::result::Result<(), String> {
     shape_attributes_paste_refusal(s, &ids)
 }
 
-/// The patterns of `doc` that `fills` refer to, by id.
-fn referenced_patterns<'a>(doc: &photocraft_doc::Document, fills: impl IntoIterator<Item = &'a Fill>) -> Vec<Pattern> {
+/// The patterns of `doc` that `fills` refer to, found as the pattern lookup finds them (by id, else by name: a
+/// fill made by name stores no id), each fill bound to the id of the pattern it found.
+fn bind_patterns<'a>(doc: &photocraft_doc::Document, fills: impl IntoIterator<Item = &'a mut Fill>) -> Vec<Pattern> {
     let mut out: Vec<Pattern> = Vec::new();
     for fill in fills {
-        if let Fill::Pattern { id, .. } = fill
-            && !out.iter().any(|p| &p.id == id)
-            && let Some(pattern) = doc.patterns.iter().find(|p| &p.id == id)
+        if let Fill::Pattern { id, name, .. } = fill
+            && let Some(pattern) = photocraft_doc::pattern::find(&doc.patterns, id, name)
         {
-            out.push(pattern.clone());
+            id.clone_from(&pattern.id);
+            if !out.iter().any(|p| p.id == pattern.id) {
+                out.push(pattern.clone());
+            }
         }
     }
     out
+}
+
+/// Adds the copied `patterns` to `doc` and returns the id each pasted reference must use instead of its copied
+/// one. A pattern already there under the same id is reused only when it is the same pattern; another one that
+/// shares the id keeps its id and its uses, and the copy is added under a fresh id (or found again under it on a
+/// later paste).
+fn add_patterns(doc: &mut photocraft_doc::Document, patterns: Vec<Pattern>) -> Vec<(String, String)> {
+    let mut renamed = Vec::new();
+    for pattern in patterns {
+        match doc.patterns.iter().find(|p| p.id == pattern.id) {
+            None => doc.patterns.push(pattern),
+            Some(same) if *same == pattern => {}
+            Some(_) => {
+                let copied = pattern.id.clone();
+                let mut n = 2u32;
+                let id = loop {
+                    let id = format!("{copied}-{n}");
+                    match doc.patterns.iter().find(|p| p.id == id) {
+                        Some(p) if Pattern { id: copied.clone(), ..p.clone() } == pattern => break id,
+                        Some(_) => n = n.saturating_add(1),
+                        None => {
+                            doc.patterns.push(Pattern { id: id.clone(), ..pattern });
+                            break id;
+                        }
+                    }
+                };
+                renamed.push((copied, id));
+            }
+        }
+    }
+    renamed
 }
 
 fn copy(s: &mut Session, p: &Value) -> Result<Value> {
@@ -72,13 +106,14 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     let LayerContent::Shape(shape) = &l.content else {
         return Err(EngineError::Other(format!("layer {} is {} {} layer, not a shape layer", id.0, l.content.article(), l.content.kind_name())));
     };
-    let patterns = referenced_patterns(&d.doc, shape.fill.iter().chain(shape.stroke.as_ref().map(|stroke| &stroke.paint)));
-    s.shape_attributes_clipboard = Some(CopiedShapeAttributes { fill: shape.fill.clone(), stroke: shape.stroke.clone(), patterns });
+    let (mut fill, mut stroke) = (shape.fill.clone(), shape.stroke.clone());
+    let patterns = bind_patterns(&d.doc, fill.iter_mut().chain(stroke.as_mut().map(|stroke| &mut stroke.paint)));
+    s.shape_attributes_clipboard = Some(CopiedShapeAttributes { fill, stroke, patterns });
     Ok(Value::Null)
 }
 
 fn paste(s: &mut Session, p: &Value) -> Result<Value> {
-    let CopiedShapeAttributes { fill, stroke, patterns } =
+    let CopiedShapeAttributes { mut fill, mut stroke, patterns } =
         s.shape_attributes_clipboard.clone().ok_or_else(|| EngineError::Other("no shape attributes have been copied".into()))?;
     let ids = paste_targets(s, p)?;
     let pattern = fill.iter().chain(stroke.as_ref().map(|stroke| &stroke.paint)).any(|f| matches!(f, Fill::Pattern { .. }));
@@ -96,9 +131,13 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.edit(PASTE_STEP, |doc, _| {
         // Pasted into another document, the fill and stroke still find their patterns, as a layer copied across does.
-        for pattern in patterns {
-            if !doc.patterns.iter().any(|p| p.id == pattern.id) {
-                doc.patterns.push(pattern);
+        for (copied, id) in add_patterns(doc, patterns) {
+            for paint in fill.iter_mut().chain(stroke.as_mut().map(|stroke| &mut stroke.paint)) {
+                if let Fill::Pattern { id: used, .. } = paint
+                    && *used == copied
+                {
+                    used.clone_from(&id);
+                }
             }
         }
         for &id in &ids {

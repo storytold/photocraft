@@ -746,10 +746,12 @@ fn menu_kind(tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> MenuKind {
 }
 
 /// The arrow menu's two entries for `group` (#17358): the first toggles the group, the second opens the other groups
-/// as soon as one of them, at any depth, is closed and closes them all otherwise.
+/// as soon as one of them, at any depth, is closed and closes them all otherwise. Frames and what they hold are not
+/// counted: `layer.setExpanded` leaves them alone, so a closed frame would offer an entry that opens nothing.
 fn arrow_entries(doc: &Document, group: LayerId) -> Option<[Entry<String>; 2]> {
     fn other_closed(layers: &[Layer], skip: LayerId) -> bool {
         layers.iter().any(|l| match &l.content {
+            LayerContent::Group(_) if l.frame.is_some() => false,
             LayerContent::Group(g) => (l.id != skip && !g.expanded) || other_closed(&g.children, skip),
             _ => false,
         })

@@ -603,7 +603,9 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),
             CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
             GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
-            SMART_CONTENTS_OPEN => tl!("a smart object's contents are open for editing; save or close them before converting it"),
+            SMART_CONTENTS_OPEN => {
+                tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")
+            }
             _ => tl!(reason),
         };
         Some(format!("{}{text}", without_wrapper(before)))

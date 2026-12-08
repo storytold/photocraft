@@ -277,6 +277,18 @@ impl Session {
         }
     }
 
+    /// Before a save: the document at `index` holds its Layer Mask Display Options from now on
+    /// ([`DocState::mask_overlay_own`]) and gets them written in, so its file keeps the value it
+    /// shows, as the reference application stores it in every file, also one it inherited and never
+    /// set. Not a history step; the document's clean state is unchanged.
+    pub fn own_mask_overlay(&mut self, index: usize) {
+        let Some(st) = self.docs.get_mut(index) else { return };
+        if !st.mask_overlay_own {
+            st.mask_overlay_own = true;
+        }
+        self.sync_mask_overlays();
+    }
+
     /// Writes the Layer Mask Display Options of each document that holds its own
     /// ([`DocState::mask_overlay_own`]) into its current document, also where undo or a history step
     /// brought back an older value, so a save keeps the live one. Runs before and after every

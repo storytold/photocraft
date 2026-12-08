@@ -234,3 +234,93 @@ fn a_paste_into_another_document_brings_the_fills_pattern() {
     assert_eq!(doc.patterns.iter().filter(|p| p.id == pattern.id).count(), 1, "the pattern comes along once");
     assert!(matches!(&shape(&app, target).fill, Some(photocraft_doc::Fill::Pattern { id, .. }) if *id == pattern.id));
 }
+
+/// Asking whether a paste naming its `layer` can run checks that layer, not the active one: a named unlocked
+/// shape layer is on while a pixel layer is active, and a named locked one is off while an unlocked one is.
+#[test]
+fn the_enabled_query_checks_the_named_layer() {
+    let Doc { mut app, stroked, plain, pixel, .. } = setup();
+    let s = &mut app.session;
+    s.execute(COPY, json!({"layer": stroked.0})).unwrap();
+    s.execute("layer.select", json!({"layers": [pixel.0]})).unwrap();
+    assert!(s.is_enabled_with(PASTE, &json!({"layer": plain.0})), "an unlocked shape layer named while a pixel layer is active");
+    s.execute("layer.select", json!({"layers": [plain.0]})).unwrap();
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    s.execute("layer.select", json!({"layers": [stroked.0]})).unwrap();
+    assert!(!s.is_enabled_with(PASTE, &json!({"layer": plain.0})), "a locked shape layer named while an unlocked one is active");
+    assert!(s.is_enabled(PASTE), "without `layer` the selected, unlocked layer decides");
+}
+
+/// Puts a 4 x 4 "Dots" pattern fill on `id` and the pattern into the document; `by_name` stores the fill as a
+/// fill made by name does, with no id.
+fn give_pattern_fill(app: &mut PhotocraftApp, id: LayerId, by_name: bool) -> photocraft_doc::Pattern {
+    let mut pattern = None;
+    app.session
+        .edit("pattern", |doc, _| {
+            let made = photocraft_doc::Pattern::new("Dots", photocraft_raster::Surface::new(doc.pixel_format()), 4, 4);
+            let fill_id = if by_name { String::new() } else { made.id.clone() };
+            let fill = photocraft_doc::Fill::Pattern { name: made.name.clone(), scale: 1.0, id: fill_id, angle: 0.0, link: true, phase: (0.0, 0.0) };
+            if let Some(LayerContent::Shape(shape)) = doc.layer_mut(id).map(|l| &mut l.content) {
+                shape.fill = Some(fill);
+            }
+            doc.patterns.push(made.clone());
+            pattern = Some(made);
+            Ok(())
+        })
+        .unwrap();
+    pattern.unwrap()
+}
+
+fn fill_pattern_id(app: &PhotocraftApp, id: LayerId) -> String {
+    match shape(app, id).fill {
+        Some(photocraft_doc::Fill::Pattern { id, .. }) => id,
+        other => panic!("layer {} has no pattern fill: {other:?}", id.0),
+    }
+}
+
+/// A pattern fill that refers to its pattern by name only still brings the pattern into another document, and
+/// the pasted fill refers to it by id.
+#[test]
+fn a_pattern_fill_made_by_name_brings_its_pattern() {
+    let Doc { mut app, stroked, .. } = setup();
+    let pattern = give_pattern_fill(&mut app, stroked, true);
+    let s = &mut app.session;
+    s.execute(COPY, json!({"layer": stroked.0})).unwrap();
+    s.execute("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    let target = made(s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#0000ff"})).unwrap());
+    s.execute(PASTE, json!({"layer": target.0})).unwrap();
+    assert!(app.session.active().unwrap().doc.patterns.iter().any(|p| p.id == pattern.id), "the pattern comes along");
+    assert_eq!(fill_pattern_id(&app, target), pattern.id, "the pasted fill refers to it");
+}
+
+/// A document holding another pattern under the copied pattern's id keeps that pattern; the pasted fill refers
+/// to the copied pattern, added once under its own id however often it is pasted.
+#[test]
+fn a_paste_keeps_the_copied_pattern_when_its_id_is_taken() {
+    let Doc { mut app, stroked, .. } = setup();
+    let pattern = give_pattern_fill(&mut app, stroked, false);
+    let s = &mut app.session;
+    s.execute(COPY, json!({"layer": stroked.0})).unwrap();
+    s.execute("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    let other = photocraft_doc::Pattern {
+        id: pattern.id.clone(),
+        ..photocraft_doc::Pattern::new("Dots", photocraft_raster::Surface::new(s.active().unwrap().doc.pixel_format()), 8, 8)
+    };
+    assert_ne!(other, pattern);
+    s.edit("pattern", |doc, _| {
+        doc.patterns.push(other.clone());
+        Ok(())
+    })
+    .unwrap();
+    let target = made(s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#0000ff"})).unwrap());
+    for _ in 0..2 {
+        s.execute(PASTE, json!({"layer": target.0})).unwrap();
+    }
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.patterns.contains(&other), "the document's own pattern stays as it was");
+    let used = fill_pattern_id(&app, target);
+    let found = doc.patterns.iter().find(|p| p.id == used).expect("the pasted fill finds its pattern");
+    assert_eq!(found.surface, pattern.surface, "it is the copied pattern");
+    assert_eq!((found.width, found.height), (pattern.width, pattern.height), "with the copied size");
+    assert_eq!(doc.patterns.len(), 2, "the copy is added once");
+}
