@@ -360,3 +360,24 @@ fn dropping_back_on_the_source_copies_nothing() {
     assert_eq!((docs[0].doc.layers.len(), docs[1].doc.layers.len()), (2, 1));
     assert_eq!(h.state().session.active_index(), Some(0));
 }
+
+#[test]
+fn a_transfer_over_one_of_two_tabs_of_a_document_shows_that_tabs_view() {
+    // dest-doc has two tabs (Window › Arrange › New Window), its second view in front. Layers dragged over the first
+    // tab show the first view, not the document's front view.
+    let (mut h, paint) = harness();
+    let dest = h.state().session.documents()[1].doc.id;
+    let source = h.state().session.documents()[0].doc.id;
+    let ctx = h.ctx.clone();
+    h.state_mut().session.set_active(1);
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    h.run_steps(2);
+    let first = crate::state::ViewKey::first(dest);
+    assert_ne!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the new view is in front");
+    crate::canvas::document_windows::activate_view(h.state_mut(), crate::state::ViewKey::first(source));
+    h.run_steps(2);
+    // A transfer under way, as a Layers panel or Move-tool drag of "paint" arms it, with the pointer over the first tab.
+    assert!(super::begin(h.state(), &ctx, vec![paint], [8.0, 10.0]));
+    super::over_tab(h.state_mut(), &ctx, first);
+    assert_eq!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the hovered tab's view is shown");
+}

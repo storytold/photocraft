@@ -20,6 +20,7 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::move_tool::MoveLayerDrag;
+use crate::state::ViewKey;
 
 /// The layers being dragged and where from.
 #[derive(Clone, Debug)]
@@ -174,12 +175,14 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
     true
 }
 
-pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize) {
+pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, view: ViewKey) {
+    let Some(index) = crate::canvas::tabs::document_index(app, view.doc) else { return };
     if !arm_move_transfer(app, ctx, index) {
         return;
     }
-    if app.session.active_index() != Some(index) {
-        app.session.set_active(index);
+    // The tab's own view: a document with two tabs (New Window for Document) shows the hovered one (#16893).
+    if crate::canvas::document_windows::active_key(app) != Some(view) {
+        crate::canvas::document_windows::activate_view(app, view);
         app.jobs.focus = None;
     }
     if ctx.input(|i| i.pointer.any_released()) {

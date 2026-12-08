@@ -395,3 +395,20 @@ fn sampling_during_a_pending_return_cancels_restoration_but_defers_activation() 
     assert_eq!(deferred.viewport, viewport);
     assert!(desktop.borrow().raised.is_empty(), "a cancelled return must not focus its old target");
 }
+
+#[test]
+fn a_release_after_a_second_view_closed_activates_what_the_focused_window_shows_now() {
+    // The focused window showed big's second view, which closed in the same pass; the window now shows small.
+    let (mut h, desktop) = floating_pair();
+    let ids: Vec<DocId> = h.state().session.documents().iter().map(|st| st.doc.id).collect();
+    let (big, small) = (ids[0], ids[1]);
+    let closed = h.state_mut().ui.extra_views.mint(big);
+    h.state_mut().session.set_active(0);
+    let window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.documents.contains(&ViewKey::first(small))).unwrap().0.id;
+    steps(&mut h, &desktop, 2);
+    let returning = ScreenModeReturn { view: ViewKey::first(big), eligible: true, opening_frame: Some(0), requested_frame: Some(0) };
+    let facts = ReturnWindowFacts { windows_ready: true, focused_view: Some(closed), focused_window: Some(window), ..Default::default() };
+    let ctx = h.ctx.clone();
+    finish_screen_mode_return(h.state_mut(), &ctx, Some(returning), egui::Id::unique("screen mode floating document return"), facts);
+    assert_eq!(active_key(h.state()), Some(ViewKey::first(small)), "the release follows the view the focused window shows after the close");
+}

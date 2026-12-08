@@ -84,9 +84,8 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, out: DocumentT
     // A Move-tool drag over a tab turns into a layer transfer to that document (`layer_transfer`).
     if let Some(DocTab::View(key)) = out.hovered
         && crate::layer_transfer::pointer_if_armed(app, ctx).is_some()
-        && let Some(i) = document_index(app, key.doc)
     {
-        crate::layer_transfer::over_tab(app, ctx, i);
+        crate::layer_transfer::over_tab(app, ctx, key);
     }
     for event in out.events {
         match event {

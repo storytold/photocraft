@@ -75,6 +75,8 @@ struct ReturnWindowFacts {
     other_focused: bool,
     windows_ready: bool,
     focused_view: Option<ViewKey>,
+    /// The floating window that holds the keyboard, whose view a release follows once this pass's closes ran.
+    focused_window: Option<u64>,
     ambiguous_focus: bool,
 }
 
@@ -86,7 +88,7 @@ fn finish_screen_mode_return(
     return_key: egui::Id,
     facts: ReturnWindowFacts,
 ) {
-    let ReturnWindowFacts { target_viewport, target_focused, other_focused, windows_ready, focused_view, ambiguous_focus } = facts;
+    let ReturnWindowFacts { target_viewport, target_focused, other_focused, windows_ready, focused_view: _, focused_window, ambiguous_focus } = facts;
     if let Some(mut returning) = returning {
         let host = WindowHost::of(ctx);
         let still_floating = app.ui.document_windows.floating.iter().any(|(group, _)| group.documents.contains(&returning.view));
@@ -128,9 +130,11 @@ fn finish_screen_mode_return(
             ctx.data_mut(|data| data.remove::<ScreenModeReturn>(return_key));
             // A denied focus request may leave another window focused without a new focus-gained edge.
             // Reconcile once on release, then future native focus gains use the ordinary path again.
+            // The view the focused window shows now: a second view closed in this pass leaves its window showing
+            // another tab (#16893).
             if follow_focused
                 && !ambiguous_focus
-                && let Some(view) = focused_view
+                && let Some(view) = focused_window.and_then(|window| window_shows(app, window))
                 && active_key(app) != Some(view)
             {
                 activate_view(app, view);
@@ -779,7 +783,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if output.close_requested.is_some() {
             if views_of(app, key.doc).len() > 1 {
                 // One of two views of a document (New Window for Document): closing it leaves the document open.
-                closed.push(key);
+                closed.push(ClosedView { key, window: id, focused: output.focused });
             } else {
                 // Closing a floating document closes the document, as in the reference application, through the
                 // guarded close the tab's × takes: a document with unsaved changes asks first, and the window stays
@@ -817,6 +821,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if output.focused {
             return_facts.ambiguous_focus |= return_facts.focused_view.is_some_and(|focused| focused != key);
             return_facts.focused_view = Some(key);
+            return_facts.focused_window = Some(id);
         }
         if let Some(returning) = returning {
             let host = WindowHost::of(ui.ctx());
@@ -842,13 +847,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let _ = super::tabs::apply(app, ui.ctx(), row);
     }
     // Second views closed this pass go first, so none of them is picked as the minimised window's successor.
-    for key in closed {
-        // Both views of a document closed in one pass: the second is its last view by now, and closing it closes the
-        // document through the guarded close.
-        if !close_view(app, key) && views_of(app, key.doc) == [key] {
-            super::tabs::close_document(app, ui.ctx(), key.doc);
-        }
-    }
+    close_views(app, ui.ctx(), closed);
     if let Some((window, minimized)) = minimized_active
         && active_key(app) == Some(minimized)
         && let Some(next) = frontmost_visible(app, ui.ctx(), window)
@@ -875,6 +874,42 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // The OS window closes in the next pass, the first that no longer shows it; nothing else may ask for one.
         ui.ctx().request_repaint();
     }
+}
+
+/// A view whose floating window's close button was pressed while its document has another view.
+#[derive(Clone, Copy, Debug)]
+struct ClosedView {
+    key: ViewKey,
+    /// The floating window that showed it.
+    window: u64,
+    /// Whether that window held the keyboard.
+    focused: bool,
+}
+
+/// Closes the views whose window's close button was pressed this pass ([`ClosedView`]).
+fn close_views(app: &mut PhotocraftApp, ctx: &egui::Context, closed: Vec<ClosedView>) {
+    for ClosedView { key, window, focused } in closed {
+        if close_view(app, key) {
+            // A window of tabs that held the keyboard stays with its other tabs and keeps the keyboard, and no focus
+            // gain follows: the view it shows now is the active one, as a focus gain on it would make it (#16893).
+            if focused
+                && let Some(shown) = window_shows(app, window)
+                && active_key(app) != Some(shown)
+            {
+                activate_view(app, shown);
+            }
+        } else if views_of(app, key.doc) == [key] {
+            // Both views of a document closed in one pass: the second is its last view by now, and closing it closes
+            // the document through the guarded close.
+            super::tabs::close_document(app, ctx, key.doc);
+        }
+    }
+}
+
+/// The view the floating window `window` shows, `None` once it is gone.
+fn window_shows(app: &PhotocraftApp, window: u64) -> Option<ViewKey> {
+    let (group, _) = app.ui.document_windows.floating.iter().find(|(group, _)| group.id == window)?;
+    group.shown.or_else(|| group.documents.first().copied())
 }
 
 /// Whether the floating document window `window` (the container `container`) took the keyboard because the user
