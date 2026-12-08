@@ -129,3 +129,24 @@ fn an_unknown_mode_is_an_error_and_changes_nothing() {
         assert_eq!(s.active().unwrap().history.past_len(), history);
     }
 }
+
+#[test]
+fn behind_is_refused_in_indexed_and_bitmap_documents() {
+    for bitmap in [false, true] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": W, "height": H, "background": "white"})).unwrap();
+        if bitmap {
+            s.execute("image.mode.grayscale", json!({})).unwrap();
+            s.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+        } else {
+            s.execute("image.mode.indexedColor", json!({})).unwrap();
+        }
+        let (doc, history) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+        let p = json!({"points": [[0, 8], [W, 8]], "size": 40, "hardness": 100, "state": 0, "mode": "behind"});
+        let err = s.execute("paint.historyBrush", p.clone()).unwrap_err().to_string();
+        assert!(err.contains("Behind is unavailable"), "bitmap {bitmap}: {err}");
+        assert!(super::super::LiveRetouch::begin(&s, "paint.historyBrush", &p).is_err(), "bitmap {bitmap}: the live stroke too");
+        assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+        assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+}

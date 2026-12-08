@@ -231,6 +231,11 @@ pub(super) fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
     {
         return Err(bad(CMD, format!("{} is unavailable for the History Brush in this color mode", mode.label())));
     }
+    // Behind is greyed with the restricted Indexed and Bitmap lists (#12849): refused rather than
+    // laid as a Threshold restore.
+    if history_behind(p) && !flag(p, "eraseToHistory", false) && s.active().is_some_and(|st| !history_brush_greyed_modes(st.doc.mode).is_empty()) {
+        return Err(bad(CMD, "Behind is unavailable for the History Brush in this color mode"));
+    }
     Ok(mode)
 }
 
