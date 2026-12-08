@@ -45,7 +45,7 @@ impl Link {
         self.inner.is_some()
     }
 
-    fn backend(&mut self) -> Result<&mut (dyn Session + '_), Refusal> {
+    fn backend(&mut self) -> Result<&mut (dyn Session + 'static), Refusal> {
         self.inner.as_deref_mut().ok_or_else(|| Refusal::new(RefusalCode::Offline, "the transport link is cut; reconnect and resend"))
     }
 }
