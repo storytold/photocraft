@@ -246,10 +246,7 @@ pub(crate) fn family(tool: Tool) -> Family {
 /// `run` installs the Command stand-in by it. Snapping also considers the Rotate View and Perspective Crop handoffs.
 pub(crate) fn takes_command_stand_in(tool: Tool) -> bool {
     !tool.is_type()
-        && !matches!(
-            family(tool),
-            Family::Move | Family::Hand | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice | Family::Inert
-        )
+        && !matches!(family(tool), Family::Move | Family::Hand | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice | Family::Inert)
         && family(tool) != Family::Vector
 }
 
