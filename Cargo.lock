@@ -1398,7 +1398,7 @@ dependencies = [
 [[package]]
 name = "craft-appkit"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5#5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5"
+source = "git+https://github.com/storytold/craft-libs?rev=22145698bd491aa5a5af75d373e064313cdae030#22145698bd491aa5a5af75d373e064313cdae030"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
@@ -1410,7 +1410,7 @@ dependencies = [
 [[package]]
 name = "craft-appkit"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=7fcc8d6295cd39ea8fee0d9aa964e030680ad736#7fcc8d6295cd39ea8fee0d9aa964e030680ad736"
+source = "git+https://github.com/storytold/craft-libs?rev=5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5#5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
@@ -2289,11 +2289,12 @@ dependencies = [
 [[package]]
 name = "craft-tablet"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=7fcc8d6295cd39ea8fee0d9aa964e030680ad736#7fcc8d6295cd39ea8fee0d9aa964e030680ad736"
+source = "git+https://github.com/storytold/craft-libs?rev=22145698bd491aa5a5af75d373e064313cdae030#22145698bd491aa5a5af75d373e064313cdae030"
 dependencies = [
- "craft-appkit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7fcc8d6295cd39ea8fee0d9aa964e030680ad736)",
+ "craft-appkit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=22145698bd491aa5a5af75d373e064313cdae030)",
  "craft-wayland",
- "craft-win32 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7fcc8d6295cd39ea8fee0d9aa964e030680ad736)",
+ "craft-win32 0.1.0 (git+https://github.com/storytold/craft-libs?rev=22145698bd491aa5a5af75d373e064313cdae030)",
+ "egui",
  "log",
  "raw-window-handle",
  "windows 0.62.2",
@@ -2617,7 +2618,7 @@ dependencies = [
 [[package]]
 name = "craft-wayland"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=7fcc8d6295cd39ea8fee0d9aa964e030680ad736#7fcc8d6295cd39ea8fee0d9aa964e030680ad736"
+source = "git+https://github.com/storytold/craft-libs?rev=22145698bd491aa5a5af75d373e064313cdae030#22145698bd491aa5a5af75d373e064313cdae030"
 dependencies = [
  "raw-window-handle",
  "rustix 1.1.6",
@@ -2637,7 +2638,7 @@ dependencies = [
 [[package]]
 name = "craft-win32"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5#5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5"
+source = "git+https://github.com/storytold/craft-libs?rev=22145698bd491aa5a5af75d373e064313cdae030#22145698bd491aa5a5af75d373e064313cdae030"
 dependencies = [
  "windows-sys 0.61.2",
  "winsafe",
@@ -2646,7 +2647,7 @@ dependencies = [
 [[package]]
 name = "craft-win32"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=7fcc8d6295cd39ea8fee0d9aa964e030680ad736#7fcc8d6295cd39ea8fee0d9aa964e030680ad736"
+source = "git+https://github.com/storytold/craft-libs?rev=5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5#5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5"
 dependencies = [
  "windows-sys 0.61.2",
  "winsafe",

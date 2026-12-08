@@ -46,8 +46,9 @@ photocraft-engine-vector = { path = "crates/engine-vector" }
 photocraft-ui-egui = { path = "crates/ui-egui" }
 photocraft-testkit = { path = "crates/testkit" }
 # Pen tablet input on every desktop (craft-libs `craft-tablet`; its `unsafe` platform calls live in craft-appkit,
-# craft-win32 and craft-wayland). DRAFT: pinned to storytold/craft-libs#6783 until it and #6780 merge.
-craft-tablet = { git = "https://github.com/storytold/craft-libs", rev = "7fcc8d6295cd39ea8fee0d9aa964e030680ad736", features = ["wayland", "wintab"] }
+# craft-win32 and craft-wayland; `egui` is its egui adapter). DRAFT: pinned to storytold/craft-libs#6999 until it,
+# #6783 and #6780 merge.
+craft-tablet = { git = "https://github.com/storytold/craft-libs", rev = "22145698bd491aa5a5af75d373e064313cdae030", features = ["egui", "wayland", "wintab"] }
 photocraft-ipp = { path = "crates/ipp" }
 
 # external
