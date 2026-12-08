@@ -22,6 +22,8 @@ fn app(depth: u32) -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 64, "height": 64, "depth": depth})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::EllipseMarquee;
+    // The image Contextual Task Bar hangs below the 64×64 document and would take the off-document presses.
+    app.ui.panels.context_task_bar = false;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     app.ui.views[0].zoom = 1.0;
@@ -184,6 +186,23 @@ fn scripted_empty_ellipse_reports_the_result_without_opening_a_warning() {
     assert!(no_selection(&app), "the positive ellipse is clipped off-canvas");
     assert_eq!(alerts(&app), 0, "automation never opens the gesture warning");
     assert_eq!(reply["noPixels"], true, "automation reports the empty result");
+}
+
+/// A feathered Add keeps the old selection's pixels past the canvas; with nothing left inside the
+/// document the empty ellipse is still reported.
+#[test]
+fn a_feathered_empty_ellipse_over_an_off_canvas_selection_reports_no_pixels() {
+    let mut app = app(8);
+    app.session
+        .edit("Off canvas", |doc, _| {
+            let mut mask = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+            mask.fill_rect(photocraft_geom::Rect::from_xywh(200, 200, 20, 20), &[1.0]);
+            doc.selection = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    let reply = app.run("select.rect", json!({"x": 100, "y": 100, "width": 1, "height": 4, "ellipse": true, "mode": "add", "feather": 2})).unwrap();
+    assert_eq!(reply["noPixels"], true, "nothing inside the canvas is selected");
 }
 
 #[test]

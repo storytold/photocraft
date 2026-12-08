@@ -3,7 +3,7 @@
 use craft::behavior::IconId;
 use craft::behavior::geometry::SelectionOperation;
 use craft::imaging::ui::select::{SelectionOpWords, selection_operations};
-use craft::ui::buttons::{Button, IconButton, ToggleButton};
+use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::choice::{Radio, RadioGroup, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger, bind_tracked, clicked};
 use craft::ui::display::Divider;
@@ -15,20 +15,12 @@ use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
 use egui::Color32;
-use serde_json::json;
 
 use super::heal::check;
 use crate::PhotocraftApp;
 use crate::option_cells::{hint, number};
+use crate::panels::options_bar::selection::select_subject;
 use crate::state::{ObjectFinderMode, OverlayShow, QuickSelectionMode};
-
-/// The Select Subject button both selection tools carry; `empty` is the message when nothing is found.
-fn select_subject(ui: &mut egui::Ui, app: &mut PhotocraftApp, empty: &str) {
-    if clicked(&Button::new(tl!("Select Subject")).show(ui)) {
-        let r = app.run("select.subject", json!({}));
-        crate::retouch_ui::report_smart_result(app, r, empty);
-    }
-}
 
 /// Quick Selection's New / Add / Subtract segments (#12925), after the preset picker: its own
 /// mode in the tool options, without Intersect, apart from the per-tool modes the other selection
@@ -63,7 +55,7 @@ pub(super) fn quick_selection(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Opt
     check(ui, tl!("Enhance Edge"), enhance_edge, true, None);
     hint(ui, crate::i18n::fmt(tl!("{key} to subtract"), &[("key", &crate::shortcuts::pretty("Alt"))]));
     Divider::vertical().show(ui);
-    select_subject(ui, app, tl!("No subject found — try Object Selection or the Lasso"));
+    select_subject(app, ui, tl!("No subject found — try Object Selection or the Lasso"));
     angle
 }
 
@@ -201,6 +193,6 @@ pub(super) fn object_selection(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Op
     check(ui, tl!("Sample All Layers"), sample_all, true, None);
     check(ui, tl!("Hard Edge"), hard_edge, true, None);
     Divider::vertical().show(ui);
-    select_subject(ui, app, tl!("No subject found — try a rectangle around the object"));
+    select_subject(app, ui, tl!("No subject found — try a rectangle around the object"));
     alert
 }

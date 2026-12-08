@@ -30,9 +30,15 @@ pub(crate) mod tool;
 pub(crate) use bar::bar;
 
 #[cfg(test)]
+mod canvas_history_names_tests;
+#[cfg(test)]
+mod canvas_stop_picker_title_tests;
+#[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
 mod live_overlay_tests;
+#[cfg(test)]
+mod multi_select_preview_tests;
 #[cfg(test)]
 mod right_click_during_drag_tests;
 #[cfg(test)]
@@ -132,21 +138,35 @@ fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-/// Opens the Color Picker on colour stop `i`; OK runs `gradient.fill.stop` (one history step).
+/// Opens the Color Picker on colour stop `i` from the Properties panel, titled "Color Picker (Stop Color)"; OK runs
+/// `gradient.fill.stop` (one history step, "Edit Gradient Fill": not measured, so as today, #17495).
 pub(crate) fn edit_stop_color(app: &mut PhotocraftApp, layer: LayerId, i: usize) {
+    open_stop_picker(app, layer, i, &stop_color_picker_title(), None);
+}
+
+/// Opens the Color Picker on colour stop `i` from a double click on the canvas: Photoshop titles it plain
+/// "Color Picker" (#17505). OK runs `gradient.fill.stop` (one history step, "Change color stop color", #17495).
+pub(crate) fn edit_canvas_stop_color(app: &mut PhotocraftApp, layer: LayerId, i: usize) {
+    open_stop_picker(app, layer, i, tl!("Color Picker"), Some(cmds::Gesture::ChangeStopColor));
+}
+
+fn stop_color_picker_title() -> String {
+    crate::color_picker_ui::title_for(tl!("Stop Color"))
+}
+
+/// The Color Picker on colour stop `i`, titled `title`. OK runs `gradient.fill.stop` naming `gesture`, the canvas's.
+fn open_stop_picker(app: &mut PhotocraftApp, layer: LayerId, i: usize, title: &str, gesture: Option<cmds::Gesture>) {
     let Some(st) = app.session.active() else { return };
     // Photoshop's own stops when the fill keeps them (#13557).
     let Some(Fill::Gradient { stops, .. }) = st.doc.layer(layer).and_then(fill_of).map(cmds::source_view) else { return };
     let mut sorted = stops.clone();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
     let Some((_, c)) = sorted.get(i) else { return };
-    crate::color_picker_ui::open_for_command(
-        app,
-        "Color Picker (Stop Color)",
-        c.to_rgb(),
-        cmds::STOP,
-        json!({"layer": layer.0, "action": "color", "index": i}),
-    );
+    let mut params = json!({"layer": layer.0, "action": "color", "index": i});
+    if let Some(gesture) = gesture {
+        params["gesture"] = json!(gesture.param());
+    }
+    crate::color_picker_ui::open_for_command(app, title, c.to_rgb(), cmds::STOP, params);
 }
 
 fn preview_key(revision: u64, what: &str) -> u64 {
@@ -210,9 +230,10 @@ pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, 
     if cmd == cmds::CREATE {
         let mut l = cmds::new_layer(&app.session, &doc, &p).ok()?;
         l.id = PREVIEW_LAYER;
-        // Where the committed layer will go, so the preview doesn't jump on release.
-        let active = app.session.active().and_then(|s| s.active_layer);
-        photocraft_engine::layer_place::insert_new(&mut shown, active, l, photocraft_engine::layer_place::Place::AutoEditable);
+        // Where the committed layer will go (above the topmost of several selected layers,
+        // #17516), so the preview doesn't jump on release.
+        let anchor = app.session.active().and_then(|st| cmds::create_anchor(st).or(st.active_layer));
+        photocraft_engine::layer_place::insert_new(&mut shown, anchor, l, photocraft_engine::layer_place::Place::AutoEditable);
     } else {
         let l = doc.layer(layer)?;
         let f = edited_fill(app, l, doc.bounds(), cmd, &p)?;
