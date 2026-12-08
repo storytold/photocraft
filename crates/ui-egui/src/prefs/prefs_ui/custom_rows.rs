@@ -733,8 +733,6 @@ const CURSOR_COLOR: &str = "cursors.brushPreviewColor";
 const CURSOR_LEASH: &str = "cursors.showBrushLeashWhileSmoothing";
 const CURSOR_LEASH_COLOR: &str = "cursors.brushLeashColor";
 
-/// Draws only settings already implemented by the engine. Disabled/forced checks are presentation,
-/// never writes to the stored crosshair preference when Standard or Precise is selected.
 /// The labels and help text [`cursors_rows`] draws. Cursors is a custom page, so the framework builds no rows for it
 /// and Search finds it only through these words (and its title). Keep them in step with the rows; they are looked up
 /// by their English text, as `tl!` does, so a translated query finds the page too.
@@ -774,6 +772,8 @@ pub(super) const CURSORS_SEARCH_WORDS: &[Word] = &[
     Word::plain("The color of the preview shown while you edit a brush."),
 ];
 
+/// Draws only settings already implemented by the engine. Disabled/forced checks are presentation,
+/// never writes to the stored crosshair preference when Standard or Precise is selected.
 fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
     Row::new().show(ui, |ui, _| {
         GroupBox::new(tl!("Painting Cursors"), None).fill(false).show(ui, |ui, _| {
