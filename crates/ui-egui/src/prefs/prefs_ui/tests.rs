@@ -9,6 +9,7 @@ use craft::settings::{Location, OpenOptions, Settings, SettingsFiles, SettingsSt
 use craft::theme::ThemeId;
 use craft::ui::patterns::preferences::{PrefValue, SettingsDraft};
 use egui::{Color32, vec2};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use photocraft_engine::prefs::SavedPrefsExt;
 use photocraft_engine::prefs::{self, AppearanceMode};
 use photocraft_engine::preset_store::PresetStoreExt;
@@ -2136,4 +2137,13 @@ fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
     let line = rect("History states").height();
     let label = rect("Memory Usage Percent");
     assert!(label.height() < line * 1.5, "Memory Usage Percent stays on one line: {label:?}, a line is {line}");
+}
+
+/// #21967: Preferences › General shows the Color picker choice only on Windows, where the system Color Picker is.
+#[test]
+fn the_color_picker_choice_shows_only_on_windows() {
+    let files = Arc::new(MemoryFiles::default());
+    let h = prefs_harness(&files, "general", vec2(1280.0, 800.0), |_| {});
+    let shown = h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.accesskit_node().label().as_deref() == Some("Color picker"));
+    assert_eq!(shown, cfg!(target_os = "windows"), "the Color picker row shows on Windows only");
 }
