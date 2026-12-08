@@ -325,6 +325,14 @@ pub(crate) fn path_tool(tool: Tool, mods: Mods) -> Option<PathTool> {
 /// component it belongs to (#13284), so the component's anchors are not Direct Selection's.
 pub(crate) fn selection(app: &PhotocraftApp, bezier: BezierTool) -> PathSelection {
     let ds = &app.ui.direct_selection;
+    // Delete Anchor Point's first Esc hides the targeted path's handles while keeping its outline.
+    if bezier == BezierTool::DeleteAnchor
+        && let Some(index) = ds.escape_hidden
+        && let Some(path) = app.session.active().and_then(|st| st.doc.paths.get(index))
+        && app.ui.selected_path.as_deref() == Some(path.name.as_str())
+    {
+        return PathSelection::new(Some(PathRef::Saved(index).key()), Vec::new(), None).shown(Some(Vec::new()));
+    }
     if !still_valid(app, ds) {
         return PathSelection::new(None, Vec::new(), None);
     }
