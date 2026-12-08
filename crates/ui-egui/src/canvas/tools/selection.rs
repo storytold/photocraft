@@ -512,7 +512,13 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
             // PLAN: assumed `magnetic_lasso_ui::prepare(app: &mut PhotocraftApp, tool: &mut MagneticLassoTool<PcEdges>)` (tools-w64).
             magnetic_lasso_ui::prepare(app, &mut state.magnetic);
         }
-        (PcSelection::of(app), tool, crate::tool_feedback::selection_op(tool, app.ui.selection_mode, Mods::NONE, true), constraint(app), app.current_zoom())
+        (
+            PcSelection::of(app),
+            tool,
+            crate::tool_feedback::selection_op(tool, app.ui.tool_options.selection_mode(tool), Mods::NONE, true),
+            constraint(app),
+            app.current_zoom(),
+        )
     });
     if zoom == 1.0
         && matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
@@ -741,7 +747,7 @@ fn run(app: &mut PhotocraftApp, command: &str, params: Value) -> bool {
     }
 }
 
-fn deselect(app: &mut PhotocraftApp) {
+pub(crate) fn deselect(app: &mut PhotocraftApp) {
     if app.session.is_enabled("select.deselect") {
         run(app, "select.deselect", json!({}));
     }
@@ -776,7 +782,19 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 Tool::SingleColumnMarquee => (params["line"], params["antiAlias"]) = (json!("column"), json!(false)),
                 _ => {}
             }
+            // A Rectangular Marquee intersect drag that leaves nothing of a selection warns (#18125); with no
+            // selection to intersect (not measured) it stays quiet, as before.
+            let rect_intersect =
+                tool == Tool::RectMarquee && op == SelectionOperation::Intersect && app.session.active().is_some_and(|state| state.doc.selection.is_some());
             match app.run("select.rect", params) {
+                Ok(reply) if ellipse && reply.get("noPixels").and_then(Value::as_bool) == Some(true) => {
+                    // Only a completed tool gesture warns. The engine keeps its one History state;
+                    // scripted select.rect and the other selection tools remain non-modal.
+                    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "ellipseMarquee.noPixelsSelected");
+                }
+                Ok(reply) if rect_intersect && reply.get("noPixels").and_then(Value::as_bool) == Some(true) => {
+                    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), RECT_MARQUEE_NO_PIXELS_PREF);
+                }
                 Ok(reply) if ellipse && reply.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true) => {
                     // The engine checks the final combined mask once; the warning keeps both
                     // that selection and its already committed History state.
@@ -790,6 +808,13 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             }
         }
         SelectionShape::Polygon(points) => {
+            // Enter or a double-click on two Polygonal Lasso points closes a line that selects nothing (#18113): New
+            // records the step with no selection and warns, Add records it and keeps the selection, as the reference
+            // does. Subtract and Intersect (not measured) commit nothing, as before.
+            let line = tool == Tool::PolygonLasso && points.len() == 2;
+            if line && !matches!(op, SelectionOperation::New | SelectionOperation::Add) {
+                return;
+            }
             let points: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
             // The Patch and Content-Aware Move tools have no Feather in their options bar.
             let feather = if matches!(tool, Tool::Patch | Tool::ContentAwareMove) { 0.0 } else { feather };
@@ -805,7 +830,9 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             if let Some(name) = tool_step {
                 params["historyName"] = json!(name);
             }
-            run(app, "select.lasso", params);
+            if run(app, "select.lasso", params) && line && op == SelectionOperation::New {
+                let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), POLYGON_LASSO_NO_PIXELS_PREF);
+            }
         }
         // `SelectionShape` is `#[non_exhaustive]`: a shape the app has no engine command for commits nothing.
         _ => {}
@@ -815,6 +842,32 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
 #[cfg(test)]
 #[path = "../../marquee_half_selected_warning_tests.rs"]
 mod marquee_half_selected_warning_tests;
+
+#[cfg(test)]
+#[path = "../../marquee_no_pixels_warning_tests.rs"]
+mod marquee_no_pixels_warning_tests;
+
+#[cfg(test)]
+#[path = "../../marquee_intersect_empty_alert_tests.rs"]
+mod marquee_intersect_empty_alert_tests;
+
+/// The "Don't show again" key of the Rectangular Marquee's "No pixels are selected." alert (#18125).
+pub(crate) const RECT_MARQUEE_NO_PIXELS_PREF: &str = "rectMarquee.noPixelsSelected";
+
+/// The "Don't show again" key of the Polygonal Lasso's "No pixels are selected." alert (#18113).
+pub(crate) const POLYGON_LASSO_NO_PIXELS_PREF: &str = "polygonLasso.noPixelsSelected";
+
+#[cfg(test)]
+#[path = "../../polygon_lasso_two_point_close_tests.rs"]
+mod polygon_lasso_two_point_close_tests;
+
+#[cfg(test)]
+#[path = "../../polygon_lasso_click_inside_selection_tests.rs"]
+mod polygon_lasso_click_inside_selection_tests;
+
+#[cfg(test)]
+#[path = "lasso_backspace_drag_tests.rs"]
+mod lasso_backspace_drag_tests;
 
 /// Turns what the selection tools reported during the run into engine commands, in order. Each tool's events are
 /// taken once, so a second pass in the same frame finds nothing left to run.
@@ -862,13 +915,33 @@ fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
         return;
     }
     let o = app.ui.tool_options.clone();
-    let mode = crate::tool_feedback::mode_name(click.operation);
-    run(
-        app,
-        "select.magicWand",
-        json!({"x": x, "y": y, "tolerance": o.tolerance, "contiguous": o.contiguous, "antiAlias": o.anti_alias, "sampleAllLayers": o.sample_all.magic_wand, "sampleSize": o.magic_wand_sample_size, "mode": mode}),
-    );
+    // With nothing selected, a Subtract or Intersect click makes a new selection, as the reference's does (measured).
+    let selected = app.session.active().and_then(|st| st.doc.selection.as_ref()).is_some_and(|s| !s.content_bounds().is_empty());
+    let operation = match click.operation {
+        SelectionOperation::Subtract | SelectionOperation::Intersect if !selected => SelectionOperation::New,
+        op => op,
+    };
+    let mode = crate::tool_feedback::mode_name(operation);
+    let params = json!({"x": x, "y": y, "tolerance": o.tolerance, "contiguous": o.contiguous, "antiAlias": o.anti_alias, "sampleAllLayers": o.sample_all.magic_wand, "sampleSize": o.magic_wand_sample_size, "mode": mode});
+    match app.run("select.magicWand", params) {
+        // A click that leaves nothing selected says so, as the reference does (#11781); the command itself only reports it.
+        Ok(r) if r["selected"] == json!(false) => {
+            let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), WAND_NO_PIXELS_PREF);
+        }
+        Ok(_) => {}
+        Err(e) if e == photocraft_engine::selection_cmds::WAND_GROUP_TARGET_ERROR => {
+            // The reference answers a group target with Sample All Layers off with an alert and an OK
+            // button, not the status line (#11784). The engine ran nothing, so the selection and the
+            // History are already as they were.
+            let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::selection_cmds::WAND_GROUP_TARGET_ERROR));
+        }
+        // Every other answer, and every other tool's error, stays on the status line (`run`).
+        Err(e) => crate::dialogs::alerts::report_error(app, e),
+    }
 }
+
+/// The "Don't show again" key of the Magic Wand's "No pixels are selected." alert.
+pub(crate) const WAND_NO_PIXELS_PREF: &str = "magicWand.noPixelsSelected";
 
 fn drag_event(app: &mut PhotocraftApp, prompted: &mut bool, edit: EditEvent<SelectionDrag>) {
     match edit {
@@ -973,6 +1046,10 @@ mod single_line_marquee_intersect_empty_tests;
 #[cfg(test)]
 #[path = "selection_duplicate_history_tests.rs"]
 mod selection_duplicate_history_tests;
+
+#[cfg(test)]
+#[path = "selection_precise_intersect_badge_tests.rs"]
+mod selection_precise_intersect_badge_tests;
 
 #[cfg(test)]
 #[path = "../magic_wand_cursor_tests.rs"]
@@ -1196,7 +1273,7 @@ mod tests {
         for row in rows() {
             let mut app = app();
             app.ui.tool = row.tool;
-            app.ui.selection_mode = row.bar;
+            app.ui.set_selection_mode(row.bar);
             if let Some([x, y, width, height]) = row.existing {
                 app.run("select.rect", json!({"x": x, "y": y, "width": width, "height": height})).unwrap();
             }
@@ -1222,7 +1299,7 @@ mod tests {
     fn a_wand_click_off_the_document_keeps_the_selection_in_add_mode() {
         let mut app = app();
         app.ui.tool = Tool::MagicWand;
-        app.ui.selection_mode = 1;
+        app.ui.set_selection_mode(1);
         app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
         tool_event(&mut app, ToolEvent::Down { x: -30.0, y: -30.0, pressure: 1.0 }, Modifiers::NONE);
         tool_event(&mut app, ToolEvent::Up { x: -30.0, y: -30.0 }, Modifiers::NONE);
@@ -1233,6 +1310,9 @@ mod tests {
 #[cfg(test)]
 #[path = "../marquee_type_layer_ctrl_cursor_tests.rs"]
 mod marquee_type_layer_ctrl_cursor_tests;
+#[cfg(test)]
+#[path = "wand_group_dialog_tests.rs"]
+mod wand_group_dialog_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rectangle_runtime_tests {

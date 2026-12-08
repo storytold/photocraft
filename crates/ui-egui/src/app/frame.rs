@@ -95,7 +95,7 @@ impl PhotocraftApp {
         // So does selecting another layer or document by any route (#6483).
         type_tool::end_if_left(self);
         transform_tool::end_if_left(self);
-        prefs_ui::tick(self, ctx, std::time::Instant::now());
+        prefs_ui::tick(self, ctx, web_time::Instant::now());
         updates_ui::tick(self);
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::tick(self, ctx);
@@ -247,6 +247,7 @@ impl PhotocraftApp {
             .screen_mode(Bind::bound(&mut mode))
             .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
             .options_bar(options_bar && !home, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
+            .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
             .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.

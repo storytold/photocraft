@@ -176,10 +176,7 @@ impl Smoother {
         };
         let amount = f64::from(self.cfg.amount.clamp(0.0, 1.0));
         if self.cfg.pulled_string {
-            let mut len = amount * MAX_STRING_PX;
-            if self.cfg.adjust_for_zoom {
-                len /= self.zoom;
-            }
+            let len = self.string_length();
             let (dx, dy) = (p.x - pos.x, p.y - pos.y);
             let d = (dx * dx + dy * dy).sqrt();
             if d > len {
@@ -283,6 +280,21 @@ impl Smoother {
     pub fn string(&self) -> Option<([f64; 2], [f64; 2])> {
         let (pos, last) = (self.pos?, self.last_input?);
         (self.active() && (pos.x != last.x || pos.y != last.y)).then_some(([pos.x, pos.y], [last.x, last.y]))
+    }
+
+    /// The length of Pulled String Mode's string, in document units: `amount × MAX_STRING_PX` screen pixels, over
+    /// the view zoom with Adjust for Zoom.
+    fn string_length(&self) -> f64 {
+        let len = f64::from(self.cfg.amount.clamp(0.0, 1.0)) * MAX_STRING_PX;
+        if self.cfg.adjust_for_zoom { len / self.zoom } else { len }
+    }
+
+    /// Pulled String Mode's string while the stroke runs: the brush end and the string length, in document units.
+    /// The canvas rings the brush end with it from the press on, as the reference application does (#21276). `None`
+    /// without Pulled String Mode, with smoothing off, or before the first point.
+    pub fn pulled_string(&self) -> Option<([f64; 2], f64)> {
+        let pos = self.pos.filter(|_| self.active() && self.cfg.pulled_string)?;
+        Some(([pos.x, pos.y], self.string_length()))
     }
 
     /// End of stroke: with Catch-Up On Stroke End the brush finishes at the last pointer position
@@ -1069,6 +1081,11 @@ impl DabGenerator {
     /// See [`Smoother::string`].
     pub fn smoothing_string(&self) -> Option<([f64; 2], [f64; 2])> {
         self.smoother.string()
+    }
+
+    /// See [`Smoother::pulled_string`].
+    pub fn pulled_string(&self) -> Option<([f64; 2], f64)> {
+        self.smoother.pulled_string()
     }
 
     pub fn new(brush: &BrushSettings, zoom: f32) -> Self {
