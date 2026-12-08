@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft::host::{Picked, ScriptedFiles};
+use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::json;
 
 use super::*;
@@ -128,4 +129,67 @@ fn a_document_whose_file_a_later_save_took_is_reported_unsaved() {
         let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines == [name.clone()]);
         assert!(reported, "first saved: {first_dirty}: the first document, now without its file, is named: {:?}", h.state().ui.notices);
     }
+}
+
+/// A download counts as saved only while its document holds what was downloaded: one edited while
+/// the run waits on the next document's Save dialog is reported unsaved.
+#[test]
+fn on_the_web_a_download_edited_later_in_the_run_is_reported() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(None, true), (None, true)], &written);
+    h.state_mut().services.write_unconfirmed = true;
+    let first = h.state().session.documents()[0].doc.id;
+    save_all(&mut h);
+    files.answer(Picked::Paths(vec!["/pics/first.psd".into()]));
+    h.run_steps(6);
+    assert!(h.state().file_dialog_open(), "the second document asks next");
+    h.state_mut().with_document(first, |app| app.run("layer.new.layer", json!({}))).unwrap();
+    files.answer(Picked::Paths(vec!["/pics/second.psd".into()]));
+    h.run_steps(6);
+    assert_eq!(*written.borrow(), ["/pics/first.psd", "/pics/second.psd"]);
+    assert!(h.state().save_all.is_none());
+    assert!(h.state().ui.status_error, "{}", h.state().ui.status);
+    let name = h.state().session.documents().iter().find(|d| d.doc.id == first).map(|d| d.doc.name.clone()).expect("still open");
+    let lines: Vec<String> = h.state().ui.notices.iter().filter(|n| n.tone == Tone::Bad).flat_map(|n| n.lines.clone()).collect();
+    assert_eq!(lines, [name], "the first document, edited after its download, is named");
+}
+
+/// The report is of the documents still open: one closed while the run waits is not named, even
+/// though its own save was cancelled.
+#[test]
+fn a_document_closed_during_the_run_is_not_reported() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(None, true), (None, true)], &written);
+    save_all(&mut h);
+    files.answer(Picked::Cancelled);
+    h.run_steps(6);
+    assert!(h.state().file_dialog_open(), "the second document asks next");
+    h.state_mut().session.close(0).expect("the first document is open");
+    h.state_mut().sync_views();
+    files.answer(Picked::Paths(vec!["/pics/second.psd".into()]));
+    h.run_steps(6);
+    assert_eq!(*written.borrow(), ["/pics/second.psd"]);
+    assert!(h.state().save_all.is_none());
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    assert!(!h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad), "{:?}", h.state().ui.notices);
+}
+
+/// Save All is not recorded, since its saves would play back on one document: while an action is
+/// recorded, the documents are still saved, the saves stay out of the action, and a notice says so.
+#[test]
+fn recording_an_action_leaves_save_all_out_and_says_so() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files, &[(Some("/pics/a.psd"), true), (Some("/pics/b.psd"), true)], &written);
+    h.state_mut().run("actions.record", json!({"name": "Saves"})).unwrap();
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    save_all(&mut h);
+    h.run_steps(6);
+    h.state_mut().run("actions.stop", json!({})).unwrap();
+    assert_eq!(*written.borrow(), ["/pics/a.psd", "/pics/b.psd"], "both documents are saved");
+    let action = h.state().session.actions().list.actions().iter().find(|a| a.name == "Saves").expect("recorded");
+    let steps: Vec<&str> = action.steps.iter().map(|s| s.command.as_str()).collect();
+    assert!(steps.contains(&"layer.new.layer"), "the step before Save All is recorded: {steps:?}");
+    assert!(!steps.iter().any(|id| is_save(id)), "no save is recorded: {steps:?}");
+    let told = h.state().ui.notices.iter().any(|n| n.tone == Tone::Neutral && n.title == tl!("Save All is not recorded"));
+    assert!(told, "{:?}", h.state().ui.notices);
 }

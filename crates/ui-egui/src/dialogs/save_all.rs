@@ -6,6 +6,10 @@
 //! immediate-mode, so the run is parked in [`Run`] and [`take`] starts the next save only once the
 //! last one has finished. A cancelled or failed save leaves that document unsaved and the run goes
 //! on with the rest; the report names every document still unsaved.
+//!
+//! Save All is not recorded into an action: each save would record as File › Save without the tab
+//! switch before it, so playback would save one document again and again. While an action is
+//! recorded, the run takes its saves back out of the journal and says so when it starts.
 
 use photocraft_doc::DocId;
 use serde_json::{Value, json};
@@ -26,9 +30,9 @@ pub struct Run {
     active: Option<DocId>,
     /// The journal's length when the current save started: a save that wrote journals a step.
     journal: usize,
-    /// The documents saved so far, and whether the platform could not confirm the write (a web
-    /// download, which leaves the document marked unsaved).
-    saved: Vec<(DocId, bool)>,
+    /// The documents saved so far, each with the revision written where the platform could not
+    /// confirm the write (a web download, which leaves the document marked unsaved).
+    saved: Vec<(DocId, Option<u64>)>,
     /// The documents left unsaved, each with its line in the report: its name, and why when its
     /// save failed.
     unsaved: Vec<(DocId, String)>,
@@ -55,6 +59,10 @@ pub(crate) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Valu
     let count = queue.len();
     if count > 0 {
         let active = app.session.active().map(|d| d.doc.id);
+        if app.session.recording.target.is_some() {
+            let line = tl!("Its saves are left out of the action being recorded. Record File › Save on each document instead.").to_string();
+            crate::notices::post(app, tl!("Save All is not recorded"), vec![line], Tone::Neutral, None);
+        }
         app.save_all = Some(Run { queue, current: None, active, journal: 0, saved: Vec::new(), unsaved: Vec::new() });
         take(app, ctx);
     }
@@ -95,18 +103,39 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// journaled a written step, so a cancelled dialog or format prompt doesn't count. A document
 /// closed meanwhile counts as neither.
 fn judge(app: &mut PhotocraftApp, doc: DocId) {
+    let Some(from) = app.save_all.as_ref().map(|run| run.journal) else { return };
+    let wrote = app.session.journal.get(from..).is_some_and(|steps| steps.iter().any(|(id, _)| is_save(id)));
+    unrecord(app, from);
     let Some(i) = index_of(app, doc) else { return };
-    let name = app.session.documents()[i].doc.name.clone();
-    let clean = !app.session.documents()[i].is_dirty();
-    let journal = &app.session.journal;
+    let st = &app.session.documents()[i];
+    let (name, clean, revision) = (st.doc.name.clone(), !st.is_dirty(), st.revision);
     let unconfirmed = app.services.write_unconfirmed;
     let Some(run) = app.save_all.as_mut() else { return };
-    let wrote = journal.get(run.journal..).is_some_and(|steps| steps.iter().any(|(id, _)| matches!(id.as_str(), "file.save" | "file.saveAs")));
-    if clean || (unconfirmed && wrote) {
-        run.saved.push((doc, !clean));
+    if clean {
+        run.saved.push((doc, None));
+    } else if unconfirmed && wrote {
+        run.saved.push((doc, Some(revision)));
     } else {
         run.unsaved.push((doc, name));
     }
+}
+
+fn is_save(id: &str) -> bool {
+    matches!(id, "file.save" | "file.saveAs")
+}
+
+/// While an action is recorded, takes the saves journaled from `from` on back out of the journal,
+/// so they aren't recorded (see the module doc). Steps journaled before the recording started
+/// are not its own and stay.
+fn unrecord(app: &mut PhotocraftApp, from: usize) {
+    let Some((start, _)) = app.session.recording.target else { return };
+    let from = from.max(start);
+    let mut at = 0;
+    app.session.journal.retain(|(id, _)| {
+        let keep = at < from || !is_save(id);
+        at += 1;
+        keep
+    });
 }
 
 /// Starts File › Save on `doc`, unless it was closed or saved since the run started.
@@ -128,19 +157,24 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
 }
 
 /// Ends the run: shows the tab that was active before it, and says what was saved and what not.
-/// The report is of the documents as they are now: any that has unsaved changes again is named,
-/// whether a later save took its file (#6597, also from a document that had nothing to save) or
-/// it was edited meanwhile. A download the platform couldn't confirm still counts as saved.
+/// The report is of the documents open now: any that has unsaved changes again is named, whether
+/// a later save took its file (#6597, also from a document that had nothing to save) or it was
+/// edited meanwhile, and a closed one is left out. A download the platform couldn't confirm
+/// counts as saved while its document holds the revision it wrote.
 fn finish(app: &mut PhotocraftApp) {
     let Some(mut run) = app.save_all.take() else { return };
     if let Some(i) = run.active.and_then(|doc| index_of(app, doc)) {
         app.session.set_active(i);
     }
-    let dirty = |app: &PhotocraftApp, doc: DocId| index_of(app, doc).is_some_and(|i| app.session.documents()[i].is_dirty());
-    let saved = run.saved.iter().filter(|&&(doc, unconfirmed)| unconfirmed || !dirty(app, doc)).count();
+    // A document closed since its save was written, so it counts.
+    let kept = |app: &PhotocraftApp, (doc, revision): (DocId, Option<u64>)| {
+        index_of(app, doc).map(|i| &app.session.documents()[i]).is_none_or(|st| revision.map_or(!st.is_dirty(), |r| st.revision == r))
+    };
+    let saved = run.saved.iter().filter(|&&saved| kept(app, saved)).count();
+    run.unsaved.retain(|&(doc, _)| index_of(app, doc).is_some());
     for st in app.session.documents() {
         let id = st.doc.id;
-        let downloaded = run.saved.contains(&(id, true));
+        let downloaded = run.saved.contains(&(id, Some(st.revision)));
         if st.is_dirty() && !downloaded && !run.unsaved.iter().any(|(doc, _)| *doc == id) {
             run.unsaved.push((id, st.doc.name.clone()));
         }
