@@ -122,11 +122,11 @@ fn bench() -> Harness<'static, Box<PhotocraftApp>> {
     canvas_harness(fixture(ColorMode::Rgb, SampleType::U8, ChannelTarget::Composite))
 }
 
-/// The next case of a test on the bench `h`: the active document of `from` (a fixture's session) opens as a new
+/// Load the next case into `h`: the active document of `from` (a fixture's session) opens as a new
 /// document in place of what `h` shows, with its active layer and channel target, and `filter_mask` is the Layers
 /// panel's filter mask target. What an earlier case left goes first: the open documents, the actions, the Layers
 /// panel's mask targets and the tone dialogs' last-used settings.
-fn next_case(h: &mut Harness<'static, Box<PhotocraftApp>>, from: &Session, filter_mask: Option<u64>) {
+fn load_case(h: &mut Harness<'static, Box<PhotocraftApp>>, from: &Session, filter_mask: Option<u64>) {
     for kind in ["levels", "curves"] {
         set_saved_value(&h.ctx, &adjust_dialog::last_key(kind), None::<Value>);
     }
@@ -145,6 +145,11 @@ fn next_case(h: &mut Harness<'static, Box<PhotocraftApp>>, from: &Session, filte
     app.ui.vector_mask_target = false;
     app.ui.filter_mask_target = filter_mask;
     app.sync_views();
+}
+
+/// Load a fresh case for a canvas picker and expose its image beside the dialog.
+fn next_case(h: &mut Harness<'static, Box<PhotocraftApp>>, from: &Session, filter_mask: Option<u64>) {
+    load_case(h, from, filter_mask);
     h.run_steps(3);
     show_left_of_dialog(h);
 }
@@ -321,10 +326,12 @@ fn remembered(h: &Harness<'static, Box<PhotocraftApp>>, command: &str) -> Value 
 /// Real Levels gamma edits affect the named scalar target and agree with preview, commit and undo.
 #[test]
 fn levels_gray_target_controls_change_the_target_in_every_mode_and_depth() {
+    let mut h = harness(app_of(Session::new()));
     for mode in GRAY_TARGET_MODES {
         for depth in DEPTHS {
             for target in TARGETS {
-                let mut h = open(fixture(mode, depth, target), "levels");
+                load_case(&mut h, &fixture_session(mode, depth, target), None);
+                open_here(&mut h, "levels");
                 let name = match target {
                     ChannelTarget::Alpha(_) => "Saved sky",
                     ChannelTarget::LayerMask => "Named layer Mask",
