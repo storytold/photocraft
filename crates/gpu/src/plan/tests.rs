@@ -573,20 +573,6 @@ fn row_keys_cover_exactly_what_the_rows_are_built_from() {
     // Levels and Curves don't share keys with each other, and adjustments without rows have none.
     assert_ne!(key(&Adjustment::identity_levels(), SampleType::U8), key(&Adjustment::identity_curves(), SampleType::U8));
     assert_eq!(lower::row_key(&Adjustment::Vibrance { vibrance: 10.0, saturation: 0.0, temperature: 0.0, tint: 0.0 }, SampleType::U8), None);
-    // #18836: only a non-zero Temperature / Tint builds rows, and each setting its own.
-    assert_eq!(
-        lower::row_key(&Adjustment::Vibrance { vibrance: 10.0, saturation: 0.0, temperature: 50.0, tint: 0.0 }, SampleType::U8),
-        lower::row_key(&Adjustment::Vibrance { vibrance: 10.0, saturation: 0.0, temperature: 50.0, tint: 0.0 }, SampleType::U8)
-    );
-    assert_ne!(
-        lower::row_key(&Adjustment::Vibrance { vibrance: 10.0, saturation: 0.0, temperature: 50.0, tint: 0.0 }, SampleType::U8),
-        lower::row_key(&Adjustment::Vibrance { vibrance: 10.0, saturation: 0.0, temperature: 100.0, tint: 0.0 }, SampleType::U8)
-    );
-    assert_ne!(
-        lower::row_key(&Adjustment::Vibrance { vibrance: 10.0, saturation: 0.0, temperature: 0.0, tint: 50.0 }, SampleType::U8),
-        lower::row_key(&Adjustment::Vibrance { vibrance: 10.0, saturation: 0.0, temperature: 0.0, tint: -50.0 }, SampleType::U8)
-    );
-    assert_ne!(lower::row_key(&Adjustment::Vibrance { vibrance: 10.0, saturation: 0.0, temperature: 50.0, tint: 0.0 }, SampleType::U8), None);
 }
 
 #[test]

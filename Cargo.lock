@@ -6742,6 +6742,7 @@ version = "0.24.3"
 dependencies = [
  "craft-cms",
  "criterion",
+ "flate2",
  "photocraft-color",
  "photocraft-doc",
  "photocraft-geom",

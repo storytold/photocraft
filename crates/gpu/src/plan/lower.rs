@@ -132,10 +132,6 @@ pub(super) fn row_key(adj: &Adjustment, depth: photocraft_color::SampleType) -> 
                 tone.map(f32::to_bits).hash(&mut h);
             }
         }
-        // adjust::TempTint::rows, only while the #18836 sliders are non-zero.
-        Adjustment::Vibrance { temperature, tint, .. } if *temperature != 0.0 || *tint != 0.0 => {
-            (4u8, temperature.to_bits(), tint.to_bits()).hash(&mut h);
-        }
         _ => return None,
     }
     Some(h.finish())
@@ -263,17 +259,17 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             let b = adjust::VIBRANCE_BOOST;
             p[1] = [b[0], b[1], b[2], b[3]];
             p[2] = [b[4], b[5], b[6], 0.0];
-            // Temperature and Tint (#18836), measured on 8-bit documents only: p3 carries the
-            // sliders and the LUT rows the blended curves and mixes (rows 0–7).
-            let u = temperature / 100.0;
-            let w = tint / 100.0;
-            let tt = adjust::TempTint::new(u, w);
-            if tt.active && depth == photocraft_color::SampleType::U8 {
-                p[3] = [u, w, 0.0, 0.0];
-                (9, p, Some(cached_rows(adj, depth, move || tt.rows(4096))))
+            // Temperature and Tint (#18836): compose::adjust::temperature_tint's table in the LUT
+            // rows (already kept in compose::lut_rows), flagged by p3.x.
+            let tt = if adjust::temperature_tint::applies(*temperature, *tint, Some(depth), mode) {
+                adjust::temperature_tint::rows(*temperature, *tint)
             } else {
-                (9, p, None)
+                None
+            };
+            if tt.is_some() {
+                p[3][0] = 1.0;
             }
+            (9, p, tt)
         }
         Adjustment::ChannelMixer { matrix, monochrome, .. } => {
             // compose::adjust: 32-bit documents cut each percentage to 1/1024, count 255/512 of

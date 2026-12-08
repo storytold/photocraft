@@ -1,6 +1,6 @@
 //! #18836: Temperature and Tint on the Vibrance ("Color and vibrance") adjustment.
 //!
-//! Pins the measured pixel table from the issue (reference app 25.4, 8-bit sRGB document,
+//! Pins the measured pixel table from the issue (reference application, 8-bit sRGB document,
 //! Vibrance and Saturation at 0): grey row, colour row and the extra samples at
 //! Temperature and Tint +-50 and +-100, within 3 levels at every sample. The neutral
 //! sliders must reproduce today's Vibrance output bit for bit.
@@ -276,4 +276,17 @@ fn neutral_temperature_and_tint_reproduce_todays_vibrance() {
         },
         "vibrance then saturation unchanged"
     );
+}
+
+/// A slider between two measured values (Temperature 45, between the measured 40 and 50) lands
+/// between their outputs: the response blends, it doesn't snap to either.
+#[test]
+fn a_slider_between_measured_values_lands_between_them() {
+    for c in COLOURS.iter().chain(OTHERS.iter()) {
+        let (lo, mid, hi) = (vibrance_255(*c, 0.0, 0.0, 40.0, 0.0), vibrance_255(*c, 0.0, 0.0, 45.0, 0.0), vibrance_255(*c, 0.0, 0.0, 50.0, 0.0));
+        for (k, ((l, m), h)) in lo.iter().zip(mid).zip(hi).enumerate() {
+            assert!(m >= l.min(h) - 0.5 && m <= l.max(h) + 0.5, "{c:?} channel {k}: 45 gives {mid:?}, 40 {lo:?}, 50 {hi:?}");
+        }
+        assert!(lo != hi, "{c:?}: 40 and 50 differ");
+    }
 }
