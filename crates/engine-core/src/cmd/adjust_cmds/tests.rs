@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "../../adjust_grain_seed_tests.rs"]
+mod grain_seed_tests;
+
 const DEPTHS: [u64; 3] = [8, 16, 32];
 const MODES: [&str; 4] = ["rgb", "gray", "cmyk", "lab"];
 

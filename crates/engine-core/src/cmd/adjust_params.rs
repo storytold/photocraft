@@ -35,6 +35,12 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &
     let default_name = adj.label().to_string();
     let id = s.edit(&label, |doc, active| {
         let mut l = Layer::new(name.clone().unwrap_or_else(|| doc.next_layer_name(&default_name)), LayerContent::Adjustment(adj));
+        // The menu omits Amount. A script can set it and let the new layer choose a seed.
+        if p.get("amount").is_some_and(|amount| !amount.is_null())
+            && let LayerContent::Adjustment(adjustment) = &mut l.content
+        {
+            crate::adjust_params::assign_grain_seed(adjustment, l.id);
+        }
         l.opacity = opacity;
         l.blend = mode;
         mask_new_layer(doc, &mut l, p, cmd, true)?;
