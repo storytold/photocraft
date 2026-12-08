@@ -293,9 +293,10 @@ fn feather_fallback(reader: Reader, other: char, start: f64) -> impl Fn(&str) ->
 /// What Feather reads when `reader` refuses text holding `other`, the other decimal mark, as the reference application
 /// does (#19768): marks that each sit after a digit and before exactly three digits group thousands (`1,000` in a dot
 /// region, `1.000` in a comma region); any other use makes the entry 0 (`2,5` in a dot region, `2.5` in a comma
-/// region). A lone zero does not group: `0,125` in a dot region is 0.125, and `0.125` in a comma region is 0. Text
-/// that does not read as a number either way stays refused. Spaces don't count, as the reader drops them (`1, 000`
-/// groups), and an operator acts on `start`, the value the edit started from (`*1,000`; `*2,5` is 0 too).
+/// region). A lone zero before the number's only mark does not group: `0,125` in a dot region is 0.125, and `0.125` in a
+/// comma region is 0, but `0.125,5` there is 125.5, as the reader reads it. Text that does not read as a number either
+/// way stays refused. Spaces don't count, as the reader drops them (`1, 000` groups), and an operator acts on `start`,
+/// the value the edit started from (`*1,000`; `*2,5` is 0 too).
 fn other_mark_entry(reader: Reader, other: char, start: Option<f64>) -> impl Fn(&str) -> Option<f64> + Send + Sync + 'static {
     let grouped = reader.clone().group(other);
     move |text| {
@@ -310,13 +311,16 @@ fn other_mark_entry(reader: Reader, other: char, start: Option<f64>) -> impl Fn(
             let digits = chars.iter().skip(at.saturating_add(1)).take_while(|c| digit(c)).count();
             after_digit && digits == 3
         });
-        // The reader reads a lone zero before a period or comma as a decimal (`0.125` is 0.125). In a comma region main
-        // read a number written with a period as 0, so a lone zero there keeps that reading (not measured).
+        // The reader reads a lone zero before a period or comma as a decimal (`0.125` is 0.125) when that mark is the
+        // number's only one: the digits after it end the number (`0.125,5` and `0.125.000` group). In a comma region
+        // main read a number written with a period as 0, so such a lone zero there keeps that reading (not measured).
         let digit = |c: &char| craft_i18n::decimal_digit(*c).is_some();
         let first = chars.iter().position(|c| *c == other).unwrap_or(0);
         let lead = chars.get(..first).unwrap_or_default();
         let run: Vec<&char> = lead.iter().rev().take_while(|c| digit(c)).collect();
-        let lone_zero = run.len() == 1 && run.first().and_then(|c| craft_i18n::decimal_digit(**c)).is_some_and(|d| d.ascii() == '0');
+        let after = chars.iter().skip(first.saturating_add(1)).find(|c| !digit(c));
+        let only_mark = after.is_none_or(|c| *c != other && *c != reader.decimal_separator());
+        let lone_zero = only_mark && run.len() == 1 && run.first().and_then(|c| craft_i18n::decimal_digit(**c)).is_some_and(|d| d.ascii() == '0');
         if groups && !(other == '.' && lone_zero) {
             return grouped.read(text, start).ok();
         }
