@@ -48,6 +48,10 @@ pub(crate) struct SelectionTools {
     /// A plain New-mode line press may deselect on a click. Floating pieces keep their drop
     /// behavior, and the framework's release events still decide whether this was a click.
     line_click_deselect: bool,
+    /// The screen point of the running press while the pointer has stayed within the click slop;
+    /// `None` once it went further. The marquee reports a line drag that returns to its start like
+    /// a click, so only this tells the two apart.
+    line_press: Option<egui::Pos2>,
     rectangle: RectangleState,
 }
 
@@ -68,6 +72,7 @@ impl Default for SelectionTools {
             wand: WandState::default(),
             lock_prompted: false,
             line_click_deselect: false,
+            line_press: None,
             rectangle: RectangleState::default(),
         }
     }
@@ -584,6 +589,14 @@ fn selected_line(probe: &PcSelection, kind: MarqueeKind, at: Point) -> bool {
     }
 }
 
+/// Forgets the press once the pointer has gone further than the click slop from it, so a drag that
+/// comes back to its start is still a drag.
+fn leave_click_slop(press: &mut Option<egui::Pos2>, pointer: &ToolPointer, cx: &ToolContext<'_>) {
+    if press.is_some_and(|at| at.distance(pointer.pos) > cx.slop) {
+        *press = None;
+    }
+}
+
 impl CanvasTool for SelectionPass<'_> {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         self.with(|t| t.each_pass(cx));
@@ -599,6 +612,7 @@ impl CanvasTool for SelectionPass<'_> {
             && pointer.mods == Mods::NONE
             && !self.probe.floating()
             && cx.space().is_some_and(|space| selected_line(&self.probe, kind, space.view.to_doc(pointer.pos)));
+        self.state.borrow_mut().line_press = Some(pointer.pos);
         if pointer.button == PointerButton::Primary
             && self.probe.floating()
             && let Some(at) = cx.space().map(|space| space.view.to_doc(pointer.pos))
@@ -613,11 +627,16 @@ impl CanvasTool for SelectionPass<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        leave_click_slop(&mut self.state.borrow_mut().line_press, pointer, cx);
         self.with(|t| t.drag(pointer, cx));
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        self.state.borrow_mut().line_click_deselect &= pointer.mods == Mods::NONE;
+        {
+            let mut state = self.state.borrow_mut();
+            state.line_click_deselect &= pointer.mods == Mods::NONE;
+            leave_click_slop(&mut state.line_press, pointer, cx);
+        }
         self.with(|t| t.release(pointer, cx));
     }
 
@@ -626,7 +645,11 @@ impl CanvasTool for SelectionPass<'_> {
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
-        self.state.borrow_mut().line_click_deselect = false;
+        {
+            let mut state = self.state.borrow_mut();
+            state.line_click_deselect = false;
+            state.line_press = None;
+        }
         self.with(|t| t.cancel(reason, cx));
     }
 
@@ -902,17 +925,21 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
     let marquee = marquee_tool(state.marquee.marquee_kind());
     let mut events = state.marquee.take_events().into_iter().peekable();
     while let Some(event) = events.next() {
-        // The pinned line marquee identifies an inside click as a dismissed outline drag,
-        // then a line Commit. A real drag returning to its start has only the cancellation;
-        // consume the pair rather than guessing from rounded movement or snapped geometry.
+        // The pinned line marquee reports a press on the selection released without moving a
+        // whole pixel as a dismissed outline drag, then a line Commit: for a click, and also for a
+        // drag that came back to its start. Consume the pair; a click (the pointer never left the
+        // click slop) deselects, a drag away and back leaves the selection as it was.
         if state.line_click_deselect
             && matches!(&event, SelectEvent::DragSelection(EditEvent::Cancel { reason: CancelReason::Dismissed, .. }))
             && matches!(events.peek(), Some(SelectEvent::Commit { shape: SelectionShape::Rectangle(_), operation: SelectionOperation::New, .. }))
         {
             apply(app, &mut state.lock_prompted, marquee, event);
             let _ = events.next();
-            deselect(app);
+            if state.line_press.is_some() {
+                deselect(app);
+            }
             state.line_click_deselect = false;
+            state.line_press = None;
             continue;
         }
         apply(app, &mut state.lock_prompted, marquee, event);
