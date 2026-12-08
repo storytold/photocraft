@@ -59,6 +59,9 @@ fn info_gradient_hint_tracks_modifiers_and_leaves_other_tools_alone() {
     h.event(Event::ModifiersChanged(command));
     let announced = count_announcements(&mut h, &announcement);
     assert!(h.query_by_role_and_label(Role::Label, GRADIENT).is_none());
+    // The hint stands below the readouts; bring it into the panel's view so its lines report their places.
+    h.get_by_role_and_label(Role::Label, MOVE_MODIFIERS).scroll_to_me();
+    h.run_steps(2);
     let move_line = h.get_by_role_and_label(Role::Label, MOVE).rect();
     let options_line = h.get_by_role_and_label(Role::Label, MOVE_MODIFIERS).rect();
     assert!(move_line.top() < options_line.top());
