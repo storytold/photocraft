@@ -1523,7 +1523,9 @@ fn import_variable_data_sets_menu_alerts_on_a_bad_file() {
     let ctx = egui::Context::default();
     let layer = app.session.active().unwrap().doc.layers[0].id.0;
     app.run("image.variables.define", json!({"defs": [{"name": "headline", "layer": layer, "type": "textReplacement"}]})).unwrap();
-    crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({})).unwrap();
+    // Parameterized (no `path`): the picker path, which refuses the bad file (#13923). Empty
+    // params now open the import form instead, so name the delimiter as the menu import does.
+    crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
     answer(&files, Picked::Contents(vec![("sets.csv".into(), b"headline,extra\nHello,x\n".to_vec())]));
     app.poll_file_dialog();
     // Refused: nothing imported, and the user gets an alert that says why (#13923).
