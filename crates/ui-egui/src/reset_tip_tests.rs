@@ -164,8 +164,9 @@ fn each_tool_resets_and_first_uses_its_own_tip() {
             FirstUse::SizeOnly => Tip { size: starting(&a, tool).size, smoothing: first_smoothing, ..previous },
             FirstUse::Current => Tip { smoothing: first_smoothing, ..previous },
         };
-        // Blur's Pressure for Size is its own bar control: off at first use whatever the other tool had (#12648).
-        if tool == Tool::Blur {
+        // Blur's and Sharpen's Pressure for Size is their own bar control: off at first use whatever the other tool
+        // had (#12648, #12947).
+        if matches!(tool, Tool::Blur | Tool::Sharpen) {
             want.pressure_size = false;
         }
         assert_eq!(live(&a), want, "{tool:?}: first use ({rule:?})");
