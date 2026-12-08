@@ -569,10 +569,9 @@ const LARGE_AREA_PX: u64 = 16 << 20;
 /// it. Such a drag shows its outline and arrow instead (as Preferences › Interface › Show
 /// bounding box when dragging layer does) and the release redraws once.
 fn costly_to_redraw(doc: &Document, bounds: Option<Rect>) -> bool {
-    let area = bounds.map_or(u64::MAX, |b| {
-        let b = b.intersect(&doc.bounds());
-        if b.is_empty() { 0 } else { u64::from(b.width()) * u64::from(b.height()) }
-    });
+    // A layer without bounds (an adjustment layer) shows over the whole canvas.
+    let b = bounds.unwrap_or_else(|| doc.bounds()).intersect(&doc.bounds());
+    let area = if b.is_empty() { 0 } else { u64::from(b.width()) * u64::from(b.height()) };
     area >= LARGE_AREA_PX && doc.walk().len() >= MANY_LAYERS
 }
 
@@ -777,6 +776,9 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     let Ok(result) = app.run("layer.translate", pattern_wrap(app, json!({"dx": dx, "dy": dy, "selection": carries_selection(app), "nest": true}))) else {
         return;
     };
+    // A layer that joined or left a board is clipped differently away from where the layers
+    // landed (a loose layer a board was dropped on), so such a drop redraws the move's own damage.
+    let landed = landed.filter(|_| result.get("nested").is_none());
     if let Some((doc, areas)) = drawn
         && let Some(st) = app.session.active().filter(|st| st.doc.id == doc)
     {

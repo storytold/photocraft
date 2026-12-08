@@ -758,6 +758,7 @@ fn only_large_moves_in_documents_with_many_layers_are_too_costly_to_redraw_live(
     assert!(!costly(&app, Some(Rect::new(0, 0, 4096, 4095))), "under 16 MP");
     assert!(!costly(&app, Some(Rect::new(-8192, 0, 1, 4096))), "the area on the canvas counts");
     assert!(costly(&app, None), "an unbounded layer");
+    assert!(!costly(&many_layers(1024), None), "an unbounded layer on a small canvas");
 }
 
 /// A costly drag shows a reduced picture of the moving layers alone at the pointer, over the
