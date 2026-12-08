@@ -252,3 +252,20 @@ fn the_patterns_are_held_until_the_library_changes() {
     assert!(!Arc::ptr_eq(&first, &grown));
     assert!(grown.iter().any(|pattern| pattern.id == "held-test-extra"));
 }
+
+#[test]
+fn selecting_a_shape_preset_commits_the_displayed_background_bucket_mode() {
+    for behind in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+        app.ui.tool = Tool::PaintBucket;
+        app.ui.tool_options.bucket_clear = !behind;
+        app.ui.tool_options.bucket_behind = behind;
+        let ctx = app.ctx().clone();
+        apply(&mut app, &ctx, SHAPES, &[], &[item("Star")], vec![PresetEvent::select(item("Star"), Mods::NONE)]);
+        assert_eq!(app.ui.tool, Tool::CustomShape);
+        assert_eq!(app.ui.presets_ui.custom_shape, "Star");
+        assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id).map(String::as_str), Some("Star"));
+        assert!(!app.ui.tool_options.bucket_clear && !app.ui.tool_options.bucket_behind);
+    }
+}

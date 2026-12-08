@@ -58,6 +58,8 @@ mod outer_glow_last_values_tests;
 #[cfg(test)]
 mod pattern_overlay_picker_tests;
 #[cfg(test)]
+mod picker_canvas_sample_tests;
+#[cfg(test)]
 mod satin_canvas_drag_tests;
 
 /// The Styles preset gallery page id.
@@ -980,7 +982,10 @@ fn take_child(app: &mut PhotocraftApp, parent: DialogId) -> Option<Child> {
 /// The Layer Style dialog `parent` closed: its child goes with it.
 fn discard_child(app: &mut PhotocraftApp, parent: DialogId) {
     match take_child(app, parent) {
-        Some(Child::Picker { id, .. }) => drop(app.framework.dialogs.take_by_id::<ColorPickerDialog>(id)),
+        Some(Child::Picker { id, .. }) => {
+            drop(app.framework.dialogs.take_by_id::<ColorPickerDialog>(id));
+            color_picker::release_dropper(app, id);
+        }
         Some(Child::Editor { id, .. }) => drop(app.framework.dialogs.take_by_id::<ContourEditorDialog>(id)),
         None => {}
     }
