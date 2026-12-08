@@ -1,0 +1,162 @@
+//! #14265: Convert to Profile asks whether to rasterize smart objects instead of offering a "Rasterize Placed" box.
+
+use craft::ui::dialog::DialogId;
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use photocraft_doc::LayerContent;
+use serde_json::{Value, json};
+
+use super::alerts;
+use super::convert_profile_smart_alert::ConvertSmartAsk;
+use crate::PhotocraftApp;
+
+const COMMAND: &str = "edit.convertToProfile";
+
+/// An RGB document with a pixel layer "Plain" and a smart object "Placed" above it.
+fn app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 30, "background": "#ffffff"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Plain"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Placed"})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app
+}
+
+fn dialog(app: &mut PhotocraftApp) -> DialogId {
+    let ctx = app.ctx().clone();
+    let reply = crate::menus::invoke(app, &ctx, COMMAND, json!({})).unwrap();
+    let want = reply["dialog"].as_str().expect("the reply names a dialog").to_owned();
+    let id = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|id| id.value().to_string() == want).expect("the dialog is open");
+    crate::dialogs::testing::show(app);
+    id
+}
+
+fn set(app: &mut PhotocraftApp, id: DialogId, key: &str, value: Value) {
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
+}
+
+fn ok(app: &mut PhotocraftApp, id: DialogId) {
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+    crate::dialogs::testing::show(app);
+}
+
+fn question(app: &PhotocraftApp) -> Option<DialogId> {
+    alerts::prompt_tagged::<ConvertSmartAsk>(app)
+}
+
+fn answer(app: &mut PhotocraftApp, id: DialogId, choice: &str) {
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "choice", json!(choice)).unwrap();
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+    crate::dialogs::testing::show(app);
+}
+
+fn steps(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.past_len()
+}
+
+fn placed_is_smart(app: &PhotocraftApp) -> bool {
+    let st = app.session.active().unwrap();
+    st.doc.layers.iter().find(|l| l.name == "Placed").is_some_and(|l| matches!(l.content, LayerContent::Smart(_)))
+}
+
+#[test]
+fn the_dialog_has_no_rasterize_placed_box() {
+    let mut app = app();
+    let id = dialog(&mut app);
+    let open = app.framework.dialogs.open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields).unwrap();
+    assert!(open.get("rasterizePlaced").is_none(), "no row, so no value: {open}");
+    assert!(app.framework.dialogs.get::<HostedParamDialog>().is_some());
+}
+
+#[test]
+fn ok_with_a_smart_object_asks_before_converting() {
+    let mut app = app();
+    let before = steps(&app);
+    let id = dialog(&mut app);
+    set(&mut app, id, "profile", json!("adobe-rgb-compat"));
+    ok(&mut app, id);
+    assert!(question(&app).is_some(), "the question is open");
+    assert_eq!(steps(&app), before, "nothing converted yet");
+    assert!(placed_is_smart(&app));
+}
+
+#[test]
+fn the_question_names_the_mode_change_only_when_the_mode_changes() {
+    let app = app();
+    let ask = |profile: &str| super::convert_profile_smart_alert::question(&app, &json!({"profile": profile}));
+    assert_ne!(ask("adobe-rgb-compat"), ask("sgray"), "a gray profile changes the mode, another RGB profile does not");
+    assert_eq!(ask("adobe-rgb-compat"), ask("display-p3"), "two RGB profiles are asked the same way");
+}
+
+#[test]
+fn rasterize_turns_the_smart_object_into_a_pixel_layer_of_the_same_name() {
+    let mut app = app();
+    let before = steps(&app);
+    let id = dialog(&mut app);
+    set(&mut app, id, "profile", json!("adobe-rgb-compat"));
+    ok(&mut app, id);
+    let q = question(&app).unwrap();
+    answer(&mut app, q, "proceed");
+    assert!(!placed_is_smart(&app));
+    let st = app.session.active().unwrap();
+    assert!(st.doc.layers.iter().any(|l| l.name == "Placed"), "the layer keeps its name");
+    assert_eq!(st.history.past_len(), before + 1);
+}
+
+#[test]
+fn dont_rasterize_keeps_the_smart_object() {
+    let mut app = app();
+    let before = steps(&app);
+    let id = dialog(&mut app);
+    set(&mut app, id, "profile", json!("adobe-rgb-compat"));
+    ok(&mut app, id);
+    let q = question(&app).unwrap();
+    answer(&mut app, q, "alternate");
+    assert!(placed_is_smart(&app));
+    assert_eq!(steps(&app), before + 1, "the conversion ran");
+}
+
+#[test]
+fn cancel_converts_nothing() {
+    let mut app = app();
+    let before = steps(&app);
+    let id = dialog(&mut app);
+    set(&mut app, id, "profile", json!("adobe-rgb-compat"));
+    ok(&mut app, id);
+    let q = question(&app).unwrap();
+    answer(&mut app, q, "cancel");
+    assert!(placed_is_smart(&app));
+    assert_eq!(steps(&app), before);
+    assert!(question(&app).is_none());
+}
+
+#[test]
+fn flatten_or_no_smart_object_never_asks() {
+    let mut flat = app();
+    let id = dialog(&mut flat);
+    set(&mut flat, id, "profile", json!("adobe-rgb-compat"));
+    set(&mut flat, id, "flatten", json!(true));
+    ok(&mut flat, id);
+    assert!(question(&flat).is_none(), "Flatten on");
+
+    let mut plain = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    plain.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    plain.run("layer.new.layer", json!({})).unwrap();
+    let id = dialog(&mut plain);
+    set(&mut plain, id, "profile", json!("adobe-rgb-compat"));
+    ok(&mut plain, id);
+    assert!(question(&plain).is_none(), "no smart object");
+}
+
+#[test]
+fn the_command_with_params_keeps_rasterize_placed_and_never_asks() {
+    let mut app = app();
+    app.run(COMMAND, json!({"profile": "adobe-rgb-compat", "rasterizePlaced": true})).unwrap();
+    assert!(question(&app).is_none());
+    assert!(!placed_is_smart(&app));
+}

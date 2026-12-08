@@ -558,6 +558,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     replace_vector_mask_prompt::answer,
     assign_profile_layers_alert::answer,
     mode_change_vibrance::answer,
+    convert_profile_smart_alert::answer,
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
     open_prompt::answer_prompt,
@@ -930,6 +931,9 @@ mod color_settings_policy_greying_tests;
 pub mod color_table_ui;
 pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
+pub(crate) mod convert_profile_smart_alert;
+#[cfg(test)]
+mod convert_profile_smart_alert_tests;
 pub mod count_group_name_ui;
 pub mod credits;
 pub mod dds_options_ui;
