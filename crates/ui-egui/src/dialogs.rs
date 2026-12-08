@@ -64,8 +64,9 @@ pub(crate) mod params {
 
     use super::{
         PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, contact_sheet_ui, count_group_name_ui,
-        duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui, image_processor_ui, layer_from_background_ui,
-        merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size, raw_options_ui, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
+        duplicate_image_ui, duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui, image_processor_ui,
+        layer_from_background_ui, merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size, raw_options_ui, smart_filter_dialog, snapshot_dialog,
+        stack_dialog, stroke_ui,
     };
     use crate::canvas::document_display::CanvasHost;
 
@@ -138,6 +139,7 @@ pub(crate) mod params {
         ParamFamily::new(new_group_ui::owns, new_group_ui::run),
         ParamFamily { check: Some(count_group_name_ui::check), ..ParamFamily::new(count_group_name_ui::owns, count_group_name_ui::run) },
         ParamFamily::new(crate::tools::symmetry_ui::owns_segments, crate::tools::symmetry_ui::run_segments),
+        ParamFamily { check: Some(duplicate_image_ui::check), ..ParamFamily::new(duplicate_image_ui::owns, duplicate_image_ui::run) },
         ParamFamily { check: Some(duplicate_layer_ui::check), ..ParamFamily::new(duplicate_layer_ui::owns, duplicate_layer_ui::run) },
         ParamFamily::new(snapshot_dialog::owns, snapshot_dialog::run),
         ParamFamily::new(raw_options_ui::owns, raw_options_ui::run),
@@ -941,6 +943,7 @@ pub mod delete_layer_prompt;
 pub mod discard_ui;
 pub mod disk_change_prompt;
 pub mod distort_ui;
+pub mod duplicate_image_ui;
 #[cfg(test)]
 mod duplicate_layer_other_document_name_tests;
 pub mod duplicate_layer_ui;
