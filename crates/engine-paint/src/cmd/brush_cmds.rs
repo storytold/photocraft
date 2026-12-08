@@ -390,10 +390,8 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                     })
                     .collect();
                 let pre = surf.clone();
-                let mut original = StrokeRenderer::new(&brush, Some(surf.format()), zoom)
-                    .with_geometric_sampled_anchor()
-                    .with_clip(clip)
-                    .with_bitmap_threshold(bitmap_eraser);
+                let mut original =
+                    StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip).with_bitmap_threshold(bitmap_eraser);
                 original.push(&pts);
                 original.finish();
                 if copies.is_empty() {
@@ -965,10 +963,7 @@ impl LiveStroke {
         let renderer = if symmetry.is_some() { renderer.with_geometric_sampled_anchor() } else { renderer };
         let mirrors: Vec<_> = (0..symmetry.as_ref().map_or(0, |s| s.mirror_count()))
             .map(|_| {
-                StrokeRenderer::new(&brush, Some(surf.format()), zoom)
-                    .with_geometric_sampled_anchor()
-                    .with_clip(clip)
-                    .with_bitmap_threshold(bitmap_eraser)
+                StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip).with_bitmap_threshold(bitmap_eraser)
             })
             .collect();
         let mirror_distinct = vec![false; mirrors.len()];
