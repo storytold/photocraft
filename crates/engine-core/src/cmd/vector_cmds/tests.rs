@@ -461,9 +461,17 @@ fn path_to_shape_keeps_a_saved_path() {
 fn path_to_shape_rejects_bad_input_without_changing_history() {
     let mut s = session(80, 80, 8);
     assert!(s.execute("path.toShape", json!({})).is_err(), "no path");
-    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[12, 12], [60, 12], [60, 60]]}]}})).unwrap();
+    let path = json!({"subpaths": [{"knots": [[12, 12], [60, 12], [60, 60]]}]});
+    s.execute("path.set", json!({"path": path})).unwrap();
+    s.execute("path.set", json!({"name": "Saved", "path": path})).unwrap();
     let before = doc(&s).clone();
     let history = s.active().unwrap().history.past_len();
+
+    let err = s.execute("path.toShape", json!({"nmae": "Saved"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `nmae`"), "{err}");
+    assert_eq!(*doc(&s), before, "a misspelled selector must not consume the Work Path");
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
     for p in [
         json!({"name": "missing"}),
         json!({"name": 42}),
