@@ -5,7 +5,9 @@ use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, NumberUnit, Param, ParamKind};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
-use craft_print::ui::{Destination, Duplex, HostedPrint, PrintAnswer, PrintFinish, PrintMarks, PrintSection, PrintSheet, Printer, Settings, State};
+use craft_print::ui::{
+    Destination, DriverControls, Duplex, HostedPrint, PrintAnswer, PrintFinish, PrintMarks, PrintSection, PrintSheet, Printer, Settings, State,
+};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -159,11 +161,49 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
         }
     });
     let sections = sections(&fields, document_profile);
-    app.framework.dialogs.open(HostedPrint::new(state, fields, sections).json_form(|fields, listing| {
+    // Properties… opens the printer driver's own settings where craft-print can show them (Windows, #21486).
+    let driver = if craft_print::HAS_DRIVER_SETTINGS_DIALOG { DriverControls::Properties } else { DriverControls::None };
+    app.framework.dialogs.open(HostedPrint::new(state, fields, sections).driver(driver).json_form(|fields, listing| {
         if fields.text("paper") == Some("custom") {
             listing.insert("paper".into(), print_params(fields)["paper"].clone());
         }
     }))
+}
+
+/// Properties…: the printer driver's own settings for this job (paper type, print quality, borderless), shown by
+/// `run` (the driver's dialog), opened on the settings chosen before. The settings it returns go into
+/// `printerSettings`, which `file.print` hands the driver; Cancel, or OK with nothing changed, keeps the earlier
+/// ones. A failure, or a spooler busy with another print, shows under the preview.
+pub(super) fn driver_properties(app: &mut PhotocraftApp, run: impl FnOnce(&mut craft_print::Job) -> Result<bool, craft_print::Error>) {
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    let settings = &dialog.state().settings;
+    let chosen = match &settings.destination {
+        Destination::Printer(name) if !name.is_empty() => Some(name.clone()),
+        _ => None,
+    };
+    let (copies, collate) = (settings.copies, settings.collate);
+    let owner = chosen.clone();
+    let earlier = dialog.fields().text("printerSettings").and_then(|hex| craft_print::rgb::DevMode::from_hex(hex).ok());
+    let outcome = photocraft_engine::print_cmds::try_with_spooler(|| {
+        // No printer chosen prints to the default one: its settings are the ones to show.
+        let printer = chosen.or_else(|| craft_print::rgb::default_printer().ok().flatten());
+        let driver_settings = printer.clone().zip(earlier).map(|(name, dev_mode)| craft_print::DriverSettings::new(name, dev_mode));
+        let mut job = craft_print::Job { printer, copies, collate, driver_settings, ..craft_print::Job::default() };
+        run(&mut job).map(|changed| changed.then_some(job.driver_settings).flatten())
+    });
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    match outcome {
+        Some(Ok(Some(chosen))) => {
+            dialog.fields_mut().set("printerSettings", FieldValue::Text(chosen.dev_mode().to_hex()));
+            if let Some(owner) = owner {
+                dialog.fields_mut().set("printer", FieldValue::Text(owner));
+            }
+            dialog.set_message(None);
+        }
+        Some(Ok(None)) => dialog.set_message(None),
+        Some(Err(e)) => dialog.set_message(Some(Label::from(e.to_string()))),
+        None => dialog.set_message(Some(Label::from(photocraft_engine::print_cmds::SPOOLER_BUSY))),
+    }
 }
 
 /// The dialog's sections under the printer panel, as rows over today's `file.print` keys.
@@ -521,11 +561,27 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let refresh = dialog.take_refresh();
+    let properties = dialog.take_settings_clicked();
+    // Driver settings belong to the printer they were chosen for, the `printer` field (kept in step with the panel
+    // here): another printer starts from its own, the same printer chosen again (`ui.dialog.set`) keeps them.
+    if let Some(chosen) = dialog.take_printer_chosen() {
+        let name = match chosen {
+            Destination::Printer(name) => name,
+            _ => String::new(),
+        };
+        if dialog.fields().text("printer") != Some(name.as_str()) {
+            dialog.fields_mut().remove("printerSettings");
+            dialog.fields_mut().set("printer", FieldValue::Text(name));
+        }
+    }
     let moves = dialog.take_moves();
     let browse = dialog.requests_mut().take_path();
     let mut fields = dialog.fields_mut().clone();
     if refresh {
         refresh_printers(app, ctx);
+    }
+    if properties {
+        driver_properties(app, |job| craft_print::driver_settings_dialog(job, None));
     }
     let Some((doc, revision)) = app.session.active().map(|d| (d.doc.clone(), d.revision)) else { return };
     let mut moved = false;

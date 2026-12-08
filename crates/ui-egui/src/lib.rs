@@ -1091,6 +1091,9 @@ mod smart_filter_rows_tests;
 mod blur_pins_tests;
 
 #[cfg(test)]
+mod blur_pins_click_tests;
+
+#[cfg(test)]
 mod filter_preview_locator_tests;
 
 #[cfg(test)]
@@ -1310,6 +1313,12 @@ mod screen_mode_tab_standard_tests;
 
 #[cfg(test)]
 mod screen_mode_reveal_overlay_tests;
+
+#[cfg(test)]
+mod screen_mode_shift_tab_full_screen_tests;
+
+#[cfg(test)]
+mod screen_mode_tab_reveal_layout_tests;
 
 #[cfg(test)]
 mod file_info_categories_tests;
