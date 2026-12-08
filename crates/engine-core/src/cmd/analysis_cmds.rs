@@ -351,9 +351,63 @@ fn scale_json(sc: &MeasurementScale) -> Value {
 
 // ------------------------------------------------------------------ data points
 
+/// The longest name a saved data point set may have.
+const MAX_POINTS_NAME: usize = 100;
+/// The most data point sets that may be saved by name.
+const MAX_POINTS_SETS: usize = 200;
+
+fn points_json(points: &DataPoints) -> Value {
+    json!({"selected": points.selected, "dataPoints": {"selection": points.of("selection"), "ruler": points.of("ruler"), "count": points.of("count")}})
+}
+
+/// Lists the data point sets saved by name, or with `{"delete": name}` forgets one first (#16524).
+fn data_point_presets(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "image.analysis.dataPointPresets";
+    if let Some(v) = p.get("delete") {
+        let name = v.as_str().ok_or_else(|| bad(CMD, "`delete` must be a preset name"))?.trim().to_string();
+        if !s.prefs().data_point_presets.contains_key(&name) {
+            return Err(bad(CMD, format!("unknown preset `{name}`")));
+        }
+        s.edit_prefs(|pr| {
+            pr.data_point_presets.remove(&name);
+        });
+    }
+    let presets: Vec<Value> = s
+        .prefs()
+        .data_point_presets
+        .iter()
+        .map(|(name, keys)| {
+            let mut v = points_json(&DataPoints { selected: keys.clone() });
+            v["name"] = json!(name);
+            v
+        })
+        .collect();
+    Ok(json!({ "presets": presets }))
+}
+
 fn select_data_points(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.analysis.selectDataPoints";
-    let mut next = if p.get("reset").and_then(Value::as_bool) == Some(true) { DataPoints::default() } else { s.analysis.data_points.clone() };
+    // `preset` loads a saved set first, and the lists in the same call then adjust it (#16524).
+    let preset = match p.get("preset") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(name.trim()),
+        Some(_) => return Err(bad(CMD, "`preset` must be a name")),
+    };
+    let save = match p.get("save") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad(CMD, "`save` must be a bool")),
+    };
+    let mut next = match preset {
+        Some(name) if !save => {
+            let keys =
+                s.prefs().data_point_presets.get(name).ok_or_else(|| bad(CMD, format!("unknown preset `{name}` (see image.analysis.dataPointPresets)")))?;
+            // A saved key this build no longer knows is dropped.
+            DataPoints { selected: keys.iter().filter(|key| COLUMNS.iter().any(|c| c.0 == key.as_str())).cloned().collect() }
+        }
+        _ if p.get("reset").and_then(Value::as_bool) == Some(true) => DataPoints::default(),
+        _ => s.analysis.data_points.clone(),
+    };
     // Full lists replace their source-specific choices. Shared choices from all supplied lists are
     // combined, then explicit on/off updates apply in source order.
     let mut shared = None::<Vec<&str>>;
@@ -401,6 +455,19 @@ fn select_data_points(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "select at least one data point"));
     }
     next.selected.sort_by_key(|key| COLUMNS.iter().position(|c| c.0 == key));
+    if save {
+        let name = preset.ok_or_else(|| bad(CMD, "`save` needs the name in `preset`"))?;
+        if name.is_empty() || name.chars().count() > MAX_POINTS_NAME {
+            return Err(bad(CMD, format!("a preset name needs 1 to {MAX_POINTS_NAME} characters")));
+        }
+        if !s.prefs().data_point_presets.contains_key(name) && s.prefs().data_point_presets.len() >= MAX_POINTS_SETS {
+            return Err(bad(CMD, format!("at most {MAX_POINTS_SETS} data point presets can be saved")));
+        }
+        let (name, keys) = (name.to_string(), next.selected.clone());
+        s.edit_prefs(|pr| {
+            pr.data_point_presets.insert(name, keys);
+        });
+    }
     let reply = json!({
         "selected": next.selected,
         "dataPoints": {"selection": next.of("selection"), "ruler": next.of("ruler"), "count": next.of("count")},
@@ -1406,9 +1473,18 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.analysis.selectDataPoints",
             "Select Data Points…",
             ["Image", "Analysis"],
-            r##"{"selection":[keys]|{key:bool}?,"ruler":[keys]|{key:bool}?,"count":[keys]|{key:bool}?,"reset":bool=false} (keys: label,dateTime,document,source,scale,scaleUnits,scaleFactor,count,area,perimeter,circularity,height,width,grayMin,grayMax,grayMean,grayMedian,integratedDensity,histogram,length,angle)"##,
+            r##"{"selection":[keys]|{key:bool}?,"ruler":[keys]|{key:bool}?,"count":[keys]|{key:bool}?,"reset":bool=false,"preset":name?,"save":bool=false} (preset loads a saved set before the lists adjust it; save:true stores the result under the name in preset; keys: label,dateTime,document,source,scale,scaleUnits,scaleFactor,count,area,perimeter,circularity,height,width,grayMin,grayMax,grayMean,grayMedian,integratedDensity,histogram,length,angle)"##,
             always,
             select_data_points,
+            true
+        ),
+        spec!(
+            "image.analysis.dataPointPresets",
+            "Data Point Presets",
+            ["Image", "Analysis"],
+            r##"{"delete":name?} → {"presets":[{name,selected,dataPoints:{selection,ruler,count}}]} (the data point sets saved by name, sorted; delete forgets one first)"##,
+            always,
+            data_point_presets,
             true
         ),
         spec!(
@@ -1519,6 +1595,8 @@ mod analysis_straighten_selection_tests;
 #[cfg(test)]
 mod data_points_empty_set_tests;
 
+#[cfg(test)]
+mod data_point_presets_tests;
 #[cfg(test)]
 mod data_points_one_list_tests;
 #[cfg(test)]

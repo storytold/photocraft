@@ -1841,6 +1841,9 @@ pub struct Preferences {
     pub toolbar: ToolbarCustomization,
     /// Edit > Customize Save Dialog File Formats, in the user's order in each list.
     pub save_formats: save_formats::SaveFormats,
+    /// Image › Analysis › Select Data Points: the chosen data points saved under a name (#16524), name → keys
+    /// in Measurement Log column order.
+    pub data_point_presets: BTreeMap<String, Vec<String>>,
     /// Edit › Check Spelling: words added to the dictionary ("Add").
     pub user_dictionary: Vec<String>,
     /// Saved layouts by name from before the framework's workspace set: read once, when the

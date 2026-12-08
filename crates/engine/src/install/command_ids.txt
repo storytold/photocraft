@@ -833,6 +833,7 @@ edit.perspectiveWarp
 layer.smartObjects.perspectiveWarp
 image.analysis.setMeasurementScale
 image.analysis.selectDataPoints
+image.analysis.dataPointPresets
 image.analysis.recordMeasurements
 image.analysis.rulerTool
 image.analysis.countTool
