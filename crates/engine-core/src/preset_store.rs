@@ -333,6 +333,10 @@ struct GroupFile {
     /// decoded once at the next start to make their previews, then the group is rewritten.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     tips: BTreeMap<String, TipInfo>,
+    /// Written after the built-in groups were renamed (#17654): `group` is the user's own name and
+    /// is kept as it is. Missing in older files, whose built-in group names load renamed.
+    #[serde(default)]
+    current_names: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -508,6 +512,17 @@ pub struct TipCacheStats {
     pub limit: u64,
 }
 
+/// After brush preset `name` was deleted (Delete Brush Preset, or Edit › Presets › Preset Manager): the current
+/// brush no longer comes from a preset, and the library is saved.
+pub fn forget_deleted_preset(s: &mut Session, name: &str) {
+    if s.tools.current_preset.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(name)) {
+        s.tools.current_preset = None;
+        // The remembered brush names the preset it was picked from: the name went away.
+        s.tools.brush_changed();
+    }
+    s.brush_presets_changed();
+}
+
 /// The session's preset store (a session slot of this crate): `None` keeps presets session-only, as
 /// in headless and test sessions. The same store holds the Actions list.
 pub trait PresetStoreExt {
@@ -667,6 +682,9 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
     };
     let mut presets = Vec::new();
     for (file, size, g) in parsed {
+        // A built-in group's old name in an older file loads into the renamed group (#17654); the
+        // next sync writes it under the new name and removes the old file once that is saved.
+        let group = if g.current_names { g.group.clone() } else { photocraft_paint::presets::current_group(&g.group).to_string() };
         let mut items = Vec::with_capacity(g.presets.len());
         let mut hashes = Vec::new();
         let mut missing = 0;
@@ -685,7 +703,7 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
                         name: sp.name,
                         brush,
                         builtin: false,
-                        group: g.group.clone(),
+                        group: group.clone(),
                         folder: sanitize_folder(sp.folder),
                         captures: sp.captures,
                     });
@@ -913,6 +931,8 @@ impl PresetStore {
             }
         }
         let mut files = Vec::with_capacity(order.len());
+        // Groups whose file could not be written this time: a file they were loaded from stays.
+        let mut unsaved: HashSet<&str> = HashSet::new();
         for (group, idx) in &order {
             let file = group_file_name(group);
             files.push(file.clone());
@@ -928,15 +948,23 @@ impl PresetStore {
                     "Couldn't save brush presets `{}`: {file} could not be read, so it was left unchanged",
                     if group.is_empty() { "(ungrouped)" } else { group }
                 ));
+                unsaved.insert(group);
                 continue;
             }
             let mut items: Vec<&mut BrushPreset> = std::sync::Arc::make_mut(presets).iter_mut().filter(|p| !p.builtin && p.group == *group).collect();
             if let Err(e) = self.write_group(&file, group, &mut items) {
                 self.warnings.push(format!("Couldn't save brush presets `{}`: {e}", if group.is_empty() { "(ungrouped)" } else { group }));
+                unsaved.insert(group);
             }
         }
-        // Groups that are gone.
-        let gone: Vec<String> = self.groups.keys().filter(|f| !files.contains(f)).cloned().collect();
+        // Groups that are gone. A file whose presets moved to a group that failed to save (a
+        // renamed built-in group, #17654) is kept with its tips, and the next sync tries again.
+        let gone: Vec<String> = self
+            .groups
+            .iter()
+            .filter(|(f, s)| !files.contains(f) && !s.presets.iter().any(|p| unsaved.contains(p.group.as_str())))
+            .map(|(f, _)| f.clone())
+            .collect();
         for f in gone {
             match self.backend.remove(&f) {
                 Ok(()) => drop(self.groups.remove(&f)),
@@ -1052,7 +1080,7 @@ impl PresetStore {
             });
             tiles.push(refs);
         }
-        let gf = GroupFile { format: GROUP_FORMAT.into(), version: 1, group: group.to_string(), presets: stored, tips: infos };
+        let gf = GroupFile { format: GROUP_FORMAT.into(), version: 1, group: group.to_string(), presets: stored, tips: infos, current_names: true };
         let bytes = serde_json::to_vec(&gf).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_GROUP_BYTES {
             return Err(format!("the group is too large to save ({} MB limit)", MAX_GROUP_BYTES >> 20));

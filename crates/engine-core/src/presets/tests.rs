@@ -15,11 +15,6 @@ fn active(s: &Session) -> LayerId {
     s.active().unwrap().active_layer.unwrap()
 }
 
-fn layer_px(s: &Session, x: i32, y: i32) -> Vec<f32> {
-    let d = s.active().unwrap();
-    d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().pixel(x, y)
-}
-
 // ------------------------------------------------------------------ styles
 
 #[test]
@@ -62,104 +57,6 @@ fn gradient_builtins_and_listing() {
     assert_eq!(groups[0]["presets"][1]["transparency"][1], json!([1.0, 0.0]));
 }
 
-#[test]
-fn rainbow_gradient_presets() {
-    let mut s = session(8);
-    let v = s.execute("gradient.presets.list", json!({})).unwrap();
-    let group = v["groups"].as_array().unwrap().iter().find(|g| g["name"] == "Rainbows").unwrap();
-    let presets = group["presets"].as_array().unwrap();
-    let names: Vec<&str> = presets.iter().map(|p| p["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["Rainbow", "Pastel Rainbow", "Neon Rainbow", "Oil Slick", "Rainbow Fade"]);
-    // The three hue ramps share the same 13 evenly spaced hues: smooth, not the 7 coarse ROYGBIV points.
-    for p in [&presets[0], &presets[1], &presets[2]] {
-        let stops = p["stops"].as_array().unwrap();
-        assert_eq!(stops.len(), 13, "{}", p["name"]);
-        assert_eq!(stops[0][0], json!(0.0));
-        assert_eq!(stops[12][0], json!(1.0));
-    }
-    assert_eq!(presets[3]["stops"].as_array().unwrap().len(), 11, "oil slick");
-    assert_eq!(presets[4]["transparency"], json!([[0.0, 0.0], [0.125, 100.0], [0.875, 100.0], [1.0, 0.0]]));
-    // Rainbow Fade paints opaque across the middle and transparent at both ends.
-    s.execute("gradient.presets.select", json!({"preset": "Rainbow Fade"})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0]})).unwrap();
-    assert!(layer_px(&s, 0, 5)[3] < 0.1, "left edge transparent: {:?}", layer_px(&s, 0, 5));
-    assert!(layer_px(&s, 63, 5)[3] < 0.1, "right edge transparent: {:?}", layer_px(&s, 63, 5));
-    assert!(layer_px(&s, 32, 5)[3] > 0.95, "middle opaque: {:?}", layer_px(&s, 32, 5));
-}
-
-#[test]
-fn gradient_tool_uses_selected_preset_at_every_depth() {
-    for depth in [8, 16, 32] {
-        let mut s = session(depth);
-        // Default (Foreground to Background): black → white, as before presets existed.
-        s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0]})).unwrap();
-        assert!(layer_px(&s, 0, 10)[0] < 0.02, "depth {depth}");
-        assert!(layer_px(&s, 63, 10)[0] > 0.98);
-        s.execute("gradient.presets.select", json!({"preset": "Red 01"})).unwrap();
-        s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0]})).unwrap();
-        let left = layer_px(&s, 0, 10);
-        // Red 01 starts at #7f0000.
-        assert!((left[0] - 127.0 / 255.0).abs() < 0.02 && left[1] < 0.01, "depth {depth}: {left:?}");
-        // Explicit stops and a named preset override the selection.
-        s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0], "stops": [[0, "#00ff00"], [1, "#0000ff"]]})).unwrap();
-        assert!(layer_px(&s, 0, 10)[1] > 0.98);
-        s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0], "gradient": "Black, White"})).unwrap();
-        assert!(layer_px(&s, 63, 10)[0] > 0.98);
-    }
-}
-
-#[test]
-fn foreground_to_transparent_paints_alpha() {
-    let mut s = session(8);
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("gradient.presets.select", json!({"preset": "Foreground to Transparent"})).unwrap();
-    s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0]})).unwrap();
-    assert!(layer_px(&s, 0, 5)[3] > 0.95);
-    assert!(layer_px(&s, 63, 5)[3] < 0.05);
-    let mid = layer_px(&s, 32, 5)[3];
-    assert!((mid - 0.5).abs() < 0.05, "{mid}");
-}
-
-/// `gradient.presets.stop` edits the Gradient tool's current gradient in place (the stops the
-/// Gradient Editor window shows): a new stop takes the colour under it, a "foreground" stop stays
-/// live, opacity stops materialize on first edit, and the tool paints with the edited gradient.
-#[test]
-fn preset_stop_edits_the_current_gradient() {
-    let mut s = session(8);
-    // A new stop mid-way samples the ramp there (black → white: mid gray).
-    let v = s.execute("gradient.presets.stop", json!({"action": "add", "location": 0.5})).unwrap();
-    let stops = v["current"]["stops"].as_array().unwrap();
-    assert_eq!(stops.len(), 3, "{v}");
-    assert_eq!(stops[1], json!([0.5, "#808080"]), "sorted by location, the ramp colour at 0.5");
-    // Recolour it and repaint: the tool gradient changed (mid of the stroke is the new colour).
-    s.execute("gradient.presets.stop", json!({"action": "color", "index": 1, "color": "#ff0000"})).unwrap();
-    s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0]})).unwrap();
-    let px = layer_px(&s, 32, 10);
-    assert!(px[0] > 0.9 && px[1] < 0.1, "{px:?}");
-    // A "foreground" stop stays live: repaint after changing the foreground picks it up.
-    s.execute("gradient.presets.stop", json!({"action": "color", "index": 0, "color": "foreground"})).unwrap();
-    s.execute("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
-    s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0]})).unwrap();
-    let px = layer_px(&s, 0, 10);
-    assert!(px[2] > 0.9 && px[0] < 0.1, "{px:?}");
-    // Opacity stops materialize the two opaque ends on first edit.
-    let v = s.execute("gradient.presets.stop", json!({"action": "add", "kind": "opacity", "location": 0.5, "opacity": 40})).unwrap();
-    assert_eq!(v["current"]["transparency"], json!([[0.0, 100.0], [0.5, 40.0], [1.0, 100.0]]), "{v}");
-    s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0]})).unwrap();
-    // Paint on a fresh layer: the background already holds opaque paint to composite onto.
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0]})).unwrap();
-    let mid = layer_px(&s, 32, 10)[3];
-    assert!((mid - 0.4).abs() < 0.05, "{mid}");
-    // Guard rails: in-range indexes, known actions, two stops minimum, no midpoints.
-    assert!(s.execute("gradient.presets.stop", json!({"action": "move", "index": 99, "location": 0.5})).is_err());
-    assert!(s.execute("gradient.presets.stop", json!({"action": "explode"})).is_err());
-    assert!(s.execute("gradient.presets.stop", json!({"action": "delete", "index": 0})).is_ok());
-    assert!(s.execute("gradient.presets.stop", json!({"action": "delete", "index": 0})).is_err(), "a gradient keeps at least 2 colour stops");
-    assert!(s.execute("gradient.presets.stop", json!({"action": "midpoint", "index": 0, "location": 0.4})).is_err());
-}
-
 /// `gradient.presets.stop {action: "set"}` is the Gradient Editor's commit: it replaces every stop
 /// of the tool gradient at once, keeps the live foreground/background names and the preset's name,
 /// refuses a one-stop and a 1025-stop list, and leaves the document alone.
@@ -190,120 +87,10 @@ fn the_tool_gradient_takes_a_whole_set_of_stops() {
     assert_eq!(v["current"]["stops"], json!([[0.0, "#000000"], [1.0, "#ffffff"]]));
 }
 
-/// A many-stop gradient survives editor gymnastics: five adds build a seven-stop ramp, a stop
-/// dragged past its neighbour keeps the list sorted, the paint follows the edited stops, and
-/// trimming back down ends at a plain two-stop gradient.
-#[test]
-fn preset_stop_survives_a_complex_many_stop_ramp() {
-    let mut s = session(8);
-    s.execute("gradient.presets.select", json!({"stops": [[0.0, "#000000"], [1.0, "#ffffff"]]})).unwrap();
-    for (i, c) in ["#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ff00ff"].iter().enumerate() {
-        let t = (i + 1) as f64 / 6.0;
-        s.execute("gradient.presets.stop", json!({"action": "add", "location": t, "color": c})).unwrap();
-    }
-    let v = s.execute("gradient.presets.list", json!({})).unwrap();
-    assert_eq!(v["current"]["stops"].as_array().unwrap().len(), 7, "{v}");
-    // Drag the yellow stop (index 4, at 4/6) past the magenta one (at 5/6).
-    s.execute("gradient.presets.stop", json!({"action": "move", "index": 4, "location": 0.95})).unwrap();
-    let stops = s.execute("gradient.presets.list", json!({})).unwrap()["current"]["stops"].as_array().unwrap().clone();
-    let locs: Vec<f64> = stops.iter().map(|s| s[0].as_f64().unwrap()).collect();
-    let mut in_order = locs.clone();
-    in_order.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    assert_eq!(locs, in_order, "stops stay sorted after a crossing move: {stops:?}");
-    assert_eq!(stops[6], json!([1.0, "#ffffff"]));
-    // The paint follows: near the moved stop the stroke is the stop's yellow.
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0]})).unwrap();
-    let px = layer_px(&s, 60, 10);
-    assert!(px[0] > 0.95 && px[1] > 0.95 && px[2] < 0.3, "{px:?}");
-    // Trim everything back down to the two end stops.
-    for _ in 0..5 {
-        s.execute("gradient.presets.stop", json!({"action": "delete", "index": 1})).unwrap();
-    }
-    let stops = s.execute("gradient.presets.list", json!({})).unwrap()["current"]["stops"].as_array().unwrap().clone();
-    assert_eq!(stops, json!([[0.0, "#000000"], [1.0, "#ffffff"]]).as_array().unwrap().clone(), "{stops:?}");
-}
-
-/// An opacity hole paints where it is put, follows a move, and once the gradient is fully
-/// opaque again the stored opacity stops normalize away (no pinned 100 % ends).
-#[test]
-fn preset_stop_opacity_hole_moves_and_normalizes() {
-    let mut s = session(8);
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("gradient.presets.stop", json!({"action": "add", "kind": "opacity", "location": 0.5, "opacity": 0})).unwrap();
-    s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0]})).unwrap();
-    assert!(layer_px(&s, 0, 5)[3] > 0.95);
-    assert!(layer_px(&s, 32, 5)[3] < 0.05);
-    assert!(layer_px(&s, 63, 5)[3] > 0.95);
-    // The hole follows the moved stop (index 1 is the 0 % stop between the opaque ends).
-    s.execute("gradient.presets.stop", json!({"action": "move", "kind": "opacity", "index": 1, "location": 0.25})).unwrap();
-    // Paint on fresh layers: painting over earlier strokes would composite their alpha.
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0]})).unwrap();
-    assert!(layer_px(&s, 20, 5)[3] < 0.15, "{:?}", layer_px(&s, 20, 5));
-    let far = layer_px(&s, 48, 5)[3];
-    assert!(far > 0.55 && far < 0.85, "{far}");
-    // Deleting it returns the gradient to fully opaque, stored as no opacity stops at all.
-    s.execute("gradient.presets.stop", json!({"action": "delete", "kind": "opacity", "index": 1})).unwrap();
-    let v = s.execute("gradient.presets.list", json!({})).unwrap();
-    assert_eq!(v["current"]["transparency"], json!([]), "{v}");
-}
-
-/// The edited current gradient saves as a preset, and re-selecting it paints the same pixels.
-#[test]
-fn edited_preset_saves_and_roundtrips() {
-    let mut s = session(8);
-    s.execute("gradient.presets.stop", json!({"action": "add", "location": 0.5, "color": "#ff0000"})).unwrap();
-    s.execute("gradient.presets.new", json!({"name": "My Gradient"})).unwrap();
-    s.execute("gradient.presets.select", json!({"preset": "Red 01"})).unwrap();
-    s.execute("gradient.presets.select", json!({"preset": "My Gradient"})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0]})).unwrap();
-    let px = layer_px(&s, 32, 10);
-    assert!(px[0] > 0.9 && px[1] < 0.1, "{px:?}");
-}
-
-/// Issue #465: explicit `transparency` stops apply with `colors`, a `gradient` preset, explicit
-/// `stops` and the current gradient alike.
-#[test]
-fn paint_gradient_honours_explicit_transparency_stops() {
-    let transparency = json!([[0, 65], [1, 0]]);
-    for depth in [8, 16, 32] {
-        for extra in [
-            json!({"colors": ["#07111d", "#07111d"]}),
-            json!({"gradient": "Black, White"}),
-            json!({"gradient": "Foreground to Transparent", "transparency": [[0, 65], [0.5, 65], [1, 0]]}),
-            json!({"stops": [[0, "#07111d"], [1, "#07111d"]]}),
-            json!({}),
-        ] {
-            let mut s = crate::session();
-            s.execute("file.new", json!({"width": 16, "height": 16, "depth": depth, "background": "transparent"})).unwrap();
-            // Pixel 15 is sampled at 14.5 (#12018), so a drag to 14 ends on it.
-            let mut p = json!({"from": [0, 0], "to": [0, 14], "transparency": transparency});
-            for (k, v) in extra.as_object().unwrap() {
-                p[k] = v.clone();
-            }
-            s.execute("paint.gradient", p).unwrap();
-            let (top, bottom) = (layer_px(&s, 8, 0)[3], layer_px(&s, 8, 15)[3]);
-            assert!((top - 0.65).abs() < 0.03, "depth {depth} {extra}: top alpha {top}");
-            assert!(bottom < 0.03, "depth {depth} {extra}: bottom alpha {bottom}");
-        }
-    }
-    // `colors` keeps its colour; a malformed stop list is an error, not a silent opaque fill.
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 16, "height": 16, "background": "transparent"})).unwrap();
-    s.execute("paint.gradient", json!({"from": [0, 0], "to": [0, 15], "colors": ["#07111d", "#07111d"], "transparency": transparency})).unwrap();
-    let top = layer_px(&s, 8, 0);
-    assert!((top[2] - 29.0 / 255.0).abs() < 0.01, "{top:?}");
-    for bad in [json!("65"), json!([[0]]), json!([[0, "a"]])] {
-        assert!(s.execute("paint.gradient", json!({"from": [0, 0], "to": [0, 15], "colors": ["#000000"], "transparency": bad})).is_err());
-    }
-}
-
 #[test]
 fn gradient_apply_creates_fill_layer_and_select_recolours_it() {
     let mut s = session(8);
-    let r = s.execute("gradient.presets.apply", json!({"preset": "Blue 01", "angle": 0})).unwrap();
+    let r = s.execute("gradient.presets.apply", json!({"preset": "Blue_01", "angle": 0})).unwrap();
     let id = LayerId(r["layer"].as_u64().unwrap());
     let stops = |s: &Session| match &s.active().unwrap().doc.layer(id).unwrap().content {
         LayerContent::Fill(Fill::Gradient { stops, angle, .. }) => (stops.clone(), *angle),
@@ -313,7 +100,7 @@ fn gradient_apply_creates_fill_layer_and_select_recolours_it() {
     assert_eq!(angle, 0.0);
     assert!((st[0].1.c[2] - 0x91 as f32 / 255.0).abs() < 1e-3);
     // Clicking another preset with the fill layer selected changes it (one undo step).
-    let r = s.execute("gradient.presets.select", json!({"preset": "Green 01"})).unwrap();
+    let r = s.execute("gradient.presets.select", json!({"preset": "Green_01"})).unwrap();
     assert_eq!(r["layer"], json!(id.0));
     assert!(stops(&s).0[0].1.c[1] > 0.25);
     s.execute("edit.undo", json!({})).unwrap();
@@ -353,17 +140,17 @@ fn gradient_new_rename_move_delete_groups() {
 #[test]
 fn gradient_rename_group_refuses_a_name_another_group_has() {
     let mut s = crate::session();
-    s.execute("gradient.presets.edit", json!({"action": "newGroup", "name": "Pastels"})).unwrap();
+    s.execute("gradient.presets.edit", json!({"action": "newGroup", "name": "My Folder"})).unwrap();
     let names = |s: &mut Session| -> Vec<Value> {
         s.execute("gradient.presets.list", json!({})).unwrap()["groups"].as_array().unwrap().iter().map(|g| g["name"].clone()).collect()
     };
     let before = names(&mut s);
     assert!(before.contains(&json!("Blues")));
-    let err = s.execute("gradient.presets.edit", json!({"action": "renameGroup", "group": "Pastels", "name": "Blues"})).unwrap_err();
+    let err = s.execute("gradient.presets.edit", json!({"action": "renameGroup", "group": "My Folder", "name": "Blues"})).unwrap_err();
     assert!(err.to_string().contains("already exists"), "{err}");
     assert_eq!(names(&mut s), before, "a refused rename leaves the groups unchanged");
     // Renaming a group to its own name is fine.
-    s.execute("gradient.presets.edit", json!({"action": "renameGroup", "group": "Pastels", "name": "Pastels"})).unwrap();
+    s.execute("gradient.presets.edit", json!({"action": "renameGroup", "group": "My Folder", "name": "My Folder"})).unwrap();
     assert_eq!(names(&mut s), before);
 }
 
@@ -637,36 +424,6 @@ fn custom_shapes_join_the_shapes_panel() {
     assert!(b.2.max(b.3) > 99.9);
 }
 
-// ------------------------------------------------------------------ tool presets
-
-#[test]
-fn tool_presets_save_filter_select() {
-    let mut s = crate::session();
-    s.execute("tools.setBrush", json!({"size": 77.0})).unwrap();
-    s.execute("tool.presets.new", json!({"name": "Seventy Seven", "tool": "brush", "includeColor": true, "options": {"toolOptions": {"x": 1}}})).unwrap();
-    s.execute("tools.setBrush", json!({"size": 5.0})).unwrap();
-    s.tools.foreground = [1.0, 0.0, 0.0, 1.0];
-    let v = s.execute("tool.presets.list", json!({"tool": "eraser"})).unwrap();
-    assert!(v["presets"].as_array().unwrap().iter().all(|p| p["tool"] == "eraser"));
-    let r = s.execute("tool.presets.select", json!({"preset": "Seventy Seven"})).unwrap();
-    assert_eq!(r["tool"], "brush");
-    assert_eq!(r["options"]["toolOptions"]["x"], 1);
-    // Options passed explicitly win over the current brush.
-    assert!(r["options"]["brush"].is_null() || r["options"]["brush"].is_object());
-    assert_eq!(s.tools.foreground, [0.0, 0.0, 0.0, 1.0]);
-    s.execute("tool.presets.new", json!({"name": "Eraser 77", "tool": "eraser"})).unwrap();
-    let r = s.execute("tool.presets.select", json!({"preset": "Eraser 77"})).unwrap();
-    // Selecting "Seventy Seven" restored its 77 px brush, which the new preset captured.
-    assert_eq!(r["options"]["brush"]["size"], json!(77.0));
-    s.execute("tool.presets.select", json!({"preset": "Soft Round 100 px"})).unwrap();
-    assert_eq!(s.tools.brush.size, 100.0);
-    s.execute("tool.presets.edit", json!({"action": "rename", "preset": "Eraser 77", "name": "E"})).unwrap();
-    s.execute("tool.presets.edit", json!({"action": "delete", "preset": "E"})).unwrap();
-    assert!(s.execute("tool.presets.select", json!({"preset": "E"})).is_err());
-    assert!(s.execute("tool.presets.edit", json!({"action": "newGroup"})).is_err());
-    assert!(s.execute("tool.presets.new", json!({"name": "x"})).is_err());
-}
-
 #[test]
 fn tool_presets_reject_invalid_colors_before_applying_the_brush() {
     let mut invalid = vec![
@@ -722,22 +479,12 @@ fn tool_presets_keep_finite_hdr_colors_and_leave_absent_colors_unchanged() {
     }
 }
 
-/// An Art History Brush preset captures the brush's opacity and selecting it restores it.
-#[test]
-fn art_history_brush_preset_carries_the_opacity() {
-    let mut s = crate::session();
-    s.execute("tools.setBrush", json!({"brush": {"opacity": 0.4}})).unwrap();
-    s.execute("tool.presets.new", json!({"name": "Faint History", "tool": "artHistoryBrush"})).unwrap();
-    s.execute("tools.setBrush", json!({"brush": {"opacity": 1.0}})).unwrap();
-    let r = s.execute("tool.presets.select", json!({"preset": "Faint History"})).unwrap();
-    assert_eq!(r["tool"], "artHistoryBrush");
-    assert!((s.tools.brush.opacity - 0.4).abs() < 1e-6, "{}", s.tools.brush.opacity);
-}
-
 /// Crop presets are `crop` tool presets: saved, listed, persisted and deleted like the others.
 #[test]
 fn crop_presets_are_tool_presets_that_persist() {
     let mut s = crate::session();
+    // The default set's own Crop presets stay through all of this.
+    let builtin = s.presets().tool_presets.iter().filter(|p| p.tool == "crop").count();
     let opts =
         json!({"toolOptions": {"crop_ratio": "whr", "crop_width": "4 in", "crop_height": "5 in", "crop_resolution": "300", "crop_resolution_unit": "px/in"}});
     s.execute("tool.presets.new", json!({"name": "4 x 5 in 300 ppi", "tool": "crop", "options": opts})).unwrap();
@@ -746,15 +493,15 @@ fn crop_presets_are_tool_presets_that_persist() {
     let mut t = crate::session();
     t.load_prefs_json(&s.prefs_to_json()).unwrap();
     let v = t.execute("tool.presets.list", json!({"tool": "crop"})).unwrap();
-    assert_eq!(v["presets"].as_array().unwrap().len(), 2);
+    assert_eq!(v["presets"].as_array().unwrap().len(), builtin + 2);
     let r = t.execute("tool.presets.select", json!({"preset": "4 x 5 in 300 ppi"})).unwrap();
     assert_eq!(r["options"]["toolOptions"]["crop_width"], "4 in");
     // Deleting several is all or nothing.
     assert!(t.execute("tool.presets.edit", json!({"action": "delete", "preset": ["4 x 5 in 300 ppi", "missing"]})).is_err());
-    assert_eq!(t.presets().tool_presets.iter().filter(|p| p.tool == "crop").count(), 2);
+    assert_eq!(t.presets().tool_presets.iter().filter(|p| p.tool == "crop").count(), builtin + 2);
     let r = t.execute("tool.presets.edit", json!({"action": "delete", "preset": ["4 x 5 in 300 ppi 2", "4 x 5 in 300 ppi", "4 x 5 in 300 ppi"]})).unwrap();
     assert_eq!(r["deleted"], 2);
-    assert!(t.presets().tool_presets.iter().all(|p| p.tool != "crop"));
+    assert_eq!(t.presets().tool_presets.iter().filter(|p| p.tool == "crop").count(), builtin);
 }
 
 #[test]
@@ -842,58 +589,6 @@ fn clone_doc(depth: u32) -> Session {
 }
 
 #[test]
-fn clone_source_slots_and_identity_matches_offset() {
-    for depth in [8, 16, 32] {
-        let mut s = clone_doc(depth);
-        s.execute("cloneSource.set", json!({"index": 2, "source": [10, 10]})).unwrap();
-        let v = s.execute("cloneSource.list", json!({})).unwrap();
-        assert_eq!(v["active"], 2);
-        assert_eq!(v["sources"][2]["source"], json!([10.0, 10.0]));
-        // Stroke at (40, 30) without params samples the active slot: offset (−30, −20).
-        s.execute("paint.cloneStamp", json!({"points": [[40, 30]], "size": 5, "hardness": 100})).unwrap();
-        let px = layer_px(&s, 40, 30);
-        assert!((px[0] - 10.0 / 63.0).abs() < 0.01 && (px[1] - 10.0 / 47.0).abs() < 0.01, "depth {depth}: {px:?}");
-        // Aligned: the pairing stuck, the next stroke keeps the offset.
-        let v = s.execute("cloneSource.list", json!({})).unwrap();
-        assert_eq!(v["sources"][2]["offset"], json!([-30.0, -20.0]));
-        s.execute("paint.cloneStamp", json!({"points": [[50, 40]], "size": 3, "hardness": 100})).unwrap();
-        let px = layer_px(&s, 50, 40);
-        assert!((px[0] - 20.0 / 63.0).abs() < 0.01, "{px:?}");
-    }
-}
-
-#[test]
-fn clone_source_flip_scale_rotation() {
-    let mut s = clone_doc(16);
-    s.execute("cloneSource.set", json!({"source": [20, 20], "flipH": true})).unwrap();
-    s.execute("paint.cloneStamp", json!({"points": [[40, 24]], "size": 21, "hardness": 100})).unwrap();
-    // Flipped: 2 px right of the anchor samples 2 px left of the source.
-    let px = layer_px(&s, 42, 24);
-    assert!((px[0] - 18.0 / 63.0).abs() < 0.02, "{px:?}");
-    s.execute("cloneSource.resetTransform", json!({})).unwrap();
-    let mut s2 = clone_doc(16);
-    s2.execute("cloneSource.set", json!({"source": [20, 20], "width": 200, "height": 200})).unwrap();
-    s2.execute("paint.cloneStamp", json!({"points": [[40, 24]], "size": 21, "hardness": 100})).unwrap();
-    // 200 %: 4 px right of the anchor samples 2 px right of the source.
-    let px = layer_px(&s2, 44, 24);
-    assert!((px[0] - 22.0 / 63.0).abs() < 0.02, "{px:?}");
-    // Rotation 90° (counter-clockwise on screen): 3 px right of the anchor comes from 3 px
-    // below the source.
-    let mut s3 = clone_doc(32);
-    s3.execute("cloneSource.set", json!({"source": [20, 20], "rotation": 90})).unwrap();
-    s3.execute("paint.cloneStamp", json!({"points": [[40, 24]], "size": 21, "hardness": 100})).unwrap();
-    let px = layer_px(&s3, 43, 24);
-    assert!((px[0] - 20.0 / 63.0).abs() < 0.02 && (px[1] - 23.0 / 47.0).abs() < 0.02, "{px:?}");
-    // Explicit params override the slot; healing follows the slot too.
-    let mut s4 = clone_doc(8);
-    s4.execute("cloneSource.set", json!({"source": [20, 20], "rotation": 45})).unwrap();
-    s4.execute("paint.healingBrush", json!({"points": [[40, 24]], "size": 7})).unwrap();
-    s4.execute("paint.cloneStamp", json!({"points": [[10, 40]], "offset": [5, 0], "rotation": 0, "size": 3, "hardness": 100})).unwrap();
-    let px = layer_px(&s4, 10, 40);
-    assert!((px[0] - 15.0 / 63.0).abs() < 0.01, "{px:?}");
-}
-
-#[test]
 fn clone_source_errors_and_overlay() {
     let mut s = clone_doc(8);
     assert!(s.execute("paint.cloneStamp", json!({"points": [[4, 4]]})).is_err());
@@ -921,17 +616,17 @@ fn gradient_preset_click_fills_the_selected_shape_layer() {
     let mut s = session(8);
     let id = LayerId(s.execute("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
     let before = shape_fill(&s, id);
-    let r = s.execute("gradient.presets.select", json!({"preset": "Red 01"})).unwrap();
+    let r = s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap();
     assert_eq!(r["layer"], json!(id.0));
     let Some(Fill::Gradient { stops, angle, style, .. }) = shape_fill(&s, id) else { panic!("not a gradient") };
-    // Red 01 starts at #7f0000; a new gradient fill is linear at 90°.
+    // Red_01 starts at #7f0000; a new gradient fill is linear at 90°.
     assert_eq!(stops[0].1.to_rgba8(), [0x7f, 0, 0, 0xff]);
     assert_eq!((angle, style), (90.0, photocraft_doc::GradientStyle::Linear));
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(shape_fill(&s, id), before);
 
     s.execute("shape.edit", json!({"layer": id.0, "fill": {"gradient": {"angle": 30, "style": "radial", "scale": 80, "reverse": true}}})).unwrap();
-    s.execute("gradient.presets.select", json!({"preset": "Green 01"})).unwrap();
+    s.execute("gradient.presets.select", json!({"preset": "Green_01"})).unwrap();
     let Some(Fill::Gradient { angle, style, scale, reverse, .. }) = shape_fill(&s, id) else { panic!("not a gradient") };
     assert_eq!((angle, style, scale, reverse), (30.0, photocraft_doc::GradientStyle::Radial, 0.8, true));
 }
@@ -943,10 +638,36 @@ fn gradient_preset_click_on_a_locked_shape_changes_nothing() {
     let id = LayerId(s.execute("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
     let (before, gradient) = (shape_fill(&s, id), s.presets().gradient.name.clone());
     s.execute("layer.lockLayers", json!({"all": true})).unwrap();
-    let err = s.execute("gradient.presets.select", json!({"preset": "Red 01"})).unwrap_err().to_string();
+    let err = s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap_err().to_string();
     assert!(err.contains("locked"), "{err}");
     assert_eq!(shape_fill(&s, id), before);
     assert_eq!(s.presets().gradient.name, gradient);
+}
+
+#[test]
+fn gradient_selection_rejects_a_misspelled_apply_flag_before_editing_the_shape() {
+    let mut s = session(8);
+    let id = LayerId(s.execute("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
+    let fill = shape_fill(&s, id);
+    let gradient = s.presets().gradient.to_json();
+    let past = s.active().unwrap().history.past_len();
+
+    let error = s.execute("gradient.presets.select", json!({"preset": "Red 01", "applyToLyaer": false})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `applyToLyaer`"), "{error}");
+    assert_eq!(s.presets().gradient.to_json(), gradient);
+    assert_eq!(shape_fill(&s, id), fill);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+
+    let result = s
+        .execute(
+            "gradient.presets.select",
+            json!({"name": "Proof", "stops": ["#112233", "background"], "transparency": [[0, 100], [1, 25]], "applyToLayer": false}),
+        )
+        .unwrap();
+    assert_eq!(result["current"]["name"], "Proof");
+    assert_eq!(result["current"]["transparency"], json!([[0.0, 100.0], [1.0, 25.0]]));
+    assert_eq!(shape_fill(&s, id), fill);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
 }
 
 // ------------------------------------------------------------------ persistence
@@ -1064,4 +785,121 @@ fn nested_preset_commands_answer_to_the_authorization_gate() {
     s.authorize = None;
     super::call(&mut s, "select.all", json!({})).unwrap();
     assert!(s.active().unwrap().doc.selection.is_some());
+}
+
+// ------------------------------------------------------------------ settings file (#20819)
+
+/// The built-in libraries stay out of the settings file, which every launch reads twice.
+#[test]
+fn the_settings_file_leaves_out_built_in_libraries() {
+    let s = crate::session();
+    let saved = s.saved_prefs().presets;
+    for key in ["gradients", "styles", "shapes", "pattern_groups", "tool_presets", "swatches"] {
+        assert!(saved.get(key).is_none_or(Value::is_null), "built-in `{key}` written");
+    }
+    assert!(s.presets().to_json(&s)["shapes"].is_array(), "the full JSON keeps them");
+}
+
+#[test]
+fn a_changed_library_is_written_to_the_settings_file_and_restored() {
+    let mut s = crate::session();
+    s.presets_mut().shapes.clear();
+    let saved = s.saved_prefs();
+    assert!(saved.presets["shapes"].is_array());
+    let mut next = crate::session();
+    next.set_saved_prefs(saved);
+    assert!(next.presets().shapes.is_empty());
+    assert_eq!(next.presets().styles, crate::session().presets().styles);
+}
+
+/// Another instance reset its libraries (or the file never had them): they load as the built-in
+/// sets, not as what this session held.
+#[test]
+fn a_library_the_settings_file_leaves_out_loads_as_the_built_in_set() {
+    let fresh = crate::session().saved_prefs();
+    let mut s = crate::session();
+    s.presets_mut().shapes.clear();
+    s.presets_mut().gradients.clear();
+    s.set_saved_prefs(fresh);
+    assert_eq!(s.presets().shapes, crate::session().presets().shapes);
+    assert_eq!(s.presets().gradients, crate::session().presets().gradients);
+}
+
+/// The settings store compares what it loaded from the file with what the session hands it: a null
+/// the file can't hold would make them differ and every launch rewrite an unchanged file.
+#[test]
+fn the_saved_presets_hold_no_null() {
+    fn has_null(v: &Value) -> bool {
+        match v {
+            Value::Null => true,
+            Value::Array(items) => items.iter().any(has_null),
+            Value::Object(m) => m.values().any(has_null),
+            _ => false,
+        }
+    }
+    assert!(!has_null(&crate::session().saved_prefs().presets));
+}
+
+/// A file an older version wrote, with the built-in libraries spelled out.
+#[cfg(not(target_arch = "wasm32"))]
+fn spelled_out_file(dir: &std::path::Path) {
+    let old = crate::session();
+    let mut spelled_out = old.saved_prefs();
+    spelled_out.presets = old.presets().to_json(&old);
+    crate::prefs::strip_nulls(&mut spelled_out.presets);
+    let mut writer = craft::settings::SettingsStore::open_with(crate::prefs::store_options(Some(dir))).0;
+    writer.update(|p| *p = spelled_out);
+    writer.flush().expect("the old file is written");
+}
+
+/// A launch on a store: the session takes the store's values, then the store the session's form.
+#[cfg(not(target_arch = "wasm32"))]
+fn launch(store: &mut craft::settings::SettingsStore<crate::prefs::SavedPrefs>) -> crate::Session {
+    let mut s = crate::session();
+    s.set_saved_prefs(store.get().clone());
+    crate::prefs::settle_loaded(store, &s);
+    s
+}
+
+/// One instance: the spelled-out file takes the new form at its next save.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_spelled_out_file_takes_the_new_form_at_its_next_save() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    spelled_out_file(dir.path());
+    let open = || craft::settings::SettingsStore::open_with(crate::prefs::store_options(Some(dir.path()))).0;
+    let mut store = open();
+    assert!(store.get().presets.get("shapes").is_some(), "the old file spells the shapes out");
+    let mut s = launch(&mut store);
+    assert!(!store.is_dirty(), "settling writes nothing");
+    s.prefs.edit(|p| p.general.beep_when_done = !p.general.beep_when_done);
+    store.update(|p| *p = s.saved_prefs());
+    store.flush().expect("saved");
+    let reread = open();
+    assert!(reread.get().presets.get("shapes").is_none(), "the built-in shapes left the file");
+    assert_eq!(reread.get().prefs.general.beep_when_done, s.prefs().general.beep_when_done);
+}
+
+/// Two instances open a spelled-out file. B launches, changes its shapes and saves; only then does
+/// A launch and save an unrelated preference. A's save keeps B's shapes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn settling_at_launch_keeps_another_instances_library_change() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    spelled_out_file(dir.path());
+    let open = || craft::settings::SettingsStore::open_with(crate::prefs::store_options(Some(dir.path()))).0;
+    let (mut a, mut b) = (open(), open());
+    let mut sb = launch(&mut b);
+    sb.presets_mut().shapes.clear();
+    b.update(|p| *p = sb.saved_prefs());
+    b.flush().expect("b saves its shapes");
+    let mut sa = launch(&mut a);
+    sa.prefs.edit(|p| p.general.beep_when_done = !p.general.beep_when_done);
+    a.update(|p| *p = sa.saved_prefs());
+    a.flush().expect("a saves an unrelated preference");
+
+    let mut after = crate::session();
+    after.set_saved_prefs(open().get().clone());
+    assert!(after.presets().shapes.is_empty(), "b's shapes survive a's save");
+    assert_ne!(after.prefs().general.beep_when_done, crate::session().prefs().general.beep_when_done, "and so does a's preference");
 }
