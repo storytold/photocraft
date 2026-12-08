@@ -40,6 +40,8 @@ mod gradient_fill_history_names_tests;
 #[cfg(test)]
 mod live_overlay_tests;
 #[cfg(test)]
+mod multi_select_preview_tests;
+#[cfg(test)]
 mod right_click_during_drag_tests;
 #[cfg(test)]
 mod tests;
@@ -230,9 +232,10 @@ pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, 
     if cmd == cmds::CREATE {
         let mut l = cmds::new_layer(&app.session, &doc, &p).ok()?;
         l.id = PREVIEW_LAYER;
-        // Where the committed layer will go, so the preview doesn't jump on release.
-        let active = app.session.active().and_then(|s| s.active_layer);
-        photocraft_engine::layer_place::insert_new(&mut shown, active, l, photocraft_engine::layer_place::Place::AutoEditable);
+        // Where the committed layer will go (above the topmost of several selected layers,
+        // #17516), so the preview doesn't jump on release.
+        let anchor = app.session.active().and_then(|st| cmds::create_anchor(st).or(st.active_layer));
+        photocraft_engine::layer_place::insert_new(&mut shown, anchor, l, photocraft_engine::layer_place::Place::AutoEditable);
     } else {
         let l = doc.layer(layer)?;
         let f = edited_fill(app, l, doc.bounds(), cmd, &p)?;
