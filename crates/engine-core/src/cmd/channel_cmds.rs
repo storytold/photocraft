@@ -143,8 +143,8 @@ pub use planes::{
 };
 pub(crate) use refs::source_spec;
 pub use refs::{Blending, ChanRef, parse_ref};
-pub(crate) use selection::QuickMaskEntry;
 pub use selection::BITMAP_QUICK_MASK_REFUSAL;
+pub(crate) use selection::QuickMaskEntry;
 pub(crate) use selection::admit_quick_mask;
 use selection::{load_selection, quick_mask, save_selection};
 use spot::{is_flat, merge, merge_spot, mergeable, split};
