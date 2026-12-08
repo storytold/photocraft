@@ -265,7 +265,7 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
             | "edit.transform.perspective"
     ) {
         // Keep the selected menu mode after Done or Cancel, independently of enablement.
-        // Scale and Free Transform share the session's Free mode, so retain the menu id.
+        // The menu id, not the session's mode, says which item was picked last.
         let last = last_transform_mode(app);
         let free_controls = last.is_none() && crate::canvas::transform_controls_frame(app).is_some();
         return Some(last.is_some_and(|command| command == id) || (free_controls && id == "edit.freeTransform"));
