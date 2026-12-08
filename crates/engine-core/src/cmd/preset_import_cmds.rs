@@ -62,8 +62,7 @@ pub(crate) fn file_bytes_limited(p: &Value, cmd: &str, what: &str, max_bytes: u6
         p.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad(cmd, format!("give `path` ({what}) or `data` (base64)")))?;
     let len = std::fs::metadata(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?.len();
     if len > max_bytes {
-        let (size, limit) = (bytes_text(&len), bytes_text(&max_bytes));
-        return Err(bad(cmd, format!("{path}: file too large ({size}, {len} bytes; the limit is {limit})")));
+        return Err(bad(cmd, format!("{path}: file too large ({len} bytes; the limit is {})", bytes_text(&max_bytes))));
     }
     let file = std::fs::File::open(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let bytes = read_preset_bytes(file, cmd, path, max_bytes)?;
@@ -797,14 +796,16 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// #19829: a refused file says how large it is and how large it may be.
+    /// #19829: a refused file says how large it is and how large it may be. The size stays in
+    /// bytes: rounded, a file just over the limit would read the same as the limit.
     #[test]
     fn an_oversized_preset_file_error_names_its_size_and_the_limit() {
         let path = std::env::temp_dir().join(format!("pc-preset-limit-{}.asl", std::process::id()));
-        std::fs::File::create(&path).unwrap().set_len(3 << 20).unwrap();
-        let error = file_bytes_limited(&json!({"path": path.to_string_lossy()}), "t", "f", 2 << 20).unwrap_err().to_string();
+        std::fs::File::create(&path).unwrap().set_len(3 << 19).unwrap();
+        let error = file_bytes_limited(&json!({"path": path.to_string_lossy()}), "t", "f", 1 << 20).unwrap_err().to_string();
         std::fs::remove_file(&path).ok();
-        assert!(error.contains("3 MiB") && error.contains("2 MiB"), "{error}");
+        assert!(error.contains(&(3_u64 << 19).to_string()), "{error}");
+        assert_eq!(error.matches("1 MiB").count(), 1, "only the limit reads as 1 MiB: {error}");
     }
 
     #[test]
