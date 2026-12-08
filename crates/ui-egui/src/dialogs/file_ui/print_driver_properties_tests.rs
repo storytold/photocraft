@@ -33,12 +33,13 @@ fn opened() -> (Box<PhotocraftApp>, DialogId) {
     (app, id)
 }
 
-/// One pass of the dialogs and of the app's taker. The spooler is not held across the passes, so the other print
-/// tests of this binary still list their printers meanwhile.
+/// One pass of the dialogs and of the app's taker. The spooler is held around the taker only, where the printer list
+/// is asked for, so another print test holding it cannot leave the dialog without its list, and the passes between
+/// leave it free for the other print tests of this binary.
 fn turn(app: &mut PhotocraftApp) {
     let ctx = app.ctx().clone();
     pass(app);
-    take(app, &ctx);
+    photocraft_engine::print_cmds::with_spooler(|| take(app, &ctx));
     pass(app);
 }
 
