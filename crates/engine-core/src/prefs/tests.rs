@@ -735,6 +735,13 @@ fn linux_only_preferences_show_only_on_linux() {
     assert!(LINUX_ONLY.iter().all(|p| free_text.contains(p) || choices(p).is_some()), "every Linux-only preference is a real one");
 }
 
+/// #21967: the system Color Picker is the Windows colour dialog, so the choice shows only there.
+#[test]
+fn windows_only_preferences_show_only_on_windows() {
+    assert_eq!(is_hidden("general.colorPicker"), !cfg!(target_os = "windows"));
+    assert!(WINDOWS_ONLY.iter().all(|p| choices(p).is_some()), "every Windows-only preference is a real one");
+}
+
 #[test]
 fn the_default_pressure_curve_is_linear() {
     let c = PressureCurve::new(&Preferences::default().tools.pressure_curve);
