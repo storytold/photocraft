@@ -358,6 +358,29 @@ fn layer_mask_display_options() {
 }
 
 #[test]
+fn quick_mask_switch_to_selected_areas_colors_and_selects_whole_canvas() {
+    let overlay = |s: &Session| {
+        let d = doc(s);
+        let mask = d.quick_mask.as_ref().unwrap();
+        mask.surface.read_region(d.bounds()).into_iter().map(|value| mask.overlay_coverage(value)).collect::<Vec<_>>()
+    };
+
+    for depth in [8, 16, 32] {
+        let mut s = session_depth(depth);
+        s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        assert!(overlay(&s).into_iter().all(|coverage| coverage == 0.0), "depth {depth}: untouched Masked Areas has no overlay");
+        s.execute("channel.options", json!({"channel": "quickMask", "indicates": "selected"})).unwrap();
+        assert!(overlay(&s).into_iter().all(|coverage| coverage == 1.0), "depth {depth}: switching colors the whole canvas");
+
+        s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+        let d = doc(&s);
+        let selection = d.selection.as_ref().expect("the whole canvas should be selected");
+        assert_eq!(selection.content_bounds(), d.bounds(), "depth {depth}");
+        assert!(selection.read_region(d.bounds()).into_iter().all(|coverage| coverage == 1.0), "depth {depth}: full selection coverage");
+    }
+}
+
+#[test]
 fn quick_mask_round_trip_keeps_select_all() {
     // #2743 case 2: a full selection comes back full, in either mode.
     for depth in [8, 16] {

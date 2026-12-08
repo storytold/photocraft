@@ -374,13 +374,15 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
                     let fmt = channel_format(doc);
                     let unselected = doc.quick_mask_unselected;
                     if let Some(q) = &mut doc.quick_mask {
-                        // An untouched no-selection mask stays colourless (nothing selected)
-                        // when the colour switches between masked and selected areas.
-                        if unselected && q.indicates != o.indicates {
-                            let empty = if q.indicates == ColorIndicates::SelectedAreas { 0.0 } else { 1.0 };
-                            if uniform(&read_plane(&q.surface, area), empty) {
-                                q.surface = unselected_surface(area, fmt, o.indicates);
-                            }
+                        // A mask entered in Selected Areas starts black internally. Use a white plane
+                        // when switching to Masked Areas so an untouched mask stays colourless.
+                        // Switching to Selected Areas keeps the white selection plane, colouring the canvas.
+                        if unselected
+                            && q.indicates == ColorIndicates::SelectedAreas
+                            && o.indicates == ColorIndicates::MaskedAreas
+                            && uniform(&read_plane(&q.surface, area), 0.0)
+                        {
+                            q.surface = unselected_surface(area, fmt, o.indicates);
                         }
                         q.color = o.color;
                         q.opacity = o.opacity;

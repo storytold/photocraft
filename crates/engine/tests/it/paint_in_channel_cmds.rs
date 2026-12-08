@@ -754,8 +754,8 @@ mod tests {
             s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
             assert_eq!(qm_overlay(&s, 5, 5), 0.0, "depth {depth}: Masked Areas, nothing masked yet");
             s.execute("channel.options", json!({"channel": "quickMask", "indicates": "selected"})).unwrap();
-            assert_eq!((qm_overlay(&s, 5, 5), qm_overlay(&s, 35, 15)), (0.0, 0.0), "depth {depth}: still no overlay");
-            // …and back again: still the untouched, nothing-selected mask.
+            assert_eq!((qm_overlay(&s, 5, 5), qm_overlay(&s, 35, 15)), (1.0, 1.0), "depth {depth}: overlay covers the canvas");
+            // Switching back without leaving restores the untouched, nothing-selected mask.
             s.execute("channel.options", json!({"channel": "quickMask", "indicates": "masked"})).unwrap();
             assert_eq!(qm_overlay(&s, 5, 5), 0.0, "depth {depth}");
             s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
