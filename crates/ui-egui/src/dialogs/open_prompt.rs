@@ -274,6 +274,7 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
             app.session.cancel_job(job);
         }
         app.jobs.opens.clear();
+        app.jobs.open_bytes.clear();
         app.jobs.batches.clear();
         app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &name)]);
         app.ui.status_error = false;
@@ -364,6 +365,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     if held.damage_pending {
         return Err("damaged PSD cannot be opened before confirmation".into());
     }
+    app.sync_document_snap();
     let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object } = held;
     let index = if question.is_some() || policy_applied {
         if let Some(action) = action

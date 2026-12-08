@@ -56,6 +56,19 @@ fn a_run_without_a_layer_on_two_selected_layers_scales_nothing() {
 }
 
 #[test]
+fn a_noop_without_a_layer_still_rejects_multiple_selected_layers() {
+    let (mut s, plain, shape) = plain_and_shape();
+    s.execute("layer.select", json!({"layer": plain.0, "mode": "add"})).unwrap();
+    s.execute("layer.select", json!({"layer": shape.0, "mode": "add"})).unwrap();
+    let before = s.active().unwrap().history.entries();
+    for params in [json!({"scale": 100}), json!({})] {
+        assert!(s.execute(CMD, params).is_err());
+        assert_eq!(shadow(&s, shape), (10.0, 4.0));
+        assert_eq!(s.active().unwrap().history.entries(), before);
+    }
+}
+
+#[test]
 fn one_selected_layer_with_effects_stays_enabled_and_scales() {
     let (mut s, _, shape) = plain_and_shape();
     assert!(s.is_enabled(CMD));
