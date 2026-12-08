@@ -927,12 +927,36 @@ fn source_shown_key(index: usize) -> String {
     format!("__sourceShown/{index}")
 }
 
-/// Apply Image's Source row (#14480): the documents of [`apply_image_documents`], the target first chosen at every
-/// opening (the row is not remembered).
+/// Apply Image's Source row (#14480): the documents of [`apply_image_documents`]. It opens on the Source document of
+/// the last OK on this target while that document is still open and listed, otherwise on the target (#14487). The row
+/// holds a place in the document list, which closing a document changes, so the dialog's own memory skips it and
+/// [`apply_image_confirmed`] keeps the document itself.
 fn apply_image_source_rows(app: &PhotocraftApp) -> Vec<Param> {
-    let names: Vec<(String, Label)> = apply_image_documents(app).iter().map(|(i, d)| (i.to_string(), Label::from(d.name.clone()))).collect();
-    let target = app.session.active_index().map(|i| i.to_string()).unwrap_or_default();
-    vec![choice(SOURCE_DOCUMENT, tl!("Source"), names, &target).not_remembered()]
+    let documents = apply_image_documents(app);
+    let names: Vec<(String, Label)> = documents.iter().map(|(i, d)| (i.to_string(), Label::from(d.name.clone()))).collect();
+    let target = app.session.active().map(|st| st.doc.id.0);
+    let kept = app.ctx().data(|d| d.get_temp::<(u64, u64)>(apply_image_source_memory()));
+    let source = kept.filter(|(on, _)| Some(*on) == target).and_then(|(_, source)| documents.iter().find(|(_, d)| d.id.0 == source)).map(|(i, _)| *i);
+    let chosen = source.or_else(|| app.session.active_index()).map(|i| i.to_string()).unwrap_or_default();
+    vec![choice(SOURCE_DOCUMENT, tl!("Source"), names, &chosen).not_remembered()]
+}
+
+/// Where the last OK in Apply Image keeps `(target, source document)` for this session (#14487).
+fn apply_image_source_memory() -> egui::Id {
+    egui::Id::unique("photocraft.image.applyImage.source")
+}
+
+/// After a successful OK in Apply Image opened on `target`: keeps the chosen Source document for the next opening on
+/// that target (#14487). The other rows are the dialog's own memory.
+pub(crate) fn apply_image_confirmed(app: &PhotocraftApp, target: photocraft_doc::DocId, fields: &DialogFields) {
+    let source = fields.text(SOURCE_DOCUMENT).and_then(|s| s.parse::<usize>().ok()).and_then(|i| app.session.documents().get(i)).map(|st| st.doc.id.0);
+    app.ctx().data_mut(|d| {
+        if let Some(source) = source {
+            d.insert_temp(apply_image_source_memory(), (target.0, source));
+        } else {
+            d.remove::<(u64, u64)>(apply_image_source_memory());
+        }
+    });
 }
 
 /// The target's own Channel options: `load` (the Load Selection list: its first `chans` entries the composite, the
@@ -1028,6 +1052,10 @@ mod apply_image_source_document_tests;
 #[cfg(test)]
 #[path = "apply_image_channel_list_tests.rs"]
 mod apply_image_channel_list_tests;
+
+#[cfg(test)]
+#[path = "apply_image_remember_tests.rs"]
+mod apply_image_remember_tests;
 
 /// Apply Image's Mask... checkbox (#14489): off by default; ticked, it shows the mask group below it.
 const MASK_ON: &str = "__mask";

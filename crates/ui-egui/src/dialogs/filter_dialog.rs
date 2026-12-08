@@ -1393,7 +1393,8 @@ fn finish(
             return Err(error);
         }
     };
-    // Calculations keeps its values for the document it ran on, which a New Document result is not (#14531).
+    // Calculations keeps its values for the document it ran on, which a New Document result is not (#14531); Apply
+    // Image its Source document (#14487).
     let opened_on = app.session.active().map(|st| st.doc.id);
     let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
     let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
@@ -1422,6 +1423,13 @@ fn finish(
         && let Some(doc) = opened_on
     {
         crate::view_cmds::dialogs::calculations_confirmed(app, doc, &result.fields);
+    }
+    // Apply Image keeps the Source document of the last OK on the target it ran on (#14487).
+    if outcome.is_ok()
+        && cmd == "image.applyImage"
+        && let Some(doc) = opened_on
+    {
+        crate::view_cmds::dialogs::apply_image_confirmed(app, doc, &result.fields);
     }
     // A filter that runs as a background job keeps its preview on screen until the job
     // lands (`canvas::committed_filter_preview`) instead of flashing the unfiltered image.
