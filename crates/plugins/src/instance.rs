@@ -170,11 +170,17 @@ impl Instance {
     /// Instantiates a panel plug-in. Only `kind: "panel"` plug-ins have an instance: a filter is run
     /// per band, never kept.
     pub fn start(plugin: Arc<Plugin>) -> Result<Instance> {
+        let deadline = Deadline::after_ms(plugin.limits().panel_wall_time_ms);
+        Self::start_with_deadline(plugin, &deadline)
+    }
+
+    /// Instantiates a panel within a deadline the host can reuse for its initial events.
+    pub fn start_with_deadline(plugin: Arc<Plugin>, deadline: &Deadline) -> Result<Instance> {
         if plugin.manifest().kind != Kind::Panel {
             return Err(Error::Abi(format!("plug-in {:?} is a filter, not a panel", plugin.id())));
         }
-        let deadline = Deadline::after_ms(plugin.limits().panel_wall_time_ms);
-        let live = plugin.instantiate(&deadline)?;
+        let live = plugin.instantiate(deadline)?;
+        deadline.check()?;
         let (max_blob_bytes, max_blob_total_bytes) = (plugin.limits().max_blob_bytes, plugin.limits().max_blob_total_bytes);
         Ok(Instance {
             plugin,
@@ -196,10 +202,16 @@ impl Instance {
     /// instance. The caller decides what to do next: nothing here touches the document, and the
     /// failure window ([`Failures`]) belongs to the caller, since it has to outlive a restart.
     pub fn send(&mut self, event: &Value) -> Result<Vec<Operation>> {
+        let deadline = Deadline::after_ms(self.plugin.limits().panel_wall_time_ms);
+        self.send_with_deadline(event, &deadline)
+    }
+
+    /// Sends an event using the host call's existing deadline.
+    pub fn send_with_deadline(&mut self, event: &Value, deadline: &Deadline) -> Result<Vec<Operation>> {
         if let Some(error) = &self.stopped {
             return Err(error.clone());
         }
-        match self.send_inner(event) {
+        match self.send_inner(event, deadline) {
             Ok(ops) => Ok(ops),
             Err(error) => {
                 self.stop(error.clone());
@@ -208,12 +220,13 @@ impl Instance {
         }
     }
 
-    fn send_inner(&mut self, event: &Value) -> Result<Vec<Operation>> {
+    fn send_inner(&mut self, event: &Value, deadline: &Deadline) -> Result<Vec<Operation>> {
+        deadline.check()?;
         let bytes = serde_json::to_vec(event).map_err(|e| Error::Ops(format!("could not serialize an event: {e}")))?;
-        let plugin = Arc::clone(&self.plugin);
-        let deadline = Deadline::after_ms(plugin.limits().panel_wall_time_ms);
-        let reply = plugin.send_event(&mut self.live, &bytes, &deadline)?;
-        ops::parse(&reply)
+        let reply = self.plugin.send_event(&mut self.live, &bytes, deadline)?;
+        let operations = ops::parse(&reply)?;
+        deadline.check()?;
+        Ok(operations)
     }
 
     /// Stops the instance and drops everything it held.

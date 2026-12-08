@@ -44,7 +44,7 @@ pub mod view;
 pub use apply::format_code;
 pub use instance::Instance;
 pub use manifest::{Area, Capabilities, DocumentCap, Kind, Manifest, Network, Panel, ParamSpec, Unit};
-pub use runtime::{ABI_PANEL, ABI_VERSION, ABI_VERSION_MIN, Limits, Plugin};
+pub use runtime::{ABI_PANEL, ABI_VERSION, ABI_VERSION_MIN, Deadline, Limits, Plugin};
 
 /// A plug-in error. Every way a module can misbehave ends here, never in a panic.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

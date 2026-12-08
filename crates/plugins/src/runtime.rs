@@ -43,8 +43,7 @@ pub struct Limits {
     /// Wall-clock budget for one filter run (all bands), in milliseconds. Native builds only:
     /// the web build has no monotonic clock in `std`, so the fuel budget alone bounds it there.
     pub wall_time_ms: u64,
-    /// Wall-clock budget for one `pc_event`, in milliseconds. Far below a filter's: a panel blocks
-    /// its own worker, but its reply lands in a UI frame.
+    /// Wall-clock budget for one host call driving a panel, in milliseconds.
     pub panel_wall_time_ms: u64,
     /// Largest blob (a captured PNG, an HTTP body) one panel instance may hold.
     pub max_blob_bytes: usize,
@@ -101,9 +100,9 @@ impl std::fmt::Debug for Plugin {
 
 /// When a run must stop: a wall-clock deadline (native) and a flag shared by parallel bands.
 #[derive(Clone)]
-pub(crate) struct Deadline {
+pub struct Deadline {
     #[cfg(not(target_arch = "wasm32"))]
-    at: std::time::Instant,
+    at: Option<std::time::Instant>,
     abort: Arc<Mutex<Option<Error>>>,
 }
 
@@ -111,13 +110,13 @@ impl Deadline {
     pub(crate) fn new(limits: &Limits) -> Self {
         Self::after_ms(limits.wall_time_ms)
     }
-    /// A deadline `ms` from now: each `pc_event` gets its own, shorter budget.
-    pub(crate) fn after_ms(ms: u64) -> Self {
+    /// Starts a wall-clock budget in milliseconds. WebAssembly builds rely on fuel limits.
+    pub fn after_ms(ms: u64) -> Self {
         #[cfg(target_arch = "wasm32")]
         let _ = ms;
         Self {
             #[cfg(not(target_arch = "wasm32"))]
-            at: std::time::Instant::now() + std::time::Duration::from_millis(ms),
+            at: std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms)),
             abort: Arc::new(Mutex::new(None)),
         }
     }
@@ -126,12 +125,13 @@ impl Deadline {
         // generic cancellation error, even when results are collected in a different order.
         self.abort.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(error);
     }
-    fn check(&self) -> Result<()> {
+    /// Returns the stopping reason once the deadline expires or the run is cancelled.
+    pub fn check(&self) -> Result<()> {
         if let Some(error) = self.abort.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
             return Err(error);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if std::time::Instant::now() >= self.at {
+        if self.at.is_some_and(|at| std::time::Instant::now() >= at) {
             let error = Error::Limit("time budget".into());
             self.abort(error.clone());
             return Err(error);
@@ -319,6 +319,7 @@ impl Plugin {
 
     /// Calls `f` with at most `fuel` instructions, in slices, checking the deadline between them.
     pub(crate) fn call<P: WasmParams, R: WasmResults>(&self, live: &mut Live, f: &TypedFunc<P, R>, params: P, fuel: u64, deadline: &Deadline) -> Result<R> {
+        deadline.check()?;
         let mut left = fuel;
         let give = left.min(FUEL_SLICE);
         left -= give;

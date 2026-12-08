@@ -125,7 +125,7 @@ may carry several operations, and they are applied in order.
 
 | Event | Shape | When |
 |---|---|---|
-| `init` | `{"type":"init","now":…,"host":{…},"locale":"en-US","storage":{…},"entropy":"<hex>","grants":{…}}` | Once, when the instance starts. `host` is `{"name":"PhotoCraft","version":…,"build":…,"platform":…,"arch":…}`; `storage` is everything this plug-in stored in earlier sessions; `entropy` is 32 bytes of hex from the clock and a counter, for seeding a PRNG; `grants` is `{"storage": <declared>, "document": […], "network": null, "commands": […]}` — what the host actually allows, where `commands` is the engine commands this panel may ask for with `doc.command` (empty when the manifest asks for no document capability). |
+| `init` | `{"type":"init","now":…,"host":{…},"locale":"en-US","storage":{…},"entropy":"<hex>","grants":{…}}` | Once, when the instance starts. `host` is `{"name":"PhotoCraft","version":…,"build":…,"platform":…,"arch":…}`. `storage` contains saved values when `grants.storage` is true and is `{}` otherwise. `entropy` is 32 bytes of hex from the clock and a counter, for seeding a PRNG. `grants` is `{"storage": <declared>, "document": […], "network": null, "commands": […]}`, where `commands` lists the engine commands this panel may ask for with `doc.command` (empty when the manifest asks for no document capability). |
 | `panel.visible` | `{"type":"panel.visible","now":…,"visible":bool}` | The panel was shown or hidden. A plug-in may pause polling while hidden. |
 | `doc.changed` | `{"type":"doc.changed","now":…,"doc":<document or null>,"revision":n}` | The active document changed (id or revision), or was closed (`doc` is `null`), since the panel last heard. Sent from `plugin.panel.tick`. The document is carried in full only when the manifest asks for the `read` capability; without it `revision` still says a change happened, and `doc` is `null` — a capability is not granted by an event that merely arrives. |
 | `ui.click` | `{"type":"ui.click","now":…,"id":"<widget>","values":{…}}` | A button was pressed. `values` is every input's current value: what `ui.set` last set or the UI committed, plus the values the view declares for inputs the plug-in has not set itself. |
@@ -163,7 +163,7 @@ silence.
 | `ui.notice` | `{"op":"ui.notice","level":"info"\|"warning"\|"error","text":"…"}` | A host notice shown under the panel's view. `text` must be non-empty and ≤ 4000 characters. The host keeps the last 32. No `result`. |
 | `timer.set` | `{"op":"timer.set","id":"<name>","ms":n}` | Fires a `result` event `n` ms from now. `ms` in `16..=600000`. Re-arming an armed id moves it and does not count as a new timer. |
 | `timer.clear` | `{"op":"timer.clear","id":"<name>"}` | Disarms a timer. No `result`. |
-| `storage.set` | `{"op":"storage.set","key":"<name>","value":<any JSON>}` | Writes to the plug-in's own store; a `null` value deletes the key. No `result`. |
+| `storage.set` | `{"op":"storage.set","key":"<name>","value":<any JSON>}` | Requires `grants.storage`. Writes to the plug-in's own store. A `null` value deletes the key. No `result`. |
 | `doc.info` | `{"op":"doc.info","id":…}` | Answers `result` with the active document (or the one named by the command's `doc` parameter) merged into the event. With no document open, `ok: false` and `"error": "no document is open"`. |
 | `doc.command` | `{"op":"doc.command","id":…,"command":"type.create","params":{…}}` | Runs an engine command and answers `result` with what it returned. Only the commands in `init.grants.commands` are run; the rest are refused with the reason. |
 | `doc.capture` | `{"op":"doc.capture","id":…,"source":…,"rect":…,"alpha":…,"maxSide":…,"bits":…}` | Refused in this build: `result` with `ok: false`, ``"error": "this host does not capture pixels yet: `doc.capture` was not carried out"``. |
@@ -344,18 +344,14 @@ failure handling these operations will run under are already in place.
 
 ## Storage
 
-Storage belongs to the **plug-in**, not to a run of it: a panel that lost its settings when it was
-restarted, or hidden and shown again, would have nowhere to keep anything. `storage.set` writes a
-value (any JSON value) under a key; a `null` value **deletes** the key, which is the store's only way
-to shrink — without it a panel that reached its key limit could never make room. A plug-in may keep
-at most 256 keys and 1 MiB of values (each counted as JSON), and the store is read back in `init`, so
-a panel opens where it left off rather than empty and a restart after a failure gets the same store.
+Declare `"storage": true` in the manifest's `capabilities` to receive the storage grant. The host
+sends saved values in `init.storage`. A `storage.set` operation without the grant stops the panel
+with an error. A plug-in with the grant may keep up to 256 keys and 1 MiB of JSON values. A `null`
+value deletes the key.
 
-Today the store lives **in memory only**, in a process-wide map keyed by plug-in id: it survives
-closing, hiding and restarting the panel, and it is forgotten when the plug-in is removed
-(`plugin.remove`) — replacing a plug-in with an upgrade of itself keeps it. It is not written to
-disk. (The manifest's `capabilities.storage` is what the host reports in `grants`; there is no file
-beside the preferences yet.)
+The store lives in memory for the current process, keyed by plug-in id. It survives closing,
+hiding, restarting and replacing the panel. If a replacement omits the grant, the saved values
+become accessible again when a later version requests storage. `plugin.remove` clears the store.
 
 ## Sandbox and limits
 
@@ -370,7 +366,8 @@ Limits (`photocraft_plugins::Limits`, defaults):
 | Module size | 32 MiB | rejected |
 | Linear memory | 512 MiB per instance | `memory.grow` returns -1; oversized initial memory fails |
 | Instructions (fuel) | 50 M per call, on `pc_event`, `pc_alloc` and `pc_free` alike | `Limit("instruction budget")` |
-| Wall clock per host call | 2 s (`panel_wall_time_ms`), shared by every event that call pumps rather than granted afresh to each (native builds only — the web build has no monotonic clock in `std` and is bounded by fuel alone) | `Limit("time budget")`; the panel is stopped |
+| Wall clock per host call | 2 s (`panel_wall_time_ms`) per panel on native builds | `Limit("time budget")` stops the panel |
+| Document commands per host call | 64 accepted `doc.command` operations per panel, including those requested in result replies | `Limit` stops the panel and discards pending commands |
 | Call depth | 1,024 frames | trap |
 | Event and reply size | 1 MiB each, and at most 64 operations per reply | `Limit` |
 | Input values (`ui.set` and what views declare) | 512 keys, 4 MiB as JSON | `Limit`; the panel is stopped |
@@ -411,12 +408,15 @@ stopped panel runs nothing, however its commands reached it — `plugin.panel.cl
 window closes the window and changes nothing.
 
 **Panels are process-wide.** There is one instance per plug-in id for the whole process, shared by
-every session (the installed plug-ins and the failure windows are process-wide too, as in v1). The
-host drives an instance under one process-wide lock on the calling thread, so a hostile panel is
-bounded by one 2 s wall-clock budget per host call — shared by every event that call pumps, not
-granted afresh to each — and is then stopped for good; it can delay other panels by at most that.
-`plugin.panel.tick` announces the active document of whichever session called it, and the UI calls it
-once a frame, and asks for a frame when the nearest timer of a visible panel is due.
+every session. A native host call shares one deadline across a panel's startup, events, operation
+handling and document command dispatch. A tick shares the deadline across that panel's due timers,
+document change notice and command results. The runtime checks the deadline before Wasm calls and
+between fuel slices. The host dispatches each engine command outside the panel lock after checking
+the deadline. A command already dispatched can finish. The web build uses fuel, queue and command
+limits.
+
+`plugin.panel.tick` announces the active document of the calling session. The UI calls it once a
+frame and requests a frame when the nearest timer of a visible panel is due.
 
 ## Host commands
 

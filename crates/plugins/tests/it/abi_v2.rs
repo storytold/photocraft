@@ -182,6 +182,16 @@ fn an_empty_reply_means_no_operations() {
     assert!(start(&silent()).send(&ops::panel_visible(0, true)).unwrap().is_empty());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_event_uses_the_supplied_deadline() {
+    let mut instance = start(&silent());
+    let deadline = photocraft_plugins::Deadline::after_ms(0);
+    let error = instance.send_with_deadline(&ops::panel_visible(0, true), &deadline).unwrap_err();
+    assert_eq!(error, Error::Limit("time budget".into()));
+    assert_eq!(instance.stopped_reason(), Some(&error));
+}
+
 #[test]
 fn the_event_reaches_the_module_where_the_host_said_it_would() {
     // Answer only if the first byte of the event block is `{`, so an unwritten or misplaced event

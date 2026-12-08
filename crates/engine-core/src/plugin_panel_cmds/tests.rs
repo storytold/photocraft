@@ -572,7 +572,7 @@ fn one_host_call_gets_one_wall_clock_budget_not_one_per_event() {
         let mut all = panels();
         let panel = all.get_mut(id).expect("the panel was just opened");
         let ctx = HostCtx { now: now_ms(), doc: None };
-        let error = drive(panel, ops::panel_visible(ctx.now, true), &ctx, &Budget::after_ms(0)).expect_err("an expired budget must stop the panel");
+        let error = drive(panel, ops::panel_visible(ctx.now, true), &ctx, &mut Budget::after_ms(0)).expect_err("an expired budget must stop the panel");
         assert!(error.to_string().contains("time budget"), "{error}");
         assert!(panel.stopped().is_some());
     }
@@ -747,16 +747,10 @@ fn a_panel_is_told_why_a_command_was_refused() {
     assert_eq!(s.execute("document.inspect", json!({})).unwrap()["layers"].as_array().unwrap().len(), 1, "and nothing happened");
     cleanup(&mut s, id);
 
-    // A well-known command is refused too when the manifest asks for nothing.
+    // A well-known command is refused when the manifest asks for no document capability.
     let id = "test.panel.nocaps";
-    let manifest = |id: &str| {
-        format!(
-            r#"{{"id":"{id}","name":"Panel {id}","version":"2.0","kind":"panel",
-            "panel":{{"title":"{id}","minWidth":200}},"capabilities":{{"storage":false}}}}"#
-        )
-    };
     let info_ask = ask("type.info");
-    let mut s = app(id, &panel_with(&manifest(id), &[VIEW, &info_ask]));
+    let mut s = app(id, &panel_with(&closed_manifest(id), &[VIEW, &info_ask]));
     open(&mut s, id);
     click(&mut s, id, "go").unwrap();
     let result = last_event(&mut s, id);
@@ -777,10 +771,66 @@ fn a_panel_that_asks_for_a_command_forever_is_stopped() {
     // The fixture asks again on *every* event, so it never settles on `init` either: the very first
     // event is enough to stop it.
     let error = s.execute("plugin.panel.open", json!({"id": id})).expect_err("a panel that never settles must fail");
-    assert!(error.to_string().contains("without settling"), "{error}");
+    assert!(error.to_string().contains("document command budget"), "{error}");
     let st = inspect(&mut s, id);
     assert_eq!(st["state"], "stopped");
-    assert!(st["error"].as_str().unwrap().contains("without settling"), "{st}");
+    assert!(st["error"].as_str().unwrap().contains("document command budget"), "{st}");
+    cleanup(&mut s, id);
+}
+
+fn queue_click_commands(id: &str, ctx: &HostCtx) -> Budget {
+    let mut all = panels();
+    let panel = all.get_mut(id).unwrap();
+    let mut budget = Budget::of(panel);
+    let event = ops::ui_click(ctx.now, "go", &panel.view.values);
+    drive(panel, event, ctx, &mut budget).unwrap();
+    assert_eq!(budget.asked.len(), 1, "the fixture queued an edit");
+    budget
+}
+
+#[test]
+fn the_document_command_budget_carries_over_to_result_replies() {
+    let id = "test.panel.commandbudget";
+    let commands: Vec<Value> = (0..MAX_COMMANDS_PER_CALL).map(|id| json!({"op": "doc.command", "id": id, "command": "type.info"})).collect();
+    let batch = json!(commands).to_string();
+    let extra = r#"[{"op":"doc.command","id":"extra","command":"type.info"}]"#;
+    let mut s = app(id, &panel(id, &[VIEW, &batch, extra]));
+    open(&mut s, id);
+    let error = click(&mut s, id, "go").expect_err("the result reply exceeds the original call's limit");
+    assert!(error.to_string().contains("document command budget"), "{error}");
+    assert_eq!(inspect(&mut s, id)["state"], "stopped");
+    cleanup(&mut s, id);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_expired_host_call_drops_queued_document_commands() {
+    let id = "test.panel.commandtime";
+    let add = r#"[{"op":"doc.command","id":"add","command":"type.create","params":{"x":4,"y":8,"text":"Label","size":12}}]"#;
+    let mut s = app(id, &panel(id, &[VIEW, add]));
+    open(&mut s, id);
+    let ctx = HostCtx { now: now_ms(), doc: None };
+    let mut budget = queue_click_commands(id, &ctx);
+    budget.deadline = Deadline::after_ms(0);
+    let error = run_asked(&mut s, id, &ctx, &mut budget).expect_err("dispatch must check the shared deadline");
+    assert!(error.to_string().contains("time budget"), "{error}");
+    assert_eq!(inspect(&mut s, id)["state"], "stopped");
+    assert_eq!(s.active().unwrap().doc.layers.len(), 1, "the queued edit did not run");
+    cleanup(&mut s, id);
+}
+
+#[test]
+fn restarting_a_panel_discards_commands_from_its_previous_instance() {
+    let id = "test.panel.oldinstance";
+    let add = r#"[{"op":"doc.command","id":"add","command":"type.create","params":{"x":4,"y":8,"text":"Label","size":12}}]"#;
+    let mut s = app(id, &panel(id, &[VIEW, add]));
+    open(&mut s, id);
+    let ctx = HostCtx { now: now_ms(), doc: None };
+    let mut budget = queue_click_commands(id, &ctx);
+    s.execute("plugin.panel.restart", json!({"id": id})).unwrap();
+    run_asked(&mut s, id, &ctx, &mut budget).unwrap();
+    assert_eq!(inspect(&mut s, id)["state"], "running");
+    assert_eq!(s.active().unwrap().doc.layers.len(), 1, "the previous instance's edit did not run");
     cleanup(&mut s, id);
 }
 
@@ -881,6 +931,29 @@ fn the_example_panel_plug_in_works_end_to_end() {
 }
 
 #[test]
+fn storage_requires_a_manifest_grant() {
+    let id = "test.panel.storagegrant";
+    let save = r#"[{"op":"storage.set","key":"note","value":"saved"}]"#;
+    let mut s = app(id, &panel(id, &[VIEW, save]));
+    open(&mut s, id);
+    assert_eq!(click(&mut s, id, "go").unwrap()["storage"]["note"], "saved");
+
+    let manifest = panel_manifest(id).replace(",\"storage\":true", "");
+    let attempted_write = r#"[{"op":"storage.set","key":"note","value":"changed"}]"#;
+    s.execute("plugin.install", json!({"data": b64(&panel_with(&manifest, &[VIEW, attempted_write]))})).unwrap();
+    let opened = open(&mut s, id);
+    assert_eq!(opened["grants"]["storage"], false);
+    assert_eq!(opened["storage"], json!({}));
+    let error = click(&mut s, id, "go").expect_err("the panel has no storage grant");
+    assert!(error.to_string().contains("capabilities.storage"), "{error}");
+    assert_eq!(inspect(&mut s, id)["state"], "stopped");
+
+    s.execute("plugin.install", json!({"data": b64(&panel(id, &[VIEW]))})).unwrap();
+    assert_eq!(open(&mut s, id)["storage"]["note"], "saved");
+    cleanup(&mut s, id);
+}
+
+#[test]
 fn the_store_is_capped_at_one_mib_and_a_refused_value_is_not_kept() {
     let id = "test.panel.storagecap";
     let mut s = app(id, &panel(id, &[VIEW]));
@@ -889,17 +962,18 @@ fn the_store_is_capped_at_one_mib_and_a_refused_value_is_not_kept() {
     {
         let mut all = panels();
         let panel = all.get_mut(id).unwrap();
+        let mut budget = Budget::of(panel);
         // Each value is under the 1 MiB reply cap, so the store's own cap is what refuses the second.
         let big = "x".repeat(600 * 1024);
-        apply(panel, &ctx, Operation::StorageSet { key: "a".into(), value: Value::String(big.clone()) }).unwrap();
-        let e = apply(panel, &ctx, Operation::StorageSet { key: "b".into(), value: Value::String(big) }).unwrap_err();
+        apply(panel, &ctx, Operation::StorageSet { key: "a".into(), value: Value::String(big.clone()) }, &mut budget).unwrap();
+        let e = apply(panel, &ctx, Operation::StorageSet { key: "b".into(), value: Value::String(big) }, &mut budget).unwrap_err();
         assert!(e.to_string().contains("stored values"), "{e}");
         assert_eq!(panel.storage.len(), 1, "the refused value was not kept");
         assert_eq!(storages().get(id).map(Map::len), Some(1), "and the written-through store matches");
         // Replacing a key is measured by the difference, not by the sum of old and new.
-        apply(panel, &ctx, Operation::StorageSet { key: "a".into(), value: Value::String("small".into()) }).unwrap();
+        apply(panel, &ctx, Operation::StorageSet { key: "a".into(), value: Value::String("small".into()) }, &mut budget).unwrap();
         assert_eq!(storages().get(id).unwrap().get("a"), Some(&json!("small")));
-        apply(panel, &ctx, Operation::StorageSet { key: "a".into(), value: Value::Null }).unwrap();
+        apply(panel, &ctx, Operation::StorageSet { key: "a".into(), value: Value::Null }, &mut budget).unwrap();
         assert!(panel.storage.is_empty());
         assert!(storages().get(id).is_none_or(|m| !m.contains_key("a")), "a delete reaches the store too");
     }

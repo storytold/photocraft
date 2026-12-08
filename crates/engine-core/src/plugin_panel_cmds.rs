@@ -16,7 +16,7 @@
 //! |---|---|
 //! | `ui.view`, `ui.set`, `ui.progress`, `ui.notice` | kept for the UI to render (`plugin.panel.inspect`) |
 //! | `timer.set`, `timer.clear` | armed on the instance; `plugin.panel.tick` fires them |
-//! | `storage.set` | kept per plug-in, in memory for now |
+//! | `storage.set` | kept per plug-in in memory when the manifest grants storage |
 //! | `blob.free` | releases the blob |
 //! | `doc.info` | answered from [`crate::inspect::document`] — the size, the layer stack, the selection bounds |
 //! | `doc.command` | run, if the manifest asks for the capability and the host's own list allows it (see `plugin_panel_cmds/permissions.rs`) |
@@ -26,10 +26,9 @@
 //! pixels and the network are the host work still to come; the sandbox, the limits and the failure
 //! handling they will run under are already here.
 //!
-//! Instances are driven on the calling thread, under one process-wide lock. A hostile panel is
-//! bounded by one 2 s wall-clock budget per host call — shared by every event that call pumps, not
-//! granted afresh to each — and is then stopped for good, so it can delay other panels by at most
-//! that; giving each instance its own worker thread is the next step.
+//! A host call shares one native deadline and one document command limit across all work for its
+//! panel. The Wasm runtime checks the deadline at fuel boundaries. Engine commands run outside the
+//! panel lock, and the host checks the deadline before dispatching each one.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,7 +37,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use photocraft_plugins::instance::{Failures, Instance};
 use photocraft_plugins::ops::{self, NoticeLevel, OpId, Operation};
 use photocraft_plugins::view::{self, Widget};
-use photocraft_plugins::{Capabilities, DocumentCap, Error as PluginError, Plugin, registry};
+use photocraft_plugins::{Capabilities, Deadline, DocumentCap, Error as PluginError, Plugin, registry};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -47,6 +46,8 @@ use crate::{CommandSpec, EngineError, Result, Session};
 /// Most events one command pumps through a panel before giving up: a panel that answers every event
 /// with an event of its own would otherwise never return.
 const MAX_PUMP_STEPS: usize = 64;
+/// Most document commands accepted across all replies in one call to a panel.
+const MAX_COMMANDS_PER_CALL: usize = 64;
 /// Notices kept per panel for `plugin.panel.inspect`.
 const MAX_NOTICES: usize = 32;
 /// Stored values one panel may keep.
@@ -193,9 +194,7 @@ pub struct PanelView {
     pub notices: Vec<Notice>,
 }
 
-/// One engine command a panel asked for, taken out of the panel and run by the caller. Commands are
-/// never run from inside [`apply`]: that would run arbitrary engine code while the panel lock is
-/// held, and a granted command that touched a panel would then wait for itself.
+/// One engine command queued by the current host call for dispatch outside the panel lock.
 struct Ask {
     id: OpId,
     command: String,
@@ -205,6 +204,8 @@ struct Ask {
 /// A running panel: its instance, and everything the host holds on its behalf.
 struct Panel {
     instance: Instance,
+    /// Keeps pending commands and replies tied to this instance through replacement or restart.
+    identity: Arc<()>,
     view: PanelView,
     storage: Map<String, Value>,
     visible: bool,
@@ -212,8 +213,6 @@ struct Panel {
     seen: Option<(u64, u64)>,
     /// Events pumped since the panel was started (a runaway panel is visible in `plugin.panel.inspect`).
     steps: u64,
-    /// Commands the panel asked for that the host has not run yet (see [`Ask`]).
-    asked: Vec<Ask>,
     /// Total bytes of [`PanelView::values`], kept as it changes so the cap costs no rescan.
     value_bytes: usize,
     /// Total bytes of [`Panel::storage`], likewise.
@@ -221,18 +220,17 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(plugin: Arc<Plugin>) -> Result<Panel> {
-        // Whatever this plug-in stored last time, including in an instance that has since stopped.
-        let storage = storages().get(plugin.id()).cloned().unwrap_or_default();
+    fn new(plugin: Arc<Plugin>, deadline: &Deadline) -> Result<Panel> {
+        let storage = if plugin.manifest().capabilities.storage { storages().get(plugin.id()).cloned().unwrap_or_default() } else { Map::new() };
         let storage_bytes = storage.values().map(json_bytes).sum();
         Ok(Panel {
-            instance: Instance::start(plugin).map_err(err)?,
+            instance: Instance::start_with_deadline(plugin, deadline).map_err(err)?,
+            identity: Arc::new(()),
             view: PanelView::default(),
             storage,
             visible: false,
             seen: None,
             steps: 0,
-            asked: Vec::new(),
             value_bytes: 0,
             storage_bytes,
         })
@@ -348,14 +346,14 @@ fn json_bytes(value: &Value) -> usize {
 }
 
 /// Records one input value, refusing a map that would grow past the caps.
-fn insert_value(panel: &mut Panel, key: String, value: Value) -> Result<()> {
+fn insert_value(panel: &mut Panel, key: String, value: Value) -> photocraft_plugins::Result<()> {
     if !panel.view.values.contains_key(&key) && panel.view.values.len() >= MAX_VALUE_KEYS {
-        return Err(err(PluginError::Limit(format!("a panel may keep {MAX_VALUE_KEYS} input values"))));
+        return Err(PluginError::Limit(format!("a panel may keep {MAX_VALUE_KEYS} input values")));
     }
     let old = panel.view.values.get(&key).map(json_bytes).unwrap_or(0);
     let total = panel.value_bytes.saturating_sub(old).saturating_add(json_bytes(&value));
     if total > MAX_VALUE_BYTES {
-        return Err(err(PluginError::Limit(format!("a panel may keep {MAX_VALUE_BYTES} bytes of input values"))));
+        return Err(PluginError::Limit(format!("a panel may keep {MAX_VALUE_BYTES} bytes of input values")));
     }
     panel.value_bytes = total;
     panel.view.values.insert(key, value);
@@ -367,7 +365,10 @@ fn insert_value(panel: &mut Panel, key: String, value: Value) -> Result<()> {
 ///
 /// The clone-and-replace this replaces copied the whole map on every operation: a reply of 64
 /// `storage.set`s copied a 1 MiB store 64 times, and the copies were thrown away.
-fn set_storage(panel: &mut Panel, key: String, value: Value) -> Result<()> {
+fn set_storage(panel: &mut Panel, key: String, value: Value) -> photocraft_plugins::Result<()> {
+    if !panel.caps().storage {
+        return Err(PluginError::Ops("`storage.set` requires `capabilities.storage`".into()));
+    }
     let id = panel.instance.plugin().id().to_string();
     if value.is_null() {
         // The ABI's delete (see `ops::Operation::StorageSet`). Without it a panel could only ever add
@@ -381,12 +382,12 @@ fn set_storage(panel: &mut Panel, key: String, value: Value) -> Result<()> {
         return Ok(());
     }
     if !panel.storage.contains_key(&key) && panel.storage.len() >= MAX_STORAGE_KEYS {
-        return Err(err(PluginError::Limit(format!("a panel may keep {MAX_STORAGE_KEYS} stored values"))));
+        return Err(PluginError::Limit(format!("a panel may keep {MAX_STORAGE_KEYS} stored values")));
     }
     let old = panel.storage.get(&key).map(json_bytes).unwrap_or(0);
     let total = panel.storage_bytes.saturating_sub(old).saturating_add(json_bytes(&value));
     if total > MAX_STORAGE_BYTES {
-        return Err(err(PluginError::Limit(format!("a panel may keep {MAX_STORAGE_BYTES} bytes of stored values"))));
+        return Err(PluginError::Limit(format!("a panel may keep {MAX_STORAGE_BYTES} bytes of stored values")));
     }
     panel.storage_bytes = total;
     // Written through, so the next instance of this plug-in — a restart after a failure, or the
@@ -400,7 +401,7 @@ fn set_storage(panel: &mut Panel, key: String, value: Value) -> Result<()> {
 ///
 /// The match is exhaustive on purpose: a new operation in the ABI must be decided here, not fall
 /// into a default that quietly ignores it.
-fn apply(panel: &mut Panel, ctx: &HostCtx, op: Operation) -> Result<()> {
+fn apply(panel: &mut Panel, ctx: &HostCtx, op: Operation, budget: &mut Budget) -> photocraft_plugins::Result<()> {
     match op {
         // What the panel asks the UI to show.
         Operation::UiView { view } => {
@@ -432,7 +433,7 @@ fn apply(panel: &mut Panel, ctx: &HostCtx, op: Operation) -> Result<()> {
             }
         }
         // The instance's own state.
-        Operation::TimerSet { id, ms } => panel.instance.timers_mut().set(&id, ms, ctx.now).map_err(err)?,
+        Operation::TimerSet { id, ms } => panel.instance.timers_mut().set(&id, ms, ctx.now)?,
         Operation::TimerClear { id } => {
             panel.instance.timers_mut().clear(&id);
         }
@@ -451,7 +452,7 @@ fn apply(panel: &mut Panel, ctx: &HostCtx, op: Operation) -> Result<()> {
         // so a panel hears why rather than waiting for a result that never comes.
         Operation::DocCommand { id, command, params } => match permissions::check(panel.caps(), &command) {
             Err(why) => queue_result(panel, ctx, &id, Err(why)),
-            Ok(()) => panel.asked.push(Ask { id, command, params }),
+            Ok(()) => budget.queue_command(panel, Ask { id, command, params })?,
         },
         Operation::DocCapture { id, .. } => queue_result(panel, ctx, &id, Err(NO_CAPTURE.to_string())),
         Operation::DocCommit { id, .. } => queue_result(panel, ctx, &id, Err(NO_COMMIT.to_string())),
@@ -467,43 +468,24 @@ fn note_failure(id: &str, now: u64) -> bool {
     all.entry(id.to_string()).or_default().record(now)
 }
 
-/// Stops `panel` for good, dropping what it had asked the host to run and counting the failure.
-///
-/// A stopped panel runs nothing: the commands in [`Panel::asked`] were queued by a reply that the
-/// host had not finished carrying out (see [`drain`]), and running them afterwards would let a
-/// panel that has failed — or been stopped by its own runaway queue — still change the document.
-/// [`run_asked`] refuses them too, so a panel that stops between the two cannot slip through.
-fn stop_panel(panel: &mut Panel, error: PluginError, now: u64) {
-    panel.asked.clear();
+/// Stops the instance, discards its pending commands from this call, and counts the failure.
+fn stop_panel(panel: &mut Panel, error: PluginError, now: u64, budget: &mut Budget) {
+    budget.asked.clear();
     panel.instance.stop(error);
     note_failure(panel.instance.plugin().id(), now);
 }
 
-/// The wall-clock budget of one host call that drives a panel, shared by every event that call pumps.
-///
-/// Each `pc_event` has its own deadline (`Limits::panel_wall_time_ms`), and a panel that answers each
-/// event just inside it could otherwise hold the process-wide panel lock for a minute or more: the
-/// queue is pumped up to [`MAX_PUMP_STEPS`] times, and `run_asked` repeats that up to
-/// [`MAX_PUMP_STEPS`] times again. One budget per host call bounds the whole of it.
-///
-/// Native builds only: the web build has no monotonic clock in `std` (see the module docs), so there
-/// [`Budget::expired`] is always false and fuel is the only bound.
+/// Limits and pending engine commands for one host call driving one panel.
 struct Budget {
-    #[cfg(not(target_arch = "wasm32"))]
-    at: std::time::Instant,
+    deadline: Deadline,
+    commands_left: usize,
+    asked: Vec<Ask>,
+    identity: Option<Arc<()>>,
 }
 
 impl Budget {
     fn after_ms(ms: u64) -> Budget {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = ms;
-            Budget {}
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            Budget { at: std::time::Instant::now() + std::time::Duration::from_millis(ms) }
-        }
+        Budget { deadline: Deadline::after_ms(ms), commands_left: MAX_COMMANDS_PER_CALL, asked: Vec::new(), identity: None }
     }
 
     /// The budget of one host call driving `panel`.
@@ -511,65 +493,44 @@ impl Budget {
         Budget::after_ms(panel.instance.plugin().limits().panel_wall_time_ms)
     }
 
-    fn expired(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        {
-            false
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            std::time::Instant::now() >= self.at
-        }
-    }
-}
-
-/// The budget of one host call driving `id`: the panel's own limit, or the default while it has no
-/// instance yet (a panel being opened).
-fn budget_for(id: &str) -> Budget {
-    match panels().get(id) {
-        Some(panel) => Budget::of(panel),
-        None => Budget::after_ms(photocraft_plugins::Limits::default().panel_wall_time_ms),
+    fn queue_command(&mut self, panel: &Panel, ask: Ask) -> photocraft_plugins::Result<()> {
+        self.commands_left =
+            self.commands_left.checked_sub(1).ok_or_else(|| PluginError::Limit(format!("document command budget ({MAX_COMMANDS_PER_CALL} per host call)")))?;
+        self.identity.get_or_insert_with(|| Arc::clone(&panel.identity));
+        self.asked.push(ask);
+        Ok(())
     }
 }
 
 /// Sends one event and carries out everything the panel answers with, until it settles.
-fn drive(panel: &mut Panel, event: Value, ctx: &HostCtx, budget: &Budget) -> Result<()> {
+fn drive(panel: &mut Panel, event: Value, ctx: &HostCtx, budget: &mut Budget) -> Result<()> {
     panel.instance.queue_mut().push(event);
     drain(panel, ctx, budget)
 }
 
 /// Carries out what the panel has queued: send each event, apply the operations it answers with,
 /// and keep going while those operations queue events of their own.
-fn drain(panel: &mut Panel, ctx: &HostCtx, budget: &Budget) -> Result<()> {
+fn drain(panel: &mut Panel, ctx: &HostCtx, budget: &mut Budget) -> Result<()> {
     let mut pumped = 0usize;
     while let Some(event) = panel.instance.queue_mut().pop() {
         pumped += 1;
         if pumped > MAX_PUMP_STEPS {
             let error = PluginError::Failed(format!("the panel queued more than {MAX_PUMP_STEPS} events without settling"));
-            stop_panel(panel, error.clone(), ctx.now);
+            stop_panel(panel, error.clone(), ctx.now, budget);
             return Err(err(error));
         }
-        if budget.expired() {
-            let error = PluginError::Limit("time budget".into());
-            stop_panel(panel, error.clone(), ctx.now);
-            return Err(err(error));
-        }
-        let ops = match panel.instance.send(&event) {
+        let ops = match panel.instance.send_with_deadline(&event, &budget.deadline) {
             Ok(ops) => ops,
-            // `send` has already stopped the instance with this error; the commands it had queued for
-            // the host go with it.
             Err(error) => {
-                stop_panel(panel, error.clone(), ctx.now);
+                stop_panel(panel, error.clone(), ctx.now, budget);
                 return Err(err(error));
             }
         };
         for op in ops {
-            // The ABI says a bad operation rejects the batch and stops the panel. Returning the
-            // error alone would leave the operations before it applied, the ones after it dropped,
-            // and the panel still running with a state it never asked for.
-            if let Err(error) = apply(panel, ctx, op) {
-                stop_panel(panel, PluginError::Ops(error.to_string()), ctx.now);
-                return Err(error);
+            // Stop on a host-side failure so the panel cannot continue after a partial reply.
+            if let Err(error) = budget.deadline.check().and_then(|()| apply(panel, ctx, op, budget)) {
+                stop_panel(panel, error.clone(), ctx.now, budget);
+                return Err(err(error));
             }
         }
     }
@@ -577,58 +538,32 @@ fn drain(panel: &mut Panel, ctx: &HostCtx, budget: &Budget) -> Result<()> {
     Ok(())
 }
 
-/// Runs the commands a panel asked for, and the events their answers produce, until it settles.
-///
-/// Called with the panel lock **not** held. A granted command is ordinary engine code: it may be
-/// slow, it may ask the panel something in turn, and it must never run underneath the panel lock —
-/// a command that touched a panel would otherwise wait for itself.
-///
-/// A stopped panel runs nothing. The stop paths drop what it had queued (see [`stop_panel`]), and
-/// this check is the belt to that brace: callers reach here after the panel may have stopped — a
-/// `plugin.panel.close` of a stopped panel's window among them — and a command must not run for a
-/// panel that is no longer there to hear its result.
-fn run_asked(s: &mut Session, id: &str, ctx: &HostCtx, budget: &Budget) -> Result<()> {
-    for _ in 0..MAX_PUMP_STEPS {
-        let asked = {
-            let mut all = panels();
-            match all.get_mut(id) {
-                Some(panel) if panel.stopped().is_none() => std::mem::take(&mut panel.asked),
-                Some(panel) => {
-                    panel.asked.clear();
-                    return Ok(());
+/// Runs the current call's commands outside the panel lock and sends their results to its instance.
+/// Each command consumes a slot from the same budget when it is queued.
+fn run_asked(s: &mut Session, id: &str, ctx: &HostCtx, budget: &mut Budget) -> Result<()> {
+    let Some(identity) = budget.identity.clone() else { return Ok(()) };
+    while !budget.asked.is_empty() {
+        let mut answers = Vec::with_capacity(budget.asked.len());
+        for ask in std::mem::take(&mut budget.asked) {
+            {
+                let mut all = panels();
+                let Some(panel) = all.get_mut(id).filter(|p| Arc::ptr_eq(&p.identity, &identity) && p.stopped().is_none()) else { return Ok(()) };
+                if let Err(error) = budget.deadline.check() {
+                    stop_panel(panel, error.clone(), ctx.now, budget);
+                    return Err(err(error));
                 }
-                // Gone: the plug-in was removed while its own command ran.
-                None => return Ok(()),
             }
-        };
-        if asked.is_empty() {
-            return Ok(());
+            let outcome = s.execute(&ask.command, ask.params).map_err(|e| e.to_string());
+            answers.push((ask.id, outcome));
         }
-        // No panel lock is held here — that is the point of the queue.
-        let answers: Vec<(OpId, std::result::Result<Value, String>)> = asked
-            .into_iter()
-            .map(|ask| {
-                let outcome = s.execute(&ask.command, ask.params).map_err(|e| e.to_string());
-                (ask.id, outcome)
-            })
-            .collect();
         let mut all = panels();
-        let Some(panel) = all.get_mut(id) else { return Ok(()) };
+        let Some(panel) = all.get_mut(id).filter(|p| Arc::ptr_eq(&p.identity, &identity) && p.stopped().is_none()) else { return Ok(()) };
         for (op_id, outcome) in answers {
             queue_result(panel, ctx, &op_id, outcome);
         }
         drain(panel, ctx, budget)?;
     }
-    // Asking for a command on every answer never settles: stop the panel, as a runaway event loop is
-    // stopped, rather than run engine commands for it forever. Its last reply may have asked for more,
-    // and those go with it, as everywhere a panel stops.
-    let error = PluginError::Failed(format!("the panel asked for more than {MAX_PUMP_STEPS} commands without settling"));
-    let mut all = panels();
-    if let Some(panel) = all.get_mut(id) {
-        panel.asked.clear();
-        panel.instance.stop(error.clone());
-    }
-    Err(err(error))
+    Ok(())
 }
 
 fn id_param(cmd: &str, p: &Value) -> Result<String> {
@@ -687,7 +622,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     let plugin = panel_plugin(CMD, &id)?;
     let doc = active_doc(s, p);
     let ctx = HostCtx { now: now_ms(), doc: doc.as_ref() };
-    let budget = budget_for(&id);
+    let mut budget = Budget::after_ms(plugin.limits().panel_wall_time_ms);
     let caps = plugin.manifest().capabilities.clone();
     // The whole map work happens under the lock, and the panel is driven inside it; whatever it
     // asked for is run afterwards, with the lock down (see [`run_asked`]).
@@ -697,12 +632,12 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
             if failures().get(&id).is_some_and(Failures::tripped) {
                 return Err(EngineError::Other(format!("plug-in {id:?} failed repeatedly; start it again with plugin.panel.restart")));
             }
-            let mut panel = Panel::new(plugin)?;
+            let mut panel = Panel::new(plugin, &budget.deadline)?;
             panel.visible = true;
             // `init` carries what this plug-in stored in an earlier session, so a panel opens where it
             // left off rather than empty. The instance is seeded from the same map (see [`Panel::new`]).
             let init = ops::init(ctx.now, host_info(), LOCALE, &panel.storage, &entropy(), &grants(&caps));
-            drive(&mut panel, init, &ctx, &budget)?;
+            drive(&mut panel, init, &ctx, &mut budget)?;
             // A panel is told about a document only once it has changed, so the one it opened against is
             // not announced as news.
             panel.seen = s.active().map(|d| (d.doc.id.0, d.revision));
@@ -713,10 +648,10 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
             }
             panel.visible = true;
             let event = ops::panel_visible(ctx.now, true);
-            drive(panel, event, &ctx, &budget)?;
+            drive(panel, event, &ctx, &mut budget)?;
         }
     }
-    run_asked(s, &id, &ctx, &budget)?;
+    run_asked(s, &id, &ctx, &mut budget)?;
     let all = panels();
     Ok(all.get(&id).map(inspect_panel).unwrap_or(Value::Null))
 }
@@ -732,19 +667,20 @@ fn close(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let doc = active_doc(s, p);
     let ctx = HostCtx { now: now_ms(), doc: doc.as_ref() };
-    let budget = budget_for(&id);
-    {
+    let mut budget = {
         let mut all = panels();
         let Some(panel) = all.get_mut(&id) else {
             return Ok(json!({"id": id, "visible": false, "open": false}));
         };
+        let mut budget = Budget::of(panel);
         panel.visible = false;
         if panel.stopped().is_none() {
             let event = ops::panel_visible(ctx.now, false);
-            drive(panel, event, &ctx, &budget)?;
+            drive(panel, event, &ctx, &mut budget)?;
         }
-    }
-    run_asked(s, &id, &ctx, &budget)?;
+        budget
+    };
+    run_asked(s, &id, &ctx, &mut budget)?;
     Ok(json!({"id": id, "visible": false, "open": true}))
 }
 
@@ -767,13 +703,13 @@ fn event(s: &mut Session, p: &Value) -> Result<Value> {
     let widget = |kind: &str| event.get("id").and_then(Value::as_str).ok_or_else(|| bad(CMD, format!("`{kind}` needs a widget `id`")));
     let doc = active_doc(s, p);
     let ctx = HostCtx { now: now_ms(), doc: doc.as_ref() };
-    let budget = budget_for(&id);
-    {
+    let mut budget = {
         let mut all = panels();
         let panel = all.get_mut(&id).ok_or_else(|| EngineError::Other(format!("plug-in {id:?} has no open panel (see plugin.panel.open)")))?;
         if let Some(reason) = panel.stopped() {
             return Err(EngineError::Other(format!("plug-in {id:?} is stopped ({reason}); start it again with plugin.panel.restart")));
         }
+        let mut budget = Budget::of(panel);
         let event = match kind {
             "ui.click" => ops::ui_click(ctx.now, widget("ui.click")?, &panel.view.values),
             "ui.change" => {
@@ -789,9 +725,10 @@ fn event(s: &mut Session, p: &Value) -> Result<Value> {
             "cancel" => ops::cancel(ctx.now),
             other => return Err(bad(CMD, format!("`{other}` is not a panel event (`ui.click`, `ui.change` or `cancel`)"))),
         };
-        drive(panel, event, &ctx, &budget)?;
-    }
-    run_asked(s, &id, &ctx, &budget)?;
+        drive(panel, event, &ctx, &mut budget)?;
+        budget
+    };
+    run_asked(s, &id, &ctx, &mut budget)?;
     let all = panels();
     let panel = all.get(&id).ok_or_else(|| EngineError::Other(format!("plug-in {id:?} has no open panel (see plugin.panel.open)")))?;
     Ok(inspect_panel(panel))
@@ -807,67 +744,51 @@ fn tick(s: &mut Session, p: &Value) -> Result<Value> {
     let only = p.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     let doc = active_doc(s, p);
     let ctx = HostCtx { now: now_ms(), doc: doc.as_ref() };
-    let (doc_id, revision) = s.active().map(|d| (Some(d.doc.id.0), d.revision)).unwrap_or((None, 0));
+    let seen = s.active().map(|d| (d.doc.id.0, d.revision));
+    let revision = seen.map_or(0, |(_, revision)| revision);
     let mut fired = 0usize;
     let mut errors: Vec<Value> = Vec::new();
-    // Panels that asked for a command while being ticked, to be run afterwards with the lock down.
-    let mut asked_ids: Vec<String> = Vec::new();
-    let panels_now;
-    {
-        let mut all = panels();
+    let (panels_now, ids) = {
+        let all = panels();
         if let Some(id) = only
             && !all.contains_key(id)
         {
             return Err(EngineError::Other(format!("plug-in {id:?} has no open panel")));
         }
-        panels_now = all.len();
-        for (id, panel) in all.iter_mut() {
-            if only.is_some_and(|want| want != id) || panel.stopped().is_some() {
-                continue;
-            }
-            // One budget for this panel's whole turn: its timers and the change notice together.
-            let budget = Budget::of(panel);
-            for timer in panel.instance.timers_mut().take_due(ctx.now) {
-                fired += 1;
-                // A timer fires as the `result` of the operation that armed it.
-                let event = ops::result(ctx.now, &OpId::Text(timer), true, json!({}));
-                if let Err(e) = drive(panel, event, &ctx, &budget) {
-                    errors.push(json!({"id": id, "error": e.to_string()}));
-                    break;
-                }
-            }
-            if panel.stopped().is_some() {
-                continue;
-            }
-            let seen = doc_id.map(|d| (d, revision));
-            if seen != panel.seen {
-                panel.seen = seen;
-                // Reading the document is a capability, and `doc.info` refuses without it: the change
-                // signal must not hand one panel what the other is denied. A panel without `read` is
-                // still told *that* the document changed (and to which revision) — it just gets no
-                // contents, exactly as if it asked `doc.info` itself.
-                let body = match panel.granted(DocumentCap::Read) {
-                    Ok(()) => doc.as_ref().unwrap_or(&Value::Null),
-                    Err(_) => &Value::Null,
-                };
-                let event = ops::doc_changed(ctx.now, body, revision);
-                if let Err(e) = drive(panel, event, &ctx, &budget) {
-                    errors.push(json!({"id": id, "error": e.to_string()}));
-                }
-            }
-            if !panel.asked.is_empty() {
-                asked_ids.push(id.clone());
-            }
-        }
-    }
-    // A command a panel asked for while being ticked runs with the lock down, as everywhere else.
-    for id in asked_ids {
-        let budget = budget_for(&id);
-        if let Err(e) = run_asked(s, &id, &ctx, &budget) {
+        (all.len(), all.keys().filter(|id| only.is_none_or(|want| want == id.as_str())).cloned().collect::<Vec<_>>())
+    };
+    for id in ids {
+        if let Err(e) = tick_panel(s, &id, &ctx, seen, &mut fired) {
             errors.push(json!({"id": id, "error": e.to_string()}));
         }
     }
     Ok(json!({"id": only, "timers": fired, "revision": revision, "panels": panels_now, "errors": errors}))
+}
+
+/// Gives one panel a contiguous turn for its timers, document notice, and engine commands.
+fn tick_panel(s: &mut Session, id: &str, ctx: &HostCtx, seen: Option<(u64, u64)>, fired: &mut usize) -> Result<()> {
+    let mut budget = {
+        let mut all = panels();
+        let Some(panel) = all.get_mut(id).filter(|panel| panel.stopped().is_none()) else { return Ok(()) };
+        let mut budget = Budget::of(panel);
+        for timer in panel.instance.timers_mut().take_due(ctx.now) {
+            *fired += 1;
+            let event = ops::result(ctx.now, &OpId::Text(timer), true, json!({}));
+            drive(panel, event, ctx, &mut budget)?;
+        }
+        if seen != panel.seen {
+            panel.seen = seen;
+            // Every panel receives the revision. Document contents require the read capability.
+            let body = match panel.granted(DocumentCap::Read) {
+                Ok(()) => ctx.doc.unwrap_or(&Value::Null),
+                Err(_) => &Value::Null,
+            };
+            let event = ops::doc_changed(ctx.now, body, seen.map_or(0, |(_, revision)| revision));
+            drive(panel, event, ctx, &mut budget)?;
+        }
+        budget
+    };
+    run_asked(s, id, ctx, &mut budget)
 }
 
 /// Start a stopped panel again. This is the user's explicit request, so it is also what clears the
@@ -878,18 +799,18 @@ fn restart(s: &mut Session, p: &Value) -> Result<Value> {
     let plugin = panel_plugin(CMD, &id)?;
     let doc = active_doc(s, p);
     let ctx = HostCtx { now: now_ms(), doc: doc.as_ref() };
+    let mut budget = Budget::after_ms(plugin.limits().panel_wall_time_ms);
     let caps = plugin.manifest().capabilities.clone();
     failures().remove(&id);
-    let mut panel = Panel::new(plugin)?;
+    let mut panel = Panel::new(plugin, &budget.deadline)?;
     panel.visible = true;
-    let budget = Budget::of(&panel);
     // A restart is the same plug-in starting again, so it gets its storage back — which for a panel
     // that failed mid-edit is the difference between picking up and starting over.
     let init = ops::init(ctx.now, host_info(), LOCALE, &panel.storage, &entropy(), &grants(&caps));
-    drive(&mut panel, init, &ctx, &budget)?;
+    drive(&mut panel, init, &ctx, &mut budget)?;
     panel.seen = s.active().map(|d| (d.doc.id.0, d.revision));
     panels().insert(id.clone(), panel);
-    run_asked(s, &id, &ctx, &budget)?;
+    run_asked(s, &id, &ctx, &mut budget)?;
     let all = panels();
     Ok(all.get(&id).map(inspect_panel).unwrap_or(Value::Null))
 }
