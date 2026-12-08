@@ -63,6 +63,11 @@ fn typing_previews_the_layer_and_slider_then_escape_discards_the_edit() {
         assert_eq!(h.get_by_role_and_label(Role::Slider, "Vibrance").accesskit_node().numeric_value(), Some(expected));
         assert_eq!(committed(&h)["vibrance"], 50.0);
     }
+    for button in [Key::PageUp, Key::PageDown] {
+        key(&mut h, button, Modifiers::NONE);
+        assert_eq!(h.state().live_adjust.as_ref().map(|(_, params)| params["vibrance"].clone()), Some(json!(100.0)));
+        assert_eq!(history(&h), before);
+    }
     key(&mut h, Key::Escape, Modifiers::NONE);
     assert!(h.state().live_adjust.is_none());
     assert_eq!(committed(&h)["vibrance"], 50.0);
@@ -81,6 +86,7 @@ fn tab_commits_and_selects_saturation_then_enter_commits_and_leaves() {
     key(&mut h, Key::Tab, Modifiers::NONE);
     assert_eq!(committed(&h)["vibrance"], 9.0);
     assert!(h.get_by_role_and_label(Role::SpinButton, "Saturation").accesskit_node().is_focused());
+    h.key_press(Key::Num3);
     type_text(&mut h, "3");
     assert_eq!(h.state().live_adjust.as_ref().map(|(_, params)| params["saturation"].clone()), Some(json!(3.0)));
     key(&mut h, Key::Enter, Modifiers::NONE);
@@ -134,7 +140,11 @@ fn comma_locale_rounds_halves_away_from_zero_in_properties() {
     fixture.host(Arc::new(host)).room(vec2(480.0, 440.0)).settle();
 
     for (text, expected) in [("-0,5", -1.0), ("0,5", 1.0), ("12,5", 13.0), ("1,25e1", 13.0), ("50%", 50.0), ("999", 100.0)] {
-        let field = fixture.by_role(CraftRole::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some("Saturation")).unwrap();
+        let field = fixture
+            .by_role(CraftRole::SPIN_BUTTON)
+            .into_iter()
+            .find(|field| fixture.tree().name_of(field.node).is_some_and(|name| name.trim_end_matches(':') == "Saturation"))
+            .unwrap();
         fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(text).settle();
         assert_eq!(app.borrow().live_adjust.as_ref().map(|(_, params)| params["saturation"].clone()), Some(json!(expected)), "{text}");
         fixture.key(Key::Enter, Modifiers::NONE).settle();
