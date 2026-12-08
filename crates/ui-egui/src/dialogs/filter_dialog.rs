@@ -305,6 +305,25 @@ fn document_derived(command: &str, key: &str) -> bool {
         || command == "view.proofSetup"
 }
 
+/// The values of a recorded step that `command`'s form has no row for but its answer must keep:
+/// New Artboard from Layers hides Background and Color, and a step recorded with another
+/// background still makes that artboard.
+pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
+    if command != "layer.new.artboardFromLayers" {
+        return Map::new();
+    }
+    ["background", "color"].into_iter().filter_map(|key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
+}
+
+/// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
+pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>) {
+    if let Some(object) = params.as_object_mut() {
+        for (key, value) in hidden {
+            object.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+}
+
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
