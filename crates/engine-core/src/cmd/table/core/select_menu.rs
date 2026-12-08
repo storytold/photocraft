@@ -92,38 +92,52 @@ pub fn specs() -> Vec<CommandSpec> {
                     };
                     // Sparse Add/Subtract keeps untouched pixels outside the canvas. Only pixels
                     // inside the document count when deciding whether a selection remains.
-                    let has_on_canvas_pixels = (combined.default_bytes().first().copied().unwrap_or(0) != 0 && {
-                        let canvas_tiles = u64::from(area.width().div_ceil(TILE_SIZE as u32)) * u64::from(area.height().div_ceil(TILE_SIZE as u32));
-                        let stored = combined.tiles().filter(|(coord, _)| !coord.rect().intersect(&area).is_empty()).count() as u64;
-                        stored < canvas_tiles
-                    }) || combined.tiles().any(|(coord, tile)| {
-                        let tile_rect = coord.rect();
-                        let overlap = tile_rect.intersect(&area);
-                        if overlap.is_empty() {
-                            return false;
-                        }
-                        let x0 = (overlap.x0 - tile_rect.x0) as usize;
-                        let x1 = (overlap.x1 - tile_rect.x0) as usize;
-                        (overlap.y0 - tile_rect.y0..overlap.y1 - tile_rect.y0).any(|y| {
-                            let row_start = y as usize * TILE_SIZE as usize;
-                            let start = row_start + x0;
-                            tile.bytes().get(start..row_start + x1).is_some_and(|row| row.iter().any(|&v| v != 0))
-                        })
-                    });
-                    doc.selection = has_on_canvas_pixels.then_some(combined);
+                    doc.selection = has_on_canvas_pixels(&combined, area).then_some(combined);
                     Ok(())
                 })?;
-                // Empty and nonempty weak selections are distinct automation outcomes.
-                if ellipse && s.active().is_some_and(|st| st.doc.selection.is_none()) {
-                    Ok(serde_json::json!({"noPixels": true}))
-                } else if ellipse && s.active().is_some_and(|st| st.doc.selection.as_ref().is_some_and(|mask| no_pixels_above_half(mask, st.doc.bounds()))) {
-                    Ok(serde_json::json!({"noPixelsAbove50Percent": true}))
-                } else {
-                    Ok(Value::Null)
+                // Automation reports the same outcomes as the gesture warnings without opening UI
+                // (#18106 empty ellipse, #18125 empty intersect, #18107 nothing above 50 %). Every
+                // other result keeps its `null` reply.
+                // Only an ellipse scans the mask for a level above 50 %: a rectangle's result never warns about it.
+                // A feathered shape keeps the old selection's off-canvas pixels (`combine_band`); only
+                // pixels inside the document count as a selection here too.
+                let warns_empty = ellipse || mode == "intersect";
+                let selection = s.active().map(|st| {
+                    let bounds = st.doc.bounds();
+                    let mask = st.doc.selection.as_ref().filter(|mask| !warns_empty || has_on_canvas_pixels(mask, bounds));
+                    mask.map(|mask| ellipse && no_pixels_above_half(mask, bounds))
+                });
+                match selection {
+                    Some(None) if ellipse || mode == "intersect" => Ok(serde_json::json!({"noPixels": true})),
+                    Some(Some(true)) => Ok(serde_json::json!({"noPixelsAbove50Percent": true})),
+                    _ => Ok(Value::Null),
                 }
             }
         ),
     ]
+}
+
+/// Whether `mask` selects any pixel inside `canvas`: sparse Add/Subtract and a feathered shape keep
+/// untouched pixels outside the canvas, and only pixels inside the document count as a selection.
+fn has_on_canvas_pixels(mask: &Surface, canvas: Rect) -> bool {
+    (mask.default_bytes().first().copied().unwrap_or(0) != 0 && {
+        let canvas_tiles = u64::from(canvas.width().div_ceil(TILE_SIZE as u32)) * u64::from(canvas.height().div_ceil(TILE_SIZE as u32));
+        let stored = mask.tiles().filter(|(coord, _)| !coord.rect().intersect(&canvas).is_empty()).count() as u64;
+        stored < canvas_tiles
+    }) || mask.tiles().any(|(coord, tile)| {
+        let tile_rect = coord.rect();
+        let overlap = tile_rect.intersect(&canvas);
+        if overlap.is_empty() {
+            return false;
+        }
+        let x0 = (overlap.x0 - tile_rect.x0) as usize;
+        let x1 = (overlap.x1 - tile_rect.x0) as usize;
+        (overlap.y0 - tile_rect.y0..overlap.y1 - tile_rect.y0).any(|y| {
+            let row_start = y as usize * TILE_SIZE as usize;
+            let start = row_start + x0;
+            tile.bytes().get(start..row_start + x1).is_some_and(|row| row.iter().any(|&v| v != 0))
+        })
+    })
 }
 
 /// The final selection is nonempty but has no GRAY8 level at least 128 (#18107).

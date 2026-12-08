@@ -1,6 +1,6 @@
 //! #18106: only a successful Elliptical Marquee gesture whose final result is empty warns.
-//! Standalone empty-result fixtures use positive-size ellipses clipped entirely off-canvas.
-//! On-canvas one-pixel acceptance remains a combined #19212/#19221 verification requirement.
+//! Most fixtures use positive-size ellipses clipped entirely off-canvas, so they hold whatever the
+//! tiny-ellipse geometry does; `on_canvas_one_pixel_drags_warn` covers the measured 1-px drags (#18105).
 
 use craft::behavior::geometry::SelectionOperation;
 use craft::behavior::kurbo::{Point, Rect};
@@ -22,10 +22,10 @@ fn app(depth: u32) -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 64, "height": 64, "depth": depth})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::EllipseMarquee;
+    // The image Contextual Task Bar hangs below the 64×64 document and would take the off-document presses.
+    app.ui.panels.context_task_bar = false;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
-    // The image task bar sits below this tiny document, over the off-document gesture.
-    app.ui.panels.context_task_bar = false;
     app.ui.views[0].zoom = 1.0;
     app.ui.views[0].center = [32.0, 32.0];
     app.ui.views[0].clear_pending();
@@ -104,6 +104,25 @@ fn empty_ellipse_drags_warn_once_and_keep_one_history_state() {
                     assert_eq!(alerts(&app), 1, "another frame does not reopen it");
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn on_canvas_one_pixel_drags_warn() {
+    for anti_alias in [false, true] {
+        for (width, height) in [(0.8, 0.8), (0.8, 3.0), (3.0, 0.8)] {
+            let mut app = app(8);
+            app.ui.tool_options.anti_alias = anti_alias;
+            let before = history(&app).0;
+            drag(&mut app, width, height, Modifiers::NONE);
+            let (command, params) = app.session.journal.last().unwrap();
+            assert_eq!(command, "select.rect");
+            assert!(params["x"].as_i64().is_some_and(|x| x < 64), "the ellipse lies on the canvas");
+            assert!(params["width"] == 1 || params["height"] == 1, "a 1-px ellipse: {params}");
+            assert!(no_selection(&app), "{width}x{height}, AA={anti_alias}");
+            assert_eq!(alerts(&app), 1, "{width}x{height}, AA={anti_alias}");
+            assert_eq!(history(&app), (before + 1, Some("Elliptical Marquee".into())));
         }
     }
 }
@@ -204,6 +223,23 @@ fn scripted_empty_ellipse_reports_the_result_without_opening_a_warning() {
     assert!(no_selection(&app), "the positive ellipse is clipped off-canvas");
     assert_eq!(alerts(&app), 0, "automation never opens the gesture warning");
     assert_eq!(reply["noPixels"], true, "automation reports the empty result");
+}
+
+/// A feathered Add keeps the old selection's pixels past the canvas; with nothing left inside the
+/// document the empty ellipse is still reported.
+#[test]
+fn a_feathered_empty_ellipse_over_an_off_canvas_selection_reports_no_pixels() {
+    let mut app = app(8);
+    app.session
+        .edit("Off canvas", |doc, _| {
+            let mut mask = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+            mask.fill_rect(photocraft_geom::Rect::from_xywh(200, 200, 20, 20), &[1.0]);
+            doc.selection = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    let reply = app.run("select.rect", json!({"x": 100, "y": 100, "width": 1, "height": 4, "ellipse": true, "mode": "add", "feather": 2})).unwrap();
+    assert_eq!(reply["noPixels"], true, "nothing inside the canvas is selected");
 }
 
 #[test]
