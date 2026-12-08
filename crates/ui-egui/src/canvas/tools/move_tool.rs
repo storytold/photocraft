@@ -60,6 +60,8 @@ struct Run {
     moved: bool,
     /// The refusal message was shown.
     prompted: bool,
+    /// This locked Background can be copied when released in another native document window.
+    copy_background: Option<photocraft_doc::LayerId>,
     /// The float at the press of a pixels drag (an ⌥-drag drops it and floats a copy).
     floating_before: Option<Floating>,
     /// Auto-Select (or a ⌘-click) made another layer active at the press: the drag shows the solid arrowhead, not
@@ -81,6 +83,7 @@ impl Run {
             offset: (0, 0),
             moved: false,
             prompted: false,
+            copy_background: None,
             floating_before: None,
             picked: false,
             lines: Vec::new(),
@@ -96,6 +99,8 @@ pub(crate) struct MoveLayerDrag {
     pub floating_before: Option<Floating>,
     /// The drag moves the selected pixels (they float with it), not whole layers.
     pub moves_selection: bool,
+    /// A locked Background that can be copied to another native document window.
+    pub copy_background: Option<photocraft_doc::LayerId>,
 }
 
 /// The Move tool's state between passes.
@@ -155,8 +160,13 @@ impl MoveTool {
 
     /// The drag under way when it moves layers or selected pixels.
     pub(crate) fn layer_drag(&self) -> Option<MoveLayerDrag> {
-        let r = self.run.as_ref().filter(|r| matches!(r.kind, Kind::Layers | Kind::Pixels))?;
-        Some(MoveLayerDrag { start: r.start, floating_before: r.floating_before.clone(), moves_selection: r.kind == Kind::Pixels })
+        let r = self.run.as_ref().filter(|r| matches!(r.kind, Kind::Layers | Kind::Pixels) || r.copy_background.is_some())?;
+        Some(MoveLayerDrag {
+            start: r.start,
+            floating_before: r.floating_before.clone(),
+            moves_selection: r.kind == Kind::Pixels,
+            copy_background: r.copy_background,
+        })
     }
 }
 
@@ -589,7 +599,23 @@ impl CanvasTool for MoveRun<'_> {
                 return ToolAction::Done;
             }
         }
-        let (action, run) = self.scope.with_app(|app| press_at(app, [at.x, at.y], pointer.mods, style));
+        let (action, run) = self.scope.with_app(|app| {
+            let copy_background = if pointer.mods.cmd || pointer.mods.alt {
+                None
+            } else {
+                crate::layer_transfer::native_floating::copyable_background(app, self.scope.ctx(), self.host, at)
+            };
+            let (action, mut run) = press_at(app, [at.x, at.y], pointer.mods, style);
+            if let Some(run) = &mut run {
+                run.copy_background = copy_background;
+                // Show the lock warning on a local release. Opening it as soon as this
+                // drag moves would block a drop into another window.
+                if copy_background.is_some() && run.kind == Kind::Refused {
+                    run.kind = Kind::LockedDrag;
+                }
+            }
+            (action, run)
+        });
         self.state.run = run;
         action
     }
