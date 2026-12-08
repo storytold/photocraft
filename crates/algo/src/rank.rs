@@ -536,10 +536,32 @@ mod tests {
             for radius in [1u16, 2, 3] {
                 for q in [0., 100.] {
                     let p = params(radius, shape, q, q);
-                    let native_radius = if shape == Neighborhood::Disc { (f32::from(radius).powi(2) + f32::from(radius)).sqrt() } else { f32::from(radius) };
+                    // Native Minimum/Maximum blends fractional discs toward the next larger one, so
+                    // pass the lattice radius √n (n = the largest sum of two squares ≤ r² + r): the
+                    // same footprint as the hard disc dx² + dy² ≤ r² + r. f32 can't hold √n exactly
+                    // (√2 leaves a ~1e-7 blend weight), so Disc samples may differ by up to 1e-6.
+                    let native_radius = if shape == Neighborhood::Disc {
+                        let limit = u64::from(radius) * u64::from(radius) + u64::from(radius);
+                        let n = (0..=limit).rev().find(|&n| (0..=radius).any(|a| (0..=radius).any(|b| u64::from(a * a + b * b) == n))).unwrap();
+                        let mut native_radius = (n as f32).sqrt();
+                        while f64::from(native_radius).powi(2) < n as f64 {
+                            native_radius = native_radius.next_up();
+                        }
+                        native_radius
+                    } else {
+                        f32::from(radius)
+                    };
                     let preserve = if shape == Neighborhood::Disc { crate::Preserve::Roundness } else { crate::Preserve::Squareness };
-                    let native = crate::other::min_max_preserve(&src, out, native_radius, q == 100., preserve);
-                    assert_eq!(apply_with(&s, &p, out, r, None, &Interrupt::NONE).unwrap().read_region(out), native);
+                    let native = crate::other::min_max_preserve(&src, out, native_radius, q == 100., preserve, s.format().alpha);
+                    let got = apply_with(&s, &p, out, r, None, &Interrupt::NONE).unwrap().read_region(out);
+                    if shape == Neighborhood::Disc {
+                        assert_eq!(got.len(), native.len());
+                        for (i, (a, b)) in got.iter().zip(&native).enumerate() {
+                            assert!((a - b).abs() <= 1e-6, "{shape:?} radius {radius} q {q} sample {i}: {a} vs {b}");
+                        }
+                    } else {
+                        assert_eq!(got, native, "{shape:?} radius {radius} q {q}");
+                    }
                 }
             }
         }
