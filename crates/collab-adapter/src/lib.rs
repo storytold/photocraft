@@ -61,8 +61,13 @@
 //! latest-wins per peer, never journalled — and [`transport::Link`] models a socket that can be
 //! cut: a request refused with [`seam::RefusalCode::Offline`] did not leave the process.
 //!
-//! The WebSocket itself (native and wasm) and the cabinet host bridge stay in the server and client
-//! layers; this crate carries what they carry.
+//! The socket half is here too, but not the deployment's TLS or host bridge: [`wire`] is the
+//! message envelope (a correlated request, the tile frame and the layer fields), [`ws::WireSession`]
+//! is the seam over a blocking socket, [`ws::RelayService`] answers one authenticated connection,
+//! and [`ws::native::TcpWebSocket`] is the RFC 6455 client. [`ws::browser`] is the wasm32 data
+//! plane the app's `web-sys` callbacks feed. A structural delta or a join from a compacted relay
+//! still needs the shared document codec and is refused rather than half-applied;
+//! [`panel::ParticipantsPanel`] is the participants view over presence.
 //!
 //! ## The tile frame
 //!
@@ -95,6 +100,7 @@ pub mod commit;
 pub mod delta;
 pub mod frame;
 pub mod ids;
+pub mod panel;
 pub mod presence;
 pub mod props;
 pub mod relay;
@@ -104,6 +110,8 @@ pub mod snapshot;
 pub mod structure;
 pub mod transport;
 pub mod undo;
+pub mod wire;
+pub mod ws;
 
 pub use commit::{CommitReceipt, CommitSink, FailingSink};
 pub use delta::{
@@ -111,6 +119,7 @@ pub use delta::{
 };
 pub use frame::{DEFAULT_DECODED_LIMIT, DEFAULT_FRAME_LIMIT, FrameError, decode, decode_batch, encode, encode_batch};
 pub use ids::{IDS_PER_REPLICA, LayerIdIssuer, Part, SERVER_ID_BASE, TileAddr, is_server_id, replica_base};
+pub use panel::{Participant, ParticipantsPanel};
 pub use presence::{PresenceBoard, PresenceEntry};
 pub use props::{LayerOrder, PropertyDelta, PropertyKind, PropertySide, order_of};
 pub use relay::{MockClient, MockRelay};
@@ -120,3 +129,5 @@ pub use snapshot::{FailingSnapshot, Snapshot, SnapshotSink};
 pub use structure::{StructuralDelta, StructuralStep};
 pub use transport::Link;
 pub use undo::{Actor, ActorHistory, UndoLog, UndoRefusal, UndoStep};
+pub use wire::{ClientMsg, ServerMsg, WireChanges, WireDelivery, WireEdit, WireError};
+pub use ws::{Loopback, RelayService, Wire, WireSession};

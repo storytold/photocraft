@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use photocraft_color::BlendMode;
 use photocraft_doc::{Document, Layer, LayerId, Locks};
+use serde::{Deserialize, Serialize};
 
 use crate::delta::ApplyError;
 
@@ -71,7 +72,7 @@ pub struct LayerOrder {
 }
 
 /// One changed layer property. `before` and `after` are the values the operation saw and left.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum PropertyDelta {
     Visible {
         layer: LayerId,

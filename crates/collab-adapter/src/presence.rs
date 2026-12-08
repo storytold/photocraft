@@ -13,10 +13,12 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::seam::{Presence, Role};
 
 /// One peer's current position, stamped by the relay.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PresenceEntry {
     /// The session's identifier for the peer.
     pub peer: String,

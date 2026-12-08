@@ -16,6 +16,10 @@ photocraft-raster = { workspace = true }
 # Pure-Rust zstd (the `.pcraft` tile codec's dependency family): encodes a stroke's patch and
 # builds for wasm32 without a C toolchain.
 ruzstd = "0.9.1"
+# The transport envelope. The document half already carries serde on `LayerId`, `Locks` and the
+# colour enums; the wire reuses those and keeps the tile payload in the zstd frame.
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 ruzstd = "0.9.1"

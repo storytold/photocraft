@@ -3,6 +3,7 @@
 
 mod frame;
 mod live;
+mod transport;
 
 use photocraft_collab_adapter::{
     Actor, ApplyError, ChangeSet, LayerIdIssuer, Part, PropertyDelta, PropertyKind, SERVER_ID_BASE, StructuralDelta, SurfaceAddr, TileAddr, TileDelta,

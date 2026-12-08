@@ -18,6 +18,7 @@
 //! change, which is the point of doing the seam first.
 
 use photocraft_doc::{Document, LayerId};
+use serde::{Deserialize, Serialize};
 
 use crate::delta::ChangeSet;
 use crate::presence::PresenceEntry;
@@ -25,7 +26,7 @@ use crate::presence::PresenceEntry;
 /// What a peer may do in a session. The relay grants it (it comes from a token in a deployment)
 /// and the adapter gates on it as well, so a viewer is refused even before a submission leaves the
 /// process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
     /// Reads and shows presence, changes nothing, and cannot commit.
     Viewer,
@@ -53,7 +54,7 @@ impl Role {
 ///
 /// v1 carries the two fields the panel shows; the shared presence contract will widen this to a
 /// selection and a viewport without the document half changing.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Presence {
     /// The layer the peer has selected.
     pub layer: Option<LayerId>,
@@ -62,7 +63,7 @@ pub struct Presence {
 }
 
 /// Somebody else in the document right now.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Peer {
     /// The session's own identifier, stable while it is connected.
     pub id: String,
@@ -71,7 +72,7 @@ pub struct Peer {
 }
 
 /// Why a submission was refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RefusalCode {
     /// The peer's role does not allow the edit.
     ReadOnly,
@@ -140,7 +141,7 @@ pub struct Accepted {
 /// keep its undo stacks in step. A normal edit is recorded into the undo log when its delivery
 /// comes back; an undo or redo has already moved a step between the stacks before it was
 /// submitted, so its delivery must not be recorded a second time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Intent {
     /// A person's edit.
     Edit,

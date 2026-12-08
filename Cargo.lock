@@ -6606,6 +6606,8 @@ dependencies = [
  "photocraft-geom",
  "photocraft-raster",
  "ruzstd",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

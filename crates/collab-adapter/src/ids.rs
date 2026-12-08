@@ -12,6 +12,7 @@
 
 use photocraft_doc::LayerId;
 use photocraft_geom::TileCoord;
+use serde::{Deserialize, Serialize};
 
 /// The bottom of the id space a live session mints from. File ids start at 1 and a PSD `lyid` is
 /// a `u32`; the server range is far above both, so a document loaded from a file can never already
@@ -78,7 +79,7 @@ impl LayerIdIssuer {
 }
 
 /// Which surface of a layer a tile belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Part {
     /// The layer's own pixels (`LayerContent::Raster`).
     Pixels,

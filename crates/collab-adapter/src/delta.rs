@@ -12,7 +12,7 @@ use crate::props::{PropertyDelta, PropertyKind};
 use crate::structure::StructuralDelta;
 
 /// A layer surface, without a tile coordinate yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct SurfaceAddr {
     pub layer: LayerId,
     pub part: Part,

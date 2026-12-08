@@ -77,6 +77,49 @@ impl DocSession {
         Ok(session)
     }
 
+    /// Join from a document the replica already holds, replaying only the tail after `since`.
+    ///
+    /// This is the WebSocket client's path: both browsers open the same file, the relay assigned
+    /// that file version `since` (zero for a fresh room), and the join carries no document — only
+    /// the operations after the version and the peers. A relay that answers with a document or
+    /// with [`RefusalCode::Resync`] is refused: this transport has no document codec yet, and
+    /// silently rebuilding from a partial tail would lose pixels.
+    ///
+    /// `doc` must be the relay's document as of `since`. A replicated document that has diverged
+    /// from that point cannot be detected here; the cabinet server opens the same `.pcraft` both
+    /// sides load, which is the contract this constructor states.
+    pub fn join_from(
+        doc: Document,
+        peer: &str,
+        actor: Actor,
+        role: Role,
+        undo_steps: usize,
+        mut transport: Box<dyn Session>,
+        since: u64,
+    ) -> Result<DocSession, Refusal> {
+        let join = transport.join(role, Some(since))?;
+        if join.document.is_some() {
+            return Err(Refusal::new(RefusalCode::Resync, "the relay answered an incremental join with a document; this transport carries no document codec"));
+        }
+        let mut session = DocSession {
+            doc,
+            peer: peer.to_owned(),
+            actor,
+            role,
+            replica: join.replica,
+            issuer: LayerIdIssuer::for_replica(join.replica),
+            version: since,
+            transport,
+            undo: UndoLog::new(undo_steps),
+            presence: PresenceBoard::new(),
+            presence_seen: 0,
+        };
+        session.apply(&join.replay, false)?;
+        session.ensure_current(join.version)?;
+        session.presence_updates()?;
+        Ok(session)
+    }
+
     /// What this peer is called in the session.
     pub fn peer(&self) -> &str {
         &self.peer
