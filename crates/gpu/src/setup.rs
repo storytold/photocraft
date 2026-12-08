@@ -4,7 +4,7 @@ use super::kit::{Kit, tex_entry, uniform_entry};
 use super::paging::{cell_rect, field_reaches, first_error, grid_rects};
 use super::pipelines::{NO_EFFECT_MAPS, Pipelines};
 use super::textures::{FxEntry, Resident, Tex, TexKind};
-use super::{Compositor, DeviceHealth, DocId, Document, Fault, HashMap, Plan, Rect, Role, TILE_SIZE, Unsupported, fx, plan, prefix, timing};
+use super::{Compositor, DeviceHealth, DocId, Document, Fault, HashMap, Plan, Rect, TILE_SIZE, Unsupported, fx, plan, prefix, timing};
 
 /// Classification of a synchronous compositor pipeline build failure.
 ///
@@ -314,7 +314,7 @@ impl Compositor {
             let cr = cell_rect(cell, self.page);
             let live = super::cells::live_passes(&plan, &runs, &grid_rects(part, self.chunk));
             for (p, _) in plan.passes.iter().zip(&live).filter(|(_, l)| **l) {
-                let sources = [p.tex.as_ref().map(|t| (t.layer, t.role, t.surface.get())), p.mask.as_ref().map(|m| (m.layer, Role::Mask, m.surface.get()))];
+                let sources = [p.tex.as_ref().map(|t| (t.layer, t.role, t.surface.get())), p.mask.as_ref().map(|m| (m.layer, m.role, m.surface.get()))];
                 for (layer, role, s) in sources.into_iter().flatten() {
                     if seen.insert((layer, role, cell)) {
                         let a = s.tile_bounds().intersect(&grid).intersect(&cr);
@@ -363,7 +363,23 @@ impl Compositor {
     /// larger than the limit are built per page cell.
     pub fn supports(&self, doc: &Document) -> Result<(), Unsupported> {
         let p = plan(doc)?;
+        self.check_accumulation(&p)?;
         self.check_fx(doc, &p)
+    }
+
+    /// Half-float accumulation keeps Color Burn, Color Dodge, Vivid Light and Hard Mix with
+    /// Transparency Shapes Layer off on the CPU: below full Fill their formulas divide by a quantity
+    /// the content's alpha is part of (`plan::fill_divides`), so the precision the slots lose shows.
+    /// A layer with effects takes its alpha through the effect passes instead, which this does not
+    /// refuse.
+    pub(crate) fn check_accumulation(&self, p: &Plan<'_>) -> Result<(), Unsupported> {
+        let divides = |pass: &plan::Pass<'_>| pass.flags & plan::F_SHAPELESS != 0 && plan::fill_divides(pass.mode);
+        if self.acc_format == wgpu::TextureFormat::Rgba16Float && p.passes.iter().any(divides) {
+            return Err(Unsupported(
+                "Transparency Shapes Layer off with Color Burn, Color Dodge, Vivid Light or Hard Mix on half-float accumulation (composited on the CPU)".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Whether the maps of an effect region are built per page cell (it exceeds the limit).
@@ -373,7 +389,7 @@ impl Compositor {
 
     /// How far beyond a page cell the effect maps of `f` must be computed to be exact in it.
     pub(crate) fn fx_apron(doc: &Document, f: &plan::FxLayer<'_>) -> i32 {
-        let stroke_shape = fx::StrokeShape::of(f.layer);
+        let stroke_shape = fx::StrokeShape::of(f.layer.as_ref());
         let progs: Vec<fx::MapProgram> = f
             .layer
             .effects
