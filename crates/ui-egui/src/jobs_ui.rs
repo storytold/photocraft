@@ -625,7 +625,7 @@ pub fn try_cancel(app: &mut PhotocraftApp, id: JobId) -> Result<(), CancelRefuse
 
 /// Commands that run as jobs only to keep the window drawing on a large document; they ran on
 /// the UI thread before and stayed silent, so Beep When Done doesn't beep for them.
-const QUIET_JOBS: &[&str] = &["edit.copy", "edit.copyMerged"];
+const QUIET_JOBS: &[&str] = &["edit.copy", "edit.copyMerged", "select.loadSelection", "select.loadLuminosity"];
 
 /// Handles one finished job: optional completion beep, waiting control replies, and the
 /// command-specific open, save, transform and recovery paths.

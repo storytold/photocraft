@@ -758,11 +758,12 @@ fn jobs_that_only_keep_the_window_drawing_finish_without_beeping() {
         let ctx = h.ctx.clone();
         crate::jobs_ui::on_event(h.state_mut(), &ctx, event);
     };
-    // They ran on the UI thread before, silently: a beep on every Copy is new noise.
-    for command in ["edit.copy", "edit.copyMerged"] {
+    // They ran on the UI thread before, silently: a beep on every Copy or thumbnail Ctrl+click
+    // is new noise.
+    for command in ["edit.copy", "edit.copyMerged", "select.loadSelection", "select.loadLuminosity"] {
         finish(command);
     }
-    assert_eq!(BEEPS.load(Ordering::Relaxed), 0, "no beep for a copy");
+    assert_eq!(BEEPS.load(Ordering::Relaxed), 0, "no beep for a copy or a selection load");
     finish("filter.blur.gaussianBlur");
     assert_eq!(BEEPS.load(Ordering::Relaxed), 1, "other jobs still beep");
 }
