@@ -4,16 +4,17 @@
 
 use craft::behavior::EditEvents;
 use craft::behavior::geometry::SnapLine;
+use craft::behavior::geometry::quad::{BoxPart, TransformMode};
 use craft::behavior::kurbo::{CubicBez, ParamCurve, Point, Rect};
 use craft::draw::ui::pen::{AnchorsShown, BezierOverlay, BezierTool, EditPath, EditSubpath, Knot, PathSelection};
 use craft::draw::ui::transform::{ApplyBy, Interpolation, TransformEdit, TransformOverlay, TransformPhase, TransformRequest};
 use craft::imaging::ui::selection::PointMap;
 use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, TransformPreview};
 use craft::imaging::ui::warp::{CylinderValues, CylinderWarp, WarpEdit, WarpGrid, WarpMesh};
-use craft::ui::canvas::RasterDisplay;
+use craft::ui::canvas::{RasterDisplay, canvas_space};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::primitives::PaintSlot;
-use craft::ui::runtime::env::{Word, WordRows, WordsOverride, with_env};
+use craft::ui::runtime::env::{Env, Word, WordRows, WordsOverride, with_env};
 use photocraft_doc::{DocId, Document, LayerContent, LayerId};
 use photocraft_geom::warp::WarpStyle;
 
@@ -34,6 +35,7 @@ struct Shown {
     /// The box's snap lines, for the session's canvas tool to hand to the host.
     snapped: Vec<SnapLine>,
     apply: Option<ApplyBy>,
+    far_press: Option<Point>,
     discard: bool,
     /// The warp grid's events and whether it placed a split this pass.
     mesh: Option<(EditEvents<WarpMesh>, bool)>,
@@ -66,7 +68,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return SessionShown::default() };
         show_session(app, t, pv, ui, rect)
     };
-    let Shown { edits, snapped, apply, discard, mesh, picked, cylinder, busy, picture } = shown;
+    let Shown { edits, snapped, apply, far_press, discard, mesh, picked, cylinder, busy, picture } = shown;
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.picked = picked;
     }
@@ -86,6 +88,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     match apply {
         Some(ApplyBy::Key | ApplyBy::DoubleClick) => commit(app),
         Some(ApplyBy::ClickOutside { at, .. }) => commit::apply_click(app, at),
+        _ if let Some(at) = far_press => commit::apply_click(app, at),
         _ => {}
     }
     if discard {
@@ -152,6 +155,7 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                     Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
                     None => show(ui),
                 };
+                out.far_press = far_plain_press(ui, t, shown.held);
                 out.edits = shown.edits;
                 out.snapped = shown.snapped;
                 out.apply = shown.apply;
@@ -160,6 +164,23 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         }
     }
     out
+}
+
+/// Free Transform treats a plain press past this many screen points as an outside click.
+const OUTSIDE_ROTATION_REACH: f32 = 200.0;
+
+/// Use the initial press and the box's own hit result so a covered press or a drag that starts
+/// nearby and crosses the boundary cannot apply the transform.
+fn far_plain_press(ui: &egui::Ui, t: &FreeTransform, held: Option<BoxPart>) -> Option<Point> {
+    if held != Some(BoxPart::Outside) || t.session.current_mode() != TransformMode::Free || crate::frame_tool::frame_transform(t) {
+        return None;
+    }
+    let pointer = craft::ui::runtime::pointer::frame(ui.ctx());
+    let press = pointer.press.filter(|_| pointer.press_mods.unwrap_or(pointer.mods).is_none())?;
+    let view = canvas_space(&Env::of(ui).view())?.view;
+    let corners = t.session.quad().map(|corner| view.to_screen(corner));
+    let rotation_area = egui::Rect::from_points(&corners).expand(OUTSIDE_ROTATION_REACH);
+    (!rotation_area.contains(press.origin)).then(|| view.to_doc(press.origin))
 }
 
 /// The menu names the resolved session target, independently of the current tool or active layer.
@@ -524,3 +545,7 @@ mod warp_grid_type_tests;
 #[cfg(test)]
 #[path = "context_menu_path_label_tests.rs"]
 mod context_menu_path_label_tests;
+
+#[cfg(test)]
+#[path = "../../free_transform_far_drag_tests.rs"]
+mod free_transform_far_drag_tests;
