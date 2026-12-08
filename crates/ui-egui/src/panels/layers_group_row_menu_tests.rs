@@ -11,6 +11,7 @@ use photocraft_engine::Session;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::layers_panel_nodes::painted_layer;
 use crate::panels::layers_events::apply_layers_events;
 use crate::panels::layers_tree::{COLLAPSE_ALL, LAYER_CLEANUP, PhotoLayers, RENAME, row_menu, row_menu_rows};
 
@@ -84,18 +85,10 @@ fn select(app: &mut PhotocraftApp, id: LayerId) {
     app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
 }
 
-fn painted(app: &mut PhotocraftApp, name: &str) -> LayerId {
-    app.run("layer.new.layer", json!({"name": name})).unwrap();
-    app.run("select.rect", json!({"x": 4, "y": 4, "width": 20, "height": 12})).unwrap();
-    app.run("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
-    app.run("select.deselect", json!({})).unwrap();
-    active(app)
-}
-
 fn setup() -> Doc {
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 120, "height": 80, "background": "white"})).unwrap();
-    painted(&mut app, "Deep");
+    painted_layer(&mut app, "Deep");
     app.run("layer.groupLayers", json!({"name": "Nested"})).unwrap();
     let nested = active(&app);
     // Group Layers opens a one-layer group; the fixture starts from closed groups.
@@ -103,11 +96,11 @@ fn setup() -> Doc {
     app.run("layer.groupLayers", json!({"name": "Holder"})).unwrap();
     let holder = active(&app);
     app.run("layer.setExpanded", json!({"layer": holder.0, "expanded": false})).unwrap();
-    painted(&mut app, "Inner");
+    painted_layer(&mut app, "Inner");
     app.run("layer.groupLayers", json!({"name": "G"})).unwrap();
     let group = active(&app);
     app.run("layer.setExpanded", json!({"layer": group.0, "expanded": false})).unwrap();
-    let pixel = painted(&mut app, "Pix");
+    let pixel = painted_layer(&mut app, "Pix");
     app.run("type.create", json!({"x": 6, "y": 60, "text": "Hi", "size": 10})).unwrap();
     let typed = active(&app);
     app.run("shape.create", json!({"kind": "rect", "rect": [60, 10, 20, 10], "fill": "#00ff00"})).unwrap();

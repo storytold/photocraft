@@ -2,15 +2,11 @@
 //! chain while hovered, and a click there links the mask again; a linked mask shows the chain at rest.
 
 use egui::{Event, Modifiers, Pos2, Rect, Shape};
-use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use photocraft_engine::Session;
 use serde_json::json;
 
-use crate::PhotocraftApp;
-use crate::layers_panel_nodes::{click, layer_id, name_point};
-
-type H = Harness<'static, Box<PhotocraftApp>>;
+use crate::layers_panel_nodes::{H, click, harness, layer_id, name_point};
 
 /// "Masked": a filled pixel layer with a layer mask and a vector mask, both unlinked.
 fn unlinked() -> Session {
@@ -25,18 +21,6 @@ fn unlinked() -> Session {
         s.execute(&format!("{prefix}.linked"), json!({"layer": layer, "linked": false})).unwrap();
     }
     s
-}
-
-fn harness(s: Session) -> H {
-    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
-    });
-    let ctx = h.ctx.clone();
-    let (r, _) = crate::control::ControlRequest::new("ui.set", json!({"dock": {"collapsed": ["color", "properties", "history", "navigator"]}}));
-    crate::control::handle(h.state_mut(), &ctx, &r);
-    h.run_steps(8);
-    h
 }
 
 /// The chain slot named `label` (the panel's `Link {mask} of {layer}` / `Unlink {mask} of {layer}`).

@@ -11,6 +11,7 @@ use photocraft_engine::Session;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::layers_panel_nodes::painted_layer;
 use crate::panels::layers_tree::{COLLAPSE_ALL, LAYER_CLEANUP, PhotoLayers, RENAME, row_menu, row_menu_rows};
 
 const SEP: &str = "―";
@@ -72,29 +73,21 @@ fn active(app: &PhotocraftApp) -> LayerId {
     app.session.active().unwrap().active_layer.unwrap()
 }
 
-fn painted(app: &mut PhotocraftApp, name: &str) -> LayerId {
-    app.run("layer.new.layer", json!({"name": name})).unwrap();
-    app.run("select.rect", json!({"x": 4, "y": 4, "width": 20, "height": 12})).unwrap();
-    app.run("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
-    app.run("select.deselect", json!({})).unwrap();
-    active(app)
-}
-
 /// Two top-level groups, each holding a painted layer, and two pixel layers above them.
 fn setup() -> Doc {
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 120, "height": 80, "background": "white"})).unwrap();
-    painted(&mut app, "A");
+    painted_layer(&mut app, "A");
     app.run("layer.groupLayers", json!({"name": "G1"})).unwrap();
     let first = active(&app);
     // Group Layers opens a one-layer group; close each so the next layers land at the root.
     app.run("layer.setExpanded", json!({"layer": first.0, "expanded": false})).unwrap();
-    painted(&mut app, "B");
+    painted_layer(&mut app, "B");
     app.run("layer.groupLayers", json!({"name": "G2"})).unwrap();
     let second = active(&app);
     app.run("layer.setExpanded", json!({"layer": second.0, "expanded": false})).unwrap();
-    let pixel = painted(&mut app, "Pix");
-    let other = painted(&mut app, "Other");
+    let pixel = painted_layer(&mut app, "Pix");
+    let other = painted_layer(&mut app, "Other");
     Doc { app, first, second, pixel, other }
 }
 

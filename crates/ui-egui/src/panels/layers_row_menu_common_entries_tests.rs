@@ -8,7 +8,8 @@ use photocraft_engine::Session;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::panels::layers_tree::{COLLAPSE_ALL, PhotoLayers, row_menu};
+use crate::layers_panel_nodes::{menu_position as at, row_menu_values as menu};
+use crate::panels::layers_tree::COLLAPSE_ALL;
 
 fn doc_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
@@ -25,21 +26,8 @@ fn background(app: &PhotocraftApp) -> LayerId {
     st.doc.walk().into_iter().map(|(_, _, l)| l.id).find(|id| st.doc.is_background(*id)).expect("Background")
 }
 
-fn menu(app: &PhotocraftApp, id: LayerId) -> Vec<Option<(String, bool)>> {
-    let st = app.session.active().unwrap();
-    let tree = PhotoLayers::new(app, st, &Default::default(), false, None);
-    row_menu(app, &tree, &MenuTarget::new(Some(LayerRowKey::Layer(id))))
-        .iter()
-        .map(|e| if e.is_separator() { None } else { e.value().map(|v| (v.clone(), e.is_enabled())) })
-        .collect()
-}
-
 fn values(menu: &[Option<(String, bool)>]) -> Vec<Option<String>> {
     menu.iter().map(|e| e.as_ref().map(|(v, _)| v.clone())).collect()
-}
-
-fn at(menu: &[Option<(String, bool)>], id: &str) -> usize {
-    values(menu).iter().position(|v| v.as_deref() == Some(id)).unwrap_or_else(|| panic!("missing {id} in {menu:?}"))
 }
 
 fn has(menu: &[Option<(String, bool)>], id: &str) -> bool {
