@@ -127,8 +127,8 @@ pub fn move_anchors(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 2]) -> Res
 /// keeps its source's operation, as measured in the reference (#13211: a copy of the first
 /// subpath, stored Exclude, stays Exclude). A copy of a joined subpath takes its component's
 /// stored operation instead, so it stands on its own rather than joining whichever component is
-/// last. When the subpath before a joined one is copied too, the copies stay joined, so a whole
-/// component is copied as one (#13280). Returns the copies' anchors.
+/// last. When the subpath before a joined one (past any empty joined ones) is copied too, the copies
+/// stay joined, so a whole component is copied as one (#13280). Returns the copies' anchors.
 pub fn duplicate_subpaths(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 2]) -> Result<Vec<[usize; 2]>, String> {
     let mut subs = Vec::with_capacity(anchors.len());
     for &[s, k] in anchors {
@@ -141,7 +141,11 @@ pub fn duplicate_subpaths(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 2]) 
     let mut copied: Option<usize> = None;
     for s in subs {
         let Some(mut sp) = path.subpaths.get(s).cloned() else { continue };
-        let joins_previous_copy = copied.is_some_and(|c| c.checked_add(1) == Some(s));
+        // Empty joined subpaths in between belong to the same component (`Path::components`), so they don't part
+        // the copies.
+        let joins_previous_copy = copied.is_some_and(|c| {
+            path.subpaths.get(c.saturating_add(1)..s).is_some_and(|between| between.iter().all(|b| b.op == PathOp::Join && b.knots.is_empty()))
+        });
         copied = Some(s);
         if sp.op == PathOp::Join && !joins_previous_copy {
             // The operation stored on the component's first subpath (`Path::components`).
@@ -979,6 +983,21 @@ mod tests {
         assert_eq!(p.subpaths[6].op, PathOp::Subtract, "a later joined subpath takes its component's operation");
         assert!(duplicate_subpaths(&mut p, &[[9, 0]], [1.0, 1.0]).is_err());
         assert_eq!(p.subpaths.len(), 7, "a bad anchor copies nothing");
+    }
+
+    #[test]
+    fn an_empty_joined_subpath_between_copies_keeps_them_joined() {
+        // Subpath 0 heads a component, 1 is an empty Join, 2 a joined hole: one component (CodeRabbit on #22028).
+        let mut p = tri();
+        p.subpaths.push(Subpath { op: PathOp::Join, knots: Vec::new(), ..p.subpaths[0].clone() });
+        p.subpaths.push(Subpath { op: PathOp::Join, ..p.subpaths[0].clone() });
+        assert_eq!(p.components(), vec![0..3]);
+        duplicate_subpaths(&mut p, &[[0, 0], [2, 0]], [5.0, 0.0]).unwrap();
+        assert_eq!(p.subpaths[4].op, PathOp::Join, "the hole's copy joins the head's copy");
+        assert_eq!(p.components(), vec![0..3, 3..5]);
+        // A hole copied without its head still stands on its own.
+        duplicate_subpaths(&mut p, &[[2, 0]], [5.0, 0.0]).unwrap();
+        assert_eq!(p.subpaths[5].op, p.subpaths[0].op, "a hole copied alone takes its component's operation");
     }
 }
 
