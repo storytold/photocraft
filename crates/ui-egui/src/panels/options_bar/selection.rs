@@ -308,7 +308,14 @@ fn other_mark_entry(reader: Reader, other: char, start: Option<f64>) -> impl Fn(
             let digits = chars.iter().skip(at.saturating_add(1)).take_while(|c| digit(c)).count();
             after_digit && digits == 3
         });
-        if groups {
+        // The reader reads a lone zero before a period or comma as a decimal (`0.125` is 0.125). In a comma region main
+        // read a number written with a period as 0, so a lone zero there keeps that reading (not measured).
+        let digit = |c: &char| craft_i18n::decimal_digit(*c).is_some();
+        let first = chars.iter().position(|c| *c == other).unwrap_or(0);
+        let lead = chars.get(..first).unwrap_or_default();
+        let run: Vec<&char> = lead.iter().rev().take_while(|c| digit(c)).collect();
+        let lone_zero = run.len() == 1 && run.first().and_then(|c| craft_i18n::decimal_digit(**c)).is_some_and(|d| d.ascii() == '0');
+        if groups && !(other == '.' && lone_zero) {
             return grouped.read(text, start).ok();
         }
         let decimal = reader.decimal_separator().to_string();

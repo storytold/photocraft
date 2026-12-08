@@ -178,3 +178,14 @@ fn a_space_before_the_percent_sign_is_refused_as_on_main() {
         assert!(alert.is_some_and(|message| message.contains("previous value was kept")), "{locale}: `50 %` keeps its alert");
     }
 }
+
+/// Not measured in the reference application. A lone zero before the other mark keeps main's reading: in a comma
+/// region `0.125` is a number written with a period, which is 0 (as `0.5` is, #18132), not 0.125 and not 125; in a
+/// dot region `0,125` stays 0.125 (0.1 px), as main's reader read it.
+#[test]
+fn a_lone_zero_before_the_other_mark_reads_as_on_main() {
+    check(COMMA, Tool::RectMarquee, "0.125", 0.0);
+    check(DOT, Tool::RectMarquee, "0,125", 0.1);
+    // Other leading digits still group.
+    check(COMMA, Tool::RectMarquee, "1.000", 1000.0);
+}
