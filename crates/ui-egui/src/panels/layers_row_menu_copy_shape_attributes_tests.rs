@@ -203,6 +203,22 @@ fn a_named_layer_takes_the_paste_whatever_else_is_selected() {
     assert_eq!(app.session.active().unwrap().doc.layer(pixel), Some(&pixels), "the other selected layer stays");
 }
 
+/// A copy naming its `layer` copies that shape layer whatever is active or selected, and asking whether it can run
+/// checks that layer: a named pixel layer is refused even with a shape layer active.
+#[test]
+fn a_named_layer_is_copied_whatever_else_is_selected() {
+    let Doc { mut app, stroked, plain, pixel, .. } = setup();
+    let s = &mut app.session;
+    s.execute("layer.select", json!({"layers": [plain.0, pixel.0]})).unwrap();
+    assert!(s.is_enabled_with(COPY, &json!({"layer": stroked.0})), "a named shape layer while two layers are selected");
+    assert!(s.execute(COPY, json!({})).is_err(), "without `layer` two selected layers are refused");
+    s.execute(COPY, json!({"layer": stroked.0})).unwrap();
+    s.execute("layer.select", json!({"layers": [plain.0]})).unwrap();
+    s.execute(PASTE, json!({})).unwrap();
+    assert_eq!(shape(&app, plain).stroke, shape(&app, stroked).stroke, "the named layer's stroke was copied");
+    assert!(!app.session.is_enabled_with(COPY, &json!({"layer": pixel.0})), "a named pixel layer while a shape layer is active");
+}
+
 /// A pattern fill pasted into another document brings its pattern along, once, so the target refers to the same
 /// pattern and not one of its own that shares the name. The result says the pattern is not drawn yet.
 #[test]
