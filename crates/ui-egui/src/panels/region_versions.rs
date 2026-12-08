@@ -363,6 +363,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     );
     let editing = (text_target(app), ui.pen.as_ref().map(|p| p.draft.knots.len()), crate::canvas::tools::in_gesture(app), crop, task_bars);
     let previews = (
+        crate::transform_tool::preview_ready(app),
         adjustment_preview(app),
         crate::adjustment_bottom_row::canvas_key(app),
         crate::canvas::filter_preview::canvas_key(app),

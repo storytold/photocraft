@@ -51,6 +51,7 @@ mod content;
 mod ctx;
 mod extents;
 mod fx_cache;
+mod prefix;
 mod reduced;
 mod render;
 
@@ -70,7 +71,7 @@ use ctx::{LayerKeys, PREPARE_DEPTH, effect_layers, prepare_tones};
 use extents::mask_vals;
 pub use extents::{
     Ancestors, Placement, adjustment_reach, bounded_fill_mask_area, change_bounds, change_bounds_in, composite_bounds, effect_outline, effect_source_bounds,
-    effects_frame, hard_shape_bounds, layer_bounds, layer_change_bounds, paint_bounds, relayout_damage, shape_bounds, shape_render_reach,
+    effects_frame, effects_reach, hard_shape_bounds, layer_bounds, layer_change_bounds, paint_bounds, relayout_damage, shape_bounds, shape_render_reach,
     shape_transform_frame, siblings_of, soft_shape_frame, transparent_outside,
 };
 #[cfg(test)]
@@ -80,6 +81,7 @@ pub use fx_cache::{
 };
 #[cfg(test)]
 use fx_cache::{effect_maps, effect_region, fx_region_bytes};
+pub use prefix::{PREFIX_CACHE_BYTES, PrefixCache};
 pub use reduced::{
     PROXY_THUMBNAIL_PIXELS, render_reduced, render_reduced_by, render_reduced_damage, render_reduced_rect, thumbnail, thumbnail_buffer, thumbnail_proxy,
     thumbnail_size,
@@ -92,7 +94,7 @@ use render::render_tiled_with;
 pub(crate) use render::visible_layers;
 pub use render::{
     BAND_PIXELS, MAX_RENDER_PIXELS, RenderBandsError, band_rows_for, cmyk_space, composite_to_surface, composite_to_surface_with_interrupt, flatten,
-    flatten_to_surface, render, render_bands, render_layer, render_layer_in, render_tiled, try_render_bands,
+    flatten_to_surface, render, render_bands, render_bands_cached, render_cached, render_layer, render_layer_in, render_tiled, try_render_bands,
 };
 
 /// Straight-alpha RGBA float buffer covering a rectangle.
@@ -230,6 +232,8 @@ impl BufferAlloc for FallibleBufferAlloc {
     }
 }
 
+#[cfg(test)]
+mod prefix_tests;
 #[cfg(test)]
 mod soft_shape_tests;
 #[cfg(test)]
