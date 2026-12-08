@@ -1002,6 +1002,8 @@ mod pixel_aspect_tests;
 #[cfg(test)]
 mod edit_paste_no_document_tests;
 #[cfg(test)]
+mod paste_shortcut_copied_files_tests;
+#[cfg(test)]
 mod transform_controls_pointer_tests;
 #[cfg(test)]
 mod transform_fx_tests;
@@ -1322,6 +1324,9 @@ mod place_visible_centre_tests;
 
 #[cfg(test)]
 mod screen_mode_tab_standard_tests;
+
+#[cfg(test)]
+mod screen_mode_reveal_overlay_tests;
 
 #[cfg(test)]
 mod screen_mode_shift_tab_edge_reveal_tests;
