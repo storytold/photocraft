@@ -17,6 +17,7 @@ const TOOL_KEYS: &[(&str, &[u8; 4])] = &[
     ("EllipseMarquee", b"elmt"),
     ("SingleRowMarquee", b"srmt"),
     ("SingleColumnMarquee", b"scmt"),
+    ("SelectionBrush", b"slbr"),
     ("Lasso", b"laso"),
     ("PolygonLasso", b"pgon"),
     ("MagneticLasso", b"mlas"),
