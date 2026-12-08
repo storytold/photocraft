@@ -172,6 +172,8 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
         Tool::ObjectSelection => &["object_overlay_color", "object_overlay_outline", "object_overlay_show", "object_show_all_objects"],
         // "Choose an object" stays as the user left it, as the reference application's does (#17619).
         Tool::AdjustmentBrush => &["adjustment_brush_choose_object"],
+        // Select: stays as the user left it, as measured (#13272).
+        Tool::PathSelection => &["path_select_all_layers"],
         _ => &[],
     }
 }
@@ -387,13 +389,13 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             )
         }
         Tool::MixerBrush => reset!(mixer_combination),
+        Tool::PathSelection => reset!(path_select_all_layers),
         Tool::ColorSampler
         | Tool::Ruler
         | Tool::Note
         | Tool::Count
         | Tool::RotateView
         | Tool::HistoryBrush
-        | Tool::PathSelection
         | Tool::DirectSelection
         | Tool::SliceSelect
         | Tool::AddAnchorPoint

@@ -467,6 +467,8 @@ struct ToolSet {
     pen_path_op: Option<String>,
     marquee_style: Option<String>,
     marquee_size: Option<[f32; 2]>,
+    /// Path Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
+    path_select_all_layers: Option<bool>,
 }
 
 impl ToolSet {
@@ -499,6 +501,14 @@ impl ToolSet {
             pen_path_op: pen_path_op_param(p)?,
             marquee_style,
             marquee_size,
+            path_select_all_layers: match p.get("pathSelectLayers") {
+                None => None,
+                Some(v) => match v.as_str() {
+                    Some("all") => Some(true),
+                    Some("active") => Some(false),
+                    _ => return Err("pathSelectLayers must be active or all".into()),
+                },
+            },
         })
     }
 
@@ -577,6 +587,9 @@ impl ToolSet {
         }
         if let Some([w, h]) = self.marquee_size {
             (o.marquee_width, o.marquee_height) = (w, h);
+        }
+        if let Some(all) = self.path_select_all_layers {
+            o.path_select_all_layers = all;
         }
     }
 

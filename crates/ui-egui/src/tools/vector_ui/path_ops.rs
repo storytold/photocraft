@@ -487,9 +487,25 @@ fn point_in_subpath(sp: &photocraft_doc::vector::Subpath, pt: [f64; 2]) -> bool 
 /// hits the shape path or anchor within `tol`, or any non-transparent pixel of the shape's raster surface,
 /// or point inside the shape's filled geometry.
 pub fn pick_shape_at(doc: &Document, at: [f64; 2], tol: f64) -> Option<photocraft_doc::LayerId> {
+    pick_shape_among(doc, at, tol, |_| true)
+}
+
+/// The shape Path Selection picks at `at`: with Select: All Layers any shape ([`pick_shape_at`]), with Active Layers
+/// only a shape of a selected layer (#13272).
+pub(crate) fn path_selection_pick(app: &PhotocraftApp, at: [f64; 2], tol: f64) -> Option<photocraft_doc::LayerId> {
+    let st = app.session.active()?;
+    if app.ui.tool_options.path_select_all_layers {
+        return pick_shape_at(&st.doc, at, tol);
+    }
+    let selected = st.selected_layers();
+    pick_shape_among(&st.doc, at, tol, |id| selected.contains(&id))
+}
+
+/// [`pick_shape_at`] among the layers `keep` accepts.
+fn pick_shape_among(doc: &Document, at: [f64; 2], tol: f64, keep: impl Fn(photocraft_doc::LayerId) -> bool) -> Option<photocraft_doc::LayerId> {
     let (x, y) = (at[0].floor() as i32, at[1].floor() as i32);
     for (path, _, l) in doc.walk().iter().rev() {
-        if !l.visible || !(1..=path.len()).all(|n| doc.layer_at(&path[..n]).is_some_and(|a| a.visible)) {
+        if !l.visible || !(1..=path.len()).all(|n| doc.layer_at(&path[..n]).is_some_and(|a| a.visible)) || !keep(l.id) {
             continue;
         }
         let board = path.first().and_then(|i| doc.layers.get(*i)).and_then(|t| t.artboard());
@@ -982,17 +998,26 @@ pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64
 pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], snap: [f64; 2]) {
     let tol = 6.0 / f64::from(app.point_zoom().max(0.01));
     let Some([dx, dy]) = snapped_offset(start, end, snap) else {
-        let Some(st) = app.session.active() else { return };
-        if let Some(id) = pick_shape_at(&st.doc, start, tol) {
-            let _ = app.run("layer.select", json!({"layer": id.0}));
+        match path_selection_pick(app, start, tol) {
+            Some(id) => {
+                let _ = app.run("layer.select", json!({"layer": id.0}));
+            }
+            // With Select: All Layers a click on empty canvas, off every shape and path component, also deselects
+            // every layer; with Active Layers it keeps them (#13272).
+            None if app.ui.tool_options.path_select_all_layers
+                && !crate::path_components::over_component(app, start)
+                && app.session.active().is_some_and(|st| !st.selected_layers().is_empty()) =>
+            {
+                let _ = app.run("select.deselectLayers", json!({}));
+            }
+            None => {}
         }
         return;
     };
-    if target_path(app).is_none() {
-        let Some(st) = app.session.active() else { return };
-        if let Some(id) = pick_shape_at(&st.doc, start, tol) {
-            let _ = app.run("layer.select", json!({"layer": id.0}));
-        }
+    if target_path(app).is_none()
+        && let Some(id) = path_selection_pick(app, start, tol)
+    {
+        let _ = app.run("layer.select", json!({"layer": id.0}));
     }
     // A snap that pulls the path back to where it started moves nothing, so it leaves no History step.
     if snap != [0.0; 2] && dx == 0.0 && dy == 0.0 {
