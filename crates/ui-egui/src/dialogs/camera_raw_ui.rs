@@ -406,6 +406,11 @@ impl PcRawSource {
                 if let Some(shown) = developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().filter(|d| d.generation == generation) {
                     return Ok(done(shown));
                 }
+                // Newer settings were asked for since: this frame would not be shown, so it neither takes the claim
+                // from their job nor develops. A pan cancels without changing the settings, so it still runs.
+                if generations.load(Ordering::Relaxed) != generation {
+                    return Err("RAW Develop preview cancelled".to_string());
+                }
                 // The web runs one job at a time: nothing to wait for there.
                 if *now != Some(generation) || cfg!(target_arch = "wasm32") {
                     *now = Some(generation);
