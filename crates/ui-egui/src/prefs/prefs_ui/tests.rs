@@ -484,6 +484,24 @@ fn preferences_backdrop_updates_the_workspace_after_apply() {
 }
 
 #[test]
+fn the_dialog_backdrop_checkbox_saves_its_choice() {
+    use egui_kittest::kittest::Queryable;
+
+    let (_, store) = app_with_json(&json!({"interface": {"language": "en"}}));
+    let mut h = prefs_harness(&store, "interface", vec2(1280.0, 900.0), |_| {});
+    let checkbox = "Dim Background Behind Dialogs";
+    h.get_by_label(checkbox).click();
+    h.run_steps(2);
+    assert!(h.state().session.prefs().interface.dim_background_behind_dialogs, "the checkbox changes only the draft");
+
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(!window_open(h.state()), "OK closes Preferences");
+    assert!(!h.state().session.prefs().interface.dim_background_behind_dialogs);
+    assert_eq!(stored(&store)["interface"]["dimBackgroundBehindDialogs"], json!(false));
+}
+
+#[test]
 fn preferences_interface_offers_and_applies_sync_with_system() {
     let (mut app, store) = app_with_store();
     app.run(
