@@ -6,6 +6,7 @@ use photocraft_engine::link_watch::LinkWatchExt;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use craft::behavior::IconId;
 use craft::imaging::ui::adjust::AdjustmentKind;
 use craft::layers::ui::filter::{EffectKind, FilterBy, FilterKind, LayerAttribute, LayerFilter, SmartKind, SmartSource};
 use craft::layers::ui::panel::MenuTarget;
@@ -19,6 +20,7 @@ use craft::ui::contract::{Entry, MemoProps, PlainData, ReorderMove, Tracked};
 use craft::ui::list::{LabelUnderline, ThumbSize};
 use craft::ui::menu::MenuRow;
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
+use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource, thumb_image};
 use craft::ui::runtime::env::Label;
 use photocraft_color::{BlendMode, ColorMode};
@@ -555,15 +557,24 @@ impl LayerTree for PhotoLayers {
         type FooterMenus = (Vec<Entry<String>>, Vec<Entry<String>>);
         static MENUS: crate::i18n::LangCache<(), FooterMenus> = crate::i18n::LangCache::new();
         let (adjustments, styles) = MENUS.get_or_build((), || {
+            const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
             let mut adjustments: Vec<Entry<String>> = photocraft_engine::command_specs()
                 .iter()
-                .filter(|c| c.id.starts_with("layer.newAdjustmentLayer."))
-                .map(|c| Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string()))
+                .filter_map(|c| {
+                    let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
+                    let entry = Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string());
+                    Some(match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
+                        Some(kind) => entry.icon(IconSpec::svg(kind.icon())),
+                        None => entry,
+                    })
+                })
                 .collect();
             adjustments.push(Entry::separator());
-            adjustments.push(Entry::new("layer.newFillLayer.solidColor".to_string(), tl!("Solid Color…").to_string()));
-            adjustments.push(Entry::new("layer.newFillLayer.gradient".to_string(), tl!("Gradient…").to_string()));
-            adjustments.push(Entry::new("layer.newFillLayer.pattern".to_string(), tl!("Pattern…").to_string()));
+            adjustments.extend([
+                Entry::new("layer.newFillLayer.solidColor".to_string(), tl!("Solid Color…").to_string()).icon(IconSpec::svg(IconId::new("circle_filled"))),
+                Entry::new("layer.newFillLayer.gradient".to_string(), tl!("Gradient…").to_string()).icon(IconSpec::svg(IconId::new("gradient"))),
+                Entry::new("layer.newFillLayer.pattern".to_string(), tl!("Pattern…").to_string()).icon(IconSpec::svg(IconId::new("grid"))),
+            ]);
             let mut styles = vec![Entry::new(String::new(), tl!("Blending Options…").to_string()), Entry::separator()];
             styles.extend(crate::layer_style::KINDS.iter().map(|&(kind, label)| Entry::new(kind.to_string(), format!("{}…", tl!(label)))));
             (adjustments, styles)
