@@ -172,3 +172,30 @@ fn navigator_viewport_follows_the_canvas_zoom_ease() {
     h.run_steps(90);
     assert!(percents(&h).iter().any(|p| (p - 200.0).abs() < 0.5), "the ease ends on the target: {:?}", percents(&h));
 }
+
+/// #22064: with Animated Zoom on, a percentage typed into the Navigator's zoom field zooms the canvas to it.
+#[test]
+fn a_typed_zoom_takes_with_animated_zoom() {
+    use egui::accesskit::Role;
+    let mut h = whole_app(true);
+    // The Navigator's field: the upper of the two zoom fields (the status bar's is at the bottom).
+    let field = h
+        .get_all_by_label("Zoom")
+        .filter(|n| n.accesskit_node().role() == Role::SpinButton)
+        .map(|n| n.rect())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the Navigator's zoom field");
+    h.hover_at(field.center());
+    h.run_steps(1);
+    h.drag_at(field.center());
+    h.run_steps(1);
+    h.drop_at(field.center());
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("300".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(60);
+    assert!((h.state().ui.views[0].zoom - 3.0).abs() < 1e-3, "the canvas zooms to the typed 300 %: {}", h.state().ui.views[0].zoom);
+}
