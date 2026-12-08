@@ -881,7 +881,7 @@ name = "free_transform_bench"
 package = "photocraft-ui-egui"
 args = ["--reps", "9"]
 quick_args = ["--size", "1200x800", "--reps", "3", "--steps", "20"]
-note = "two selected layers on 24 MP: Ctrl+T + first preview frame, and drag updates (pointer move + preview frame) scaling through new mip levels or moving; CPU side, no GPU upload/present"
+note = "two selected layers on 24 MP: first Move control drag frame, Ctrl+T + first preview frame, and drag updates (pointer move + preview frame) scaling through new mip levels or moving; CPU side, no GPU upload/present"
 
 [[scenario]]
 id = "P90"
@@ -1047,3 +1047,13 @@ row = "Perspective Warp commit 24 MP: longest UI-thread step"
 metric = "max"
 budget_ms = 100
 enforce = false  # new; no baseline yet
+
+[[scenario]]
+id = "P95"
+title = "Move transform controls, first drag frame on 2 layers at 24 MP"
+issue = 11103
+bench = "free_transform_bench"
+row = "Move transform controls, 2 layers on 24 MP: first drag frame"
+metric = "max"
+budget_ms = 16
+enforce = true  # #11103: worst of 9 first drag frames on 24 MP fell from 197.97 ms to 9.24 ms (Ryzen 7 5800X).
