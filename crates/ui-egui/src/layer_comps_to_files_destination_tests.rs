@@ -91,3 +91,17 @@ fn a_destination_is_checked_with_its_trailing_space() {
     assert!(is_open(&app, dialog), "the dialog stays open");
     assert!(alert_text(&app).contains("Destination does not exist."), "{}", alert_text(&app));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_destination_ending_with_a_space_is_checked_untrimmed() {
+    let (mut app, ctx) = app();
+    let parent = tempfile::tempdir().unwrap();
+    let spaced = parent.path().join("export ");
+    std::fs::create_dir(&spaced).unwrap();
+    let dialog = open(&mut app, &ctx);
+    set(&mut app, &ctx, dialog, "dir", json!(spaced));
+    press_ok(&mut app, &ctx, dialog);
+    assert!(!is_open(&app, dialog));
+    assert_eq!(std::fs::read_dir(&spaced).unwrap().count(), 1);
+}
