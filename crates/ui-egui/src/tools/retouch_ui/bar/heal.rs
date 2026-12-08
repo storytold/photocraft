@@ -83,14 +83,39 @@ pub(super) fn remove(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<Range
         Entry::new(true, tl!("Subtract from brushed area").to_owned()).icon(IconId::new("minus")),
     ];
     Segmented::new(tl!("Brushed area").to_owned(), bind_tracked!(app.ui.tool_options => remove_subtract), &modes).show(ui);
+    // A plain Size field and the Pressure for size toggle on the tool's own brush, in place of the brush preset field
+    // (#12547): whole pixels 1-5000, a one-slider popup, the range alert for a value past them.
+    let before = (*app.session.tools.brush).clone();
+    let mut brush = before.clone();
+    let mut size = brush.size;
+    let size_out = number(tl!("Size:"), Bind::bound(&mut size), 1.0..=5000.0).whole().popup_slider().tooltip(tl!("Set the brush size")).show(ui);
+    let mut key = size_out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
+    brush.size = size;
+    let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))
+        .icon(IconId::new("target"))
+        .icon_only()
+        .tooltip(tl!("Always use pressure for size").to_owned())
+        .show(ui);
+    if let Some(on) = pressure.value().copied() {
+        brush.pressure_size = on;
+        key = pressure.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)).or(key);
+    }
+    crate::brush_panel::commit_keyed(app, &before, &brush, key);
     Divider::vertical().show(ui);
     let (sample_all, after_each, new_layer) = bind_tracked!(app.ui.tool_options => sample_all.remove, remove_after_each_stroke, remove_new_layer);
     // The reference's options bar, in its order and words (#12546).
     check(ui, tl!("Sample all layers"), sample_all, true, Some(tl!("Sample content from all visible layers")));
     check(ui, tl!("Remove after each stroke"), after_each, true, Some(tl!("Remove area after a single stroke")));
     check(ui, tl!("Create new layer"), new_layer, composite, Some(tl!("Create new layer with results")));
+    // The framework would write "5,000"; the reference writes "5000".
+    if size_out.out_of_range.is_some() {
+        let _ = crate::dialogs::alerts::alert(app, tl!(REMOVE_SIZE_ALERT));
+    }
     None
 }
+
+/// The reference's alert for a Remove tool Size typed past 1-5000 (#12547).
+const REMOVE_SIZE_ALERT: &str = "An integer between 1 and 5000 is required. Closest value inserted.";
 
 /// Patch's options: the lasso's operation, then Normal (Source / Destination) or Content-Aware.
 pub(super) fn patch(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
