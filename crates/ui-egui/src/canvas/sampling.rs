@@ -128,12 +128,13 @@ fn same_cmyk_space(source: &photocraft_doc::Document, target: Option<&photocraft
     profile(source) == profile(target)
 }
 
-/// Picks from the inactive document's own layer or channel state without activating its canvas.
-pub(crate) fn inactive_pick(app: &PhotocraftApp, idx: usize, at: [f64; 2]) -> Option<([f32; 3], Option<[f32; 4]>)> {
-    let st = app.session.documents().get(idx)?;
+/// Picks from the inactive document's own layer or channel state without activating its canvas, at the zoom of the
+/// view `key` that was clicked (a document's second view can show another zoom than its front view, #16893).
+pub(crate) fn inactive_pick(app: &PhotocraftApp, key: crate::state::ViewKey, at: [f64; 2]) -> Option<([f32; 3], Option<[f32; 4]>)> {
+    let st = app.session.documents().get(super::tabs::document_index(app, key.doc)?)?;
     let options = app.ui.tool_options.eyedropper;
     let size = options.size.pixels();
-    let zoom = app.ui.views.get(idx).map_or(1.0, |view| f64::from(view.zoom));
+    let zoom = super::document_windows::view_of(app, key).map_or(1.0, |view| f64::from(view.zoom));
     inactive_pick_from(app, st, at, size, options.source, zoom, false)
 }
 

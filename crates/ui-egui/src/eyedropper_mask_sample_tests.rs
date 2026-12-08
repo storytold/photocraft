@@ -190,7 +190,7 @@ fn inactive_shown_mask_obeys_sample_source() {
     app.run(photocraft_engine::mask_view_cmds::ID, json!({"layer": layer.0, "mode": "gray"})).unwrap();
     for mode in ["current", "currentAndBelow"] {
         set_source(&mut app, mode);
-        let (rgb, inks) = super::inactive_pick(&app, 0, [2.5, 2.5]).unwrap();
+        let (rgb, inks) = super::inactive_pick(&app, crate::state::ViewKey::first(app.session.documents()[0].doc.id), [2.5, 2.5]).unwrap();
         assert!((rgb[0] - 0.5).abs() < 0.01 && rgb[0] == rgb[1] && rgb[1] == rgb[2], "{mode}: {rgb:?}");
         assert!(inks.is_none());
     }
@@ -199,7 +199,7 @@ fn inactive_shown_mask_obeys_sample_source() {
         let sampled = app.run("document.sampleColor", json!({"x": 2.5, "y": 2.5, "sampleLayer": mode})).unwrap();
         let [r, g, b, _]: [f32; 4] = serde_json::from_value(sampled).unwrap();
         let expected = photocraft_color::convert::rgb_to_gray([r, g, b]);
-        let (rgb, inks) = super::inactive_pick(&app, 0, [2.5, 2.5]).unwrap();
+        let (rgb, inks) = super::inactive_pick(&app, crate::state::ViewKey::first(app.session.documents()[0].doc.id), [2.5, 2.5]).unwrap();
         assert!((rgb[0] - expected).abs() < 0.01 && rgb[0] == rgb[1] && rgb[1] == rgb[2], "{mode}: {rgb:?} expected {expected}");
         assert!(inks.is_none());
     }

@@ -212,3 +212,21 @@ fn a_modifier_press_on_another_documents_second_view_window_makes_that_view_the_
     assert_eq!(app.session.active_index(), Some(1), "the modifier press activates B");
     assert_eq!(front_key(&app, 1), Some(key), "with the pressed window's view as its front view");
 }
+
+/// A right-click on B's view 0 pane samples B at view 0's zoom, not at the front view's (#17720 on a second view).
+#[test]
+fn a_right_click_on_another_documents_second_view_samples_at_that_views_zoom() {
+    let (mut app, keys) = scene(0, [0.5, 0.25]);
+    app.ui.tool_options.eyedropper.size = SampleSize::Avg5;
+    let own = b_sample(&app, 100.0, SampleSize::Avg5, 0.5);
+    let front = b_sample(&app, 100.0, SampleSize::Avg5, 0.25);
+    assert!((own[0] - front[0]).abs() > 2.0 / 255.0, "the two zooms give two samples: {own:?} / {front:?}");
+    let before = history(&app);
+    let pos = at(&app, keys[0], 100.0);
+    click(&mut app, pos, PointerButton::Secondary, Mods::NONE);
+    assert!(near(app.session.tools.foreground, own), "{:?} should be {own:?}", app.session.tools.foreground);
+    assert!(app.ui.canvas_tool_menu.is_none(), "no menu opens for A");
+    assert_eq!(app.session.active_index(), Some(0));
+    assert_eq!(front_key(&app, 1), Some(keys[1]));
+    assert_eq!(history(&app), before);
+}

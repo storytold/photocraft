@@ -116,9 +116,9 @@ pub(crate) fn pane_views(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(ViewKey
     )
 }
 
-/// The document of the inactive tile whose main canvas owns a context request in a tiled arrangement: a pane that does
-/// not show the active document's front view, which may be another view of the active document (#16893).
-pub(super) fn inactive_tiled_document(app: &PhotocraftApp, canvas: egui::Id) -> Option<usize> {
+/// The view and document of the inactive tile whose main canvas owns a context request in a tiled arrangement: a pane
+/// that does not show the active document's front view, which may be another view of the active document (#16893).
+pub(super) fn inactive_tiled_view(app: &PhotocraftApp, canvas: egui::Id) -> Option<(ViewKey, usize)> {
     let windows = &app.ui.document_windows;
     let tiled = matches!(windows.arrangement, Some(Arrangement::Tile | Arrangement::TileAllVertically | Arrangement::TileAllHorizontally));
     if !tiled || windows.docked.len() < 2 {
@@ -131,7 +131,12 @@ pub(super) fn inactive_tiled_document(app: &PhotocraftApp, canvas: egui::Id) -> 
         .filter_map(|group| group.shown.or_else(|| group.documents.first().copied()))
         .filter_map(|key| Some((key, document_index(app, key.doc)?)))
         .find(|&(key, idx)| key != active && CanvasHost { view: key.view, ..CanvasHost::main(idx) }.canvas_id() == canvas)
-        .map(|(_, idx)| idx)
+}
+
+/// The document of [`inactive_tiled_view`].
+#[cfg(test)]
+pub(super) fn inactive_tiled_document(app: &PhotocraftApp, canvas: egui::Id) -> Option<usize> {
+    inactive_tiled_view(app, canvas).map(|(_, idx)| idx)
 }
 
 /// The arranged canvases' display and drop areas, inside any title and status bars.
