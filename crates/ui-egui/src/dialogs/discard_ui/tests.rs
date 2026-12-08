@@ -897,6 +897,7 @@ fn close_all_qualifies_the_live_origin_after_prompting_another_tab() {
             assert_eq!(h.state().discard.as_ref().unwrap().original_active, Some(origin));
             // Removing active B selects its following tab C before the final Close All runs.
             answer(&mut h, "dontSave", false);
+            assert!(!h.state().ui.status_error, "the resumed Close All is valid: {}", h.state().ui.status);
             assert!(h.state().session.documents().is_empty());
             assert!(!h.state().ui.tool_options.bucket_clear && !h.state().ui.tool_options.bucket_behind, "A still qualifies with C active, mask={mask_on_c}");
             assert_eq!(h.state().ui.tool_options.bucket_blend_mode, photocraft_doc::BlendMode::Normal);

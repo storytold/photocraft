@@ -213,3 +213,25 @@ fn unmeasured_modes_depths_and_mask_targets_keep_the_previous_display() {
     crate::tool_memory::select(&mut app, Tool::Brush);
     stored(&app, false);
 }
+
+#[test]
+fn analysis_tool_commands_commit_the_shown_bucket_mode_only_on_the_background() {
+    for behind in [false, true] {
+        for background_active in [false, true] {
+            for (command, tool) in [("image.analysis.rulerTool", Tool::Ruler), ("image.analysis.countTool", Tool::Count)] {
+                let (mut app, background, _) = app(behind);
+                if background_active {
+                    select(&mut app, background);
+                }
+                app.run(command, json!({})).unwrap();
+                assert_eq!(app.ui.tool, tool);
+                if background_active {
+                    assert!(!app.ui.tool_options.bucket_clear && !app.ui.tool_options.bucket_behind, "{command}");
+                    assert_eq!(app.ui.tool_options.bucket_blend_mode, BlendMode::Normal);
+                } else {
+                    stored(&app, behind);
+                }
+            }
+        }
+    }
+}

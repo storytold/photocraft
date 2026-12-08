@@ -208,12 +208,13 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         return;
     }
-    if let Some(target) = target {
+    // Close All has no document parameter: only targeted commands need their tab index refreshed.
+    if !matches!(reach(&id), Some(Reach::All))
+        && let Some(target) = target
+    {
         // The tab may have moved since the command was issued; aim it at the same document.
         params = match index_of(app, target) {
             Some(i) => json!({"document": i}),
-            // Close All may have closed its target above already; it still closes the rest.
-            None if matches!(reach(&id), Some(Reach::All)) => json!({}),
             None => return,
         };
     }
