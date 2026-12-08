@@ -524,6 +524,8 @@ pub(crate) fn poll(app: &mut PhotocraftApp, gpu: &GpuCanvas, doc: DocId) {
                 upload_preview(r, gpu, doc, level, rect, &texels, None);
                 r.preview = None;
                 r.shown = Some((level, rect, texels));
+                // Counted like a block: the document area's version changes, so the picture shows.
+                landed += 1;
             }
             Err(TryRecvError::Empty) => break false,
             Err(TryRecvError::Disconnected) => break true,

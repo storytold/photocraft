@@ -696,6 +696,10 @@ impl GpuCanvas {
     /// it there. The next level-0 upload of the area replaces it: a redraw's reduced first picture.
     /// Returns false if the document isn't uploaded or the buffer is too short.
     pub fn upload_level(&self, doc: u64, level: u32, origin: [u32; 2], size: [u32; 2], stride: u32, texels: &[u8]) -> bool {
+        self.health.guard(Some(&self.rs.device), || self.upload_level_unguarded(doc, level, origin, size, stride, texels)).unwrap_or(false)
+    }
+
+    fn upload_level_unguarded(&self, doc: u64, level: u32, origin: [u32; 2], size: [u32; 2], stride: u32, texels: &[u8]) -> bool {
         if !self.health.is_ok() {
             return false;
         }
