@@ -63,11 +63,15 @@
 //!
 //! The socket half is here too, but not the deployment's TLS or host bridge: [`wire`] is the
 //! message envelope (a correlated request, the tile frame and the layer fields), [`ws::WireSession`]
-//! is the seam over a blocking socket, [`ws::RelayService`] answers one authenticated connection,
-//! and [`ws::native::TcpWebSocket`] is the RFC 6455 client. [`ws::browser`] is the wasm32 data
-//! plane the app's `web-sys` callbacks feed. A structural delta or a join from a compacted relay
-//! still needs the shared document codec and is refused rather than half-applied;
-//! [`panel::ParticipantsPanel`] is the participants view over presence.
+//! is the seam over a blocking socket, [`ws::RelayService`] answers one authenticated connection
+//! (blocking or frame by frame), and [`ws::native::TcpWebSocket`] is the RFC 6455 client.
+//! [`ws::browser`] is the wasm32 data plane the app's `web-sys` callbacks feed, and
+//! [`ws::browser::BrowserClient`] is the request/answer automaton over it; the browser cannot
+//! block, so [`ws::browser_session::BrowserSession`] drives the same transport-free replica core
+//! from a frame loop instead of through the synchronous seam. A
+//! structural delta or a join from a compacted relay still needs the shared document codec and is
+//! refused rather than half-applied; [`panel::ParticipantsPanel`] is the participants view over
+//! presence.
 //!
 //! ## The tile frame
 //!
@@ -130,4 +134,6 @@ pub use structure::{StructuralDelta, StructuralStep};
 pub use transport::Link;
 pub use undo::{Actor, ActorHistory, UndoLog, UndoRefusal, UndoStep};
 pub use wire::{ClientMsg, ServerMsg, WireChanges, WireDelivery, WireEdit, WireError};
+pub use ws::browser::{BrowserClient, BrowserSocket, Request};
+pub use ws::browser_session::{BrowserEvent, BrowserSession};
 pub use ws::{Loopback, RelayService, Wire, WireSession};

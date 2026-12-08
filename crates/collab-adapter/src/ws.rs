@@ -9,10 +9,12 @@
 //!   frame loop drains (see [`browser`]).
 //! * [`WireSession`] implements the seam over a [`Wire`]: one request, one answer, correlated by
 //!   id. It is the native client and the server's peer; the browser's frame loop uses the same
-//!   [`wire`] messages, one step at a time.
+//!   [`wire`] messages through [`browser::BrowserClient`] and [`browser_session::BrowserSession`],
+//!   one step at a time.
 //! * [`RelayService`] is the server side of one connection: it owns a [`MockRelay`] handle for the
-//!   authenticated peer and answers the wire messages. A real deployment replaces the relay with
-//!   its authoritative room; the wire does not change.
+//!   authenticated peer and answers the wire messages, blocking in [`RelayService::serve`] or one
+//!   frame at a time in [`RelayService::answer`]. A real deployment replaces the relay with its
+//!   authoritative room; the wire does not change.
 //! * [`native`] is the RFC 6455 client (`ws://`; the cabinet terminates TLS and passes the socket),
 //!   [`browser`] is the callback-fed data plane for wasm32.
 //!
@@ -30,6 +32,7 @@ use crate::seam::{Accepted, Delivery, Edit, Join, Peer, Presence, Refusal, Refus
 use crate::wire::{self, ClientMsg, ServerMsg, WireDelivery, WireEdit, WireError};
 
 pub mod browser;
+pub mod browser_session;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
 
@@ -267,39 +270,65 @@ impl std::fmt::Debug for Loopback {
 /// The server side of one authenticated connection.
 ///
 /// The relay is the authoritative room (a [`MockRelay`] in the conformance cases, a real room in
-/// a deployment); the peer is known from authentication before the first frame. The service
-/// answers the wire until the connection closes.
+/// a deployment); the peer is known from authentication before the first frame. [`Self::answer`]
+/// is the non-blocking half a browser frame loop or a worker drives; [`Self::serve`] loops it
+/// over a blocking wire.
 pub struct RelayService {
-    relay: MockRelay,
     peer: String,
+    client: MockClient,
+    closed: bool,
 }
 
 impl RelayService {
     /// Serve `peer` against `relay`.
     pub fn new(relay: MockRelay, peer: impl Into<String>) -> RelayService {
-        RelayService { relay, peer: peer.into() }
+        let peer = peer.into();
+        let client = relay.connect(&peer);
+        RelayService { peer, client, closed: false }
+    }
+
+    /// Answer one client frame; `None` means the connection is finished.
+    ///
+    /// A malformed frame is answered with a refusal that carries id 0 and closes the connection:
+    /// the relay cannot trust a peer that does not speak the envelope, and the client sees the
+    /// close instead of a silent drop.
+    pub fn answer(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        if self.closed {
+            return None;
+        }
+        let msg: ClientMsg = match wire::decode(bytes) {
+            Ok(msg) => msg,
+            Err(error) => {
+                self.closed = true;
+                return wire::encode(&ServerMsg::refused(0, wire_refusal(error))).ok();
+            }
+        };
+        let id = msg.id();
+        let answer = match handle(&mut self.client, msg) {
+            Ok(answer) => answer,
+            Err(refusal) => ServerMsg::refused(id, refusal),
+        };
+        match wire::encode(&answer) {
+            Ok(bytes) => Some(bytes),
+            Err(_) => {
+                self.closed = true;
+                None
+            }
+        }
+    }
+
+    /// Who this service speaks for.
+    pub fn peer(&self) -> &str {
+        &self.peer
     }
 
     /// Answer one connection until it closes.
-    pub fn serve(self, mut wire: Box<dyn Wire>) {
-        let mut client = self.relay.connect(&self.peer);
+    pub fn serve(mut self, mut wire: Box<dyn Wire>) {
         while let Ok(bytes) = wire.recv() {
-            let msg: ClientMsg = match wire::decode(&bytes) {
-                Ok(msg) => msg,
-                Err(error) => {
-                    let answer = ServerMsg::refused(0, wire_refusal(error));
-                    if send_server(&mut wire, &answer).is_err() {
-                        break;
-                    }
-                    break;
-                }
+            let Some(answer) = self.answer(&bytes) else {
+                break;
             };
-            let id = msg.id();
-            let answer = match handle(&mut client, msg) {
-                Ok(answer) => answer,
-                Err(refusal) => ServerMsg::refused(id, refusal),
-            };
-            if send_server(&mut wire, &answer).is_err() {
+            if wire.send(&answer).is_err() {
                 break;
             }
         }
@@ -311,11 +340,6 @@ impl RelayService {
     pub fn spawn(self, wire: Box<dyn Wire>) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || self.serve(wire))
     }
-}
-
-fn send_server(link: &mut Box<dyn Wire>, answer: &ServerMsg) -> Result<(), WireError> {
-    let bytes = wire::encode(answer)?;
-    link.send(&bytes)
 }
 
 fn handle(client: &mut MockClient, msg: ClientMsg) -> Result<ServerMsg, Refusal> {
