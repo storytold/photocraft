@@ -312,26 +312,67 @@ fn round4(v: f64) -> f64 {
 
 // ------------------------------------------------------------------ scale
 
+/// The longest name a saved measurement scale may have.
+const MAX_SCALE_NAME: usize = 100;
+/// The most scales that may be saved by name.
+const MAX_SCALES: usize = 200;
+/// Preset names that already mean something to `setMeasurementScale`.
+const RESERVED_SCALE_NAMES: [&str; 3] = ["default", "custom", "query"];
+
+/// The scale `p` spells out (`pixelLength`, `logicalLength`, `units`), each taken from `cur` when missing.
+fn explicit_scale(cmd: &str, p: &Value, cur: &MeasurementScale) -> Result<MeasurementScale> {
+    let pl = p.get("pixelLength").and_then(Value::as_f64).unwrap_or(cur.pixel_length);
+    let ll = p.get("logicalLength").and_then(Value::as_f64).unwrap_or(cur.logical_length);
+    let units = p.get("units").or_else(|| p.get("logicalUnits")).and_then(Value::as_str).map(str::to_string).unwrap_or(cur.units.clone());
+    if !(pl > 0.0 && pl.is_finite() && ll > 0.0 && ll.is_finite()) {
+        return Err(bad(cmd, "pixelLength and logicalLength must be positive"));
+    }
+    if units.trim().is_empty() {
+        return Err(bad(cmd, "units must not be empty"));
+    }
+    Ok(MeasurementScale { pixel_length: pl, logical_length: ll, units })
+}
+
+/// Saves `scale` under `name` in the preferences, so later sessions with the same settings have it (#16525).
+fn save_scale_preset(cmd: &str, s: &mut Session, name: &str, scale: MeasurementScale) -> Result<()> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_SCALE_NAME {
+        return Err(bad(cmd, format!("a preset name needs 1 to {MAX_SCALE_NAME} characters")));
+    }
+    if RESERVED_SCALE_NAMES.iter().any(|r| r.eq_ignore_ascii_case(name)) {
+        return Err(bad(cmd, format!("`{name}` is a built-in preset name; pick another")));
+    }
+    if !s.prefs().measurement_scales.contains_key(name) && s.prefs().measurement_scales.len() >= MAX_SCALES {
+        return Err(bad(cmd, format!("at most {MAX_SCALES} scale presets can be saved")));
+    }
+    let name = name.to_string();
+    s.edit_prefs(|pr| {
+        pr.measurement_scales.insert(name, scale);
+    });
+    Ok(())
+}
+
 fn set_scale(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.analysis.setMeasurementScale";
     let cur = doc(s)?.measurement.scale.clone();
     let preset = p.get("preset").and_then(Value::as_str).unwrap_or(if p.as_object().is_none_or(|o| o.is_empty()) { "query" } else { "custom" });
+    // `{"preset": name, "save": true}` saves a scale under `name` and leaves the document alone (#16525): the scale
+    // spelled out beside it, or else the document's own.
+    if p.get("save").and_then(Value::as_bool) == Some(true) {
+        let scale = explicit_scale(CMD, p, &cur)?;
+        save_scale_preset(CMD, s, preset, scale.clone())?;
+        let mut out = scale_json(&scale);
+        out["saved"] = json!(preset.trim());
+        return Ok(out);
+    }
     let next = match preset {
         "query" => return Ok(scale_json(&cur)),
         "default" => MeasurementScale::default(),
-        "custom" => {
-            let pl = p.get("pixelLength").and_then(Value::as_f64).unwrap_or(cur.pixel_length);
-            let ll = p.get("logicalLength").and_then(Value::as_f64).unwrap_or(cur.logical_length);
-            let units = p.get("units").or_else(|| p.get("logicalUnits")).and_then(Value::as_str).map(str::to_string).unwrap_or(cur.units.clone());
-            if !(pl > 0.0 && pl.is_finite() && ll > 0.0 && ll.is_finite()) {
-                return Err(bad(CMD, "pixelLength and logicalLength must be positive"));
-            }
-            if units.trim().is_empty() {
-                return Err(bad(CMD, "units must not be empty"));
-            }
-            MeasurementScale { pixel_length: pl, logical_length: ll, units }
-        }
-        other => return Err(bad(CMD, format!("unknown preset `{other}` (default|custom)"))),
+        "custom" => explicit_scale(CMD, p, &cur)?,
+        other => match s.prefs().measurement_scales.get(other) {
+            Some(saved) => saved.clone(),
+            None => return Err(bad(CMD, format!("unknown preset `{other}` (default|custom|a saved name, see image.analysis.measurementScalePresets)"))),
+        },
     };
     if next != cur {
         // The reference names the step after the submenu entry that made it (#17410).
@@ -343,6 +384,31 @@ fn set_scale(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
     }
     Ok(scale_json(&next))
+}
+
+/// Lists the scales saved by name, or with `{"delete": name}` forgets one first (#16525).
+fn scale_presets(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "image.analysis.measurementScalePresets";
+    if let Some(v) = p.get("delete") {
+        let name = v.as_str().ok_or_else(|| bad(CMD, "`delete` must be a preset name"))?.trim().to_string();
+        if !s.prefs().measurement_scales.contains_key(&name) {
+            return Err(bad(CMD, format!("unknown preset `{name}`")));
+        }
+        s.edit_prefs(|pr| {
+            pr.measurement_scales.remove(&name);
+        });
+    }
+    let presets: Vec<Value> = s
+        .prefs()
+        .measurement_scales
+        .iter()
+        .map(|(name, sc)| {
+            let mut v = scale_json(sc);
+            v["name"] = json!(name);
+            v
+        })
+        .collect();
+    Ok(json!({ "presets": presets }))
 }
 
 fn scale_json(sc: &MeasurementScale) -> Value {
@@ -1397,9 +1463,18 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.analysis.setMeasurementScale",
             "Set Measurement Scale…",
             ["Image", "Analysis"],
-            r##"{"preset":"default|custom"="custom","pixelLength":px,"logicalLength":number,"units":str (e.g. "mm")} (no params: read the scale)"##,
+            r##"{"preset":"default|custom|<saved name>"="custom","pixelLength":px,"logicalLength":number,"units":str (e.g. "mm"),"save":bool=false} (no params: read the scale; save:true stores the scale under the name in preset and leaves the document alone)"##,
             has_doc,
             set_scale,
+            true
+        ),
+        spec!(
+            "image.analysis.measurementScalePresets",
+            "Measurement Scale Presets",
+            ["Image", "Analysis"],
+            r##"{"delete":name?} → {"presets":[{name,pixelLength,logicalLength,units,factor,text,default}]} (the scales saved by name, sorted; delete forgets one first)"##,
+            always,
+            scale_presets,
             true
         ),
         spec!(
@@ -1525,5 +1600,7 @@ mod data_points_one_list_tests;
 mod record_no_data_points_tests;
 #[cfg(test)]
 mod scale_history_names_tests;
+#[cfg(test)]
+mod scale_presets_tests;
 #[cfg(test)]
 mod tests;

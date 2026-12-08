@@ -832,6 +832,7 @@ layer.smartObjects.puppetWarp
 edit.perspectiveWarp
 layer.smartObjects.perspectiveWarp
 image.analysis.setMeasurementScale
+image.analysis.measurementScalePresets
 image.analysis.selectDataPoints
 image.analysis.recordMeasurements
 image.analysis.rulerTool

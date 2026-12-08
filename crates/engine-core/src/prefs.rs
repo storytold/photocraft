@@ -1843,6 +1843,8 @@ pub struct Preferences {
     pub save_formats: save_formats::SaveFormats,
     /// Edit › Check Spelling: words added to the dictionary ("Add").
     pub user_dictionary: Vec<String>,
+    /// Image › Analysis › Set Measurement Scale: scales saved under a name (#16525), name → scale.
+    pub measurement_scales: BTreeMap<String, photocraft_doc::MeasurementScale>,
     /// Saved layouts by name from before the framework's workspace set: read once, when the
     /// shell moves them into [`workspace_set`](Self::workspace_set), and never written.
     #[serde(default, skip_serializing)]
