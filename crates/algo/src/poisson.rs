@@ -263,9 +263,22 @@ pub fn seamless_clone_trimmed(w: usize, h: usize, ch: usize, src: &[f32], dst: &
     // Inside the region the destination is what is being removed, not the surroundings: a source
     // pixel with a colour the surroundings have is not foreign however far it is from the spot, and
     // a destination pixel with none is taken from the surroundings carried in instead.
-    let step = boundary.len().div_ceil(PALETTE_SIZE).max(1);
-    let palette: Vec<&[f32]> = boundary.iter().step_by(step).map(|&i| &dst[i * ch..(i + 1) * ch]).collect();
-    let off_palette = |px: &[f32]| palette.iter().all(|p| p.iter().zip(px).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max) > limit);
+    let mut palette: Vec<&[f32]> = Vec::new();
+    let mut complete = true;
+    for &i in &boundary {
+        let px = &dst[i * ch..(i + 1) * ch];
+        if palette.contains(&px) {
+            continue;
+        }
+        if palette.len() < PALETTE_SIZE {
+            palette.push(px);
+        } else {
+            complete = false;
+            break;
+        }
+    }
+    let close = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max) <= limit;
+    let off_palette = |px: &[f32]| !palette.iter().any(|p| close(p, px)) && (complete || !boundary.iter().any(|&i| close(&dst[i * ch..(i + 1) * ch], px)));
     let mut foreign = vec![false; w * h];
     let mut queue: Vec<usize> = boundary.iter().copied().filter(|&i| mismatch(i) > limit).collect();
     queue.iter().for_each(|&i| foreign[i] = true);
@@ -435,5 +448,19 @@ mod tests {
         let out = seamless_clone_trimmed(w, h, ch, &src, &dst, &mask);
         let healed = (0..w * h).filter(|&i| spot(i)).map(|i| out[i]).sum::<f32>() / 24.0;
         assert!((healed - 0.6).abs() < (healed - 0.0).abs(), "the spot's colour came back: {healed}");
+    }
+
+    #[test]
+    fn trimmed_clone_keeps_fine_boundary_stripes_when_perimeter_exceeds_palette_budget() {
+        // Perimeter is 2 * 88 + 2 * 44 = 264 > PALETTE_SIZE, and odd columns >= 6 carry 0.75 while
+        // every even-indexed boundary slot carries 0.25; a strided sample would miss 0.75 and
+        // misclassify clean 0.75 stripe pixels inside the trimmed margin as damaged.
+        let (w, h, ch) = (100, 52, 1);
+        let mask: Vec<bool> = (0..w * h).map(|i| (6..94).contains(&(i % w)) && (4..48).contains(&(i / w))).collect();
+        let dst: Vec<f32> = (0..w * h).map(|i| if i % w >= 6 && i % w % 2 == 1 { 0.75 } else { 0.25 }).collect();
+        let src: Vec<f32> = (0..w * h).map(|i| if i % w < 9 { 0.0 } else { dst[i] }).collect();
+        let trimmed = seamless_clone_trimmed(w, h, ch, &src, &dst, &mask);
+        let error = (0..w * h).filter(|&i| mask[i]).map(|i| (trimmed[i] - dst[i]).abs()).fold(0.0f32, f32::max);
+        assert!(error < 0.05, "clean 0.75 stripe texture was replaced: max error {error}");
     }
 }
