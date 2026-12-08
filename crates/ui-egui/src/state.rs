@@ -139,9 +139,9 @@ pub struct View {
 }
 
 impl View {
-    /// A new view's queue: its first pass places it fitted.
+    /// A new view's queue: its first pass opens it on the greatest zoom stop not above its fit, at most 100 %.
     fn first_fit() -> Vec<ViewRequest> {
-        vec![ViewRequest::Place(ViewCommands::FitOnScreen)]
+        vec![ViewRequest::Open]
     }
 
     /// Asks this view's canvas to run `command`, a command the user gave, on its next pass, after the commands already
@@ -261,6 +261,10 @@ pub struct UiState {
     /// the keyboard, its value selected, the next time the bar shows. Never saved.
     #[serde(skip)]
     pub focus_selection_brush_opacity: bool,
+    /// Enter with the Brush and no stroke (#17611): the options bar's Opacity field takes the
+    /// keyboard, its value selected, the next time the bar shows. Never saved.
+    #[serde(skip)]
+    pub focus_brush_opacity: bool,
     /// Font for subsequent typing at this caret, separate from existing character runs.
     #[serde(default)]
     pub type_insertion_style: Option<TypeInsertionStyle>,
@@ -399,6 +403,8 @@ pub struct UiState {
     /// Character/Paragraph Styles, Glyphs and Check Spelling (see `type_panels_ui`).
     #[serde(default)]
     pub type_panels: crate::type_panels_ui::TypePanelsUi,
+    #[serde(skip)]
+    pub(crate) find_replace: crate::dialogs::find_replace_ui::FindReplaceUi,
     /// The font menus' filter bar (classes, favourites, variable, similar); kept for the session.
     #[serde(skip)]
     pub(crate) font_filters: craft::font_manager::picker::FontFilters,
@@ -579,6 +585,7 @@ impl Default for UiState {
             text_edit: None,
             type_box_overflow: false,
             focus_selection_brush_opacity: false,
+            focus_brush_opacity: false,
             type_insertion_style: None,
             text_edit_return_tool: None,
             type_transform: None,
@@ -610,6 +617,7 @@ impl Default for UiState {
             layer_comp_selected_doc: None,
             presets_ui: Default::default(),
             type_panels: Default::default(),
+            find_replace: Default::default(),
             font_filters: Default::default(),
             analysis: Default::default(),
             timeline: Default::default(),
