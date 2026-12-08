@@ -642,12 +642,14 @@ pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
 /// Whether `info` changes any File Info field of `cur` ([`read_file_info`]), as [`write_file_info`]
 /// sees a change: a field differs from its stored value. The dialog submits all fields, including
 /// unchanged ones, and its keywords as one `; `-separated text, which counts as unchanged when it
-/// lists the stored keywords.
+/// is the stored keywords joined as the dialog shows them or lists the same keywords.
 fn edits_file_info(cur: &Value, info: &Value) -> bool {
+    let unchanged_keywords = |v: &Value, stored: &Value| {
+        let joined = stored.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
+        (v.as_str().is_some() && v.as_str() == joined.as_deref()) || field_values("Bag", v) == field_values("Bag", stored)
+    };
     cur.as_object().is_some_and(|fields| {
-        fields.iter().any(|(key, value)| {
-            info.get(key).is_some_and(|v| if key == "keywords" { field_values("Bag", v) != field_values("Bag", value) } else { v != value })
-        })
+        fields.iter().any(|(key, value)| info.get(key).is_some_and(|v| if key == "keywords" { !unchanged_keywords(v, value) } else { v != value }))
     })
 }
 

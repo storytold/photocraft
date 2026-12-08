@@ -4679,6 +4679,18 @@ fn file_info_preview_of_an_edited_malformed_packet_is_what_ok_writes() {
 }
 
 #[test]
+fn file_info_preview_keeps_an_unchanged_keyword_with_a_comma() {
+    let stored = r#"<x:xmpmeta><rdf:RDF><rdf:Description><dc:subject><rdf:Bag><rdf:li>Washington, D.C.</rdf:li><rdf:li>dusk</rdf:li></rdf:Bag></dc:subject></rdf:Description>"#;
+    let mut submitted = read_file_info(Some(stored));
+    assert_eq!(submitted["keywords"], json!(["Washington, D.C.", "dusk"]), "{submitted}");
+    // As the dialog shows the stored keywords: joined by "; ".
+    submitted["keywords"] = json!("Washington, D.C.; dusk");
+    assert_eq!(file_info_preview(Some(stored), &submitted), stored);
+    submitted["keywords"] = json!("Washington; D.C.; dusk");
+    assert_eq!(file_info_preview(Some(stored), &submitted), write_file_info(Some(stored), &submitted));
+}
+
+#[test]
 fn file_info_preview_shows_an_author_edit_that_splits_into_the_same_names() {
     // One creator "Ada, Grace"; the dialog's "Ada; Grace" splits into the same two names, but OK
     // sees a changed text and writes two creators.

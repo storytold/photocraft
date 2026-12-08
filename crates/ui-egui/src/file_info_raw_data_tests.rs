@@ -183,6 +183,11 @@ fn a_malformed_packet_is_shown_as_it_is() {
         "<a><b>&#0;</b></a>",
         "<a><b>&#xZZ;</b></a>",
         "<a><b>&#+65;</b></a>",
+        "<a>\u{A0}<b/></a>",
+        "\u{A0}<a/>",
+        "<a/>\u{A0}",
+        "<a><b\u{A0}k=\"v\"/></a>",
+        "<a><b></b\u{A0}></a>",
         "<a><b k=\"&bogus;\"/></a>",
     ] {
         assert_eq!(raw_data_text(malformed), malformed);

@@ -133,7 +133,7 @@ fn indent_xml(xml: &str) -> Option<String> {
     };
     while !rest.is_empty() {
         let Some(text_len) = rest.find('<') else {
-            if !rest.trim().is_empty() {
+            if !xml_space(rest) {
                 return None;
             }
             break;
@@ -149,11 +149,11 @@ fn indent_xml(xml: &str) -> Option<String> {
             // A line break in an empty RDF container (`<rdf:RDF>\n </rdf:RDF>`, the empty starting
             // packet) is layout: the end tag goes on its own line. A property keeps such a value.
             let container = open.last().is_some_and(|name| matches!(*name, "x:xmpmeta" | "rdf:RDF" | "rdf:Description" | "rdf:Bag" | "rdf:Seq" | "rdf:Alt"));
-            if container && text.trim().is_empty() && open_line && after.starts_with("</") && text.contains('\n') {
+            if container && xml_space(text) && open_line && after.starts_with("</") && text.contains('\n') {
                 open_line = false;
                 continue;
             }
-            if !text.trim().is_empty() || (open_line && (after.starts_with("</") || after.starts_with("<![CDATA["))) {
+            if !xml_space(text) || (open_line && (after.starts_with("</") || after.starts_with("<![CDATA["))) {
                 if open.is_empty() {
                     return None;
                 }
@@ -200,7 +200,7 @@ fn indent_xml(xml: &str) -> Option<String> {
         } else if rest.starts_with("</") {
             let (item, after) = rest.split_at(rest.find('>')? + 1);
             rest = after;
-            let name = item.trim_start_matches("</").trim_end_matches('>').trim_end();
+            let name = item.trim_start_matches("</").trim_end_matches('>').trim_end_matches(XML_SPACE);
             if open.pop() != Some(name) {
                 return None;
             }
@@ -243,7 +243,7 @@ fn indent_xml(xml: &str) -> Option<String> {
             if item.ends_with("/>") {
                 open_line = false;
             } else {
-                let name = item.get(1..).unwrap_or_default().split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or_default();
+                let name = item.get(1..).unwrap_or_default().split(|c: char| XML_SPACE.contains(&c) || c == '>' || c == '/').next().unwrap_or_default();
                 if name.is_empty() {
                     return None;
                 }
@@ -265,7 +265,7 @@ fn indent_xml(xml: &str) -> Option<String> {
 fn start_tag_well_formed(tag: &str) -> bool {
     let Some(body) = tag.strip_prefix('<').and_then(|body| body.strip_suffix('>')) else { return false };
     let body = body.strip_suffix('/').unwrap_or(body);
-    let is_name = |c: char| !c.is_whitespace() && !matches!(c, '=' | '"' | '\'' | '<' | '>' | '/');
+    let is_name = |c: char| !XML_SPACE.contains(&c) && !matches!(c, '=' | '"' | '\'' | '<' | '>' | '/');
     let name_end = body.find(|c: char| !is_name(c)).unwrap_or(body.len());
     if !xml_name(&body[..name_end]) {
         return false;
@@ -273,7 +273,7 @@ fn start_tag_well_formed(tag: &str) -> bool {
     let mut rest = &body[name_end..];
     let mut names = std::collections::HashSet::new();
     loop {
-        let trimmed = rest.trim_start();
+        let trimmed = rest.trim_start_matches(XML_SPACE);
         if trimmed.is_empty() {
             return true;
         }
@@ -287,7 +287,9 @@ fn start_tag_well_formed(tag: &str) -> bool {
         if !names.insert(&trimmed[..name_end]) {
             return false;
         }
-        let Some(value) = trimmed[name_end..].trim_start().strip_prefix('=').map(str::trim_start) else { return false };
+        let Some(value) = trimmed[name_end..].trim_start_matches(XML_SPACE).strip_prefix('=').map(|value| value.trim_start_matches(XML_SPACE)) else {
+            return false;
+        };
         let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else { return false };
         let Some(close) = value[1..].find(quote) else { return false };
         // A literal `<` is not allowed in an attribute value (a quoted `>` is).
@@ -297,6 +299,15 @@ fn start_tag_well_formed(tag: &str) -> bool {
         rest = &value[1 + close + 1..];
     }
 }
+
+/// Whether `text` is only XML whitespace (space, tab, CR, LF): layout between tags. Other
+/// whitespace, such as a no-break space, is text.
+fn xml_space(text: &str) -> bool {
+    text.chars().all(|c| XML_SPACE.contains(&c))
+}
+
+/// XML whitespace (`S` in XML 1.0).
+const XML_SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
 /// Whether every `&` in `text` starts a reference a packet without a DTD can hold: one of the five
 /// predefined entities (`&amp;`, `&lt;`, `&gt;`, `&apos;`, `&quot;`) or a character reference
