@@ -410,12 +410,16 @@ fn install_clip(s: &mut Session, clip: Clip) -> Value {
     json!({"bounds": [b.x0, b.y0, b.width(), b.height()]})
 }
 
+/// The pixel work of a planned copy: given a cancel check, it builds the clip.
+trait CopyWork: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static {}
+impl<F: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> CopyWork for F {}
+
 /// Everything [`copy`] needs from the session, checked now; the returned work reads the pixels
 /// and builds the clip, on any thread.
 /// `check` is called between steps and tile batches; an error (a cancelled job) stops the work.
 /// Also returns about how many canvas pixels the work reads: the whole canvas when it flattens
 /// the document, else the copied area rounded out to whole tiles.
-fn plan_copy(s: &Session, merged: bool) -> Result<(impl FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static, u64)> {
+fn plan_copy(s: &Session, merged: bool) -> Result<(impl CopyWork, u64)> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let selection = d.doc.selection.clone();
