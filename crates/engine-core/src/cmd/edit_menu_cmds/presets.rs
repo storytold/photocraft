@@ -1,17 +1,24 @@
 use super::{CustomShape, Deserialize, Document, EngineError, LayerContent, LayerId, Path, Result, Serialize, Session, Value, bad, json, str_or};
 use crate::preset_store::PresetStoreExt;
+use photocraft_doc::vector::PathOp;
 
 // ------------------------------------------------------------------ Define Brush / Custom Shape
 
 pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = match p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()) {
-        Some(n) => n.to_string(),
-        None => {
-            let n = s.tools.presets.iter().filter(|b| b.name.starts_with("Sampled Brush")).count() + 1;
-            format!("Sampled Brush {n}")
-        }
-    };
-    s.execute("brush.defineFromSelection", json!({"name": name}))
+    let typed = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
+    // The default counts the defaults stored this session; presets that merely share the name don't raise it (#18228). A
+    // number a preset already uses is skipped, since storing under that name would replace that preset; the store matches
+    // names ignoring ASCII case, so this does too.
+    let mut number = s.tools.sampled_brushes.saturating_add(1);
+    while typed.is_none() && s.tools.presets.iter().any(|b| b.name.eq_ignore_ascii_case(&format!("Sampled Brush {number}"))) {
+        number = number.saturating_add(1);
+    }
+    let name = typed.map_or_else(|| format!("Sampled Brush {number}"), str::to_string);
+    let defined = s.execute("brush.defineFromSelection", json!({"name": name}))?;
+    if typed.is_none() {
+        s.tools.sampled_brushes = number;
+    }
+    Ok(defined)
 }
 
 /// The path Define Custom Shape uses: `"work"`, a saved path name, else the work path, the
@@ -26,17 +33,54 @@ pub(crate) fn current_path(doc: &Document, active: Option<LayerId>, spec: Option
     if let Some(p) = doc.work_path.clone().filter(ok) {
         return Some(p);
     }
-    if let Some(l) = active.and_then(|id| doc.layer(id)) {
-        if let LayerContent::Shape(sh) = &l.content
-            && ok(&sh.path)
-        {
-            return Some(sh.path.clone());
-        }
-        if let Some(vm) = l.vector_mask.as_ref().filter(|v| ok(&v.path)) {
-            return Some(vm.path.clone());
-        }
+    if let Some(p) = layer_path(doc, active) {
+        return Some(p.clone());
     }
     doc.paths.last().map(|n| n.path.clone()).filter(ok)
+}
+
+/// The active layer's shape path, else its vector mask's path, when not empty.
+fn layer_path(doc: &Document, active: Option<LayerId>) -> Option<&Path> {
+    let ok = |p: &&Path| !p.subpaths.is_empty();
+    let l = active.and_then(|id| doc.layer(id))?;
+    let shape = match &l.content {
+        LayerContent::Shape(sh) => Some(&sh.path).filter(ok),
+        _ => None,
+    };
+    shape.or_else(|| l.vector_mask.as_ref().map(|v| &v.path).filter(ok))
+}
+
+/// Whether `p`'s area is the union of its shape components: no subpath after the first
+/// subtracts, intersects or excludes (the first one always acts as "combine").
+fn only_adds(p: &Path) -> bool {
+    p.subpaths.iter().skip(1).all(|s| matches!(s.op, PathOp::Combine | PathOp::Join))
+}
+
+/// `targeted` stored together with the active layer's path, at their document positions, so the
+/// stored shape fills the area of each. Subpath operations fold in order, so a part that
+/// subtracts, intersects or excludes goes first and the part that only adds follows it as a shape
+/// of its own; every subpath is closed. `None` when no order keeps both areas: both parts cut, one
+/// is inverted, or their fill rules differ.
+fn with_layer_path(layer: &Path, targeted: Path) -> Option<Path> {
+    if layer.inverted || targeted.inverted || layer.fill_rule != targeted.fill_rule {
+        return None;
+    }
+    let (mut out, rest) = if only_adds(&targeted) {
+        (layer.clone(), targeted)
+    } else if only_adds(layer) {
+        (targeted, layer.clone())
+    } else {
+        return None;
+    };
+    let first = out.subpaths.len();
+    out.subpaths.extend(rest.subpaths);
+    if let Some(s) = out.subpaths.get_mut(first) {
+        s.op = PathOp::Combine;
+    }
+    for s in &mut out.subpaths {
+        s.closed = true;
+    }
+    Some(out)
 }
 
 pub(super) fn can_define_shape(s: &Session) -> std::result::Result<(), String> {
@@ -44,9 +88,26 @@ pub(super) fn can_define_shape(s: &Session) -> std::result::Result<(), String> {
     current_path(&d.doc, d.active_layer, None).map(|_| ()).ok_or_else(|| "select a path or shape layer first".into())
 }
 
+/// Resolve exactly the path Define Custom Shape will store, including an explicitly
+/// targeted path combined with the active layer's shape or vector mask.
+pub fn custom_shape_path(doc: &Document, active: Option<LayerId>, spec: Option<&str>) -> Result<Path> {
+    let path = current_path(doc, active, spec).ok_or_else(|| bad("edit.defineCustomShape", "no such path"))?;
+    // A targeted path is stored together with the active shape layer's path or vector mask.
+    Ok(match spec.and(layer_path(doc, active)) {
+        Some(layer) => with_layer_path(layer, path).ok_or_else(|| {
+            bad(
+                "edit.defineCustomShape",
+                "the targeted path and the active layer's path can't be stored as one shape: both subtract, intersect or exclude, one is inverted, or their fill rules differ",
+            )
+        })?,
+        None => path,
+    })
+}
+
 pub(super) fn define_custom_shape(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let path = current_path(&st.doc, st.active_layer, p.get("path").and_then(Value::as_str)).ok_or_else(|| bad("edit.defineCustomShape", "no such path"))?;
+    let spec = p.get("path").and_then(Value::as_str);
+    let path = custom_shape_path(&st.doc, st.active_layer, spec)?;
     let name = p
         .get("name")
         .and_then(Value::as_str)
@@ -116,7 +177,7 @@ pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
         "delete" => match kind.as_str() {
             "brushes" => {
                 let gone = std::sync::Arc::make_mut(&mut *s.tools.presets).remove(i);
-                crate::brush_cmds::forget_deleted_preset(s, &gone.name);
+                crate::preset_store::forget_deleted_preset(s, &gone.name);
             }
             "patterns" => drop(s.patterns.items.remove(i)),
             _ => drop(s.edit_state.custom_shapes.remove(i)),
@@ -149,3 +210,7 @@ pub struct PresetFile {
 }
 
 pub const PRESET_FORMAT: &str = "photocraft-presets";
+
+#[cfg(test)]
+#[path = "define_custom_shape_combine_tests.rs"]
+mod define_custom_shape_combine_tests;

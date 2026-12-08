@@ -24,9 +24,9 @@ use crate::commands::CommandSpec;
 use crate::{DocState, EngineError, Result, Session};
 
 #[cfg(test)]
-mod apply_image_darker_lighter_tests;
+mod quick_mask_invert_history_tests;
 #[cfg(test)]
-mod apply_image_lock_transparency_tests;
+mod quick_mask_multichannel_target_tests;
 #[cfg(test)]
 mod tests;
 
@@ -35,6 +35,10 @@ mod tests;
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
+}
+fn can_new_channel(s: &Session) -> std::result::Result<(), String> {
+    let active = s.active().ok_or("no document open")?;
+    if active.doc.mode == ColorMode::Bitmap { Err("not available in Bitmap mode".into()) } else { Ok(()) }
 }
 fn has_channels(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
@@ -77,12 +81,16 @@ fn operation<'a>(p: &'a Value, key: &str) -> &'a str {
 /// The Channels panel rows and view state of a document (also part of `inspect`).
 pub fn channels_json(st: &DocState) -> Value {
     let doc = &st.doc;
-    let mode = edit_mode(doc);
+    let mode = display_mode(doc);
     let v = &st.channel_view;
     let colors = color_count(doc);
+    let composite_visible = v.visible_colors(colors) == colors;
     json!({
         "composite": composite_name(mode),
-        "colors": color_names(mode).iter().enumerate().map(|(k, n)| json!({ "name": n, "visible": v.color_visible(k) })).collect::<Vec<_>>(),
+        "colors": color_names(mode).iter().enumerate().map(|(k, n)| {
+            let visible = if mode == ColorMode::Indexed { composite_visible } else { v.color_visible(k) };
+            json!({ "name": n, "visible": visible })
+        }).collect::<Vec<_>>(),
         "alpha": doc.channels.iter().enumerate().map(|(i, c)| json!({
             "index": i,
             "name": c.name,
@@ -95,7 +103,7 @@ pub fn channels_json(st: &DocState) -> Value {
         "quickMask": doc.quick_mask.as_ref().map(|q| json!({ "visible": !v.quick_mask_hidden, "color": q.color.to_rgb(), "opacity": q.opacity, "indicates": q.indicates })),
         "target": v.target,
         "selectedColors": v.color_selection(colors).map(|c| c.indices().collect::<Vec<_>>()),
-        "compositeVisible": v.visible_colors(colors) == colors,
+        "compositeVisible": composite_visible,
         "layerMaskView": crate::mask_view_cmds::view_json(st),
     })
 }
@@ -124,11 +132,10 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
-mod apply_image_locked_layer_tests;
+mod undo_channel_target_tests;
 
 use calc::{apply_image, calculations};
 use manage::{delete_channel, duplicate_channel, move_channel, new_channel, new_spot, options, rename_channel, set_visible};
-use planes::edit_mode;
 pub(crate) use planes::tone;
 pub use planes::{
     GraySurface, IsolatedCurveChannel, channel_format, color_count, curve_channel_for_colors, filter_mask_curve_channel, isolated_curve_channel,
@@ -136,17 +143,28 @@ pub use planes::{
 };
 pub(crate) use refs::source_spec;
 pub use refs::{Blending, ChanRef, parse_ref};
+pub use selection::BITMAP_QUICK_MASK_REFUSAL;
+pub(crate) use selection::admit_quick_mask;
 use selection::{load_selection, quick_mask, save_selection};
 use spot::{is_flat, merge, merge_spot, mergeable, split};
+pub use targeting::Target;
+pub use targeting::color_restriction;
+pub use targeting::edits_channel;
+pub use targeting::inject_target;
+pub use targeting::is_channel_target;
+pub use targeting::restrict_to_color;
+pub use targeting::target_layer_mask;
+pub use targeting::target_of;
+pub use targeting::target_surface;
+pub use targeting::{FILL_KEY_IDS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, read_target_surface};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub(crate) use targeting::{
-    Target, channel_surface_for_filter, clear_channel, clear_color_channel, color_restriction, edits_channel, filter_mask_layer, inject_target, invert_region,
-    is_channel_target, is_spot_target, mask_target_enabled, restrict_to_color, routed, target_layer_mask, target_of, target_surface, targeted_channel,
+    channel_surface_for_filter, clear_channel, clear_color_channel, filter_mask_layer, invert_region, is_spot_target, mask_target_enabled, routed,
+    targeted_channel,
 };
-pub use targeting::{follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, read_target_surface};
 pub use tone_target::{ToneTarget, resolve_tone_target};
-pub(crate) use view::fix_view;
-pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name};
+pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode};
+pub(crate) use view::{fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, restore_view_after_redo, restore_view_after_undo, view_before_step};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -164,7 +182,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Selection…",
             ["Select"],
             None,
-            r##"{"channel":index|name|"composite"|"red|green|blue|…"|"transparency"|"mask"|"vectorMask"|"quickMask"|"selection"|"targeted" (the Channels panel's target),"layer":id|name|{"name":str}|{"background":true}?,"document":index?,"invert":bool=false,"operation":"new|add|subtract|intersect"="new"}"##,
+            r##"{"channel":index|name|"composite"|"red|green|blue|…"|"transparency"|"mask"|"vectorMask"|"quickMask"|"selection"|"targeted" (the Channels panel's target),"layer":id|name|{"name":str}|{"background":true}?,"document":index?,"invert":bool=false,"operation":"new|add|subtract|intersect"="new"} (an RGB composite loads its luminosity converted into the working gray, edit.colorSettings workingGray; partial coverage combines as channels do: add screens, subtract keeps a·(1−b), intersect multiplies)"##,
             has_doc,
             load_selection
         ),
@@ -192,8 +210,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Channel…",
             [],
             None,
-            r##"{"name":str?,"fill":"black|white|selection"="black","color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"}"##,
-            has_doc,
+            r##"{"name":str?,"fill":"black|white|selection"?,"color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"} (a channel stores the gray it shows: no fill is nothing selected, black under masked and white under selected; selection stores the selection the same way)"##,
+            can_new_channel,
             new_channel
         ),
         spec!(
@@ -240,7 +258,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Channel Options…",
             [],
             None,
-            r##"{"channel":index|name|"quickMask"|"mask","name":str?,"indicates":"masked|selected|spot"?,"color":"#rrggbb"?,"opacity":0..100?,"solidity":0..100?} ("mask": Layer Mask Display Options, the rubylith's color and opacity for every layer mask, kept in the preferences as layerMaskOverlay; not an undo step; returns them as layerMaskOverlay)"##,
+            r##"{"channel":index|name|"quickMask"|"mask","name":str?,"indicates":"masked|selected|spot"?,"color":"#rrggbb"?,"opacity":0..100?,"solidity":0..100?} (switching an alpha channel between masked and selected inverts its gray, so it keeps the selection it loads; "mask": Layer Mask Display Options, the rubylith's color and opacity for every layer mask, kept in the preferences as layerMaskOverlay; not an undo step; returns them as layerMaskOverlay)"##,
             has_doc,
             options
         ),
@@ -295,9 +313,10 @@ fn has_layer_mask(s: &Session) -> std::result::Result<(), String> {
 
 fn slot_ok<const N: usize>(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    let colors = color_count(&d.doc);
-    let shown = if colors > 1 { colors } else { 0 };
-    if N - 3 < shown + d.doc.channels.len() { Ok(()) } else { Err(format!("no channel for {SLOT_KEY}{N}")) }
+    let shown = targeting::shortcut_color_count(&d.doc);
+    // With Use Legacy Channel Shortcuts on, an RGB document reaches slot N with ⌘(N−2) (#14325).
+    let key = if s.prefs().use_legacy_channel_shortcuts && d.doc.mode == ColorMode::Rgb { N - 2 } else { N };
+    if N - 3 < shown + d.doc.channels.len() { Ok(()) } else { Err(format!("no channel for {SLOT_KEY}{key}")) }
 }
 
 fn has_apply_target(s: &Session) -> std::result::Result<(), String> {
