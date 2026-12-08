@@ -207,6 +207,8 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     if tile.is_some_and(|tile| wrapped_delta(dx, dy, tile) == (0, 0) && targets_only_wrap(&before, &roots, mask_target)) {
         return Ok(Value::Null);
     }
+    // Read before anything moves: auto-nesting can put a dragged layer into a dragged board.
+    let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, mask_target);
     let mut shift = (0, 0);
     let nested = s.edit("Move", |doc, _| {
         let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().partition(|id| mask_target && doc.layer(**id).is_some_and(moves_mask_alone));
@@ -233,11 +235,11 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         if ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.artboard().is_some())) {
             shift = crate::artboard_cmds::fit_canvas(doc);
         }
-        // The Move tool carries the selection along when it moves several layers whole, as
-        // Photoshop does (#7538): one step, so Undo takes both back. Wrap it only when a
-        // wrapping target moves; a selection of shapes would jump a canvas if it folded.
+        // The Move tool carries the selection along when it moves several layers whole, or a
+        // lone shape, type or smart object, as Photoshop does (#7538, #21860): one step, so Undo
+        // takes both back. It wraps only as [`carried_selection_wraps`] says.
         if carry {
-            let sel_wrap = tile.filter(|_| ids.iter().any(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0))));
+            let sel_wrap = tile.filter(|_| sel_wraps);
             doc.selection = doc.selection.as_ref().map(|sel| move_surface(sel, dx, dy, sel_wrap));
         }
         Ok(nested)
@@ -490,6 +492,17 @@ fn targets_only_wrap(doc: &Document, roots: &[LayerId], mask_target: bool) -> bo
         return false;
     }
     ids.iter().all(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0)))
+}
+
+/// Does the selection a move of `roots` carries wrap under View › Pattern Preview? Only when a
+/// dragged layer that is itself a move target wraps: a selection of shapes would jump a canvas if
+/// it folded. A layer carried by a moving group (selected or linked) moves as part of that group,
+/// and one that only comes along through a link doesn't decide either: the canvas shows the
+/// selection following what was dragged (#21860). A mask moved alone counts as before.
+fn carried_selection_wraps(doc: &Document, roots: &[LayerId], mask_target: bool) -> bool {
+    let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().copied().partition(|id| mask_target && doc.layer(*id).is_some_and(moves_mask_alone));
+    let targets = move_targets(doc, &rest);
+    targets.iter().filter(|id| rest.contains(id)).chain(&alone).any(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0)))
 }
 
 fn subtree_wraps_only(l: &Layer, depth: usize) -> bool {

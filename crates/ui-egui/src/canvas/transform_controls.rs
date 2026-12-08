@@ -48,7 +48,7 @@ pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
 #[cfg(test)]
 /// The layers Move › Show Transform Controls frames: every selected layer, the Background too when
 /// it is among several (a handle drag then refuses, [`begin_controls`]), but not the Background
-/// alone (#11101).
+/// alone (#11101) unless a selection frames its pixels, as Free Transform then takes them.
 /// A corner radius drag hides the box, as in Photoshop. So does View › Extras (⌘H, #6699): the
 /// controls are an Extra, hidden and inert until Extras comes back, while Show Transform Controls
 /// keeps its setting.
@@ -74,7 +74,21 @@ fn framed_layers(app: &PhotocraftApp, pressed: bool) -> Vec<&photocraft_doc::Lay
     }
     let selected = st.selected_layers();
     let several = selected.len() > 1;
-    selected.iter().filter_map(|&id| st.doc.layer(id)).filter(|l| several || !crate::doc_props_ui::is_background(&st.doc, l)).collect()
+    let framed_pixels = st.doc.selection.is_some();
+    // Hide the box when a lone layer would move whole (#21860). An isolated channel
+    // on a Smart Object keeps its own controls.
+    if framed_pixels
+        && let [id] = selected
+        && let Some(layer) = st.doc.layer(*id)
+        && photocraft_engine::transform_cmds::moves_whole(layer)
+    {
+        let isolated = matches!(layer.content, photocraft_doc::LayerContent::Smart(_))
+            && crate::transform_tool::resolved_params(app, &serde_json::Value::Null).is_ok_and(|params| params["target"] != "pixels");
+        if !isolated {
+            return Vec::new();
+        }
+    }
+    selected.iter().filter_map(|&id| st.doc.layer(id)).filter(|l| several || framed_pixels || !crate::doc_props_ui::is_background(&st.doc, l)).collect()
 }
 
 /// Move tool › Show Transform Controls: the boxes Free Transform would open on the selected

@@ -50,6 +50,8 @@ pub mod preset_store;
 pub mod presets;
 pub mod proof_sim;
 mod scratch;
+#[cfg(not(target_arch = "wasm32"))]
+pub use scratch::system_temp_dir;
 pub mod select_mask_edits;
 pub mod shell_commands;
 pub mod shortcut_sets;
@@ -161,7 +163,7 @@ pub use cmd::vp_cmds;
 pub use cmd::warp_cmds;
 pub use cmd::web_cmds;
 pub use cmd::wia_cmds;
-pub use doc_state::{CopiedStyle, DocState, DocStateInputs, PRECHECKED, ToolState, selected_in};
+pub use doc_state::{CopiedStyle, DocState, DocStateInputs, PRECHECKED, RoleModel, ToolState, selected_in};
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;

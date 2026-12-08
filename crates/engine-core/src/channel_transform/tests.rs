@@ -248,6 +248,32 @@ fn history_edit_paths_preserve_a_captured_channel_transform() {
 }
 
 #[test]
+fn restoring_a_find_selection_cannot_retarget_a_channel_transform() {
+    let mut s = session(ColorMode::Rgb, SampleType::U8);
+    let previous = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel":"red"})).unwrap();
+    let st = s.active_mut().unwrap();
+    let active = st.active_layer.unwrap();
+    let view = st.channel_view.clone();
+    let document = st.doc.id;
+    let revision = st.revision;
+    st.channel_transform = Some(Guard { layer: Some(active), target: json!({"color":0}) });
+
+    let error = s.restore_layer_selection(Some(previous), &[previous, active], Some(previous)).unwrap_err();
+    assert!(error.to_string().contains(LOCKED));
+    s.edit_state.find_selection =
+        Some(crate::state::FindSelection { doc: document, active: Some(previous), selected: vec![previous, active], anchor: Some(previous), revision });
+    s.add_document(Document::new("other document", Size::new(8, 8), ColorMode::Rgb, SampleType::U8), None);
+
+    let st = s.tracked(document).unwrap();
+    assert_eq!(st.active_layer, Some(active));
+    assert_eq!(st.selected_layers(), &[active]);
+    assert_eq!(st.channel_view, view);
+    assert!(st.channel_transform.is_some());
+}
+
+#[test]
 fn prechecks_cannot_bypass_the_captured_channel_target() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
         let mut s = session(ColorMode::Rgb, depth);

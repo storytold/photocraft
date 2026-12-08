@@ -749,6 +749,7 @@ fn warp_doc(doc: &mut Document, id: LayerId, w: &Warp, rect: Rect, look: (Interp
         f
     });
     let is_group = doc.layer(id).is_some_and(Layer::is_group);
+    let carries = crate::transform_cmds::carries_selection(doc, &[id]);
     let group = crate::transform_cmds::group_locks(doc, id);
     crate::extra_cmds::background_to_layer(doc, id);
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -757,7 +758,7 @@ fn warp_doc(doc: &mut Document, id: LayerId, w: &Warp, rect: Rect, look: (Interp
     if let Some(l) = doc.layer_mut(id) {
         crate::transform_cmds::refresh_text(&snapshot, l);
     }
-    if let Some(sel) = &doc.selection {
+    if let Some(sel) = doc.selection.as_ref().filter(|_| carries) {
         doc.selection = Some(warp_mesh_gray_with(sel, &|x, y| w.map(x, y), Fold::IN_PLACE, Interp::Bilinear)).filter(|s| !s.content_bounds().is_empty());
     }
     Ok(())

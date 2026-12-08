@@ -450,13 +450,31 @@ fn mapped_runs(points: &[Point], closed: bool, map: &dyn Fn(Point) -> Option<Poi
 
 /// Applying the open box moves the selection outline with it: `edit.transform` and
 /// `edit.transform.warp` map it like the pixels. Not Transform Selection (its ants are hidden), a
-/// path, Content-Aware Scale or a type layer's Warp Text, which leave the selection alone.
+/// path, Content-Aware Scale, a type layer's Warp Text or layers that all move whole (a shape,
+/// #21860), which leave the selection alone.
 fn carries_selection(app: &PhotocraftApp, t: &FreeTransform) -> bool {
     !t.selection
         && !crate::frame_tool::frame_transform(t)
         && t.path.is_none()
         && t.content_aware.is_none()
         && !(t.session.warp().is_some() && super::warps_type(app))
+        && (t.target.is_some() || carries_layers_selection(app, t))
+}
+
+/// Do the layers the box moves take the selection along (`transform_cmds::carries_selection`)? The
+/// layers `edit.transform` gets: those listed, or the active one with its links; a warp moves the
+/// active layer alone.
+fn carries_layers_selection(app: &PhotocraftApp, t: &FreeTransform) -> bool {
+    use photocraft_engine::transform_cmds::{box_targets, carries_selection};
+    let Some(st) = app.session.active() else { return false };
+    let ids: Vec<LayerId> = if t.session.warp().is_some() {
+        vec![LayerId(t.layer)]
+    } else if t.layers.is_empty() {
+        box_targets(&st.doc, &[LayerId(t.layer)])
+    } else {
+        t.layers.iter().map(|&id| LayerId(id)).collect()
+    };
+    carries_selection(&st.doc, &ids)
 }
 
 /// Applying the open box moves the selection outline: Transform Selection's own box, or a box

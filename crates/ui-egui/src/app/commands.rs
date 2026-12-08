@@ -88,7 +88,7 @@ impl PhotocraftApp {
         self.run_depth -= 1;
         // A new symmetry ends the sessions that frame the one it replaced, so their move can't land
         // on it: the handles and a Transform Symmetry box. A command that fails keeps them.
-        if r.is_ok() && matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable") {
+        if r.is_ok() && matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable" | "paint.symmetryLastUsed") {
             self.ui.symmetry_transform = None;
             if crate::symmetry_ui::in_box(self) {
                 transform_tool::cancel(self);

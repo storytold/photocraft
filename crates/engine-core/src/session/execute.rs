@@ -42,6 +42,9 @@ impl Session {
         if id == "layer.frame.setContent" {
             crate::frame_cmds::precheck_set_content(self, params)?;
         }
+        if id == "layer.setProps" {
+            crate::cmd::table::model::layer_menu::refuse_locks_in_indexed(self, params)?;
+        }
         Ok(())
     }
 
@@ -364,6 +367,7 @@ impl Session {
         let symmetry_before = st.symmetry.clone();
         if let Some(a) = symmetry_map {
             st.symmetry = st.symmetry.take().and_then(|sym| sym.transform(&a));
+            st.last_symmetry = st.last_symmetry.take().and_then(|sym| sym.transform(&a));
             crate::symmetry_cmds::redraw_bound_path(st);
         }
         // The pixels the edit can have changed, as its undo would report them: nothing for a

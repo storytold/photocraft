@@ -1692,7 +1692,11 @@ impl Session {
     }
 
     pub(crate) fn channel_transform_running(&self) -> bool {
-        self.active().is_some_and(|st| self.jobs.running.iter().any(|job| job.doc == Some(st.doc.id) && job.isolated_transform))
+        self.active().is_some_and(|st| self.channel_transform_running_on(st.doc.id))
+    }
+
+    pub(crate) fn channel_transform_running_on(&self, doc: DocId) -> bool {
+        self.jobs.running.iter().any(|job| job.doc == Some(doc) && job.isolated_transform)
     }
 
     /// Wait for background workers of cancelled jobs to exit (tests and benchmarks measure

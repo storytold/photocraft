@@ -107,6 +107,7 @@ impl Session {
     pub(crate) fn note_active_change(&mut self) {
         let id = self.active().map(|st| st.doc.id);
         if id != self.active_doc_for_generation {
+            self.end_find_round();
             self.active_layer_changes = self.active_layer_changes.wrapping_add(1);
             self.active_doc_for_generation = id;
             self.active_generation = self.active_generation.wrapping_add(1);

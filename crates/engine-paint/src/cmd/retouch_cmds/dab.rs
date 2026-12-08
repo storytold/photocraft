@@ -1120,3 +1120,7 @@ mod burn_32bit_linear_tests;
 #[cfg(test)]
 #[path = "blur_dab_kernel_tests.rs"]
 mod blur_dab_kernel_tests;
+
+#[cfg(test)]
+#[path = "blur_32bit_linear_tests.rs"]
+mod blur_32bit_linear_tests;

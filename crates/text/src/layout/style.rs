@@ -11,19 +11,24 @@ pub(super) const SYNTHETIC_SMALL_CAPS_SCALE: f32 = 0.7;
 /// Photoshop's default superscript / subscript size and position (Type preferences, stored in a
 /// PSD's text resources as `SuperscriptSize` .583, `SuperscriptPosition` .333 and their
 /// `Subscript` twins): the run is drawn at 58.3% of its size and moved by 33.3% of its size.
-const SCRIPT_SIZE: f32 = 0.583;
+pub(super) const SCRIPT_SIZE: f32 = 0.583;
 
 const SCRIPT_POSITION: f32 = 0.333;
 
+pub(super) fn script_shift(baseline: FontBaseline, size_pt: f32) -> f32 {
+    match baseline {
+        FontBaseline::Normal => 0.0,
+        FontBaseline::Superscript => SCRIPT_POSITION * size_pt,
+        FontBaseline::Subscript => -SCRIPT_POSITION * size_pt,
+    }
+}
+
 /// The style a run is drawn with: superscript and subscript shrink it and shift its baseline.
 pub(super) fn drawn_style(s: &mut CharStyle) {
-    let dir = match s.baseline {
-        FontBaseline::Normal => return,
-        FontBaseline::Superscript => 1.0,
-        FontBaseline::Subscript => -1.0,
-    };
-    s.baseline_shift_pt += dir * SCRIPT_POSITION * s.size_pt;
-    s.size_pt *= SCRIPT_SIZE;
+    if s.baseline != FontBaseline::Normal {
+        s.baseline_shift_pt += script_shift(s.baseline, s.size_pt);
+        s.size_pt *= SCRIPT_SIZE;
+    }
 }
 
 /// The rendering path for a `SmallCaps` character style.

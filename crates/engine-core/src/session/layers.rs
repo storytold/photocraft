@@ -1,5 +1,5 @@
 use super::history::fix_selection;
-use super::{Arc, EngineError, LayerId, Result, Session, channel_cmds, type_cmds};
+use super::{Arc, DocState, EngineError, LayerId, Result, Session, channel_cmds, type_cmds};
 use crate::{TypeLayerRef, channel_transform};
 
 impl Session {
@@ -28,21 +28,31 @@ impl Session {
     /// is no layer selected. Selected layers that are gone are dropped; an active layer that is
     /// gone is an error and changes nothing. Like [`Self::select_layer`], not an edit.
     pub fn restore_layer_selection(&mut self, active: Option<LayerId>, selected: &[LayerId], anchor: Option<LayerId>) -> Result<()> {
+        if channel_transform::locked(self) {
+            return Err(EngineError::Other(channel_transform::LOCKED.into()));
+        }
         let before = self.active_layer_stamp();
         let st = self.active_mut().ok_or(EngineError::NoDocument)?;
-        if let Some(id) = active
-            && st.doc.layer(id).is_none()
-        {
-            return Err(EngineError::NoLayer(id));
-        }
-        st.set_active_layer(active);
-        *st.selection_mut() = selected.to_vec();
-        st.layer_anchor = anchor.filter(|_| active.is_some());
-        fix_selection(st);
-        channel_cmds::fix_view(st);
-        st.bump_selection_revision();
+        restore_selection(st, active, selected, anchor)?;
         self.note_layer_change(before);
         Ok(())
+    }
+
+    /// End Find and Replace's round and restore a selection it narrowed, if nothing else changed it.
+    pub(crate) fn end_find_round(&mut self) {
+        self.edit_state.find_cursor = None;
+        self.edit_state.find_start = None;
+        let Some(saved) = self.edit_state.find_selection.take() else { return };
+        if self.channel_transform_running_on(saved.doc)
+            || !self.tracked(saved.doc).is_some_and(|st| st.revision == saved.revision && st.channel_transform.is_none())
+        {
+            return;
+        }
+        let before = self.active_layer_stamp();
+        if let Some(st) = self.document_mut(saved.doc) {
+            let _ = restore_selection(st, saved.active, &saved.selected, saved.anchor);
+        }
+        self.note_layer_change(before);
     }
 
     /// Re-renders the pixels of type layers whose font arrived after they were drawn (the web
@@ -104,6 +114,21 @@ impl Session {
         }
         busy
     }
+}
+
+fn restore_selection(st: &mut DocState, active: Option<LayerId>, selected: &[LayerId], anchor: Option<LayerId>) -> Result<()> {
+    if let Some(id) = active
+        && st.doc.layer(id).is_none()
+    {
+        return Err(EngineError::NoLayer(id));
+    }
+    st.set_active_layer(active);
+    *st.selection_mut() = selected.to_vec();
+    st.layer_anchor = anchor.filter(|_| active.is_some());
+    fix_selection(st);
+    channel_cmds::fix_view(st);
+    st.bump_selection_revision();
+    Ok(())
 }
 
 /// `doc` with its type layers among `ids` re-rendered (`Session::refresh_type_layers`), or `None`

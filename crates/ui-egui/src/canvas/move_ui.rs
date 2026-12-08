@@ -742,10 +742,15 @@ pub(crate) fn is_preview_key(key: u64) -> bool {
     key > BASE && key < BASE << 1
 }
 
-/// Does a non-floating Move drag carry the selection? Native colour-set samples move within it;
-/// several whole layers also carry it (#7538). Their marching ants follow the same offset.
+/// The marching ants follow selected channel samples and layers dragged whole (#7538, #21860).
 pub(crate) fn carries_selection(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some_and(|st| st.doc.selection.is_some() && (st.selected_layers().len() > 1 || moves_selected_pixels_with(app, Tool::Move)))
+    app.session.active().is_some_and(|st| {
+        let selected = st.selected_layers();
+        st.doc.selection.is_some()
+            && (selected.len() > 1
+                || moves_selected_pixels_with(app, Tool::Move)
+                || selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole))
+    })
 }
 
 /// Release: one `layer.translate` by the drag's offset. The canvas already shows the result, so

@@ -650,8 +650,11 @@ fn canvas_controls(
 ) -> Option<(photocraft_doc::LayerId, photocraft_doc::Fill)> {
     let pointer = ui.input(|i| i.pointer.hover_pos());
     let now = ui.input(|i| i.time);
+    let primary = host.is_primary(app);
     crate::distort_ui::show_in_canvas(app, ui, rect);
-    crate::blur_pins::overlay(app, ui, rect);
+    if primary && app.session.active_index() == Some(host.idx) {
+        crate::blur_pins::overlay(app, ui, rect);
+    }
     let doc = app.session.documents()[host.idx].doc.id;
     if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc) {
         let frame = craft::ui::runtime::pointer::frame(ui.ctx());
@@ -662,7 +665,6 @@ fn canvas_controls(
     crate::type_path_placement::show(app, ui, rect);
     // Only the document's own canvas shows and drives the open Free Transform (production's `paint_primary_overlays`):
     // a New Window copy of the document shows no box, and its tool keeps its presses.
-    let primary = host.is_primary(app);
     let session = if primary { crate::transform_tool::show_in_canvas(app, ui, rect, now) } else { crate::transform_tool::SessionShown::default() };
     let session_box_shown = session.shown;
     reported.transform_snapped = session.snapped;
@@ -727,7 +729,8 @@ fn canvas_controls(
         }
     }
     crate::vector_ui::shapes::show_preview(app, ui, rect, &space.view);
-    crate::tools::brush_feedback::show(ui, app, rect, pointer);
+    let active = app.session.active_index() == Some(host.idx);
+    crate::tools::brush_feedback::show(ui, app, rect, pointer, active);
     // A press belongs to the active document, so only its tile shows the "Choose an object" rectangle.
     if app.session.active_index() == Some(host.idx) {
         crate::adjustment_brush::show_choose_rect(app, ui, rect);
