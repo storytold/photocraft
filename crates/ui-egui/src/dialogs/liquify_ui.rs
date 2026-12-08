@@ -680,6 +680,7 @@ pub struct LiquifyApp {
     pub(crate) id: DialogId,
     /// The smart filter being edited: OK updates it instead of adding a new Liquify filter.
     smart_filter: Option<usize>,
+    commit_target: Value,
     engine: Arc<Mutex<Engine>>,
     backdrop: Arc<Mutex<Backdrop>>,
     layers: Vec<(u64, String)>,
@@ -748,6 +749,16 @@ fn open_on(
     let name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
     let proxy = ProxyImage::new(&surf, canvas, PROXY_SIDE);
     let target = if smart_filter.is_some() { json!("pixels") } else { crate::distort_ui::colour_set_target(app) };
+    // Freeze the same routing an immediate apply would use. The active layer, mask thumbnail,
+    // or selected channel can change before the held OK is processed.
+    let commit_params = crate::distort_ui::with_filter_target(json!({}), &target);
+    let commit_params = app.with_mask_target("filter.liquify", commit_params);
+    let commit_params = photocraft_engine::channel_cmds::inject_target(&app.session, "filter.liquify", commit_params);
+    let commit_target = commit_params
+        .get("target")
+        .cloned()
+        .or_else(|| photocraft_engine::color_channels::selected(&app.session).map(|colors| colors.params()))
+        .unwrap_or_else(|| json!("pixels"));
     let colors = photocraft_engine::color_channels::explicit(&json!({"target":target}), surf.format().mode.color_channels()).map_err(|e| e.to_string())?;
     let native_proxy = colors.map(|_| crate::gallery_ui::reduce(&surf, canvas, proxy.scale as u32));
     let out = vec![[0u8; 4]; proxy.w * proxy.h];
@@ -810,6 +821,7 @@ fn open_on(
         layer,
         id: DialogId::NULL,
         smart_filter,
+        commit_target,
         engine: Arc::new(Mutex::new(engine)),
         backdrop: Arc::new(Mutex::new(Backdrop { image: None, canvas, revision: 0 })),
         layers,
@@ -883,11 +895,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// workspace.
 fn commit(app: &mut PhotocraftApp, done: &LiquifyDone) -> Result<(), String> {
     let l = app.liquify.as_ref().ok_or("Liquify is not open")?;
+    if app.session.active().is_none_or(|st| st.doc.id != l.document) {
+        return Err(tl!("Liquify belongs to a different document").to_string());
+    }
     let (layer, smart_filter) = (l.layer, l.smart_filter);
-    let (cell, target) = {
-        let e = lock(&l.engine);
-        (e.cell, e.target.clone())
-    };
+    let target = l.commit_target.clone();
+    let cell = lock(&l.engine).cell;
     let strokes = strokes_of(&done.steps);
     if let Some(index) = smart_filter {
         let params = json!({"strokes": strokes, "meshSize": cell});
