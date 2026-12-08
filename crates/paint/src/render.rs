@@ -1995,8 +1995,8 @@ impl GeneralTip<'_> {
                 // (#17759). Only the six tips measured there take this; every other tip (sizes 2
                 // and 3, tips already 3 px across, angle 0, and unmeasured thin tips) keeps the
                 // test below.
-                None if aliased && ro < 1.0 && d.angle != 0.0 && r > 1.5 && r * ro < 1.5 && measured_thin_tip(r, ro, d.angle) => {
-                    let e2 = (u / r).powi(2) + (v / 1.5).powi(2);
+                None if aliased && ro < 1.0 && d.angle != 0.0 && d.radius > 1.5 && d.radius * ro < 1.5 && measured_thin_tip(d.radius, ro, d.angle) => {
+                    let e2 = (u / d.radius).powi(2) + (v / 1.5).powi(2);
                     if e2.is_nan() || e2 > 1.0 {
                         continue;
                     }
