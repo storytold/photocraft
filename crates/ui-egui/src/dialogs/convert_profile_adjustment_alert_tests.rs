@@ -333,7 +333,8 @@ fn live_profile_preview(app: &mut PhotocraftApp) {
         // to remain queued while a newer preview opening is prepared.
         crate::testing::run_ui(&ctx, Default::default(), |ui| app.framework.dialogs.run(ui));
     }
-    assert!(crate::canvas::filter_preview::ensure_filter_preview(app, 0, &ctx).is_some());
+    let index = app.session.active_index().expect("a document owns the profile form");
+    assert!(crate::canvas::filter_preview::ensure_filter_preview(app, index, &ctx).is_some());
     assert!(app.filter_preview.is_some());
 }
 
@@ -482,6 +483,7 @@ fn delayed_cancel_and_confirmation_preserve_another_documents_preview() {
         let newer = open_profile_form(&mut app, "adobe-rgb-compat");
         live_profile_preview(&mut app);
         let key = app.filter_preview.as_ref().unwrap().key.clone();
+        assert_eq!(key.doc, other.id, "the replacement preview belongs to the new document");
         let ctx = app.ctx().clone();
         crate::dialogs::take_results(&mut app, &ctx);
         let retained = &app.filter_preview.as_ref().expect("the unrelated preview survives").key;
