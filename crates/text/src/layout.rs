@@ -248,7 +248,11 @@ impl TextLayout {
     /// Caret geometry for a byte offset: (x, top, bottom) in line space (the same as text space
     /// for horizontal type; see [`Self::caret_segment`]). It is moved by [`Self::caret_shift`].
     pub fn caret(&self, offset: usize) -> (f32, f32, f32) {
-        let shift = self.caret_shift(offset);
+        self.caret_with_shift(offset, self.caret_shift(offset))
+    }
+
+    /// Caret geometry with the typing style's baseline shift in line-space pixels.
+    pub fn caret_with_shift(&self, offset: usize, shift: f32) -> (f32, f32, f32) {
         let span = |l: &LineInfo| (l.baseline - shift - l.ascent, l.baseline - shift + l.descent);
         for c in &self.clusters {
             if c.range.start == offset
@@ -288,6 +292,18 @@ impl TextLayout {
     /// style text typed there takes (of the first character at the start).
     pub fn caret_shift(&self, offset: usize) -> f32 {
         self.run_shift(run_index_at(&self.run_starts, offset.saturating_sub(1)))
+    }
+
+    /// Shift of the next typed character when the caret has an explicit shift and optionally a new type size.
+    /// Superscript and subscript come from the character the new text inherits from.
+    pub fn typing_shift(&self, offset: usize, shift_pt: f32, size_pt: Option<f32>) -> f32 {
+        let run = run_index_at(&self.run_starts, offset.saturating_sub(1));
+        let script = self.styles.get(run).map_or(0.0, |st| {
+            // Layout styles already have their superscript or subscript size reduction.
+            style::script_shift(st.baseline, size_pt.unwrap_or(st.size_pt / style::SCRIPT_SIZE))
+        });
+        let px = (shift_pt + script) * self.px_per_pt;
+        if px.is_finite() { px } else { 0.0 }
     }
 
     /// The baseline shift every character of `range` is drawn with, or 0.0 when they differ: where

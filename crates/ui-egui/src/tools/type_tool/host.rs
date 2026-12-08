@@ -153,14 +153,19 @@ impl TextEditorHost for LayerHost<'_> {
         let g = self.laid_out()?;
         let byte = byte_of(&g.text, offset);
         let upstream = (affinity == CaretAffinity::Upstream).then(|| wrap_line(&g.l, byte)).flatten();
+        let pending_shift = insertion_style::pending(self.app)
+            .filter(|p| p.layer == self.layer.0 && p.caret == offset && p.baseline_shift_explicit)
+            .map(|p| g.l.typing_shift(byte, p.style.baseline_shift_pt, p.size_explicit.then_some(p.style.size_pt)));
+        let shift = || pending_shift.unwrap_or_else(|| g.l.caret_shift(byte));
         let (x, top, bot) = if g.l.lines.is_empty() {
-            (0.0, -(12.0 * g.l.px_per_pt.max(1.0)), 3.0)
+            let shift = pending_shift.unwrap_or(0.0);
+            (0.0, -(12.0 * g.l.px_per_pt.max(1.0)) - shift, 3.0 - shift)
         } else if let Some(ln) = upstream.and_then(|i| g.l.lines.get(i)) {
             // At a soft wrap the offset ends this line and starts the next: an upstream caret is at this one's end.
-            let baseline = ln.baseline - g.l.caret_shift(byte);
+            let baseline = ln.baseline - shift();
             (ln.x1, baseline - ln.ascent, baseline + ln.descent)
         } else {
-            g.l.caret(byte)
+            g.l.caret_with_shift(byte, shift())
         };
         Some(CaretLine::new(g.at(x, top), g.at(x, bot)))
     }
