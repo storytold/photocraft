@@ -75,7 +75,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "select.transformSelection",
     "shape.create",
     "shape.edit",
-    "style.presets.apply",
     "type.edit",
     "type.setStyle",
 ];
