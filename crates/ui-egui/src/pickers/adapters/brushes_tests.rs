@@ -162,8 +162,12 @@ fn brush_card_drag_moves_a_preset_between_groups_through_the_real_picker_ui() {
     let source_group_name = source_group.name.clone();
     let target_group_name = target_group.label.clone();
     let target_item_names = [target_group.items[0].name.clone(), target_group.items[1].name.clone()];
-    app.ui.presets_ui.expanded_groups.extend(groups.iter().map(|group| format!("brushes/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name))));
-    app.ui.presets_ui.group_expansion_version = 1;
+    app.ui
+        .presets_ui
+        .layout
+        .expanded_groups
+        .extend(groups.iter().map(|group| format!("brushes/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name))));
+    app.ui.presets_ui.layout.group_expansion_version = 1;
 
     let mut harness = Harness::builder().with_size(vec2(620.0, 760.0)).build_ui_state(
         |ui, app: &mut crate::PhotocraftApp| {
@@ -211,12 +215,12 @@ fn empty_group_is_persisted_in_shared_layout_and_reprojected() {
     let empty_key = root_group_key("Empty");
     let pens_key = root_group_key("Pens");
     let folder_key = super::super::brush_engine_adapter::group_view_key("Pens", &["Fine".to_owned()]);
-    state.set_hierarchy_order(
+    state.layout.set_hierarchy_order(
         "brushes",
         "",
         vec![crate::pickers::state::HierarchyOrderEntry::Group(empty_key.clone()), crate::pickers::state::HierarchyOrderEntry::Group(pens_key.clone())],
     );
-    state.set_hierarchy_order("brushes", &pens_key, vec![crate::pickers::state::HierarchyOrderEntry::Group(folder_key.clone())]);
+    state.layout.set_hierarchy_order("brushes", &pens_key, vec![crate::pickers::state::HierarchyOrderEntry::Group(folder_key.clone())]);
 
     let projection = project_brush_browser(&[], &mut state, "brushes");
     assert!(projection.groups.iter().any(|group| group.name == empty_key && group.label == "Empty" && group.items.is_empty()));

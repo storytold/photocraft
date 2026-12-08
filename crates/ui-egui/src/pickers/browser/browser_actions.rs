@@ -47,7 +47,7 @@ pub(crate) fn generic_with_state(
                 // Pattern keys are stable library IDs rather than display names. Keep their
                 // hierarchy identity unchanged; other adapters rename the exact folder occurrence.
                 if prefix != "pattern.presets" {
-                    state.rename_hierarchy_item_at_path(panel, group, group_path, key, text);
+                    state.layout.rename_hierarchy_item_at_path(panel, group, group_path, key, text);
                 }
                 state.clear_browser_selection(panel);
                 true
@@ -107,9 +107,9 @@ pub(crate) fn generic_with_state(
                     state.clear_selected(panel);
                 }
                 if prefix == "swatches" {
-                    state.delete_hierarchy_item_in_group(panel, group, key);
+                    state.layout.delete_hierarchy_item_in_group(panel, group, key);
                 } else {
-                    state.delete_hierarchy_item_at_path(panel, group, group_path, key);
+                    state.layout.delete_hierarchy_item_at_path(panel, group, group_path, key);
                 }
                 state.clear_browser_selection(panel);
                 true
@@ -131,7 +131,7 @@ pub(crate) fn generic_with_state(
                 (edit.clone(), json!({"action": "renameGroup", "group": g, "name": n}))
             };
             if run(app, &command, params).is_some() {
-                state.rename_group(panel, g, n);
+                state.layout.rename_group(panel, g, n);
                 state.clear_browser_selection(panel);
                 true
             } else {
@@ -147,7 +147,7 @@ pub(crate) fn generic_with_state(
                 (edit.clone(), json!({"action": "renameGroup", "group": group, "name": text}))
             };
             if run(app, &command, params).is_some() {
-                state.rename_group(panel, &group, text);
+                state.layout.rename_group(panel, &group, text);
                 state.clear_browser_selection(panel);
                 true
             } else {
@@ -155,7 +155,7 @@ pub(crate) fn generic_with_state(
             }
         }
         BrowserAction::DeleteGroup(g) => {
-            let deletion_order = state.group_deletion_order(panel, g);
+            let deletion_order = state.layout.group_deletion_order(panel, g);
             for group in &deletion_order {
                 let (command, params) = if prefix == "swatches" {
                     ("swatches.deleteGroup".to_owned(), json!({"group": group}))
@@ -165,7 +165,7 @@ pub(crate) fn generic_with_state(
                 if run(app, &command, params).is_none() {
                     return false;
                 }
-                state.delete_group(panel, group);
+                state.layout.delete_group(panel, group);
             }
             if state.selected_group.get(panel).is_some_and(|selected| deletion_order.contains(selected)) {
                 state.clear_selected(panel);
@@ -175,7 +175,7 @@ pub(crate) fn generic_with_state(
         }
         BrowserAction::DeleteNestedGroup { group_path, .. } => {
             let Some(group) = group_path.last() else { return false };
-            let deletion_order = state.group_deletion_order(panel, group);
+            let deletion_order = state.layout.group_deletion_order(panel, group);
             for name in &deletion_order {
                 let (command, params) = if prefix == "swatches" {
                     ("swatches.deleteGroup".to_owned(), json!({"group": name}))
@@ -185,7 +185,7 @@ pub(crate) fn generic_with_state(
                 if run(app, &command, params).is_none() {
                     return false;
                 }
-                state.delete_group(panel, name);
+                state.layout.delete_group(panel, name);
             }
             if state.selected_group.get(panel).is_some_and(|selected| deletion_order.contains(selected)) {
                 state.clear_selected(panel);
@@ -250,7 +250,7 @@ pub(crate) fn generic_with_state(
             let root_destination = destination.is_none();
             let selected_root_item = destination_item.as_ref().filter(|(group, key, path)| {
                 path.is_empty()
-                    && state.hierarchy_order.get(panel).and_then(|orders| orders.get("")).is_some_and(|entries| {
+                    && state.layout.hierarchy_order.get(panel).and_then(|orders| orders.get("")).is_some_and(|entries| {
                         entries.contains(&crate::pickers::state::HierarchyOrderEntry::RootItem { group: group.clone(), key: key.clone() })
                     })
             });
@@ -321,7 +321,7 @@ pub(crate) fn generic_with_state(
                         });
                         insert_generic_group_item(app, state, panel, prefix, group, &name, after);
                     } else if let Some(folder) = destination_folder.last() {
-                        let mut entries = state.hierarchy_order.get(panel).and_then(|orders| orders.get(folder)).cloned().unwrap_or_default();
+                        let mut entries = state.layout.hierarchy_order.get(panel).and_then(|orders| orders.get(folder)).cloned().unwrap_or_default();
                         let entry = crate::pickers::state::HierarchyOrderEntry::Item(name.clone());
                         entries.retain(|existing| existing != &entry);
                         let after = destination_item.as_ref().and_then(|(anchor_group, anchor_key, anchor_path)| {
@@ -332,7 +332,7 @@ pub(crate) fn generic_with_state(
                             .map(|index| index + 1)
                             .unwrap_or(entries.len());
                         entries.insert(at, entry);
-                        state.set_hierarchy_order(panel, folder, entries);
+                        state.layout.set_hierarchy_order(panel, folder, entries);
                     }
                 } else {
                     state.set_selected(panel, &name);
@@ -417,7 +417,7 @@ fn folder_node_path(
     use crate::pickers::browser::selection::SelectionTarget;
     use crate::pickers::state::HierarchyOrderEntry as Entry;
 
-    let parents = state.group_parents(panel);
+    let parents = state.layout.group_parents(panel);
     let ancestors = |group: &str| {
         let mut path = Vec::new();
         let mut current = group;
@@ -473,6 +473,7 @@ fn folder_node_path(
 
 fn is_lifted_root_item(state: &crate::pickers::state::PresetUi, panel: &str, group: &str, key: &str) -> bool {
     state
+        .layout
         .hierarchy_order
         .get(panel)
         .and_then(|orders| orders.get(""))
@@ -542,7 +543,7 @@ fn generic_root_item_group(app: &PhotocraftApp, prefix: &str) -> Option<String> 
 fn insert_generic_root_item(state: &mut crate::pickers::state::PresetUi, panel: &str, group_names: &[String], owner: &str, key: &str, after: Option<&str>) {
     use crate::pickers::state::HierarchyOrderEntry as Entry;
 
-    let mut root = state.hierarchy_order.get(panel).and_then(|orders| orders.get("")).cloned().unwrap_or_default();
+    let mut root = state.layout.hierarchy_order.get(panel).and_then(|orders| orders.get("")).cloned().unwrap_or_default();
     let mut represented_groups: std::collections::BTreeSet<String> = root
         .iter()
         .filter_map(|entry| match entry {
@@ -550,7 +551,7 @@ fn insert_generic_root_item(state: &mut crate::pickers::state::PresetUi, panel: 
             _ => None,
         })
         .collect();
-    for (group_index, depth) in state.nested_display_order(panel, group_names) {
+    for (group_index, depth) in state.layout.nested_display_order(panel, group_names) {
         let Some(group_name) = group_names.get(group_index) else { continue };
         if depth == 0 && represented_groups.insert(group_name.clone()) {
             root.push(Entry::Group(group_name.clone()));
@@ -563,7 +564,7 @@ fn insert_generic_root_item(state: &mut crate::pickers::state::PresetUi, panel: 
         .map(|index| index + 1)
         .unwrap_or(root.len());
     root.insert(at, entry);
-    state.set_hierarchy_order(panel, "", root);
+    state.layout.set_hierarchy_order(panel, "", root);
 }
 
 fn insert_generic_group_item(
@@ -587,7 +588,7 @@ fn insert_generic_group_item(
         .map(|index| index + 1)
         .unwrap_or(entries.len());
     entries.insert(at, entry);
-    state.set_hierarchy_order(panel, group, entries);
+    state.layout.set_hierarchy_order(panel, group, entries);
 }
 
 fn generic_group_item_keys(app: &PhotocraftApp, prefix: &str, group: &str) -> Vec<String> {
@@ -637,10 +638,10 @@ fn sibling_entries(
     parent: &str,
 ) -> Vec<crate::pickers::state::HierarchyOrderEntry> {
     let names = generic_group_names(app, prefix);
-    let parents = state.group_parents(panel);
+    let parents = state.layout.group_parents(panel);
     let child_groups = names.iter().filter(|name| parents.get(*name).map(String::as_str).unwrap_or("") == parent).cloned().collect::<Vec<_>>();
     let item_keys = if parent.is_empty() { Vec::new() } else { generic_group_item_keys(app, prefix, parent) };
-    let mut entries = state.ordered_hierarchy_entries(panel, parent, &item_keys, &child_groups);
+    let mut entries = state.layout.ordered_hierarchy_entries(panel, parent, &item_keys, &child_groups);
     if parent.is_empty()
         && prefix == "gradient.presets"
         && let Some(root) = app.session.presets.gradients.iter().find(|group| group.name == "__photocraft_root_items__")
@@ -673,7 +674,7 @@ fn move_selection_into_new_group(
             let entry = Entry::Group(new_group.to_owned());
             root.retain(|existing| existing != &entry);
             root.push(entry);
-            state.set_hierarchy_order(panel, "", root);
+            state.layout.set_hierarchy_order(panel, "", root);
         }
         return Ok(());
     };
@@ -682,6 +683,7 @@ fn move_selection_into_new_group(
     // new group. The domain-derived projection only knows real preset groups and cards, so using
     // it alone would silently discard virtual folder siblings.
     let mut parent_entries = state
+        .layout
         .hierarchy_order
         .get(panel)
         .and_then(|orders| orders.get(parent_name))
@@ -701,7 +703,7 @@ fn move_selection_into_new_group(
                 let old_parent = node.parent.last().map(String::as_str).unwrap_or("");
                 let mut old_entries = sibling_entries(app, state, panel, prefix, old_parent);
                 old_entries.retain(|entry| entry != &Entry::Group(group.clone()));
-                state.set_hierarchy_order(panel, old_parent, old_entries);
+                state.layout.set_hierarchy_order(panel, old_parent, old_entries);
                 if old_parent == parent_name
                     && let Some(position) = parent_entries.iter().position(|entry| entry == &Entry::Group(group.clone()))
                 {
@@ -720,13 +722,14 @@ fn move_selection_into_new_group(
                 // their old sibling list from the canonical saved sequence so normalization does
                 // not replace the folder token with its backing cards.
                 let mut old_entries = state
+                    .layout
                     .hierarchy_order
                     .get(panel)
                     .and_then(|parents| parents.get(old_parent))
                     .cloned()
                     .unwrap_or_else(|| sibling_entries(app, state, panel, prefix, old_parent));
                 old_entries.retain(|existing| existing != &entry);
-                state.set_hierarchy_order(panel, old_parent, old_entries);
+                state.layout.set_hierarchy_order(panel, old_parent, old_entries);
                 if old_parent == parent_name
                     && let Some(position) = parent_entries.iter().position(|existing| existing == &entry)
                 {
@@ -753,7 +756,7 @@ fn move_selection_into_new_group(
                     Entry::Item(key.clone())
                 };
                 old_entries.retain(|entry| entry != &old_entry);
-                state.set_hierarchy_order(panel, source_parent, old_entries);
+                state.layout.set_hierarchy_order(panel, source_parent, old_entries);
                 if source_parent == parent_name
                     && let Some(position) = parent_entries.iter().position(|entry| entry == &old_entry)
                 {
@@ -769,8 +772,8 @@ fn move_selection_into_new_group(
 
     parent_entries.retain(|entry| entry != &Entry::Group(new_group.to_owned()));
     parent_entries.insert(insertion_at.min(parent_entries.len()), Entry::Group(new_group.to_owned()));
-    state.set_hierarchy_order(panel, parent_name, parent_entries);
-    state.set_hierarchy_order(panel, new_group, new_children);
+    state.layout.set_hierarchy_order(panel, parent_name, parent_entries);
+    state.layout.set_hierarchy_order(panel, new_group, new_children);
     Ok(())
 }
 
@@ -793,7 +796,7 @@ pub(crate) fn expand_creation_destination(state: &mut crate::pickers::state::Pre
     if panel == "gradients" && group == "__photocraft_root_items__" {
         return;
     }
-    let parents = state.group_parents(panel);
+    let parents = state.layout.group_parents(panel);
     let mut ancestors = Vec::new();
     let mut current = group.to_owned();
     let mut seen = std::collections::BTreeSet::new();
@@ -804,13 +807,13 @@ pub(crate) fn expand_creation_destination(state: &mut crate::pickers::state::Pre
     }
     for ancestor in ancestors.iter().rev() {
         let key = format!("{panel}/{}", crate::pickers::state::escape_hierarchy_key_part(ancestor));
-        state.expanded_groups.insert(key);
+        state.layout.expanded_groups.insert(key);
     }
 
     let group_key = crate::pickers::state::escape_hierarchy_key_part(group);
     for depth in 1..=folder.len() {
         let path = folder[..depth].iter().map(|part| crate::pickers::state::escape_hierarchy_key_part(part)).collect::<Vec<_>>().join("/");
-        state.toggled.remove(&format!("{panel}/{group_key}/{path}"));
+        state.layout.toggled.remove(&format!("{panel}/{group_key}/{path}"));
     }
 }
 
@@ -852,7 +855,7 @@ mod tests {
     fn generic_creation_expands_nested_destinations_for_every_standard_asset_picker() {
         for panel in ["patterns", "styles", "shapes", "swatches"] {
             let mut state = crate::pickers::state::PresetUi::default();
-            state.set_hierarchy_order(
+            state.layout.set_hierarchy_order(
                 panel,
                 "",
                 vec![
@@ -861,9 +864,9 @@ mod tests {
                     crate::pickers::state::HierarchyOrderEntry::Group("Other".into()),
                 ],
             );
-            state.set_hierarchy_order(panel, "Parent", vec![crate::pickers::state::HierarchyOrderEntry::Group("Destination".into())]);
-            state.expanded_groups.insert(format!("{panel}/Sibling"));
-            state.toggled.insert(format!("{panel}/Destination/Folder"));
+            state.layout.set_hierarchy_order(panel, "Parent", vec![crate::pickers::state::HierarchyOrderEntry::Group("Destination".into())]);
+            state.layout.expanded_groups.insert(format!("{panel}/Sibling"));
+            state.layout.toggled.insert(format!("{panel}/Destination/Folder"));
 
             expand_creation_destination(&mut state, panel, "Destination", &["Folder".into()]);
 
@@ -871,7 +874,7 @@ mod tests {
             assert!(crate::pickers::browser::groups::group_open(&state, panel, "Destination"), "the destination group must open for {panel}");
             assert!(crate::pickers::browser::groups::group_open(&state, panel, "Sibling"), "an unrelated group that was open must remain open for {panel}");
             assert!(!crate::pickers::browser::groups::group_open(&state, panel, "Other"), "an unrelated collapsed group must remain closed for {panel}");
-            assert!(!state.toggled.contains(&format!("{panel}/Destination/Folder")), "the destination folder must open for {panel}");
+            assert!(!state.layout.toggled.contains(&format!("{panel}/Destination/Folder")), "the destination folder must open for {panel}");
         }
     }
 
@@ -880,13 +883,13 @@ mod tests {
         use crate::pickers::state::HierarchyOrderEntry as Entry;
 
         let mut state = crate::pickers::state::PresetUi::default();
-        state.set_hierarchy_order("swatches", "", vec![Entry::Group("A".into()), Entry::Group("B".into())]);
+        state.layout.set_hierarchy_order("swatches", "", vec![Entry::Group("A".into()), Entry::Group("B".into())]);
         let regular = SelectionTarget::Item { group: "A".into(), path: Vec::new(), key: "regular".into() };
         let regular_path = folder_node_path(&state, "swatches", &regular, Some("A")).unwrap();
         assert_eq!(regular_path.parent, vec!["A".to_owned()]);
         assert_eq!(regular_path.entry, Entry::Item("regular".into()));
 
-        state.set_hierarchy_order(
+        state.layout.set_hierarchy_order(
             "swatches",
             "",
             vec![Entry::Group("A".into()), Entry::RootItem { group: "A".into(), key: "root".into() }, Entry::Group("B".into())],
@@ -918,7 +921,7 @@ mod tests {
         assert!(generic(&mut app, "swatches", "swatches", &BrowserAction::New, json!({})));
 
         let created = app.ui.presets_ui.selected["swatches"].clone();
-        let siblings = &app.ui.presets_ui.hierarchy_order["swatches"][&group];
+        let siblings = &app.ui.presets_ui.layout.hierarchy_order["swatches"][&group];
         let anchor_index = siblings.iter().position(|entry| entry == &Entry::Item("Anchor".into())).unwrap();
         assert_eq!(siblings.get(anchor_index + 1), Some(&Entry::Item(created)));
         assert_eq!(siblings.get(anchor_index + 2), Some(&Entry::Item("Other".into())));
@@ -935,8 +938,8 @@ mod tests {
         let created = app.ui.presets_ui.selected.get("swatches").cloned().expect("the new swatch becomes selected");
         let group = app.ui.presets_ui.selected_group.get("swatches").cloned().expect("the new swatch retains its backing group");
         assert_eq!(group, if first_group.is_empty() { "Swatches".into() } else { first_group });
-        assert!(!app.ui.presets_ui.expanded_groups.contains(&format!("swatches/{}", crate::pickers::state::escape_hierarchy_key_part(&group))));
-        let root = &app.ui.presets_ui.hierarchy_order["swatches"][""];
+        assert!(!app.ui.presets_ui.layout.expanded_groups.contains(&format!("swatches/{}", crate::pickers::state::escape_hierarchy_key_part(&group))));
+        let root = &app.ui.presets_ui.layout.hierarchy_order["swatches"][""];
         assert_eq!(&root[..root_groups.len()], root_groups.as_slice());
         assert_eq!(root.last(), Some(&crate::pickers::state::HierarchyOrderEntry::RootItem { group, key: created }));
     }
@@ -957,7 +960,7 @@ mod tests {
         assert!(generic(&mut app, "swatches", "swatches", &BrowserAction::New, json!({})));
 
         let created = app.ui.presets_ui.selected["swatches"].clone();
-        let root = &app.ui.presets_ui.hierarchy_order["swatches"][""];
+        let root = &app.ui.presets_ui.layout.hierarchy_order["swatches"][""];
         let first_index =
             root.iter().position(|entry| entry == &crate::pickers::state::HierarchyOrderEntry::RootItem { group: owner.clone(), key: first.clone() }).unwrap();
         assert_eq!(root.get(first_index + 1), Some(&crate::pickers::state::HierarchyOrderEntry::RootItem { group: owner.clone(), key: created.clone() }));
@@ -1062,15 +1065,15 @@ mod tests {
         let mut app = empty_gradient_library();
         add_gradient_group(&mut app, "Existing");
         let mut state = crate::pickers::state::PresetUi::default();
-        state.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("Existing".into())]);
+        state.layout.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("Existing".into())]);
 
         assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
 
         assert_eq!(
-            state.hierarchy_order["gradients"][""],
+            state.layout.hierarchy_order["gradients"][""],
             [crate::pickers::state::HierarchyOrderEntry::Group("Existing".into()), crate::pickers::state::HierarchyOrderEntry::Group("New".into()),]
         );
-        assert!(!state.hierarchy_order["gradients"].contains_key("New"));
+        assert!(!state.layout.hierarchy_order["gradients"].contains_key("New"));
     }
 
     #[test]
@@ -1100,7 +1103,7 @@ mod tests {
             add_gradient_group(&mut app, name);
         }
         let mut state = crate::pickers::state::PresetUi::default();
-        state.set_hierarchy_order(
+        state.layout.set_hierarchy_order(
             "gradients",
             "",
             vec![crate::pickers::state::HierarchyOrderEntry::Group("A".into()), crate::pickers::state::HierarchyOrderEntry::Group("B".into())],
@@ -1115,7 +1118,7 @@ mod tests {
         assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("Second".into()), json!({})));
 
         assert_eq!(
-            state.hierarchy_order["gradients"][""],
+            state.layout.hierarchy_order["gradients"][""],
             [
                 crate::pickers::state::HierarchyOrderEntry::Group("A".into()),
                 crate::pickers::state::HierarchyOrderEntry::Group("First".into()),
@@ -1133,7 +1136,7 @@ mod tests {
             add_gradient_group(&mut app, name);
         }
         let mut state = crate::pickers::state::PresetUi::default();
-        state.set_hierarchy_order(
+        state.layout.set_hierarchy_order(
             "gradients",
             "",
             vec![crate::pickers::state::HierarchyOrderEntry::Group("A".into()), crate::pickers::state::HierarchyOrderEntry::Group("B".into())],
@@ -1145,14 +1148,14 @@ mod tests {
         assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
 
         assert_eq!(
-            state.hierarchy_order["gradients"][""],
+            state.layout.hierarchy_order["gradients"][""],
             [
                 crate::pickers::state::HierarchyOrderEntry::Group("A".into()),
                 crate::pickers::state::HierarchyOrderEntry::Group("New".into()),
                 crate::pickers::state::HierarchyOrderEntry::Group("B".into()),
             ]
         );
-        assert_eq!(state.hierarchy_order["gradients"]["New"], []);
+        assert_eq!(state.layout.hierarchy_order["gradients"]["New"], []);
     }
 
     #[test]
@@ -1162,8 +1165,8 @@ mod tests {
         add_gradient(&mut app, "A", "First");
         add_gradient(&mut app, "A", "Second");
         let mut state = crate::pickers::state::PresetUi::default();
-        state.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("A".into())]);
-        state.set_hierarchy_order(
+        state.layout.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("A".into())]);
+        state.layout.set_hierarchy_order(
             "gradients",
             "A",
             vec![crate::pickers::state::HierarchyOrderEntry::Item("First".into()), crate::pickers::state::HierarchyOrderEntry::Item("Second".into())],
@@ -1176,14 +1179,14 @@ mod tests {
         assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
 
         assert_eq!(
-            state.hierarchy_order["gradients"]["A"],
+            state.layout.hierarchy_order["gradients"]["A"],
             [
                 crate::pickers::state::HierarchyOrderEntry::Item("First".into()),
                 crate::pickers::state::HierarchyOrderEntry::Group("New".into()),
                 crate::pickers::state::HierarchyOrderEntry::Item("Second".into()),
             ]
         );
-        assert_eq!(state.hierarchy_order["gradients"]["New"], []);
+        assert_eq!(state.layout.hierarchy_order["gradients"]["New"], []);
         assert!(app.session.presets.gradients.iter().any(|group| group.name == "A" && group.items.iter().any(|item| item.name == "First")));
     }
 
@@ -1196,14 +1199,14 @@ mod tests {
         add_gradient(&mut app, "B", "First");
         add_gradient(&mut app, "C", "Second");
         let mut state = crate::pickers::state::PresetUi::default();
-        state.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("A".into())]);
-        state.set_hierarchy_order(
+        state.layout.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("A".into())]);
+        state.layout.set_hierarchy_order(
             "gradients",
             "A",
             vec![crate::pickers::state::HierarchyOrderEntry::Group("B".into()), crate::pickers::state::HierarchyOrderEntry::Group("C".into())],
         );
-        state.set_hierarchy_order("gradients", "B", vec![crate::pickers::state::HierarchyOrderEntry::Item("First".into())]);
-        state.set_hierarchy_order("gradients", "C", vec![crate::pickers::state::HierarchyOrderEntry::Item("Second".into())]);
+        state.layout.set_hierarchy_order("gradients", "B", vec![crate::pickers::state::HierarchyOrderEntry::Item("First".into())]);
+        state.layout.set_hierarchy_order("gradients", "C", vec![crate::pickers::state::HierarchyOrderEntry::Item("Second".into())]);
         state.browser_selection_snapshot.insert(
             "gradients".into(),
             BrowserSelection {
@@ -1218,7 +1221,7 @@ mod tests {
         assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
 
         assert_eq!(
-            state.hierarchy_order["gradients"]["A"],
+            state.layout.hierarchy_order["gradients"]["A"],
             [
                 crate::pickers::state::HierarchyOrderEntry::Group("New".into()),
                 crate::pickers::state::HierarchyOrderEntry::Group("B".into()),
@@ -1226,7 +1229,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            state.hierarchy_order["gradients"]["New"],
+            state.layout.hierarchy_order["gradients"]["New"],
             [crate::pickers::state::HierarchyOrderEntry::Item("First".into()), crate::pickers::state::HierarchyOrderEntry::Item("Second".into()),]
         );
         assert!(
@@ -1246,14 +1249,14 @@ mod tests {
         add_gradient(&mut app, "A", "Inside");
         add_gradient(&mut app, "B", "Other");
         let mut state = crate::pickers::state::PresetUi::default();
-        state.set_hierarchy_order(
+        state.layout.set_hierarchy_order(
             "gradients",
             "",
             vec![crate::pickers::state::HierarchyOrderEntry::Group("A".into()), crate::pickers::state::HierarchyOrderEntry::Group("B".into())],
         );
-        state.set_hierarchy_order("gradients", "A", vec![crate::pickers::state::HierarchyOrderEntry::Group("Nested".into())]);
-        state.set_hierarchy_order("gradients", "Nested", vec![crate::pickers::state::HierarchyOrderEntry::Item("Inside".into())]);
-        state.set_hierarchy_order("gradients", "B", vec![crate::pickers::state::HierarchyOrderEntry::Item("Other".into())]);
+        state.layout.set_hierarchy_order("gradients", "A", vec![crate::pickers::state::HierarchyOrderEntry::Group("Nested".into())]);
+        state.layout.set_hierarchy_order("gradients", "Nested", vec![crate::pickers::state::HierarchyOrderEntry::Item("Inside".into())]);
+        state.layout.set_hierarchy_order("gradients", "B", vec![crate::pickers::state::HierarchyOrderEntry::Item("Other".into())]);
         state.browser_selection_snapshot.insert(
             "gradients".into(),
             BrowserSelection {
@@ -1268,19 +1271,19 @@ mod tests {
         assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
 
         assert_eq!(
-            state.hierarchy_order["gradients"][""],
+            state.layout.hierarchy_order["gradients"][""],
             [
                 crate::pickers::state::HierarchyOrderEntry::Group("New".into()),
                 crate::pickers::state::HierarchyOrderEntry::Group("A".into()),
                 crate::pickers::state::HierarchyOrderEntry::Group("B".into()),
             ]
         );
-        assert!(state.hierarchy_order.get("gradients").and_then(|orders| orders.get("A")).is_none_or(Vec::is_empty));
+        assert!(state.layout.hierarchy_order.get("gradients").and_then(|orders| orders.get("A")).is_none_or(Vec::is_empty));
         assert_eq!(
-            state.hierarchy_order["gradients"]["New"],
+            state.layout.hierarchy_order["gradients"]["New"],
             [crate::pickers::state::HierarchyOrderEntry::Group("Nested".into()), crate::pickers::state::HierarchyOrderEntry::Item("Other".into()),]
         );
-        assert_eq!(state.hierarchy_order["gradients"]["Nested"], [crate::pickers::state::HierarchyOrderEntry::Item("Inside".into())]);
+        assert_eq!(state.layout.hierarchy_order["gradients"]["Nested"], [crate::pickers::state::HierarchyOrderEntry::Item("Inside".into())]);
         assert!(app.session.presets.gradients.iter().any(|group| group.name == "New" && group.items.iter().any(|item| item.name == "Other")));
     }
 
@@ -1290,9 +1293,9 @@ mod tests {
         add_gradient_group(&mut app, "A");
         add_gradient(&mut app, "A", "Inside");
         let mut state = crate::pickers::state::PresetUi::default();
-        state.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("A".into())]);
-        state.set_hierarchy_order("gradients", "A", vec![crate::pickers::state::HierarchyOrderEntry::Group("Nested".into())]);
-        state.set_hierarchy_order("gradients", "Nested", vec![crate::pickers::state::HierarchyOrderEntry::Item("Inside".into())]);
+        state.layout.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("A".into())]);
+        state.layout.set_hierarchy_order("gradients", "A", vec![crate::pickers::state::HierarchyOrderEntry::Group("Nested".into())]);
+        state.layout.set_hierarchy_order("gradients", "Nested", vec![crate::pickers::state::HierarchyOrderEntry::Item("Inside".into())]);
         state.browser_selection_snapshot.insert(
             "gradients".into(),
             BrowserSelection {
@@ -1306,9 +1309,9 @@ mod tests {
 
         assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
 
-        assert_eq!(state.hierarchy_order["gradients"]["A"], [crate::pickers::state::HierarchyOrderEntry::Group("New".into())]);
-        assert_eq!(state.hierarchy_order["gradients"]["New"], [crate::pickers::state::HierarchyOrderEntry::Group("Nested".into())]);
-        assert_eq!(state.hierarchy_order["gradients"]["Nested"], [crate::pickers::state::HierarchyOrderEntry::Item("Inside".into())]);
+        assert_eq!(state.layout.hierarchy_order["gradients"]["A"], [crate::pickers::state::HierarchyOrderEntry::Group("New".into())]);
+        assert_eq!(state.layout.hierarchy_order["gradients"]["New"], [crate::pickers::state::HierarchyOrderEntry::Group("Nested".into())]);
+        assert_eq!(state.layout.hierarchy_order["gradients"]["Nested"], [crate::pickers::state::HierarchyOrderEntry::Item("Inside".into())]);
         assert!(app.session.presets.gradients.iter().any(|group| group.name == "A" && group.items.iter().any(|item| item.name == "Inside")));
     }
 
@@ -1317,8 +1320,8 @@ mod tests {
         let mut app = empty_gradient_library();
         add_gradient_group(&mut app, "A");
         let mut state = crate::pickers::state::PresetUi::default();
-        state.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("A".into())]);
-        state.set_hierarchy_order(
+        state.layout.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("A".into())]);
+        state.layout.set_hierarchy_order(
             "gradients",
             "A",
             vec![crate::pickers::state::HierarchyOrderEntry::Group("Empty".into()), crate::pickers::state::HierarchyOrderEntry::Group("Following".into())],
@@ -1331,13 +1334,13 @@ mod tests {
         assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
 
         assert_eq!(
-            state.hierarchy_order["gradients"]["A"],
+            state.layout.hierarchy_order["gradients"]["A"],
             [
                 crate::pickers::state::HierarchyOrderEntry::Group("Empty".into()),
                 crate::pickers::state::HierarchyOrderEntry::Group("New".into()),
                 crate::pickers::state::HierarchyOrderEntry::Group("Following".into()),
             ]
         );
-        assert!(state.hierarchy_order["gradients"]["New"].is_empty());
+        assert!(state.layout.hierarchy_order["gradients"]["New"].is_empty());
     }
 }

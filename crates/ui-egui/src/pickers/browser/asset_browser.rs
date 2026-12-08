@@ -260,7 +260,7 @@ impl<'a> BrowserSink<'a> {
     }
 
     fn is_folder_collapsed(&self, key: &str) -> bool {
-        self.state.toggled.contains(key)
+        self.state.layout.toggled.contains(key)
     }
 
     fn is_group_open(&self, panel: &str, group_name: &str) -> bool {
@@ -276,8 +276,8 @@ impl<'a> BrowserSink<'a> {
     }
 
     fn toggle_root_group(&mut self, key: String) {
-        if !self.state.expanded_groups.remove(&key) {
-            self.state.expanded_groups.insert(key);
+        if !self.state.layout.expanded_groups.remove(&key) {
+            self.state.layout.expanded_groups.insert(key);
         }
     }
 
@@ -426,17 +426,18 @@ impl BrowserProjection {
             visible_group_indices.iter().map(|index| (*index, 0)).collect()
         } else {
             state
+                .layout
                 .nested_display_order(panel, &group_names)
                 .into_iter()
                 .filter_map(|(visible_index, depth)| visible_group_indices.get(visible_index).map(|index| (*index, depth)))
                 .collect()
         };
-        let parents = if domain_hierarchy_actions { std::collections::BTreeMap::new() } else { state.group_parents(panel) };
+        let parents = if domain_hierarchy_actions { std::collections::BTreeMap::new() } else { state.layout.group_parents(panel) };
         let mut hierarchy_orders = std::collections::BTreeMap::new();
         let root_entries = if domain_hierarchy_actions {
             domain_root_sequence.map(<[HierarchyOrderEntry]>::to_vec).unwrap_or_default()
         } else {
-            state.hierarchy_order.get(panel).and_then(|orders| orders.get("")).cloned().unwrap_or_default()
+            state.layout.hierarchy_order.get(panel).and_then(|orders| orders.get("")).cloned().unwrap_or_default()
         };
         let lifted_items: BTreeSet<(String, String)> = root_entries
             .iter()
@@ -458,7 +459,7 @@ impl BrowserProjection {
             let entries = if domain_hierarchy_actions {
                 group.items.iter().map(|item| HierarchyOrderEntry::Item(item.key.clone())).collect()
             } else {
-                state.ordered_hierarchy_entries(panel, &group.name, &item_keys, &child_groups)
+                state.layout.ordered_hierarchy_entries(panel, &group.name, &item_keys, &child_groups)
             };
             hierarchy_orders.insert(group.name.clone(), entries);
         }
@@ -507,7 +508,7 @@ impl BrowserProjection {
             }
             let folder_open = segment.folder_path.is_empty() || {
                 let path = segment.folder_path.iter().map(|part| escape_hierarchy_key_part(part)).collect::<Vec<_>>().join("/");
-                !state.toggled.contains(&format!("{panel}/{}/{}", escape_hierarchy_key_part(&group.name), path))
+                !state.layout.toggled.contains(&format!("{panel}/{}/{}", escape_hierarchy_key_part(&group.name), path))
             };
             if segment.show_folder_header {
                 visible_selection_order.push(picker_folder_id(picker_ids, segment.group_index, projection_keys, &segment.folder_path));
@@ -1444,8 +1445,8 @@ pub(crate) fn browser_with_root_sequence(
                     }
                     let folder_toggles = std::mem::take(&mut sink.pending_folder_toggles);
                     for key in folder_toggles {
-                        if !sink.state.toggled.remove(&key) {
-                            sink.state.toggled.insert(key);
+                        if !sink.state.layout.toggled.remove(&key) {
+                            sink.state.layout.toggled.insert(key);
                         }
                     }
                 }

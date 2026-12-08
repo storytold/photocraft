@@ -721,8 +721,12 @@ mod tests {
     }
 
     fn expand_panel_groups(app: &mut PhotocraftApp, panel: &str, names: impl IntoIterator<Item = String>) {
-        app.ui.presets_ui.expanded_groups.extend(names.into_iter().map(|name| format!("{panel}/{}", crate::pickers::state::escape_hierarchy_key_part(&name))));
-        app.ui.presets_ui.group_expansion_version = 1;
+        app.ui
+            .presets_ui
+            .layout
+            .expanded_groups
+            .extend(names.into_iter().map(|name| format!("{panel}/{}", crate::pickers::state::escape_hierarchy_key_part(&name))));
+        app.ui.presets_ui.layout.group_expansion_version = 1;
     }
 
     fn expand_pattern_groups(app: &mut PhotocraftApp) {
@@ -813,74 +817,74 @@ mod tests {
     fn moving_a_nested_group_reorders_like_the_dock_tabs() {
         let names: Vec<String> = ["Grays", "Pastel", "Pure", "Dark"].iter().map(|s| s.to_string()).collect();
         let mut st = PresetUi::default();
-        assert_eq!(st.display_order("swatches", &names), vec![0, 1, 2, 3]);
-        st.move_group("swatches", &names, "Pastel", None);
-        assert_eq!(st.hierarchy_order["swatches"][""], ["Grays", "Pure", "Dark", "Pastel"].map(|name| HierarchyOrderEntry::Group(name.into())));
+        assert_eq!(st.layout.display_order("swatches", &names), vec![0, 1, 2, 3]);
+        st.layout.move_group("swatches", &names, "Pastel", None);
+        assert_eq!(st.layout.hierarchy_order["swatches"][""], ["Grays", "Pure", "Dark", "Pastel"].map(|name| HierarchyOrderEntry::Group(name.into())));
         assert!(serde_json::to_value(&st).unwrap().get("groupOrder").is_none(), "new root order does not write the legacy field");
-        st.move_group("swatches", &names, "Pastel", Some("Grays"));
-        assert_eq!(st.hierarchy_order["swatches"][""], ["Pastel", "Grays", "Pure", "Dark"].map(|name| HierarchyOrderEntry::Group(name.into())));
-        assert_eq!(st.display_order("swatches", &names), vec![1, 0, 2, 3]);
+        st.layout.move_group("swatches", &names, "Pastel", Some("Grays"));
+        assert_eq!(st.layout.hierarchy_order["swatches"][""], ["Pastel", "Grays", "Pure", "Dark"].map(|name| HierarchyOrderEntry::Group(name.into())));
+        assert_eq!(st.layout.display_order("swatches", &names), vec![1, 0, 2, 3]);
         // Back to the library's own order: no entry, as the dock stores its default tab order.
-        st.move_group("swatches", &names, "Pastel", Some("Pure"));
-        assert!(!st.hierarchy_order.get("swatches").is_some_and(|orders| orders.contains_key("")), "a no-op order is not stored");
+        st.layout.move_group("swatches", &names, "Pastel", Some("Pure"));
+        assert!(!st.layout.hierarchy_order.get("swatches").is_some_and(|orders| orders.contains_key("")), "a no-op order is not stored");
         // Out-of-range names, moves onto themselves and unknown `before` names change nothing bad.
         for (from, before) in [("Nope", None), ("Grays", Some("Grays"))] {
             let mut m = PresetUi::default();
-            m.move_group("swatches", &names, from, before);
-            assert!(m.hierarchy_order.is_empty(), "{from} {before:?}");
-            assert_eq!(m.display_order("swatches", &names), vec![0, 1, 2, 3]);
+            m.layout.move_group("swatches", &names, from, before);
+            assert!(m.layout.hierarchy_order.is_empty(), "{from} {before:?}");
+            assert_eq!(m.layout.display_order("swatches", &names), vec![0, 1, 2, 3]);
         }
         // A missing group in a saved order follows the rest in library order.
         let m: PresetUi = serde_json::from_value(json!({"groupOrder": {"swatches": ["Dark", "Grays"]}})).unwrap();
-        assert_eq!(m.display_order("swatches", &names), vec![3, 0, 1, 2]);
+        assert_eq!(m.layout.display_order("swatches", &names), vec![3, 0, 1, 2]);
     }
 
     #[test]
     fn nested_groups_keep_their_expansion_state_and_reject_cycles() {
         let names: Vec<String> = ["Parent", "Child", "Grandchild", "Sibling"].iter().map(|s| s.to_string()).collect();
         let mut st = PresetUi::default();
-        st.expanded_groups.insert("gradients/Child".into());
-        st.nest_group("gradients", &names, "Child", Some("Parent"));
-        st.nest_group("gradients", &names, "Grandchild", Some("Child"));
-        st.nest_group("gradients", &names, "Parent", Some("Grandchild")); // would create a cycle
+        st.layout.expanded_groups.insert("gradients/Child".into());
+        st.layout.nest_group("gradients", &names, "Child", Some("Parent"));
+        st.layout.nest_group("gradients", &names, "Grandchild", Some("Child"));
+        st.layout.nest_group("gradients", &names, "Parent", Some("Grandchild")); // would create a cycle
 
-        assert_eq!(st.parent_of("gradients", "Child"), Some("Parent"));
-        assert_eq!(st.parent_of("gradients", "Grandchild"), Some("Child"));
-        assert_eq!(st.parent_of("gradients", "Parent"), None);
-        assert!(st.expanded_groups.contains("gradients/Child"), "moving a group must not reset its open state");
-        assert_eq!(st.nested_display_order("gradients", &names), vec![(0, 0), (1, 1), (2, 2), (3, 0)]);
+        assert_eq!(st.layout.parent_of("gradients", "Child"), Some("Parent"));
+        assert_eq!(st.layout.parent_of("gradients", "Grandchild"), Some("Child"));
+        assert_eq!(st.layout.parent_of("gradients", "Parent"), None);
+        assert!(st.layout.expanded_groups.contains("gradients/Child"), "moving a group must not reset its open state");
+        assert_eq!(st.layout.nested_display_order("gradients", &names), vec![(0, 0), (1, 1), (2, 2), (3, 0)]);
         let saved = serde_json::to_value(&st).unwrap();
         assert_eq!(saved["groupParent"]["gradients"]["Child"], "Parent");
         assert!(saved.get("group_parent").is_none(), "saved UI state uses the stable camelCase key");
         let legacy: PresetUi = serde_json::from_value(json!({"group_parent":{"gradients":{"Child":"Parent"}}})).unwrap();
-        assert_eq!(legacy.parent_of("gradients", "Child"), Some("Parent"));
+        assert_eq!(legacy.layout.parent_of("gradients", "Child"), Some("Parent"));
 
-        st.set_hierarchy_order("gradients", "", ["Parent", "Sibling"].map(|name| HierarchyOrderEntry::Group(name.into())).to_vec());
-        st.expanded_groups.insert("gradients/Parent".into());
-        st.toggled.insert("gradients/Parent/Inner".into());
-        st.rename_group("gradients", "Parent", "Renamed");
-        assert_eq!(st.parent_of("gradients", "Child"), Some("Renamed"));
-        assert_eq!(st.hierarchy_order["gradients"][""][0], HierarchyOrderEntry::Group("Renamed".into()));
-        assert!(st.toggled.contains("gradients/Renamed/Inner"));
-        assert!(st.expanded_groups.contains("gradients/Renamed"));
-        assert_eq!(st.group_deletion_order("gradients", "Renamed"), ["Grandchild", "Child", "Renamed"]);
-        st.delete_group("gradients", "Renamed");
-        assert!(!st.hierarchy_order["gradients"].contains_key("Child"), "children of a deleted group are removed, not promoted");
-        assert!(!st.hierarchy_order["gradients"].contains_key("Grandchild"));
-        assert!(!st.hierarchy_order["gradients"][""].contains(&HierarchyOrderEntry::Group("Renamed".into())));
-        assert!(!st.toggled.iter().any(|key| key.starts_with("gradients/Renamed")));
-        assert!(!st.expanded_groups.iter().any(|key| key.starts_with("gradients/Renamed")));
+        st.layout.set_hierarchy_order("gradients", "", ["Parent", "Sibling"].map(|name| HierarchyOrderEntry::Group(name.into())).to_vec());
+        st.layout.expanded_groups.insert("gradients/Parent".into());
+        st.layout.toggled.insert("gradients/Parent/Inner".into());
+        st.layout.rename_group("gradients", "Parent", "Renamed");
+        assert_eq!(st.layout.parent_of("gradients", "Child"), Some("Renamed"));
+        assert_eq!(st.layout.hierarchy_order["gradients"][""][0], HierarchyOrderEntry::Group("Renamed".into()));
+        assert!(st.layout.toggled.contains("gradients/Renamed/Inner"));
+        assert!(st.layout.expanded_groups.contains("gradients/Renamed"));
+        assert_eq!(st.layout.group_deletion_order("gradients", "Renamed"), ["Grandchild", "Child", "Renamed"]);
+        st.layout.delete_group("gradients", "Renamed");
+        assert!(!st.layout.hierarchy_order["gradients"].contains_key("Child"), "children of a deleted group are removed, not promoted");
+        assert!(!st.layout.hierarchy_order["gradients"].contains_key("Grandchild"));
+        assert!(!st.layout.hierarchy_order["gradients"][""].contains(&HierarchyOrderEntry::Group("Renamed".into())));
+        assert!(!st.layout.toggled.iter().any(|key| key.starts_with("gradients/Renamed")));
+        assert!(!st.layout.expanded_groups.iter().any(|key| key.starts_with("gradients/Renamed")));
 
         // Slash-containing labels are encoded as one component so they cannot collide with a
         // group path; renaming and deleting them must preserve that distinction.
         let slash_group = format!("gradients/{}", crate::pickers::state::escape_hierarchy_key_part("A/B"));
-        st.toggled.insert(format!("{slash_group}/Inner"));
-        st.toggled.insert("gradients/A/B/Inner".into());
-        st.rename_group("gradients", "A/B", "C/D");
-        assert!(st.toggled.contains(&format!("gradients/{}/Inner", crate::pickers::state::escape_hierarchy_key_part("C/D"))));
-        assert!(st.toggled.contains("gradients/A/B/Inner"), "a nested path with the same legacy spelling is independent");
-        st.delete_group("gradients", "C/D");
-        assert!(st.toggled.contains("gradients/A/B/Inner"));
+        st.layout.toggled.insert(format!("{slash_group}/Inner"));
+        st.layout.toggled.insert("gradients/A/B/Inner".into());
+        st.layout.rename_group("gradients", "A/B", "C/D");
+        assert!(st.layout.toggled.contains(&format!("gradients/{}/Inner", crate::pickers::state::escape_hierarchy_key_part("C/D"))));
+        assert!(st.layout.toggled.contains("gradients/A/B/Inner"), "a nested path with the same legacy spelling is independent");
+        st.layout.delete_group("gradients", "C/D");
+        assert!(st.layout.toggled.contains("gradients/A/B/Inner"));
         assert_ne!(
             format!("brush-picker/{}/{}", crate::pickers::state::escape_hierarchy_key_part("A"), crate::pickers::state::escape_hierarchy_key_part("B/C")),
             format!(
@@ -892,28 +896,28 @@ mod tests {
             "a slash inside one group component is not a path separator",
         );
 
-        st.nest_group("gradients", &names, "Child", None);
-        assert_eq!(st.parent_of("gradients", "Child"), None);
+        st.layout.nest_group("gradients", &names, "Child", None);
+        assert_eq!(st.layout.parent_of("gradients", "Child"), None);
     }
 
     #[test]
     fn nested_group_header_drop_matches_brush_group_drop_convention() {
         let names: Vec<String> = ["Parent", "Child", "Grandchild", "Sibling"].iter().map(|s| s.to_string()).collect();
         let mut st = PresetUi::default();
-        st.nest_group("gradients", &names, "Child", Some("Parent"));
-        st.nest_group("gradients", &names, "Grandchild", Some("Child"));
+        st.layout.nest_group("gradients", &names, "Child", Some("Parent"));
+        st.layout.nest_group("gradients", &names, "Grandchild", Some("Child"));
 
         // Dropping on the upper edge of a nested header inserts before it at the same level.
-        st.drop_group_on_header("gradients", &names, "Sibling", "Grandchild", true);
-        assert_eq!(st.parent_of("gradients", "Sibling"), Some("Child"));
-        assert_eq!(st.nested_display_order("gradients", &names), vec![(0, 0), (1, 1), (3, 2), (2, 2)]);
+        st.layout.drop_group_on_header("gradients", &names, "Sibling", "Grandchild", true);
+        assert_eq!(st.layout.parent_of("gradients", "Sibling"), Some("Child"));
+        assert_eq!(st.layout.nested_display_order("gradients", &names), vec![(0, 0), (1, 1), (3, 2), (2, 2)]);
 
         // Dropping on the body nests into the target, just like the Brushes panel.
-        st.drop_group_on_header("gradients", &names, "Sibling", "Parent", false);
-        assert_eq!(st.parent_of("gradients", "Sibling"), Some("Parent"));
+        st.layout.drop_group_on_header("gradients", &names, "Sibling", "Parent", false);
+        assert_eq!(st.layout.parent_of("gradients", "Sibling"), Some("Parent"));
         // A source cannot be dropped before its own descendant, which would make a cycle.
-        st.drop_group_on_header("gradients", &names, "Parent", "Grandchild", true);
-        assert_eq!(st.parent_of("gradients", "Parent"), None);
+        st.layout.drop_group_on_header("gradients", &names, "Parent", "Grandchild", true);
+        assert_eq!(st.layout.parent_of("gradients", "Parent"), None);
     }
 
     #[test]
@@ -921,9 +925,9 @@ mod tests {
         let names: Vec<String> = (0..64).map(|i| format!("Group {i}")).collect();
         let mut st = PresetUi::default();
         for pair in names.windows(2) {
-            st.nest_group("gradients", &names, &pair[1], Some(&pair[0]));
+            st.layout.nest_group("gradients", &names, &pair[1], Some(&pair[0]));
         }
-        let order = st.nested_display_order("gradients", &names);
+        let order = st.layout.nested_display_order("gradients", &names);
         assert_eq!(order.len(), names.len());
         assert!(order.iter().all(|(_, depth)| *depth <= MAX_GROUP_DEPTH));
     }
@@ -1071,7 +1075,7 @@ mod tests {
             items: vec![ItemView { key: "only".into(), name: "Only item".into(), group_path: Vec::new() }],
         }];
         let mut st = PresetUi::default();
-        st.expanded_groups.insert("compact-library/Only group".into());
+        st.layout.expanded_groups.insert("compact-library/Only group".into());
         let search_calls = Rc::new(Cell::new(0));
         let search_count = Rc::clone(&search_calls);
         let mut search = move |ui: &mut egui::Ui| {
@@ -1180,7 +1184,7 @@ mod tests {
             groups.iter().find_map(|group| group.items.first().map(|item| (group.name.clone(), item))).expect("built-in Patterns group has an item");
         let (id, name) = (first.key.clone(), first.name.clone());
         let mut initial = PresetUi::default();
-        initial.expanded_groups.insert(format!("compact-test/{}", crate::pickers::state::escape_hierarchy_key_part(&first_group)));
+        initial.layout.expanded_groups.insert(format!("compact-test/{}", crate::pickers::state::escape_hierarchy_key_part(&first_group)));
         let mut h = Harness::builder().with_size(vec2(320.0, 240.0)).build_ui_state(
             move |ui, state: &mut (Option<String>, PresetUi)| {
                 if !ui.ctx().fonts(|fonts| fonts.definitions().families.contains_key(&egui::FontFamily::Name("semibold".into()))) {
@@ -1224,7 +1228,7 @@ mod tests {
         PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
 
         h.run_steps(3);
-        assert!(!h.state().1.expanded_groups.contains(&format!("{panel}/{group}")), "groups start from explicit collapsed state");
+        assert!(!h.state().1.layout.expanded_groups.contains(&format!("{panel}/{group}")), "groups start from explicit collapsed state");
         assert_eq!(h.state().1.display_mode(panel), crate::pickers::state::PickerDisplayMode::LargeList);
 
         let header = last_group_headers(&h.ctx, panel)
@@ -1239,9 +1243,9 @@ mod tests {
         h.run_steps(2);
 
         let key = format!("{panel}/{group}");
-        assert!(h.state().1.expanded_groups.contains(&key), "clicking the group expands it");
+        assert!(h.state().1.layout.expanded_groups.contains(&key), "clicking the group expands it");
         h.run_steps(2);
-        assert!(h.state().1.expanded_groups.contains(&key), "the next frame must retain the expanded state");
+        assert!(h.state().1.layout.expanded_groups.contains(&key), "the next frame must retain the expanded state");
     }
 
     #[test]
@@ -1339,7 +1343,7 @@ mod tests {
         h.run_steps(3);
 
         assert_eq!(
-            &h.state().ui.presets_ui.hierarchy_order["patterns"][&group_name][0..2],
+            &h.state().ui.presets_ui.layout.hierarchy_order["patterns"][&group_name][0..2],
             &[crate::pickers::state::HierarchyOrderEntry::Item(second_key), crate::pickers::state::HierarchyOrderEntry::Item(first_key),]
         );
     }
@@ -1486,8 +1490,8 @@ mod tests {
             h.run_steps(3);
 
             let state = &h.state().ui.presets_ui;
-            assert_eq!(state.parent_of(panel, moving_group), Some(target_group.as_str()), "{panel} group drag creates a nested folder");
-            assert_eq!(state.hierarchy_order[panel][target_group].first(), Some(&HierarchyOrderEntry::Group(moving_group.clone())));
+            assert_eq!(state.layout.parent_of(panel, moving_group), Some(target_group.as_str()), "{panel} group drag creates a nested folder");
+            assert_eq!(state.layout.hierarchy_order[panel][target_group].first(), Some(&HierarchyOrderEntry::Group(moving_group.clone())));
         }
     }
 
@@ -1522,7 +1526,7 @@ mod tests {
             items: vec![ItemView { key: "only".into(), name: "Only item".into(), group_path: Vec::new() }],
         }];
         let mut st = PresetUi::default();
-        st.expanded_groups.insert("consumer-actions/Only group".into());
+        st.layout.expanded_groups.insert("consumer-actions/Only group".into());
         let mut adapter = BrowserAdapter {
             panel: "consumer-actions",
             groups: &groups,
@@ -1580,16 +1584,16 @@ mod tests {
     #[test]
     fn legacy_group_order_migrates_and_reads_leniently() {
         let old: PresetUi = serde_json::from_value(json!({"sizes": {"swatches": 22.0}})).unwrap();
-        assert!(old.hierarchy_order.is_empty(), "an older state without the field still loads");
+        assert!(old.layout.hierarchy_order.is_empty(), "an older state without the field still loads");
         let st: PresetUi = serde_json::from_value(json!({"groupOrder": {"swatches": ["Dark", "Grays"]}})).unwrap();
-        assert_eq!(st.hierarchy_order["swatches"][""], ["Dark", "Grays"].map(|name| HierarchyOrderEntry::Group(name.into())));
+        assert_eq!(st.layout.hierarchy_order["swatches"][""], ["Dark", "Grays"].map(|name| HierarchyOrderEntry::Group(name.into())));
         let saved = serde_json::to_value(&st).unwrap();
         assert!(saved.get("groupOrder").is_none(), "new writes use only the canonical hierarchy sequence");
         let back: PresetUi = serde_json::from_value(saved).unwrap();
-        assert_eq!(back.display_order("swatches", &["Grays".into(), "Dark".into()]), vec![1, 0]);
+        assert_eq!(back.layout.display_order("swatches", &["Grays".into(), "Dark".into()]), vec![1, 0]);
         for bad in [json!("x"), json!(7), json!({"swatches": "paths"}), json!({"swatches": [1, null, {"a": 1}]})] {
             let back: PresetUi = serde_json::from_value(json!({"groupOrder": bad})).unwrap();
-            assert!(back.hierarchy_order.get("swatches").is_none_or(|orders| orders.get("").is_none_or(Vec::is_empty)), "{bad}");
+            assert!(back.layout.hierarchy_order.get("swatches").is_none_or(|orders| orders.get("").is_none_or(Vec::is_empty)), "{bad}");
         }
     }
 

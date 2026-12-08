@@ -204,7 +204,7 @@ pub(crate) fn project_brush_browser<'a>(presets: &'a [BrushPreset], state: &mut 
     // Infer missing parent links for folders created from engine presets before using the shared
     // layout's parent map. Otherwise a first-run folder would be appended to the root sequence.
     for container in containers.values().filter(|container| !container.root_items && !container.folder.is_empty()) {
-        if state.group_parents(panel).contains_key(&container.key) {
+        if state.layout.group_parents(panel).contains_key(&container.key) {
             continue;
         }
         let parent_folder = &container.folder[..container.folder.len() - 1];
@@ -222,7 +222,7 @@ pub(crate) fn project_brush_browser<'a>(presets: &'a [BrushPreset], state: &mut 
         if !entries.contains(&entry) {
             entries.push(entry);
         }
-        state.set_hierarchy_order(panel, &parent_key, entries);
+        state.layout.set_hierarchy_order(panel, &parent_key, entries);
     }
 
     // Root cards use one reserved backing group; the label is not an engine group name.
@@ -243,7 +243,7 @@ pub(crate) fn project_brush_browser<'a>(presets: &'a [BrushPreset], state: &mut 
     if !engine_groups.iter().any(|group| group == UNGROUPED) && !root_presets.is_empty() {
         root_order.retain(|entry| !matches!(entry, HierarchyOrderEntry::Group(key) if key_label(key) == UNGROUPED));
     }
-    let parents = state.group_parents(panel);
+    let parents = state.layout.group_parents(panel);
     if root_order.is_empty() {
         for preset in presets {
             if preset.group.is_empty() && preset.folder.is_empty() {
@@ -278,7 +278,7 @@ pub(crate) fn project_brush_browser<'a>(presets: &'a [BrushPreset], state: &mut 
             *group = ROOT_ITEMS_GROUP.into();
         }
     }
-    state.set_hierarchy_order(panel, "", root_order);
+    state.layout.set_hierarchy_order(panel, "", root_order);
 
     let mut group_views = Vec::<BrushGroupView<'_>>::new();
     for container in containers.values() {
@@ -297,7 +297,7 @@ pub(crate) fn project_brush_browser<'a>(presets: &'a [BrushPreset], state: &mut 
 
     // First-time child sequences follow the engine's flat order; later frames keep the user's
     // canonical mixed item/group sequence unchanged.
-    let parents = state.group_parents(panel);
+    let parents = state.layout.group_parents(panel);
     let mut children_by_parent = BTreeMap::<String, Vec<String>>::new();
     for container in containers.values().filter(|container| !container.root_items) {
         let parent = parents.get(&container.key).cloned().unwrap_or_default();
@@ -332,7 +332,7 @@ pub(crate) fn project_brush_browser<'a>(presets: &'a [BrushPreset], state: &mut 
                     entries.push(entry);
                 }
             }
-            state.set_hierarchy_order(panel, &container.key, entries);
+            state.layout.set_hierarchy_order(panel, &container.key, entries);
         }
     }
 
@@ -357,7 +357,7 @@ pub(crate) fn project_brush_browser<'a>(presets: &'a [BrushPreset], state: &mut 
                 .unwrap_or_default()
         } else {
             let child_groups = children_by_parent.get(&group.view.name).cloned().unwrap_or_default();
-            let entries = state.ordered_hierarchy_entries(panel, &group.view.name, &item_keys, &child_groups);
+            let entries = state.layout.ordered_hierarchy_entries(panel, &group.view.name, &item_keys, &child_groups);
             entries
                 .iter()
                 .enumerate()
@@ -374,7 +374,7 @@ pub(crate) fn project_brush_browser<'a>(presets: &'a [BrushPreset], state: &mut 
     }
 
     let names = group_views.iter().map(|group| group.view.name.clone()).collect::<Vec<_>>();
-    let order = state.nested_display_order(panel, &names);
+    let order = state.layout.nested_display_order(panel, &names);
     let mut ordered = Vec::with_capacity(group_views.len());
     for (index, _) in order {
         if let Some(group) = group_views.get(index) {
@@ -624,7 +624,7 @@ fn rename_container(app: &mut PhotocraftApp, panel: &str, key: &str, text: &str)
             return;
         }
     }
-    app.ui.presets_ui.rename_group(panel, key, &new_key);
+    app.ui.presets_ui.layout.rename_group(panel, key, &new_key);
     app.ui.status_error = false;
 }
 
@@ -648,7 +648,7 @@ fn delete_container(app: &mut PhotocraftApp, panel: &str, key: &str) {
             return;
         }
     }
-    app.ui.presets_ui.delete_group(panel, key);
+    app.ui.presets_ui.layout.delete_group(panel, key);
     app.ui.presets_ui.clear_browser_selection(panel);
     app.ui.status_error = false;
 }
@@ -898,7 +898,7 @@ fn create_brush_group(app: &mut PhotocraftApp, panel: &str, name: &str, targets:
         let old_parent = node.parent.last().map(String::as_str).unwrap_or("");
         let mut old_entries = app.ui.presets_ui.layout.hierarchy_order.get(panel).and_then(|orders| orders.get(old_parent)).cloned().unwrap_or_default();
         old_entries.retain(|entry| entry != &old_entry);
-        app.ui.presets_ui.set_hierarchy_order(panel, old_parent, old_entries);
+        app.ui.presets_ui.layout.set_hierarchy_order(panel, old_parent, old_entries);
         if old_parent == parent_sequence
             && let Some(position) = parent_entries.iter().position(|entry| entry == &old_entry)
         {
@@ -929,8 +929,8 @@ fn create_brush_group(app: &mut PhotocraftApp, panel: &str, name: &str, targets:
     }
     parent_entries.retain(|entry| entry != &Entry::Group(key.clone()));
     parent_entries.insert(insertion_at.min(parent_entries.len()), Entry::Group(key.clone()));
-    app.ui.presets_ui.set_hierarchy_order(panel, parent_sequence, parent_entries);
-    app.ui.presets_ui.set_hierarchy_order(panel, &key, new_children);
+    app.ui.presets_ui.layout.set_hierarchy_order(panel, parent_sequence, parent_entries);
+    app.ui.presets_ui.layout.set_hierarchy_order(panel, &key, new_children);
     app.ui.presets_ui.selected.remove(panel);
     app.ui.presets_ui.selected_group.insert(panel.to_owned(), key);
     app.ui.presets_ui.selected_group_path.insert(panel.to_owned(), Vec::new());
@@ -1049,7 +1049,7 @@ pub(crate) fn expand_brush_destination(app: &mut PhotocraftApp, panel: &str, gro
         .values()
         .filter(|container| container.engine_group == group && container.folder.len() <= folder.len() && folder.starts_with(&container.folder))
     {
-        app.ui.presets_ui.expanded_groups.insert(format!("{panel}/{}", crate::pickers::state::escape_hierarchy_key_part(&container.key)));
+        app.ui.presets_ui.layout.expanded_groups.insert(format!("{panel}/{}", crate::pickers::state::escape_hierarchy_key_part(&container.key)));
     }
 }
 
@@ -1085,7 +1085,7 @@ mod group_creation_tests {
 
         assert_eq!(app.session.tools.presets.iter().map(|preset| preset.name.as_str()).collect::<Vec<_>>(), ["First", "Second"]);
         assert_eq!(
-            app.ui.presets_ui.hierarchy_order["brushes"][&group],
+            app.ui.presets_ui.layout.hierarchy_order["brushes"][&group],
             [Entry::Item("First".into()), Entry::Group(folder_key("Pens", &["New".into()])), Entry::Item("Second".into())]
         );
     }
@@ -1100,7 +1100,7 @@ mod group_creation_tests {
 
         assert!(app.session.tools.presets.iter().any(|preset| preset.name == "Pen" && preset.group == "Pens"));
         assert_eq!(
-            app.ui.presets_ui.hierarchy_order["brushes"][""],
+            app.ui.presets_ui.layout.hierarchy_order["brushes"][""],
             [Entry::Group(root_group_key("Pens")), Entry::Group(root_group_key("New")), Entry::Group(root_group_key("Markers"))]
         );
     }
@@ -1120,7 +1120,7 @@ mod group_creation_tests {
         assert!(app.session.tools.presets.iter().any(|preset| preset.name == "Ink" && preset.folder == ["Fine"]));
         let parent = root_group_key("Pens");
         assert_eq!(
-            app.ui.presets_ui.hierarchy_order["brushes"][&parent],
+            app.ui.presets_ui.layout.hierarchy_order["brushes"][&parent],
             [
                 Entry::Group(folder_key("Pens", &["Coarse".into()])),
                 Entry::Group(folder_key("Pens", &["Fine".into()])),
@@ -1142,10 +1142,10 @@ mod group_creation_tests {
 
         assert!(app.session.tools.presets.iter().all(|preset| preset.group == "New"));
         assert_eq!(
-            app.ui.presets_ui.hierarchy_order["brushes"][""],
+            app.ui.presets_ui.layout.hierarchy_order["brushes"][""],
             [Entry::Group(root_group_key("New")), Entry::Group(root_group_key("Pens")), Entry::Group(root_group_key("Markers"))]
         );
-        assert_eq!(app.ui.presets_ui.hierarchy_order["brushes"][&root_group_key("New")], [Entry::Item("Pen".into()), Entry::Item("Marker".into())]);
+        assert_eq!(app.ui.presets_ui.layout.hierarchy_order["brushes"][&root_group_key("New")], [Entry::Item("Pen".into()), Entry::Item("Marker".into())]);
     }
 
     #[test]
@@ -1162,7 +1162,7 @@ mod group_creation_tests {
             [vec!["Pens".to_owned()], vec!["Markers".to_owned()]]
         );
         assert_eq!(
-            app.ui.presets_ui.hierarchy_order["brushes"][&root_group_key("New")],
+            app.ui.presets_ui.layout.hierarchy_order["brushes"][&root_group_key("New")],
             [Entry::Group(root_group_key("Pens")), Entry::Group(root_group_key("Markers"))]
         );
     }
@@ -1179,6 +1179,9 @@ mod group_creation_tests {
         create_brush_group(&mut app, "brushes", "New", &selection);
 
         assert!(app.session.tools.presets.iter().all(|preset| preset.group == "New"));
-        assert_eq!(app.ui.presets_ui.hierarchy_order["brushes"][&root_group_key("New")], [Entry::Group(root_group_key("Pens")), Entry::Item("Marker".into())]);
+        assert_eq!(
+            app.ui.presets_ui.layout.hierarchy_order["brushes"][&root_group_key("New")],
+            [Entry::Group(root_group_key("Pens")), Entry::Item("Marker".into())]
+        );
     }
 }

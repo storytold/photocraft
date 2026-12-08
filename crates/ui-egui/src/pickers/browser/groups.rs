@@ -21,7 +21,7 @@ const TREE_LEFT_INSET: f32 = 1.0;
 /// Group expansion is explicit persisted state. No picker or group position supplies an implicit
 /// default; a group is open only when its stable key is present in `expanded_groups`.
 pub(crate) fn group_open(st: &PresetUi, panel: &str, name: &str) -> bool {
-    st.expanded_groups.contains(&format!("{panel}/{}", crate::pickers::state::escape_hierarchy_key_part(name)))
+    st.layout.expanded_groups.contains(&format!("{panel}/{}", crate::pickers::state::escape_hierarchy_key_part(name)))
 }
 
 /// Shared collapsible group row. The caller owns toggle state and context actions.
@@ -157,7 +157,7 @@ mod tests {
             let mut state = PresetUi::default();
             for (index, name) in names.iter().enumerate() {
                 if expanded & (1 << index) != 0 {
-                    state.expanded_groups.insert(format!("gradients/{name}"));
+                    state.layout.expanded_groups.insert(format!("gradients/{name}"));
                 }
             }
             for (index, name) in names.iter().enumerate() {

@@ -536,7 +536,7 @@ pub(crate) fn append_default_brush_library(app: &mut PhotocraftApp, state: &mut 
             }
         }
     }
-    state.set_hierarchy_order(panel, "", root_order);
+    state.layout.set_hierarchy_order(panel, "", root_order);
     app.ui.status_error = false;
     app.ui.status = tl!("Append Default Brushes…").to_owned();
 }

@@ -65,7 +65,7 @@ pub(crate) fn commit_hierarchy_move(
             };
             entries.push(entry);
         }
-        state.set_hierarchy_order(panel, parent, entries);
+        state.layout.set_hierarchy_order(panel, parent, entries);
         Ok(())
     }
 
@@ -144,7 +144,7 @@ mod tests {
 
         let mut expected = BTreeMap::new();
         collect("", hierarchy.roots(), identities, &mut expected);
-        assert_eq!(state.hierarchy_order.get(panel), Some(&expected));
+        assert_eq!(state.layout.hierarchy_order.get(panel), Some(&expected));
     }
 
     #[test]
@@ -173,10 +173,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            state.hierarchy_order["gradients"]["A"],
+            state.layout.hierarchy_order["gradients"]["A"],
             [HierarchyOrderEntry::Group("B".into()), HierarchyOrderEntry::Item("one".into()), HierarchyOrderEntry::Item("two".into())]
         );
-        assert_eq!(state.parent_of("gradients", "B"), Some("A"));
+        assert_eq!(state.layout.parent_of("gradients", "B"), Some("A"));
     }
 
     #[test]
@@ -199,8 +199,8 @@ mod tests {
             &identities,
         )
         .unwrap();
-        assert_eq!(state.hierarchy_order["gradients"]["A"], [HierarchyOrderEntry::Item("child".into()), HierarchyOrderEntry::Item("root-card".into())]);
-        assert_eq!(state.hierarchy_order["gradients"][""], [HierarchyOrderEntry::Group("A".into())]);
+        assert_eq!(state.layout.hierarchy_order["gradients"]["A"], [HierarchyOrderEntry::Item("child".into()), HierarchyOrderEntry::Item("root-card".into())]);
+        assert_eq!(state.layout.hierarchy_order["gradients"][""], [HierarchyOrderEntry::Group("A".into())]);
 
         commit_hierarchy_move(
             &mut state,
@@ -211,15 +211,16 @@ mod tests {
             &identities,
         )
         .unwrap();
-        let [HierarchyOrderEntry::Group(group), HierarchyOrderEntry::RootItem { group: source_group, key }] = state.hierarchy_order["gradients"][""].as_slice()
+        let [HierarchyOrderEntry::Group(group), HierarchyOrderEntry::RootItem { group: source_group, key }] =
+            state.layout.hierarchy_order["gradients"][""].as_slice()
         else {
             panic!("the lifted card must be persisted as one typed root item");
         };
         assert_eq!(group, "A");
         assert_eq!(source_group, "Original");
         assert_eq!(key, "root-card");
-        assert_eq!(state.hierarchy_order["gradients"]["A"], [HierarchyOrderEntry::Item("child".into())]);
-        assert_eq!(state.parent_of("gradients", "A"), None);
+        assert_eq!(state.layout.hierarchy_order["gradients"]["A"], [HierarchyOrderEntry::Item("child".into())]);
+        assert_eq!(state.layout.parent_of("gradients", "A"), None);
     }
 
     #[test]
@@ -255,7 +256,7 @@ mod tests {
             PickerBrowserHierarchy::new(vec![HierarchyNode::group("A", vec![HierarchyNode::item("a1")]), HierarchyNode::item("root-one")]).unwrap();
         let original_hierarchy = hierarchy.clone();
         let mut state = PresetUi::default();
-        state.set_hierarchy_order("gradients", "", vec![HierarchyOrderEntry::Group("A".into())]);
+        state.layout.set_hierarchy_order("gradients", "", vec![HierarchyOrderEntry::Group("A".into())]);
         let original_state = state.clone();
         let incomplete = BTreeMap::from([
             (PickerId::from("A"), PickerNodeIdentity::Group("A".into())),

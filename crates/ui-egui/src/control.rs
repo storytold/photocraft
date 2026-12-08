@@ -1316,7 +1316,7 @@ fn brush_picker_collapsed_paths(app: &PhotocraftApp) -> Vec<String> {
                 return None;
             }
             let key = format!("{panel}/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name));
-            (!app.ui.presets_ui.expanded_groups.contains(&key)).then_some(group.display_label().to_owned())
+            (!app.ui.presets_ui.layout.expanded_groups.contains(&key)).then_some(group.display_label().to_owned())
         })
         .collect();
     collapsed

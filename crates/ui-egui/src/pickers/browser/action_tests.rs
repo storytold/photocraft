@@ -227,19 +227,19 @@ fn deleting_a_group_action_deletes_its_nested_groups_in_the_generic_picker() {
         app.run("gradient.presets.edit", serde_json::json!({"action": "newGroup", "name": name})).unwrap();
     }
     let mut state = crate::pickers::state::PresetUi::default();
-    state.set_hierarchy_order(
+    state.layout.set_hierarchy_order(
         "gradients",
         "",
         vec![crate::pickers::state::HierarchyOrderEntry::Group("A".into()), crate::pickers::state::HierarchyOrderEntry::Group("Sibling".into())],
     );
-    state.set_hierarchy_order("gradients", "A", vec![crate::pickers::state::HierarchyOrderEntry::Group("B".into())]);
-    state.set_hierarchy_order("gradients", "B", vec![crate::pickers::state::HierarchyOrderEntry::Group("C".into())]);
+    state.layout.set_hierarchy_order("gradients", "A", vec![crate::pickers::state::HierarchyOrderEntry::Group("B".into())]);
+    state.layout.set_hierarchy_order("gradients", "B", vec![crate::pickers::state::HierarchyOrderEntry::Group("C".into())]);
 
     assert!(generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::DeleteGroup("A".into()), serde_json::json!({}),));
 
     let remaining = app.session.presets.gradients.iter().map(|group| group.name.as_str()).collect::<Vec<_>>();
     assert_eq!(remaining, ["Sibling"]);
-    assert_eq!(state.hierarchy_order["gradients"][""], [crate::pickers::state::HierarchyOrderEntry::Group("Sibling".into())]);
+    assert_eq!(state.layout.hierarchy_order["gradients"][""], [crate::pickers::state::HierarchyOrderEntry::Group("Sibling".into())]);
 }
 
 #[test]
@@ -252,8 +252,8 @@ fn renaming_a_nested_gradient_header_renames_that_group_not_its_parent() {
         app.run("gradient.presets.edit", serde_json::json!({"action": "newGroup", "name": name})).unwrap();
     }
     let mut state = crate::pickers::state::PresetUi::default();
-    state.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("Parent".into())]);
-    state.set_hierarchy_order("gradients", "Parent", vec![crate::pickers::state::HierarchyOrderEntry::Group("Folder".into())]);
+    state.layout.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("Parent".into())]);
+    state.layout.set_hierarchy_order("gradients", "Parent", vec![crate::pickers::state::HierarchyOrderEntry::Group("Folder".into())]);
     state.browser_selection.insert("gradients".into(), BTreeSet::from([PickerId::group_path(["Parent"], "Folder")]));
     state.browser_selection_snapshot.insert("gradients".into(), Default::default());
 
@@ -269,7 +269,7 @@ fn renaming_a_nested_gradient_header_renames_that_group_not_its_parent() {
     assert!(app.session.presets.gradients.iter().any(|group| group.name == "Parent"));
     assert!(app.session.presets.gradients.iter().any(|group| group.name == "Renamed Folder"));
     assert!(!app.session.presets.gradients.iter().any(|group| group.name == "Folder"));
-    assert_eq!(state.hierarchy_order["gradients"]["Parent"], [crate::pickers::state::HierarchyOrderEntry::Group("Renamed Folder".into())]);
+    assert_eq!(state.layout.hierarchy_order["gradients"]["Parent"], [crate::pickers::state::HierarchyOrderEntry::Group("Renamed Folder".into())]);
     assert!(state.browser_selection["gradients"].is_empty(), "renaming invalidates the old folder identity");
     assert!(!state.browser_selection_snapshot.contains_key("gradients"), "the derived menu snapshot is invalidated with its source selection");
 }
@@ -284,13 +284,13 @@ fn deleting_a_nested_gradient_header_recursively_deletes_its_subtree() {
         app.run("gradient.presets.edit", serde_json::json!({"action": "newGroup", "name": name})).unwrap();
     }
     let mut state = crate::pickers::state::PresetUi::default();
-    state.set_hierarchy_order(
+    state.layout.set_hierarchy_order(
         "gradients",
         "",
         vec![crate::pickers::state::HierarchyOrderEntry::Group("Parent".into()), crate::pickers::state::HierarchyOrderEntry::Group("Sibling".into())],
     );
-    state.set_hierarchy_order("gradients", "Parent", vec![crate::pickers::state::HierarchyOrderEntry::Group("Folder".into())]);
-    state.set_hierarchy_order("gradients", "Folder", vec![crate::pickers::state::HierarchyOrderEntry::Group("Child".into())]);
+    state.layout.set_hierarchy_order("gradients", "Parent", vec![crate::pickers::state::HierarchyOrderEntry::Group("Folder".into())]);
+    state.layout.set_hierarchy_order("gradients", "Folder", vec![crate::pickers::state::HierarchyOrderEntry::Group("Child".into())]);
 
     assert!(generic_with_state(
         &mut app,
@@ -304,11 +304,11 @@ fn deleting_a_nested_gradient_header_recursively_deletes_its_subtree() {
     let remaining = app.session.presets.gradients.iter().map(|group| group.name.as_str()).collect::<Vec<_>>();
     assert_eq!(remaining, ["Parent", "Sibling"]);
     assert_eq!(
-        state.hierarchy_order["gradients"][""],
+        state.layout.hierarchy_order["gradients"][""],
         [crate::pickers::state::HierarchyOrderEntry::Group("Parent".into()), crate::pickers::state::HierarchyOrderEntry::Group("Sibling".into())]
     );
-    assert!(!state.hierarchy_order["gradients"].contains_key("Folder"));
-    assert!(!state.hierarchy_order["gradients"].contains_key("Child"));
+    assert!(!state.layout.hierarchy_order["gradients"].contains_key("Folder"));
+    assert!(!state.layout.hierarchy_order["gradients"].contains_key("Child"));
 }
 
 #[test]

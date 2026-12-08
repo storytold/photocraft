@@ -283,10 +283,10 @@ mod tests {
             .key
             .clone();
         let expanded = format!("brushes/{}", crate::pickers::state::escape_hierarchy_key_part(&key));
-        app.ui.presets_ui.expanded_groups.remove(&expanded);
+        app.ui.presets_ui.layout.expanded_groups.remove(&expanded);
         crate::brush_preset_dialog::open_at(&mut app, None, Some(("Pens".into(), vec!["Fine".into()], 1)));
-        assert!(!app.ui.presets_ui.expanded_groups.contains(&expanded));
+        assert!(!app.ui.presets_ui.layout.expanded_groups.contains(&expanded));
         confirm(&mut app, &fields("New Ink", "Pens", &["Fine"], 1)).unwrap();
-        assert!(app.ui.presets_ui.expanded_groups.contains(&expanded));
+        assert!(app.ui.presets_ui.layout.expanded_groups.contains(&expanded));
     }
 }

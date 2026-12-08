@@ -51,7 +51,7 @@ fn insert_root_gradient_after(
 ) {
     use crate::pickers::browser::selection::SelectionTarget;
 
-    let mut root = state.hierarchy_order.get("gradients").and_then(|orders| orders.get("")).cloned().unwrap_or_default();
+    let mut root = state.layout.hierarchy_order.get("gradients").and_then(|orders| orders.get("")).cloned().unwrap_or_default();
     let entry = HierarchyOrderEntry::RootItem { group: ROOT_ITEMS_GROUP.into(), key: name.into() };
     root.retain(|existing| existing != &entry);
     let represented: std::collections::BTreeSet<&str> = root
@@ -77,7 +77,7 @@ fn insert_root_gradient_after(
     });
     let at = after.unwrap_or(root.len()).min(root.len());
     root.insert(at, entry);
-    state.set_hierarchy_order("gradients", "", root);
+    state.layout.set_hierarchy_order("gradients", "", root);
 }
 
 fn insert_group_gradient_after(
@@ -89,7 +89,7 @@ fn insert_group_gradient_after(
 ) {
     use crate::pickers::browser::selection::SelectionTarget;
 
-    let mut order = state.hierarchy_order.get("gradients").and_then(|orders| orders.get(group)).cloned().unwrap_or_default();
+    let mut order = state.layout.hierarchy_order.get("gradients").and_then(|orders| orders.get(group)).cloned().unwrap_or_default();
     let entry = HierarchyOrderEntry::Item(name.into());
     order.retain(|existing| existing != &entry);
     let represented: std::collections::BTreeSet<&str> = order
@@ -114,7 +114,7 @@ fn insert_group_gradient_after(
     });
     let at = after.unwrap_or(order.len()).min(order.len());
     order.insert(at, entry);
-    state.set_hierarchy_order("gradients", group, order);
+    state.layout.set_hierarchy_order("gradients", group, order);
 }
 
 /// Draw a gradient swatch, showing transparency over the standard checkerboard.
@@ -172,6 +172,7 @@ pub(crate) fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // the beginning of the list, often outside the current viewport).
     let visible_groups: std::collections::BTreeSet<String> = groups.iter().filter(|group| !group.root_only).map(|group| group.name.clone()).collect();
     let mut root_order: Vec<HierarchyOrderEntry> = state
+        .layout
         .hierarchy_order
         .get("gradients")
         .and_then(|orders| orders.get(""))
@@ -202,7 +203,7 @@ pub(crate) fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         root_items.difference(&represented_root_items).map(|key| HierarchyOrderEntry::RootItem { group: ROOT_ITEMS_GROUP.into(), key: key.clone() }).collect();
     missing_root_items.append(&mut root_order);
     let root_order = missing_root_items;
-    state.set_hierarchy_order("gradients", "", root_order);
+    state.layout.set_hierarchy_order("gradients", "", root_order);
     let projection_keys = gradient_projection_keys(&groups);
     let canvas = canvas_drop_rect(app);
     let events = {
@@ -512,7 +513,7 @@ mod tests {
     use crate::pickers::state::HierarchyOrderEntry;
 
     fn expand_gradient_groups(app: &mut PhotocraftApp) {
-        app.ui.presets_ui.expanded_groups.extend(
+        app.ui.presets_ui.layout.expanded_groups.extend(
             app.session
                 .presets
                 .gradients
@@ -520,34 +521,34 @@ mod tests {
                 .filter(|group| group.name != ROOT_ITEMS_GROUP)
                 .map(|group| format!("gradients/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name))),
         );
-        app.ui.presets_ui.group_expansion_version = 1;
+        app.ui.presets_ui.layout.group_expansion_version = 1;
     }
 
     #[test]
     fn expanding_a_nested_gradient_destination_changes_only_its_ancestor_path() {
         let mut state = crate::pickers::state::PresetUi::default();
-        state.set_hierarchy_order(
+        state.layout.set_hierarchy_order(
             "gradients",
             "",
             vec![HierarchyOrderEntry::Group("Parent".into()), HierarchyOrderEntry::Group("Sibling".into()), HierarchyOrderEntry::Group("Other".into())],
         );
-        state.set_hierarchy_order("gradients", "Parent", vec![HierarchyOrderEntry::Group("Child".into())]);
-        state.expanded_groups.insert("gradients/Sibling".into());
-        state.toggled.insert("gradients/Child/Folder%2FName".into());
+        state.layout.set_hierarchy_order("gradients", "Parent", vec![HierarchyOrderEntry::Group("Child".into())]);
+        state.layout.expanded_groups.insert("gradients/Sibling".into());
+        state.layout.toggled.insert("gradients/Child/Folder%2FName".into());
 
         expand_creation_destination(&mut state, "gradients", "Child", &["Folder/Name".into()]);
 
-        assert!(state.expanded_groups.contains("gradients/Parent"));
-        assert!(state.expanded_groups.contains("gradients/Child"));
-        assert!(state.expanded_groups.contains("gradients/Sibling"), "an unrelated open group remains open");
-        assert!(!state.expanded_groups.contains("gradients/Other"), "an unrelated closed group remains closed");
-        assert!(!state.toggled.contains("gradients/Child/Folder%2FName"), "the destination folder is expanded too");
+        assert!(state.layout.expanded_groups.contains("gradients/Parent"));
+        assert!(state.layout.expanded_groups.contains("gradients/Child"));
+        assert!(state.layout.expanded_groups.contains("gradients/Sibling"), "an unrelated open group remains open");
+        assert!(!state.layout.expanded_groups.contains("gradients/Other"), "an unrelated closed group remains closed");
+        assert!(!state.layout.toggled.contains("gradients/Child/Folder%2FName"), "the destination folder is expanded too");
     }
 
     #[test]
     fn creating_a_root_gradient_inserts_its_hierarchy_token_after_the_selected_card() {
         let mut state = crate::pickers::state::PresetUi::default();
-        state.set_hierarchy_order(
+        state.layout.set_hierarchy_order(
             "gradients",
             "",
             vec![
@@ -561,7 +562,7 @@ mod tests {
         super::insert_root_gradient_after(&mut state, Some(&anchor), &["Root A".into(), "Root B".into()], "Created");
 
         assert_eq!(
-            state.hierarchy_order["gradients"][""],
+            state.layout.hierarchy_order["gradients"][""],
             [
                 HierarchyOrderEntry::RootItem { group: ROOT_ITEMS_GROUP.into(), key: "Root A".into() },
                 HierarchyOrderEntry::Group("Basics".into()),
@@ -574,13 +575,13 @@ mod tests {
     #[test]
     fn creating_a_root_gradient_repairs_missing_root_tokens_before_inserting_after_the_anchor() {
         let mut state = crate::pickers::state::PresetUi::default();
-        state.set_hierarchy_order("gradients", "", vec![HierarchyOrderEntry::Group("Basics".into())]);
+        state.layout.set_hierarchy_order("gradients", "", vec![HierarchyOrderEntry::Group("Basics".into())]);
         let anchor = crate::pickers::browser::selection::SelectionTarget::Item { group: ROOT_ITEMS_GROUP.into(), path: Vec::new(), key: "Root B".into() };
 
         super::insert_root_gradient_after(&mut state, Some(&anchor), &["Root A".into(), "Root B".into()], "Created");
 
         assert_eq!(
-            state.hierarchy_order["gradients"][""],
+            state.layout.hierarchy_order["gradients"][""],
             [
                 HierarchyOrderEntry::RootItem { group: ROOT_ITEMS_GROUP.into(), key: "Root A".into() },
                 HierarchyOrderEntry::RootItem { group: ROOT_ITEMS_GROUP.into(), key: "Root B".into() },
@@ -637,7 +638,7 @@ mod tests {
         assert_eq!(library.len(), 1);
         assert_eq!(library[0].name, ROOT_ITEMS_GROUP);
         assert_eq!(library[0].items.len(), 1);
-        let root = &h.state().ui.presets_ui.hierarchy_order["gradients"][""];
+        let root = &h.state().ui.presets_ui.layout.hierarchy_order["gradients"][""];
         assert_eq!(root, &[HierarchyOrderEntry::RootItem { group: ROOT_ITEMS_GROUP.into(), key: library[0].items[0].name.clone() }]);
         assert!(last_group_headers(&h.ctx, "gradients").is_empty(), "the domain backing group must not render as a folder");
         let card = h.get_by_label("Custom").rect();
@@ -717,7 +718,7 @@ mod tests {
             app.session.presets.gradients.iter().find(|group| group.name == "Basics").unwrap().items.iter().map(|item| item.name.as_str()).collect();
         assert_eq!(names, ["First", "Custom", "Second", "Third"]);
         assert_eq!(
-            state.hierarchy_order["gradients"]["Basics"],
+            state.layout.hierarchy_order["gradients"]["Basics"],
             [
                 HierarchyOrderEntry::Item("First".into()),
                 HierarchyOrderEntry::Item("Custom".into()),
@@ -738,7 +739,7 @@ mod tests {
         }
         app.run("gradient.presets.edit", serde_json::json!({"action":"newGroup", "name":"Basics"})).unwrap();
         let mut state = crate::pickers::state::PresetUi::default();
-        state.set_hierarchy_order("gradients", "", vec![HierarchyOrderEntry::Group("Basics".into())]);
+        state.layout.set_hierarchy_order("gradients", "", vec![HierarchyOrderEntry::Group("Basics".into())]);
         state.set_selected_item("gradients", ROOT_ITEMS_GROUP, &[], "First");
 
         super::new_gradient(&mut app, &mut state);
@@ -747,7 +748,7 @@ mod tests {
             app.session.presets.gradients.iter().find(|group| group.name == ROOT_ITEMS_GROUP).unwrap().items.iter().map(|item| item.name.as_str()).collect();
         assert_eq!(names, ["First", "Custom", "Second", "Third"]);
         assert_eq!(
-            state.hierarchy_order["gradients"][""],
+            state.layout.hierarchy_order["gradients"][""],
             [
                 HierarchyOrderEntry::RootItem { group: ROOT_ITEMS_GROUP.into(), key: "First".into() },
                 HierarchyOrderEntry::RootItem { group: ROOT_ITEMS_GROUP.into(), key: "Custom".into() },
@@ -789,7 +790,7 @@ mod tests {
         assert_eq!(state.selected_group.get("gradients").map(String::as_str), Some("Basics"));
         assert!(state.selected_group_path.get("gradients").is_some_and(Vec::is_empty));
         assert_eq!(
-            state.hierarchy_order["gradients"]["Basics"],
+            state.layout.hierarchy_order["gradients"]["Basics"],
             [HierarchyOrderEntry::Item("First".into()), HierarchyOrderEntry::Item("Second".into()), HierarchyOrderEntry::Item("Named".into()),]
         );
         assert!(state.browser_selection.get("gradients").is_none_or(|selected| selected.is_empty()));
@@ -871,7 +872,7 @@ mod tests {
         let mut app = PhotocraftApp::new(session, crate::Services::default());
         app.ui.presets_ui.selected_group.insert("gradients".into(), "Destination".into());
         // Open the destination before the UI click below so the test can collapse it explicitly.
-        app.ui.presets_ui.expanded_groups.insert("gradients/Destination".into());
+        app.ui.presets_ui.layout.expanded_groups.insert("gradients/Destination".into());
         let mut h = Harness::builder().with_size(vec2(420.0, 900.0)).build_ui_state(
             |ui, app: &mut PhotocraftApp| {
                 if ui.ctx().fonts(|fonts| fonts.definitions().families.contains_key(&egui::FontFamily::Name("semibold".into()))) {
@@ -1070,7 +1071,7 @@ mod tests {
                 "drop_position={drop_position}: expected {source_key:?} in root owner, library={:?}",
                 h.state().session.presets.gradients
             );
-            let root_order = &h.state().ui.presets_ui.hierarchy_order["gradients"][""];
+            let root_order = &h.state().ui.presets_ui.layout.hierarchy_order["gradients"][""];
             let moved = HierarchyOrderEntry::RootItem { group: ROOT_ITEMS_GROUP.into(), key: source_key.clone() };
             let moved_index = root_order.iter().position(|entry| entry == &moved).expect("the mixed root sequence retains the moved card");
             match drop_position {
@@ -1153,7 +1154,7 @@ mod tests {
             .find(|group| group.name == ROOT_ITEMS_GROUP)
             .expect("dropping at the root end creates the durable owner group");
         assert!(root_owner.items.iter().any(|item| item.name == last_key));
-        let root_order = &h.state().ui.presets_ui.hierarchy_order["gradients"][""];
+        let root_order = &h.state().ui.presets_ui.layout.hierarchy_order["gradients"][""];
         assert_eq!(root_order.last(), Some(&HierarchyOrderEntry::RootItem { group: ROOT_ITEMS_GROUP.into(), key: last_key }));
     }
 
@@ -1194,10 +1195,10 @@ mod tests {
         h.run_steps(3);
 
         let state = &h.state().ui.presets_ui;
-        assert_eq!(state.parent_of("gradients", moving_group), Some(target_group.as_str()));
-        assert_eq!(state.hierarchy_order["gradients"][target_group].first(), Some(&HierarchyOrderEntry::Group(moving_group.clone())));
-        assert_eq!(state.hierarchy_order["gradients"][target_group].get(1), Some(&HierarchyOrderEntry::Item(target_item)));
+        assert_eq!(state.layout.parent_of("gradients", moving_group), Some(target_group.as_str()));
+        assert_eq!(state.layout.hierarchy_order["gradients"][target_group].first(), Some(&HierarchyOrderEntry::Group(moving_group.clone())));
+        assert_eq!(state.layout.hierarchy_order["gradients"][target_group].get(1), Some(&HierarchyOrderEntry::Item(target_item)));
         let names: Vec<String> = headers.iter().map(|(name, _)| name.clone()).collect();
-        assert_eq!(state.display_order("gradients", &names).len(), names.len());
+        assert_eq!(state.layout.display_order("gradients", &names).len(), names.len());
     }
 }

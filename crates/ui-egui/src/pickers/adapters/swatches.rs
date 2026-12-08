@@ -431,8 +431,8 @@ mod tests {
         let seeded_id = egui::Id::new("swatches-test-groups-seeded");
         let seeded = ui.ctx().data(|data| data.get_temp::<bool>(seeded_id).unwrap_or(false));
         if !seeded {
-            if app.ui.presets_ui.expanded_groups.is_empty() {
-                app.ui.presets_ui.expanded_groups.extend(
+            if app.ui.presets_ui.layout.expanded_groups.is_empty() {
+                app.ui.presets_ui.layout.expanded_groups.extend(
                     app.session.presets.swatches.iter().map(|group| format!("{PANEL}/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name))),
                 );
             }
@@ -698,10 +698,10 @@ mod tests {
         let last_card_rect = h.get_by_label(&last_card).rect();
         // Dropping in the explicit root-end area still reorders groups without targeting a group.
         drag(&mut h, first_r.center(), egui::pos2(first_r.center().x, last_card_rect.bottom() + 8.0));
-        let order = h.state().ui.presets_ui.display_order(PANEL, &names);
+        let order = h.state().ui.presets_ui.layout.display_order(PANEL, &names);
         assert_eq!(order.len(), names.len());
         assert_eq!(names.get(*order.last().unwrap()).map(String::as_str), Some(first.as_str()), "the dragged group moved to the end: {order:?}");
-        assert_eq!(h.state().ui.presets_ui.hierarchy_order[PANEL][""].last(), Some(&crate::pickers::state::HierarchyOrderEntry::Group(first.clone())));
+        assert_eq!(h.state().ui.presets_ui.layout.hierarchy_order[PANEL][""].last(), Some(&crate::pickers::state::HierarchyOrderEntry::Group(first.clone())));
         assert!(serde_json::to_value(&h.state().ui.presets_ui).unwrap().get("groupOrder").is_none());
     }
 
@@ -718,9 +718,9 @@ mod tests {
         // The header body is the drop-onto target; its top and bottom edge bands are sibling boundaries.
         drag(&mut h, moving_rect.center(), target_rect.center());
 
-        assert_eq!(h.state().ui.presets_ui.parent_of(PANEL, moving_group), Some(target_group.as_str()));
+        assert_eq!(h.state().ui.presets_ui.layout.parent_of(PANEL, moving_group), Some(target_group.as_str()));
         assert_eq!(
-            h.state().ui.presets_ui.hierarchy_order[PANEL][target_group].first(),
+            h.state().ui.presets_ui.layout.hierarchy_order[PANEL][target_group].first(),
             Some(&crate::pickers::state::HierarchyOrderEntry::Group(moving_group.clone()))
         );
     }
@@ -761,18 +761,18 @@ mod tests {
         let (moving_group, moving_rect) = headers.last().unwrap();
         let target_item =
             h.state().session.presets.swatches.iter().find(|group| &group.name == target_group).and_then(|group| group.items.first()).unwrap().name.clone();
-        let root_order_before = h.state().ui.presets_ui.display_order(PANEL, &headers.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>());
+        let root_order_before = h.state().ui.presets_ui.layout.display_order(PANEL, &headers.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>());
 
         // Aim at the left half of the first swatch so the group is inserted before that card.
         let target = first_cell(&h) - vec2(5.0, 0.0);
         drag(&mut h, moving_rect.center(), target);
 
         let state = &h.state().ui.presets_ui;
-        assert_eq!(state.parent_of(PANEL, moving_group), Some(target_group.as_str()));
-        assert_eq!(state.hierarchy_order[PANEL][target_group].first(), Some(&crate::pickers::state::HierarchyOrderEntry::Group(moving_group.clone())));
-        assert_eq!(state.hierarchy_order[PANEL][target_group].get(1), Some(&crate::pickers::state::HierarchyOrderEntry::Item(target_item)));
+        assert_eq!(state.layout.parent_of(PANEL, moving_group), Some(target_group.as_str()));
+        assert_eq!(state.layout.hierarchy_order[PANEL][target_group].first(), Some(&crate::pickers::state::HierarchyOrderEntry::Group(moving_group.clone())));
+        assert_eq!(state.layout.hierarchy_order[PANEL][target_group].get(1), Some(&crate::pickers::state::HierarchyOrderEntry::Item(target_item)));
         let names: Vec<String> = headers.iter().map(|(name, _)| name.clone()).collect();
-        assert_eq!(state.display_order(PANEL, &names), root_order_before, "a card-level drop must not also reorder root groups");
+        assert_eq!(state.layout.display_order(PANEL, &names), root_order_before, "a card-level drop must not also reorder root groups");
     }
 
     #[test]
@@ -790,7 +790,7 @@ mod tests {
 
         assert_eq!(h.state().session.presets.swatches[0].items[0].name, second);
         assert_eq!(
-            h.state().ui.presets_ui.hierarchy_order[PANEL][&group_name][0..2],
+            h.state().ui.presets_ui.layout.hierarchy_order[PANEL][&group_name][0..2],
             [crate::pickers::state::HierarchyOrderEntry::Item(second), crate::pickers::state::HierarchyOrderEntry::Item(first),]
         );
     }

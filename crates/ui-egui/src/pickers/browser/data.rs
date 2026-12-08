@@ -9,6 +9,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 use serde_json::Value;
 
+use super::path_identity_model::MAX_GROUP_DEPTH;
+
+/// Escape one path component in persisted picker expansion keys. `%` is escaped first so the
+/// encoding is reversible; `/` can then safely remain the component separator.
+pub(crate) fn escape_hierarchy_key_part(part: &str) -> String {
+    part.replace('%', "%25").replace('/', "%2F")
+}
+
 /// A direct child in one ordered picker-layout sequence. Groups and cards are peers at every
 /// parent; the variant identifies which stable key the entry refers to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +190,153 @@ impl PickerBrowserData {
         self.hierarchy_order.retain(|_, orders| !orders.is_empty());
     }
 
+    /// Display order of the root groups for `panel`, as library indices. Legacy `groupOrder` is
+    /// normalized into the canonical root sequence during deserialization.
+    pub(crate) fn display_order(&self, panel: &str, names: &[String]) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::with_capacity(names.len());
+        // Build this once: saved order and library names can both contain thousands of entries.
+        // Repeated `position`/`contains` scans made this path quadratic.
+        let mut indices: BTreeMap<&str, usize> = BTreeMap::new();
+        for (i, name) in names.iter().enumerate() {
+            indices.entry(name.as_str()).or_insert(i);
+        }
+        let mut included = vec![false; names.len()];
+        // Root groups use the same canonical hierarchy sequence as nested group/card siblings.
+        for entry in self.hierarchy_order.get(panel).and_then(|parents| parents.get("")).into_iter().flatten() {
+            let HierarchyOrderEntry::Group(name) = entry else { continue };
+            if let Some(&i) = indices.get(name.as_str())
+                && !included[i]
+            {
+                included[i] = true;
+                out.push(i);
+            }
+        }
+        for (i, is_included) in included.iter().enumerate() {
+            if !is_included {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// Resolve one parent's canonical sibling sequence against the current model, discarding
+    /// stale/duplicate keys and appending newly-created entries.
+    pub(crate) fn ordered_hierarchy_entries(&self, panel: &str, parent: &str, item_keys: &[String], child_groups: &[String]) -> Vec<HierarchyOrderEntry> {
+        let mut fallback = Vec::with_capacity(item_keys.len() + child_groups.len());
+        fallback.extend(item_keys.iter().cloned().map(HierarchyOrderEntry::Item));
+        fallback.extend(child_groups.iter().cloned().map(HierarchyOrderEntry::Group));
+        let Some(saved) = self.hierarchy_order.get(panel).and_then(|parents| parents.get(parent)) else { return fallback };
+        let valid_items: BTreeSet<String> = item_keys.iter().cloned().collect();
+        let valid_groups: BTreeSet<String> = child_groups.iter().cloned().collect();
+        let mut seen_items = BTreeSet::new();
+        let mut seen_root_items = BTreeSet::new();
+        let mut seen_groups = BTreeSet::new();
+        let mut out = Vec::with_capacity(fallback.len());
+        for entry in saved {
+            let valid = match entry {
+                HierarchyOrderEntry::Item(key) => valid_items.contains(key) && seen_items.insert(key.clone()),
+                HierarchyOrderEntry::RootItem { group, key } if parent.is_empty() => seen_root_items.insert((group.clone(), key.clone())),
+                HierarchyOrderEntry::RootItem { .. } => false,
+                HierarchyOrderEntry::Group(key) => valid_groups.contains(key) && seen_groups.insert(key.clone()),
+            };
+            if valid {
+                out.push(entry.clone());
+            }
+        }
+        for entry in fallback {
+            let missing = match &entry {
+                HierarchyOrderEntry::Item(key) => seen_items.insert(key.clone()),
+                HierarchyOrderEntry::RootItem { .. } => false,
+                HierarchyOrderEntry::Group(key) => seen_groups.insert(key.clone()),
+            };
+            if missing {
+                out.push(entry);
+            }
+        }
+        out
+    }
+
+    /// Return a group's descendants followed by the group itself, so domain deletion can remove
+    /// child groups before their parent. Parentage is derived from the canonical sibling sequences.
+    pub(crate) fn group_deletion_order(&self, panel: &str, root: &str) -> Vec<String> {
+        fn visit(group: &str, parents: &BTreeMap<String, String>, seen: &mut BTreeSet<String>, out: &mut Vec<String>) {
+            if !seen.insert(group.to_owned()) {
+                return;
+            }
+            let children: Vec<String> = parents.iter().filter(|(_, parent)| *parent == group).map(|(child, _)| child.clone()).collect();
+            for child in children {
+                visit(&child, parents, seen, out);
+            }
+            out.push(group.to_owned());
+        }
+
+        let mut order = Vec::new();
+        visit(root, &self.group_parents(panel), &mut BTreeSet::new(), &mut order);
+        order
+    }
+
+    /// Depth-first display order. Sibling order follows the saved panel order; malformed cycles
+    /// and stale parent references safely fall back to root-level entries.
+    pub(crate) fn nested_display_order(&self, panel: &str, names: &[String]) -> Vec<(usize, usize)> {
+        let ordered = self.display_order(panel, names);
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        let valid_names: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+        let parents = self.group_parents(panel);
+        // Bucket children by parent in display order. The old recursive implementation scanned
+        // the complete ordered list for every visited group, quadratic for a deep/large hierarchy.
+        let mut children: BTreeMap<Option<&str>, Vec<usize>> = BTreeMap::new();
+        for &i in &ordered {
+            let Some(name) = names.get(i) else { continue };
+            let parent = parents.get(name).map(String::as_str).filter(|p| valid_names.contains(p));
+            children.entry(parent).or_default().push(i);
+        }
+        // The unified sibling sequence is authoritative at every depth; library order is only a
+        // fallback for groups without saved membership/order.
+        if let Some(panel_orders) = self.hierarchy_order.get(panel) {
+            for (parent, siblings) in &mut children {
+                let Some(entries) = panel_orders.get(parent.unwrap_or("")) else { continue };
+                let mut positions = BTreeMap::new();
+                for (position, entry) in entries.iter().enumerate() {
+                    if let HierarchyOrderEntry::Group(name) = entry {
+                        positions.entry(name.as_str()).or_insert(position);
+                    }
+                }
+                siblings.sort_by_key(|index| names.get(*index).and_then(|name| positions.get(name.as_str()).copied()).unwrap_or(usize::MAX));
+            }
+        }
+        fn visit(
+            parent: Option<&str>,
+            depth: usize,
+            names: &[String],
+            children: &BTreeMap<Option<&str>, Vec<usize>>,
+            seen: &mut BTreeSet<String>,
+            out: &mut Vec<(usize, usize)>,
+        ) {
+            let Some(siblings) = children.get(&parent) else { return };
+            for &i in siblings {
+                let Some(name) = names.get(i) else { continue };
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                out.push((i, depth));
+                if depth < MAX_GROUP_DEPTH {
+                    visit(Some(name), depth + 1, names, children, seen, out);
+                }
+            }
+        }
+        visit(None, 0, names, &children, &mut seen, &mut out);
+        // Any malformed cycle is detached for display rather than disappearing.
+        for &i in &ordered {
+            if let Some(name) = names.get(i)
+                && !seen.contains(name)
+            {
+                out.push((i, 0));
+            }
+        }
+        out
+    }
+
     /// Flatten nested group membership for legacy group-only panels while retaining card entries
     /// in their original parent sequences. Descendants are appended to the root in depth-first
     /// sibling order, matching the visible hierarchy order before flattening.
@@ -279,6 +434,496 @@ impl PickerBrowserData {
         if remove_panel {
             self.hierarchy_order.remove(panel);
         }
+    }
+    /// Rename an item key in every saved panel sequence, including lifted root-item identities.
+    pub(crate) fn rename_item_key(&mut self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        for sequences in self.hierarchy_order.values_mut() {
+            for entries in sequences.values_mut() {
+                for entry in entries {
+                    match entry {
+                        HierarchyOrderEntry::Item(key) if key == from => *key = to.to_owned(),
+                        HierarchyOrderEntry::RootItem { key, .. } if key == from => *key = to.to_owned(),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Remove an item key from every saved panel sequence.
+    pub(crate) fn delete_item_key(&mut self, key: &str) {
+        for sequences in self.hierarchy_order.values_mut() {
+            for entries in sequences.values_mut() {
+                entries.retain(|entry| match entry {
+                    HierarchyOrderEntry::Item(item) => item != key,
+                    HierarchyOrderEntry::RootItem { key: item, .. } => item != key,
+                    HierarchyOrderEntry::Group(_) => true,
+                });
+            }
+        }
+    }
+
+    /// Persist a complete canonical sibling sequence.
+    pub(crate) fn set_hierarchy_order(&mut self, panel: &str, parent: &str, entries: Vec<HierarchyOrderEntry>) {
+        let entries =
+            if parent.is_empty() { entries } else { entries.into_iter().filter(|entry| !matches!(entry, HierarchyOrderEntry::RootItem { .. })).collect() };
+        self.hierarchy_order.entry(panel.to_string()).or_default().insert(parent.to_string(), entries);
+    }
+
+    /// Remove a child token from a parent's sibling sequence after it changes parent.
+    #[cfg(test)]
+    pub(crate) fn remove_hierarchy_entry(&mut self, panel: &str, parent: &str, entry: &HierarchyOrderEntry) {
+        if let Some(entries) = self.hierarchy_order.get_mut(panel).and_then(|parents| parents.get_mut(parent)) {
+            entries.retain(|candidate| candidate != entry);
+            if entries.is_empty()
+                && let Some(parents) = self.hierarchy_order.get_mut(panel)
+            {
+                parents.remove(parent);
+                if parents.is_empty() {
+                    self.hierarchy_order.remove(panel);
+                }
+            }
+        }
+    }
+
+    /// Move one peer before another peer in the same parent, or append it when `before` is None.
+    #[cfg(test)]
+    pub(crate) fn move_hierarchy_entry(
+        &mut self,
+        panel: &str,
+        parent: &str,
+        mut entries: Vec<HierarchyOrderEntry>,
+        moving: HierarchyOrderEntry,
+        before: Option<&HierarchyOrderEntry>,
+    ) {
+        if !parent.is_empty() && matches!(&moving, HierarchyOrderEntry::RootItem { .. }) {
+            return;
+        }
+        if before == Some(&moving) {
+            return;
+        }
+        entries.retain(|entry| entry != &moving);
+        let at = before.and_then(|before| entries.iter().position(|entry| entry == before)).unwrap_or(entries.len());
+        entries.insert(at, moving);
+        self.set_hierarchy_order(panel, parent, entries);
+    }
+
+    /// Keep legacy unqualified Item identities attached to their sibling position after a rename.
+    /// RootItem identities require the source-group-aware helper below.
+    #[cfg(test)]
+    pub(crate) fn rename_hierarchy_item(&mut self, panel: &str, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        if let Some(orders) = self.hierarchy_order.get_mut(panel) {
+            for entries in orders.values_mut() {
+                for entry in entries {
+                    if let HierarchyOrderEntry::Item(key) = entry
+                        && key == from
+                    {
+                        *key = to.to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rename one item identity without touching same-key cards in sibling domain groups.
+    #[cfg(test)]
+    pub(crate) fn rename_hierarchy_item_in_group(&mut self, panel: &str, group: &str, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        let parents = self.group_parents(panel);
+        let belongs_to_group = |parent: &str| {
+            if parent.is_empty() {
+                return false;
+            }
+            let mut current = parent;
+            let mut seen = BTreeSet::new();
+            loop {
+                if current == group {
+                    return true;
+                }
+                if !seen.insert(current.to_string()) {
+                    return false;
+                }
+                let Some(next) = parents.get(current) else { return false };
+                current = next;
+            }
+        };
+        if let Some(orders) = self.hierarchy_order.get_mut(panel) {
+            for (parent, entries) in orders.iter_mut() {
+                if belongs_to_group(parent) {
+                    for entry in entries.iter_mut() {
+                        if let HierarchyOrderEntry::Item(key) = entry
+                            && key == from
+                        {
+                            *key = to.to_string();
+                        }
+                    }
+                }
+                if parent.is_empty() {
+                    for entry in entries.iter_mut() {
+                        if let HierarchyOrderEntry::RootItem { group: owner, key } = entry
+                            && owner == group
+                            && key == from
+                        {
+                            *key = to.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rename exactly one item occurrence. Nested item tokens live in the immediate parent
+    /// sequence, so compare that parent's complete ancestry with the supplied folder path.
+    pub(crate) fn rename_hierarchy_item_at_path(&mut self, panel: &str, group: &str, group_path: &[String], from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        let parents = self.group_parents(panel);
+        let parent_matches = |parent: &str| {
+            if group_path.is_empty() {
+                return parent == group;
+            }
+            let mut path = Vec::new();
+            let mut current = parent;
+            let mut seen = BTreeSet::new();
+            while current != group {
+                if !seen.insert(current.to_string()) {
+                    return false;
+                }
+                path.push(current.to_string());
+                let Some(next) = parents.get(current) else {
+                    return false;
+                };
+                current = next;
+            }
+            path.reverse();
+            path.as_slice() == group_path
+        };
+        if let Some(orders) = self.hierarchy_order.get_mut(panel) {
+            for (parent, entries) in orders.iter_mut() {
+                if parent_matches(parent) {
+                    for entry in entries.iter_mut() {
+                        if let HierarchyOrderEntry::Item(key) = entry
+                            && key == from
+                        {
+                            *key = to.to_string();
+                        }
+                    }
+                }
+                if group_path.is_empty() && parent.is_empty() {
+                    for entry in entries.iter_mut() {
+                        if let HierarchyOrderEntry::RootItem { group: owner, key } = entry
+                            && owner == group
+                            && key == from
+                        {
+                            *key = to.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Remove a legacy unqualified Item from sibling sequences in the panel. RootItem identities
+    /// require the source-group-aware helper below.
+    #[cfg(test)]
+    pub(crate) fn delete_hierarchy_item(&mut self, panel: &str, key: &str) {
+        if let Some(orders) = self.hierarchy_order.get_mut(panel) {
+            for entries in orders.values_mut() {
+                entries.retain(|entry| match entry {
+                    HierarchyOrderEntry::Item(item) => item != key,
+                    // Lifted root cards are qualified by their source group. Only the scoped
+                    // mutation below may rename/delete those identities.
+                    HierarchyOrderEntry::RootItem { .. } => true,
+                    HierarchyOrderEntry::Group(_) => true,
+                });
+            }
+            orders.retain(|_, entries| !entries.is_empty());
+            if orders.is_empty() {
+                self.hierarchy_order.remove(panel);
+            }
+        }
+    }
+
+    /// Delete one item identity without removing same-key cards from other domain groups.
+    pub(crate) fn delete_hierarchy_item_in_group(&mut self, panel: &str, group: &str, key: &str) {
+        let parents = self.group_parents(panel);
+        let belongs_to_group = |parent: &str| {
+            if parent.is_empty() {
+                return false;
+            }
+            let mut current = parent;
+            let mut seen = BTreeSet::new();
+            loop {
+                if current == group {
+                    return true;
+                }
+                if !seen.insert(current.to_string()) {
+                    return false;
+                }
+                let Some(next) = parents.get(current) else { return false };
+                current = next;
+            }
+        };
+        if let Some(orders) = self.hierarchy_order.get_mut(panel) {
+            for (parent, entries) in orders.iter_mut() {
+                if belongs_to_group(parent) {
+                    entries.retain(|entry| !matches!(entry, HierarchyOrderEntry::Item(item) if item == key));
+                }
+                if parent.is_empty() {
+                    entries.retain(|entry| !matches!(entry, HierarchyOrderEntry::RootItem { group: owner, key: item } if owner == group && item == key));
+                }
+            }
+            orders.retain(|_, entries| !entries.is_empty());
+            if orders.is_empty() {
+                self.hierarchy_order.remove(panel);
+            }
+        }
+    }
+
+    /// Delete exactly one item occurrence, leaving same-key items in other folder paths intact.
+    pub(crate) fn delete_hierarchy_item_at_path(&mut self, panel: &str, group: &str, group_path: &[String], key: &str) {
+        let parents = self.group_parents(panel);
+        let parent_matches = |parent: &str| {
+            if group_path.is_empty() {
+                return parent == group;
+            }
+            let mut path = Vec::new();
+            let mut current = parent;
+            let mut seen = BTreeSet::new();
+            while current != group {
+                if !seen.insert(current.to_string()) {
+                    return false;
+                }
+                path.push(current.to_string());
+                let Some(next) = parents.get(current) else {
+                    return false;
+                };
+                current = next;
+            }
+            path.reverse();
+            path.as_slice() == group_path
+        };
+        if let Some(orders) = self.hierarchy_order.get_mut(panel) {
+            for (parent, entries) in orders.iter_mut() {
+                if parent_matches(parent) {
+                    entries.retain(|entry| !matches!(entry, HierarchyOrderEntry::Item(item) if item == key));
+                }
+                if group_path.is_empty() && parent.is_empty() {
+                    entries.retain(|entry| !matches!(entry, HierarchyOrderEntry::RootItem { group: owner, key: item } if owner == group && item == key));
+                }
+            }
+            orders.retain(|_, entries| !entries.is_empty());
+            if orders.is_empty() {
+                self.hierarchy_order.remove(panel);
+            }
+        }
+    }
+
+    /// Move a root group before `before` (`None` = last) in the canonical root sibling sequence.
+    #[cfg(test)]
+    pub(crate) fn move_group(&mut self, panel: &str, names: &[String], from: &str, before: Option<&str>) {
+        if before == Some(from) {
+            return;
+        }
+        let valid_names: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+        let parents = self.group_parents(panel);
+        let root_names: Vec<String> =
+            names.iter().filter(|name| parents.get(*name).is_none_or(|parent| !valid_names.contains(parent.as_str()))).cloned().collect();
+        for name in &root_names {
+            if let Some(parent) = parents.get(name).filter(|parent| !valid_names.contains(parent.as_str())) {
+                self.remove_hierarchy_entry(panel, parent, &HierarchyOrderEntry::Group(name.clone()));
+            }
+        }
+        let mut entries = self.hierarchy_order.get(panel).and_then(|orders| orders.get("")).cloned().unwrap_or_default();
+        entries.retain(|entry| match entry {
+            HierarchyOrderEntry::Group(name) => root_names.iter().any(|root| root == name),
+            HierarchyOrderEntry::Item(_) | HierarchyOrderEntry::RootItem { .. } => true,
+        });
+        for name in self.display_order(panel, &root_names).into_iter().filter_map(|index| root_names.get(index)) {
+            let entry = HierarchyOrderEntry::Group(name.clone());
+            if !entries.contains(&entry) {
+                entries.push(entry);
+            }
+        }
+        let moving = HierarchyOrderEntry::Group(from.to_string());
+        if !entries.contains(&moving) {
+            return;
+        }
+        entries.retain(|entry| entry != &moving);
+        let at = before.and_then(|name| entries.iter().position(|entry| entry == &HierarchyOrderEntry::Group(name.to_string()))).unwrap_or(entries.len());
+        entries.insert(at, moving);
+        let has_root_items = entries.iter().any(|entry| matches!(entry, HierarchyOrderEntry::Item(_) | HierarchyOrderEntry::RootItem { .. }));
+        let group_order: Vec<&str> =
+            entries.iter().filter_map(|entry| if let HierarchyOrderEntry::Group(name) = entry { Some(name.as_str()) } else { None }).collect();
+        if !has_root_items && group_order.iter().copied().eq(root_names.iter().map(String::as_str)) {
+            if let Some(orders) = self.hierarchy_order.get_mut(panel) {
+                orders.remove("");
+                if orders.is_empty() {
+                    self.hierarchy_order.remove(panel);
+                }
+            }
+        } else {
+            self.set_hierarchy_order(panel, "", entries);
+        }
+    }
+
+    /// Make `child` a child of `parent`, or a root group when `parent` is `None`. Reject cycles and
+    /// stale names; expansion keys intentionally remain unchanged across the move.
+    #[cfg(test)]
+    pub(crate) fn nest_group(&mut self, panel: &str, names: &[String], child: &str, parent: Option<&str>) {
+        if !names.iter().any(|n| n == child) || parent.is_some_and(|p| !names.iter().any(|n| n == p) || p == child) {
+            return;
+        }
+        let parents = self.group_parents(panel);
+        let mut ancestor = parent;
+        let mut seen_ancestors = BTreeSet::new();
+        while let Some(name) = ancestor {
+            if name == child {
+                return;
+            }
+            if !seen_ancestors.insert(name.to_string()) {
+                return;
+            }
+            ancestor = parents.get(name).map(String::as_str);
+        }
+        let old_parent = parents.get(child).map(String::as_str).unwrap_or("").to_string();
+        let new_parent = parent.unwrap_or("");
+        if old_parent == new_parent {
+            return;
+        }
+        let moving = HierarchyOrderEntry::Group(child.to_string());
+        self.remove_hierarchy_entry(panel, &old_parent, &moving);
+        let mut destination = self.hierarchy_order.get(panel).and_then(|orders| orders.get(new_parent)).cloned().unwrap_or_default();
+        if !destination.contains(&moving) {
+            destination.push(moving);
+        }
+        self.set_hierarchy_order(panel, new_parent, destination);
+    }
+
+    /// Keep view-only hierarchy and expansion state attached to a group when its asset-library
+    /// name changes. The caller invokes this only after the asset rename command succeeds.
+    pub(crate) fn rename_group(&mut self, panel: &str, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        if let Some(orders) = self.hierarchy_order.get_mut(panel) {
+            if let Some(entries) = orders.remove(from) {
+                orders.insert(to.to_string(), entries);
+            }
+            for entries in orders.values_mut() {
+                for entry in entries {
+                    if let HierarchyOrderEntry::Group(name) = entry
+                        && name == from
+                    {
+                        *name = to.to_string();
+                    }
+                    if let HierarchyOrderEntry::RootItem { group, .. } = entry
+                        && group == from
+                    {
+                        *group = to.to_string();
+                    }
+                }
+            }
+        }
+        let old_prefix = format!("{panel}/{}", escape_hierarchy_key_part(from));
+        let new_prefix = format!("{panel}/{}", escape_hierarchy_key_part(to));
+        let renamed: Vec<String> = self
+            .toggled
+            .iter()
+            .filter_map(|key| key.strip_prefix(&old_prefix).filter(|tail| tail.is_empty() || tail.starts_with('/')).map(|tail| format!("{new_prefix}{tail}")))
+            .collect();
+        self.toggled.retain(|key| !key.strip_prefix(&old_prefix).is_some_and(|tail| tail.is_empty() || tail.starts_with('/')));
+        self.toggled.extend(renamed);
+        let renamed_expanded: Vec<String> = self
+            .expanded_groups
+            .iter()
+            .filter_map(|key| key.strip_prefix(&old_prefix).filter(|tail| tail.is_empty() || tail.starts_with('/')).map(|tail| format!("{new_prefix}{tail}")))
+            .collect();
+        self.expanded_groups.retain(|key| !key.strip_prefix(&old_prefix).is_some_and(|tail| tail.is_empty() || tail.starts_with('/')));
+        self.expanded_groups.extend(renamed_expanded);
+    }
+
+    /// Remove a group and its complete nested group subtree from ordering and expansion state.
+    pub(crate) fn delete_group(&mut self, panel: &str, name: &str) {
+        let removed_groups: BTreeSet<String> = self.group_deletion_order(panel, name).into_iter().collect();
+        if let Some(orders) = self.hierarchy_order.get_mut(panel) {
+            orders.retain(|parent, _| parent.is_empty() || !removed_groups.contains(parent));
+            for entries in orders.values_mut() {
+                entries.retain(|entry| match entry {
+                    HierarchyOrderEntry::Group(group) => !removed_groups.contains(group),
+                    HierarchyOrderEntry::RootItem { group, .. } => !removed_groups.contains(group),
+                    HierarchyOrderEntry::Item(_) => true,
+                });
+            }
+            orders.retain(|_, entries| !entries.is_empty());
+            if orders.is_empty() {
+                self.hierarchy_order.remove(panel);
+            }
+        }
+        let prefixes: Vec<String> = removed_groups.iter().map(|group| format!("{panel}/{}", escape_hierarchy_key_part(group))).collect();
+        self.toggled.retain(|key| !prefixes.iter().any(|prefix| key.strip_prefix(prefix).is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))));
+        self.expanded_groups.retain(|key| !prefixes.iter().any(|prefix| key.strip_prefix(prefix).is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))));
+    }
+
+    /// Apply the Brushes panel's header-drop convention to asset groups: the upper third inserts
+    /// before the target at its sibling level; the remainder nests into the target. A root group
+    /// dropped onto a nested header's edge becomes a sibling of that nested group, not a root.
+    #[cfg(test)]
+    pub(crate) fn drop_group_on_header(&mut self, panel: &str, names: &[String], child: &str, target: &str, edge: bool) {
+        if child == target || !names.iter().any(|n| n == child) || !names.iter().any(|n| n == target) {
+            return;
+        }
+        if !edge {
+            self.nest_group(panel, names, child, Some(target));
+            return;
+        }
+        let parents = self.group_parents(panel);
+        let valid_names: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+        let target_parent = parents.get(target).filter(|parent| valid_names.contains(parent.as_str())).cloned();
+        let mut ancestor = target_parent.as_deref();
+        let mut seen_ancestors = BTreeSet::new();
+        while let Some(name) = ancestor {
+            if name == child {
+                return;
+            }
+            if !seen_ancestors.insert(name.to_string()) {
+                return;
+            }
+            ancestor = parents.get(name).map(String::as_str);
+        }
+        let destination_parent = target_parent.clone().unwrap_or_default();
+        self.nest_group(panel, names, child, target_parent.as_deref());
+        let parents = self.group_parents(panel);
+        let siblings: Vec<String> = names
+            .iter()
+            .filter(|name| parents.get(*name).map(String::as_str).filter(|parent| valid_names.contains(parent)).unwrap_or("") == destination_parent)
+            .cloned()
+            .collect();
+        let item_keys: Vec<String> = self
+            .hierarchy_order
+            .get(panel)
+            .and_then(|parents| parents.get(&destination_parent))
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| if let HierarchyOrderEntry::Item(key) = entry { Some(key.clone()) } else { None })
+            .collect();
+        let entries = self.ordered_hierarchy_entries(panel, &destination_parent, &item_keys, &siblings);
+        self.move_hierarchy_entry(
+            panel,
+            &destination_parent,
+            entries,
+            HierarchyOrderEntry::Group(child.to_string()),
+            Some(&HierarchyOrderEntry::Group(target.to_string())),
+        );
     }
 }
 

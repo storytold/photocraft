@@ -135,7 +135,7 @@ fn harness() -> (Harness<'static, PhotocraftApp>, LayerId) {
         .into_iter()
         .map(|group| format!("compact-pattern-picker/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name)))
         .collect::<Vec<_>>();
-    h.state_mut().ui.presets_ui.expanded_groups.extend(pattern_groups);
+    h.state_mut().ui.presets_ui.layout.expanded_groups.extend(pattern_groups);
     h.run_steps(2);
     (h, id)
 }
