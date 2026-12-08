@@ -130,3 +130,23 @@ fn a_plain_drag_from_inside_still_moves_both_lines() {
         assert_eq!(got, expected, "{tool:?}: both lines moved by 30px");
     }
 }
+
+/// A drag of a selected line away and back to its start is a drag, not a click: the marquee
+/// reports it as it reports a click, which deselected; it now moves nothing and keeps the selection.
+#[test]
+fn a_drag_away_and_back_keeps_the_selection() {
+    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
+        let mut app = app(tool);
+        let selected = mask(&app);
+        let before = history(&app);
+        let [x, y] = point(tool, 70.5);
+        let [away_x, away_y] = point(tool, 110.5);
+        tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Move { x: away_x, y: away_y, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Move { x, y, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Up { x, y }, Modifiers::NONE);
+        assert!(app.session.active().unwrap().doc.selection.is_some(), "{tool:?}: still selected");
+        assert_eq!(mask(&app), selected, "{tool:?}: both lines where they were");
+        assert_eq!(history(&app), before, "{tool:?}: no History step");
+    }
+}
