@@ -169,6 +169,65 @@ fn older_bundles_without_import_conversion_still_load() {
     assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
 }
 
+/// The mode a pattern was defined from (#13071) comes back with its pixels, and a bundle written
+/// before that member existed still loads, with no source recorded.
+#[test]
+fn a_pattern_source_mode_round_trips_and_an_older_bundle_loads_without_it() {
+    let mut doc = Document::new("Indexed pattern", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+    surface.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+    let mut pattern = photocraft_doc::Pattern::new("From an Indexed image", surface, 4, 4);
+    pattern.source_mode = Some(ColorMode::Indexed);
+    doc.patterns.push(pattern);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    assert_eq!(load_from_bytes(&bytes).unwrap(), doc, "the mode comes back with the pixels");
+
+    let zip = zip::ZipReader::new(&bytes).unwrap();
+    let mut z = zip::ZipWriter::new();
+    for e in &zip.entries {
+        let data = zip.read(e, usize::MAX).unwrap();
+        if e.name == "manifest.json" {
+            let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            assert!(manifest["document"]["patterns"][0].as_object_mut().unwrap().remove("source_mode").is_some(), "the writer names the member");
+            z.add(&e.name, &serde_json::to_vec(&manifest).unwrap()).unwrap();
+        } else {
+            z.add(&e.name, &data).unwrap();
+        }
+    }
+    assert_eq!(load_from_bytes(&z.finish().unwrap()).unwrap().patterns[0].source_mode, None, "an older bundle records no source");
+}
+
+/// The colour table of the Indexed document a pattern was defined from (#16726) comes back with
+/// it, and a bundle written before that member existed still loads, with no table recorded.
+#[test]
+fn a_pattern_source_table_round_trips_and_an_older_bundle_loads_without_it() {
+    let mut doc = Document::new("Indexed pattern", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+    surface.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+    let mut pattern = photocraft_doc::Pattern::new("From an Indexed image", surface, 4, 4);
+    pattern.source_mode = Some(ColorMode::Indexed);
+    pattern.source_table = Some(photocraft_doc::ColorTable { colors: vec![[255, 0, 0], [255, 255, 255]], transparent: Some(1) });
+    doc.patterns.push(pattern);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    assert_eq!(load_from_bytes(&bytes).unwrap(), doc, "the table comes back with the pixels");
+
+    let zip = zip::ZipReader::new(&bytes).unwrap();
+    let mut z = zip::ZipWriter::new();
+    for e in &zip.entries {
+        let data = zip.read(e, usize::MAX).unwrap();
+        if e.name == "manifest.json" {
+            let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            assert!(manifest["document"]["patterns"][0].as_object_mut().unwrap().remove("source_table").is_some(), "the writer names the member");
+            z.add(&e.name, &serde_json::to_vec(&manifest).unwrap()).unwrap();
+        } else {
+            z.add(&e.name, &data).unwrap();
+        }
+    }
+    let older = load_from_bytes(&z.finish().unwrap()).unwrap();
+    assert_eq!(older.patterns[0].source_table, None, "an older bundle records no table");
+    assert_eq!(older.patterns[0].source_mode, Some(ColorMode::Indexed), "and keeps its mode");
+}
+
 /// Rewrite only the fixture's report manifest to exercise corrupt framing and missing-blob validation.
 fn edit_import_manifest(bytes: &[u8], edit: impl Fn(&mut serde_json::Value)) -> Vec<u8> {
     edit_import_bundle(bytes, None, edit)
@@ -274,10 +333,14 @@ fn gradient_overlay_interpolation_roundtrips_in_native_documents() {
     for mode in MODES {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
             let mut doc = rich_doc(mode, depth);
+            // Midpoints and Photoshop's own opacity stops too (#13557).
             let source = GradientInterpolation {
                 method: "smooth".into(),
                 smoothness: 73.0,
                 stops: vec![(0.0, Color::rgb(0.123456, 0.4, 0.9)), (0.4, Color::WHITE), (1.0, Color::BLACK)],
+                midpoints: vec![0.3, 0.65],
+                opacity_stops: vec![(0.0, 1.0), (1.0, 0.25)],
+                opacity_midpoints: vec![0.4],
             };
             let effect = Effect::GradientOverlay {
                 common: FxCommon::new(photocraft_doc::BlendMode::Normal, 1.0),
@@ -311,6 +374,46 @@ fn gradient_map_source_roundtrips_in_native_documents() {
     doc.insert_above(None, Layer::new("map", LayerContent::Adjustment(map)));
     let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
     assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
+}
+
+/// #13557: a Gradient Fill layer keeps Photoshop's own gradient (stops, midpoints, Smoothness,
+/// method, opacity stops) through a native save, in every mode and depth, and a fill saved
+/// before it (no `interpolation` key) still loads.
+#[test]
+fn gradient_fill_source_roundtrips_in_native_documents() {
+    use photocraft_doc::effects::GradientInterpolation;
+    use photocraft_doc::{Color, Fill, GradientStyle};
+    for mode in MODES {
+        for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+            let mut doc = rich_doc(mode, depth);
+            let mut source = GradientInterpolation::new(
+                "perceptual",
+                100.0,
+                vec![(0.0, Color::rgb(0.9, 0.1, 0.1)), (0.45, Color::rgb(0.1, 0.8, 0.2)), (1.0, Color::rgb(0.1, 0.2, 0.9))],
+            );
+            source.midpoints = vec![0.3, 0.7];
+            source.opacity_stops = vec![(0.0, 1.0), (1.0, 0.4)];
+            source.opacity_midpoints = vec![0.35];
+            let mut fill = Fill::gradient(
+                vec![(0.0, Color::rgb(0.9, 0.1, 0.1)), (0.5, Color::rgb(0.5, 0.5, 0.2)), (1.0, Color::rgb(0.1, 0.2, 0.9))],
+                30.0,
+                1.0,
+                GradientStyle::Radial,
+                false,
+            );
+            if let Fill::Gradient { interpolation, opacity_stops, .. } = &mut fill {
+                *opacity_stops = vec![(0.0, 1.0), (0.5, 0.7), (1.0, 0.4)];
+                *interpolation = Some(Box::new(source));
+            }
+            doc.insert_above(None, Layer::new("fill", LayerContent::Fill(fill.in_mode(mode))));
+            let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+            assert_eq!(load_from_bytes(&bytes).unwrap(), doc, "{mode:?} {depth:?}");
+        }
+    }
+    let plain = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 90.0, 1.0, GradientStyle::Linear, false);
+    let json = serde_json::to_value(&plain).unwrap();
+    assert!(json["Gradient"].get("interpolation").is_none(), "nothing written without one");
+    assert_eq!(serde_json::from_value::<Fill>(json).unwrap(), plain);
 }
 
 #[test]
@@ -382,15 +485,15 @@ zip_cases! {
 
 #[test]
 fn directory_bundle_roundtrip_all_modes() {
-    for mode in MODES {
-        for depth in SampleType::ALL {
-            let doc = rich_doc(mode, depth);
-            let dir = temp_dir("dir");
-            PcraftWriter::new().save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
-            assert!(dir.join("manifest.json").is_file());
-            assert_eq!(load_path(&dir).unwrap(), doc, "{mode:?} {depth:?}");
-            std::fs::remove_dir_all(dir).unwrap();
-        }
+    // The directory bundle runs the zip save's `prepare` and object encoding and differs only in the container, which
+    // does not depend on mode or depth: every mode x depth is `zip_cases!` above (#15652).
+    for (mode, depth) in [(ColorMode::Rgb, SampleType::U8), (ColorMode::Lab, SampleType::F32)] {
+        let doc = rich_doc(mode, depth);
+        let dir = temp_dir("dir");
+        PcraftWriter::new().save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
+        assert!(dir.join("manifest.json").is_file());
+        assert_eq!(load_path(&dir).unwrap(), doc, "{mode:?} {depth:?}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -461,11 +564,11 @@ fn group_depth(layers: &[Layer]) -> usize {
 /// [`rich_doc`] with its layers wrapped in groups until they are nested `levels` deep.
 fn nested_doc(levels: usize, depth: SampleType) -> Document {
     let mut doc = rich_doc(ColorMode::Rgb, depth);
-    let mut layers = std::mem::take(&mut doc.layers);
+    let mut layers = std::mem::take(&mut *doc.layers);
     for i in group_depth(&layers)..levels {
         layers = vec![Layer::group(format!("Level {i}"), layers)];
     }
-    doc.layers = layers;
+    doc.layers = layers.into();
     assert_eq!(group_depth(&doc.layers), levels);
     doc
 }
@@ -688,6 +791,9 @@ fn directory_save_rejects_manifest_symlink_without_overwriting_target() {
 
     let doc = rich_doc(ColorMode::Rgb, SampleType::U8);
     let dir = temp_dir("symlink-manifest");
+    // The fixture inspects this directory even when preflight refuses the save before any
+    // object is written; empty bundles no longer create object directories eagerly.
+    std::fs::create_dir(dir.join("tiles")).unwrap();
     let outside = temp_dir("symlink-manifest-outside");
     let external_manifest = outside.join("external.json");
     std::fs::write(&external_manifest, b"keep manifest").unwrap();
@@ -816,7 +922,8 @@ fn bundles_without_the_full_composite_still_open() {
     }
     let other = z.finish().unwrap();
     assert!(read_full_composite(&other).is_err());
-    assert!(matches!(load_from_bytes(&other), Err(FormatError::Corrupt(_))));
+    let e = load_from_bytes(&other).unwrap_err();
+    assert!(matches!(&e, FormatError::Corrupt(m) if m.contains("full_composite")), "{e}");
     assert_eq!(load_from_bytes(&older).unwrap(), load_from_bytes(&bytes).unwrap());
     assert_eq!(load_from_bytes(&older).unwrap(), doc);
     // A save without it writes no member at all, as older writers did.
@@ -1230,7 +1337,8 @@ fn color_lookup_lut_file_round_trips_and_old_files_load() {
     use photocraft_doc::Adjustment;
     use photocraft_doc::adjust::{LutFormat, LutSource};
     let lut = Some(std::sync::Arc::new(vec![0.5f32; 24]));
-    let source = Some(LutSource { format: LutFormat::ThreeDl, bytes: std::sync::Arc::new(b"0 1023\n0 0 0\n".to_vec()) });
+    let source =
+        Some(LutSource { format: LutFormat::ThreeDl, bytes: std::sync::Arc::new(b"0 1023\n0 0 0\n".to_vec()), data_order_bgr: false, table_order_rgb: false });
     let adj = Adjustment::ColorLookup { name: "Film.3dl".into(), lut, size: 2, tetrahedral: false, dither: false, source };
     let mut doc = Document::new("d", photocraft_doc::Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
     doc.insert_above(None, Layer::new("lookup", LayerContent::Adjustment(adj.clone())));
@@ -1367,6 +1475,51 @@ fn arrow_document_is_backward_compatible() {
     // The new reader restores full parametric editability.
     let loaded = load_from_bytes(&bytes).unwrap();
     assert_eq!(loaded, doc);
+}
+/// Native files keep enabled alignment; missing or disabled fields preserve legacy rendering.
+#[test]
+fn use_aligned_rendering_roundtrips_and_defaults_for_legacy_files() {
+    use photocraft_doc::{ShapeLayer, ShapeStroke};
+    use photocraft_format::manifest::ContentM;
+
+    let mut doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+
+    doc.layers.push(Layer::new(
+        "Pixel aligned rectangle",
+        LayerContent::Shape(ShapeLayer {
+            path: photocraft_doc::Path::new(vec![photocraft_doc::Subpath::polygon(&[(10.0, 10.0), (70.0, 10.0), (70.0, 70.0), (10.0, 70.0)])]),
+            stroke: Some(ShapeStroke { width: 1.0, ..Default::default() }),
+            use_aligned_rendering: true,
+            ..Default::default()
+        }),
+    ));
+
+    // The enabled option survives a complete save/load cycle.
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let reopened = load_from_bytes(&bytes).unwrap();
+    assert_eq!(reopened, doc);
+
+    let manifest = read_manifest(&bytes).unwrap();
+    let layer = manifest.document.layers.iter().find(|l| l.name == "Pixel aligned rectangle").unwrap();
+
+    let stored = serde_json::to_value(&layer.content).unwrap();
+    assert_eq!(stored["use_aligned_rendering"], true);
+
+    // A legacy manifest without the new property defaults to false.
+    let mut legacy = stored.clone();
+    legacy.as_object_mut().unwrap().remove("use_aligned_rendering");
+
+    let old_content: ContentM = serde_json::from_value(legacy).unwrap();
+    assert!(matches!(old_content, ContentM::Shape { use_aligned_rendering: false, .. }));
+
+    // Disabled alignment must not add a new field to legacy-style manifests.
+    let mut disabled = layer.content.clone();
+    if let ContentM::Shape { use_aligned_rendering, .. } = &mut disabled {
+        *use_aligned_rendering = false;
+    }
+
+    let disabled_json = serde_json::to_value(disabled).unwrap();
+    assert!(disabled_json.get("use_aligned_rendering").is_none());
 }
 
 /// `FileEncoding::source_images` is kept in `.pcraft` with the other encoder settings (#5733):

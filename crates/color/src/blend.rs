@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum BlendMode {
     /// Groups only: children blend directly into the group's backdrop.
     PassThrough,
@@ -46,7 +46,70 @@ pub enum BlendMode {
     PaintNetColorDodge,
 }
 
+/// Parse legacy command names and labels, retaining their case and punctuation tolerance.
+pub fn parse_blend(s: &str) -> Option<BlendMode> {
+    fn normalize(value: &str) -> String {
+        value.to_ascii_lowercase().replace([' ', '_', '-', '(', ')'], "")
+    }
+    static ALIASES: std::sync::OnceLock<std::collections::HashMap<String, BlendMode>> = std::sync::OnceLock::new();
+    let aliases = ALIASES.get_or_init(|| {
+        let mut aliases = std::collections::HashMap::new();
+        for mode in std::iter::once(BlendMode::PassThrough).chain(BlendMode::layer_modes()) {
+            aliases.entry(normalize(mode.label())).or_insert(mode);
+            aliases.entry(normalize(&format!("{mode:?}"))).or_insert(mode);
+        }
+        aliases
+    });
+    aliases.get(&normalize(s)).copied()
+}
+
 impl BlendMode {
+    /// Stable key used by the Layers panel.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::PassThrough => "passthrough",
+            Self::Normal => "normal",
+            Self::Dissolve => "dissolve",
+            Self::Darken => "darken",
+            Self::Multiply => "multiply",
+            Self::ColorBurn => "colorburn",
+            Self::LinearBurn => "linearburn",
+            Self::DarkerColor => "darkercolor",
+            Self::Lighten => "lighten",
+            Self::Screen => "screen",
+            Self::ColorDodge => "colordodge",
+            Self::LinearDodge => "lineardodgeadd",
+            Self::LighterColor => "lightercolor",
+            Self::Overlay => "overlay",
+            Self::SoftLight => "softlight",
+            Self::HardLight => "hardlight",
+            Self::VividLight => "vividlight",
+            Self::LinearLight => "linearlight",
+            Self::PinLight => "pinlight",
+            Self::HardMix => "hardmix",
+            Self::Difference => "difference",
+            Self::Exclusion => "exclusion",
+            Self::Subtract => "subtract",
+            Self::Divide => "divide",
+            Self::Hue => "hue",
+            Self::Saturation => "saturation",
+            Self::Color => "color",
+            Self::Luminosity => "luminosity",
+            Self::Reflect => "reflect",
+            Self::Glow => "glow",
+            Self::Negation => "negation",
+            Self::Xor => "xor",
+            Self::PaintNetColorBurn => "colorburnpaint.net",
+            Self::PaintNetColorDodge => "colordodgepaint.net",
+        }
+    }
+
+    /// Resolve a canonical Layers panel key.
+    pub fn from_key(key: &str) -> Option<Self> {
+        static MODES: std::sync::OnceLock<std::collections::HashMap<&'static str, BlendMode>> = std::sync::OnceLock::new();
+        MODES.get_or_init(|| std::iter::once(Self::PassThrough).chain(Self::layer_modes()).map(|mode| (mode.key(), mode)).collect()).get(key).copied()
+    }
+
     /// Paint.NET modes without an exact Photoshop equivalent.
     pub const PAINT_NET_MODES: [BlendMode; 6] = [Self::Reflect, Self::Glow, Self::Negation, Self::Xor, Self::PaintNetColorBurn, Self::PaintNetColorDodge];
 
@@ -621,5 +684,117 @@ pub fn composite_atop(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opa
     out
 }
 
+/// Whether CMYK paint blends `mode` on the inks themselves ([`blend_inks`]): the modes measured
+/// there (#18662). Normal, Dissolve and the rest keep the RGB path.
+pub fn blends_inks(mode: BlendMode) -> bool {
+    use BlendMode::*;
+    matches!(
+        mode,
+        Darken
+            | Multiply
+            | ColorBurn
+            | LinearBurn
+            | Lighten
+            | Screen
+            | ColorDodge
+            | LinearDodge
+            | Overlay
+            | SoftLight
+            | HardLight
+            | VividLight
+            | LinearLight
+            | PinLight
+            | HardMix
+            | Difference
+            | Exclusion
+            | Subtract
+            | Divide
+            | Hue
+            | Saturation
+            | Color
+            | Luminosity
+            | DarkerColor
+            | LighterColor
+    )
+}
+
+/// `B(Cb, Cs)` on CMYK inks, each given as `v = 1 − ink` (C, M, Y, K): the separable modes apply
+/// their RGB formula to all four channels; Hue, Saturation and Color work on C, M, Y and keep the
+/// backdrop's K, Luminosity keeps the source's K; Darker and Lighter Color pick the whole pixel by
+/// `lum(C, M, Y) × K`. Hard Mix gives full ink (0) where `cb + cs` is exactly 1, measured, also
+/// at the ends (paper under full ink), where the RGB formula gives white.
+pub fn blend_inks(mode: BlendMode, cb: [f32; 4], cs: [f32; 4]) -> [f32; 4] {
+    let cmy = |c: [f32; 4]| [c[0], c[1], c[2]];
+    let with_k = |c: [f32; 3], k: f32| [c[0], c[1], c[2], k];
+    let out = match mode {
+        BlendMode::Hue | BlendMode::Saturation | BlendMode::Color => with_k(blend_rgb(mode, cmy(cb), cmy(cs)), cb[3]),
+        BlendMode::Luminosity => with_k(blend_rgb(mode, cmy(cb), cmy(cs)), cs[3]),
+        BlendMode::DarkerColor | BlendMode::LighterColor => {
+            let (b, s) = (lum(cmy(cb)) * cb[3], lum(cmy(cs)) * cs[3]);
+            let source = if mode == BlendMode::DarkerColor { s < b } else { s > b };
+            if source { cs } else { cb }
+        }
+        // Callers pass 8- or 16-bit whole levels only, so a tie is exact up to f32 rounding.
+        BlendMode::HardMix => std::array::from_fn(|i| if cb[i] + cs[i] > 1.0 + 1e-6 { 1.0 } else { 0.0 }),
+        m => std::array::from_fn(|i| blend_channel(m, cb[i], cs[i])),
+    };
+    out.map(|v| v.clamp(0.0, 1.0))
+}
+
+/// [`composite`] (or [`composite_atop`] when `atop`) on CMYK inks (0 = none, 1 = full), blended
+/// with [`blend_inks`] in `v = 1 − ink`. `ab` is the backdrop's alpha and `as_` the source's
+/// alpha times its coverage. Returns the inks and the alpha.
+pub fn composite_inks(mode: BlendMode, backdrop: [f32; 4], ab: f32, source: [f32; 4], as_: f32, atop: bool) -> ([f32; 4], f32) {
+    if as_ <= 0.0 {
+        return (backdrop, ab);
+    }
+    let (cb, cs) = (backdrop.map(|v| 1.0 - v), source.map(|v| 1.0 - v));
+    let b = blend_inks(mode, cb, cs);
+    let (v, alpha): ([f32; 4], f32) = if atop {
+        (std::array::from_fn(|i| (1.0 - as_) * cb[i] + as_ * b[i]), ab)
+    } else {
+        let ao = as_ + ab * (1.0 - as_);
+        if ao <= 0.0 {
+            return ([0.0; 4], 0.0);
+        }
+        (std::array::from_fn(|i| ((1.0 - as_) * ab * cb[i] + (1.0 - ab) * as_ * cs[i] + as_ * ab * b[i]) / ao), ao)
+    };
+    (v.map(|v| (1.0 - v).clamp(0.0, 1.0)), alpha)
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod key_tests {
+    use super::BlendMode;
+
+    #[test]
+    fn parser_preserves_legacy_names_and_normalization() {
+        let normalize = |s: &str| s.to_ascii_lowercase().replace([' ', '_', '-', '(', ')'], "");
+        let legacy = |s: &str| {
+            let wanted = normalize(s);
+            std::iter::once(BlendMode::PassThrough)
+                .chain(BlendMode::layer_modes())
+                .find(|mode| normalize(mode.label()) == wanted || normalize(&format!("{mode:?}")) == wanted)
+        };
+        for mode in std::iter::once(BlendMode::PassThrough).chain(BlendMode::layer_modes()) {
+            for name in [mode.label().to_owned(), format!("{mode:?}"), mode.label().to_ascii_uppercase().replace(' ', "_-")] {
+                assert_eq!(super::parse_blend(&name), legacy(&name), "{name}");
+            }
+        }
+        for name in ["", "not a mode", "color.burn", "é"] {
+            assert_eq!(super::parse_blend(name), legacy(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn canonical_keys_match_legacy_panel_names_and_round_trip() {
+        for mode in std::iter::once(BlendMode::PassThrough).chain(BlendMode::layer_modes()) {
+            let old = mode.label().to_ascii_lowercase().replace([' ', '_', '-', '(', ')'], "");
+            assert_eq!(mode.key(), old);
+            assert_eq!(BlendMode::from_key(&old), Some(mode));
+        }
+        assert_eq!(BlendMode::from_key("no-such-mode"), None);
+    }
+}
