@@ -470,24 +470,66 @@ fn open_gallery(mut app: Box<PhotocraftApp>) -> GalleryHarness {
     gallery
 }
 
+fn drawn_thumbnail_textures(ctx: &egui::Context, output: &egui::FullOutput) -> Vec<(egui::TextureId, egui::Rect)> {
+    let painted = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
+    let manager = ctx.tex_manager();
+    let textures = manager.read();
+    let mut bounds = std::collections::HashMap::<_, egui::Rect>::new();
+    for item in painted {
+        if let egui::epaint::Primitive::Mesh(mesh) = item.primitive
+            && textures.meta(mesh.texture_id).is_some_and(|meta| meta.name.contains("filterGallery.thumbs"))
+        {
+            let visible = mesh.calc_bounds().intersect(item.clip_rect);
+            if visible.is_positive() {
+                bounds.entry(mesh.texture_id).and_modify(|rect| *rect = rect.union(visible)).or_insert(visible);
+            }
+        }
+    }
+    let mut drawn: Vec<_> = bounds.into_iter().collect();
+    // Texture ids and upload order can change. The same Artistic filters occupy the same grid slots.
+    drawn.sort_by(|(_, a), (_, b)| a.min.y.total_cmp(&b.min.y).then_with(|| a.min.x.total_cmp(&b.min.x)));
+    drawn
+}
+
 fn painted_thumbnails(gallery: &GalleryHarness) -> Vec<[usize; 2]> {
-    let output = gallery.output();
-    let painted = gallery.ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
-    let drawn: std::collections::HashSet<_> = painted
-        .iter()
-        .filter_map(|item| match &item.primitive {
-            egui::epaint::Primitive::Mesh(mesh) => Some(mesh.texture_id),
-            _ => None,
-        })
-        .collect();
-    gallery
-        .ctx
-        .tex_manager()
-        .read()
-        .allocated()
-        .filter(|(id, meta)| drawn.contains(id) && meta.name.contains("filterGallery.thumbs"))
-        .map(|(_, meta)| meta.size)
-        .collect()
+    let drawn = drawn_thumbnail_textures(&gallery.ctx, gallery.output());
+    let manager = gallery.ctx.tex_manager();
+    let textures = manager.read();
+    drawn.iter().map(|(id, _)| textures.meta(*id).unwrap().size).collect()
+}
+
+fn uploaded_thumbnails(app: &mut PhotocraftApp, ctx: &egui::Context, expected: usize) -> Vec<Arc<egui::ColorImage>> {
+    let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 950.0))), ..Default::default() };
+    input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(1.25);
+    // Read FullOutput directly: the harness renderer takes its texture deltas before output() sees them.
+    let mut uploaded = std::collections::HashMap::new();
+    for _ in 0..24 {
+        let output = ctx.run_ui(input.clone(), |ui| {
+            ui.scope_builder(egui::UiBuilder::new(), |ui| {
+                egui::Frame::central_panel(ui.style()).outer_margin(8.0).inner_margin(0.0).show(ui, |ui| {
+                    app.framework.dialogs.run(ui);
+                });
+            });
+        });
+        for (&id, changes) in &output.textures_delta.set {
+            if let Some(change) = changes.last().filter(|change| change.pos.is_none()) {
+                let egui::ImageData::Color(image) = &change.image;
+                uploaded.insert(id, image.clone());
+            } else {
+                uploaded.remove(&id);
+            }
+        }
+        for id in &output.textures_delta.free {
+            uploaded.remove(id);
+        }
+        let drawn = drawn_thumbnail_textures(ctx, &output);
+        // Each open starts a new upload record. A cached stand-in from a previous open cannot satisfy it.
+        if drawn.len() == expected && drawn.iter().all(|(id, _)| uploaded.contains_key(id)) {
+            assert!(drawn.windows(2).all(|pair| pair[0].1.min != pair[1].1.min), "each thumbnail occupies a distinct grid slot");
+            return drawn.iter().map(|(id, _)| uploaded[id].clone()).collect();
+        }
+    }
+    panic!("expected {expected} drawn Artistic thumbnails with fresh full uploads");
 }
 
 #[test]
@@ -505,20 +547,25 @@ fn gallery_browser_paints_filter_thumbnails() {
 fn gallery_paints_fixed_thumbnails_on_empty_and_painted_layers() {
     let mut app = app();
     app.run("layer.new.layer", json!({})).unwrap();
-    let mut gallery = open_gallery(app);
-    assert!(source_of(gallery.state()).src.content_bounds().is_empty());
+    let ctx = app.ctx().clone();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    crate::menus::invoke(&mut app, &ctx, KEY, json!({})).unwrap();
     let artistic = GalleryFilter::ALL.iter().filter(|f| f.category() == GalleryFilter::ColoredPencil.category()).count();
-    let empty = painted_thumbnails(&gallery);
-    assert_eq!(empty.len(), artistic, "every Artistic tile is painted on the empty layer");
-    assert!(empty.iter().all(|size| size[0] > 1 && size[1] > 1), "empty-layer thumbnails: {empty:?}");
-    let ctx = gallery.ctx.clone();
-    ui(gallery.state_mut(), json!({"cancel": true})).unwrap();
-    take(gallery.state_mut(), &ctx);
-    gallery.state_mut().run("edit.fill", json!({"color": "#3366cc"})).unwrap();
-    crate::menus::invoke(gallery.state_mut(), &ctx, KEY, json!({})).unwrap();
-    gallery.run_steps(4);
-    assert!(!source_of(gallery.state()).src.content_bounds().is_empty());
-    let painted = painted_thumbnails(&gallery);
-    assert_eq!(painted.len(), artistic, "every Artistic tile is painted after reopening");
-    assert!(painted.iter().all(|size| size[0] > 1 && size[1] > 1), "reopened thumbnails: {painted:?}");
+    let empty = uploaded_thumbnails(&mut app, &ctx, artistic);
+    assert!(source_of(&app).src.content_bounds().is_empty());
+    assert!(empty.iter().all(|image| image.size[0] > 1 && image.size[1] > 1), "every Artistic tile is painted on the empty layer");
+
+    ui(&mut app, json!({"cancel": true})).unwrap();
+    take(&mut app, &ctx);
+    app.run("edit.fill", json!({"color": "#3366cc"})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, KEY, json!({})).unwrap();
+    let painted = uploaded_thumbnails(&mut app, &ctx, artistic);
+    assert!(!source_of(&app).src.content_bounds().is_empty());
+    assert!(painted.iter().all(|image| image.size[0] > 1 && image.size[1] > 1), "every Artistic tile is painted after reopening");
+
+    for (slot, (empty, painted)) in empty.iter().zip(&painted).enumerate() {
+        assert!(empty.pixels.iter().any(|pixel| pixel.a() != 0), "Artistic tile {slot} is transparent");
+        assert_eq!(empty.size, painted.size, "Artistic tile {slot} changed size on reopening");
+        assert!(empty.pixels == painted.pixels, "Artistic tile {slot} changed pixels on reopening");
+    }
 }
