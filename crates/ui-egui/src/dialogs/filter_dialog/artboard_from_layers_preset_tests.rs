@@ -81,3 +81,48 @@ fn without_a_preset_the_command_behaves_as_before() {
     let board = app.session.active().unwrap().doc.artboards().into_iter().next().unwrap().2.clone();
     assert_eq!((board.rect.width(), board.rect.height(), board.preset.as_str()), (300, 200, ""));
 }
+
+#[test]
+fn preset_set_before_first_pass_is_applied_and_reopening_starts_on_custom() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 1000, "height": 1000})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 150})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+
+    // Setting `preset` right after `open` (before any UI pass) still fills Width and Height and survives subsequent passes.
+    let id = crate::filter_dialog::open(&mut app, CMD).unwrap();
+    crate::new_layer_ui::testing::set(&mut app, id, "preset", json!("iPhone 14")).unwrap();
+    let ctx = app.ctx().clone();
+    crate::dialogs::take_results(&mut app, &ctx);
+    passes(&mut app);
+    assert_eq!(value(&app, id, "preset").0.as_deref(), Some("iPhone 14"));
+    assert_eq!((value(&app, id, "width").1, value(&app, id, "height").1), (Some(390), Some(844)));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    passes(&mut app);
+
+    // Reopening on a top-level layer whose bounds match the last preset's size still opens on Custom (`""`).
+    app.run("layer.new.layer", json!({})).unwrap();
+    let top = app.session.active().unwrap().doc.layers.first().unwrap().id;
+    app.session
+        .edit(" lift ", |doc, _| {
+            if let Some(aid) = doc.artboard_of(top)
+                && let Some(pos) = doc.layer(aid).and_then(|a| a.children().and_then(|cs| cs.iter().position(|l| l.id == top)))
+            {
+                let layer = doc.layer_mut(aid).unwrap().children_mut().unwrap().remove(pos);
+                doc.layers.push(layer);
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.run("layer.select", json!({"layer": top.0})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 390, "height": 844})).unwrap();
+    app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+
+    let id2 = crate::filter_dialog::open(&mut app, CMD).unwrap();
+    assert_eq!(value(&app, id2, "preset").0.as_deref(), Some(""), "preset is not remembered across openings");
+    passes(&mut app);
+    assert_eq!(value(&app, id2, "preset").0.as_deref(), Some(""), "stays Custom even when bounds match the previous preset");
+}

@@ -365,7 +365,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             // Artboard from Layers' Preset menu: Custom, then the artboard presets (#14575).
             if command == artboard_from_layers_preset::COMMAND && p.key == artboard_from_layers_preset::KEY {
-                return artboard_from_layers_preset::row(p.label);
+                return artboard_from_layers_preset::row(p.label).not_remembered();
             }
             if command == SCALE_EFFECTS && p.key == "scale" {
                 return scale_effects_row(p);

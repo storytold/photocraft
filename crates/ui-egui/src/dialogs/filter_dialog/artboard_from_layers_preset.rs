@@ -35,11 +35,8 @@ pub(crate) fn reconcile(app: &mut PhotocraftApp) {
     let fields = dialog.fields();
     let preset = fields.text(KEY).unwrap_or_default().to_owned();
     let shown = (fields.int("width"), fields.int("height"));
-    let Some(applied) = fields.text(APPLIED).map(str::to_owned) else {
-        // Opening: the entry the dialog starts on is the baseline.
-        dialog.set_field(APPLIED, FieldValue::Text(preset));
-        return;
-    };
+    // Without a baseline the dialog opened on Custom, so a preset set before the first pass still fills Width and Height.
+    let applied = fields.text(APPLIED).unwrap_or_default().to_owned();
     if preset != applied {
         if let Some((w, h)) = size_of(&preset) {
             dialog.set_field("width", FieldValue::Number(w as f64));
