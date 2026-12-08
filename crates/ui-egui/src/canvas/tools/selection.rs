@@ -747,7 +747,7 @@ fn run(app: &mut PhotocraftApp, command: &str, params: Value) -> bool {
     }
 }
 
-fn deselect(app: &mut PhotocraftApp) {
+pub(crate) fn deselect(app: &mut PhotocraftApp) {
     if app.session.is_enabled("select.deselect") {
         run(app, "select.deselect", json!({}));
     }
@@ -1046,6 +1046,10 @@ mod single_line_marquee_intersect_empty_tests;
 #[cfg(test)]
 #[path = "selection_duplicate_history_tests.rs"]
 mod selection_duplicate_history_tests;
+
+#[cfg(test)]
+#[path = "selection_precise_intersect_badge_tests.rs"]
+mod selection_precise_intersect_badge_tests;
 
 #[cfg(test)]
 #[path = "../magic_wand_cursor_tests.rs"]
