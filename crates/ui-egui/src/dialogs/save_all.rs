@@ -9,7 +9,8 @@
 //!
 //! Save All is not recorded into an action: each save would record as File › Save without the tab
 //! switch before it, so playback would save one document again and again. While an action is
-//! recorded, the run takes its saves back out of the journal and says so when it starts.
+//! recorded, the run takes each of its saves back out of the journal as soon as the save journals
+//! it, and says so.
 
 use photocraft_doc::DocId;
 use serde_json::{Value, json};
@@ -30,6 +31,10 @@ pub struct Run {
     active: Option<DocId>,
     /// The journal's length when the current save started: a save that wrote journals a step.
     journal: usize,
+    /// Whether the current save journaled a step, which [`note_saves`] may have taken out since.
+    wrote: bool,
+    /// Whether the user was told that Save All is not recorded.
+    told: bool,
     /// The documents saved so far, each with the revision written where the platform could not
     /// confirm the write (a web download, which leaves the document marked unsaved).
     saved: Vec<(DocId, Option<u64>)>,
@@ -59,11 +64,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Valu
     let count = queue.len();
     if count > 0 {
         let active = app.session.active().map(|d| d.doc.id);
-        if app.session.recording.target.is_some() {
-            let line = tl!("Its saves are left out of the action being recorded. Record File › Save on each document instead.").to_string();
-            crate::notices::post(app, tl!("Save All is not recorded"), vec![line], Tone::Neutral, None);
-        }
-        app.save_all = Some(Run { queue, current: None, active, journal: 0, saved: Vec::new(), unsaved: Vec::new() });
+        app.save_all = Some(Run { queue, current: None, active, journal: 0, wrote: false, told: false, saved: Vec::new(), unsaved: Vec::new() });
         take(app, ctx);
     }
     Ok(json!({"documents": count}))
@@ -73,6 +74,12 @@ pub(crate) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Valu
 /// one, or reports once none is left. It waits while a save is still asking or writing, and while
 /// the unsaved-changes prompt is up, so the two never save the same document at once.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // A save journals its step once it writes, maybe a while before the run can judge it (a
+    // background write): take it out of a recording at once, before stopping the recording can
+    // commit it.
+    if app.save_all.as_ref().is_some_and(|run| run.current.is_some()) {
+        note_saves(app);
+    }
     if app.save_all.is_none()
         || app.discard.is_some()
         || app.file_dialog_open()
@@ -103,9 +110,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// journaled a written step, so a cancelled dialog or format prompt doesn't count. A document
 /// closed meanwhile counts as neither.
 fn judge(app: &mut PhotocraftApp, doc: DocId) {
-    let Some(from) = app.save_all.as_ref().map(|run| run.journal) else { return };
-    let wrote = app.session.journal.get(from..).is_some_and(|steps| steps.iter().any(|(id, _)| is_save(id)));
-    unrecord(app, from);
+    note_saves(app);
+    let Some(wrote) = app.save_all.as_ref().map(|run| run.wrote) else { return };
     let Some(i) = index_of(app, doc) else { return };
     let st = &app.session.documents()[i];
     let (name, clean, revision) = (st.doc.name.clone(), !st.is_dirty(), st.revision);
@@ -124,18 +130,32 @@ fn is_save(id: &str) -> bool {
     matches!(id, "file.save" | "file.saveAs")
 }
 
-/// While an action is recorded, takes the saves journaled from `from` on back out of the journal,
-/// so they aren't recorded (see the module doc). Steps journaled before the recording started
-/// are not its own and stay.
-fn unrecord(app: &mut PhotocraftApp, from: usize) {
-    let Some((start, _)) = app.session.recording.target else { return };
-    let from = from.max(start);
-    let mut at = 0;
-    app.session.journal.retain(|(id, _)| {
-        let keep = at < from || !is_save(id);
-        at += 1;
-        keep
-    });
+/// Notes whether the current save journaled its step and, while an action is recorded, takes the
+/// saves journaled since the save started back out of the journal, so they aren't recorded (see
+/// the module doc); the first time, a notice says so. Steps journaled before the recording
+/// started are not its own and stay.
+fn note_saves(app: &mut PhotocraftApp) {
+    let Some(from) = app.save_all.as_ref().map(|run| run.journal) else { return };
+    if !app.session.journal.get(from..).is_some_and(|steps| steps.iter().any(|(id, _)| is_save(id))) {
+        return;
+    }
+    let mut removed = false;
+    if let Some((start, _)) = app.session.recording.target {
+        let from = from.max(start);
+        let mut at = 0;
+        app.session.journal.retain(|(id, _)| {
+            let keep = at < from || !is_save(id);
+            removed |= !keep;
+            at += 1;
+            keep
+        });
+    }
+    let Some(run) = app.save_all.as_mut() else { return };
+    run.wrote = true;
+    if removed && !std::mem::replace(&mut run.told, true) {
+        let line = tl!("Its saves are left out of the action being recorded. Record File › Save on each document instead.").to_string();
+        crate::notices::post(app, tl!("Save All is not recorded"), vec![line], Tone::Neutral, None);
+    }
 }
 
 /// Starts File › Save on `doc`, unless it was closed or saved since the run started.
@@ -145,8 +165,10 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
     app.session.set_active(i);
     if let Some(run) = app.save_all.as_mut() {
         run.journal = app.session.journal.len();
+        run.wrote = false;
     }
     let result = crate::menus::invoke_unguarded(app, ctx, "file.save", json!({}));
+    note_saves(app);
     let Some(run) = app.save_all.as_mut() else { return };
     match result {
         Ok(_) => run.current = Some(doc),
@@ -159,8 +181,9 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
 /// Ends the run: shows the tab that was active before it, and says what was saved and what not.
 /// The report is of the documents open now: any that has unsaved changes again is named, whether
 /// a later save took its file (#6597, also from a document that had nothing to save) or it was
-/// edited meanwhile, and a closed one is left out. A download the platform couldn't confirm
-/// counts as saved while its document holds the revision it wrote.
+/// edited meanwhile; one saved since its own save in the run failed, and a closed one, are left
+/// out. A download the platform couldn't confirm counts as saved while its document holds the
+/// revision it wrote.
 fn finish(app: &mut PhotocraftApp) {
     let Some(mut run) = app.save_all.take() else { return };
     if let Some(i) = run.active.and_then(|doc| index_of(app, doc)) {
@@ -171,7 +194,7 @@ fn finish(app: &mut PhotocraftApp) {
         index_of(app, doc).map(|i| &app.session.documents()[i]).is_none_or(|st| revision.map_or(!st.is_dirty(), |r| st.revision == r))
     };
     let saved = run.saved.iter().filter(|&&saved| kept(app, saved)).count();
-    run.unsaved.retain(|&(doc, _)| index_of(app, doc).is_some());
+    run.unsaved.retain(|&(doc, _)| index_of(app, doc).is_some_and(|i| app.session.documents()[i].is_dirty()));
     for st in app.session.documents() {
         let id = st.doc.id;
         let downloaded = run.saved.contains(&(id, Some(st.revision)));

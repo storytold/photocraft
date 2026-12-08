@@ -193,3 +193,47 @@ fn recording_an_action_leaves_save_all_out_and_says_so() {
     let told = h.state().ui.notices.iter().any(|n| n.tone == Tone::Neutral && n.title == tl!("Save All is not recorded"));
     assert!(told, "{:?}", h.state().ui.notices);
 }
+
+/// A document whose save in the run was cancelled but that is saved before the run ends (marked
+/// saved here as a save of its own, e.g. one finishing in the background, leaves it) is not
+/// reported.
+#[test]
+fn a_document_saved_after_its_cancelled_save_is_not_reported() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(None, true), (None, true)], &written);
+    let first = h.state().session.documents()[0].doc.id;
+    save_all(&mut h);
+    files.answer(Picked::Cancelled);
+    h.run_steps(6);
+    assert!(h.state().file_dialog_open(), "the second document asks next");
+    let saved = |app: &mut PhotocraftApp| {
+        let st = app.session.active_mut().ok_or("no document")?;
+        st.saved_revision = st.revision;
+        Ok(())
+    };
+    h.state_mut().with_document(first, saved).unwrap();
+    files.answer(Picked::Paths(vec!["/pics/second.psd".into()]));
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    assert!(!h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad), "{:?}", h.state().ui.notices);
+}
+
+/// A save journals its step as it writes, before the run judges it: stopping the recording right
+/// then still leaves the save out of the action.
+#[test]
+fn stopping_the_recording_while_a_save_waits_to_be_judged_leaves_it_out() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files, &[(Some("/pics/a.psd"), true), (None, true)], &written);
+    h.state_mut().run("actions.record", json!({"name": "Saves"})).unwrap();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+    assert_eq!(*written.borrow(), ["/pics/a.psd"], "the first save wrote at once");
+    assert!(h.state().save_all.as_ref().is_some_and(|run| run.current.is_some()), "the run has not judged it yet");
+    h.state_mut().run("actions.stop", json!({})).unwrap();
+    let action = h.state().session.actions().list.actions().iter().find(|a| a.name == "Saves").expect("recorded");
+    let steps: Vec<&str> = action.steps.iter().map(|s| s.command.as_str()).collect();
+    assert!(!steps.iter().any(|id| is_save(id)), "no save is recorded: {steps:?}");
+    let told = h.state().ui.notices.iter().any(|n| n.tone == Tone::Neutral && n.title == tl!("Save All is not recorded"));
+    assert!(told, "{:?}", h.state().ui.notices);
+}
