@@ -131,10 +131,15 @@ fn name_of(doc: &Document, key: &PathRef) -> Option<String> {
 fn target(doc: &Document, key: &PathRef, extra: Value) -> Option<Value> {
     let name = name_of(doc, key)?;
     let mut params = json!({"name": name});
-    if matches!(key, PathRef::Saved(_)) && name == "layer" {
+    if is_saved_layer(doc, key) {
         params["saved"] = json!(true);
     }
     Some(with_params(params, extra))
+}
+
+/// Is the row a saved path called "layer", which a bare name would send to the active layer's path (#21546)?
+fn is_saved_layer(doc: &Document, key: &PathRef) -> bool {
+    matches!(key, PathRef::Saved(_)) && name_of(doc, key).is_some_and(|name| name == "layer")
 }
 
 /// `params` with the members of the object `extra` added.
@@ -284,7 +289,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             if command == PathsCommands::StrokePath {
                 // Stroke Path… asks for the tool first, as in Photoshop (#2978).
                 if let Some(name) = name_of(&doc, &target) {
-                    crate::canvas_tool_menu::pen_dialogs::open(app, "path.stroke", &name);
+                    crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.stroke", &name, is_saved_layer(&doc, &target));
                 }
             } else if let Some((cmd, params)) = command_params(app, command, &target) {
                 run(app, cmd, params);
@@ -311,7 +316,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                 }
                 PathsFooterButton::Stroke if mods.alt => {
                     // Alt-click opens the Stroke Path dialog, as in Photoshop (#2978).
-                    crate::canvas_tool_menu::pen_dialogs::open(app, "path.stroke", &name);
+                    crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.stroke", &name, is_saved_layer(&doc, &selected));
                 }
                 PathsFooterButton::Stroke => {
                     run(app, "path.stroke", with_params(base, json!({"tool": "brush"})));

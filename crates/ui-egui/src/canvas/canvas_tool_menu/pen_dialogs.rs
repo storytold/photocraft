@@ -119,6 +119,12 @@ fn work_path_params(_: &PhotocraftApp) -> Vec<Param> {
 /// Opens the dialog of `command` for the path `name` (the Paths panel menu, Alt-click on its Stroke
 /// button, the Pen's canvas menu). `name` is unused by Make Work Path, which acts on the selection.
 pub(crate) fn open(app: &mut PhotocraftApp, command: &str, name: &str) {
+    open_target(app, command, name, false);
+}
+
+/// [`open`] for a path that may be a saved path called "layer": `saved` rides along as `"saved": true`, so the
+/// command the dialog runs addresses that path and not the active layer's, which a bare "layer" means (#21546).
+pub(crate) fn open_target(app: &mut PhotocraftApp, command: &str, name: &str, saved: bool) {
     let build: fn(&PhotocraftApp) -> Vec<Param> = match command {
         "edit.defineCustomShape" => define_custom_shape,
         "path.toSelection" => make_selection_params,
@@ -135,6 +141,9 @@ pub(crate) fn open(app: &mut PhotocraftApp, command: &str, name: &str) {
         // The shape's name is typed; the path it is defined from rides along.
         "edit.defineCustomShape" => fields.set("path", name),
         _ => fields.set("name", name),
+    }
+    if saved {
+        fields.set("saved", true);
     }
     let mut rows = build(app);
     if command == "edit.defineCustomShape" {
@@ -196,7 +205,7 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
     let num = |k: &str, default: f64| f.number(k).unwrap_or(default);
     let name = f.text("name").unwrap_or_default().to_string();
     let round1 = |v: f64| (v * 10.0).round() / 10.0;
-    let params = match key {
+    let mut params = match key {
         // This family also confirms the Edit menu's dialog, which leaves path resolution to
         // the command. Only the Pen opener supplies an explicit path; do not invent an empty name.
         "edit.defineCustomShape" => match f.text("path") {
@@ -232,6 +241,9 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
         "select.toWorkPath" => json!({"tolerance": num("tolerance", 2.0)}),
         _ => return None,
     };
+    if f.bool("saved") == Some(true) {
+        params["saved"] = json!(true);
+    }
     Some(params)
 }
 

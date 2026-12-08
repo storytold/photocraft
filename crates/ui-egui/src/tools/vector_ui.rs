@@ -181,6 +181,9 @@ impl PenPath {
 mod tests;
 
 #[cfg(test)]
+mod paths_saved_layer_stroke_dialog_tests;
+
+#[cfg(test)]
 mod paths_symmetry_menu_tests;
 
 #[cfg(test)]
