@@ -338,3 +338,35 @@ fn a_close_does_not_override_a_window_activated_in_the_same_pass() {
     super::close_views(desktop.h.state_mut(), &ctx, closed, Some(window));
     assert_eq!(crate::canvas::document_windows::active_key(desktop.h.state()), Some(floating));
 }
+
+#[test]
+fn closing_a_documents_last_tab_in_a_focused_window_of_tabs_activates_the_view_left_in_it() {
+    // Docked's first view stays docked and its second view is a tab of Floating's window. Docked's first view was
+    // activated last of its two, then Floating's tab was chosen in the window. Closing that tab closes the clean
+    // Floating document; the window keeps the keyboard and now shows Docked's second view, so that view is the active
+    // one, not the docked first view (#21700 review).
+    let mut desktop = Desktop::new(&["Docked", "Floating"], &["Docked"]);
+    let (second, window) = second_view_in_floating_window(&mut desktop);
+    let docked = ViewKey::first(desktop.h.state().session.documents()[desktop.index("Docked")].doc.id);
+    let floating = ViewKey::first(desktop.h.state().session.documents()[desktop.index("Floating")].doc.id);
+    let state = desktop.h.state_mut();
+    crate::canvas::document_windows::activate_view(state, docked);
+    let (group, _) = state.ui.document_windows.floating.iter_mut().find(|(g, _)| g.id == window).expect("Floating's window");
+    group.shown = Some(floating);
+    crate::canvas::document_windows::activate_view(state, floating);
+    desktop.steps(3);
+    assert_eq!(crate::canvas::document_windows::active_key(desktop.h.state()), Some(floating));
+    let ctx = desktop.h.ctx.clone();
+    let mut closed = Vec::new();
+    super::take_view_closes(
+        &mut vec![craft::ui::tabs::DocumentTabsEvent::CloseRequested(crate::canvas::tabs::DocTab::View(floating))],
+        window,
+        true,
+        &mut closed,
+    );
+    super::close_views(desktop.h.state_mut(), &ctx, closed, None);
+    let state = desktop.h.state();
+    assert_eq!(state.session.documents().len(), 1, "the clean Floating document closed");
+    assert_eq!(super::window_shows(state, window), Some(second), "the window shows Docked's second view now");
+    assert_eq!(crate::canvas::document_windows::active_key(state), Some(second), "the focused window's view is the active one");
+}

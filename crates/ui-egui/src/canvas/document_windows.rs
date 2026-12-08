@@ -913,6 +913,7 @@ fn take_view_closes(events: &mut Vec<DocumentTabsEvent<DocTab>>, window: u64, fo
 /// floating window whose focus gain activated a view this pass: a later choice than any close's, which it keeps.
 fn close_views(app: &mut PhotocraftApp, ctx: &egui::Context, closed: Vec<ClosedView>, activated_by: Option<u64>) {
     for ClosedView { key, window, focused, tab } in closed {
+        let open = super::tabs::document_index(app, key.doc).is_some();
         let alone = if tab {
             // The tab's close, with its guards: a document's last view closes the document through the guarded close.
             let alone = views_of(app, key.doc).len() > 1;
@@ -921,7 +922,10 @@ fn close_views(app: &mut PhotocraftApp, ctx: &egui::Context, closed: Vec<ClosedV
         } else {
             close_view(app, key)
         };
-        if alone {
+        // A document's last tab whose guarded close went through: the document is gone, and the window of tabs shows
+        // another document's view, which the document closed last may not have left active (#21700 review).
+        let removed = tab && open && super::tabs::document_index(app, key.doc).is_none();
+        if alone || removed {
             // A window of tabs that held the keyboard stays with its other tabs and keeps the keyboard, and no focus
             // gain follows: the view it shows now is the active one, as a focus gain on it would make it (#16893).
             // Another window that took the keyboard in this pass keeps the view its focus gain activated.
