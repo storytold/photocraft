@@ -22,6 +22,7 @@ fn harness(paths: usize, size: egui::Vec2, ppp: f32) -> Harness<'static, Box<Pho
                         name: format!("Path {}", i + 1),
                         path: Path::new(vec![Subpath::polygon(&[(x, 20.0), (x + 30.0, 20.0), (x + 30.0, 50.0), (x, 50.0)])]),
                         psd_raw: None,
+                        symmetry: None,
                     }
                 }));
                 Ok(())
