@@ -277,10 +277,11 @@ fn show_snap_extras_and_screen_modes_are_state() {
     assert_eq!(checked(&app, "view.show.layerEdges"), Some(false));
     menu(&mut app, &ctx, "view.show.layerEdges", json!({})).unwrap();
     assert_eq!(checked(&app, "view.show.layerEdges"), Some(true));
-    // Hiding Extras hides the edges; showing any item turns Extras back on.
+    // Hiding Extras hides the edges; showing any item turns Extras back on. Slices starts
+    // off, so the toggle shows rather than hides (Mesh now starts on, #18535).
     menu(&mut app, &ctx, "view.extras", json!({})).unwrap();
     assert!(!app.ui.view.extras && !app.ui.view.shows(app.ui.view.show.layer_edges));
-    menu(&mut app, &ctx, "view.show.mesh", json!({})).unwrap();
+    menu(&mut app, &ctx, "view.show.slices", json!({})).unwrap();
     assert!(app.ui.view.extras);
     // F cycles the screen modes.
     for want in ["fullScreenWithMenuBar", "fullScreen", "standard"] {
@@ -902,6 +903,9 @@ fn selection_outcomes_restore_hidden_extras() {
     };
     let white_selected: Setup = |app| {
         app.run("edit.fill", json!({"color": "#ffffff"})).unwrap();
+        // A uniform Background click now selects the whole canvas (#12863), so this "finds
+        // nothing" fixture needs an object on the layer: the click at 3,3 stays off it.
+        app.run("paint.pencil", json!({"points": [[80, 60]], "size": 6, "color": "#000000"})).unwrap();
         app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
     };
     let object_scene: Setup = |app| {

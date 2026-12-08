@@ -49,6 +49,8 @@ pub mod preset_store;
 pub mod presets;
 pub mod proof_sim;
 mod scratch;
+#[cfg(not(target_arch = "wasm32"))]
+pub use scratch::system_temp_dir;
 pub mod select_mask_edits;
 pub mod shell_commands;
 pub mod shortcut_sets;
@@ -352,6 +354,8 @@ mod bitmap_quick_mask_tests;
 mod embed_all_linked_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;
+#[cfg(test)]
+mod locked_group_child_message_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;
 #[cfg(test)]

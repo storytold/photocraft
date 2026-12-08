@@ -415,13 +415,25 @@ fn adjustments() -> Vec<CommandSpec> {
         "Adjustment Properties",
         [],
         None,
-        r##"{"layer":id?, …params of that adjustment kind} (Levels, Curves: "eyedropper":{"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1} = the Properties panel's Set Black/Neutral Gray/White Point, sampling the image below the layer, RGB and Grayscale (no gray) only)"##,
+        r##"{"layer":id?, …params of that adjustment kind, "historyName":"Reset"? (History state "Reset <kind>" instead of "Modify <kind> Layer")} (Levels, Curves: "eyedropper":{"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1} = the Properties panel's Set Black/Neutral Gray/White Point, sampling the image below the layer, RGB and Grayscale (no gray) only)"##,
         has_layer,
         |s, p| {
+            // The Properties panel's Reset of a Vibrance layer is a state of its own, "Reset <kind>" (#19660).
+            let reset = match p.get("historyName") {
+                None | Some(Value::Null) => false,
+                Some(v) if v.as_str() == Some("Reset") => true,
+                Some(_) => return Err(bad("layer.setAdjustment", "`historyName` must be \"Reset\" or null")),
+            };
+            let mut rest = p.clone();
+            if let Some(o) = rest.as_object_mut() {
+                o.remove("historyName");
+            }
+            let p = &rest;
             let id = layer_param(s, p)?;
             let eyedropped = crate::adjust_params::layer_eyedropper(s, id, p)?;
             // Named after the layer's kind, with the label of its "New … Layer" state (#17623).
             let label = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
+                Some(LayerContent::Adjustment(adj)) if reset => format!("Reset {}", adj.label()),
                 Some(LayerContent::Adjustment(adj)) => format!("Modify {} Layer", adj.label()),
                 // Any other layer is refused below, so this name is never recorded.
                 _ => "Modify Adjustment".to_string(),
@@ -475,6 +487,7 @@ fn placement() -> Vec<CommandSpec> {
 
 /// Applies layer.setProps to its target layers as one history step.
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_locks_in_indexed(s, p)?;
     let ids = prop_targets(s, p)?;
     if ids.len() > 1 && p.get("name").is_some() {
         return Err(bad("layer.setProps", "`name` renames one layer, not several"));
@@ -572,6 +585,17 @@ fn apply_props(l: &mut Layer, p: &Value, opacity: Option<f32>, fill: Option<f32>
     apply_clip_and_locks(l, p)
 }
 
+/// An Indexed Color document takes no layer locks: its Lock row is greyed, and setting a lock by
+/// script fails as "not currently available", as in the reference application (#17606). Dispatch
+/// asks this with the params checks, before a floating selection drops, so a refusal changes nothing.
+pub(crate) fn refuse_locks_in_indexed(s: &Session, p: &Value) -> Result<()> {
+    let indexed = s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed);
+    if indexed && (p.get("locks").is_some() || p.get("locked").is_some()) {
+        return Err(EngineError::Disabled("layer.setProps".into(), "Layer locks are not currently available in Indexed Color mode".into()));
+    }
+    Ok(())
+}
+
 /// Sets the requested clipping, channel and lock flags on one layer.
 fn apply_clip_and_locks(l: &mut Layer, p: &Value) -> Result<()> {
     if let Some(v) = p.get("clipped").and_then(Value::as_bool) {
@@ -614,3 +638,7 @@ fn set_locks(l: &mut Layer, m: &serde_json::Map<String, Value>) -> Result<()> {
 #[cfg(test)]
 #[path = "delete_group_only_clip_tests.rs"]
 mod delete_group_only_clip_tests;
+
+#[cfg(test)]
+#[path = "../../layer_indexed_lock_tests.rs"]
+mod layer_indexed_lock_tests;

@@ -47,6 +47,9 @@ struct GeneralPage {
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
 pub(super) const RECENT_FONTS: &str = "type.recentFonts";
 
+#[path = "raw_workflow_presets.rs"]
+pub(super) mod raw_workflow_presets;
+
 impl PrefPages {
     /// The pages of `prefs`.
     pub(super) fn of(prefs: &prefs::Preferences) -> Self {
@@ -102,9 +105,6 @@ fn language_label(ctx: &egui::Context, native: &str, code: &str) -> String {
     if can_draw { native.to_string() } else { code.to_string() }
 }
 
-/// The order RAW Defaults lists its color spaces in; a space not named here comes last.
-const RAW_SPACE_ORDER: [&str; 4] = ["adobeRgb", "displayP3", "proPhoto", "srgb"];
-
 /// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
 /// at launch, and the labels and groups the window shows.
 pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
@@ -126,10 +126,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
                 let refs: Vec<(&str, &str)> = pairs.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some(options) = prefs::choices(&path) {
-                let mut labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
-                if path == "rawDefaults.colorSpace" {
-                    labelled.sort_by_key(|(id, _)| RAW_SPACE_ORDER.iter().position(|o| o == id).unwrap_or(usize::MAX));
-                }
+                let labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
                 let refs: Vec<(&str, &str)> = labelled.iter().map(|(id, label)| (*id, label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some((lo, hi)) = prefs::range(&path) {
@@ -213,6 +210,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     }
     tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.custom_rows());
     // The sharpening checkbox uses the saved medium's None value as off. Its two selects stay visible when off.
+    tweak(&mut rules, "rawDefaults.colorSpace", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenFor", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenAmount", |r| r.label("Amount").custom_rows());
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
@@ -229,6 +227,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, "performance.gpuBackend", |r| r.hidden());
     }
     tweak(&mut rules, "rawDefaults.writeXmpSidecars", |r| r.custom_rows());
+    // RAW Defaults › Preset draws its select and the New Workflow Preset prompt; the saved presets have no row of their
+    // own, and are the user's library rather than a setting, so a reset keeps them.
+    tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESET, |r| r.custom_rows());
+    tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESETS, |r| r.hidden().keep_on_reset());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
 
@@ -292,6 +294,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "openInCameraRaw" => "Open in RAW Develop",
         "openAsSmartObject" => "Open as Smart Object",
         "writeXmpSidecars" => "Sidecars",
+        "workflowPreset" => "Preset",
         _ => return None,
     })
 }
@@ -377,3 +380,7 @@ mod language_label_tests {
 #[cfg(test)]
 #[path = "../raw_defaults_labels_tests.rs"]
 mod raw_defaults_labels_tests;
+
+#[cfg(test)]
+#[path = "../raw_workflow_presets_tests.rs"]
+mod raw_workflow_presets_tests;
