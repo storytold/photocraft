@@ -166,8 +166,7 @@ impl MemorySnapshot {
 }
 
 impl From<photocraft_raster::memory::system::SystemMemory> for MemorySnapshot {
-    /// The shared detector's measurement; an unreadable constraint is already the fail-closed
-    /// `Some(0)` available RAM, which admission refuses.
+    /// The shared detector's measurement; an unreadable constraint leaves the host's figures.
     fn from(m: photocraft_raster::memory::system::SystemMemory) -> Self {
         Self { available_ram: m.available_ram, swap_free: m.swap_free, commit_headroom: m.commit_headroom }
     }
@@ -185,8 +184,8 @@ pub struct MemoryBudget {
     /// Set when available memory is unknown: estimates above this threshold still need explicit
     /// approval but also carry the uncertain-capacity warning. `None` when capacity is known.
     pub warning_threshold: Option<u64>,
-    /// The free memory measured when measured memory is what set the hard limit: the smaller of
-    /// the known available RAM and commit headroom. `None` when neither is known, when the
+    /// The free memory measured when measured memory is what set the hard limit: the commit
+    /// headroom when known, else the available RAM. `None` when neither is known, when the
     /// platform cap or the caller's limit is what bound the hard limit, and on the web. A refusal
     /// reports it so the user can be told to free memory (see [`low_memory_advice`]).
     pub measured_free: Option<u64>,
@@ -242,11 +241,11 @@ impl MemoryBudget {
 }
 
 /// The sentence appended to a hard-memory refusal when measured free memory set the limit; empty
-/// for `None`. `Some(0)` also covers the fail-closed reading of an unreadable memory limit.
+/// for `None`.
 pub fn low_memory_advice(free_memory: &Option<u64>) -> String {
     match free_memory {
         None => String::new(),
-        Some(0) => ". PhotoCraft measured no free memory, or could not read this system's memory limit. Close other apps and try again".to_string(),
+        Some(0) => ". PhotoCraft measured no free memory. Close other apps and try again".to_string(),
         Some(n) => format!(". About {} of memory is free. Close other apps and try again", size_text(*n)),
     }
 }
@@ -300,9 +299,13 @@ pub fn native_platform_cap() -> u64 {
 /// many buffers, each of which is separately bounded where the decoder allocates it.
 ///
 /// Policy (A = available RAM, C = commit headroom, each when known):
-/// - Known RAM: H = min(floor(3*A/4), A - [`LOW_MEMORY_RESERVE`], C - reserve if known,
-///   [`native_platform_cap`]), where the commit reserve is a quarter of C, at least
-///   [`LOW_MEMORY_RESERVE`] and at most [`COMMIT_RESERVE`]. S = min(A/2, 8 GiB, max(A - 1 GiB,
+/// - Known commit headroom (Windows): H = min(C - reserve, [`native_platform_cap`]), where the
+///   commit reserve is a quarter of C, at least [`LOW_MEMORY_RESERVE`] and at most
+///   [`COMMIT_RESERVE`]. C counts the page file, which backs what free RAM cannot hold, and the
+///   system refuses an allocation only past it, so little free RAM asks for approval instead of
+///   refusing (#21502).
+/// - Known RAM without C: H = min(floor(3*A/4), A - [`LOW_MEMORY_RESERVE`],
+///   [`native_platform_cap`]). S = min(A/2, 8 GiB, max(A - 1 GiB,
 ///   A/4), max(C - [`COMMIT_RESERVE`], C/4) if known, H). Above 4/3 GiB free this is the usual
 ///   "leave 1 GiB free"; below it up to a quarter of free RAM opens automatically and the rest
 ///   goes to approval. At or below [`LOW_MEMORY_RESERVE`] of either there is no room.
@@ -312,9 +315,8 @@ pub fn native_platform_cap() -> u64 {
 /// - <= S: automatic; S < E <= H: explicit approval; > H: refuse, no unlimited override.
 /// - The saturated `u64::MAX` overflow sentinel is always refused, even when H is `u64::MAX`
 ///   (see [`MemoryBudget::decide`]).
-/// - Known zero available RAM stays zero (it never becomes unknown/free). The fail-closed reading
-///   of an unreadable memory limit is `Some(0)`, so it stays refused; only a credited tile share
-///   (see [`resolve_budget_with_scratch`]) can pass, as before.
+/// - Known zero available RAM stays zero (it never becomes unknown/free), so it stays refused;
+///   only a credited tile share (see [`resolve_budget_with_scratch`]) can pass.
 /// - swap is never part of the adaptive budget.
 /// - Explicit caller limits may lower admission, never bypass the hard boundary.
 pub fn resolve_budget(snapshot: MemorySnapshot, caller_limit: Option<u64>) -> MemoryBudget {
@@ -354,11 +356,9 @@ fn resolve_budget_credited(platform: Platform, snapshot: MemorySnapshot, caller_
     let ram = snapshot.available_ram;
     let commit = snapshot.commit_headroom;
 
-    // The room measured memory leaves; with neither measurement known only the platform cap bounds.
-    let measured_room = match (ram.map(ram_hard_room), commit.map(commit_hard_room)) {
-        (Some(r), Some(c)) => Some(r.min(c)),
-        (r, c) => r.or(c),
-    };
+    // The room measured memory leaves; with neither measurement known only the platform cap
+    // bounds. Commit headroom, where known, includes the page file, so it alone sets the room.
+    let measured_room = commit.map(commit_hard_room).or(ram.map(ram_hard_room));
     let mut hard = measured_room.map_or(platform_cap, |room| room.min(platform_cap));
     let commit_soft = commit.map(commit_soft_room);
     let (mut soft, warning_threshold) = match ram {
@@ -377,13 +377,7 @@ fn resolve_budget_credited(platform: Platform, snapshot: MemorySnapshot, caller_
 
     // Report the measured free memory only when it alone set the hard limit: where the platform
     // cap equals the measured room, more free memory could not raise the limit.
-    let measured_free = match (ram, commit) {
-        (None, None) => None,
-        (Some(a), None) => Some(a),
-        (None, Some(c)) => Some(c),
-        (Some(a), Some(c)) => Some(a.min(c)),
-    }
-    .filter(|_| measured_room.is_some_and(|room| room < platform_cap) && hard >= machine_limit);
+    let measured_free = commit.or(ram).filter(|_| measured_room.is_some_and(|room| room < platform_cap) && hard >= machine_limit);
 
     MemoryBudget { soft_limit: soft, hard_limit: hard, available_ram: ram, warning_threshold, measured_free }
 }
@@ -996,10 +990,15 @@ mod tests {
         }
         let snap_huge = MemorySnapshot { available_ram: Some(u64::MAX), swap_free: Some(u64::MAX), commit_headroom: Some(u64::MAX) };
         let b = resolve_budget(snap_huge, None);
-        let expected_hard = (((u64::MAX as u128) * 3) / 4) as u64;
-        let expected_hard = expected_hard.min(native_platform_cap());
+        // Known commit headroom sets the hard room; it must not overflow either.
+        let expected_hard = (u64::MAX - COMMIT_RESERVE).min(native_platform_cap());
         assert_eq!(b.hard_limit, expected_hard);
         assert_eq!(b.soft_limit, MAX_SOFT_BUDGET.min(expected_hard));
+
+        let ram_only = resolve_budget(MemorySnapshot { commit_headroom: None, ..snap_huge }, None);
+        let expected_hard = ((((u64::MAX as u128) * 3) / 4) as u64).min(native_platform_cap());
+        assert_eq!(ram_only.hard_limit, expected_hard);
+        assert_eq!(ram_only.soft_limit, MAX_SOFT_BUDGET.min(expected_hard));
     }
 
     #[test]
@@ -1274,6 +1273,27 @@ mod tests {
         assert!(matches!(evaluate_psd_admission_for(Platform::Native, 500_000_000, 0, 0, false, None, snap), Err(IoError::PsdApprovalRequired { .. })));
     }
 
+    /// Windows backs what free RAM cannot hold with the page file: a PSD larger than free RAM but
+    /// within commit headroom asks for approval instead of being refused (#21502).
+    #[test]
+    fn little_free_ram_with_commit_room_asks_instead_of_refusing() {
+        if cfg!(any(target_arch = "wasm32", target_pointer_width = "32")) {
+            return;
+        }
+        let snap = MemorySnapshot { available_ram: Some(550 * MIB), swap_free: None, commit_headroom: Some(6 * GIB) };
+        let required = 1_288_490_189; // about 1.2 GiB
+        assert!(required > 550 * MIB, "the estimate is larger than free RAM");
+        let budget = resolve_budget_for(Platform::Native, snap, None);
+        assert_eq!(budget.decide(required), BudgetDecision::RequiresApproval);
+        assert!(budget.soft_limit < required, "free RAM still decides what opens without asking");
+        assert!(evaluate_psd_admission_for(Platform::Native, required, 0, 0, true, None, snap).is_ok());
+
+        // Past the commit room it is refused, and the refusal names the commit headroom.
+        let (_, limit, free) = hard_refusal(evaluate_psd_admission_for(Platform::Native, 6 * GIB, 0, 0, true, None, snap));
+        assert!(limit < 6 * GIB);
+        assert_eq!(free, Some(6 * GIB));
+    }
+
     #[test]
     fn refusals_report_free_memory_only_when_measured_memory_set_the_limit() {
         if cfg!(any(target_arch = "wasm32", target_pointer_width = "32")) {
@@ -1288,7 +1308,7 @@ mod tests {
         assert_eq!(refuse(2 * GIB, 0, snap(Some(64 * GIB), Some(GIB))), (2 * GIB, 768 * MIB, Some(GIB)));
         // Commit headroom alone (RAM unknown).
         assert_eq!(refuse(2 * GIB, 0, snap(None, Some(GIB))), (2 * GIB, 768 * MIB, Some(GIB)));
-        // Zero measured RAM (also the fail-closed unreadable limit) refuses everything.
+        // Zero measured RAM refuses everything.
         assert_eq!(refuse(1, 0, snap(Some(0), None)), (1, 0, Some(0)));
         // A binding caller limit is not the machine's.
         assert_eq!(refuse(2 * GIB, GIB, snap(Some(8 * GIB), None)), (2 * GIB, GIB, None));
@@ -1337,7 +1357,7 @@ mod tests {
             let refused = hard_refusal(evaluate_psd_admission_for(Platform::Native, 2 * GIB + 800 * MIB, 2 * GIB, 0, true, None, one_gib));
             assert_eq!(refused, (2 * GIB + 800 * MIB, 2 * GIB + 768 * MIB, Some(GIB)));
 
-            // Fail closed: nothing measured, so only the credited tile share passes.
+            // No free RAM measured, so only the credited tile share passes.
             let zero = snap(Some(0), None);
             assert!(evaluate_psd_admission_for(Platform::Native, 2 * GIB, 2 * GIB, 0, false, None, zero).is_ok());
             let refused = hard_refusal(evaluate_psd_admission_for(Platform::Native, 2 * GIB + 1, 2 * GIB, 0, true, None, zero));
@@ -1355,10 +1375,7 @@ mod tests {
     #[test]
     fn low_memory_advice_names_the_free_memory() {
         assert_eq!(low_memory_advice(&None), "");
-        assert_eq!(
-            low_memory_advice(&Some(0)),
-            ". PhotoCraft measured no free memory, or could not read this system's memory limit. Close other apps and try again"
-        );
+        assert_eq!(low_memory_advice(&Some(0)), ". PhotoCraft measured no free memory. Close other apps and try again");
         assert_eq!(low_memory_advice(&Some(900 << 20)), ". About 900 MiB of memory is free. Close other apps and try again");
         assert_eq!(low_memory_advice(&Some(3 << 30)), ". About 3.0 GiB of memory is free. Close other apps and try again");
         assert_eq!(low_memory_advice(&Some(512)), ". About 512 B of memory is free. Close other apps and try again");
