@@ -1,8 +1,10 @@
 # TRIAL for C4 of #15711 (smaller saved Linux cache entry) - not for merge.
 # Restores main's newest cluster-built workspace entry on a GitHub-hosted runner (the cluster's
 # CARGO_HOME and checkout spelling, as storytold/craft-common-actions#507 gives PRs), breaks it down
-# by kind of file, measures each kind compressed and the time to extract the whole entry, then
-# applies a candidate trim and builds the gate's test units to see whether the build stays warm.
+# builds the gate's test units recording them as the gate does, trims with the trim.py of
+# storytold/craft-common-actions#509 (`today`: as main trims now; `drop`: also without the
+# executables of photocraft-ui-egui, photocraft and photocraft-web), measures the trimmed entry
+# compressed and its extraction time, then builds again unchanged to see what the trim costs.
 name: CI
 
 on:
@@ -19,8 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [baseline, no-dep-info]
-        round: [1]
+        variant: [today, drop]
+        round: [1, 2, 3]
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: 0
@@ -109,29 +111,40 @@ jobs:
           echo "matched: ${{ steps.restore.outputs.cache-matched-key }}"
           du -sh target 2>/dev/null || echo "no target"
           cat .ci-cache-meta/commit 2>/dev/null || true
-      - name: Break the entry down
-        if: matrix.variant == 'baseline'
+      - name: Restore mtimes
+        uses: storytold/craft-common-actions/actions/restore-mtimes@main
+        with:
+          mode: restore
+      - name: Build 1, recorded as the gate records
         run: |
           set -euo pipefail
-          home=/home/runner/_work/_temp/rust-cache-cargo-home
-          python3 .github/c4-trial/analyze.py /home/runner/_work/photocraft/photocraft/target /tmp/c4lists
-          echo
-          echo "cargo home parts:"
-          du -sh "$home"/* "$home"/registry/* "$home"/git/* 2>/dev/null || true
-          echo
-          echo "compressed (tar --posix | zstdmt, as actions/cache does), by kind:"
-          for list in /tmp/c4lists/*.txt; do
-            n=$(tar --posix -cf - -P -T "$list" 2>/dev/null | zstdmt -q | wc -c)
-            awk -v n="$n" -v k="$(basename "$list" .txt)" 'BEGIN { printf "%10.3f GB  %s\n", n / 1e9, k }'
-          done | sort -rn
-      - name: Whole entry compressed, and its extraction time
-        if: matrix.variant == 'baseline'
+          cd "$BUILD_DIR"
+          rec=/tmp/units.jsonl
+          : > "$rec"
+          date +%s > /tmp/units.start
+          start=$(date +%s)
+          cargo build --locked -p xtask --no-default-features --message-format json-render-diagnostics | grep '^{"reason":' >> "$rec"
+          cargo test --no-run --workspace --locked --features heif,photocraft-io/corpus,photocraft-engine/corpus --lib --bins --tests --message-format json-render-diagnostics | grep '^{"reason":' >> "$rec"
+          echo "build 1 seconds: $(( $(date +%s) - start ))"
+          echo "build 1 units compiled: $(grep -c '"fresh":false' "$rec" || true)"
+      - name: Trim
+        env:
+          CRAFT_CACHE_UNITS: /tmp/units.jsonl
+          CRAFT_CACHE_MAX_GB: "15"
+          CRAFT_CACHE_DROP_EXECUTABLES: ${{ matrix.variant == 'drop' && 'photocraft-ui-egui photocraft photocraft-web' || '' }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/davidmann4/craft-common-actions/1e4b64e49732556c3dcf19f0c6b4fb59c53c8791/actions/cache-trim/trim.py -o /tmp/trim.py
+          cd "$BUILD_DIR"
+          python3 /tmp/trim.py
+          du -sb target | awk '{print "target after trim: " $1 " B"}'
+      - name: Trimmed entry compressed, and its extraction time
         run: |
           set -euo pipefail
           home=/home/runner/_work/_temp/rust-cache-cargo-home
           cd /home/runner/_work/photocraft/photocraft
           start=$(date +%s.%N)
-          tar --posix -cf /tmp/entry.tzst -P --use-compress-program zstdmt "$home/registry" "$home/git" "$PWD/target" 2>/dev/null || true
+          tar --posix -cf /tmp/entry.tzst -P --use-compress-program zstdmt "$home" "$PWD/target/" 2>/dev/null || true
           end=$(date +%s.%N)
           echo "compressed entry: $(stat -c %s /tmp/entry.tzst) B in $(awk -v a="$start" -v b="$end" 'BEGIN { print b - a }') s"
           mkdir -p /tmp/x
@@ -140,35 +153,14 @@ jobs:
           end=$(date +%s.%N)
           echo "extracted in $(awk -v a="$start" -v b="$end" 'BEGIN { print b - a }') s"
           rm -rf /tmp/x /tmp/entry.tzst
-      - name: Candidate trim
-        if: matrix.variant != 'baseline'
-        run: |
-          set -euo pipefail
-          cd /home/runner/_work/photocraft/photocraft/target
-          du -sb . | awk '{print "before: " $1 " B"}'
-          case "${{ matrix.variant }}" in
-            no-dep-info)
-              find . -path '*/build/*/out/*.d' -type f -delete
-              ;;
-          esac
-          du -sb . | awk '{print "after: " $1 " B"}'
-      - name: Restore mtimes
-        uses: storytold/craft-common-actions/actions/restore-mtimes@main
-        with:
-          mode: restore
-      - name: Build as the gate does
+      - name: Build 2, nothing changed since build 1
         run: |
           set -euo pipefail
           cd "$BUILD_DIR"
           start=$(date +%s)
-          cargo build -v --locked -p xtask --no-default-features 2>&1 | tee /tmp/xtask.log | grep -E '^\s+(Compiling|Dirty)' || true
-          cargo test -v --no-run --workspace --locked --features heif,photocraft-io/corpus,photocraft-engine/corpus --lib --bins --tests 2>&1 | tee /tmp/build.log | grep -E '^\s+(Finished|error)' || true
-          end=$(date +%s)
-          echo "build seconds: $((end - start))"
-          cat /tmp/xtask.log /tmp/build.log > /tmp/all.log
-          echo "fresh: $(grep -cE '^\s+Fresh ' /tmp/all.log || true)"
-          echo "compiling: $(grep -cE '^\s+Compiling ' /tmp/all.log || true)"
-          echo "dirty reasons (first unit of each reason):"
-          grep -E '^\s+Dirty ' /tmp/all.log | sed -E 's/^\s+Dirty ([^ ]+) [^:]*: (.*)$/\2 <- \1/' | sort -t'<' -k1,1 -u | head -60 || true
-          echo "dirty units:"
-          grep -E '^\s+Dirty ' /tmp/all.log | head -80 || true
+          cargo build -v --locked -p xtask --no-default-features 2>&1 | tee /tmp/xtask2.log | grep -E '^\s+(Compiling)' || true
+          cargo test -v --no-run --workspace --locked --features heif,photocraft-io/corpus,photocraft-engine/corpus --lib --bins --tests 2>&1 | tee /tmp/build2.log | grep -E '^\s+(Finished|error)' || true
+          echo "build 2 seconds: $(( $(date +%s) - start ))"
+          cat /tmp/xtask2.log /tmp/build2.log > /tmp/all2.log
+          echo "build 2 compiling: $(grep -cE '^\s+Compiling ' /tmp/all2.log || true)"
+          grep -E '^\s+Compiling ' /tmp/all2.log | head -40 || true
