@@ -4,6 +4,7 @@
 //! headless and scriptable, so an agent can bind a template once and batch-render many files over
 //! the CLI/MCP (`file.export.dataSetsAsFiles`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use photocraft_algo::resample::{Resample, resize_surface, translate_surface};
@@ -400,19 +401,30 @@ pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<V
     let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(if header_line.contains('\t') { b'\t' } else { b',' });
     let header = split_csv(header_line, delim);
     let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
+    let mut occupied: HashSet<String> = kept.iter().map(|d| d.name.clone()).collect();
+    let mut next_number = kept.len() + 1;
     let mut sets = Vec::new();
     for record in records {
         let cells = split_csv(record, delim);
-        // A name is free when neither the sets kept from before nor those built from this file use it.
-        let taken = |name: &str, built: &[DataSet]| kept.iter().chain(built).any(|d| d.name == name);
         // "Data Set N" counts places in the list after the import, so appended sets continue it;
         // when that number is in use (an explicit name can take it) the next free one is used.
-        let numbered =
-            |built: &[DataSet]| (kept.len() + built.len() + 1..).map(|n| format!("Data Set {n}")).find(|name| !taken(name, built)).unwrap_or_default();
-        let name = if first_column_names {
-            cells.first().filter(|c| !c.trim().is_empty() && !taken(c, &sets)).cloned().unwrap_or_else(|| numbered(&sets))
+        // Occupied names never become free during an import, so `next_number` only moves forward.
+        let mut numbered = |pos: usize, occupied: &mut HashSet<String>| {
+            let mut n = next_number.max(pos);
+            loop {
+                let candidate = format!("Data Set {n}");
+                n += 1;
+                if occupied.insert(candidate.clone()) {
+                    next_number = n;
+                    return candidate;
+                }
+            }
+        };
+        let pos = kept.len() + sets.len() + 1;
+        let name = if first_column_names && let Some(first) = cells.first().filter(|c| !c.trim().is_empty()) {
+            if occupied.insert(first.clone()) { first.clone() } else { numbered(pos, &mut occupied) }
         } else {
-            numbered(&sets)
+            numbered(pos, &mut occupied)
         };
         let mut values = Vec::new();
         for (ci, var) in header.iter().enumerate() {

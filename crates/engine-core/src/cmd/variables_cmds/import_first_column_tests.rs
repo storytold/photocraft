@@ -147,3 +147,22 @@ Data Set 5,x
     assert_eq!(sets(&s).len(), 6);
     assert_names_distinct(&s);
 }
+
+#[test]
+fn large_import_with_ahead_numbered_collisions_stays_distinct_and_ordered() {
+    let mut s = session_with_variables();
+    let mut csv = String::from("Title,Badge\n");
+    for i in 0..500 {
+        // Explicit ahead-of-position Data Set names interleaved with blank fallback rows.
+        csv.push_str(&format!("Data Set {},a\n,b\n", i * 2 + 2));
+    }
+    import_data_sets_text(&mut s, &csv, &json!({"useFirstColumnForNames": true})).unwrap();
+    let all = sets(&s);
+    assert_eq!(all.len(), 1000);
+    let unique: std::collections::HashSet<_> = all.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(unique.len(), all.len(), "every generated and explicit name is distinct");
+    assert_eq!(all[0].0, "Data Set 2");
+    assert_eq!(all[1].0, "Data Set 3");
+    assert_eq!(all[2].0, "Data Set 4");
+    assert_eq!(all[3].0, "Data Set 5");
+}
