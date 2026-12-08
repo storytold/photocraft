@@ -353,3 +353,46 @@ impl egui::Plugin for AccessAudit {
         self.live.retain(|id, _| reached.contains(id));
     }
 }
+
+#[test]
+fn properties_ignore_a_different_documents_transform_when_layer_ids_are_reused() {
+    let (mut app, ids) = app();
+    let owner = app.session.active().unwrap().doc.id;
+    let layers = app.session.active().unwrap().doc.layers.clone();
+    app.run("file.new", json!({"width": 1000, "height": 700})).unwrap();
+    let other = app.session.active().unwrap().doc.id;
+    assert_ne!(owner, other);
+    // Native copies can keep their layer IDs; the document identity still differs.
+    app.session
+        .edit("fixture copy", move |doc, _| {
+            doc.layers = layers;
+            Ok(())
+        })
+        .unwrap();
+    app.run("layer.select", json!({"layer": ids[0]})).unwrap();
+    app.run("layer.select", json!({"layer": ids[1], "mode": "add"})).unwrap();
+    app.session.set_active(0);
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.transform.distort", json!({})).unwrap();
+    assert_eq!(app.transform_preview.as_ref().unwrap().doc.id, owner);
+    let quad = app.ui.transform.as_ref().unwrap().quad_array().map(|[x, y]| [x + 120.0, y + 70.0]);
+    app.ui.transform.as_mut().unwrap().edit_box(|b| b.quad = quad.map(|[x, y]| (x, y).into()));
+    let bounds = |app: &PhotocraftApp| {
+        let state = app.session.active().unwrap();
+        super::transform_bounds(app, state.doc.layer(LayerId(ids[1])).unwrap()).unwrap()
+    };
+    let stored = [100.0, 100.0, 800.0, 500.0];
+    let live = bounds(&app);
+    assert_ne!(live, stored, "the owning document must still show its translated live box");
+    app.session.set_active(1);
+    assert_eq!(app.session.active().unwrap().doc.id, other);
+    assert_eq!(app.ui.transform.as_ref().unwrap().layer, ids[1], "the colliding layer ID alone matches");
+    assert_eq!(bounds(&app), stored, "the other document uses its stored geometry before transform cleanup");
+    app.session.set_active(0);
+    assert_eq!(bounds(&app), live, "returning to the owner retains the live geometry");
+    let preview = app.transform_preview.take().unwrap();
+    assert_eq!(bounds(&app), stored, "without an owning preview there is no live geometry to borrow");
+    app.transform_preview = Some(preview);
+    crate::transform_tool::cancel(&mut app);
+}

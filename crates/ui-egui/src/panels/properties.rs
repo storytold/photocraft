@@ -33,7 +33,13 @@ pub(super) fn transform_bounds(app: &PhotocraftApp, layer: &Layer) -> Option<[f6
     if st.selected_layers().len() <= 1 {
         return None;
     }
-    if let Some(t) = app.ui.transform.as_ref().filter(|t| t.layer == layer.id.0 && !t.selection && t.target.is_none() && t.path.is_none()) {
+    if let Some(t) = app.ui.transform.as_ref().filter(|t| {
+        t.layer == layer.id.0
+            && !t.selection
+            && t.target.is_none()
+            && t.path.is_none()
+            && app.transform_preview.as_ref().is_some_and(|preview| preview.doc.id == st.doc.id)
+    }) {
         let h = Homography::rect_to_quad(t.rect_array(), t.quad_array())?;
         let mut bounds: Option<[f64; 4]> = None;
         for selected in st.selected_layers().iter().filter_map(|id| st.doc.layer(*id)) {
