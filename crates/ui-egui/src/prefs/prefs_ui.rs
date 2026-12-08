@@ -26,8 +26,6 @@ pub struct Runtime {
     log_len: usize,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
-    /// The loaded file may hold a UI font size and favourite themes to copy into the suite (once, then `tick` clears it).
-    legacy_appearance: bool,
     #[cfg(target_arch = "wasm32")]
     pub(super) saved_colors: Option<Value>,
     /// The open Keyboard Shortcuts and Menus window.

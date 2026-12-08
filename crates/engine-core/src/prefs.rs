@@ -385,12 +385,12 @@ pub struct Interface {
     /// Seconds a notice stays on screen before it hides itself (Auto Hide Notifications).
     pub notification_duration_seconds: u32,
     /// The UI font size an older file saved, until the app copies it into its own choice in the suite
-    /// ([`Interface::take_legacy`]). Never saved: the next save drops the key.
-    #[serde(rename = "uiFontSize", skip_serializing)]
+    /// ([`Interface::take_legacy`]). Saved only while present, so the save after the copy removes the key.
+    #[serde(rename = "uiFontSize", skip_serializing_if = "Option::is_none")]
     legacy_ui_font_size: Option<UiFontSize>,
     /// The favourite themes an older file saved, until the app copies them into the suite's favourites
-    /// ([`Interface::take_legacy`]). Never saved: the next save drops the key.
-    #[serde(rename = "favoriteThemes", deserialize_with = "theme_ids::themes", skip_serializing)]
+    /// ([`Interface::take_legacy`]). Saved only while present, so the save after the copy removes the key.
+    #[serde(rename = "favoriteThemes", deserialize_with = "theme_ids::themes", skip_serializing_if = "Vec::is_empty")]
     legacy_favorite_themes: Vec<String>,
 }
 
@@ -563,9 +563,7 @@ pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTOR
 pub use customize::MENU_COLORS;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
-pub use saved::{
-    APPEARANCE_IN_SUITE_SCHEMA, LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs, parse_legacy_slots, parse_prefs_json, reset_value,
-};
+pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs, parse_legacy_slots, parse_prefs_json, reset_value};
 #[cfg(not(target_arch = "wasm32"))]
 pub use saved::{read_saved, settle_loaded, store_options};
 pub use shortcuts::{

@@ -200,8 +200,15 @@ fn pre_id_favorite_names_read_as_ids_and_the_suite_owned_keys_are_dropped() {
     s.load_prefs_json(&saved.to_string()).unwrap();
     assert!(s.prefs().interface.has_legacy());
     let resaved: Value = serde_json::from_str(&s.prefs_to_json()).unwrap();
-    for key in ["appearanceMode", "darkTheme", "lightTheme", "density", "theme", "favoriteThemes", "uiFontSize"] {
+    for key in ["appearanceMode", "darkTheme", "lightTheme", "density", "theme"] {
         assert!(resaved["interface"].get(key).is_none(), "{key} is no preference");
+    }
+    // The two keys the app copies stay in the file until it has copied them; the save after the copy has neither.
+    assert_eq!(resaved["interface"]["uiFontSize"], json!("large"));
+    s.edit_prefs(|prefs| prefs.interface.take_legacy());
+    let resaved: Value = serde_json::from_str(&s.prefs_to_json()).unwrap();
+    for key in ["favoriteThemes", "uiFontSize"] {
+        assert!(resaved["interface"].get(key).is_none(), "{key} is dropped once copied");
     }
 }
 

@@ -48,14 +48,9 @@ impl Serialize for SavedPrefs {
     }
 }
 
-/// The schema version from which the UI font size and the favourite themes live in the suite. A file written before it
-/// may still hold `interface.uiFontSize` and `interface.favoriteThemes`, which the app copies once; the settings store
-/// keeps unknown keys, so a later file holds them too and they are ignored.
-pub const APPEARANCE_IN_SUITE_SCHEMA: u32 = 3;
-
 impl craft::settings::Settings for SavedPrefs {
     const APP_ID: &'static str = "photocraft";
-    const SCHEMA_VERSION: u32 = 3;
+    const SCHEMA_VERSION: u32 = 2;
 
     fn migrate(from: u32, doc: &mut craft::settings::DocumentMut) -> Result<(), craft::settings::MigrateError> {
         if from == 1

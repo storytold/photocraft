@@ -64,10 +64,7 @@ fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
     let saved = store.get().clone();
     let mut reset = report.section_errors.clone();
     let moved = report.broken_moved_to.clone();
-    let upgraded = report.migrated_from.is_some_and(|from| from < photocraft_engine::prefs::APPEARANCE_IN_SUITE_SCHEMA);
     reset.extend(app.session.set_saved_prefs(saved).iter().map(prefs::reset_value));
-    // A file already upgraded moved those values to the suite; the keys it still holds are not read again.
-    app.prefs_rt.legacy_appearance = upgraded;
     photocraft_engine::prefs::settle_loaded(store, &app.session);
     if let Some(moved) = moved {
         let template = "Preferences were reset: {error}";
@@ -82,8 +79,6 @@ fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
 #[cfg(target_arch = "wasm32")]
 fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
     let Some(text) = app.services.load_prefs.as_mut().and_then(|f| f()) else { return Vec::new() };
-    // The browser copy is rewritten whole on every save, so it holds the old keys only until the first one.
-    app.prefs_rt.legacy_appearance = true;
     match app.session.load_prefs_json(&text) {
         Ok(found) => found.iter().map(prefs::reset_value).collect(),
         Err(e) => {

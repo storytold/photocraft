@@ -385,10 +385,16 @@ impl Framework {
         if !crate::os_window::stable_services_allowed() {
             return;
         }
-        use craft::theme_store::{StoreOptions, SuiteDir, SuiteWatch};
+        self.open_suite_at(ctx, &craft::theme_store::SuiteDir::resolve(false));
+    }
+
+    /// Opens the suite folder `dir`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_suite_at(&mut self, ctx: &egui::Context, dir: &craft::theme_store::SuiteDir) {
+        use craft::theme_store::{StoreOptions, SuiteWatch};
         let ctx = ctx.clone();
         let options = StoreOptions::new(concat!("photocraft ", env!("CARGO_PKG_VERSION")));
-        let client = SuiteClient::new(SuiteWatch::open(&SuiteDir::resolve(false), options, move || ctx.request_repaint()));
+        let client = SuiteClient::new(SuiteWatch::open(dir, options, move || ctx.request_repaint()));
         self.follow = SuiteFollow::new(client, app_id(), defaults());
         self.started = false;
     }

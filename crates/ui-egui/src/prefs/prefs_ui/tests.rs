@@ -163,7 +163,7 @@ pub(super) fn prefs_harness(
     setup: impl FnOnce(&mut PhotocraftApp) + 'static,
 ) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
     let files = files.clone();
-    let mut h = egui_kittest::Harness::builder().with_size(size).allow_missing_glyphs().build_eframe(move |cc| {
+    let mut h = egui_kittest::Harness::builder().with_size(size).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services_on(&files));
         setup(&mut app);
@@ -455,14 +455,15 @@ fn system_theme_menu_choice_stays_checked_as_the_appearance_changes() {
     }
     let solarized = ThemeChoice::theme(AppTheme::solarized_dark().id().clone(), true);
     pick_theme(&mut app, &ctx, &solarized);
-    for appearance in [Some(egui::Theme::Light), Some(egui::Theme::Dark)] {
-        appearance_frame(&mut app, &ctx, appearance);
-        assert_palette(&ctx, &AppTheme::solarized_dark());
+    // A theme row sets its slot's theme and leaves the mode: under Sync with System the OS picks the slot.
+    for (appearance, shown) in [(egui::Theme::Light, AppTheme::adwaita()), (egui::Theme::Dark, AppTheme::solarized_dark())] {
+        appearance_frame(&mut app, &ctx, Some(appearance));
+        assert_palette(&ctx, &shown);
         let rows = theme_rows(&app);
-        assert_eq!(theme_row(&rows, &solarized).kind, ItemKind::Radio(true));
-        assert_eq!(theme_row(&rows, &ThemeChoice::Mode(ModeChoice::System)).kind, ItemKind::Radio(false));
-        assert_eq!(app.framework.selection().mode, ModeChoice::Dark);
+        assert_eq!(theme_row(&rows, &ThemeChoice::Mode(ModeChoice::System)).kind, ItemKind::Radio(true));
+        assert_eq!(app.framework.selection().mode, ModeChoice::System);
         assert_eq!(app.framework.selection().theme.light.as_str(), "craft.adwaita");
+        assert_eq!(app.framework.selection().theme.dark.as_str(), "craft.solarized-dark");
     }
 }
 
@@ -475,14 +476,17 @@ fn preferences_appearance_page_applies_a_theme_to_the_app_entry_only_on_apply() 
         app.framework.choose(SelectionChange::theme_light(ThemeId::parse("craft.adwaita").unwrap()));
     });
     let suite_before = h.state().framework.suite().accepted().suite.clone();
-    // The first "Classic" chip is the light theme's.
-    h.get_all_by_label("Classic").next().expect("the Classic chip").click();
+    h.get_by_label("Breeze").click();
     h.run_steps(4);
-    assert_eq!(h.state().framework.selection().theme.light.as_str(), "craft.adwaita", "nothing is applied before Apply");
+    assert_eq!(
+        h.state().framework.suite().shown(&app_scope()).theme_light.as_ref().map(ThemeId::as_str),
+        Some("craft.adwaita"),
+        "nothing is written before Apply"
+    );
     apply_window(h.state_mut()).unwrap();
     h.run_steps(4);
     let app = h.state_mut();
-    assert_eq!(app.framework.selection().theme.light.as_str(), "craft.classic");
+    assert_eq!(app.framework.selection().theme.light.as_str(), "craft.breeze");
     assert_eq!(app.framework.suite().accepted().suite, suite_before, "the suite's choice is unchanged");
 }
 
@@ -491,16 +495,16 @@ fn theme_star_marks_a_suite_wide_favorite_and_the_menu_lists_it() {
     use egui_kittest::kittest::Queryable;
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
-    h.get_by_label("Classic").hover();
+    h.get_by_label("Breeze").hover();
     h.run_steps(2);
-    h.get_by_label("Add to Favorites: Classic").click();
+    h.get_by_label("Add to Favorites").click();
     h.run_steps(4);
     // A favourite is a library change: it is written at once, with no OK, and every app has it.
-    let classic = ThemeId::parse("craft.classic").unwrap();
-    assert_eq!(h.state().framework.favorites(), vec![classic.clone()]);
-    assert!(h.query_by_label("Remove from Favorites: Classic").is_some());
+    let breeze = ThemeId::parse("craft.breeze").unwrap();
+    assert_eq!(h.state().framework.favorites(), vec![breeze.clone()]);
+    assert!(h.query_all_by_label("Remove from Favorites").next().is_some(), "the row offers Remove from Favorites");
     let listed: Vec<_> = theme_rows(h.state()).into_iter().map(|item| item.command).collect();
-    assert!(listed.contains(&ThemeChoice::theme(classic, false).command()), "the favourite row is in the menu: {listed:?}");
+    assert!(listed.contains(&ThemeChoice::theme(breeze, false).command()), "the favourite row is in the menu: {listed:?}");
 }
 
 /// An older preferences file's UI font size and favourite themes move to the suite once: the font size into PhotoCraft's
@@ -508,7 +512,7 @@ fn theme_star_marks_a_suite_wide_favorite_and_the_menu_lists_it() {
 #[test]
 fn an_older_font_size_and_favorites_are_copied_to_the_suite_once() {
     let saved = json!({"interface": {"uiFontSize": "large", "favoriteThemes": ["classic"], "language": "en"}});
-    let (mut app, store) = app_with_json_at(&saved, Some(2));
+    let (mut app, store) = app_with_json(&saved);
     let ctx = egui::Context::default();
     PhotocraftApp::setup_context(&ctx, AppTheme::pro());
     for _ in 0..4 {
@@ -521,8 +525,9 @@ fn an_older_font_size_and_favorites_are_copied_to_the_suite_once() {
     for _ in 0..2 {
         tick(&mut app, &ctx);
     }
-    // The file keeps the old keys (the store keeps unknown keys) but is now the newer schema, so a restart copies nothing.
-    assert_eq!(stored(&store)["schema_version"], json!(<prefs::SavedPrefs as Settings>::SCHEMA_VERSION));
+    for key in ["uiFontSize", "favoriteThemes"] {
+        assert!(stored(&store)["interface"].get(key).is_none(), "{key} is removed from the saved file");
+    }
     let mut restarted = app_on(&store);
     for _ in 0..3 {
         tick(&mut restarted, &ctx);
@@ -538,9 +543,9 @@ fn the_open_preferences_window_previews_its_draft_and_cancel_drops_it() {
     let mut h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |app| {
         app.framework.choose(SelectionChange::theme_light(ThemeId::parse("craft.adwaita").unwrap()));
     });
-    h.get_all_by_label("Classic").next().expect("the Classic row").click();
+    h.get_by_label("Breeze").click();
     h.run_steps(4);
-    assert_eq!(h.state().framework.selection().theme.light.as_str(), "craft.classic", "the draft shows while the window is open");
+    assert_eq!(h.state().framework.selection().theme.light.as_str(), "craft.breeze", "the draft shows while the window is open");
     assert_eq!(h.state().framework.suite().shown(&app_scope()).theme_light.as_ref().map(ThemeId::as_str), Some("craft.adwaita"), "nothing is written");
     h.get_by_label("Cancel").click();
     h.run_steps(4);

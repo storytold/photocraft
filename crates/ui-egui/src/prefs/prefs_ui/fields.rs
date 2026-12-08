@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct PrefPages {
     general: GeneralPage,
-    interface: prefs::Interface,
+    interface: InterfacePage,
     workspace: prefs::Workspace,
     tools: prefs::Tools,
     history_log: prefs::HistoryLog,
@@ -44,6 +44,16 @@ struct GeneralPage {
     reset_warning_dialogs: bool,
 }
 
+/// The Interface page puts the Appearance row's placeholder before the engine's settings, so the row comes first. Its
+/// placeholder never becomes a preference.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct InterfacePage {
+    appearance: bool,
+    #[serde(flatten)]
+    settings: prefs::Interface,
+}
+
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
 pub(super) const RECENT_FONTS: &str = "type.recentFonts";
 
@@ -55,7 +65,12 @@ impl PrefPages {
     pub(super) fn of(prefs: &prefs::Preferences) -> Self {
         PrefPages {
             general: GeneralPage { settings: prefs.general.clone(), ..Default::default() },
-            interface: prefs.interface.clone(),
+            interface: {
+                // The older font size and favourites are copied to the suite at start and are no rows.
+                let mut settings = prefs.interface.clone();
+                settings.take_legacy();
+                InterfacePage { settings, ..Default::default() }
+            },
             workspace: prefs.workspace.clone(),
             tools: prefs.tools.clone(),
             history_log: prefs.history_log.clone(),
@@ -81,7 +96,7 @@ impl PrefPages {
         let mut values = Map::new();
         let mut resets = Vec::new();
         for (key, value) in edits {
-            if key == RESET_WARNING_DIALOGS_ROW {
+            if key == RESET_WARNING_DIALOGS_ROW || key == super::custom_rows::APPEARANCE {
                 continue;
             }
             match value {

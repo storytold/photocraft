@@ -985,15 +985,22 @@ fn a_size_written_to_the_suite_is_shown_by_photocraft() {
 #[test]
 fn an_unknown_slot_theme_shows_the_mode_default_without_resolving_each_frame() {
     use craft::theme::{ModeChoice, ThemeId};
-    use craft::theme_store::{Op, Scope, SelectionChange};
+    use craft::theme_store::{Accepted, Scope, SelectionChange, Store, StoreOptions, SuiteDir};
     use std::sync::atomic::Ordering;
+    // The suite folder as a user's file leaves it: PhotoCraft's own entry names a library theme whose file is gone. The
+    // store refuses to write such a name, so the file is written with a built-in and the name edited in.
+    let folder = tempfile::tempdir().unwrap();
+    let dir = SuiteDir::at(folder.path());
+    let scope = Scope::App(craft::theme::AppId::parse("photocraft").unwrap());
+    let change = SelectionChange::theme_dark(ThemeId::parse("craft.solarized-dark").unwrap()).then(SelectionChange::mode(ModeChoice::Dark));
+    Store::open(&dir, StoreOptions::new("another app")).update(&Accepted::default(), scope, change).unwrap();
+    let file = folder.path().join("selection.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("craft.solarized-dark"));
+    std::fs::write(&file, text.replace("craft.solarized-dark", "user.deleted")).unwrap();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
-    // A write another app made, naming a library theme whose file is gone.
-    let base = app.framework.suite().accepted().clone();
-    let scope = Scope::App(craft::theme::AppId::parse("photocraft").unwrap());
-    let change = SelectionChange::theme_dark(ThemeId::parse("user.deleted").unwrap()).then(SelectionChange::mode(ModeChoice::Dark));
-    app.framework.suite().watch().request(Op::Update { base, scope, change });
+    app.framework.open_suite_at(&ctx, &dir);
     let frame = |app: &mut PhotocraftApp| {
         let changed = app.framework.sync_theme();
         if changed {
