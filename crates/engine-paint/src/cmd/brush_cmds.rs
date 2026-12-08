@@ -256,7 +256,7 @@ fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option
     let channel = matches!(target, Target::Alpha(_) | Target::QuickMask);
     let gray = is_mask_target(p) || channel || crate::color_channels::target(s, p)?.is_some();
     let id = if channel { None } else { Some(layer_id(s, p)?) };
-    let brush = if gray && brush.erase { target.erase_with_background(s, brush, flag(p, "erase", false) && !clear_mode(p)) } else { brush };
+    let brush = if gray && brush.erase { target.erase_with_background(s, brush) } else { brush };
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
 }
 
@@ -973,6 +973,11 @@ impl LiveStroke {
     /// pointer: the canvas draws a line between them.
     pub fn smoothing_string(&self) -> Option<([f64; 2], [f64; 2])> {
         self.renderer.smoothing_string()
+    }
+
+    /// Pulled String Mode's brush end and string length, in document units: the canvas rings the brush end with it.
+    pub fn pulled_string(&self) -> Option<([f64; 2], f64)> {
+        self.renderer.pulled_string()
     }
 
     /// Does the stroke change with time while the pointer is held still (airbrush Build-up, or
