@@ -357,6 +357,9 @@ pub enum Adjustment {
         roughness: f32,
         #[serde(default = "grain_default_monochrome")]
         monochrome: bool,
+        /// An unassigned seed renders as 0. An explicit 0 remains assigned.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<i32>,
     },
     /// A PSD adjustment we can't evaluate yet; preserved raw for round-trip, shared between
     /// document snapshots (#4535).
@@ -409,7 +412,7 @@ impl Adjustment {
     /// A new Grain layer's settings ([`GRAIN_DEFAULTS`]).
     pub fn default_grain() -> Self {
         let (amount, size, roughness, monochrome) = GRAIN_DEFAULTS;
-        Adjustment::Grain { amount, size, roughness, monochrome }
+        Adjustment::Grain { amount, size, roughness, monochrome, seed: None }
     }
 }
 

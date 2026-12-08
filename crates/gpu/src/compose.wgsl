@@ -590,17 +590,18 @@ fn grain_noise(p0: vec4<f32>, seed: u32) -> f32 {
     return (coarse + (fine - coarse) * p0.z - 0.5) * 2.0;
 }
 
-fn grain(c: vec3<f32>, p0: vec4<f32>, hdr: bool) -> vec3<f32> {
+fn grain(c: vec3<f32>, p0: vec4<f32>, p1: vec4<f32>, hdr: bool) -> vec3<f32> {
     if (p0.x <= 0.0) { return c; }
     var e = c;
     if (hdr) { e = sign(c) * pow(abs(c), vec3(1.0 / 2.2)); }
     let l = clamp(lum(e), 0.0, 1.0);
     let k = p0.x * (0.4 + 2.4 * l * (1.0 - l));
     var o: vec3<f32>;
+    let seed = u32(p1.x) | (u32(p1.y) << 16u);
     if (p0.w > 0.5) {
-        o = e + vec3(grain_noise(p0, 0u) * k);
+        o = e + vec3(grain_noise(p0, seed) * k);
     } else {
-        o = e + vec3(grain_noise(p0, 14u), grain_noise(p0, 28u), grain_noise(p0, 42u)) * k;
+        o = e + vec3(grain_noise(p0, seed + 14u), grain_noise(p0, seed + 28u), grain_noise(p0, seed + 42u)) * k;
     }
     if (hdr) { return sign(o) * pow(abs(o), vec3(2.2)); }
     return clamp(o, vec3(0.0), vec3(1.0));
@@ -846,7 +847,7 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
             return o;
         }
         case 15: { return selective_color(c, p0.x > 0.5); }                       // Selective color
-        case 18: { return grain(c, p0, hdr); }                                   // Grain (compose::adjust::grain)
+        case 18: { return grain(c, p0, p1, hdr); }                                   // Grain (compose::adjust::grain)
         case 16: {                                                             // Color lookup (3D LUT)
             var o = color_lookup(c, i32(p0.x), p0.y > 0.5);
             if (p0.z > 0.5) { o = clamp(o + bayer4(adj_px) / 255.0, vec3(0.0), vec3(1.0)); }

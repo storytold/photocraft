@@ -1,7 +1,7 @@
 //! The Grain adjustment (#1748): the RAW Develop filter's grain model (`craft_develop::camera_raw`,
 //! Effects › Grain) as a layer. Two octaves of smooth value noise, mixed by Roughness, with cells
 //! Size wide, added strongest in the midtones. The noise is a function of the document position
-//! only, so a tile, the whole image and the GPU (`compose.wgsl`, kernel 18) get the same grain.
+//! and the layer's seed, so a tile, the whole image and the GPU (`compose.wgsl`, kernel 18) agree.
 //! Everything the shader repeats is integer hashing, products and sums, so both sides agree to
 //! rounding.
 
@@ -27,15 +27,16 @@ pub struct GrainParams {
     /// Weight of the finer octave, 0..=1.
     pub roughness: f32,
     pub monochrome: bool,
+    pub seed: u32,
 }
 
 impl GrainParams {
     /// Amount, Size and Roughness in percent (clamped to 0..=100): Size 0 is one-pixel grain, 100
     /// five-pixel clumps; Amount 100 moves mid grey by up to about 0.12.
-    pub fn new(amount: f32, size: f32, roughness: f32, monochrome: bool) -> Self {
+    pub fn new(amount: f32, size: f32, roughness: f32, monochrome: bool, seed: u32) -> Self {
         let pct = |v: f32| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 0.0 };
         let cell = 1.0 + pct(size) * 4.0;
-        GrainParams { amount: pct(amount) * 0.12, inv_cell: 1.0 / cell, roughness: pct(roughness), monochrome }
+        GrainParams { amount: pct(amount) * 0.12, inv_cell: 1.0 / cell, roughness: pct(roughness), monochrome, seed }
     }
 }
 
@@ -88,10 +89,10 @@ pub fn grain_px(g: &GrainParams, c: [f32; 3], x: i32, y: i32, hdr: bool) -> [f32
     let enc = if hdr { c.map(|v| v.signum() * v.abs().powf(1.0 / 2.2)) } else { c };
     let k = g.amount * tone_weight(photocraft_color::blend::lum(enc));
     let out: [f32; 3] = if g.monochrome {
-        let n = grain_noise(g, x, y, 0) * k;
+        let n = grain_noise(g, x, y, g.seed) * k;
         enc.map(|v| v + n)
     } else {
-        std::array::from_fn(|ch| enc[ch] + grain_noise(g, x, y, (ch as u32 + 1) * 2 * SEED_STEP) * k)
+        std::array::from_fn(|ch| enc[ch] + grain_noise(g, x, y, g.seed.wrapping_add((ch as u32 + 1) * 2 * SEED_STEP)) * k)
     };
     if hdr { out.map(|v| v.signum() * v.abs().powf(2.2)) } else { out.map(|v| v.clamp(0.0, 1.0)) }
 }
@@ -129,7 +130,7 @@ mod tests {
     /// A tile evaluated on its own gets the grain the whole image gets there.
     #[test]
     fn grain_depends_on_the_document_position_only() {
-        let g = GrainParams::new(80.0, 40.0, 60.0, false);
+        let g = GrainParams::new(80.0, 40.0, 60.0, false, 0);
         let whole_rect = Rect { x0: -8, y0: -8, x1: 40, y1: 40 };
         let mut whole = grey_buffer(whole_rect, 0.5);
         apply(&g, &mut whole, Some(SampleType::U8));
@@ -152,25 +153,25 @@ mod tests {
             apply(&g, &mut b, Some(SampleType::U16));
             b
         };
-        let none = run(GrainParams::new(0.0, 25.0, 50.0, true));
+        let none = run(GrainParams::new(0.0, 25.0, 50.0, true, 0));
         assert_eq!(spread(&none.px), 0.0, "Amount 0 leaves the pixels alone");
-        let light = run(GrainParams::new(20.0, 25.0, 50.0, true));
-        let strong = run(GrainParams::new(100.0, 25.0, 50.0, true));
+        let light = run(GrainParams::new(20.0, 25.0, 50.0, true, 0));
+        let strong = run(GrainParams::new(100.0, 25.0, 50.0, true, 0));
         assert!(spread(&strong.px) > spread(&light.px) * 2.0, "more Amount, more grain");
         assert!(strong.px.iter().all(|p| p[0] == p[1] && p[1] == p[2]), "monochrome grain keeps greys grey");
-        let colour = run(GrainParams::new(100.0, 25.0, 50.0, false));
+        let colour = run(GrainParams::new(100.0, 25.0, 50.0, false, 0));
         assert!(colour.px.iter().any(|p| p[0] != p[1] || p[1] != p[2]), "colour grain tints");
         // Neighbours differ less with bigger grain.
         let step = |b: &Buffer| b.px.windows(2).map(|w| (w[0][0] - w[1][0]).abs()).sum::<f32>() / spread(&b.px);
-        let fine = run(GrainParams::new(100.0, 0.0, 50.0, true));
-        let coarse = run(GrainParams::new(100.0, 100.0, 50.0, true));
+        let fine = run(GrainParams::new(100.0, 0.0, 50.0, true, 0));
+        let coarse = run(GrainParams::new(100.0, 100.0, 50.0, true, 0));
         assert!(step(&coarse) < step(&fine), "Size makes smoother clumps");
     }
 
     #[test]
     fn grain_is_strongest_in_the_midtones_and_keeps_hdr_unclipped() {
         let rect = Rect { x0: 0, y0: 0, x1: 48, y1: 48 };
-        let g = GrainParams::new(100.0, 25.0, 50.0, true);
+        let g = GrainParams::new(100.0, 25.0, 50.0, true, 0);
         let at = |v: f32, depth| {
             let mut b = grey_buffer(rect, v);
             apply(&g, &mut b, Some(depth));
@@ -185,8 +186,8 @@ mod tests {
 
     #[test]
     fn non_finite_settings_add_no_grain() {
-        let g = GrainParams::new(f32::NAN, f32::INFINITY, f32::NAN, true);
+        let g = GrainParams::new(f32::NAN, f32::INFINITY, f32::NAN, true, 0);
         assert_eq!(grain_px(&g, [0.3, 0.4, 0.5], 3, 4, false), [0.3, 0.4, 0.5]);
-        assert!(GrainParams::new(50.0, f32::NAN, 50.0, true).inv_cell.is_finite());
+        assert!(GrainParams::new(50.0, f32::NAN, 50.0, true, 0).inv_cell.is_finite());
     }
 }

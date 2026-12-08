@@ -297,7 +297,9 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             map_rgb(buf, |c| std::array::from_fn(|ch| curves[ch].eval(c[ch])))
         }
         Adjustment::SelectiveColor { relative, adjustments } => map_rgb(buf, |c| selective_color(c, *relative, adjustments)),
-        Adjustment::Grain { amount, size, roughness, monochrome } => grain::apply(&GrainParams::new(*amount, *size, *roughness, *monochrome), buf, depth),
+        Adjustment::Grain { amount, size, roughness, monochrome, seed } => {
+            grain::apply(&GrainParams::new(*amount, *size, *roughness, *monochrome, seed.unwrap_or(0) as u32), buf, depth);
+        }
         Adjustment::ColorLookup { lut: Some(table), size, tetrahedral, dither, .. } if lut3d_len(*size).is_some_and(|len| table.len() >= len) => {
             let (n, w, x0, y0) = (*size as usize, buf.rect.width().max(1) as usize, buf.rect.x0, buf.rect.y0);
             for (i, p) in buf.px.iter_mut().enumerate() {

@@ -9,9 +9,11 @@
 //! Units: Levels and Curves in 0–255 levels; percentages for the rest (as in Photoshop's dialogs);
 //! colours as `"#rrggbb"` or `[r, g, b]` in 0–1.
 
+use std::{collections::hash_map::RandomState, hash::BuildHasher, sync::OnceLock};
+
 use photocraft_color::ColorMode;
-use photocraft_doc::Adjustment;
 use photocraft_doc::adjust::{CURVE_MAP_LEN, CurvePoint, HueRange, LevelsChannel, ToneSpace, curve_map, curve_map_outputs};
+use photocraft_doc::{Adjustment, LayerId};
 use photocraft_io::gradient_bake::Method;
 use serde_json::{Map, Value, json};
 
@@ -86,6 +88,42 @@ pub fn supply_gradient_map_source(params: &mut Value, source: impl FnOnce() -> V
     if (params.is_object() || params.is_null()) && params.get("source").is_none() && params.get("stops").is_none_or(Value::is_null) {
         params["source"] = source();
     }
+}
+
+/// The Properties reset keeps a Grain layer's seed, including an explicitly set zero.
+pub(crate) fn defaults_for_layer(kind: &str, base: &Adjustment, mode: ColorMode) -> Result<Adjustment> {
+    let mut defaults = default_for(kind, mode)?;
+    if let (Adjustment::Grain { seed: original, .. }, Adjustment::Grain { seed, .. }) = (base, &mut defaults) {
+        *seed = *original;
+    }
+    Ok(defaults)
+}
+
+pub(crate) fn assign_grain_seed(adjustment: &mut Adjustment, layer: LayerId) {
+    if let Adjustment::Grain { amount, seed, .. } = adjustment
+        && *amount > 0.0
+        && seed.is_none()
+    {
+        // The process-wide layer counter separates newly created layers. A single random offset
+        // varies the pattern across runs while keeping the first preview and its commit in sync.
+        static SEED_OFFSET: OnceLock<u64> = OnceLock::new();
+        let count = i32::MAX as u64;
+        let offset = SEED_OFFSET.get_or_init(|| RandomState::new().hash_one(0u8) % count);
+        let counter = (layer.0.saturating_sub(1) % count + offset) % count;
+        *seed = Some(counter as i32 + 1);
+    }
+}
+
+/// Apply Properties params over the current layer for both live previews and the final edit.
+pub fn layer_from_params(kind: &str, p: &Value, base: &Adjustment, mode: ColorMode, layer: LayerId) -> Result<Adjustment> {
+    let mut next = from_params(kind, p, Some(base), mode)?;
+    if let (Adjustment::Grain { amount: before, .. }, Adjustment::Grain { amount: after, .. }) = (base, &next)
+        && *before <= 0.0
+        && *after > 0.0
+    {
+        assign_grain_seed(&mut next, layer);
+    }
+    Ok(next)
 }
 
 /// Tone params for a gray plane target: drop RGB, CMYK and Lab component records so only the
@@ -240,15 +278,22 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             Adjustment::GradientMap { stops, reverse: r.boolean("reverse", rev0)?, dither: r.boolean("dither", dither0)?, source }
         }
         "grain" => {
-            let (a0, s0, r0, m0) = match base {
-                Some(Adjustment::Grain { amount, size, roughness, monochrome }) => (*amount, *size, *roughness, *monochrome),
-                _ => photocraft_doc::adjust::GRAIN_DEFAULTS,
+            let (a0, s0, r0, m0) = photocraft_doc::adjust::GRAIN_DEFAULTS;
+            let (a0, s0, r0, m0, seed0) = match base {
+                Some(Adjustment::Grain { amount, size, roughness, monochrome, seed }) => (*amount, *size, *roughness, *monochrome, *seed),
+                _ => (a0, s0, r0, m0, None),
             };
+            let seed = r
+                .get("seed")
+                .map(|v| v.as_i64().and_then(|v| i32::try_from(v).ok()).ok_or_else(|| bad(&cmd, "`seed` must be a signed 32-bit integer")))
+                .transpose()?
+                .or(seed0);
             Adjustment::Grain {
                 amount: r.num("amount", a0, 0.0, 100.0)?,
                 size: r.num("size", s0, 0.0, 100.0)?,
                 roughness: r.num("roughness", r0, 0.0, 100.0)?,
                 monochrome: r.boolean("monochrome", m0)?,
+                seed,
             }
         }
         "selectiveColor" => crate::adjust_cmds::selective_from_params(p, base.filter(|b| matches!(b, Adjustment::SelectiveColor { .. })))?,
@@ -381,8 +426,12 @@ pub fn to_params(adj: &Adjustment) -> Value {
         Adjustment::ColorLookup { tetrahedral, dither, .. } => {
             json!({"interpolation": if *tetrahedral { "tetrahedral" } else { "trilinear" }, "dither": dither})
         }
-        Adjustment::Grain { amount, size, roughness, monochrome } => {
-            json!({"amount": amount, "size": size, "roughness": roughness, "monochrome": monochrome})
+        Adjustment::Grain { amount, size, roughness, monochrome, seed } => {
+            let mut params = json!({"amount": amount, "size": size, "roughness": roughness, "monochrome": monochrome});
+            if let Some(seed) = seed {
+                params["seed"] = json!(seed);
+            }
+            params
         }
     }
 }

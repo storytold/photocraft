@@ -837,8 +837,9 @@ fn adjustments() -> Vec<Adjustment> {
         lookup(17, false, false),
         lookup(5, true, false),
         lookup(33, false, true),
-        Adjustment::Grain { amount: 70.0, size: 30.0, roughness: 60.0, monochrome: true },
-        Adjustment::Grain { amount: 100.0, size: 0.0, roughness: 0.0, monochrome: false },
+        Adjustment::Grain { amount: 70.0, size: 30.0, roughness: 60.0, monochrome: true, seed: Some(0) },
+        Adjustment::Grain { amount: 70.0, size: 30.0, roughness: 60.0, monochrome: true, seed: Some(i32::MAX) },
+        Adjustment::Grain { amount: 100.0, size: 0.0, roughness: 0.0, monochrome: false, seed: Some(-1) },
     ]
 }
 
@@ -921,9 +922,13 @@ fn adjustment_layers() {
         check(&mut g, &d, &format!("threshold {depth:?}"));
         d.layers.pop();
         // Grain: on a 2.2-power encoding and unclipped at 32 bits, placed by the document pixel.
-        let gr = Adjustment::Grain { amount: 80.0, size: 45.0, roughness: 35.0, monochrome: false };
-        d.layers.push(Layer::new("gr", LayerContent::Adjustment(gr)));
-        check(&mut g, &d, &format!("grain {depth:?}"));
+        // The adjacent seeds must stay distinct even after passing through float uniforms.
+        for seed in [i32::MIN, i32::MIN + 1] {
+            let gr = Adjustment::Grain { amount: 80.0, size: 45.0, roughness: 35.0, monochrome: false, seed: Some(seed) };
+            d.layers.push(Layer::new("gr", LayerContent::Adjustment(gr)));
+            check(&mut g, &d, &format!("grain seed {seed} {depth:?}"));
+            d.layers.pop();
+        }
     }
     for adj in adjustments() {
         for (mode, opacity, masked) in [(BlendMode::Normal, 1.0, false), (BlendMode::Multiply, 0.7, true)] {
