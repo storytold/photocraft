@@ -87,6 +87,8 @@ mod line_tool_defaults_tests;
 #[cfg(test)]
 mod magnetic_lasso_alt_segment_cursor_tests;
 #[cfg(test)]
+mod magnetic_lasso_caps_lock_centre_tests;
+#[cfg(test)]
 mod magnetic_lasso_cursor_inside_selection_tests;
 #[cfg(test)]
 mod magnetic_lasso_straight_segment_tests;
