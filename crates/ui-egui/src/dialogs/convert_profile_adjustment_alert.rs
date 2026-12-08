@@ -54,18 +54,30 @@ fn closes_id() -> egui::Id {
 
 /// A cancelled host prompt ends its exact playback and only its original preview opening.
 pub(crate) fn take_host_closes(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let Some(queue) = ctx.data_mut(|data| data.get_temp::<HostCloses>(closes_id())) else { return };
+    let Some(queue) = ctx.data_mut(|data| data.get_temp::<HostCloses>(closes_id())) else {
+        return;
+    };
     let closed = std::mem::take(&mut *queue.0.lock().unwrap_or_else(PoisonError::into_inner));
     for closed in closed {
-        if app.filter_preview.as_ref().is_some_and(|preview| closed.preview == Some((preview.key.doc, preview.key.dialog, preview.key.open))) {
-            app.filter_preview = None;
-        }
-        if let Some(token) = closed.token
-            && crate::actions::token_of(app, closed.dialog) == Some(token)
-        {
-            filter_dialog::abandon(app, Some(token));
-        }
+        cleanup(app, closed);
     }
+}
+
+/// Every exit releases only the preview opening and playback captured by this question.
+fn cleanup(app: &mut PhotocraftApp, closed: ClosedPrompt) {
+    if app.filter_preview.as_ref().is_some_and(|preview| closed.preview == Some((preview.key.doc, preview.key.dialog, preview.key.open))) {
+        app.filter_preview = None;
+    }
+    if let Some(token) = closed.token
+        && crate::actions::token_of(app, closed.dialog) == Some(token)
+    {
+        filter_dialog::abandon(app, Some(token));
+    }
+}
+
+fn superseded(app: &PhotocraftApp, closed: ClosedPrompt) -> bool {
+    app.filter_preview.as_ref().is_some_and(|preview| closed.preview != Some((preview.key.doc, preview.key.dialog, preview.key.open)))
+        || crate::actions::token_of(app, closed.dialog) != closed.token
 }
 
 pub(super) fn open(app: &mut PhotocraftApp, result: ParamResult, params: Value, captured: Value, token: Option<u64>) -> Result<Value, String> {
@@ -92,15 +104,21 @@ pub(super) fn open(app: &mut PhotocraftApp, result: ParamResult, params: Value, 
 }
 
 pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
-    let Some(mut pending) = answer.take_tag::<ConvertProfileAdjustments>() else { return false };
+    let Some(mut pending) = answer.take_tag::<ConvertProfileAdjustments>() else {
+        return false;
+    };
     pending.host_close.armed.store(false, Ordering::Release);
     if !matches!(answer.choice, PromptChoice::Proceed | PromptChoice::Alternate) {
-        app.filter_preview = None;
-        filter_dialog::abandon(app, pending.token);
+        cleanup(app, pending.host_close.cleanup);
         return true;
     }
     // An answer stays with its requesting document; closing it cannot redirect the conversion.
     let outcome = (|| {
+        // The shared finish path owns the current preview/action. A newer opening must not
+        // be dispatched or cleared by an answer retained from an older question.
+        if superseded(app, pending.host_close.cleanup) {
+            return Err("the document or conversion has changed; open Convert to Profile again".into());
+        }
         app.refocus(pending.doc)?;
         if !photocraft_engine::color_cmds::convert_profile_needs_adjustment_warning(&app.session, &pending.params).map_err(|error| error.to_string())? {
             return Err("the document or conversion has changed; open Convert to Profile again".into());
@@ -116,8 +134,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
         filter_dialog::finish(app, ctx, "edit.convertToProfile", pending.params, &pending.captured, &pending.result, pending.token)
     })();
     if outcome.is_err() {
-        app.filter_preview = None;
-        filter_dialog::abandon(app, pending.token);
+        cleanup(app, pending.host_close.cleanup);
     }
     alerts::report(app, outcome);
     true

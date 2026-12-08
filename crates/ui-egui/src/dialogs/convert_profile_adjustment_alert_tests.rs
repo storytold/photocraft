@@ -461,3 +461,57 @@ fn an_adjustment_only_document_can_cancel_or_proceed_to_an_empty_gray_raster() {
         }
     }
 }
+
+// Queue the real answer without draining it, as when another opening is installed before
+// the result drain. The old tag remains alive in the queued PromptAnswer.
+fn queue_answer(app: &mut PhotocraftApp, choice: &str) {
+    let prompt = question(app).unwrap();
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, prompt, "choice", json!(choice)).unwrap();
+    assert!(app.framework.dialogs.confirm_by_id(&ctx, prompt));
+}
+
+#[test]
+fn delayed_cancel_and_confirmation_preserve_another_documents_preview() {
+    for choice in ["cancel", "proceed", "alternate"] {
+        let (mut app, _, _) = paused_profile_question();
+        let original = app.session.active().unwrap().doc.clone();
+        queue_answer(&mut app, choice);
+        app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+        let other = app.session.active().unwrap().doc.clone();
+        let newer = form(&mut app, "adobe-rgb-compat", false);
+        live_profile_preview(&mut app);
+        let key = app.filter_preview.as_ref().unwrap().key.clone();
+        let ctx = app.ctx().clone();
+        crate::dialogs::take_results(&mut app, &ctx);
+        let retained = &app.filter_preview.as_ref().expect("the unrelated preview survives").key;
+        assert_eq!((retained.doc, retained.dialog, retained.open), (key.doc, key.dialog, key.open));
+        assert_eq!(*app.session.active().unwrap().doc, *other);
+        assert_eq!(app.session.documents().iter().find(|st| st.doc.id == original.id).unwrap().doc, original);
+        assert!(app.framework.dialogs.get_dyn(newer).is_some());
+        assert!(question(&app).is_none());
+    }
+}
+
+#[test]
+fn delayed_answers_do_not_dispatch_or_abandon_a_replacement_playback() {
+    for choice in ["cancel", "proceed", "alternate"] {
+        let (mut app, source, old_token) = paused_profile_question();
+        queue_answer(&mut app, choice);
+        crate::actions::abandoned(&mut app, old_token);
+        let reply = crate::actions::play(&mut app, &json!({"action":"Host-close conversion"})).unwrap();
+        assert!(reply["paused"].is_object());
+        let new_token = crate::actions::token_of(&app, source).unwrap();
+        assert_ne!(old_token, new_token);
+        live_profile_preview(&mut app);
+        let opening = app.filter_preview.as_ref().unwrap().key.open;
+        let before = app.session.active().unwrap().doc.clone();
+        let ctx = app.ctx().clone();
+        crate::dialogs::take_results(&mut app, &ctx);
+        assert_eq!(crate::actions::token_of(&app, source), Some(new_token));
+        assert_eq!(app.filter_preview.as_ref().unwrap().key.open, opening);
+        assert_eq!(*app.session.active().unwrap().doc, *before);
+        assert!(app.framework.dialogs.get::<HostedParamDialog>().is_some());
+        assert!(question(&app).is_none());
+    }
+}
