@@ -303,6 +303,12 @@ fn base_root() -> RootEnv {
     root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
     // File > New's preset cards: line-art sheets on flat cards, a clipboard on the Clipboard card (#18413).
     root.values.set(craft::ui::patterns::form_dialogs::PresetCardLook::Glyph);
+    // On Windows tool pointers come as a 1x bitmap below 150 % display scaling and a 2x one from 150 %; brush tips keep
+    // the canvas scale (#19624).
+    root.values.set(craft::ui::runtime::cursor::WindowsToolCursorScale::OneOrTwo);
+    // The reference application's pointers are black and white in every theme: no accent tint on the painted ones
+    // (#21093).
+    root.values.set(craft::ui::primitives::DrawingCursorLook::Monochrome);
     root
 }
 

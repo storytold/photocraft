@@ -161,10 +161,10 @@ fn indexed_matte_tool_seeds_use_document_encoded_rgb() {
     use craft::cms::Transform;
 
     let mut session = photocraft_engine::Session::new();
-    session.color_mut().settings.working_rgb = "display-p3".into();
     session.execute("file.new", json!({"width": 2, "height": 2, "background": "transparent"})).unwrap();
     session.execute("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
     let mut app = PhotocraftApp::new(session, crate::Services::default());
+    app.run("edit.colorSettings", json!({"workingRgb": "display-p3"})).unwrap();
     // The app holds the tool colours as a preferences section: they are set after it starts.
     app.run("tools.setColors", json!({"foreground": "#3366cc", "background": "#cc6633"})).unwrap();
     let colors = rows::indexed_matte_defaults(&app);
@@ -173,12 +173,25 @@ fn indexed_matte_tool_seeds_use_document_encoded_rgb() {
     let source = app.session.color().working(photocraft_doc::ColorMode::Rgb);
     let destination = photocraft_engine::color_cmds::document_profile(&doc);
     let transform = Transform::new(&source, &destination, app.session.color().settings.intent(), app.session.color().settings.bpc).unwrap();
-    for (value, input) in [("foreground", [0.2, 0.4, 0.8]), ("background", [0.8, 0.4, 0.2])] {
+    let swatches = [("foreground", [0.2, 0.4, 0.8]), ("background", [0.8, 0.4, 0.2])];
+    for (value, input) in swatches {
         let mut output = [0.0; 16];
         transform.eval(&input, &mut output).unwrap();
         let got = rows::indexed_matte_seed(&colors, value).unwrap_or_else(|| panic!("{value}: no seed"));
         for c in 0..3 {
             assert!((got[c] - output[c]).abs() < 1e-4, "{value}: channel {c} is {} want {}", got[c], output[c]);
+        }
+    }
+
+    app.run("edit.assignProfile", json!({"profile": "none"})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.icc_profile.is_none());
+    assert_ne!(source.content_hash(), photocraft_engine::color_cmds::document_profile(doc).content_hash());
+    let colors = rows::indexed_matte_defaults(&app);
+    for (value, input) in swatches {
+        let got = rows::indexed_matte_seed(&colors, value).unwrap_or_else(|| panic!("{value}: no seed"));
+        for c in 0..3 {
+            assert!((got[c] - input[c]).abs() < 1e-4, "{value}: untagged working RGB channel {c} is {} want {}", got[c], input[c]);
         }
     }
 }

@@ -352,7 +352,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = Param::new(p.key, p.label, kind);
             }
             // Add Frame to Layer uses plain pixel fields without sliders (#17323).
-            if command == "layer.frame.convert" && matches!(p.key.as_str(), "width" | "height") {
+            if matches!(command, "layer.frame.convert" | "layer.new.frameFromLayers") && matches!(p.key.as_str(), "width" | "height") {
                 p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
             }
             // Artboard from Layers' Width and Height take 4 to 32000 px; a value typed outside is
@@ -477,7 +477,6 @@ pub(crate) fn custom_shape_preview_row(app: &PhotocraftApp, spec: Option<&str>) 
         let render = || image.as_ref().clone();
         Picture::new(tl!("Shape preview"), key, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
     })
-    .full_width()
     .beside_next()
     .not_remembered()
 }
