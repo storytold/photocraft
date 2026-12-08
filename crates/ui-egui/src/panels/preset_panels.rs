@@ -16,6 +16,7 @@ use crate::PhotocraftApp;
 
 pub(crate) mod clone_offsets;
 pub(crate) mod clone_source;
+pub(crate) mod new_tool_preset;
 pub(crate) mod tool_presets;
 
 pub use super::preset_browser::{finish_custom_shape, gradients_panel, patterns_panel, shape_picker, shapes_panel, styles_panel, tool_presets_panel};

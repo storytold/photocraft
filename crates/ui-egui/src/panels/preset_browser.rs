@@ -974,6 +974,8 @@ pub(crate) enum Act {
     ConfirmToolPresetDelete(String),
     /// Open the rename of the preset of this name.
     Rename(String),
+    /// The Tool Presets New button: the name dialog, after the Brush tool's brush preset question.
+    NewToolPreset,
 }
 
 /// The command `panel` runs for `event`, `None` for the events the browser keeps (open state) or that change nothing.
@@ -1034,7 +1036,7 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
 /// apply.
 fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<PresetKey>) -> Option<Act> {
     if panel.id == TOOL_PRESETS.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New)) {
-        return Some(Act::Run(format!("{}.new", panel.prefix), tool_presets::new_params(app, app.ui.tool)));
+        return Some(Act::NewToolPreset);
     }
     let (key, add, at) = match event {
         PresetEvent::Select { key: PresetKey::Item(key), mods, .. } | PresetEvent::Activate { key: PresetKey::Item(key), mods, .. } => (key, mods.shift, None),
@@ -1081,6 +1083,9 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             Act::ToolPreset(name) => tool_presets::select(app, &name),
             Act::ConfirmToolPresetDelete(name) => ask_to_delete_tool_preset(app, &name),
             Act::Rename(name) => PresetBrowser::request_rename(ctx, browser_id(panel), &PresetKey::Item(name)),
+            Act::NewToolPreset => {
+                let _ = super::preset_panels::new_tool_preset::ask(app);
+            }
             Act::Run(command, params) => {
                 let Some(reply) = run(app, &command, params) else { continue };
                 after(app, ctx, panel, &event, &reply);
@@ -1284,6 +1289,10 @@ mod tool_presets_row_icon_tests;
 #[cfg(test)]
 #[path = "preset_panels/tool_presets_highlight_tests.rs"]
 mod tool_presets_highlight_tests;
+
+#[cfg(test)]
+#[path = "preset_panels/tool_presets_new_dialog_tests.rs"]
+mod tool_presets_new_dialog_tests;
 
 #[cfg(test)]
 #[path = "gradients_panel_thumbnail_tests.rs"]

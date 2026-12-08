@@ -35,6 +35,10 @@ pub(crate) const KINDS: &[(&str, Opener)] = &[
     }),
     ("newSnapshot", |app, _, _| crate::snapshot_dialog::open(app).ok_or_else(|| "no document is open".to_string())),
     ("newBrushPreset", |app, _, _| Ok(crate::brush_preset_dialog::open(app, None))),
+    ("newToolPreset", |app, _, _| {
+        let tool = app.ui.tool;
+        Ok(crate::panels::preset_panels::new_tool_preset::open(app, tool))
+    }),
     ("channelOptions", |app, _, p| match p.get("channel") {
         Some(channel) => crate::channel_options_ui::open(app, channel).ok_or_else(|| "no channel to show options for".to_string()),
         None => crate::channel_options_ui::open_new_channel(app),
