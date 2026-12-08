@@ -256,7 +256,7 @@ fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option
     let channel = matches!(target, Target::Alpha(_) | Target::QuickMask);
     let gray = is_mask_target(p) || channel || crate::color_channels::target(s, p)?.is_some();
     let id = if channel { None } else { Some(layer_id(s, p)?) };
-    let brush = if gray && brush.erase { target.erase_with_background(s, brush, flag(p, "erase", false) && !clear_mode(p)) } else { brush };
+    let brush = if gray && brush.erase { target.erase_with_background(s, brush) } else { brush };
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
 }
 

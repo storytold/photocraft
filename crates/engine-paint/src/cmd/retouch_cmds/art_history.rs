@@ -39,7 +39,7 @@ fn ranged(p: &Value, key: &str, default: f32, lo: f32, hi: f32) -> Result<f32> {
     if (lo..=hi).contains(&v) { Ok(v) } else { Err(err(format!("`{key}` must be a number {lo}..{hi}"))) }
 }
 
-fn points(p: &Value) -> Result<Vec<[f32; 2]>> {
+fn points(p: &Value) -> Result<Vec<[f32; 3]>> {
     let Some(arr) = p.get("points").and_then(Value::as_array) else {
         return Err(err("no stroke points"));
     };
@@ -59,12 +59,11 @@ fn points(p: &Value) -> Result<Vec<[f32; 2]>> {
         };
         let x = x.as_f64().filter(|v| v.is_finite()).ok_or_else(|| err("invalid number"))?;
         let y = y.as_f64().filter(|v| v.is_finite()).ok_or_else(|| err("invalid number"))?;
-        if let Some(pr) = a.get(2)
-            && pr.as_f64().filter(|v| v.is_finite()).is_none()
-        {
-            return Err(err("invalid number"));
-        }
-        out.push([x as f32, y as f32]);
+        let pressure = match a.get(2) {
+            Some(value) => value.as_f64().filter(|v| v.is_finite()).ok_or_else(|| err("invalid number"))?,
+            None => 1.0,
+        };
+        out.push([x as f32, y as f32, pressure.clamp(0.0, 1.0) as f32]);
     }
     if out.is_empty() {
         return Err(err("no stroke points"));
@@ -287,10 +286,8 @@ fn refuse_format(doc: &photocraft_doc::Document, source: &photocraft_doc::Docume
 /// Run `paint.artHistoryBrush`.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let _ = object(p)?;
-    if s.active().is_none() {
-        return Err(EngineError::NoDocument);
-    }
-    let pts = points(p)?;
+    let active = s.active().ok_or(EngineError::NoDocument)?;
+    let mut pts = points(p)?;
     if pts.len() > MAX_DABS {
         return Err(err("too many points"));
     }
@@ -302,6 +299,18 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(err("stroke too large"));
     }
     let hardness = ranged(p, "hardness", s.tools.brush.hardness * 100.0, 0.0, 100.0)? / 100.0;
+    // Apply the opt-in to hard RGB/8 pixel strokes. An older action without the option
+    // keeps its original results even when the current brush has the toggle on.
+    let pressure_opacity = p.get("pressureOpacity").and_then(Value::as_bool).unwrap_or(false)
+        && hardness == 1.0
+        && active.doc.mode == photocraft_color::ColorMode::Rgb
+        && active.doc.depth == photocraft_color::SampleType::U8
+        && pixel_target(p);
+    if !pressure_opacity {
+        for point in &mut pts {
+            point[2] = 1.0;
+        }
+    }
     let opacity = ranged(p, "opacity", 100.0, 0.0, 100.0)? / 100.0;
     let flow = ranged(p, "flow", 100.0, 0.0, 100.0)? / 100.0;
     // Area takes 0..500 px, as the reference's field does (#12630).
@@ -325,7 +334,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let src_surface = source_surface(s, id, p)?;
     // Truncating a huge row index only changes the seed.
     let seed = RNG_SEED ^ p.get("state").and_then(Value::as_u64).map_or(0, |i| i as u32);
-    let dabs = art_history::place_dabs(&pts, size, area, style, seed).map_err(|e| match e {
+    let dabs = art_history::place_dabs_with_pressure(&pts, size, area, style, seed).map_err(|e| match e {
         StampError::TooLarge => err("stroke too large"),
         _ => err("no stroke points"),
     })?;

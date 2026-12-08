@@ -129,10 +129,11 @@ fn the_elliptical_marquee_and_the_lassos_read_the_same_way() {
 
 #[test]
 fn unmeasured_letters_keep_the_previous_value_and_the_alert() {
+    // Letters no unit holds are tool keys (#18133); `x` is a unit letter that makes no number.
     for locale in [DOT, COMMA] {
-        let (got, alert) = from_ten(locale, Tool::RectMarquee, "abc");
-        assert_eq!(got, 10.0, "{locale}: `abc` keeps the previous value");
-        assert!(alert.is_some_and(|message| message.contains("previous value was kept")), "{locale}: `abc` keeps its alert");
+        let (got, alert) = from_ten(locale, Tool::RectMarquee, "x");
+        assert_eq!(got, 10.0, "{locale}: `x` keeps the previous value");
+        assert!(alert.is_some_and(|message| message.contains("previous value was kept")), "{locale}: `x` keeps its alert");
     }
 }
 
