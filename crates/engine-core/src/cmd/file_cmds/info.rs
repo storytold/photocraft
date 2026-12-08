@@ -46,26 +46,68 @@ const EDIT_KEYS: [&str; 18] = [
     "urgency",
 ];
 
-/// Date Created as it is stored: `YYYY/MM/DD HH:MM:SS` (also `-` between the date parts and `T` or a space before the
-/// time, which is how it reads back) becomes `YYYY-MM-DDTHH:MM:SS`, with no time zone; a bare year is kept as typed.
-/// Empty clears it. `None` is not a date: out-of-range parts (`2025/02/30`, `25:61:00`) and anything else.
+/// Validate [XMP dates](https://developer.adobe.com/xmp/docs/xmp-namespaces/xmp-data-types/#basic-types)
+/// while retaining their precision and time zone. Also accept slash-separated
+/// dates and a space before the time. Empty clears the property.
 pub fn normalize_date_created(text: &str) -> Option<String> {
     let text = text.trim();
-    if text.is_empty() || (text.len() == 4 && text.bytes().all(|b| b.is_ascii_digit())) {
+    if text.is_empty() {
         return Some(text.to_owned());
     }
-    let b = text.as_bytes();
-    let shaped = b.len() == 19
-        && [4, 7].iter().all(|&i| matches!(b[i], b'/' | b'-'))
-        && matches!(b[10], b' ' | b'T')
-        && [13, 16].iter().all(|&i| b[i] == b':')
-        && b.iter().enumerate().all(|(i, c)| [4, 7, 10, 13, 16].contains(&i) || c.is_ascii_digit());
-    if !shaped {
+    let (date, time) = text.split_once(['T', ' ']).map_or((text, None), |(date, time)| (date, Some(time)));
+    let date = date.replace('/', "-");
+    if !date.bytes().enumerate().all(|(index, byte)| match index {
+        4 | 7 => byte == b'-',
+        _ => byte.is_ascii_digit(),
+    }) {
         return None;
     }
-    let fixed = format!("{} {}", text[..10].replace('-', "/"), &text[11..]);
-    let date = chrono::NaiveDateTime::parse_from_str(&fixed, "%Y/%m/%d %H:%M:%S").ok()?;
-    Some(date.format("%Y-%m-%dT%H:%M:%S").to_string())
+    match (date.len(), time) {
+        (4, None) => Some(date),
+        (7, None) => {
+            // Validate the month without adding a day to the stored value.
+            chrono::NaiveDate::parse_from_str(&format!("{date}-01"), "%Y-%m-%d").ok()?;
+            Some(date)
+        }
+        (10, time) => {
+            chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").ok()?;
+            let Some(time) = time else { return Some(date) };
+            validate_date_created_time(time)?;
+            Some(format!("{date}T{time}"))
+        }
+        _ => None,
+    }
+}
+
+fn validate_date_created_time(time: &str) -> Option<()> {
+    let (clock, offset) = time.find(['Z', '+', '-']).map_or((time, ""), |index| time.split_at(index));
+    let (clock, fraction) = clock.split_once('.').map_or((clock, None), |(clock, fraction)| (clock, Some(fraction)));
+    if let Some(fraction) = fraction
+        && (clock.len() != 8 || fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    validate_date_created_clock(clock)?;
+    match offset.as_bytes() {
+        b"" | b"Z" => Some(()),
+        [b'+' | b'-', _, _, b':', _, _] => validate_date_created_clock(&offset[1..]),
+        _ => None,
+    }
+}
+
+fn validate_date_created_clock(clock: &str) -> Option<()> {
+    let format = match clock.len() {
+        5 => "%H:%M",
+        8 => "%H:%M:%S",
+        _ => return None,
+    };
+    if !clock.bytes().enumerate().all(|(index, byte)| match index {
+        2 | 5 => byte == b':',
+        _ => byte.is_ascii_digit(),
+    }) {
+        return None;
+    }
+    chrono::NaiveTime::parse_from_str(clock, format).ok().map(|_| ())
 }
 
 /// Urgency as stored: `1` (high) to `8` (low), or empty for no value (the dialog's `(Select value)`).
@@ -770,7 +812,7 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
         let mut edit = p.clone();
         if let Some(value) = p.get("dateCreated") {
             let date = value.as_str().and_then(normalize_date_created);
-            edit["dateCreated"] = json!(date.ok_or_else(|| bad("dateCreated must be YYYY/MM/DD HH:MM:SS, a year, or empty".into()))?);
+            edit["dateCreated"] = json!(date.ok_or_else(|| bad("dateCreated must be a valid XMP date (for example, 2024/05/06) or empty".into()))?);
         }
         if let Some(value) = p.get("urgency") {
             edit["urgency"] = json!(normalize_urgency(value).ok_or_else(|| bad("urgency must be 1 to 8, or empty".into()))?);

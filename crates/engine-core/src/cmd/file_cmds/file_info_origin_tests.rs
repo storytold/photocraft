@@ -2,7 +2,7 @@
 //! the Date Created rules.
 use serde_json::{Value, json};
 
-use super::normalize_date_created;
+use super::{encode, normalize_date_created, open_bytes_as};
 
 const ORIGIN: [(&str, &str); 9] = [
     ("city", "Lisbon"),
@@ -69,6 +69,45 @@ fn date_created_is_stored_without_a_time_zone_and_a_year_as_typed() {
 }
 
 #[test]
+fn date_created_without_time_is_written_at_the_supplied_precision() {
+    for (input, stored) in [("2024/05/06", "2024-05-06"), ("2024-05-06", "2024-05-06"), ("2024/02/29", "2024-02-29"), ("2024/05", "2024-05")] {
+        let mut s = session();
+        let written = info(&mut s, json!({"dateCreated": input})).unwrap();
+        assert_eq!(written["dateCreated"], stored, "{input}");
+        assert_eq!(info(&mut s, json!({})).unwrap()["dateCreated"], stored);
+        let xmp = s.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+        assert!(xmp.contains(&format!("<photoshop:DateCreated>{stored}</photoshop:DateCreated>")), "{xmp}");
+    }
+}
+
+#[test]
+fn date_created_from_a_psd_can_be_written_back_unchanged() {
+    for stored in ["2024", "2024-05", "2024-05-06", "2024-05-06T07:08Z", "2024-05-06T07:08:09.1200-04:30"] {
+        let mut source = session();
+        // Generate a PSD with an XMP attribute, independently of the Date Created writer.
+        let packet = format!(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"><rdf:Description rdf:about="" photoshop:DateCreated="{stored}"/></rdf:RDF>"#
+        );
+        source
+            .edit("Date Created fixture", |doc, _| {
+                doc.metadata.xmp = Some(packet.into());
+                Ok(())
+            })
+            .unwrap();
+
+        let (bytes, _) = encode(&source.active().unwrap().doc, "date.psd", None).unwrap();
+        let mut opened = crate::session();
+        open_bytes_as(&mut opened, "date.psd", &bytes, None, None).unwrap();
+        let date = info(&mut opened, json!({})).unwrap()["dateCreated"].clone();
+        assert_eq!(date, stored);
+        let edited = info(&mut opened, json!({"dateCreated": date, "city": "Lisbon"})).unwrap();
+        assert_eq!(edited["dateCreated"], stored);
+        assert_eq!(edited["city"], "Lisbon");
+        assert!(opened.active().unwrap().doc.metadata.xmp.as_deref().unwrap().contains(&format!(r#"photoshop:DateCreated="{stored}""#)));
+    }
+}
+
+#[test]
 fn an_invalid_date_or_urgency_is_an_error_that_writes_nothing() {
     let mut s = session();
     info(&mut s, json!({"city": "Lisbon"})).unwrap();
@@ -77,6 +116,11 @@ fn an_invalid_date_or_urgency_is_an_error_that_writes_nothing() {
         json!({"dateCreated": "2025/02/30 25:61:00", "city": "Porto"}),
         json!({"dateCreated": "abc", "city": "Porto"}),
         json!({"dateCreated": "2025/02/30 10:00:00", "city": "Porto"}),
+        json!({"dateCreated": "2025/02/30", "city": "Porto"}),
+        json!({"dateCreated": "2025-02-29", "city": "Porto"}),
+        json!({"dateCreated": "2024-13", "city": "Porto"}),
+        json!({"dateCreated": "2024-05-06T07:08+24:00", "city": "Porto"}),
+        json!({"dateCreated": "2024-05-06T07:08:09.Z", "city": "Porto"}),
         json!({"dateCreated": 2024, "city": "Porto"}),
         json!({"urgency": "9", "city": "Porto"}),
         json!({"urgency": "high", "city": "Porto"}),

@@ -368,7 +368,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"dateCreated":"YYYY/MM/DD HH:MM:SS"|year|""? (Origin page: stored as YYYY-MM-DDTHH:MM:SS, no time zone; a year is kept as typed; anything else is an error and writes nothing),"city":str?,"state":str?,"country":str?,"creditLine":str?,"source":str?,"headline":str?,"instructions":str?,"transmissionReference":str?,"urgency":1..8|""? (the Origin fields; 1 is high, 5 normal, 8 low, empty is no value)} (no keys: read; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
+            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"dateCreated":str? (XMP date, slash-separated date with optional time, or empty to clear; precision and time zone are preserved; invalid dates write nothing),"city":str?,"state":str?,"country":str?,"creditLine":str?,"source":str?,"headline":str?,"instructions":str?,"transmissionReference":str?,"urgency":1..8|""? (the Origin fields; 1 is high, 5 normal, 8 low, empty is no value)} (no keys: read; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
             has_doc,
             file_info
         ),
