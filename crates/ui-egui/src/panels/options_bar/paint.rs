@@ -53,7 +53,7 @@ const BRUSH_OPACITY: DocKey = DocKey::new("photocraft.brush-opacity");
 /// Where the bar keeps the egui widget of the Brush's Opacity text once the Brush's Enter has put the
 /// keyboard there (#17611).
 fn brush_opacity_widget() -> egui::Id {
-    egui::Id::new("photocraft.brush-opacity-widget")
+    egui::Id::unique("photocraft.brush-opacity-widget")
 }
 
 /// Whether Enter without a modifier went down in this pass, whether or not a field took it.
