@@ -86,6 +86,43 @@ fn ctrl_alt_zoom_in_on_a_floating_window_zooms_and_leaves_the_preference() {
     }
 }
 
+/// Whether the floating window held the inverted Resize Windows to Fit in any pass after `modifiers` + `=` ran, with
+/// the zoom it left. The runtime removes the key from egui's input before the window reads it, so only the command
+/// it ran can tell the window (#21641).
+fn window_inverted_after(modifiers: Modifiers) -> (bool, f32) {
+    let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 400, "height": 300, "name": "floating"})).unwrap();
+        app.sync_views();
+        app
+    });
+    harness.run_steps(6);
+    let ctx = harness.ctx.clone();
+    let document = serde_json::to_value(harness.state().session.documents()[0].doc.id).unwrap();
+    crate::menus::invoke(harness.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": document})).unwrap();
+    harness.run_steps(6);
+    let window = harness.state().ui.document_windows.floating[0].0.id;
+    harness.key_press_modifiers(modifiers, Key::Equals);
+    let mut inverted = false;
+    for _ in 0..12 {
+        harness.run_steps(1);
+        inverted |= crate::canvas::document_windows::inverted_zoom(&ctx, window).is_some();
+    }
+    (inverted, harness.state().ui.views[0].zoom)
+}
+
+#[test]
+fn a_ctrl_alt_zoom_key_inverts_the_floating_window_and_a_plain_one_does_not() {
+    let ctrl_alt = Modifiers { command: true, alt: true, ..Modifiers::NONE };
+    let (inverted, zoom) = window_inverted_after(ctrl_alt);
+    assert!(zoom > 1.0, "Ctrl+Alt+= zooms in");
+    assert!(inverted, "the window never took the Ctrl+Alt zoom key's inversion");
+    let (inverted, zoom) = window_inverted_after(Modifiers::COMMAND);
+    assert!(zoom > 1.0, "Ctrl+= zooms in");
+    assert!(!inverted, "a plain zoom key must follow the preference");
+}
+
 /// A user who clears Zoom In or Zoom Out has no zoom key left: the Ctrl+Alt variant goes with it.
 #[test]
 fn clearing_zoom_in_or_out_removes_its_ctrl_alt_variant() {

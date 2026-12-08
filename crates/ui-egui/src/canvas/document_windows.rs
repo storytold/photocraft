@@ -208,6 +208,17 @@ fn zoom_key(window: u64) -> egui::Id {
     egui::Id::unique(("floating document zoom", window))
 }
 
+/// The inverted Resize Windows to Fit a Ctrl+Alt zoom key asked of a floating window ([`InvertedZoom`]).
+fn invert_key(window: u64) -> egui::Id {
+    egui::Id::unique(("floating document zoom inverts", window))
+}
+
+/// The inverted-zoom state a floating window holds for the Ctrl+Alt zoom key in flight, if any.
+#[cfg(test)]
+pub(crate) fn inverted_zoom(ctx: &egui::Context, window: u64) -> Option<InvertedZoom> {
+    ctx.data(|d| d.get_temp::<InvertedZoom>(invert_key(window)))
+}
+
 /// The document whose zoom moved in a floating window while a full-screen mode hid it ([`zoomed_while_hidden`]).
 fn refit_key(window: u64) -> egui::Id {
     egui::Id::unique(("floating document zoomed in full screen", window))
@@ -343,6 +354,32 @@ impl InvertedZoom {
     pub(crate) fn ends(self, frame: u64, zoom: f32) -> bool {
         zoom.to_bits() != self.from.to_bits() || frame > self.frame.saturating_add(1)
     }
+}
+
+/// The frame in which the runtime ran a Ctrl+Alt zoom key ([`note_ctrl_alt_zoom`]).
+#[derive(Clone, Copy, Debug)]
+struct CtrlAltZoomPress(u64);
+
+/// Whether the runtime ran `fired` as Zoom In or Zoom Out by a Ctrl+Alt key (#21641). The runtime removes a key it runs
+/// as a shortcut from egui's input before any window reads it ([`invert_resize_for_ctrl_alt_zoom`] never sees it), so
+/// the press is learned from the command it fired.
+pub(crate) fn is_ctrl_alt_zoom(id: &str, fired: &craft::ui::runtime::commands::Fired) -> bool {
+    matches!(id, "view.zoomIn" | "view.zoomOut") && fired.source == craft::ui::runtime::commands::FireSource::Key && fired.mods.cmd && fired.mods.alt
+}
+
+fn press_key() -> egui::Id {
+    egui::Id::unique(("ctrl alt zoom press", 0_u8))
+}
+
+/// Notes that a Ctrl+Alt zoom key ran in this frame: the active floating window inverts Resize Windows to Fit for it.
+pub(crate) fn note_ctrl_alt_zoom(ctx: &egui::Context) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(press_key(), CtrlAltZoomPress(frame)));
+}
+
+/// The frame of a Ctrl+Alt zoom key the runtime ran at `frame` or the pass before it.
+fn recent_ctrl_alt_zoom(ctx: &egui::Context, frame: u64) -> Option<u64> {
+    ctx.data(|d| d.get_temp::<CtrlAltZoomPress>(press_key())).map(|press| press.0).filter(|pressed| frame.saturating_sub(*pressed) <= 1)
 }
 
 /// Whether this pass's Ctrl+Alt++ / Ctrl+Alt+- should invert Resize Windows to Fit for that zoom
@@ -524,7 +561,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             .ctx()
             .data(|d| d.get_temp::<(DocId, f32)>(zoom_key))
             .map_or(start.zoom, |(seen_doc, seen_zoom)| baseline(seen_doc, document, seen_zoom, start.zoom));
-        let invert_key = egui::Id::unique(("floating document zoom inverts", id));
+        let invert_key = invert_key(id);
         let frame = ui.ctx().cumulative_frame_nr();
         let size = app.session.documents()[doc].doc.size;
         let doc_size = Size::new(f64::from(size.width), f64::from(size.height));
@@ -549,7 +586,11 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
             // The zoom eases in over a few passes, so the press is kept until the pass that lands it. The key is
             // read from this window's own input: a native window's keys never reach the main window's.
-            let pressed = ui.input(invert_resize_for_ctrl_alt_zoom).then_some(InvertedZoom { from: seen, frame });
+            // The runtime takes those keys out of this input, so the active window also learns of the press from the
+            // command the runtime ran (#21641).
+            let ran = if focused { recent_ctrl_alt_zoom(ui.ctx(), frame) } else { None };
+            let pressed =
+                ui.input(invert_resize_for_ctrl_alt_zoom).then_some(InvertedZoom { from: seen, frame }).or(ran.map(|frame| InvertedZoom { from: seen, frame }));
             let inverted = pressed.or_else(|| ui.ctx().data(|d| d.get_temp::<InvertedZoom>(invert_key)));
             let preference = app.session.prefs().general.zoom_resizes_windows ^ inverted.is_some();
             if let Some(pressed) = pressed {

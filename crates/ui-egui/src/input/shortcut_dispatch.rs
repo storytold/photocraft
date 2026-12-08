@@ -713,6 +713,10 @@ pub(crate) fn record_view_commands(app: &mut PhotocraftApp) {
     for fired in std::mem::take(&mut app.framework.delivered) {
         match bridge_of(&fired.command) {
             Some((id, Bridged::View(_))) => {
+                // A Ctrl+Alt zoom key inverts Resize Windows to Fit for that zoom (#21641).
+                if crate::canvas::document_windows::is_ctrl_alt_zoom(id, &fired) {
+                    crate::canvas::document_windows::note_ctrl_alt_zoom(app.ctx());
+                }
                 crate::panels::actions::journal_view(app, id, json!({}));
                 record(app.ctx(), id, Outcome::Ran);
             }
