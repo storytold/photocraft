@@ -950,7 +950,10 @@ fn fit_shortcut_records_and_f6_fits_the_resized_canvas() {
     let view = &h.state().ui.views[0];
     assert!(!view.asks(craft::ui::canvas::ViewCommands::FitOnScreen), "the real canvas frame consumed Fit on Screen");
     assert!(view.zoom > 0.1 && view.zoom < 1.0, "{}", view.zoom);
-    assert_eq!(view.center, [900.0, 540.0]);
+    // Centred in the part of the canvas the scroll bars leave: the canvas's centre shows a point right of and below the
+    // document's centre by the same amount.
+    let [dx, dy] = [view.center[0] - 900.0, view.center[1] - 540.0];
+    assert!(dx > 0.0 && (dx - dy).abs() < 1e-3, "centred clear of the scroll bars: {:?}", view.center);
     assert_eq!(h.state().ui.status, "Played 2 steps");
 }
 

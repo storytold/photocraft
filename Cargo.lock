@@ -6737,6 +6737,7 @@ version = "0.24.3"
 dependencies = [
  "craft-cms",
  "criterion",
+ "flate2",
  "photocraft-color",
  "photocraft-doc",
  "photocraft-geom",
@@ -7067,6 +7068,7 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "sysinfo 0.40.1",
+ "winapi",
  "winsafe",
 ]
 

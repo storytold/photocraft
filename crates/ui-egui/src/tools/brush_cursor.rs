@@ -92,10 +92,11 @@ fn build(brush: &BrushSettings) -> BrushTip {
     }
     // The reference application's rings for a round tip of radius r and hardness h, fitted to its measured widths
     // (#16831): Normal at r (0.68 + 0.30 h), a little inside the nominal edge; Full Size at r (1 + 0.5 (1 - h)),
-    // out to most of the soft falloff. Full Size may cut through the dab's faint outer tail.
+    // out to most of the soft falloff. Full Size may cut through the dab's faint outer tail. Normal is not clamped: a tip
+    // under 3 points across shows at its own size inside the framework's small-tip arms (#13602).
     let radius = size / 2.0;
     let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
-    let normal = (radius * (0.68 + 0.30 * hardness)).max(1.0);
+    let normal = radius * (0.68 + 0.30 * hardness);
     let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
     BrushTip::new(size, BrushTipOutline::round(normal, full))
 }
@@ -354,7 +355,9 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
         // the pointer for a pixel tip as wide as the crosshair and leaves the outline to the app, which does not draw
         // it; so the Pencil and the Eraser's Pencil mode keep Precise's crosshair.
         let options = if block || prefs.painting == PaintingPref::Precise { options.caps_lock_precise(false) } else { options };
-        return BrushCursor::new(&tip).centre(centre).painting(painting).icon(icon).cursor(cx, &options, &space.view);
+        // A cell small enough for the framework's small tip draws it in the backdrop's tone, like the round ring.
+        let tone = ring_tone(app, cx, painting);
+        return BrushCursor::new(&tip).centre(centre).painting(painting).icon(icon).tone(tone).cursor(cx, &options, &space.view);
     }
     if app.brush_tip.is_none() {
         return arrow;
