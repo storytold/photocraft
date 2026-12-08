@@ -628,12 +628,15 @@ fn decode_char_refs(s: &str) -> Option<String> {
 const EMPTY_PACKET: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>";
 
 /// File Info's Raw Data preview: the packet OK would leave on the document for the dialog's
-/// `info` ([`write_file_info`]). When OK would only write the empty starting packet, the stored
-/// packet is shown as it is instead: nothing for a document without one, and a packet without an
-/// RDF element (malformed) unchanged.
+/// `info` ([`write_file_info`]), so the empty starting packet for a document without one (#21953).
+/// A stored packet without an RDF element (malformed) that OK would only replace with the empty
+/// starting packet is shown as it is instead.
 pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
     let written = write_file_info(xmp, info);
-    if written == EMPTY_PACKET { xmp.unwrap_or_default().to_string() } else { written }
+    match xmp {
+        Some(stored) if written == EMPTY_PACKET && !stored.trim().is_empty() => stored.to_string(),
+        _ => written,
+    }
 }
 
 /// Rewrites only changed File Info fields of an XMP packet (creating one when there is none),

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use egui::accesskit::Role;
-use egui::vec2;
+use egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
@@ -257,8 +257,14 @@ fn a_document_without_xmp_shows_the_packet_ok_would_create() {
     let mut h = harness(None);
     open(&mut h);
     show_raw_data(&mut h);
-    assert_eq!(fields(&mut h)["rawData"], "", "nothing would be written");
-    assert!(shown_pieces(&h).is_empty());
+    // #21953: OK writes the empty starting packet, so the page shows it, indented, without the xpacket lines.
+    let empty =
+        [r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#, r#"   <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#, "   </rdf:RDF>", "</x:xmpmeta>"]
+            .join("\n");
+    let unchanged = fields(&mut h);
+    assert_eq!(unchanged["rawData"], empty.as_str());
+    assert_eq!(raw_data_text(&written_directly(None, &unchanged).unwrap()), empty, "what OK writes without edits");
+    assert_eq!(shown_pieces(&h), [empty.as_str()]);
     set(&mut h, "category", json!("basic"));
     set(&mut h, "description", json!("Fresh"));
     set(&mut h, "category", json!("rawData"));
@@ -317,4 +323,92 @@ fn one_huge_line_is_shown_in_bounded_runs() {
     assert!(!shown.is_empty() && shown.len() < 10, "{}", shown.len());
     assert!(shown.iter().flat_map(|piece| piece.lines()).all(|run| run.len() <= 2048));
     assert!(line.starts_with(&shown.concat().replace('\n', "")));
+}
+
+/// The rect of the node with `role` named `label`.
+fn rect_of(h: &H, role: Role, label: &str) -> egui::Rect {
+    h.query_all_by(|node| node.role() == role && node.label().as_deref() == Some(label)).next().unwrap_or_else(|| panic!("no {role:?} {label:?}")).rect()
+}
+
+/// #21953: the text view takes the page's room down to the footer, at every dialog size.
+#[test]
+fn the_text_view_uses_the_room_the_dialog_has() {
+    let packet = large_packet(16 << 10);
+    let mut heights = Vec::new();
+    // The screen's height bounds the dialog's, so a shorter screen gives a shorter dialog.
+    for size in [vec2(1200.0, 900.0), vec2(1200.0, 560.0)] {
+        let mut h = harness(Some(&packet));
+        h.set_size(size);
+        h.run_steps(3);
+        open(&mut h);
+        show_raw_data(&mut h);
+        let dialog = rect_of(&h, Role::Dialog, "raw");
+        let view = rect_of(&h, Role::Group, "Raw Data");
+        let ok = rect_of(&h, Role::Button, "OK");
+        assert!(ok.top() - view.bottom() <= 16.0, "{size:?}: the view {view:?} reaches the footer {ok:?}");
+        heights.push((dialog.height(), view.height()));
+    }
+    let [(tall_dialog, tall_view), (short_dialog, short_view)]: [(f32, f32); 2] = heights.clone().try_into().unwrap();
+    assert!(tall_dialog - short_dialog > 50.0, "{heights:?}");
+    assert!(((tall_view - short_view) - (tall_dialog - short_dialog)).abs() < 1.0, "the view grows with the dialog: {heights:?}");
+}
+
+/// One frame with `events`, through the app's `raw_input_hook` as on the desktop; the text it copied.
+fn frame(h: &mut H, events: Vec<Event>) -> Vec<String> {
+    let ctx = h.ctx.clone();
+    let mut raw = h.input_mut().clone();
+    raw.events.extend(events);
+    eframe::App::raw_input_hook(h.state_mut(), &ctx, &mut raw);
+    *h.input_mut() = raw;
+    h.step();
+    h.output().platform_output.commands.iter().filter_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None }).collect()
+}
+
+/// #21953: a packet longer than one 64-line piece is one selection: Select All then Copy in the
+/// view copies the whole text.
+#[test]
+fn select_all_in_the_view_copies_the_whole_text() {
+    let packet = large_packet(16 << 10);
+    let mut h = harness(Some(&packet));
+    open(&mut h);
+    show_raw_data(&mut h);
+    let raw = fields(&mut h)["rawData"].as_str().unwrap().to_owned();
+    assert!(raw.lines().count() > 300, "{} lines", raw.lines().count());
+    let at =
+        h.query_all_by(|node| node.role() == Role::Label && node.label().as_deref() == Some("Raw Data")).next().unwrap().rect().left_top() + vec2(20.0, 8.0);
+    frame(&mut h, vec![Event::PointerMoved(at)]);
+    frame(&mut h, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+    frame(&mut h, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+    frame(&mut h, vec![Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }]);
+    frame(&mut h, vec![Event::Key { key: Key::A, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::COMMAND }]);
+    let copied = frame(&mut h, vec![Event::Copy]);
+    assert_eq!(copied.len(), 1, "one copy: {}", copied.len());
+    assert!(copied[0] == raw, "copied {} of {} bytes", copied[0].len(), raw.len());
+}
+
+/// A packet just under the one-piece budget (1024 lines) lays out as one piece, and one just over it
+/// in 64-line pieces; the frame times are printed for the PR's measurements.
+#[test]
+fn a_packet_under_the_budget_is_one_piece() {
+    let packet = large_packet(54 << 10);
+    let mut h = harness(Some(&packet));
+    open(&mut h);
+    let started = Instant::now();
+    show_raw_data(&mut h);
+    let first = started.elapsed();
+    let raw = fields(&mut h)["rawData"].as_str().unwrap().to_owned();
+    let lines = raw.lines().count();
+    assert!((900..=1024).contains(&lines), "{lines} lines");
+    assert_eq!(shown_pieces(&h), [raw.as_str()]);
+    let started = Instant::now();
+    h.run_steps(10);
+    eprintln!("{} KB, {lines} lines of Raw Data as one piece: first show {first:?} (5 frames), 10 more frames {:?}", raw.len() >> 10, started.elapsed());
+    let packet = large_packet(70 << 10);
+    let mut h = harness(Some(&packet));
+    open(&mut h);
+    show_raw_data(&mut h);
+    let raw = fields(&mut h)["rawData"].as_str().unwrap().to_owned();
+    assert!(raw.lines().count() > 1024, "{} lines", raw.lines().count());
+    let shown = shown_pieces(&h);
+    assert!(shown.first().is_some_and(|piece| piece.lines().count() == 64 && raw.starts_with(piece.as_str())), "{}", shown.len());
 }

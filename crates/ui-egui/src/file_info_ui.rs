@@ -68,6 +68,12 @@ impl DisplayOrder<String> for Categories {
 
 impl ItemSource<String> for Categories {}
 
+/// The longest Raw Data text shown as one piece, in bytes: common packets fit, so one selection
+/// covers the whole text. A longer one (a big document-ancestors list) is shown in lazy pieces.
+const RAW_WHOLE_BYTES: usize = 128 << 10;
+/// The most lines of Raw Data text shown as one piece. One text of about 2,300 lines or more was not
+/// laid out at all in a test, so the bound stays well below that.
+const RAW_WHOLE_LINES: usize = 1024;
 /// Raw Data lines in one lazily shown piece of the text view: only the pieces in view lay out.
 const RAW_PIECE_LINES: usize = 64;
 /// The most bytes of one shown line: a longer one (a malformed packet without line breaks) is
@@ -78,8 +84,6 @@ const RAW_INDENT: &str = "   ";
 /// The deepest nesting the Raw Data text indents; a deeper packet is shown as it is, so the
 /// indentation can't grow with the square of its size.
 const RAW_MAX_DEPTH: usize = 64;
-/// The Raw Data text view's height in points.
-const RAW_VIEW_HEIGHT: f32 = 440.0;
 /// A Raw Data line's height before its piece was laid out, in points.
 const RAW_LINE_ESTIMATE: f32 = 16.0;
 
@@ -119,6 +123,12 @@ fn indent_xml(xml: &str) -> Option<String> {
             rest = after;
             // Whitespace between tags is layout, but a value of only whitespace (`<a> </a>`) is kept,
             // and so is whitespace next to CDATA (`<a> <![CDATA[x]]></a>`): both are part of the value.
+            // A line break in an element without a value (`<rdf:RDF>\n </rdf:RDF>`, the empty starting
+            // packet) is layout: the end tag goes on its own line.
+            if text.trim().is_empty() && open_line && after.starts_with("</") && text.contains('\n') {
+                open_line = false;
+                continue;
+            }
             if !text.trim().is_empty() || (open_line && (after.starts_with("</") || after.starts_with("<![CDATA["))) {
                 if open.is_empty() {
                     return None;
@@ -248,11 +258,16 @@ fn start_tag_well_formed(tag: &str) -> bool {
     }
 }
 
-/// `text` in pieces of [`RAW_PIECE_LINES`] lines for lazy display, each line cut into runs of at
-/// most [`RAW_LINE_BYTES`] bytes.
+/// `text` as one piece up to [`RAW_WHOLE_BYTES`] and [`RAW_WHOLE_LINES`], so one selection and
+/// Select All cover all of it (#21953). A longer text comes in pieces of [`RAW_PIECE_LINES`] lines
+/// for lazy display, each line cut into runs of at most [`RAW_LINE_BYTES`] bytes.
 fn raw_pieces(text: &str) -> Vec<String> {
     let mut pieces = Vec::new();
     if text.is_empty() {
+        return pieces;
+    }
+    if text.len() <= RAW_WHOLE_BYTES && text.lines().count() <= RAW_WHOLE_LINES {
+        pieces.push(text.to_owned());
         return pieces;
     }
     let mut piece = String::new();
@@ -527,42 +542,41 @@ impl StackDialog for FileInfoDialog {
                         }
                     }
                     Divider::vertical().show(ui);
-                    Stack::new().fill().scroll(Scroll::vertical()).label(tl!("File Info Page")).show(ui, |ui, _| {
-                        // One stable scroll owner; reveal its first child on a switch instead of leaking
-                        // one new scroll identity for every visit. Wheel input can interrupt the glide.
-                        Lazy::new("file-info-page", 0.0).reveal(reset_scroll).show(ui, |ui| match selected {
-                            "basic" => {
-                                ParamRows::new(tl!("Basic"), &rows, Bind::bound(fields)).show(ui);
-                            }
-                            "cameraData" => {
-                                ParamRows::new(tl!("Camera Data"), &self.camera_params, Bind::bound(&mut self.camera_fields)).read_only(true).show(ui);
-                            }
-                            "history" => {
-                                // design: allow[literal-size/points](File Info History's measured scrolling field height)
-                                Stack::new().fill_width().room_height(60.0).show(ui, |ui, _| {
-                                    Stack::new().fill().scroll(Scroll::vertical()).label(tl!("History")).show(ui, |ui, _| {
-                                        SelectableText::new(tl!("History"), &self.history).multiline().field_inset().show(ui);
+                    if selected == "rawData" {
+                        // The text view takes the page's room and follows the dialog's size (#21953).
+                        if let Some(raw) = raw_data(&self.raw, self.xmp.as_deref(), fields) {
+                            Stack::new().fill().scroll(Scroll::both()).label(tl!("Raw Data")).show(ui, |ui, _| {
+                                for (at, piece) in raw.pieces.iter().enumerate() {
+                                    let lines = piece.lines().count().max(1) as f32;
+                                    Lazy::new(("file-info-raw", at), lines * RAW_LINE_ESTIMATE).show(ui, |ui| {
+                                        SelectableText::new(tl!("Raw Data"), piece).field_inset().show(ui);
                                     });
-                                });
-                            }
-                            "rawData" => {
-                                if let Some(raw) = raw_data(&self.raw, self.xmp.as_deref(), fields) {
-                                    // design: allow[literal-size/points](File Info Raw Data's text view height)
-                                    Stack::new().fill_width().room_height(RAW_VIEW_HEIGHT).show(ui, |ui, _| {
-                                        Stack::new().fill().scroll(Scroll::both()).label(tl!("Raw Data")).show(ui, |ui, _| {
-                                            for (at, piece) in raw.pieces.iter().enumerate() {
-                                                let lines = piece.lines().count().max(1) as f32;
-                                                Lazy::new(("file-info-raw", at), lines * RAW_LINE_ESTIMATE).show(ui, |ui| {
-                                                    SelectableText::new(tl!("Raw Data"), piece).field_inset().show(ui);
-                                                });
-                                            }
+                                }
+                            });
+                        }
+                    } else {
+                        Stack::new().fill().scroll(Scroll::vertical()).label(tl!("File Info Page")).show(ui, |ui, _| {
+                            // One stable scroll owner; reveal its first child on a switch instead of leaking
+                            // one new scroll identity for every visit. Wheel input can interrupt the glide.
+                            Lazy::new("file-info-page", 0.0).reveal(reset_scroll).show(ui, |ui| match selected {
+                                "basic" => {
+                                    ParamRows::new(tl!("Basic"), &rows, Bind::bound(fields)).show(ui);
+                                }
+                                "cameraData" => {
+                                    ParamRows::new(tl!("Camera Data"), &self.camera_params, Bind::bound(&mut self.camera_fields)).read_only(true).show(ui);
+                                }
+                                "history" => {
+                                    // design: allow[literal-size/points](File Info History's measured scrolling field height)
+                                    Stack::new().fill_width().room_height(60.0).show(ui, |ui, _| {
+                                        Stack::new().fill().scroll(Scroll::vertical()).label(tl!("History")).show(ui, |ui, _| {
+                                            SelectableText::new(tl!("History"), &self.history).multiline().field_inset().show(ui);
                                         });
                                     });
                                 }
-                            }
-                            _ => {}
+                                _ => {}
+                            });
                         });
-                    });
+                    }
                 });
                 if let Some(error) = &error {
                     Notice::new(Tone::Bad, error.clone()).layout(NoticeLayout::Inline).show(ui);

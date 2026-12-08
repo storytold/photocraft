@@ -4645,3 +4645,16 @@ fn batch_raw_open_as_reports_decode_and_preview_refusals() {
         assert!(!error.contains("recorded-but-missing"), "{result}");
     }
 }
+
+/// #21953: without a packet, the preview is the empty starting packet OK writes; a malformed stored
+/// packet is still previewed as it is.
+#[test]
+fn file_info_preview_without_xmp_is_the_packet_ok_writes() {
+    let unchanged = read_file_info(None);
+    let written = write_file_info(None, &unchanged);
+    assert!(written.contains("<rdf:RDF") && written.contains("</x:xmpmeta>"), "{written}");
+    assert_eq!(file_info_preview(None, &unchanged), written);
+    assert_eq!(file_info_preview(None, &json!({})), written);
+    assert_eq!(file_info_preview(Some(""), &json!({})), written, "an empty stored packet is no packet");
+    assert_eq!(file_info_preview(Some("<x:xmpmeta>broken"), &json!({})), "<x:xmpmeta>broken");
+}
