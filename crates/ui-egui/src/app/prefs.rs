@@ -75,9 +75,14 @@ impl PhotocraftApp {
 
     /// [`setup_context`](Self::setup_context) for a window whose frame the platform decided
     /// (`decision`): the runtime installs the frame's look with the fonts, and the dialogs that
-    /// open their own window keep their size and place in the settings folder `settings`. The
-    /// saved interface language, font size and scale take effect before the first pass.
-    pub fn setup_window(
+    /// open their own window keep their size and place in the settings folder `settings`.
+    pub fn setup_window(ctx: &egui::Context, theme: theme::AppTheme, decision: craft::window::policy::Decision, settings: Option<&std::path::Path>) {
+        Self::setup(ctx, theme, Some(decision), settings, None);
+    }
+
+    /// Like [`setup_window`](Self::setup_window), with the saved language, font size and scale
+    /// applied before the first pass.
+    pub fn setup_window_with_preferences(
         ctx: &egui::Context,
         theme: theme::AppTheme,
         decision: craft::window::policy::Decision,
