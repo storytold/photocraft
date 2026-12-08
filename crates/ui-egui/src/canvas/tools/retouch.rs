@@ -290,6 +290,19 @@ impl CanvasTool for RetouchTool<'_> {
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         if self.lassos() {
             self.state.borrow_mut().lasso.pass(&self.probe).paint(draw, cx);
+        } else if self.tool == Tool::ObjectSelection {
+            let state = self.state.borrow();
+            let Some(press) = state.press().filter(|press| press.tool == Tool::ObjectSelection) else { return };
+            let [x, y] = press.start;
+            let [last_x, last_y] = state.last_point();
+            let rect = craft::behavior::kurbo::Rect::from_points(Point::new(x, y), Point::new(last_x, last_y));
+            let minimum = retouch_ui::OBJECT_SELECTION_MIN_RECT_SIDE;
+            if rect.width() < minimum || rect.height() < minimum {
+                return;
+            }
+            let Some(space) = cx.space() else { return };
+            let points = [(rect.x0, rect.y0), (rect.x1, rect.y0), (rect.x1, rect.y1), (rect.x0, rect.y1)].map(|(x, y)| space.view.to_screen(Point::new(x, y)));
+            cx.marching_ants(&points, true);
         }
     }
 

@@ -948,6 +948,9 @@ pub fn content_aware_move_params(app: &PhotocraftApp, offset: [i64; 2]) -> Value
     })
 }
 
+/// Minimum width and height of the rectangle in document pixels.
+pub(crate) const OBJECT_SELECTION_MIN_RECT_SIDE: f64 = 2.0;
+
 /// Object Selection: the dragged rectangle. A click (or a sub-2 px nudge) cannot be a
 /// rectangle: with Object Finder on it selects the object under the pointer, the one hovering
 /// highlighted (#4087), and finding nothing stays silent. With it off a click or a nudge does
@@ -973,7 +976,7 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
         mods,
         crate::tool_feedback::has_selection(app),
     ));
-    if (w < 2.0 || h < 2.0) && app.ui.tool_options.object_finder {
+    if (w < OBJECT_SELECTION_MIN_RECT_SIDE || h < OBJECT_SELECTION_MIN_RECT_SIDE) && app.ui.tool_options.object_finder {
         // Object Finder (#4087): the object under the click, as hovering highlighted it.
         // A click that finds nothing stays silent, as in the reference application (#12861):
         // where the point click would only report the engine's empty-sampled-pixels error, the
@@ -987,7 +990,7 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
         crate::object_finder::clear(app);
         return;
     }
-    if w < 2.0 || h < 2.0 {
+    if w < OBJECT_SELECTION_MIN_RECT_SIDE || h < OBJECT_SELECTION_MIN_RECT_SIDE {
         // Object Finder off: the click has nothing to select from, so it does nothing (#12864).
         return;
     }

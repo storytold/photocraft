@@ -15,6 +15,40 @@ use crate::PhotocraftApp;
 use crate::guide_cursor_tests::{harness, hover};
 use crate::state::Tool;
 
+#[test]
+fn object_selection_paints_the_rectangle_during_the_drag() {
+    fn is_outline(shape: &egui::Shape, bounds: egui::Rect) -> bool {
+        match shape {
+            egui::Shape::Mesh(mesh) if mesh.vertices.len() >= 24 => {
+                let painted = shape.visual_bounding_rect();
+                painted.min.distance(bounds.min) <= 2.0 && painted.max.distance(bounds.max) <= 2.0
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| is_outline(shape, bounds)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().any(|part| is_outline(&part.shape, bounds)),
+            _ => false,
+        }
+    }
+
+    let mut h = harness(Tool::ObjectSelection);
+    h.state_mut().ui.tool_options.object_finder = false;
+    let start = super::testing::to_screen(h.state(), [60.0, 90.0]);
+    let end = super::testing::to_screen(h.state(), [156.0, 168.0]);
+    let bounds = egui::Rect::from_two_pos(start, end);
+    let has_outline = |h: &Harness<'_, Box<PhotocraftApp>>| h.output().shapes.iter().any(|shape| is_outline(&shape.shape, bounds));
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.event(egui::Event::PointerMoved(start));
+    h.run_steps(1);
+    h.event(button(start, true));
+    h.run_steps(1);
+    assert!(!has_outline(&h), "a stationary press has no rectangle");
+    h.event(egui::Event::PointerMoved(end));
+    h.run_steps(2);
+    assert!(has_outline(&h), "the held drag paints the canvas rectangle");
+    h.event(button(end, false));
+    h.run_steps(2);
+    assert!(h.state().canvas_tools.retouch.press().is_none(), "release clears the drag preview");
+}
+
 /// A point away from the harness's guide at x = 200 and outside the selection below.
 const AT: [f32; 2] = [100.0, 150.0];
 
