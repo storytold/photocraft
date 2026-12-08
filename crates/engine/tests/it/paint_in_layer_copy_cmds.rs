@@ -195,6 +195,76 @@ fn a_pasted_style_brings_its_pattern_to_the_other_document() {
 }
 
 #[test]
+fn a_pasted_style_resolves_a_stale_pattern_id_by_name() {
+    let (mut s, paint) = two_docs(40, 30, 8);
+    let mut tile = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    tile.fill_rect(Rect::new(0, 0, 2, 2), &[0.0, 1.0, 0.0, 1.0]);
+    let pat = Pattern::new("dots", tile, 2, 2);
+    s.edit("add pattern", |d, _| {
+        d.patterns.push(pat.clone());
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.patternOverlay", json!({"pattern": pat.id})).unwrap();
+    s.edit("stale pattern id", |d, _| {
+        let photocraft_doc::Effect::PatternOverlay { id, .. } = &mut d.layer_mut(paint).unwrap().effects.items[0] else { panic!("pattern overlay") };
+        *id = "stale-id".into();
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.copyLayerStyle", json!({"layer": paint})).unwrap();
+    s.set_active(1);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerStyle.pasteLayerStyle", json!({})).unwrap();
+    assert!(doc(&s, 1).patterns.iter().any(|pattern| pattern.id == pat.id));
+    let photocraft_doc::Effect::PatternOverlay { id, .. } = &doc(&s, 1).layer(s.active().unwrap().active_layer.unwrap()).unwrap().effects.items[0] else {
+        panic!("pattern overlay")
+    };
+    assert_eq!(id, &pat.id);
+}
+
+#[test]
+fn a_pasted_style_uses_its_pattern_id_when_the_destination_has_a_name_collision() {
+    let (mut s, paint) = two_docs(40, 30, 8);
+    let mut source_tile = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    source_tile.fill_rect(Rect::new(0, 0, 2, 2), &[0.0, 1.0, 0.0, 1.0]);
+    let source_pattern = Pattern::new("dots", source_tile, 2, 2);
+    s.edit("add source pattern", |d, _| {
+        d.patterns.push(source_pattern.clone());
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.patternOverlay", json!({"pattern": source_pattern.id})).unwrap();
+    s.edit("name-only pattern reference", |d, _| {
+        let photocraft_doc::Effect::PatternOverlay { id, .. } = &mut d.layer_mut(paint).unwrap().effects.items[0] else { panic!("pattern overlay") };
+        id.clear();
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.copyLayerStyle", json!({"layer": paint})).unwrap();
+
+    let mut destination_tile = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    destination_tile.fill_rect(Rect::new(0, 0, 2, 2), &[1.0, 0.0, 0.0, 1.0]);
+    let destination_pattern = Pattern::new("dots", destination_tile, 2, 2);
+    assert_ne!(source_pattern.id, destination_pattern.id);
+    s.set_active(1);
+    s.edit("add destination pattern", |d, _| {
+        d.patterns.push(destination_pattern.clone());
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerStyle.pasteLayerStyle", json!({})).unwrap();
+
+    assert_eq!(doc(&s, 1).patterns.iter().find(|pattern| pattern.id == destination_pattern.id), Some(&destination_pattern));
+    assert!(doc(&s, 1).patterns.iter().any(|pattern| pattern.id == source_pattern.id));
+    let photocraft_doc::Effect::PatternOverlay { id, .. } = &doc(&s, 1).layer(s.active().unwrap().active_layer.unwrap()).unwrap().effects.items[0] else {
+        panic!("pattern overlay")
+    };
+    assert_eq!(id, &source_pattern.id);
+}
+
+#[test]
 fn bad_params_and_states_fail_without_changing_anything() {
     let (mut s, _) = two_docs(40, 30, 8);
     let cmd = "layer.copyToDocument";
