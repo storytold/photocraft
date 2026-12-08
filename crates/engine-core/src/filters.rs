@@ -282,6 +282,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     validate_params(id, p)?;
     // Session state some filters read (colours) becomes explicit params; external inputs resolve here.
     let mut prepared = crate::filters_ext::prepare(s, id, p);
+    // Clouds with seed 0 draw new clouds on every run; a smart filter records the drawn seed.
+    crate::filters_ext::resolve_render_seed(id, &mut prepared);
     if id == "filter.distort.displace" {
         prepared = crate::filters_ext::displace_request(&prepared);
     }

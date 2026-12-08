@@ -445,3 +445,132 @@ fn relight_honours_the_selection() {
     assert_eq!(after[far..far + 4], before[far..far + 4]);
     assert_ne!(after[..12 * 4], before[..12 * 4]);
 }
+
+const CLOUDS: [&str; 2] = ["filter.render.clouds", "filter.render.differenceClouds"];
+
+/// Clouds with no seed, or seed 0, draw a new pattern on every run, as in Photoshop; an explicit
+/// seed still draws the same clouds every time (#11338).
+#[test]
+fn clouds_resolve_seed_zero_to_a_fresh_seed_and_keep_explicit_seeds() {
+    for id in CLOUDS {
+        let mut seen = Vec::new();
+        for p in [json!({}), json!({"seed": 0}), json!({"seed": 0.0}), json!({}), json!({"seed": 0})] {
+            let mut p = p;
+            resolve_render_seed(id, &mut p);
+            let seed = p["seed"].as_u64().unwrap_or_else(|| panic!("{id}: {p}"));
+            assert_ne!(seed, 0, "{id}");
+            assert!(!seen.contains(&seed), "{id}: seed {seed} drawn twice");
+            seen.push(seed);
+        }
+        for seed in [1, 42, u32::MAX as u64] {
+            let mut p = json!({"seed": seed, "foreground": "#ff0000"});
+            resolve_render_seed(id, &mut p);
+            assert_eq!(p, json!({"seed": seed, "foreground": "#ff0000"}), "{id}");
+        }
+    }
+    // Other seeded filters keep seed 0 as a seed: Photoshop records and replays theirs.
+    for id in ["filter.render.fibers", "filter.stylize.diffuse", "filter.pixelate.crystallize"] {
+        let mut p = json!({});
+        resolve_render_seed(id, &mut p);
+        assert_eq!(p, json!({}), "{id}");
+    }
+    // Malformed params are left to the schema check.
+    let mut p = json!(null);
+    resolve_render_seed("filter.render.clouds", &mut p);
+    assert_eq!(p, json!(null));
+}
+
+/// The menu item, Last Filter (Ctrl+F) and a played action step each draw new clouds, and the
+/// journal keeps the step without a seed, so Save Actions still writes Photoshop's empty step.
+#[test]
+fn clouds_without_a_seed_draw_new_clouds_on_every_run() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    for id in CLOUDS {
+        let mut s = session();
+        s.execute(id, json!({})).unwrap();
+        let first = pixels(&s);
+        assert_eq!(s.journal.last(), Some(&(id.to_string(), json!({}))), "{id}");
+        s.execute("filter.lastFilter", json!({})).unwrap();
+        let again = pixels(&s);
+        assert_ne!(again, first, "{id}: Last Filter repeated the same clouds");
+        s.actions_mut().list.push(Action::new("Render", vec![ActionStep::new(id, json!({"seed": 0}))])).unwrap();
+        s.execute("actions.play", json!({"action": "Render"})).unwrap();
+        let played = pixels(&s);
+        s.execute("actions.play", json!({"action": "Render"})).unwrap();
+        assert_ne!(pixels(&s), played, "{id}: the action step repeated the same clouds");
+        assert_ne!(played, again, "{id}");
+    }
+}
+
+/// An explicit seed is reproducible: two runs on the same pixels give the same clouds.
+#[test]
+fn clouds_with_an_explicit_seed_repeat() {
+    for id in CLOUDS {
+        let mut s = session();
+        s.execute(id, json!({"seed": 42})).unwrap();
+        let once = pixels(&s);
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute(id, json!({"seed": 42})).unwrap();
+        assert_eq!(pixels(&s), once, "{id}");
+    }
+}
+
+/// Rendering Clouds into the colour channels one by one gives each channel its own clouds (the
+/// issue's test case), in RGB and CMYK; in Lab, two runs into Lightness differ. (Black and white
+/// share Lab's a and b, so clouds drawn between them leave those channels flat either way.)
+#[test]
+fn clouds_in_each_colour_channel_differ() {
+    let read = |s: &Session| {
+        let d = s.active().unwrap();
+        d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(Rect::new(0, 0, 32, 24))
+    };
+    let plane = |px: &[f32], c: usize, n: usize| px.iter().skip(c).step_by(n).copied().collect::<Vec<f32>>();
+    for (mode, channels) in [("rgb", 3), ("cmyk", 4)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 24, "mode": mode})).unwrap();
+        for c in 0..channels {
+            s.execute("filter.render.clouds", json!({"target": {"color": c}})).unwrap();
+        }
+        let px = read(&s);
+        let n = px.len() / 32 / 24;
+        for c in 1..channels {
+            assert_ne!(plane(&px, c - 1, n), plane(&px, c, n), "{mode}: channels {} and {c} got the same clouds", c - 1);
+        }
+    }
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 24, "mode": "lab"})).unwrap();
+    s.execute("filter.render.clouds", json!({"target": {"color": 0}})).unwrap();
+    let once = read(&s);
+    s.execute("filter.render.clouds", json!({"target": {"color": 0}})).unwrap();
+    assert_ne!(read(&s), once, "lab: Lightness got the same clouds twice");
+}
+
+/// A smart filter keeps the seed it was drawn with, so re-rendering the object (or saving and
+/// reopening it) shows the same clouds.
+#[test]
+fn clouds_smart_filter_records_the_seed_it_drew() {
+    for id in CLOUDS {
+        let mut s = session();
+        s.execute("filter.convertForSmartFilters", json!({})).unwrap();
+        let r = s.execute(id, json!({})).unwrap();
+        let drawn = r["filter"]["seed"].as_u64().unwrap();
+        assert_ne!(drawn, 0, "{id}");
+        let d = s.active().unwrap();
+        let photocraft_doc::LayerContent::Smart(sm) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content else { panic!("{id}: not smart") };
+        assert_eq!(sm.smart_filters[0].params["seed"].as_u64(), Some(drawn), "{id}");
+        assert_eq!(s.journal.last(), Some(&(id.to_string(), json!({}))), "{id}: the step stays random");
+    }
+}
+
+/// A seed Clouds can't take is refused, not drawn as a fresh seed, and leaves the pixels alone.
+#[test]
+fn clouds_refuse_seeds_out_of_range() {
+    for id in CLOUDS {
+        let mut s = session();
+        let before = pixels(&s);
+        for p in [json!({"seed": -1}), json!({"seed": 4_294_967_296_u64}), json!({"seed": "0"}), json!({"seed": null}), json!({"seed": [0]})] {
+            assert!(s.execute(id, p.clone()).is_err(), "{id}: {p}");
+        }
+        assert_eq!(pixels(&s), before, "{id}");
+    }
+}

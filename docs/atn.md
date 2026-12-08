@@ -1911,6 +1911,7 @@ All four commands exist in PhotoCraft; only the `.atn` mapping is missing. Light
 - Event: `Clds` / `clouds`
 - PhotoCraft command: `filter.render.clouds`
 - Uses the current foreground and background colours; the step itself carries no colours.
+- Draws new clouds on every run, as Photoshop does: the step is saved and loaded with seed 0, which picks a fresh seed each time it plays (#11338).
 
 No parameters: the step carries an empty descriptor.
 
