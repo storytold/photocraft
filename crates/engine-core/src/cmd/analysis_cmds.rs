@@ -324,13 +324,22 @@ fn explicit_scale(cmd: &str, p: &Value, cur: &MeasurementScale) -> Result<Measur
     let pl = p.get("pixelLength").and_then(Value::as_f64).unwrap_or(cur.pixel_length);
     let ll = p.get("logicalLength").and_then(Value::as_f64).unwrap_or(cur.logical_length);
     let units = p.get("units").or_else(|| p.get("logicalUnits")).and_then(Value::as_str).map(str::to_string).unwrap_or(cur.units.clone());
+    let scale = MeasurementScale { pixel_length: pl, logical_length: ll, units };
+    check_scale(cmd, &scale)?;
+    Ok(scale)
+}
+
+/// Refuses a scale with a non-positive length or no units; also run on a saved scale before it is applied, since
+/// the preferences can be written to without going through [`explicit_scale`].
+fn check_scale(cmd: &str, scale: &MeasurementScale) -> Result<()> {
+    let (pl, ll) = (scale.pixel_length, scale.logical_length);
     if !(pl > 0.0 && pl.is_finite() && ll > 0.0 && ll.is_finite()) {
         return Err(bad(cmd, "pixelLength and logicalLength must be positive"));
     }
-    if units.trim().is_empty() {
+    if scale.units.trim().is_empty() {
         return Err(bad(cmd, "units must not be empty"));
     }
-    Ok(MeasurementScale { pixel_length: pl, logical_length: ll, units })
+    Ok(())
 }
 
 /// Saves `scale` under `name` in the preferences, so later sessions with the same settings have it (#16525).
@@ -369,9 +378,15 @@ fn set_scale(s: &mut Session, p: &Value) -> Result<Value> {
         "query" => return Ok(scale_json(&cur)),
         "default" => MeasurementScale::default(),
         "custom" => explicit_scale(CMD, p, &cur)?,
-        other => match s.prefs().measurement_scales.get(other) {
-            Some(saved) => saved.clone(),
-            None => return Err(bad(CMD, format!("unknown preset `{other}` (default|custom|a saved name, see image.analysis.measurementScalePresets)"))),
+        // Saving and deleting trim the name, so applying does too.
+        other => match s.prefs().measurement_scales.get(other.trim()) {
+            Some(saved) => {
+                check_scale(CMD, saved)?;
+                saved.clone()
+            }
+            None => {
+                return Err(bad(CMD, format!("unknown preset `{}` (default|custom|a saved name, see image.analysis.measurementScalePresets)", other.trim())));
+            }
         },
     };
     if next != cur {

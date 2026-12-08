@@ -127,3 +127,27 @@ fn saved_scales_come_back_from_the_saved_preferences() {
     let applied = later.execute(CMD, json!({"preset": "Stage micrometer"})).unwrap();
     assert_eq!(applied["units"], "mm");
 }
+
+#[test]
+fn applying_a_name_with_stray_spaces_finds_the_saved_scale() {
+    let mut s = session();
+    s.execute(CMD, json!({"preset": "  Stage micrometer ", "save": true, "pixelLength": 20, "logicalLength": 5, "units": "mm"})).unwrap();
+    let applied = s.execute(CMD, json!({"preset": " Stage micrometer  "})).unwrap();
+    assert_eq!(applied["units"], "mm");
+    assert!(s.execute(LIST, json!({"delete": "Stage micrometer "})).is_ok());
+}
+
+#[test]
+fn a_bad_scale_written_through_the_preferences_is_not_applied() {
+    let mut s = session();
+    save_stage(&mut s);
+    // Break the saved logical length behind the command's back, as `prefs.set` or a hand-edited file could.
+    let mut prefs: Value = serde_json::from_str(&s.prefs_to_json()).unwrap();
+    prefs["measurementScales"]["Stage micrometer"]["logical_length"] = json!(-5.0);
+    let prefs = prefs.to_string();
+    let mut later = session();
+    later.load_prefs_json(&prefs).unwrap();
+    let before = later.execute(CMD, json!({})).unwrap();
+    assert!(later.execute(CMD, json!({"preset": "Stage micrometer"})).is_err());
+    assert_eq!(later.execute(CMD, json!({})).unwrap(), before);
+}
