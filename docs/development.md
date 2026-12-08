@@ -54,6 +54,23 @@ Image code is slow at `opt-level 0`, so the workspace profile builds dependencie
 
 The dev profile builds PhotoCraft's crates with `debug = "line-tables-only"` and dependencies with no debug info: panic backtraces keep file and line in PhotoCraft code, and test binaries link about twice as fast. To inspect local variables in a debugger, build with `CARGO_PROFILE_DEV_DEBUG=true`.
 
+### Faster local builds
+
+These settings go in your user-level `~/.cargo/config.toml`, not in the repository, so they apply to every checkout on your machine:
+
+```toml
+[build]
+rustc-wrapper = "sccache"          # compile cache shared by all your target directories
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"                # ships with the toolchain; CI's Windows jobs link with it too
+```
+
+- **Compile cache.** [sccache](https://github.com/mozilla/sccache) (`cargo install sccache --locked`) reuses compiled dependencies across target directories, branches and worktrees. It does not cache PhotoCraft's own crates in dev builds, because Cargo builds those incrementally. **On Windows, use sccache 0.20.0 or newer.** Since Rust 1.100, Cargo passes one `-L dependency=` path per built crate, so for crates with many dependencies (`craft`, `photocraft-automation`) the compiler command line goes over Windows' 32,767-character limit. Cargo then passes the arguments in a response file, but older sccache versions expand that file and fail with `os error 206` ([#13543](https://github.com/storytold/photocraft/issues/13543)). Check with `sccache --version`. To build once without the wrapper, run `cargo --config 'build.rustc-wrapper=""' build ...`.
+- **Linker.** On Windows, rust-lld links the large test binaries and the app faster than `link.exe`; a `photocraft-ui-egui` test rebuild took 25 s instead of 32 s on one machine. The delay-load arguments in `.cargo/config.toml` and the apps' `build.rs` are lld-link options too.
+- **Short target path on Windows.** Every `-L` path above starts with the target directory, so a short `CARGO_TARGET_DIR` (CI uses `D:\t`) keeps the command line shorter. A short path alone is not enough for `craft`: you still need a recent sccache or no wrapper.
+- **Where the time goes.** `cargo build --timings -p photocraft` writes `cargo-timings/cargo-timing.html` in the target directory, with one bar per crate. After a change in a low-layer crate, the chain `photocraft-algo` → `photocraft-engine-core` → `photocraft-ui-egui` → the app usually decides the wall time, and `photocraft-ui-egui` is the largest step. Splitting it is tracked in [#15701](https://github.com/storytold/photocraft/issues/15701).
+
 ### Faster test loops
 
 Most of a `cargo test` run is linking test binaries and running them one after another. While iterating:
