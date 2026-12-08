@@ -3,7 +3,7 @@
 use super::{Session, export_layers_with, json};
 
 fn session(depth: u32) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"name": "l2f-test.psd", "width": 4, "height": 3, "depth": depth})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Type"})).unwrap();
     s.execute("edit.fill", json!({"color": "#406080"})).unwrap();
