@@ -1342,6 +1342,52 @@ type PdfPage = (u32, u32, f32, Vec<u8>, Option<Vec<u8>>);
 /// the page's colours are already composited over white, so a viewer that honours the mask
 /// recovers the true colours, and one that ignores it shows today's white page.
 fn raster_pdf_masked(pages: &[PdfPage]) -> Vec<u8> {
+    raster_pdf_with(pages, None)
+}
+
+/// How a slideshow PDF plays (Layer Comps to PDF, #17352).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PdfSlideshow {
+    /// Seconds each page stays up (`/Dur`), whole seconds; `None` leaves the pages without a timer.
+    pub advance: Option<i64>,
+    /// Start over after the last page.
+    pub looped: bool,
+}
+
+/// The longest page duration a viewer takes, in seconds.
+const MAX_PAGE_SECONDS: i64 = 32768;
+
+impl PdfSlideshow {
+    /// The settings for `seconds` per page: the fraction is dropped and anything over 32768 becomes 32768; zero and negative
+    /// values are written as given. `seconds` must be a finite number.
+    pub fn new(advance: bool, seconds: f64, looped: bool) -> Option<Self> {
+        seconds.is_finite().then(|| Self { advance: advance.then(|| (seconds.trunc() as i64).min(MAX_PAGE_SECONDS)), looped })
+    }
+
+    /// Does the document open full screen? Either a timer or the loop asks for it.
+    fn full_screen(&self) -> bool {
+        self.advance.is_some() || self.looped
+    }
+}
+
+/// Writes `docs`, each one page the size of its canvas, as a slideshow PDF at `path`: one flattened JPEG page per document
+/// on white, every page with a Replace transition and, with a timer, its `/Dur`. A tile that fails to read stops the run
+/// before the file is written.
+pub fn write_slideshow_pdf(docs: &[Document], path: &str, show: PdfSlideshow, cmd: &str) -> Result<()> {
+    let guards = docs.iter().map(ScratchGuard::new).collect::<Result<Vec<_>>>()?;
+    let mut pages: Vec<PdfPage> = Vec::new();
+    for one in docs {
+        pages.push((one.size.width, one.size.height, one.resolution_dpi, jpeg_page(one, Some(10.0), cmd)?, None));
+    }
+    for guard in &guards {
+        guard.check()?;
+    }
+    write_file(path, &raster_pdf_with(&pages, Some(show)))
+}
+
+/// [`raster_pdf_masked`], and with `show` a slideshow: `/PageMode /FullScreen` when it asks for one, a Replace transition and
+/// the timer on every page, and the timer and loop in a catalog entry of our own for a viewer to read on open.
+fn raster_pdf_with(pages: &[PdfPage], show: Option<PdfSlideshow>) -> Vec<u8> {
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut offsets: Vec<usize> = Vec::new();
     let mut obj = |out: &mut Vec<u8>, body: &[u8]| {
@@ -1362,16 +1408,30 @@ fn raster_pdf_masked(pages: &[PdfPage]) -> Vec<u8> {
         })
         .collect();
     let kids: Vec<String> = first.iter().map(|n| format!("{n} 0 R")).collect();
-    obj(&mut out, b"<< /Type /Catalog /Pages 2 0 R >>");
+    match show {
+        Some(show) => {
+            let mode = if show.full_screen() { " /PageMode /FullScreen" } else { "" };
+            let own = format!(" /PCSlideshow << /Timer {} /Loop {} >>", show.advance.is_some(), show.looped);
+            obj(&mut out, format!("<< /Type /Catalog /Pages 2 0 R{mode}{own} >>").as_bytes());
+        }
+        None => obj(&mut out, b"<< /Type /Catalog /Pages 2 0 R >>"),
+    }
     obj(&mut out, format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len()).as_bytes());
     for ((w, h, dpi, jpeg, mask), n) in pages.iter().zip(first) {
         let k = 72.0 / f64::from(dpi.max(1.0));
         let (pw, ph) = (f64::from(*w) * k, f64::from(*h) * k);
         let (contents, image, smask) = (n + 1, n + 2, n + 3);
+        let timing = match show {
+            Some(show) => {
+                let dur = show.advance.map(|secs| format!(" /Dur {secs}")).unwrap_or_default();
+                format!(" /CropBox [0 0 {pw:.3} {ph:.3}] /Rotate 0 /Trans << /S /R >>{dur}")
+            }
+            None => String::new(),
+        };
         obj(
             &mut out,
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.3} {ph:.3}] /Resources << /XObject << /Im0 {image} 0 R >> >> /Contents {contents} 0 R >>"
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.3} {ph:.3}] /Resources << /XObject << /Im0 {image} 0 R >> >> /Contents {contents} 0 R{timing} >>"
             )
             .as_bytes(),
         );

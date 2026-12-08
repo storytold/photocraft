@@ -538,6 +538,79 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"files": files}))
 }
 
+/// File › Export › Layer Comps to PDF (#17352): one PDF with a page per layer comp, each page the flattened canvas, set to
+/// play as a slideshow. The comps are the `comps` ids, or with `selectedOnly` the last applied comp (the dialog sends the
+/// comp selected in the panel as `comps`), else every comp in panel order. Afterwards the document shows the last exported
+/// comp, one "Apply Layer Comp" history state each, and is not saved.
+fn comps_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
+    use artboard_cmds::PdfSlideshow;
+    let cmd = "file.export.layerCompsToPdf";
+    let path = pdf_path(p)?;
+    let seconds = match p.get("seconds") {
+        None | Some(Value::Null) => 5.0,
+        Some(v) => v.as_f64().ok_or_else(|| bad(cmd, "\"seconds\" must be a number"))?,
+    };
+    let show = PdfSlideshow::new(flag(p, "advance", true), seconds, flag(p, "loop", false)).ok_or_else(|| bad(cmd, "\"seconds\" must be a finite number"))?;
+    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let chosen: Vec<u32> = match p.get("comps") {
+        Some(Value::Array(a)) => {
+            let ids = a.iter().map(|v| crate::commands::u32_id(cmd, "comps", v)).collect::<Result<Vec<_>>>()?;
+            if let Some(id) = ids.iter().find(|id| doc.comp(**id).is_none()) {
+                return Err(bad(cmd, format!("no layer comp with id {id}")));
+            }
+            ids
+        }
+        Some(Value::Null) | None if flag(p, "selectedOnly", false) => {
+            vec![doc.last_applied_comp.filter(|id| doc.comp(*id).is_some()).ok_or_else(|| bad(cmd, "no layer comp is selected"))?]
+        }
+        Some(Value::Null) | None => doc.layer_comps.iter().map(|c| c.id).collect(),
+        Some(_) => return Err(bad(cmd, "\"comps\" must be a list of comp ids")),
+    };
+    let matching: Vec<&LayerComp> = doc.layer_comps.iter().filter(|c| chosen.contains(&c.id)).collect();
+    if matching.is_empty() {
+        return Err(bad(cmd, "the document has no layer comps to export"));
+    }
+    let pages: Vec<Document> = matching
+        .iter()
+        .map(|c| {
+            let mut one = (*doc).clone();
+            apply_comp(&mut one, c, false);
+            one.last_applied_comp = Some(c.id);
+            one
+        })
+        .collect();
+    artboard_cmds::write_slideshow_pdf(&pages, &path, show, cmd)?;
+    // A run that fails while writing returns before this point and leaves the document and its history as they were.
+    let ids: Vec<u32> = matching.iter().map(|c| c.id).collect();
+    for id in &ids {
+        apply(s, *id, "Apply Layer Comp")?;
+    }
+    Ok(json!({"file": path, "pages": ids.len()}))
+}
+
+/// Where Layer Comps to PDF writes: `path` with `.pdf` appended unless it already ends in it (a name with another extension
+/// keeps it, and a folder's name gives `<folder>.pdf` beside it). The folder it goes in must exist; it is not created.
+fn pdf_path(p: &Value) -> Result<String> {
+    let cmd = "file.export.layerCompsToPdf";
+    let path = p
+        .get("path")
+        .or_else(|| p.get("output"))
+        .and_then(Value::as_str)
+        .filter(|path| !path.trim().is_empty())
+        .ok_or_else(|| EngineError::Other("Please specify destination.".into()))?;
+    if path.ends_with(['/', '\\']) {
+        return Err(bad(cmd, "the destination must be a file name, not a folder"));
+    }
+    let path = if path.to_ascii_lowercase().ends_with(".pdf") { path.to_string() } else { format!("{path}.pdf") };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(dir) = std::path::Path::new(&path).parent().filter(|dir| !dir.as_os_str().is_empty())
+        && matches!(dir.try_exists(), Ok(false))
+    {
+        return Err(EngineError::Other(format!("the folder for the PDF does not exist: {}", dir.display())));
+    }
+    Ok(path)
+}
+
 /// The folder Layer Comps to Files writes to (#13953): `dir` (or `output`), which must be given and exist. The folder is
 /// not created, and the checks come before anything is written.
 fn destination(p: &Value) -> Result<String> {
@@ -667,6 +740,14 @@ pub fn specs() -> Vec<CommandSpec> {
             export_comps,
             comps_to_files
         ),
+        spec!(
+            "file.export.layerCompsToPdf",
+            "Layer Comps to PDF…",
+            &["File", "Export"],
+            r##"{"path":file (the PDF; \".pdf\" is added unless it ends in it, an existing file is replaced, its folder must exist),"selectedOnly":bool=false (without comps, only the last applied comp),"comps":[id]? (these comps, whatever selectedOnly says),"advance":bool=true (a timer on every page),"seconds":number=5 (whole seconds per page: 2.5 is 2, over 32768 is 32768; zero and negative values are written as given; must be a number),"loop":bool=false (start over after the last page)} → {file,pages} (one page per comp in panel order, the size of the canvas at its resolution, a flattened JPEG on white, a Replace transition; the document is left on the last exported comp, one \"Apply Layer Comp\" history state each, and is not saved)"##,
+            export_comps,
+            comps_to_pdf
+        ),
     ]
 }
 
@@ -697,3 +778,7 @@ mod layer_comps_to_files_destination_tests;
 #[cfg(test)]
 #[path = "comps_cmds/layer_comps_to_files_index_tests.rs"]
 mod layer_comps_to_files_index_tests;
+
+#[cfg(test)]
+#[path = "comps_cmds/layer_comps_to_pdf_tests.rs"]
+mod layer_comps_to_pdf_tests;

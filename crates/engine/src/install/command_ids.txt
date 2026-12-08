@@ -817,6 +817,7 @@ layerComp.restoreLastDocumentState
 layerComp.updateWarnings
 layerComp.list
 file.export.layerCompsToFiles
+file.export.layerCompsToPdf
 layer.new.artboard
 layer.new.artboardFromGroup
 layer.new.artboardFromLayers
