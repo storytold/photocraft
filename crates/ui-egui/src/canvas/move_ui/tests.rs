@@ -982,3 +982,49 @@ fn a_drag_snapshot_of_layers_on_a_board_is_not_clipped_by_the_board() {
     let photocraft_doc::LayerContent::Group(g) = &with_board.layer(board).unwrap().content else { panic!() };
     assert!(g.artboard.is_some(), "a board that moves keeps its frame");
 }
+
+#[test]
+fn a_targeted_vector_mask_moves_alone_only_when_unlinked() {
+    for linked in [false, true] {
+        let (mut app, path) = vector_masked(linked);
+        let m = egui::Modifiers::NONE;
+        let check = |d: &photocraft_doc::Document, id, dx: f64, dy: f64, what: &str| {
+            let l: &photocraft_doc::Layer = d.layer(id).unwrap();
+            assert_eq!(l.surface().unwrap().pixel(8, 8)[3] > 0.5, !linked, "{what} pixels, linked {linked}");
+            let moved = path.transform(&photocraft_geom::Affine::translate(dx, dy));
+            assert_eq!(l.vector_mask.as_ref().unwrap().path, moved, "{what} mask, linked {linked}");
+        };
+        let id = app.session.active().unwrap().active_layer.unwrap();
+        crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 24.0, y: 24.0, pressure: 1.0 }, m);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 34.0, y: 24.0, pressure: 1.0 }, m);
+        check(&super::display_doc(&mut app, 0).unwrap().0, id, 10.0, 0.0, "preview");
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 34.0, y: 24.0 }, m);
+        check(&app.session.active().unwrap().doc, id, 10.0, 0.0, "commit");
+        crate::move_mods::nudge(&mut app, 0.0, 1.0, false);
+        check(&app.session.active().unwrap().doc, id, 10.0, 1.0, "nudge");
+    }
+}
+
+/// A layer of red pixels (8..48)² under a targeted vector mask, with the Move tool on.
+fn vector_masked(linked: bool) -> (Box<PhotocraftApp>, photocraft_doc::Path) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 64, "height": 64, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let path = photocraft_vector::shapes::rect(16.0, 16.0, 16.0, 16.0);
+    app.session
+        .edit("mask", |doc, a| {
+            let l = doc.layer_mut(a.unwrap()).unwrap();
+            l.surface_mut().unwrap().fill_rect(Rect::new(8, 8, 48, 48), &[1.0, 0.0, 0.0, 1.0]);
+            l.vector_mask = Some(photocraft_doc::VectorMask { linked, ..photocraft_doc::VectorMask::new(path.clone()) });
+            Ok(())
+        })
+        .unwrap();
+    app.ui.vector_mask_target = true;
+    assert!(app.vector_mask_targeted());
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    (app, path)
+}

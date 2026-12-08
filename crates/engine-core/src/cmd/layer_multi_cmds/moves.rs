@@ -124,14 +124,53 @@ pub(crate) fn move_layers_wrapped(doc: &mut Document, before: &Document, moves: 
     Ok(())
 }
 
-/// Does a move aimed at the layer mask (`"target":"mask"`) move `l`'s mask alone? Only an
-/// unlinked mask does (the chain off); a linked one moves with its layer, as in Photoshop.
-pub fn moves_mask_alone(l: &Layer) -> bool {
-    l.mask.as_ref().is_some_and(|m| !m.linked)
+/// What a move is aimed at (`"target"`). `true` reads as [`MoveAim::Mask`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveAim {
+    Layer,
+    Mask,
+    VectorMask,
+}
+
+impl From<bool> for MoveAim {
+    fn from(mask: bool) -> Self {
+        if mask { Self::Mask } else { Self::Layer }
+    }
+}
+
+/// Does a move aimed at a mask move `l`'s mask alone? Only an unlinked mask does (the chain
+/// off); a linked one moves with its layer, as in Photoshop.
+pub fn moves_mask_alone(l: &Layer, aim: impl Into<MoveAim>) -> bool {
+    match aim.into() {
+        MoveAim::Layer => false,
+        MoveAim::Mask => l.mask.as_ref().is_some_and(|m| !m.linked),
+        MoveAim::VectorMask => l.vector_mask.as_ref().is_some_and(|m| !m.linked),
+    }
+}
+
+/// Moves the one mask `aim` names; the layer stays put.
+fn shift_mask_alone(l: &mut Layer, aim: MoveAim, dx: i32, dy: i32, wrap: Option<photocraft_geom::Rect>) {
+    match aim {
+        MoveAim::Layer => {}
+        MoveAim::Mask => {
+            if let Some(m) = &mut l.mask {
+                m.surface = move_surface(&m.surface, dx, dy, wrap);
+            }
+        }
+        MoveAim::VectorMask => {
+            if let Some(vm) = &mut l.vector_mask {
+                vm.path = match wrap {
+                    Some(tile) => wrap_path(&vm.path, dx, dy, tile),
+                    None => vm.path.transform(&photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy))),
+                };
+            }
+        }
+    }
 }
 
 /// `layer.translate`: the explicit layer, or every selected layer, plus their linked layers.
-/// With `"target":"mask"` a layer whose mask is unlinked moves that mask alone.
+/// With `"target":"mask"` or `"vectorMask"` a layer whose mask of that kind is unlinked moves it
+/// alone.
 pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     let (dx, dy) = match p.get("units").and_then(Value::as_str) {
         None | Some("px") => (int_i32("layer.translate", p, "dx")?.unwrap_or(0), int_i32("layer.translate", p, "dy")?.unwrap_or(0)),
@@ -171,19 +210,23 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     if roots.is_empty() {
         return Err(EngineError::Other("no active layer".into()));
     }
-    let mask_target = p.get("target").and_then(Value::as_str) == Some("mask");
+    let aim = match p.get("target").and_then(Value::as_str) {
+        Some("mask") => MoveAim::Mask,
+        Some("vectorMask") => MoveAim::VectorMask,
+        _ => MoveAim::Layer,
+    };
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let tile = wrap.then(|| before.bounds());
     // A whole number of canvases changes nothing only when every target is raster samples.
     // Text, shapes and the rest keep the raw delta, so they still move.
-    if tile.is_some_and(|tile| wrapped_delta(dx, dy, tile) == (0, 0) && targets_only_wrap(&before, &roots, mask_target)) {
+    if tile.is_some_and(|tile| wrapped_delta(dx, dy, tile) == (0, 0) && targets_only_wrap(&before, &roots, aim)) {
         return Ok(Value::Null);
     }
     // Read before anything moves: auto-nesting can put a dragged layer into a dragged board.
-    let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, mask_target);
+    let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, aim);
     let mut shift = (0, 0);
     let nested = s.edit("Move", |doc, _| {
-        let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().partition(|id| mask_target && doc.layer(**id).is_some_and(moves_mask_alone));
+        let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().partition(|id| doc.layer(**id).is_some_and(|l| moves_mask_alone(l, aim)));
         let mut ids = move_targets(doc, &rest);
         if ids.is_empty() && alone.is_empty() {
             return Err(EngineError::NoLayer(roots[0]));
@@ -198,9 +241,7 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
             if locks.position || locks.all {
                 return Err(EngineError::Other(format!("layer \"{}\" is position-locked", l.name)));
             }
-            if let Some(m) = &mut l.mask {
-                m.surface = move_surface(&m.surface, dx, dy, tile);
-            }
+            shift_mask_alone(l, aim, dx, dy, tile);
             ids.push(id);
         }
         // A board moved past any canvas edge grows the canvas, as a new one does (#1531, #3070).
@@ -376,14 +417,15 @@ pub fn moved(doc: &Document, ids: &[LayerId], dx: i32, dy: i32) -> Result<Docume
     moved_target(doc, ids, dx, dy, false)
 }
 
-/// [`moved`] for a drag aimed at the layer mask (`mask_target`): unlinked masks move alone.
-pub fn moved_target(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, mask_target: bool) -> Result<Document> {
-    moved_wrapping(doc, ids, dx, dy, mask_target, None)
+/// [`moved`] for a drag aimed at a mask (`aim`): unlinked masks move alone.
+pub fn moved_target(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: impl Into<MoveAim>) -> Result<Document> {
+    moved_wrapping(doc, ids, dx, dy, aim, None)
 }
 
 /// [`moved_target`] that wraps raster pixels inside `tile` (View › Pattern Preview). `None`
 /// is a straight move. `dx` and `dy` stay raw: only [`wrap_surface`] folds them into the tile.
-pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, mask_target: bool, wrap: Option<photocraft_geom::Rect>) -> Result<Document> {
+pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: impl Into<MoveAim>, wrap: Option<photocraft_geom::Rect>) -> Result<Document> {
+    let aim = aim.into();
     let mut out = doc.clone();
     for &id in ids {
         let locks = move_locks(doc, id);
@@ -391,10 +433,8 @@ pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, mask_ta
         if locks.position || locks.all {
             return Err(EngineError::Other(format!("layer \"{}\" is position-locked", l.name)));
         }
-        if mask_target && moves_mask_alone(l) {
-            if let Some(m) = &mut l.mask {
-                m.surface = move_surface(&m.surface, dx, dy, wrap);
-            }
+        if moves_mask_alone(l, aim) {
+            shift_mask_alone(l, aim, dx, dy, wrap);
             continue;
         }
         shift_shown(doc, l, dx, dy, wrap);
@@ -457,8 +497,8 @@ fn shift_shown(doc: &Document, l: &mut Layer, dx: i32, dy: i32, wrap: Option<pho
 /// raster samples (or a mask moved alone) folding back onto themselves. A group counts only when
 /// every descendant does. Text, shapes, smart objects, artboards and effect reference points do
 /// not. A linked vector mask on a wrapping layer folds with it.
-fn targets_only_wrap(doc: &Document, roots: &[LayerId], mask_target: bool) -> bool {
-    let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().copied().partition(|id| mask_target && doc.layer(*id).is_some_and(moves_mask_alone));
+fn targets_only_wrap(doc: &Document, roots: &[LayerId], aim: MoveAim) -> bool {
+    let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().copied().partition(|id| doc.layer(*id).is_some_and(|l| moves_mask_alone(l, aim)));
     let ids = move_targets(doc, &rest);
     if ids.is_empty() && alone.is_empty() {
         return false;
@@ -471,8 +511,8 @@ fn targets_only_wrap(doc: &Document, roots: &[LayerId], mask_target: bool) -> bo
 /// it folded. A layer carried by a moving group (selected or linked) moves as part of that group,
 /// and one that only comes along through a link doesn't decide either: the canvas shows the
 /// selection following what was dragged (#21860). A mask moved alone counts as before.
-fn carried_selection_wraps(doc: &Document, roots: &[LayerId], mask_target: bool) -> bool {
-    let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().copied().partition(|id| mask_target && doc.layer(*id).is_some_and(moves_mask_alone));
+fn carried_selection_wraps(doc: &Document, roots: &[LayerId], aim: MoveAim) -> bool {
+    let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().copied().partition(|id| doc.layer(*id).is_some_and(|l| moves_mask_alone(l, aim)));
     let targets = move_targets(doc, &rest);
     targets.iter().filter(|id| rest.contains(id)).chain(&alone).any(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0)))
 }

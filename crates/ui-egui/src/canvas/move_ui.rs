@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use photocraft_doc::{DocId, Document, LayerId};
+use photocraft_engine::layer_multi_cmds::MoveAim;
 use photocraft_geom::Rect;
 use serde_json::json;
 
@@ -103,14 +104,16 @@ fn shift_bytes(s: &photocraft_raster::Surface) -> u64 {
 
 /// Whether the pixel memory a live drag frame writes for the move targets `ids` of `doc` exceeds
 /// `limit`, counting what `moved_target` shifts: a target whose unlinked mask is dragged alone
-/// (`mask_target`) copies that mask only and its descendants stay put; any other target shifts its
+/// (`aim`) copies that mask only (a vector mask is a path, no pixels) and its descendants stay put; any other target shifts its
 /// content and linked mask (and a smart object's filter mask), and every layer inside it likewise (a group's contents move whole).
-fn exceeds(doc: &Document, ids: &[LayerId], limit: u64, mask_target: bool) -> bool {
+fn exceeds(doc: &Document, ids: &[LayerId], limit: u64, aim: impl Into<MoveAim>) -> bool {
+    let aim = aim.into();
     let mut total = 0u64;
     for id in ids {
         let Some(root) = doc.layer(*id) else { continue };
-        let moving = if mask_target && photocraft_engine::layer_multi_cmds::moves_mask_alone(root) {
-            total = total.saturating_add(root.mask.as_ref().map_or(0, |m| shift_bytes(&m.surface)));
+        let moving = if photocraft_engine::layer_multi_cmds::moves_mask_alone(root, aim) {
+            let mask = root.mask.as_ref().filter(|_| aim == MoveAim::Mask);
+            total = total.saturating_add(mask.map_or(0, |m| shift_bytes(&m.surface)));
             Vec::new()
         } else {
             with_descendants(doc, &[*id])
@@ -466,7 +469,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         app.move_preview = None;
         return None;
     };
-    let mask_target = app.layer_mask_targeted();
+    let aim = if app.vector_mask_targeted() { MoveAim::VectorMask } else { MoveAim::from(app.layer_mask_targeted()) };
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
     let pattern = app.ui.view.pattern_preview;
@@ -488,10 +491,10 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let canvas = doc.bounds();
         let moving = with_descendants(&doc, &ids);
         let bounds = bounds.map(|b| moving.iter().filter_map(|id| shape_reach(doc.layer(*id)?, canvas)).fold(b, |acc, r| acc.union(&r)));
-        let too_big = exceeds(&doc, &ids, LIVE_LIMIT, mask_target) || costly_to_redraw(&doc, bounds);
+        let too_big = exceeds(&doc, &ids, LIVE_LIMIT, aim) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
         // Preview tiles the canvas, which one picture can't follow: those drags keep the outline.
-        let snapshot = if too_big && !mask_target && !pattern { bounds.and_then(|b| start_snapshot(&doc, &moving, b)) } else { None };
+        let snapshot = if too_big && aim == MoveAim::Layer && !pattern { bounds.and_then(|b| start_snapshot(&doc, &moving, b)) } else { None };
         if too_big {
             let shown = if snapshot.is_some() { "as a snapshot of the layers" } else { "as an outline" };
             log::info!("move: dragging {} layer(s) {shown} (too costly to redraw live), the release redraws once", ids.len());
@@ -540,7 +543,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     if p.offsets.last() != Some(&offset) {
         let t0 = crate::gpu_canvas::now_ms();
         let wrap = app.ui.view.pattern_preview.then_some(doc.bounds());
-        match photocraft_engine::layer_multi_cmds::moved_wrapping(&doc, &p.ids, offset.0, offset.1, mask_target, wrap) {
+        match photocraft_engine::layer_multi_cmds::moved_wrapping(&doc, &p.ids, offset.0, offset.1, aim, wrap) {
             Ok(d) => {
                 // Duotone documents display through their inks.
                 let d = photocraft_engine::mode_cmds::display_document(&d).unwrap_or(d);
