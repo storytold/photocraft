@@ -838,10 +838,13 @@ fn a_zoomed_out_redraw_shows_a_reduced_picture_before_its_blocks() {
     drop(held);
     settle(&mut g);
     let (_, _, done) = g.observer.read_level(doc.0, level).expect("level");
-    // The document is flat colour, so the reduced picture is already the finished level (the
-    // texture starts out transparent).
+    // Inside the layer's edge effects the document is flat colour, so there the reduced picture
+    // is already the finished level (the texture starts out transparent). The stroke and bevel
+    // along the canvas edge are drawn at the reduced scale and may differ there.
     assert!(done.iter().all(|t| t[3] > 0.99), "the finished level is opaque");
-    let differ = early.iter().zip(&done).filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| (x - y).abs() > 2.0 / 255.0)).count();
+    let (w, h) = (size[0] as usize, size[1] as usize);
+    let inside = |i: usize| (4..w - 4).contains(&(i % w)) && (4..h - 4).contains(&(i / w));
+    let differ = early.iter().zip(&done).enumerate().filter(|&(i, (a, b))| inside(i) && a.iter().zip(*b).any(|(x, y)| (x - y).abs() > 2.0 / 255.0)).count();
     assert_eq!(differ, 0, "{differ} texels of the reduced picture differ from the finished level");
     assert_eq!(g.harness.state().perf.last_refresh, "background");
     assert_matches_synchronous(&mut g, doc);
