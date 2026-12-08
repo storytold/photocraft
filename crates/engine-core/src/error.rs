@@ -111,7 +111,7 @@ fn unmeasured_scratch_hint(unmeasured: bool) -> &'static str {
 }
 
 /// A size for people, next to the exact byte count: "21.5 GiB", "900 MiB", "17 B".
-fn bytes_text(bytes: &u64) -> String {
+pub(crate) fn bytes_text(bytes: &u64) -> String {
     const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
     if *bytes >= GIB {

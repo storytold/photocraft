@@ -18,6 +18,7 @@ use crate::presets::presets_changed;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
+use crate::error::bytes_text;
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -49,11 +50,11 @@ pub(crate) fn file_bytes_limited(p: &Value, cmd: &str, what: &str, max_bytes: u6
     if let Some(d) = p.get("data") {
         let s = d.as_str().ok_or_else(|| bad(cmd, "`data` must be a base64 string"))?;
         if s.len() as u64 > max_bytes / 3 * 4 + 4 {
-            return Err(bad(cmd, "`data` is too large"));
+            return Err(bad(cmd, format!("`data` is too large (the limit is {})", bytes_text(&max_bytes))));
         }
         let bytes = photocraft_paint::tile::b64_decode(s).ok_or_else(|| bad(cmd, "`data` is not valid base64"))?;
         if bytes.len() as u64 > max_bytes {
-            return Err(bad(cmd, "`data` is too large"));
+            return Err(bad(cmd, format!("`data` is too large (the limit is {})", bytes_text(&max_bytes))));
         }
         return Ok((bytes, String::new()));
     }
@@ -61,7 +62,8 @@ pub(crate) fn file_bytes_limited(p: &Value, cmd: &str, what: &str, max_bytes: u6
         p.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad(cmd, format!("give `path` ({what}) or `data` (base64)")))?;
     let len = std::fs::metadata(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?.len();
     if len > max_bytes {
-        return Err(bad(cmd, format!("{path}: file too large ({len} bytes)")));
+        let (size, limit) = (bytes_text(&len), bytes_text(&max_bytes));
+        return Err(bad(cmd, format!("{path}: file too large ({size}, {len} bytes; the limit is {limit})")));
     }
     let file = std::fs::File::open(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let bytes = read_preset_bytes(file, cmd, path, max_bytes)?;
@@ -76,7 +78,7 @@ fn read_preset_bytes(reader: impl std::io::Read, cmd: &str, path: &str, max_byte
     let mut bytes = Vec::new();
     reader.take(max_bytes.saturating_add(1)).read_to_end(&mut bytes).map_err(|error| EngineError::Other(format!("{path}: {error}")))?;
     if bytes.len() as u64 > max_bytes {
-        return Err(bad(cmd, format!("{path}: file too large")));
+        return Err(bad(cmd, format!("{path}: file too large (the limit is {})", bytes_text(&max_bytes))));
     }
     Ok(bytes)
 }
@@ -793,6 +795,16 @@ mod tests {
         assert!(file_bytes_limited(&data, "t", "f", 12).is_ok());
         assert!(file_bytes_limited(&data, "t", "f", 8).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// #19829: a refused file says how large it is and how large it may be.
+    #[test]
+    fn an_oversized_preset_file_error_names_its_size_and_the_limit() {
+        let path = std::env::temp_dir().join(format!("pc-preset-limit-{}.asl", std::process::id()));
+        std::fs::File::create(&path).unwrap().set_len(3 << 20).unwrap();
+        let error = file_bytes_limited(&json!({"path": path.to_string_lossy()}), "t", "f", 2 << 20).unwrap_err().to_string();
+        std::fs::remove_file(&path).ok();
+        assert!(error.contains("3 MiB") && error.contains("2 MiB"), "{error}");
     }
 
     #[test]
