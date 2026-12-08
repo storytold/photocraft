@@ -488,3 +488,26 @@ fn a_document_edit_clears_the_old_ants() {
     follow(&mut app);
     assert_eq!(ants_k(&app), 0);
 }
+
+/// #22023: in Select and Mask, the Undo and Redo keys step the workspace's history, as in Content-Aware Fill, and
+/// leave the document's alone; Edit › Undo stays blocked while the workspace is open.
+#[test]
+fn undo_redo_keys_step_the_workspace_history_only() {
+    use egui::{Key, Modifiers};
+    let mut app = app_with_selection();
+    let history = app.session.active().unwrap().history.past_len();
+    open(&mut app).unwrap();
+    ui(&mut app, json!({"tool": "brush"}));
+    ui(&mut app, json!({"stroke": {"points": [[40.0, 60.0]]}}));
+    frames(&mut app, 2);
+    let edited = recorded(&app);
+    assert!(!crate::menus::allows(&app, &craft::keymap::CommandRef::new("edit.undo")), "the document's Undo stays blocked");
+    crate::canvas::testing::key(&mut app, Key::Z, Modifiers::COMMAND);
+    frames(&mut app, 2);
+    assert!(recorded(&app).0 < edited.0, "Undo takes the workspace's edit back: {:?} after {edited:?}", recorded(&app));
+    crate::canvas::testing::key(&mut app, Key::Z, Modifiers { shift: true, ..Modifiers::COMMAND });
+    frames(&mut app, 2);
+    assert_eq!(recorded(&app), edited, "Redo puts it back");
+    assert_eq!(app.session.active().unwrap().history.past_len(), history, "the document's history is left alone");
+    assert!(app.select_mask_target.is_some(), "the workspace stays open");
+}
