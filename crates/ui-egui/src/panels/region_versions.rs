@@ -153,7 +153,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let pointer = app.hover_doc.map(|at| at.map(f64::to_bits));
             let sample = (app.current_zoom().to_bits(), app.ui.tool_options.eyedropper.size.pixels());
             // The Zoom tool's hint reads the options bar's direction and a drag's end (#17963).
-            version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers, super::info::zoom_hint_inputs(app)))
+            let zoom_hint = super::info::zoom_hint_inputs(app);
+            let picker_hint = super::info::tool_color_picker_open(app);
+            version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers, zoom_hint, picker_hint))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => version(app, app.ui.shell.latched),
