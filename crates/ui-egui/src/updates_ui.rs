@@ -80,17 +80,22 @@ fn result(app: &PhotocraftApp) -> Value {
     use craft::update::updater::Status;
     use serde_json::json;
     let Some(updater) = app.updates_rt.updater.as_ref() else { return json!({"status": "idle"}) };
+    let available = |release: &craft::update::Release| json!({"status": "available", "release": {"version": release.version_label(), "url": release.html_url}});
     let failed = |message: &str| json!({"status": "failed", "message": message});
     match updater.status() {
         Status::Checking => json!({"status": "checking"}),
-        Status::UpToDate | Status::Updated(_) => json!({"status": "upToDate"}),
+        Status::UpToDate => json!({"status": "upToDate"}),
+        Status::Updated(_) => match updater.available() {
+            Some(release) => available(release),
+            None => json!({"status": "upToDate"}),
+        },
         Status::Failed(message) | Status::InstallFailed(message) => failed(message),
         Status::RateLimited => failed("GitHub's request limit was reached"),
         Status::Managed => failed("Updates are managed by ArtCraft Launcher"),
         Status::Off => failed("Update checks are turned off"),
         // Idle, or an update already installing or ready: the release found, if any.
         Status::Idle | Status::Installing | Status::Ready => match updater.available() {
-            Some(release) => json!({"status": "available", "release": {"version": release.version_label(), "url": release.html_url}}),
+            Some(release) => available(release),
             None => json!({"status": "idle"}),
         },
         _ => json!({"status": "idle"}),
@@ -301,9 +306,26 @@ mod tests {
         app.updates_rt.updater.as_mut().unwrap().check_now();
         assert_eq!(wait_for(&mut app, "failed")["message"], "offline");
 
-        app.updates_rt.updater = Some(updater(source_for(Ok(Some(release)))));
+        app.updates_rt.updater = Some(updater(source_for(Ok(Some(release.clone())))));
         app.updates_rt.updater.as_mut().unwrap().check_now();
         let found = wait_for(&mut app, "available");
+        assert_eq!(found["release"], serde_json::json!({"version": "99.0.0", "url": "https://example.invalid/release"}));
+
+        // After an installation finishes, `check_at_start` preserves `Status::Updated(_)` even when
+        // it finds a newer release; `updates.status` still reports that newer release as `available`.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = craft::update::Paths::under(dir.path());
+        std::fs::create_dir_all(&paths.data).unwrap();
+        std::fs::write(paths.data.join("self-update-done.txt"), photocraft_engine::build_info::VERSION).unwrap();
+        let mut after_install = updater(source_for(Ok(Some(release)))).with_paths(paths).with_pins_path(dir.path().join("pins.json"));
+        after_install.read_last_update();
+        assert!(matches!(after_install.status(), craft::update::updater::Status::Updated(_)));
+        app.updates_rt.updater = Some(after_install);
+        assert_eq!(status_of(&app)["result"]["status"], "upToDate");
+
+        app.updates_rt.updater.as_mut().unwrap().check_at_start();
+        let found = wait_for(&mut app, "available");
+        assert!(matches!(app.updates_rt.updater.as_ref().unwrap().status(), craft::update::updater::Status::Updated(_)));
         assert_eq!(found["release"], serde_json::json!({"version": "99.0.0", "url": "https://example.invalid/release"}));
     }
 
