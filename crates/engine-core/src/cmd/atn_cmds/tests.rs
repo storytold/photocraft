@@ -3552,13 +3552,25 @@ fn select_rect_modes_export_without_becoming_replace() {
     assert_eq!(saved["steps"], 1);
 
     for (mode, event) in [("add", "AddT"), ("subtract", "SbtF"), ("intersect", "IntW")] {
-        s.actions_mut().list.push(Action::new(mode, vec![ActionStep::new("select.rect", json!({"x":4,"y":4,"width":2,"height":2,"mode":mode}))])).unwrap();
+        // The Rectangular Marquee records its Radius, 0 unless rounded.
+        s.actions_mut()
+            .list
+            .push(Action::new(mode, vec![ActionStep::new("select.rect", json!({"x":4,"y":4,"width":2,"height":2,"mode":mode,"radius":0}))]))
+            .unwrap();
         let before = s.actions().list.actions().to_vec();
         let saved = s.execute("actions.save", json!({"action":mode})).unwrap();
         let bytes = photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap();
         assert_eq!(atn::parse(&bytes).unwrap().actions[0].items[0].event.id(), event);
         assert_eq!(import(&bytes).unwrap().actions[0].steps[0].params["mode"], mode);
         assert_eq!(s.actions().list.actions(), before);
+    }
+
+    // The action format has no rounded corners: a rounded rectangle is refused in every mode, never saved square.
+    for mode in ["replace", "add"] {
+        let name = format!("Rounded {mode}");
+        let step = ActionStep::new("select.rect", json!({"x":4,"y":4,"width":2,"height":2,"mode":mode,"radius":1}));
+        s.actions_mut().list.push(Action::new(&name, vec![step])).unwrap();
+        assert!(s.execute("actions.save", json!({"action": name})).is_err(), "{name}");
     }
 
     s.actions_mut()
