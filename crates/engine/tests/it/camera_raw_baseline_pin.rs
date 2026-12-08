@@ -95,7 +95,11 @@ fn camera_raw_filter_legacy_baseline_pixels() {
 
     let quantize = |px: [f32; 4]| px.map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16);
     let got = [quantize(active_pixel(&s, 2, 2)), quantize(active_pixel(&s, 8, 8)), quantize(active_pixel(&s, 13, 13))];
-    assert_eq!(got, [[19650, 39061, 56622, 65535], [57965, 29220, 10084, 65535], [57965, 29220, 10084, 65535]]);
+    // Pinned to the develop measured on Photoshop 2026's Camera Raw Filter (Camera Raw 18.6;
+    // #12228), which replaced the pre-cutover model these pins first held
+    // ([[19650, 39061, 56622, …], [57965, 29220, 10084, …], …]). The pin still catches any
+    // unintended drift of the filter's pixels.
+    assert_eq!(got, [[34931, 46156, 56811, 65535], [65535, 34256, 9032, 65535], [65535, 34256, 9032, 65535]]);
 }
 
 #[test]
