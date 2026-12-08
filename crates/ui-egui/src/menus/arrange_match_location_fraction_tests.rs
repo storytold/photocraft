@@ -37,13 +37,15 @@ fn match_all_from_a_floating_viewport_requests_a_main_window_repaint() {
     let floating = egui::ViewportId::from_hash_of("floating Match All");
     let mut input = egui::RawInput { viewport_id: floating, focused: true, ..Default::default() };
     input.viewports.insert(floating, egui::ViewportInfo::default());
-    let _ = ctx.run_ui(input, |ui| {
+    ctx.run_ui(input, |ui| {
         assert_eq!(ui.ctx().viewport_id(), floating);
         assert!(!ctx.has_requested_repaint_for(&main), "the main window was idle");
         invoke(&mut app, "window.arrange.matchAll");
         assert_eq!(app.ui.views[0].zoom, 0.5);
         assert!(ctx.has_requested_repaint_for(&main), "the updated camera must reach the main window");
-    });
+    })
+    .textures_delta
+    .clear();
 }
 
 fn assert_center(view: &crate::state::View, expected: [f32; 2]) {
