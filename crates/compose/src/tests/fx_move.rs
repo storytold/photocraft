@@ -242,6 +242,32 @@ fn non_local_effects_rebuild_after_a_move() {
 }
 
 #[test]
+fn group_maps_rebuild_when_canvas_changes_a_child_gradient_stroke() {
+    let _g = held();
+    let gradient = Gradient { opacity_stops: vec![(0.0, 1.0), (1.0, 0.0)], align: false, ..Gradient::default() };
+    let mut child = Layer::raster("child", PixelFormat::RGBA8);
+    child.surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
+    child.effects.items =
+        vec![Effect::Stroke(StrokeFx { common: common(), size: 3.0, position: StrokePosition::Outside, paint: FxPaint::Gradient(gradient), overprint: false })];
+    let mut group = Layer::group("group", vec![child]);
+    group.effects.items = vec![Effect::DropShadow(shadow_fx(4.0, 3.0))];
+    let mut d = Document::with_background("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    d.layers.push(group);
+
+    let id = top_id(&d);
+    let before = flatten(&d);
+    let built = fx_builds(id);
+    let _ = flatten(&d);
+    assert_eq!(fx_builds(id), built, "unchanged canvas reuses the group maps");
+
+    d.size = Size::new(80, 40);
+    let warm = flatten(&d);
+    assert_eq!(fx_builds(id), built + 1, "canvas-dependent child output rebuilds the group maps");
+    assert_ne!(before.px, warm.px, "the resized canvas changes the child stroke and group shadow");
+    assert!(warm.px == cold(&d, d.bounds()).px, "resized render matches a cold build");
+}
+
+#[test]
 fn a_move_that_changes_the_shape_rebuilds_the_maps() {
     let _g = held();
     let fx = vec![Effect::DropShadow(shadow_fx(6.0, 4.0)), stroke_fx(3.0, StrokePosition::Outside)];

@@ -280,6 +280,9 @@ pub(crate) fn effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &C
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     cx.layer_keys.identity(layer, cx.doc).hash(&mut h);
+    if group_children_depend_on_canvas(layer) {
+        (cx.canvas.x0, cx.canvas.y0, cx.canvas.x1, cx.canvas.y1).hash(&mut h);
+    }
     // Converting a layer can reuse its exact tiles and ID but change how its stroke reads alpha.
     std::mem::discriminant(&layer.content).hash(&mut h);
     (region.x0, region.y0, region.x1, region.y1).hash(&mut h);
@@ -291,6 +294,25 @@ pub(crate) fn effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &C
     }
     let maps = cached_effect_maps_with(layer, region, clipped, key, cx, alloc)?;
     Ok(cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone())
+}
+
+/// Whether a group's rendered children include a canvas-relative gradient.
+fn group_children_depend_on_canvas(layer: &Layer) -> bool {
+    let LayerContent::Group(group) = &layer.content else { return false };
+    fn depends(layer: &Layer) -> bool {
+        let fill = matches!(&layer.content, LayerContent::Fill(photocraft_doc::Fill::Gradient { align: false, .. }));
+        let effect = effects::has_effects(layer)
+            && layer.effects.items.iter().filter(|e| e.enabled()).any(|e| match e {
+                photocraft_doc::Effect::GradientOverlay { gradient, .. } => !gradient.align,
+                photocraft_doc::Effect::Stroke(stroke) => {
+                    matches!(&stroke.paint, photocraft_doc::FxPaint::Gradient(gradient) if !gradient.align)
+                }
+                _ => false,
+            });
+        let own = fill || effect;
+        own || matches!(&layer.content, LayerContent::Group(group) if group.children.iter().filter(|child| child.visible).any(depends))
+    }
+    group.children.iter().filter(|child| child.visible).any(depends)
 }
 
 /// Builds `layer`'s maps over `region` from its `shape` there and fills `slot` with them (see
