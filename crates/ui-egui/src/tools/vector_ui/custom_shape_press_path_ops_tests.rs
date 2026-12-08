@@ -261,7 +261,7 @@ fn joining_a_different_shape_or_failing_keeps_an_unrelated_placement_record() {
     assert_eq!(shape(&app).path.subpaths.len(), 2);
     assert_eq!(app.ui.presets_ui.placed_custom_shape, record);
     let history = past(&app);
-    crate::preset_browser::finish_custom_shape(&mut app, [450.0, 350.0, 100.0, 100.0], false, Value::Null, Value::Null, Some((LayerId(u64::MAX), "combine")));
+    crate::preset_panels::finish_custom_shape(&mut app, [450.0, 350.0, 100.0, 100.0], false, Value::Null, Value::Null, Some((LayerId(u64::MAX), "combine")));
     assert_eq!(past(&app), history, "the refused command records no edit");
     assert_eq!(app.ui.presets_ui.placed_custom_shape, record, "failure must not discard a placement");
 }
