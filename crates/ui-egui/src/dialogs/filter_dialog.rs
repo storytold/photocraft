@@ -430,7 +430,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list = super::auto_align_ui::params(app);
     }
     if command == "edit.defineCustomShape" {
-        insert_custom_shape_preview(&mut list, custom_shape_preview_row(app, None));
+        list.insert(0, custom_shape_preview_row(app, None));
     }
     rows::custom_rows(app, command, &mut list);
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
@@ -477,16 +477,8 @@ pub(crate) fn custom_shape_preview_row(app: &PhotocraftApp, spec: Option<&str>) 
         let render = || image.as_ref().clone();
         Picture::new(tl!("Shape preview"), key, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
     })
-    .full_width()
+    .beside_next()
     .not_remembered()
-}
-
-/// Puts the shape swatch first, on one line with the row after it (Name): that row stands beside the swatch, so the
-/// line holds together up to the room the form has instead of wrapping at a paragraph's length.
-pub(crate) fn insert_custom_shape_preview(rows: &mut Vec<Param>, preview: Param) {
-    let rest = std::mem::take(rows);
-    rows.push(preview);
-    rows.extend(rest.into_iter().enumerate().map(|(at, row)| if at == 0 { row.beside_previous() } else { row }));
 }
 
 /// White fill on an opaque black square. The existing shape rasterizer keeps the aspect
