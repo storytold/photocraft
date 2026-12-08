@@ -123,11 +123,17 @@ fn pending(scope: &ToolScope<'_>, host: CanvasHost) -> bool {
     scope.ctx().data(|data| data.get_temp::<super::live_overlay::SampleTarget>(sample_key(host)).is_some())
 }
 
+/// A new primary gesture keeps the modifiers from its press, even if the same batch releases Alt.
+/// Hover and other buttons keep the held modifiers; an existing sample stays with its saved target.
+fn stop_sample_mods(frame: &craft::ui::runtime::pointer::PointerFrame) -> Mods {
+    if frame.press.is_some_and(|press| press.button == PointerButton::Primary) { frame.press_mods.unwrap_or(frame.mods) } else { frame.mods }
+}
+
 /// Uses the ordinary Alt stand-in registration, but gives a selected colour stop its own release-time edit.
 /// Shift+Alt and other modifier combinations retain the foreground/sampler route.
 pub(crate) fn alt_stop_tool<'a>(scope: &'a ToolScope<'a>, host: CanvasHost) -> Option<FamilyTool<'a>> {
     let held = pending(scope, host);
-    let eligible = craft::ui::runtime::pointer::mods(scope.ctx()) == Mods::ALT
+    let eligible = stop_sample_mods(&craft::ui::runtime::pointer::frame(scope.ctx())) == Mods::ALT
         && scope.with_app(|app| app.session.active_index() == Some(host.idx) && super::live_overlay::sample_target(app).is_some());
     (held || eligible).then(|| Box::new(StopSampler { scope, host }) as FamilyTool<'a>)
 }
@@ -370,7 +376,7 @@ impl CanvasTool for GradientTool<'_> {
 
     fn regions(&self) -> Vec<ToolRegion> {
         let sampling = pending(self.scope, self.host)
-            || (craft::ui::runtime::pointer::mods(self.scope.ctx()) == Mods::ALT
+            || (stop_sample_mods(&craft::ui::runtime::pointer::frame(self.scope.ctx())) == Mods::ALT
                 && self.scope.with_app(|app| app.session.active_index() == Some(self.host.idx) && super::live_overlay::sample_target(app).is_some()));
         if !sampling {
             return Vec::new();
