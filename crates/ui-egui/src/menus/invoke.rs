@@ -164,6 +164,7 @@ fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, Stri
 }
 
 fn frame_from_layers_dialog(app: &mut PhotocraftApp, id: &str, params: &Value) -> Result<Value, String> {
+    app.session.precheck(id, params).map_err(|error| error.to_string())?;
     let (name, bounds) = photocraft_engine::frame_cmds::from_layers_defaults(&app.session, params).map_err(|e| e.to_string())?;
     let mut fixed = params.as_object().cloned().unwrap_or_default();
     fixed.insert("name".into(), json!(name));
