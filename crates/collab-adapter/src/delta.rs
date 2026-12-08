@@ -299,8 +299,7 @@ pub fn diff(before: &Document, after: &Document) -> Result<ChangeSet, DiffError>
     // changes the sibling list, and the order delta that accompanies it has to name the list the
     // structure actually produced, not the one from before the structural steps.
     let mut staged = before.clone();
-    crate::structure::apply_set(&mut staged, &set.structure)
-        .map_err(|error| DiffError(format!("the structural plan does not apply: {error}")))?;
+    crate::structure::apply_set(&mut staged, &set.structure).map_err(|error| DiffError(format!("the structural plan does not apply: {error}")))?;
     // A mask that appeared or disappeared is carried by its structural delta; its old surface must
     // not also be reset. A layer whose content kind changed is carried whole.
     let mut mask_structural = std::collections::BTreeSet::new();

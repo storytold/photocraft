@@ -99,9 +99,7 @@ impl DocSession {
     /// Fails only when this replica has minted every id of its slice; the caller then has no
     /// identity left to create a layer with and is told so instead of sharing one.
     pub fn next_layer_id(&mut self) -> Result<LayerId, Refusal> {
-        self.issuer.allocate().ok_or_else(|| {
-            Refusal::new(RefusalCode::NoReplica, format!("replica {} has minted every layer id of its slice", self.replica))
-        })
+        self.issuer.allocate().ok_or_else(|| Refusal::new(RefusalCode::NoReplica, format!("replica {} has minted every layer id of its slice", self.replica)))
     }
 
     /// Submit a delta the engine produced, built on the version this replica has applied.

@@ -23,7 +23,7 @@ use photocraft_raster::Surface;
 
 use crate::delta::{ApplyError, DiffError};
 use crate::ids::{Part, TileAddr};
-use crate::props::{order_of, PropertyKind, PropertySide};
+use crate::props::{PropertyKind, PropertySide, order_of};
 
 /// One structural change. Every variant names the state before the operation so the server can
 /// refuse it when another actor got there first, and the state after it so a redelivery is a
@@ -32,41 +32,19 @@ use crate::props::{order_of, PropertyKind, PropertySide};
 pub enum StructuralDelta {
     /// A layer (with its subtree, pixels and mask) appears above `above` in `parent`, or at the
     /// bottom of `parent` when `above` is `None`.
-    Create {
-        layer: Box<Layer>,
-        parent: Option<LayerId>,
-        above: Option<LayerId>,
-    },
+    Create { layer: Box<Layer>, parent: Option<LayerId>, above: Option<LayerId> },
     /// The layer and its subtree are gone.
     Delete { layer: LayerId, parent: Option<LayerId> },
     /// The layer changes parent. `from_above` and `to_above` anchor it in each stack.
-    Move {
-        layer: LayerId,
-        from_parent: Option<LayerId>,
-        from_above: Option<LayerId>,
-        to_parent: Option<LayerId>,
-        to_above: Option<LayerId>,
-    },
+    Move { layer: LayerId, from_parent: Option<LayerId>, from_above: Option<LayerId>, to_parent: Option<LayerId>, to_above: Option<LayerId> },
     /// A mask is added, removed or replaced. The surface travels whole: a mask is a structural
     /// part, not a layer field, and the increment that adds it has no prior tile state to patch.
-    Mask {
-        layer: LayerId,
-        before: Option<LayerMask>,
-        after: Option<LayerMask>,
-    },
+    Mask { layer: LayerId, before: Option<LayerMask>, after: Option<LayerMask> },
     /// A smart object's source, transform, filters or rendered cache changed.
-    Smart {
-        layer: LayerId,
-        before: Box<SmartObject>,
-        after: Box<SmartObject>,
-    },
+    Smart { layer: LayerId, before: Box<SmartObject>, after: Box<SmartObject> },
     /// The layer's content kind changed (for example Raster → Smart Object), so the old surface
     /// and the new one are not the same part.
-    Content {
-        layer: LayerId,
-        before: Box<LayerContent>,
-        after: Box<LayerContent>,
-    },
+    Content { layer: LayerId, before: Box<LayerContent>, after: Box<LayerContent> },
 }
 
 impl StructuralDelta {
@@ -74,11 +52,9 @@ impl StructuralDelta {
     pub fn layer(&self) -> LayerId {
         match self {
             Self::Create { layer, .. } => layer.id,
-            Self::Delete { layer, .. }
-            | Self::Move { layer, .. }
-            | Self::Mask { layer, .. }
-            | Self::Smart { layer, .. }
-            | Self::Content { layer, .. } => *layer,
+            Self::Delete { layer, .. } | Self::Move { layer, .. } | Self::Mask { layer, .. } | Self::Smart { layer, .. } | Self::Content { layer, .. } => {
+                *layer
+            }
         }
     }
 
@@ -187,11 +163,7 @@ pub(crate) fn diff(before: &Document, after: &Document) -> Result<Vec<Structural
         // that the later move cannot remove.
         let mut payload: Layer = (*layer).clone();
         keep_only_added(&mut payload, &added);
-        out.push(StructuralDelta::Create {
-            layer: Box::new(payload),
-            parent: parent_of(after, layer.id).flatten(),
-            above: below(after, layer.id).flatten(),
-        });
+        out.push(StructuralDelta::Create { layer: Box::new(payload), parent: parent_of(after, layer.id).flatten(), above: below(after, layer.id).flatten() });
     }
     for (_, _, layer) in before.walk() {
         if !removed.contains(&layer.id) || has_added_ancestor(before, layer.id, &removed) {
@@ -605,27 +577,13 @@ impl StructuralStep {
     pub(crate) fn inverse(&self) -> Option<StructuralDelta> {
         Some(match &self.delta {
             StructuralDelta::Create { layer, parent, .. } => StructuralDelta::Delete { layer: layer.id, parent: *parent },
-            StructuralDelta::Delete { layer, parent } => StructuralDelta::Create {
-                layer: Box::new(self.removed.clone()?),
-                parent: *parent,
-                above: self.below,
-            },
-            StructuralDelta::Move { layer, from_parent, from_above, to_parent, to_above } => StructuralDelta::Move {
-                layer: *layer,
-                from_parent: *to_parent,
-                from_above: *to_above,
-                to_parent: *from_parent,
-                to_above: *from_above,
-            },
-            StructuralDelta::Mask { layer, before, after } => {
-                StructuralDelta::Mask { layer: *layer, before: after.clone(), after: before.clone() }
+            StructuralDelta::Delete { layer, parent } => StructuralDelta::Create { layer: Box::new(self.removed.clone()?), parent: *parent, above: self.below },
+            StructuralDelta::Move { layer, from_parent, from_above, to_parent, to_above } => {
+                StructuralDelta::Move { layer: *layer, from_parent: *to_parent, from_above: *to_above, to_parent: *from_parent, to_above: *from_above }
             }
-            StructuralDelta::Smart { layer, before, after } => {
-                StructuralDelta::Smart { layer: *layer, before: after.clone(), after: before.clone() }
-            }
-            StructuralDelta::Content { layer, before, after } => {
-                StructuralDelta::Content { layer: *layer, before: after.clone(), after: before.clone() }
-            }
+            StructuralDelta::Mask { layer, before, after } => StructuralDelta::Mask { layer: *layer, before: after.clone(), after: before.clone() },
+            StructuralDelta::Smart { layer, before, after } => StructuralDelta::Smart { layer: *layer, before: after.clone(), after: before.clone() },
+            StructuralDelta::Content { layer, before, after } => StructuralDelta::Content { layer: *layer, before: after.clone(), after: before.clone() },
         })
     }
 }

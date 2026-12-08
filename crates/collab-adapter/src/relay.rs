@@ -219,10 +219,7 @@ impl Room {
             return Ok(*replica);
         }
         let Some(replica) = u8::try_from(self.replicas.len()).ok() else {
-            return Err(Refusal::new(
-                RefusalCode::NoReplica,
-                format!("the session has granted all {} replica numbers", u32::from(u8::MAX).saturating_add(1)),
-            ));
+            return Err(Refusal::new(RefusalCode::NoReplica, format!("the session has granted all {} replica numbers", u32::from(u8::MAX).saturating_add(1))));
         };
         self.replicas.insert(peer.to_owned(), replica);
         Ok(replica)

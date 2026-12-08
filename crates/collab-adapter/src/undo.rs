@@ -15,9 +15,7 @@ use std::collections::BTreeMap;
 use photocraft_color::PixelFormat;
 use photocraft_doc::Document;
 
-use crate::delta::{
-    ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, TilePatch, apply, changed_indices, image_patch, images, tile_image,
-};
+use crate::delta::{ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, TilePatch, apply, changed_indices, image_patch, images, tile_image};
 use crate::ids::TileAddr;
 use crate::props::{PropertyDelta, PropertyKind, PropertySide};
 use crate::structure::StructuralStep;
@@ -319,10 +317,7 @@ fn verify(doc: &Document, step: &UndoStep, side: Side) -> Result<(), UndoRefusal
         }
         return Err(match property {
             PropertyDelta::Order { parent, .. } => UndoRefusal::OrderConflict { parent: *parent },
-            _ => UndoRefusal::PropertyConflict {
-                layer: property.layer().unwrap_or(photocraft_doc::LayerId(0)),
-                property: property.kind(),
-            },
+            _ => UndoRefusal::PropertyConflict { layer: property.layer().unwrap_or(photocraft_doc::LayerId(0)), property: property.kind() },
         });
     }
     // Structure is checked in the same pass and before any tile: a create whose layer another actor
@@ -356,9 +351,7 @@ fn verify(doc: &Document, step: &UndoStep, side: Side) -> Result<(), UndoRefusal
         for (position, &index) in tile.indices.iter().enumerate() {
             let at = index as usize * bpp;
             let packed = position * bpp;
-            let same = at + bpp <= current.bytes.len()
-                && packed + bpp <= expected.len()
-                && current.bytes[at..at + bpp] == expected[packed..packed + bpp];
+            let same = at + bpp <= current.bytes.len() && packed + bpp <= expected.len() && current.bytes[at..at + bpp] == expected[packed..packed + bpp];
             if !same {
                 return Err(UndoRefusal::Conflict { addr: tile.addr });
             }
@@ -407,12 +400,7 @@ fn inverse(step: &UndoStep, side: Side) -> Result<ChangeSet, UndoRefusal> {
                 };
                 TileDelta::Patch {
                     addr: tile.addr,
-                    patch: TilePatch {
-                        format: tile.format,
-                        default: tile.default.clone(),
-                        indices: tile.indices.clone(),
-                        pixels: values.clone(),
-                    },
+                    patch: TilePatch { format: tile.format, default: tile.default.clone(), indices: tile.indices.clone(), pixels: values.clone() },
                 }
             })
             .collect(),

@@ -1579,12 +1579,7 @@ fn edit_observers_see_the_before_and_after_pair_and_can_be_cleared() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = std::sync::Arc::clone(&seen);
     s.add_edit_observer(std::sync::Arc::new(move |label, before, after| {
-        sink.lock().unwrap().push((
-            label.to_string(),
-            before.layers[0].name.clone(),
-            after.layers[0].name.clone(),
-            Arc::ptr_eq(before, after),
-        ));
+        sink.lock().unwrap().push((label.to_string(), before.layers[0].name.clone(), after.layers[0].name.clone(), Arc::ptr_eq(before, after)));
     }));
 
     s.edit("rename", |doc, _| {

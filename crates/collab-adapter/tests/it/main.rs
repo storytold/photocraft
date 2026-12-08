@@ -6,8 +6,7 @@ mod live;
 
 use photocraft_collab_adapter::{
     Actor, ApplyError, ChangeSet, LayerIdIssuer, Part, PropertyDelta, PropertyKind, SERVER_ID_BASE, StructuralDelta, SurfaceAddr, TileAddr, TileDelta,
-    TileImage, UndoLog, UndoRefusal,
-    apply, diff, image_fingerprint, is_server_id,
+    TileImage, UndoLog, UndoRefusal, apply, diff, image_fingerprint, is_server_id,
 };
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, SmartObject, SmartSource};
@@ -359,7 +358,11 @@ fn apply_leaves_the_document_untouched_when_a_later_tile_fails() {
     let mut broken = set.clone();
     broken.tiles.push(TileDelta::Replace {
         addr: TileAddr::new(ghost, Part::Pixels, TileCoord::new(0, 0)),
-        image: TileImage { format, default: vec![0; format.bytes_per_pixel()], bytes: vec![0; (TILE_SIZE as usize) * (TILE_SIZE as usize) * format.bytes_per_pixel()] },
+        image: TileImage {
+            format,
+            default: vec![0; format.bytes_per_pixel()],
+            bytes: vec![0; (TILE_SIZE as usize) * (TILE_SIZE as usize) * format.bytes_per_pixel()],
+        },
     });
 
     let mut target = before.clone();
@@ -412,10 +415,7 @@ fn apply_refuses_a_field_another_actor_changed() {
     second_state.layer_mut(a).unwrap().opacity = 0.25;
 
     let mut server = second_state.clone();
-    assert_eq!(
-        apply(&mut server, &first),
-        Err(ApplyError::PropertyConflict { layer: a, property: PropertyKind::Opacity })
-    );
+    assert_eq!(apply(&mut server, &first), Err(ApplyError::PropertyConflict { layer: a, property: PropertyKind::Opacity }));
     assert_eq!(server, second_state, "a refused set leaves the document untouched");
 }
 
@@ -656,10 +656,7 @@ fn a_mask_is_structural_and_conflicts_on_a_different_mask() {
     let mut other = after.clone();
     other.layer_mut(a).unwrap().mask = Some(LayerMask::reveal_all());
     let snapshot = other.clone();
-    assert_eq!(
-        apply(&mut other, &set),
-        Err(ApplyError::PropertyConflict { layer: a, property: PropertyKind::Mask })
-    );
+    assert_eq!(apply(&mut other, &set), Err(ApplyError::PropertyConflict { layer: a, property: PropertyKind::Mask }));
     assert_eq!(other, snapshot);
 }
 
@@ -689,10 +686,7 @@ fn a_smart_object_is_replaced_structurally() {
     let LayerContent::Smart(smart) = &mut other.layer_mut(id).unwrap().content else { unreachable!() };
     smart.source = SmartSource::Linked { path: "elsewhere.psd".into() };
     let snapshot = other.clone();
-    assert_eq!(
-        apply(&mut other, &set),
-        Err(ApplyError::PropertyConflict { layer: id, property: PropertyKind::Smart })
-    );
+    assert_eq!(apply(&mut other, &set), Err(ApplyError::PropertyConflict { layer: id, property: PropertyKind::Smart }));
     assert_eq!(other, snapshot);
 }
 
@@ -996,10 +990,7 @@ fn a_create_refuses_a_child_that_reuses_an_existing_id() {
     child.id = a;
     let mut group = Layer::group("Group", vec![child]);
     group.id = issuer.allocate().unwrap();
-    let set = ChangeSet {
-        structure: vec![StructuralDelta::Create { layer: Box::new(group), parent: None, above: None }],
-        ..Default::default()
-    };
+    let set = ChangeSet { structure: vec![StructuralDelta::Create { layer: Box::new(group), parent: None, above: None }], ..Default::default() };
 
     let mut target = doc.clone();
     assert_eq!(apply(&mut target, &set), Err(ApplyError::Structure { layer: a }));

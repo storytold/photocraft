@@ -237,10 +237,7 @@ fn a_created_layer_takes_its_id_from_the_replicas_slice() {
     let mut layer = Layer::raster("Live", alice.doc.pixel_format());
     layer.id = alice_id;
     let above = alice.doc.layers.last().expect("a layer").id;
-    let set = ChangeSet {
-        structure: vec![StructuralDelta::Create { layer: Box::new(layer), parent: None, above: Some(above) }],
-        ..Default::default()
-    };
+    let set = ChangeSet { structure: vec![StructuralDelta::Create { layer: Box::new(layer), parent: None, above: Some(above) }], ..Default::default() };
     alice.submit("layer.create", set).expect("the relay creates the layer");
     bob.sync().expect("bob applies the creation");
 

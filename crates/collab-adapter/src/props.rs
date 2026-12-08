@@ -112,11 +112,9 @@ impl PropertyDelta {
     /// The layer the delta belongs to, or `None` for an order delta (which belongs to a parent).
     pub fn layer(&self) -> Option<LayerId> {
         match self {
-            Self::Visible { layer, .. }
-            | Self::Opacity { layer, .. }
-            | Self::Blend { layer, .. }
-            | Self::Name { layer, .. }
-            | Self::Locks { layer, .. } => Some(*layer),
+            Self::Visible { layer, .. } | Self::Opacity { layer, .. } | Self::Blend { layer, .. } | Self::Name { layer, .. } | Self::Locks { layer, .. } => {
+                Some(*layer)
+            }
             Self::Order { .. } => None,
         }
     }
@@ -155,16 +153,12 @@ impl PropertyDelta {
                 let expected = if side == PropertySide::Before { *before } else { *after };
                 doc.layer(*layer).is_some_and(|l| same_opacity(l.opacity, expected))
             }
-            Self::Blend { layer, before, after } => {
-                doc.layer(*layer).is_some_and(|l| l.blend == if side == PropertySide::Before { *before } else { *after })
-            }
+            Self::Blend { layer, before, after } => doc.layer(*layer).is_some_and(|l| l.blend == if side == PropertySide::Before { *before } else { *after }),
             Self::Name { layer, before, after } => {
                 let expected = if side == PropertySide::Before { before } else { after };
                 doc.layer(*layer).is_some_and(|l| l.name == *expected)
             }
-            Self::Locks { layer, before, after } => {
-                doc.layer(*layer).is_some_and(|l| l.locks == if side == PropertySide::Before { *before } else { *after })
-            }
+            Self::Locks { layer, before, after } => doc.layer(*layer).is_some_and(|l| l.locks == if side == PropertySide::Before { *before } else { *after }),
             Self::Order { parent, before, after } => {
                 let expected = if side == PropertySide::Before { before } else { after };
                 sibling_ids(doc, *parent).is_some_and(|ids| same_relative_order(&ids, expected))
