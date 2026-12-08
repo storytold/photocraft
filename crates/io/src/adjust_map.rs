@@ -108,7 +108,7 @@ fn desc_bool(d: &Descriptor, key: &str) -> Option<bool> {
 pub enum Channels {
     /// Records 1..=3 are R, G, B.
     Rgb,
-    /// Record 1 is the gray channel (stored in `master` for Levels, or applied to all three display channels).
+    /// Record 1 is the gray channel (read into `master` when record 0 is neutral, else applied to all three display channels).
     Gray,
     /// Records 1..=4 are cyan, magenta, yellow, black ([`ToneSpace::Cmyk`]).
     Cmyk,
@@ -212,9 +212,16 @@ pub fn parse(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>, channels: Channels
                 *per_channel = [g.clone(), g.clone(), g];
             }
         }
-        (Adjustment::Curves { per_channel, .. }, Channels::Gray) => {
-            let g = per_channel[0].clone();
-            *per_channel = [g.clone(), g.clone(), g];
+        (Adjustment::Curves { master, per_channel, .. }, Channels::Gray) => {
+            // The same record-1 layout as Levels above, behind a straight record 0 (#21294).
+            if photocraft_doc::adjust::is_identity_curve(master) {
+                let line = || vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 1.0, output: 1.0 }];
+                *master = per_channel[0].clone();
+                *per_channel = [line(), line(), line()];
+            } else {
+                let g = per_channel[0].clone();
+                *per_channel = [g.clone(), g.clone(), g];
+            }
         }
         (Adjustment::Levels { per_channel, .. }, Channels::Other) => *per_channel = Default::default(),
         (Adjustment::Curves { per_channel, .. }, Channels::Other) => {

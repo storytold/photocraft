@@ -841,6 +841,34 @@ fn gray_levels_reads_first_channel_record_into_master() {
 }
 
 #[test]
+fn gray_curves_reads_first_channel_record_into_master() {
+    let pts = |v: &[(u8, u8)]| v.iter().map(|&(i, o)| CurvePoint { input: f32::from(i) / 255.0, output: f32::from(o) / 255.0 }).collect::<Vec<_>>();
+    let line = || pts(&[(0, 0), (255, 255)]);
+    let gray = pts(&[(0, 20), (128, 160), (255, 240)]);
+    let curves = |master: Vec<CurvePoint>, first: Vec<CurvePoint>| Adjustment::Curves {
+        master,
+        per_channel: [first, pts(&[(0, 40), (255, 255)]), line()],
+        space: ToneSpace::Rgb,
+        black: Vec::new(),
+        pencil: false,
+    };
+    let read = |a: &Adjustment| {
+        let b = write(a);
+        match parse(&b[0].0, &b[0].1, None, Channels::Gray) {
+            Adjustment::Curves { master, per_channel, .. } => (master, per_channel),
+            other => panic!("{other:?}"),
+        }
+    };
+    // Photoshop's layout: the gray curve in record 1 behind a straight record 0.
+    assert_eq!(read(&curves(line(), gray.clone())), (gray.clone(), [line(), line(), line()]));
+    // A gray curve already in record 0 stays there.
+    assert_eq!(read(&curves(gray.clone(), line())), (gray.clone(), [line(), line(), line()]));
+    // Both records bent: both kept, so the rendering does not change.
+    let extra = pts(&[(0, 0), (200, 255)]);
+    assert_eq!(read(&curves(gray.clone(), extra.clone())), (gray, [extra.clone(), extra.clone(), extra]));
+}
+
+#[test]
 fn legacy_brit_without_cged() {
     let a = parse(b"brit", &[0, 10, 0xff, 0xf6, 0, 127, 0], None, Channels::Rgb);
     assert_eq!(a, Adjustment::BrightnessContrast { brightness: 10.0, contrast: -10.0, legacy: true });
