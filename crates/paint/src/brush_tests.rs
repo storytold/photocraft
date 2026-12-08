@@ -6,7 +6,7 @@ use photocraft_raster::Surface;
 
 use crate::brush::*;
 use crate::dynamics::{Smoother, smooth_points};
-use crate::render::{BrushContext, StrokeRenderer, mask_combine, render_stroke, texture_combine};
+use crate::render::{BrushContext, StrokeRenderer, mask_combine, render_stroke, set_staged_coverage, texture_combine};
 use crate::tile::GrayTile;
 use crate::{Dab, Stroke, StrokePoint, dabs};
 
@@ -2148,4 +2148,67 @@ fn touches_covers_every_pixel_with_coverage() {
     assert!(!r.touches(Rect::new(400, 400, 400, 400)), "empty");
     assert!(r.touches(Rect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX)), "huge, without a huge scan");
     assert!(!r.touches(Rect::new(1_000_000, 1_000_000, i32::MAX, i32::MAX)));
+}
+
+#[test]
+fn dab_coverage_is_the_same_staged_or_fused() {
+    // A plain round dab rasterizes straight into its coverage tiles; a dab that needs the general
+    // rasterizer is staged through a whole-dab buffer. Both must leave exactly the same coverage.
+    let pts = line(60.0, 460.0, 80.0);
+    let cases = [(20.0f32, 0.0f32, false), (61.0, 0.35, false), (200.0, 0.0, false), (1000.0, 0.0, false), (300.0, 1.0, true)];
+    // Every other brush feature takes the same coverage path, so they must agree too: per-dab
+    // colour (allocates the tile's colour buffer), a Dual Brush pass (its own coverage map), and
+    // the Eraser's mode.
+    let fancy = [
+        BrushSettings {
+            size: 200.0,
+            hardness: 0.0,
+            color: [0.8, 0.3, 0.2, 0.7],
+            color_dynamics: ColorDynamics { enabled: true, per_tip: true, hue_jitter: 0.4, ..Default::default() },
+            ..brush()
+        },
+        BrushSettings { size: 200.0, hardness: 0.0, dual_brush: DualBrush { enabled: true, size: 60.0, hardness: 0.5, ..Default::default() }, ..brush() },
+        BrushSettings { size: 200.0, hardness: 0.0, erase: true, build_up: true, ..brush() },
+        BrushSettings { size: 200.0, hardness: 0.0, wet_edges: true, ..brush() },
+    ];
+    for b in cases
+        .iter()
+        .map(|(size, hardness, aliased)| BrushSettings { size: *size, hardness: *hardness, aliased: *aliased, spacing: 0.25, ..brush() })
+        .chain(fancy)
+    {
+        for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA32F] {
+            let mut fused = StrokeRenderer::new(&b, Some(fmt), 1.0);
+            let mut staged = fused.clone();
+            fused.push(&pts);
+            fused.finish();
+            set_staged_coverage(true);
+            staged.push(&pts);
+            staged.finish();
+            set_staged_coverage(false);
+            assert_eq!(fused.dense_coverage(), staged.dense_coverage(), "size {} hardness {} aliased {}", b.size, b.hardness, b.aliased);
+            let region = Rect::new(-32, -32, 512, 192);
+            let mut pre = Surface::new(fmt);
+            pre.fill_rect(region, &[0.25, 0.5, 0.75, 0.625]);
+            let (mut a, mut b) = (pre.clone(), pre.clone());
+            fused.composite(&pre, &mut a, None, false, true);
+            staged.composite(&pre, &mut b, None, false, true);
+            assert_eq!(a.read_region(region), b.read_region(region));
+        }
+    }
+}
+
+#[test]
+fn normal_rgba8_composite_matches_a_full_selection_across_tile_edges() {
+    let area = Rect::new(-256, -128, 320, 160);
+    let mut selected = Surface::new(PixelFormat::GRAY8);
+    selected.fill_rect(area, &[1.0]);
+    let mut target = Surface::new(PixelFormat::RGBA8);
+    target.fill_rect(Rect::new(-256, -128, 0, 160), &[0.2, 0.4, 0.8, 0.45]);
+    target.fill_rect(Rect::new(128, -128, 320, 160), &[0.6, 0.1, 0.3, 1.0]);
+    let mut reference = target.clone();
+    let brush = BrushSettings { size: 91.0, hardness: 0.0, opacity: 0.63, color: [0.8, 0.2, 0.1, 0.73], ..brush() };
+    let points = line(-100.0, 222.0, -3.0);
+    render_stroke(&mut target, &brush, &points, None, false, 1.0);
+    render_stroke(&mut reference, &brush, &points, Some(&selected), false, 1.0);
+    assert_eq!(target.read_region(area), reference.read_region(area));
 }

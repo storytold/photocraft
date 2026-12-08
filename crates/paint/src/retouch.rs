@@ -201,6 +201,13 @@ pub fn over_native(fmt: &PixelFormat, dst: &mut [f32], src: &[f32], k: f32, lock
                 }
                 return;
             }
+            // Source-over on an opaque destination stays opaque for normalised source alpha.
+            if da == 1.0 && sa <= 1.0 {
+                for c in 0..a {
+                    dst[c] = src[c] * sa + dst[c] * (1.0 - sa);
+                }
+                return;
+            }
             let oa = sa + da * (1.0 - sa);
             if oa > 0.0 {
                 for c in 0..a {
@@ -699,6 +706,22 @@ mod tests {
         Stroke {
             brush: BrushSettings { size, hardness, spacing: 0.25, pressure_size: false, ..Default::default() },
             points: points.iter().map(|&(x, y)| StrokePoint::new(x, y, 1.0)).collect(),
+        }
+    }
+
+    #[test]
+    fn opaque_source_over_matches_the_full_formula() {
+        let src = [0.0, 0.33, 1.2, 1.0];
+        let under = [-0.125, 0.71, 1.0, 1.0];
+        for k in (1..=65535).map(|i| i as f32 / 65535.0).chain([f32::from_bits(1), f32::EPSILON / 2.0]) {
+            let mut got = under;
+            over_native(&PixelFormat::RGBA32F, &mut got, &src, k, false);
+            let oa = k + under[3] * (1.0 - k);
+            for c in 0..3 {
+                let expected = (src[c] * k + under[c] * under[3] * (1.0 - k)) / oa;
+                assert_eq!(got[c].to_bits(), expected.to_bits());
+            }
+            assert_eq!(got[3], oa);
         }
     }
 

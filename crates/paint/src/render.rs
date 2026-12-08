@@ -57,6 +57,31 @@ const GENERAL_LOOP_COST: usize = 4;
 #[cfg(not(target_arch = "wasm32"))]
 static PARALLEL_MIN_PIXELS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(DEFAULT_PARALLEL_MIN_PIXELS);
 
+/// Below this many pixels a dab's coverage is cheaper through the pooled whole-dab buffer than
+/// tile by tile, which pays a work split and a take/insert per tile: a 20 px dab costs 53.8 us per
+/// stroke dab staged against 58.6 us fused, a 100 px one 831 us against 778 us (2026-10-31).
+const FUSED_MIN_PIXELS: i64 = 2 * (COV_TILE as i64) * (COV_TILE as i64);
+
+#[cfg(test)]
+thread_local! {
+    static STAGED_COVERAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a dab of this rectangle should build its coverage tile by tile.
+#[inline]
+fn fused(rect: Rect) -> bool {
+    #[cfg(test)]
+    if STAGED_COVERAGE.get() {
+        return false;
+    }
+    i64::from(rect.width()) * i64::from(rect.height()) >= FUSED_MIN_PIXELS
+}
+
+#[cfg(test)]
+pub(crate) fn set_staged_coverage(staged: bool) {
+    STAGED_COVERAGE.set(staged);
+}
+
 /// Whether `pixels` of independent work are worth the thread pool (the web has none: there every
 /// stage takes its serial path).
 #[cfg(not(target_arch = "wasm32"))]
@@ -73,28 +98,13 @@ pub(crate) fn set_parallel_min_pixels(n: usize) {
     PARALLEL_MIN_PIXELS.store(n, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// `f` over `items`, in parallel when `pixels` are worth it.
-fn for_each_item<T: Send>(items: &mut [T], pixels: usize, f: impl Fn(&mut T) + Sync) {
-    #[cfg(not(target_arch = "wasm32"))]
-    if parallel(pixels) {
-        use rayon::prelude::*;
-        items.par_iter_mut().for_each(&f);
-        return;
-    }
-    #[cfg(target_arch = "wasm32")]
-    let _ = pixels;
-    items.iter_mut().for_each(&f);
-}
-
 /// `f` over `items`, collecting its results in order, in parallel when `pixels` are worth it.
+#[cfg(not(target_arch = "wasm32"))]
 fn map_items<T: Sync, R: Send>(items: &[T], pixels: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    #[cfg(not(target_arch = "wasm32"))]
     if parallel(pixels) {
         use rayon::prelude::*;
         return items.par_iter().map(&f).collect();
     }
-    #[cfg(target_arch = "wasm32")]
-    let _ = pixels;
     items.iter().map(&f).collect()
 }
 // Tests: scan every pixel of a sampled dab's square on this thread, as before rows were cut to
@@ -527,6 +537,45 @@ impl BrushContext {
         self.rasterize_into(d, dual, rect, out, None);
     }
 
+    /// The plain computed round tip: no sampled mask, small-tip supersampling, aliased square,
+    /// noise, per-tip texture, Wet Edges or projection. Such a dab rasterizes one row at a time,
+    /// which is what lets [`CoverageMap::accumulate_round`] build its coverage straight into the
+    /// tiles. `None` when the dab needs the general rasterizer.
+    fn plain_tip(&self, d: &Dab, dual: bool, rect: Rect) -> Option<RoundTip> {
+        let b = &self.brush;
+        let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
+        let aliased = b.aliased && !dual;
+        let noise = b.noise && !dual;
+        let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
+        let wet = b.wet_edges && !dual;
+        let proj = !dual && d.proj_scale < 0.999;
+        let r = d.radius;
+        let ro = d.roundness.max(0.5 / r).min(1.0);
+        let float_round = aliased && self.float_target && mips.is_none() && !b.square && ro >= 1.0 && d.angle == 0.0;
+        let rm = float_round.then(|| float_aliased_radius(r)).flatten().unwrap_or_else(|| (r * ro).max(0.5));
+        let profile = if b.erase && b.build_up && !dual && self.u8_target {
+            TipProfile::eraser_build_up(rm.max(0.5), hardness)
+        } else {
+            TipProfile::new(rm.max(0.5), hardness)
+        };
+        let small = mips.is_none() && !aliased && rm < SMALL_TIP_RADIUS;
+        let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
+        let plain = !(mips.is_some() || small || (aliased && b.square) || noise || tex_tip || wet)
+            && !proj
+            // Rotation preserves a circle's distance; ellipses still need the transform.
+            && (d.angle == 0.0 || ro == 1.0)
+            && d.angle.is_finite()
+            && r.is_finite()
+            && d.roundness.is_finite()
+            && rm.is_finite()
+            && cx.is_finite()
+            && cy.is_finite()
+            && hardness.is_finite()
+            && d.alpha.is_finite();
+        let reach = if aliased { rm } else { profile.reach().max(rm) };
+        plain.then_some(RoundTip { cx, cy, ro, rm, reach2: (reach + 0.5) * (reach + 0.5), profile, alpha: d.alpha, aliased, x0: rect.x0, y0: rect.y0 })
+    }
+
     /// [`rasterize`](Self::rasterize); with `depth`, Wet Edges is left out of `out` and each
     /// painted pixel's depth inside the dab (`1 − rn`) goes to `depth`, for the stroke to apply it.
     pub fn rasterize_into(&self, d: &Dab, dual: bool, rect: Rect, out: &mut Vec<f32>, mut depth: Option<&mut Vec<f32>>) {
@@ -536,6 +585,16 @@ impl BrushContext {
         if let Some(dp) = depth.as_deref_mut() {
             dp.clear();
             dp.resize(w * h, 0.0);
+        }
+        // Keep ordinary computed tips separate from the feature loop, so their dense rows can be
+        // vectorised without the per-pixel sampled-mask and stroke-depth branches. The predicate
+        // is `plain_tip`, which the tile-by-tile accumulation also uses, so the two agree on
+        // every dab.
+        if depth.is_none()
+            && let Some(tip) = self.plain_tip(d, dual, rect)
+        {
+            rasterize_round(tip, w, out);
+            return;
         }
         let b = &self.brush;
         let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
@@ -580,26 +639,6 @@ impl BrushContext {
         // position, and thin lines beaded.
         let small = mips.is_none() && !aliased && rm < SMALL_TIP_RADIUS;
         let small_reach2 = (reach + 0.75) * (reach + 0.75);
-        // Keep ordinary computed tips separate from the feature loop, so their dense rows
-        // can be vectorised without the per-pixel sampled-mask and stroke-depth branches.
-        if !(mips.is_some() || small || (aliased && b.square) || noise || tex_tip || wet)
-            && depth.is_none()
-            && proj.is_none()
-            // Rotation preserves a circle's distance; ellipses still need the transform.
-            && (d.angle == 0.0 || ro == 1.0)
-            && d.angle.is_finite()
-            && d.radius.is_finite()
-            && d.roundness.is_finite()
-            && rm.is_finite()
-            && cx.is_finite()
-            && cy.is_finite()
-            && hardness.is_finite()
-            && d.alpha.is_finite()
-            && w > 0
-        {
-            rasterize_round(d, rect, out, profile, aliased, rm);
-            return;
-        }
         if w == 0 {
             return;
         }
@@ -771,14 +810,48 @@ struct CovTile {
 }
 
 impl CovTile {
+    /// The unmasked Normal RGBA8 path has a fixed pixel stride and one source colour for the whole tile.
+    fn composite_rgba8(&self, region: Rect, samples: &mut [f32], source: &[f32], opacity: f32) {
+        let width = region.width() as usize;
+        let first_x = region.x0.rem_euclid(COV_TILE) as usize;
+        let first_y = region.y0.rem_euclid(COV_TILE) as usize;
+        for (yy, row) in samples.chunks_exact_mut(width * 4).enumerate() {
+            let start = (first_y + yy) * COV_TILE as usize + first_x;
+            for (xx, (px, &coverage)) in row.as_chunks_mut::<4>().0.iter_mut().zip(&self.cov[start..start + width]).enumerate() {
+                let k = (coverage * opacity).min(1.0);
+                if coverage <= 0.0 || k <= 0.0 {
+                    continue;
+                }
+                over_native(&PixelFormat::RGBA8, px, source, k, false);
+                dither8(px, region.x0 + xx as i32, region.y0 + yy as i32);
+            }
+        }
+    }
+
     fn new() -> Self {
         Self { cov: vec![0.0; (COV_TILE * COV_TILE) as usize], depth: Vec::new(), col: Vec::new() }
     }
+
+    /// Give the tile the buffers this dab needs (per-dab colour, Wet Edges depth), if it lacks them.
+    fn prepare(&mut self, color: bool, nc: usize, depth: bool) {
+        let n = (COV_TILE * COV_TILE) as usize;
+        if color && self.col.is_empty() {
+            self.col = vec![0.0; n * nc];
+        }
+        if depth && self.depth.is_empty() {
+            self.depth = vec![0.0; n];
+        }
+    }
+}
+
+/// The pixels of coverage tile `(tx, ty)`.
+#[inline]
+fn tile_rect(tx: i32, ty: i32) -> Rect {
+    Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE)
 }
 
 /// Preserve both signed coordinates without collisions. FxHash mixes the packed word so
 /// horizontal and vertical runs both distribute across the table's buckets.
-#[inline]
 fn tile_key((tx, ty): (i32, i32)) -> u64 {
     (u64::from(tx as u32) << 32) | u64::from(ty as u32)
 }
@@ -877,6 +950,68 @@ impl CoverageMap {
         self.accumulate_serial(keys.filter(|(_, tr)| dab.touches(*tr)), dab);
     }
 
+    /// Accumulate a plain computed round dab straight into the coverage tiles over `rect`, one
+    /// tile row at a time: the same pixels as [`BrushContext::rasterize_into`] followed by
+    /// [`accumulate`](Self::accumulate), without the whole-dab f32 buffer the two hand each other
+    /// (12 MP, so 48 MB written once and read twice, for a 2000 px soft tip). Returns `false` when
+    /// the dab needs the general rasterizer: the caller then takes the staged path.
+    fn accumulate_round(&mut self, ctx: &BrushContext, d: &Dab, dual: bool, rect: Rect, ceil: f32, color: Option<&[f32]>) -> bool {
+        let Some(tip) = ctx.plain_tip(d, dual, rect) else { return false };
+        if rect.is_empty() {
+            return true;
+        }
+        self.bounds = self.bounds.union(&rect);
+        let rows = RowValues { ceil, color, nc: self.nc };
+        let (t0x, t0y) = (rect.x0.div_euclid(COV_TILE), rect.y0.div_euclid(COV_TILE));
+        let (t1x, t1y) = ((rect.x1 - 1).div_euclid(COV_TILE), (rect.y1 - 1).div_euclid(COV_TILE));
+        // The tiles come out first, so the per-tile work can run on the pool.
+        let mut work = Vec::new();
+        for ty in t0y..=t1y {
+            for tx in t0x..=t1x {
+                work.push(((tx, ty), self.tiles.remove(&tile_key((tx, ty)))));
+            }
+        }
+        let round = |((tx, ty), tile): &mut ((i32, i32), Option<CovTile>)| -> bool {
+            let (tx, ty) = (*tx, *ty);
+            let tr = tile_rect(tx, ty).intersect(&rect);
+            let tip = RoundTip { x0: tr.x0, y0: tr.y0, ..tip };
+            let w = tr.width() as usize;
+            let mut scratch = [0.0; COV_TILE as usize];
+            let row = &mut scratch[..w];
+            let mut any = false;
+            for y in tr.y0..tr.y1 {
+                tip.row((y - tr.y0) as usize, row);
+                if !any && row.iter().any(|v| *v > 0.0) {
+                    any = true;
+                    tile.get_or_insert_with(CovTile::new).prepare(color.is_some(), rows.nc, false);
+                }
+                if any && let Some(tile) = tile {
+                    rows.row(y, tr.x0, row, None, (tx, ty), tile);
+                }
+            }
+            any
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let touched: Vec<_> = if parallel(work.len().saturating_mul((COV_TILE * COV_TILE) as usize)) {
+            use rayon::prelude::*;
+            work.par_iter_mut().map(round).collect()
+        } else {
+            work.iter_mut().map(round).collect()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let touched: Vec<_> = work.iter_mut().map(round).collect();
+        for (((tx, ty), tile), any) in work.into_iter().zip(touched) {
+            // A tile the tip does not reach is not created, and keeps what it already had.
+            if let Some(tile) = tile {
+                self.tiles.insert(tile_key((tx, ty)), tile);
+            }
+            if any {
+                self.dirty.insert((tx, ty));
+            }
+        }
+        true
+    }
+
     fn accumulate_serial(&mut self, keys: impl Iterator<Item = ((i32, i32), Rect)>, dab: DabValues<'_>) {
         for (key, tr) in keys {
             let tile = self.tiles.entry(tile_key(key)).or_insert_with(CovTile::new);
@@ -964,6 +1099,56 @@ struct DabValues<'a> {
     nc: usize,
 }
 
+/// The dab values every row of its coverage is accumulated with: the same for all rows.
+#[derive(Clone, Copy)]
+struct RowValues<'a> {
+    ceil: f32,
+    color: Option<&'a [f32]>,
+    nc: usize,
+}
+
+impl RowValues<'_> {
+    /// Accumulate one row of a dab's coverage (`cov[i]` is the coverage at `x0 + i`) into a tile.
+    ///
+    /// The one implementation of the coverage build-up, shared by the whole-dab path
+    /// ([`DabValues::tile`]) and the tile-by-tile one ([`CoverageMap::accumulate_round`]): the
+    /// arithmetic, and therefore the pixels, are the same whichever way the coverage arrives.
+    #[inline(always)]
+    fn row(&self, y: i32, x0: i32, cov: &[f32], depth: Option<&[f32]>, (tx, ty): (i32, i32), tile: &mut CovTile) {
+        let (ceil, color, nc) = (self.ceil, self.color, self.nc);
+        let trow = ((y - ty * COV_TILE) * COV_TILE) as usize;
+        for (i, &v) in cov.iter().enumerate() {
+            if v <= 0.0 {
+                continue;
+            }
+            let x = x0 + i as i32;
+            let ti = trow + (x - tx * COV_TILE) as usize;
+            if let (Some(dv), Some(slot)) = (depth.and_then(|d| d.get(i)), tile.depth.get_mut(ti)) {
+                *slot = slot.max(*dv);
+            }
+            let c = tile.cov[ti];
+            let nv = if ceil > c { c + v * (ceil - c) } else { c };
+            if let Some(col) = color {
+                // The dab lies over the stroke's earlier dabs with its own strength `v`, also
+                // where coverage is already at the ceiling: a later colour paints on top. The
+                // earlier dabs' strength is the coverage before the ceiling (`c / ceil`), so the
+                // mix does not depend on the opacity and does not jump at the ceiling. A dab whose
+                // ceiling is below the coverage counts only by that part (none at 0 %).
+                let (under_a, w) = if ceil > c { (c / ceil, v) } else { (1.0, if c > 0.0 { v * ceil.max(0.0) / c } else { 0.0 }) };
+                let k = if c > 0.0 { w / (w + under_a * (1.0 - w)) } else { 1.0 };
+                let p = &mut tile.col[ti * nc..(ti + 1) * nc];
+                for i in 0..nc {
+                    let under = if c > 0.0 { p[i] / c } else { 0.0 };
+                    p[i] = (under + (col[i] - under) * k) * nv;
+                }
+            } else if nv <= c {
+                continue;
+            }
+            tile.cov[ti] = nv;
+        }
+    }
+}
+
 impl DabValues<'_> {
     fn touches(self, tr: Rect) -> bool {
         (tr.y0..tr.y1).any(|y| {
@@ -973,51 +1158,18 @@ impl DabValues<'_> {
     }
 
     fn prepare(self, tile: &mut CovTile) {
-        let n = (COV_TILE * COV_TILE) as usize;
-        if self.color.is_some() && tile.col.is_empty() {
-            tile.col = vec![0.0; n * self.nc];
-        }
-        if self.depth.is_some() && tile.depth.is_empty() {
-            tile.depth = vec![0.0; n];
-        }
+        tile.prepare(self.color.is_some(), self.nc, self.depth.is_some());
     }
 
     /// Adds the dab over `tr` (within tile `(tx, ty)`) to `tile`.
     #[inline(always)]
     fn tile(self, tr: Rect, (tx, ty): (i32, i32), tile: &mut CovTile) {
-        let DabValues { vals, rect, w, ceil, color, depth, nc } = self;
+        let (vals, rect, w, depth) = (self.vals, self.rect, self.w, self.depth);
+        let rows = RowValues { ceil: self.ceil, color: self.color, nc: self.nc };
         for y in tr.y0..tr.y1 {
-            let row = (y - rect.y0) as usize * w;
-            let trow = ((y - ty * COV_TILE) * COV_TILE) as usize;
-            for x in tr.x0..tr.x1 {
-                let v = vals[row + (x - rect.x0) as usize];
-                if v <= 0.0 {
-                    continue;
-                }
-                let ti = trow + (x - tx * COV_TILE) as usize;
-                if let (Some(dv), Some(slot)) = (depth.and_then(|dp| dp.get(row + (x - rect.x0) as usize)), tile.depth.get_mut(ti)) {
-                    *slot = slot.max(*dv);
-                }
-                let c = tile.cov[ti];
-                let nv = if ceil > c { c + v * (ceil - c) } else { c };
-                if let Some(col) = color {
-                    // The dab lies over the stroke's earlier dabs with its own strength `v`, also
-                    // where coverage is already at the ceiling: a later colour paints on top. The
-                    // earlier dabs' strength is the coverage before the ceiling (`c / ceil`), so the
-                    // mix does not depend on the opacity and does not jump at the ceiling. A dab whose
-                    // ceiling is below the coverage counts only by that part (none at 0 %).
-                    let (under_a, w) = if ceil > c { (c / ceil, v) } else { (1.0, if c > 0.0 { v * ceil.max(0.0) / c } else { 0.0 }) };
-                    let k = if c > 0.0 { w / (w + under_a * (1.0 - w)) } else { 1.0 };
-                    let p = &mut tile.col[ti * nc..(ti + 1) * nc];
-                    for i in 0..nc {
-                        let under = if c > 0.0 { p[i] / c } else { 0.0 };
-                        p[i] = (under + (col[i] - under) * k) * nv;
-                    }
-                } else if nv <= c {
-                    continue;
-                }
-                tile.cov[ti] = nv;
-            }
+            let base = (y - rect.y0) as usize * w + (tr.x0 - rect.x0) as usize;
+            let n = (tr.x1 - tr.x0) as usize;
+            rows.row(y, tr.x0, &vals[base..base + n], depth.map(|d| &d[base..base + n]), (tx, ty), tile);
         }
     }
 }
@@ -1038,7 +1190,6 @@ pub struct StrokeRenderer {
     dab_buf: Vec<Dab>,
     dual_buf: Vec<Dab>,
     all_dabs: Option<Vec<Dab>>,
-    regions: RegionPool,
     /// Dabs whose rectangle misses this one are not rasterized (see [`with_clip`](Self::with_clip)).
     clip: Option<Rect>,
     /// Dab-rectangle pixels the stroke may still rasterize (see [`MAX_STROKE_DAB_AREA`]).
@@ -1072,18 +1223,6 @@ fn admit(clip: Option<Rect>, area_left: &mut u64, refused: &mut bool, rect: Rect
     }
     *area_left -= area;
     true
-}
-
-/// The tile buffers [`StrokeRenderer::composite`] works in, kept from one composite to the next:
-/// a small stroke's few tiles reuse theirs instead of growing and trimming the heap every frame
-/// (that cost a 50 px stroke a third of its time). A clone starts with none.
-#[derive(Debug, Default)]
-struct RegionPool(Vec<Vec<f32>>);
-
-impl Clone for RegionPool {
-    fn clone(&self) -> Self {
-        Self::default()
-    }
 }
 
 impl StrokeRenderer {
@@ -1184,7 +1323,6 @@ impl StrokeRenderer {
                         dab_buf: Vec::new(),
                         dual_buf: Vec::new(),
                         all_dabs: None,
-                        regions: RegionPool::default(),
                         clip: p.clip,
                         area_left: p.area_left,
                         dual_area_left: p.dual_area_left,
@@ -1240,7 +1378,6 @@ impl StrokeRenderer {
             dab_buf: Vec::new(),
             dual_buf: Vec::new(),
             all_dabs: None,
-            regions: RegionPool::default(),
             clip: None,
             area_left: MAX_STROKE_DAB_AREA,
             dual_area_left: MAX_STROKE_DAB_AREA,
@@ -1304,9 +1441,6 @@ impl StrokeRenderer {
             if !admit(self.clip, &mut self.area_left, &mut self.refused, rect) {
                 continue;
             }
-            // Wet Edges acts on the whole stroke (#2088): the dab records how deep it reaches each
-            // pixel and the stroke darkens its own rim when composited, not every dab's.
-            self.ctx.rasterize_into(d, false, rect, &mut self.scratch, wet.then_some(&mut self.depth_scratch));
             let col = match (self.per_dab_color, self.fmt) {
                 (true, Some(f)) => {
                     from_rgba_into(&f, d.color, &mut native);
@@ -1314,9 +1448,14 @@ impl StrokeRenderer {
                 }
                 _ => None,
             };
-            self.cov.accumulate(rect, &self.scratch, d.opacity, col, wet.then_some(&self.depth_scratch[..]));
-            // Bounds track the full dab rectangle (even fully transparent parts), like the damage.
-            self.cov.bounds = self.cov.bounds.union(&rect);
+            // A plain round dab builds its coverage straight in the tiles; a dab that needs the
+            // general rasterizer (texture, noise, Wet Edges, projection, a sampled tip) is staged.
+            // Wet Edges acts on the whole stroke (#2088): the dab records how deep it reaches each
+            // pixel and the stroke darkens its own rim when composited, not every dab's.
+            if !fused(rect) || !self.cov.accumulate_round(&self.ctx, d, false, rect, d.opacity, col) {
+                self.ctx.rasterize_into(d, false, rect, &mut self.scratch, wet.then_some(&mut self.depth_scratch));
+                self.cov.accumulate(rect, &self.scratch, d.opacity, col, wet.then_some(&self.depth_scratch[..]));
+            }
         }
         if let Some(dm) = self.dual.as_mut() {
             for d in &duals {
@@ -1324,8 +1463,10 @@ impl StrokeRenderer {
                 if !admit(self.clip, &mut self.dual_area_left, &mut self.refused, rect) {
                     continue;
                 }
-                self.ctx.rasterize(d, true, rect, &mut self.scratch);
-                dm.accumulate(rect, &self.scratch, 1.0, None, None);
+                if !fused(rect) || !dm.accumulate_round(&self.ctx, d, true, rect, 1.0, None) {
+                    self.ctx.rasterize(d, true, rect, &mut self.scratch);
+                    dm.accumulate(rect, &self.scratch, 1.0, None, None);
+                }
             }
         }
         self.dabs_done += dabs.len();
@@ -1417,7 +1558,6 @@ impl StrokeRenderer {
             dab_buf: dabs,
             dual_buf: duals,
             all_dabs: None,
-            regions: RegionPool::default(),
             clip: self.clip,
             area_left: self.area_left,
             dual_area_left: self.dual_area_left,
@@ -1593,48 +1733,74 @@ impl StrokeRenderer {
         // gradient to band and are not dithered: a Pencil line at partial opacity is one flat
         // colour, as in Photoshop, not grain that a tolerance-0 Magic Wand or Paint Bucket trips on.
         let dither = fmt.sample == SampleType::U8 && !b.aliased;
+        let plain_rgba8 = fmt == PixelFormat::RGBA8
+            && dither
+            && b.mode == BlendMode::Normal
+            && !b.erase
+            && !b.behind
+            && !lock_transparency
+            && selection.is_none()
+            && self.dual.is_none()
+            && self.ctx.texture.is_none()
+            && !self.per_dab_color;
+        // The dirty tiles as pixel rects: only these are written, so a dab never reverts what it
+        // did not paint. Each tile row is decoded from the pre-stroke pixels, blended and encoded
+        // straight back into the target (see `Surface::edit_tiles_from`). Staging the same region
+        // through an f32 buffer and writing it back costs a round trip of 192 MB each way for a
+        // 12 MP dab, which was most of a very large brush's frame time.
+        let mut rects: Vec<Rect> = Vec::with_capacity(keys.len());
         let mut dmg = Rect::EMPTY;
-        // Each tile composites into a buffer of its own (a large stroke's tiles in parallel, to
-        // the same pixels); the writes to the target go one by one, in order. Batches keep the
-        // pending buffers few, and the pool keeps them from one composite to the next.
-        const BATCH: usize = 256;
-        let mut pool = std::mem::take(&mut self.regions.0);
+        for &(tx, ty) in &keys {
+            if !self.cov.tiles.contains_key(&tile_key((tx, ty))) {
+                continue;
+            }
+            let tr = Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE).intersect(&bounds);
+            if tr.is_empty() {
+                continue;
+            }
+            rects.push(tr);
+            dmg = dmg.union(&tr);
+        }
+        if rects.is_empty() {
+            return Rect::EMPTY;
+        }
         // The document's CMYK profile is active per thread: the workers enter the caller's, or a
         // blend mode other than Normal would convert their tiles through the built-in coated CMYK.
         let cmyk = photocraft_color::convert::active_cmyk_space();
-        for batch in keys.chunks(BATCH) {
-            let mut items: Vec<((i32, i32), Rect, Vec<f32>)> = batch.iter().map(|&key| (key, Rect::EMPTY, pool.pop().unwrap_or_default())).collect();
-            let composite_tile = |(key, done, region): &mut ((i32, i32), Rect, Vec<f32>)| {
-                let (tx, ty) = *key;
-                let Some(tile) = self.cov.tiles.get(&tile_key((tx, ty))) else { return };
-                let tr = Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE).intersect(&bounds);
-                if tr.is_empty() {
+        let cov = &self.cov;
+        let dual = self.dual.as_ref();
+        let ctx = &self.ctx;
+        let per_dab_color = self.per_dab_color;
+        target.edit_tiles_from(pre, &rects, |x0, y0, w, h, samples| {
+            photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                // Each rect is one coverage tile (clipped to the stroke), so its tile is looked
+                // up once for the whole rectangle.
+                let (tx, ty) = (x0.div_euclid(COV_TILE), y0.div_euclid(COV_TILE));
+                let Some(tile) = cov.tiles.get(&tile_key((tx, ty))) else { return };
+                if plain_rgba8 && tile.depth.is_empty() {
+                    tile.composite_rgba8(Rect::new(x0, y0, x0 + w as i32, y0 + h as i32), samples, &src[..4], opacity);
                     return;
                 }
-                pre.read_region_into(tr, region);
-                let sel = selection.map(|s| (s.channels(), s.read_region(tr)));
-                // The Dual Brush's coverage lies on the same tile grid: one lookup per tile, not
-                // one per pixel (`CoverageMap::get` reads 0 where it has no tile).
-                let dual = self.dual.as_ref().map(|d| d.tiles.get(&tile_key((tx, ty))));
-                // Per-dab colour rewrites the source per pixel, so each tile works on its own copy
-                // that starts from the brush colour. (Before the tiles ran in parallel, one `src`
-                // carried over from tile to tile; a tile without per-dab colour then painted with
-                // whatever colour the previous tile's last pixel had left in it. Such a tile only
-                // occurs when the stroke has no per-dab colour at all, and then `src` is never
-                // rewritten, so the pixels are the same either way; the copy per tile is the
-                // intended reading.)
+                // The selection is read for this rectangle only (one coverage tile at most):
+                // reading the whole damage box first would allocate the stroke's bounding
+                // rectangle in f32 for a long or diagonal stroke.
+                let sel = selection.map(|s| (s.channels(), s.read_region(Rect::new(x0, y0, x0 + w as i32, y0 + h as i32))));
+                // Per-dab colour rewrites the source per pixel, so each tile works on its own
+                // copy that starts from the brush colour.
+                let dual = dual.map(|d| d.tiles.get(&tile_key((tx, ty))));
                 let mut src = src;
-                let w = tr.width() as usize;
-                for y in tr.y0..tr.y1 {
-                    for x in tr.x0..tr.x1 {
-                        let ti = ((y - ty * COV_TILE) * COV_TILE + (x - tx * COV_TILE)) as usize;
+                for yy in 0..h {
+                    let y = y0 + yy as i32;
+                    let trow = (y - ty * COV_TILE) * COV_TILE;
+                    for xx in 0..w {
+                        let x = x0 + xx as i32;
+                        let ti = (trow + (x - tx * COV_TILE)) as usize;
                         let c = tile.cov[ti];
                         if c <= 0.0 {
                             continue;
                         }
-                        let i = (y - tr.y0) as usize * w + (x - tr.x0) as usize;
-                        let m = self.ctx.stroke_mask_wet(c, tile.depth.get(ti).copied(), dual.map(|t| t.map_or(0.0, |t| t.cov[ti])), x, y);
-                        let s = sel.as_ref().map_or(1.0, |(sc, v)| v[i * sc]);
+                        let m = ctx.stroke_mask_wet(c, tile.depth.get(ti).copied(), dual.map(|t| t.map_or(0.0, |t| t.cov[ti])), x, y);
+                        let s = sel.as_ref().map_or(1.0, |(sc, v)| v[(yy * w + xx) * sc]);
                         let mut k = (m * opacity * s).min(1.0);
                         if k <= 0.0 {
                             continue;
@@ -1645,7 +1811,7 @@ impl StrokeRenderer {
                                 continue;
                             }
                         }
-                        let px = &mut region[i * n..(i + 1) * n];
+                        let px = &mut samples[(yy * w + xx) * n..(yy * w + xx + 1) * n];
                         if b.erase {
                             if let (Some(a), false) = (a_idx, lock_transparency) {
                                 px[a] *= 1.0 - k;
@@ -1658,7 +1824,7 @@ impl StrokeRenderer {
                         if lock_transparency && a_idx.is_some_and(|a| px[a] <= 0.0) {
                             continue;
                         }
-                        if self.per_dab_color && !tile.col.is_empty() {
+                        if per_dab_color && !tile.col.is_empty() {
                             let p = &tile.col[ti * nc..(ti + 1) * nc];
                             for ch in 0..nc {
                                 src[ch] = p[ch] / c;
@@ -1697,20 +1863,8 @@ impl StrokeRenderer {
                         }
                     }
                 }
-                *done = tr;
-            };
-            for_each_item(&mut items, batch.len() * (COV_TILE * COV_TILE) as usize, |item| {
-                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || composite_tile(item))
             });
-            for (_, tr, region) in items {
-                if !tr.is_empty() {
-                    target.write_region(tr, &region);
-                    dmg = dmg.union(&tr);
-                }
-                pool.push(region);
-            }
-        }
-        self.regions.0 = pool;
+        });
         if all { bounds } else { dmg }
     }
 }
@@ -1753,15 +1907,10 @@ pub fn render_stroke_clipped(
 // With zero angle, the transform only changes signs. For circles, any rotation preserves
 // radial distance. Both cases can omit the transform (projection is excluded by the caller).
 #[inline(never)]
-fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32) {
-    let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
-    let ro = d.roundness.max(0.5 / d.radius).min(1.0);
-    let w = rect.width() as usize;
+fn rasterize_round(tip: RoundTip, w: usize, out: &mut [f32]) {
     if w == 0 {
         return;
     }
-    let reach = if aliased { rm } else { profile.reach().max(rm) };
-    let tip = RoundTip { cx, cy, ro, rm, reach2: (reach + 0.5) * (reach + 0.5), profile, alpha: d.alpha, aliased, x0: rect.x0, y0: rect.y0 };
     // Rows are independent: a large tip's rows run in parallel, to the same values. The serial
     // path stays a plain loop over an inlined row: the same code as before the threads (a closure
     // passed to a helper cost a small tip half its rasterization time).

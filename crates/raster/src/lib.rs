@@ -19,7 +19,7 @@ use std::fmt;
 use std::ops::{Bound, Deref, DerefMut};
 use std::sync::{Arc, RwLockReadGuard, RwLockWriteGuard};
 
-use photocraft_color::{ColorMode, PixelFormat, SampleType, read_sample, read_samples, write_sample};
+use photocraft_color::{ColorMode, PixelFormat, SampleType, read_sample, read_samples, write_sample, write_samples};
 use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
 
 /// The bytes a surface in `fmt` keeps for pixels written over `rect`: every tile the rect
@@ -32,6 +32,24 @@ pub fn tile_storage_bytes(rect: Rect, fmt: &PixelFormat) -> u64 {
 /// The bytes `tiles` whole tiles take in `fmt`.
 pub fn stored_tiles_bytes(tiles: u64, fmt: &PixelFormat) -> u64 {
     tiles.saturating_mul((TILE_SIZE as u64).pow(2)).saturating_mul(fmt.bytes_per_pixel() as u64)
+}
+
+/// A region edited tile by tile only pays for the thread pool from this many pixels on.
+#[cfg(not(target_arch = "wasm32"))]
+const PARALLEL_MIN_PIXELS: usize = 1 << 15;
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// One tile buffer per worker, kept from one edit to the next: a 64x64 chunk of a soft brush's
+    /// dab is 64 KB of f32, and allocating one per tile per dab costs a 250 px dab a third of its
+    /// frame (which is why the pooled whole-dab path this replaces existed).
+    static ROW_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Whether `pixels` of tile work are worth spreading over the pool (the web has none).
+#[cfg(not(target_arch = "wasm32"))]
+fn parallel(pixels: usize) -> bool {
+    pixels >= PARALLEL_MIN_PIXELS
 }
 
 /// A checked surface allocation could not be represented or reserved.
@@ -1311,14 +1329,128 @@ impl Surface {
         self.put_tiles(tiles);
     }
 
+    /// Edit the given rectangles from another surface's pixels, a tile at a time.
+    ///
+    /// `rects` are the pixels to write. `f(x0, y0, w, h, samples)` gets the same cells of
+    /// `source` as normalised f32 (`channels()` samples per pixel, row-major, `w × h`) and writes
+    /// the edited samples back to the destination. The callback receives tile-clipped rectangles,
+    /// with one reusable buffer per worker. Pixels outside the rectangles keep their values.
+    /// Channels are matched by position. If the surfaces have different channel counts, only
+    /// their common channels are passed to the callback and written. Rectangles within each
+    /// destination tile are processed in input order and read from the original source.
+    pub fn edit_tiles_from(&mut self, source: &Surface, rects: &[Rect], f: impl Fn(i32, i32, usize, usize, &mut [f32]) + Sync) {
+        let (dst_n, src_n) = (self.channels(), source.channels());
+        let n = dst_n.min(src_n);
+        if n == 0 || rects.is_empty() {
+            return;
+        }
+        let (sample, s_sample) = (self.format.sample, source.format.sample);
+        let mut stack = [0.0; 8];
+        let mut heap = Vec::new();
+        let dp = source.default_samples(&mut stack, &mut heap)[..src_n].to_vec();
+        // The rectangles grouped by the tile that holds them, clipped to it.
+        let mut groups: BTreeMap<TileCoord, Vec<Rect>> = BTreeMap::new();
+        for r in rects.iter().filter(|r| !r.is_empty()) {
+            for tc in r.tiles() {
+                let tr = tc.rect().intersect(r);
+                if tr.is_empty() {
+                    continue;
+                }
+                groups.entry(tc).or_default().push(tr);
+            }
+        }
+        if groups.is_empty() {
+            return;
+        }
+        let pixels = groups.values().flatten().fold(0usize, |acc, tr| acc.saturating_add((tr.width() as usize).saturating_mul(tr.height() as usize)));
+        let mut work = self.take_tiles_list(groups.keys().copied());
+        let scribe = |(tc, tile): &mut (TileCoord, Arc<Tile>), buf: &mut Vec<f32>| {
+            let tc = *tc;
+            let Some(rs) = groups.get(&tc) else { return };
+            let src = source.tiles.get(&tc);
+            let dst = Arc::make_mut(tile);
+            for tr in rs {
+                let (w, h) = (tr.width() as usize, tr.height() as usize);
+                let len = w * h * n;
+                buf.clear();
+                buf.resize(len, 0.0);
+                let source_bytes = src.map(|tile| tile.bytes());
+                for yy in 0..h {
+                    let y = tr.y0 + yy as i32;
+                    let cell = (y - tc.ty * TILE_SIZE) as usize * TILE_SIZE as usize + (tr.x0 - tc.tx * TILE_SIZE) as usize;
+                    let row = &mut buf[yy * w * n..(yy + 1) * w * n];
+                    match (source_bytes.as_deref(), src_n == n) {
+                        (Some(st), true) => read_samples(st, s_sample, cell * src_n, row),
+                        (Some(st), false) => {
+                            // Another channel count (never within one document): decode a full
+                            // row of the source's own first. Rare, so it may allocate.
+                            let mut wide = vec![0.0f32; w * src_n];
+                            read_samples(st, s_sample, cell * src_n, &mut wide);
+                            for (px, spx) in row.chunks_exact_mut(n).zip(wide.chunks_exact(src_n)) {
+                                px.copy_from_slice(&spx[..n]);
+                            }
+                        }
+                        (None, _) => {
+                            for px in row.chunks_exact_mut(n) {
+                                px.copy_from_slice(&dp[..n]);
+                            }
+                        }
+                    }
+                }
+                drop(source_bytes);
+                f(tr.x0, tr.y0, w, h, &mut buf[..len]);
+                let mut bytes = dst.bytes_mut();
+                for yy in 0..h {
+                    let y = tr.y0 + yy as i32;
+                    let cell = (y - tc.ty * TILE_SIZE) as usize * TILE_SIZE as usize + (tr.x0 - tc.tx * TILE_SIZE) as usize;
+                    let row = &buf[yy * w * n..(yy + 1) * w * n];
+                    if dst_n == n {
+                        write_samples(&mut bytes, sample, cell * dst_n, row);
+                    } else {
+                        // Keep the destination's own stride: channels past `n` stay as they were.
+                        for (xx, px) in row.chunks_exact(n).enumerate() {
+                            write_samples(&mut bytes, sample, (cell + xx) * dst_n, px);
+                        }
+                    }
+                }
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if work.len() > 1 && parallel(pixels) {
+            use rayon::prelude::*;
+            // The buffer is taken out for the item and put back after: a closure that edits
+            // another region (a re-entrant call) then finds an empty one instead of a borrow panic.
+            work.par_iter_mut().for_each(|item| {
+                let mut buf = ROW_SCRATCH.try_with(|b| std::mem::take(&mut *b.borrow_mut())).unwrap_or_default();
+                scribe(item, &mut buf);
+                let _ = ROW_SCRATCH.try_with(|b| *b.borrow_mut() = buf);
+            });
+            self.put_tiles(work);
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = pixels;
+        let mut buf = Vec::<f32>::new();
+        for item in work.iter_mut() {
+            scribe(item, &mut buf);
+        }
+        self.put_tiles(work);
+    }
+
     /// Take the tiles covering `r` out of the surface (missing ones filled with the default
     /// pixel), so they can be edited elsewhere, e.g. in parallel: `Arc::unwrap_or_clone` copies a
     /// tile only if an undo snapshot still shares it. Give them back with [`Surface::put_tiles`].
     pub fn take_tiles(&mut self, r: Rect) -> Vec<(TileCoord, Arc<Tile>)> {
+        self.take_tiles_list(r.tiles())
+    }
+
+    /// [`Surface::take_tiles`] for an explicit list of tiles: a sparse region costs its own tiles,
+    /// not every tile of their bounding rectangle.
+    fn take_tiles_list(&mut self, coords: impl Iterator<Item = TileCoord>) -> Vec<(TileCoord, Arc<Tile>)> {
         self.note_mutation();
         let fmt = self.format;
         let mut blank: Option<Arc<Tile>> = None;
-        r.tiles()
+        coords
             .map(|c| {
                 let t = self.tiles.remove(&c).unwrap_or_else(|| blank.get_or_insert_with(|| Arc::new(Tile::filled(&fmt, &self.default_pixel))).clone());
                 (c, t)
