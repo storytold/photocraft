@@ -8,6 +8,7 @@
 //! [`secondary_takes`] says what a secondary press does for the paint tool; [`context_popup`] is the
 //! one router that says which popup a press the tool refused opens, for every canvas tool.
 
+use craft::behavior::PointerButton;
 use craft::keymap::Mods;
 use craft::ui::canvas::ContextSource;
 use photocraft_engine::BrushSettings;
@@ -368,6 +369,24 @@ pub fn has_brush_picker(tool: Tool) -> bool {
 /// Selection Brush's right-click opens nothing (#20339).
 pub fn right_click_picker(tool: Tool) -> bool {
     has_brush_picker(tool) && !crate::canvas_tool_menu::applies(tool) && tool != Tool::SelectionBrush
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ColorHudPress {
+    Open,
+    Spend,
+}
+
+/// The measured Shift+Alt secondary press on tools outside the existing paint HUD path.
+pub(crate) fn color_hud_press(tool: Tool, button: PointerButton, mods: Mods) -> Option<ColorHudPress> {
+    if button != PointerButton::Secondary || !mods.shift || !mods.alt || mods.cmd || mods.ctrl {
+        return None;
+    }
+    match tool {
+        Tool::Gradient | Tool::PaintBucket | Tool::Type | Tool::Eyedropper | Tool::Pen | Tool::Rectangle | Tool::Hand => Some(ColorHudPress::Open),
+        Tool::Move | Tool::RectMarquee | Tool::Lasso | Tool::MagicWand | Tool::Zoom => Some(ColorHudPress::Spend),
+        _ => None,
+    }
 }
 
 /// Does a right-button drag with `tool` erase (rather than open the picker)?
