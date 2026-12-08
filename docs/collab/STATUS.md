@@ -2,6 +2,28 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.12 — 2026-12-08 — инкремент 5.12: кадр тайловых дельт (zstd + лимит)
+
+- #16985 `9783873ce2` (от `34482b4458`): `crates/collab-adapter/src/frame.rs` —
+  версия `PCDF` вокруг тайловых дельт, zstd (`ruzstd`, Fastest; та же
+  зависимость, что у `.pcraft`-тайлов, wasm32 без C).
+- `encode`/`encode_batch`: кадр ≤ `DEFAULT_FRAME_LIMIT` (512 КиБ), широкий набор
+  режется по границам тайлов; тайл, не влезающий один, — `TileTooLarge` без
+  частичной выдачи. `decode`: объявленная длина сверяется с лимитом до
+  распаковки, окно zstd ограничено, чтение не больше объявления.
+- Валидация до `apply`: формат/дефолт, счётчик и строгий порядок индексов,
+  длина пикселей и целого тайла; +14 conformance-кейсов (round-trip, лимит,
+  split, одиночный тайл, усечение, подделка длины, malformed payload).
+- `Cargo.lock`: `ruzstd` у адаптера и связь `photocraft-io → collab-adapter`
+  (io-тест уже зависит от крейта; запись в lock была неполной).
+- Дифф инкремента ~750 строк; `.github` не тронут. PR #16985 MERGEABLE,
+  25 тредов / 0 unresolved на `9783873ce2`; #16984 без изменений.
+- Гейты не запускались: `agents` отвергает `id_craft_build`/`id_craft_fork`/
+  пароль, локально нет `cc` (сборка падает на build-script `quote`). Код
+  зелёным не считается; `photocraft-gates-rebase` в очереди на 2026-12-08.
+- Дальше: серверный снапшот `.pcraft` вокруг `CommitSink`, транспорт
+  WebSocket и presence, панель участников.
+
 ## 5.11 — 2026-12-07 — инкремент 5.11: seam Session, mock-relay, undo после reconnect, commit-callback
 
 - #16985 `34482b4458` (от `23fc86c76c`): `seam`, `relay`, `session`, `commit`
@@ -288,9 +310,9 @@
    photocraft-collab-adapter -p photocraft-engine-core --all-targets -- -D
    warnings`, `cargo fmt --check` на весь workspace (как CI), `cargo xtask
    layers` на голове `34482b4458` (гейты 5.11 не запускались).
-1. Seam Session + mock-relay + undo после reconnect + commit-callback — 5.11
-   (`34482b4458`). Дальше по `adapters.md`: сжатие `Patch`/лимит кадра,
-   серверный снапшот `.pcraft` вокруг `CommitSink`, транспорт и presence.
+1. Инкремент 5.12 (кадр `Patch`) сделан на `9783873ce2`. Дальше по
+   `adapters.md`: снапшот `.pcraft` вокруг `CommitSink`, транспорт WebSocket и
+   presence, панель участников.
 2. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
    появляются в пине; заменить локальный seam на общий, не меняя документную
    половину адаптера.
