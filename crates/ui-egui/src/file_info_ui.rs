@@ -91,7 +91,8 @@ const RAW_LINE_ESTIMATE: f32 = 16.0;
 /// `<?xpacket?>` lines, one element per line, indented by its depth. An element holding only text
 /// stays on one line, and text keeps its characters. A packet that is not well formed, or that has an
 /// element holding text beside a comment, processing instruction or child element (mixed content,
-/// which line breaks would change), is shown as it is.
+/// which line breaks would change, also when the text is only whitespace beside a comment), is shown
+/// as it is.
 pub(crate) fn raw_data_text(packet: &str) -> String {
     indent_xml(packet).unwrap_or_else(|| packet.to_owned())
 }
@@ -108,6 +109,10 @@ fn indent_xml(xml: &str) -> Option<String> {
     let mut open: Vec<&str> = Vec::new();
     // For each open element, whether it holds text and whether it holds other markup: both is mixed content.
     let mut content: Vec<(bool, bool)> = Vec::new();
+    // For each open element, whether whitespace was left out of it as layout and whether it holds a
+    // child element: whitespace beside only comments or instructions is the element's value.
+    let mut layout: Vec<(bool, bool)> = Vec::new();
+    let container = |name: &str| matches!(name, "x:xmpmeta" | "rdf:RDF" | "rdf:Description" | "rdf:Bag" | "rdf:Seq" | "rdf:Alt");
     // Whether the document element was seen: a second one is not well formed.
     let mut rooted = false;
     // Marks the innermost element as holding text (`true`) or markup (`false`); `None` for mixed content.
@@ -152,8 +157,7 @@ fn indent_xml(xml: &str) -> Option<String> {
             // and so is whitespace next to CDATA (`<a> <![CDATA[x]]></a>`): both are part of the value.
             // A line break in an empty RDF container (`<rdf:RDF>\n </rdf:RDF>`, the empty starting
             // packet) is layout: the end tag goes on its own line. A property keeps such a value.
-            let container = open.last().is_some_and(|name| matches!(*name, "x:xmpmeta" | "rdf:RDF" | "rdf:Description" | "rdf:Bag" | "rdf:Seq" | "rdf:Alt"));
-            if container && xml_space(text) && open_line && after.starts_with("</") && text.contains('\n') {
+            if open.last().is_some_and(|name| container(name)) && xml_space(text) && open_line && after.starts_with("</") && text.contains('\n') {
                 open_line = false;
                 continue;
             }
@@ -166,6 +170,8 @@ fn indent_xml(xml: &str) -> Option<String> {
                     newline(&mut out, open.len());
                 }
                 out.push_str(text);
+            } else if let Some((spaced, _)) = layout.last_mut() {
+                *spaced = true;
             }
             continue;
         }
@@ -215,6 +221,10 @@ fn indent_xml(xml: &str) -> Option<String> {
                 return None;
             }
             content.pop();
+            // `<a> <!--note--> </a>`: its whitespace is its value, which line breaks would change.
+            if layout.pop().is_some_and(|(spaced, element)| spaced && !element && !container(name)) {
+                return None;
+            }
             if !open_line {
                 newline(&mut out, open.len());
             }
@@ -248,6 +258,9 @@ fn indent_xml(xml: &str) -> Option<String> {
                 rooted = true;
             }
             holds(&mut content, false)?;
+            if let Some((_, element)) = layout.last_mut() {
+                *element = true;
+            }
             newline(&mut out, open.len());
             out.push_str(item);
             if item.ends_with("/>") {
@@ -259,6 +272,7 @@ fn indent_xml(xml: &str) -> Option<String> {
                 }
                 open.push(name);
                 content.push((false, false));
+                layout.push((false, false));
                 if open.len() > RAW_MAX_DEPTH {
                     return None;
                 }

@@ -194,6 +194,9 @@ fn a_malformed_packet_is_shown_as_it_is() {
         "<a><!--\u{1}--><b/></a>",
         "<a><b>\u{FFFE}</b></a>",
         "<a><!bogus><b/></a>",
+        "<a> <!--note--> </a>",
+        "<x:xmpmeta><rdf:RDF><rdf:Description><xmp:Label> <!--note--> </xmp:Label></rdf:Description></rdf:RDF></x:xmpmeta>",
+        "<a><b>\n<?pi x?></b></a>",
     ] {
         assert_eq!(raw_data_text(malformed), malformed);
     }
@@ -478,6 +481,9 @@ fn valid_names_and_comments_between_elements_still_format() {
     assert_eq!(raw_data_text("<_a><é-1.b x:k2=\"v\"/></_a>"), "<_a>\n   <é-1.b x:k2=\"v\"/>\n</_a>");
     assert_eq!(raw_data_text("<a><!--note--><b>x</b></a>"), "<a>\n   <!--note-->\n   <b>x</b>\n</a>");
     assert_eq!(raw_data_text("<a><!-- a-b --><b/></a>"), "<a>\n   <!-- a-b -->\n   <b/>\n</a>");
+    // Whitespace beside a comment is layout when the element also holds a child element, or is an RDF container.
+    assert_eq!(raw_data_text("<a>\n <!--note-->\n <b/>\n</a>"), "<a>\n   <!--note-->\n   <b/>\n</a>");
+    assert_eq!(raw_data_text("<rdf:RDF>\n <!--note-->\n</rdf:RDF>"), "<rdf:RDF>\n   <!--note-->\n</rdf:RDF>");
     assert_eq!(
         raw_data_text("<a><b k=\"&quot;&#65;\">&amp;&lt;&gt;&apos;&quot;&#x42;&#67;</b></a>"),
         "<a>\n   <b k=\"&quot;&#65;\">&amp;&lt;&gt;&apos;&quot;&#x42;&#67;</b>\n</a>"
