@@ -162,6 +162,11 @@ pub fn develop(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &
     craft_develop::camera_raw::develop(px, w, h, &to_shared(p), inputs, float);
 }
 
+/// [`develop`], asking `stop` before each stage: `false` when it ended early, with `px` part-way and not to be shown.
+pub fn develop_until(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &DevelopInputs, float: bool, stop: &dyn Fn() -> bool) -> bool {
+    craft_develop::camera_raw::develop_until(px, w, h, &to_shared(p), inputs, float, stop)
+}
+
 /// Per-pixel stages packed for the GPU preview pass.
 pub fn per_pixel(p: &CameraRaw, inputs: &DevelopInputs, w: usize, h: usize, float: bool, points: Option<(f32, f32)>) -> Option<PerPixel> {
     craft_develop::camera_raw::per_pixel(&to_shared(p), inputs, w, h, float, points)
