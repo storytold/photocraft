@@ -259,4 +259,24 @@ mod tests {
         assert!(at(2) < 0.1 && at(358) < 0.1, "the hole on both sides: {} {}", at(2), at(358));
         assert!(at(8) > 0.9 && at(352) > 0.9, "the rest stays: {} {}", at(8), at(352));
     }
+
+    /// An Intersect across the seam keeps what lies inside the shape on both sides, not what lies in each copy of it in
+    /// turn (which would be nothing: the copies are apart).
+    #[test]
+    fn an_intersect_across_the_seam_keeps_both_sides() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 360, "height": 180})).unwrap();
+        let rect = |x0: f64, x1: f64, op: &str| json!({"closed": true, "op": op, "knots": [[x0, 40], [x1, 40], [x1, 140], [x0, 140]]});
+        // A band right across the picture, intersected with a rect over the seam.
+        s.execute("path.set", json!({"path": {"subpaths": [rect(0.0, 360.0, "combine"), rect(350.0, 370.0, "intersect")]}})).unwrap();
+        s.execute("path.toSelection", json!({"wrap": true})).unwrap();
+        let sel = s.active().unwrap().doc.selection.clone().unwrap();
+        let at = |x: i32| {
+            let mut m = [0f32; 1];
+            sel.read_pixel(x, 90, &mut m);
+            m[0]
+        };
+        assert!(at(2) > 0.9 && at(358) > 0.9, "both sides of the seam: {} {}", at(2), at(358));
+        assert!(at(100) < 0.1 && at(340) < 0.1, "and no more: {} {}", at(100), at(340));
+    }
 }

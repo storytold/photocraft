@@ -115,7 +115,8 @@ pub struct GradientLook {
 /// The 360° View Gradient dragged from view `from` to `to` (`params` as `paint.gradient` takes them, in a view of
 /// projection `vp`), when the screen can show it exactly over the composite: an 8- or 16-bit RGB or Grayscale
 /// document, with no selection, painting the active layer's pixels in Normal mode, the layer's transparency unlocked
-/// or the layer the opaque background.
+/// or the layer the opaque background, and the layer (with its groups) joining the picture plainly: Normal, full
+/// opacity, no mask, effects or clipping.
 /// `None` otherwise: the view then shows the CPU preview.
 pub fn gradient_look(s: &Session, params: &Value, vp: &ViewProjection, from: [f64; 2], to: [f64; 2]) -> Option<GradientLook> {
     use photocraft_color::{BlendMode, ColorMode, SampleType};
@@ -133,7 +134,7 @@ pub fn gradient_look(s: &Session, params: &Value, vp: &ViewProjection, from: [f6
     // The card draws it over the whole picture: a visible layer above would hide what the release paints.
     let walk = doc.walk();
     let at = walk.iter().position(|(_, _, l)| l.id == id)?;
-    if walk[at + 1..].iter().any(|(_, _, l)| l.visible) || !effectively_visible(&walk, at) {
+    if walk[at + 1..].iter().any(|(_, _, l)| l.visible) || !effectively_visible(&walk, at) || !composites_plainly(&walk, at) {
         return None;
     }
     let g = crate::paint_cmds::gradient_setup(s, params).ok()?;
@@ -163,6 +164,36 @@ pub fn gradient_look(s: &Session, params: &Value, vp: &ViewProjection, from: [f6
         })
         .collect();
     Some(GradientLook { axes: [f(sg.a, sg.th_a), f(sg.c, sg.len), f(sg.e, sg.radial_len)], shape, colors })
+}
+
+/// Whether the layer at `at` in a pre-order `walk`, and every group around it, composites into the picture as itself:
+/// Normal, full opacity, no mask, effects, clipping or blending ranges. The card draws the gradient over the
+/// composite; a layer that changes how its pixels join it would show a different picture at the release.
+fn composites_plainly(walk: &[(photocraft_doc::LayerPath, usize, &photocraft_doc::Layer)], at: usize) -> bool {
+    use photocraft_color::BlendMode;
+    let plain = |l: &photocraft_doc::Layer, group: bool| {
+        (l.blend == BlendMode::Normal || (group && l.blend == BlendMode::PassThrough))
+            && l.opacity >= 1.0
+            && l.fill_opacity >= 1.0
+            && !l.clipped
+            && l.mask.is_none()
+            && l.vector_mask.is_none()
+            && l.effects.items.is_empty()
+            && l.blend_if.ranges.is_empty()
+    };
+    if !plain(walk[at].2, false) {
+        return false;
+    }
+    let mut depth = walk[at].1;
+    for (_, d, l) in walk[..at].iter().rev() {
+        if *d < depth {
+            if !plain(l, true) {
+                return false;
+            }
+            depth = *d;
+        }
+    }
+    true
 }
 
 /// Whether the layer at `at` in a pre-order `walk` and every group around it are shown: a hidden target paints
@@ -458,6 +489,38 @@ mod tests {
         let id = s.active().unwrap().active_layer.unwrap();
         s.execute("layer.hideLayers", json!({"layer": id.0})).unwrap();
         assert!(gradient_look(&s, &json!({}), &vp, [50.0, 40.0], [110.0, 40.0]).is_none());
+    }
+
+    /// The card draws at full strength over the composite, so a target layer that joins it differently (partly
+    /// transparent, a blend mode, a mask) gets the CPU preview, which runs through the layer's settings.
+    #[test]
+    fn a_target_that_does_not_composite_plainly_gets_no_gpu_gradient() {
+        let (mut s, vp) = look_session();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let ask = |s: &Session| gradient_look(s, &json!({}), &vp, [50.0, 40.0], [110.0, 40.0]).is_some();
+        assert!(ask(&s));
+        s.edit("opacity", |doc, _| {
+            doc.layer_mut(id).unwrap().opacity = 0.5;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!ask(&s), "half opacity");
+        s.edit("opacity", |doc, _| {
+            let l = doc.layer_mut(id).unwrap();
+            l.opacity = 1.0;
+            l.blend = photocraft_color::BlendMode::Multiply;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!ask(&s), "Multiply");
+        s.edit("mask", |doc, _| {
+            let l = doc.layer_mut(id).unwrap();
+            l.blend = photocraft_color::BlendMode::Normal;
+            l.mask = Some(photocraft_doc::LayerMask::reveal_all());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!ask(&s), "a mask");
     }
 
     /// Stops closer together than a step of the colour lookup are left to the CPU preview, which draws them as the

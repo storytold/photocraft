@@ -1062,6 +1062,53 @@ fn the_gradient_covers_the_whole_sphere() {
     assert!((left[0] - right[0]).abs() > 0.8, "the ends on either side behind the view: {left:?} and {right:?}");
 }
 
+/// A pass that gives back the partial texture updates it made, each as whether it is entirely clear.
+fn partial_updates(app: &mut PhotocraftApp, events: Vec<Event>, time: f64) -> Vec<bool> {
+    let ctx = app.ctx().clone();
+    let input = egui::RawInput { screen_rect: Some(RECT), events, time: Some(time), ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| {
+        let view = app.ui.views[0].clone();
+        crate::canvas::canvas_view(app, ui, CanvasHost::main(0), RECT, view, true);
+    });
+    let clear: Vec<bool> = out
+        .textures_delta
+        .set
+        .values()
+        .flat_map(|deltas| deltas.iter())
+        .filter(|d| d.pos.is_some())
+        .map(|d| matches!(&d.image, egui::ImageData::Color(c) if c.pixels.iter().all(|p| p.a() == 0)))
+        .collect();
+    out.textures_delta.clear();
+    clear
+}
+
+/// A Gradient dragged back to where it started has nothing to show: the picture of the earlier drag is cleared, not
+/// left on screen until the release.
+#[test]
+fn a_gradient_dragged_back_to_its_start_clears_its_preview() {
+    let mut app = app(800, 400, Tool::Gradient);
+    // A half-opaque layer, which the card can't draw exactly, so the preview is the CPU one.
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("opacity", |doc, _| {
+            doc.layer_mut(id).unwrap().opacity = 0.5;
+            Ok(())
+        })
+        .unwrap();
+    let c = RECT.center();
+    pass(&mut app, vec![Event::PointerMoved(c)]);
+    pass(&mut app, vec![button(c, true)]);
+    let mut shown = false;
+    for step in 1..=3 {
+        // A pass a second apart, so the preview's rate limit never holds one back.
+        let updates = partial_updates(&mut app, vec![Event::PointerMoved(c + vec2(30.0 * step as f32, 0.0))], 10.0 + f64::from(step));
+        shown |= updates.iter().any(|clear| !clear);
+    }
+    assert!(shown, "the drag showed a preview");
+    let updates = partial_updates(&mut app, vec![Event::PointerMoved(c)], 20.0);
+    assert!(updates.last().is_some_and(|clear| *clear), "the preview was cleared: {updates:?}");
+}
+
 /// A Rectangle dragged in the view becomes a new pixel layer, filled where it was drawn and empty elsewhere.
 #[test]
 fn a_rectangle_drawn_in_the_view_is_a_new_layer_there() {

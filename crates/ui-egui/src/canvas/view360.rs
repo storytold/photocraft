@@ -352,7 +352,7 @@ impl Stroke360 {
                 self.upload(ctx, &o);
             } else {
                 // The latest points show nothing (or can't be shown): don't leave the last picture up.
-                self.shown = None;
+                self.clear_shown();
             }
         }
         if self.rendered != self.points.len() {
@@ -363,6 +363,19 @@ impl Stroke360 {
             let at = Rect::from_min_size(rect.min, vec2(w as f32, h as f32) / ppp);
             painter.image(t.id(), at, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
+    }
+
+    /// Clears what the texture shows, so an update that has nothing to show doesn't leave the last picture on screen
+    /// (and a later one has no stale pixels outside its own rect).
+    fn clear_shown(&mut self) {
+        let (Some(last), Some(view), Some(texture)) = (self.shown.take(), self.view_size(), self.texture.as_mut()) else { return };
+        let r = last.intersect(&photocraft_geom::Rect::new(0, 0, view[0] as i32, view[1] as i32));
+        if r.is_empty() {
+            return;
+        }
+        let (w, h) = (r.width() as usize, r.height() as usize);
+        let image = egui::ColorImage { size: [w, h], source_size: vec2(w as f32, h as f32), pixels: vec![Color32::TRANSPARENT; w * h] };
+        texture.set_partial([r.x0 as usize, r.y0 as usize], image, egui::TextureOptions::LINEAR);
     }
 
     /// Puts an update's overlay into the view-sized texture, sending only the rect it covers. The Brush, Eraser and
