@@ -42,7 +42,7 @@ fn assert_listed_mode(app: &mut PhotocraftApp, current: Option<StackMode>, enabl
         assert_eq!(row["enabled"], enabled, "{row}");
     }
     assert_eq!(find(NONE)["checked"], Value::Null, "None remains a plain command");
-    assert_eq!(find(NONE)["enabled"], enabled);
+    assert_eq!(find(NONE)["enabled"], current.is_some(), "None is live only with a stack mode");
 }
 
 #[test]
