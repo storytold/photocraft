@@ -178,7 +178,7 @@ fn document_point(picture: Pos2, k: u32) -> [f64; 2] {
 /// Whether the dialog of `command` gets the preview pane: Filter menu dialogs, as in Photoshop. Image › Rotation ›
 /// Arbitrary and the adjustment dialogs keep only the on-canvas preview, and Select and Mask is a workspace.
 pub(crate) fn shows(command: &str) -> bool {
-    command.starts_with("filter.")
+    command.starts_with("filter.") || command == "plugin.run"
 }
 
 /// A composite as monitor pixels, matching the canvas (`canvas::display_image`).
@@ -388,6 +388,8 @@ mod tests {
         for (command, pane) in [
             ("filter.blur.gaussianBlur", true),
             ("filter.sharpen.smartSharpen", true),
+            // WASM plugin filters also get the preview pane (#21886).
+            ("plugin.run", true),
             // Photoshop's Rotate Canvas and the adjustment dialogs have no preview pane; Select and Mask is a workspace.
             ("image.rotation.arbitrary", false),
             ("image.adjustments.brightnessContrast", false),

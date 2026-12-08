@@ -222,7 +222,7 @@ pub const PREVIEWED: &[&str] = &[
 
 /// Whether the dialog of `command` offers the Preview box and a live preview.
 pub(crate) fn previews(command: &str) -> bool {
-    command.starts_with("filter.") || PREVIEWED.contains(&command)
+    command.starts_with("filter.") || command == "plugin.run" || PREVIEWED.contains(&command)
 }
 
 /// Whether the open Convert to Profile dialog currently asks to preview the active document.
@@ -239,6 +239,7 @@ pub fn has_dialog(command: &str) -> bool {
     }
     (command.starts_with("filter.")
         || command.starts_with("select.modify.")
+        || command == "plugin.run"
         || PREVIEWED.contains(&command)
         || matches!(
             command,
