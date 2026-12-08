@@ -101,8 +101,9 @@ pub(crate) struct TipCellOutline {
     pub(crate) cell: kurbo::Rect,
     /// A disc rather than a square.
     pub(crate) round: bool,
-    /// The view turned a multiple of 90°, so the cell's edges lie along the screen's axes.
-    pub(crate) upright: bool,
+    /// The cell's screen bounding box is its outline: the view is turned a multiple of 90°, so a square's edges lie
+    /// along the screen's axes, and a disc's pixels are square, so it stays a circle.
+    pub(crate) boxed: bool,
 }
 
 /// The pixel cell of the Pencil, or the Eraser in Pencil or Block mode, in the place of the pointer the tool's cursor
@@ -113,12 +114,13 @@ pub(crate) fn show_tip_cell(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: eg
     if cursor != Some(&Cursor::Painted(PaintedCursor::Hidden)) {
         return;
     }
-    if tip.upright {
+    if tip.boxed {
         TipCell::new(tip.cell, tip.round).show_at(ui, rect);
         return;
     }
-    // `TipCell` outlines the cell's screen bounding box, which in a turned view is wider than the cell and upright;
-    // the same halo-and-line outline along the turned cell's own edges instead.
+    // `TipCell` outlines the cell's screen bounding box, as a circle for a disc: in a turned view that box is upright
+    // and wider than the cell, and with non-square pixels a disc is an ellipse. The same halo-and-line outline along
+    // the cell's own path through the view instead.
     let path = if tip.round { kurbo::Circle::new(tip.cell.center(), tip.cell.width() / 2.0).to_path(1e-3) } else { tip.cell.to_path(0.0) };
     HoverOutline::new(tl!("Tip cell"), Some(HoverShape::Path(path))).show_at(ui, rect);
 }

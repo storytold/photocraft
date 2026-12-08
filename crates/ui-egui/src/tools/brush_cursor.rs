@@ -362,7 +362,9 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
         // canvas shows it after the tools run (`brush_feedback::show_tip_cell`).
         if cursor == Cursor::Painted(PaintedCursor::Hidden) {
             let cell = Rect::new(x0, y0, x1, y1);
-            app.tip_cell = Some(crate::tools::brush_feedback::TipCellOutline { cell, round, upright: space.view.axis_aligned() });
+            let square_pixels = (space.view.aspect - 1.0).abs() <= f64::EPSILON;
+            let boxed = space.view.axis_aligned() && (!round || square_pixels);
+            app.tip_cell = Some(crate::tools::brush_feedback::TipCellOutline { cell, round, boxed });
         }
         return cursor;
     }

@@ -45,7 +45,16 @@ fn marks_around(h: &H, at: Pos2, widest: f32) -> Vec<Vec<Pos2>> {
 /// Hovers document point (100, 150) with `tool` in `eraser_mode` at `zoom`, the view turned `rotation` degrees, and a
 /// `size` tip; returns the cursor the tool asked for and the outlines drawn around the pointer.
 fn hovered_turned(tool: Tool, eraser_mode: &str, zoom: f32, size: f32, rotation: f32) -> (Cursor, Vec<Vec<Pos2>>) {
+    hovered_in(tool, eraser_mode, zoom, size, rotation, false)
+}
+
+/// As [`hovered_turned`], with the view's pixel aspect correction at 2:1 when `anamorphic`.
+fn hovered_in(tool: Tool, eraser_mode: &str, zoom: f32, size: f32, rotation: f32, anamorphic: bool) -> (Cursor, Vec<Vec<Pos2>>) {
     let mut h = harness(tool);
+    if anamorphic {
+        h.state_mut().ui.view.pixel_aspect_correction = true;
+        h.state_mut().ui.view.pixel_aspect = "anamorphic2To1".into();
+    }
     h.state_mut().ui.tool_options.eraser_mode = eraser_mode.into();
     h.state_mut().session.tools.brush.size = size;
     let v = &mut h.state_mut().ui.views[0];
@@ -59,9 +68,9 @@ fn hovered_turned(tool: Tool, eraser_mode: &str, zoom: f32, size: f32, rotation:
     hover(&mut h, 100.0, 150.0, Modifiers::NONE);
     let cursor = h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone()).expect("the tool cursor over the canvas");
     let at = screen(&h, 100.0, 150.0);
-    // The cell is at most the tip (or the Block's square) wide on screen, turned, with the outline's halo; the
-    // document's edge is far wider.
-    let widest = size.max(32.0) * zoom * std::f32::consts::SQRT_2 + 8.0;
+    // The cell is at most the tip (or the Block's square) wide on screen, turned or stretched 2:1, with the outline's
+    // halo; the document's edge is far wider.
+    let widest = size.max(32.0) * zoom * 2.0 + 8.0;
     (cursor, marks_around(&h, at, widest))
 }
 
@@ -108,5 +117,18 @@ fn a_turned_view_outlines_the_turned_cell() {
         let width = Rect::from_points(points).width();
         // The halo reaches a few points past the cell; the upright box round the turned cell is √2 as wide.
         assert!(width <= size * zoom + 8.0, "the disc's outline is no wider than the cell, {width} points");
+    }
+}
+
+/// With 2:1 pixel aspect correction a round cell shows as an ellipse twice as wide as it is tall, and its outline follows
+/// it rather than the circle round its bounding box.
+#[test]
+fn stretched_pixels_outline_the_stretched_disc() {
+    let (cursor, marks) = hovered_in(Tool::Pencil, "brush", 1.0, 40.0, 0.0, true);
+    assert_eq!(cursor, Cursor::Painted(PaintedCursor::Hidden));
+    assert!(!marks.is_empty(), "the hidden pointer's place shows the round tip cell's outline");
+    for points in &marks {
+        let bounds = Rect::from_points(points);
+        assert!(bounds.width() > bounds.height() * 1.5, "the disc's outline is stretched as the pixels are: {bounds:?}");
     }
 }
