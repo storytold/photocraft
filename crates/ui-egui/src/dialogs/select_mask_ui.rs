@@ -302,6 +302,12 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
     }))
 }
 
+/// Whether the open workspace is the top dialog, so Undo and Redo step its history, not the document's (#22023, as
+/// Content-Aware Fill does).
+pub(crate) fn owns_history_shortcuts(app: &PhotocraftApp) -> bool {
+    app.select_mask_target.as_ref().is_some_and(|(id, ..)| app.top_dialog() == Some(*id))
+}
+
 /// The source of the open workspace: the app keeps its own handle beside the dialog's.
 pub(crate) fn source(app: &PhotocraftApp) -> Option<&PcSelectMaskSource> {
     app.select_mask_target.as_ref().map(|(.., source)| &**source)
