@@ -101,6 +101,8 @@ fn the_arrow_menu_words_follow_this_group_and_the_others() {
     // A closed frame is no closed other group: the command leaves frames alone, so the entry keeps closing.
     app.run("layer.setExpanded", json!({"all": true, "expanded": true})).unwrap();
     let pixels = app.run("layer.new.layer", json!({"name": "framed"})).unwrap()["layer"].as_u64().unwrap();
+    // A frame takes a layer with ink: an empty one has nothing to crop its smart object to.
+    app.run("edit.fill", json!({"color": "#3366cc"})).unwrap();
     let frame = app.run("layer.new.frame", json!({"x": 0, "y": 0, "width": 8, "height": 8, "layer": pixels})).unwrap()["layer"].as_u64().unwrap();
     let frame_open =
         |app: &PhotocraftApp| matches!(&app.session.active().unwrap().doc.layer(LayerId(frame)).unwrap().content, LayerContent::Group(g) if g.expanded);
