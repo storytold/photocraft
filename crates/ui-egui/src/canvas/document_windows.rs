@@ -368,7 +368,6 @@ fn close_window(app: &mut PhotocraftApp, id: u64) {
 /// it. The framework keeps groups of document ids and has no add of its own, so a new document floats in a
 /// throwaway window and closing that window docks it.
 pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
-    app.canvas_tools.selection.retain_lasso_canvas(|doc, _| ids.contains(&doc));
     let windows = &mut app.ui.document_windows;
     for group in windows.docked.iter_mut().chain(windows.floating.iter_mut().map(|(group, _)| group)) {
         group.documents.retain(|id| ids.contains(id));
@@ -384,6 +383,16 @@ pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
     for id in ids {
         app.ui.document_windows.add_document(id);
     }
+    // Arrange can move a document to another canvas without closing it.
+    let windows = &app.ui.document_windows;
+    let full_screen = full_screen_shows_active(app);
+    app.canvas_tools.selection.retain_lasso_canvas(|doc, window| {
+        ids.contains(&doc)
+            && match window {
+                Some(id) => windows.floating.iter().any(|(group, _)| group.id == id && group.documents.contains(&doc)),
+                None => full_screen || windows.docked.iter().any(|group| group.documents.contains(&doc)),
+            }
+    });
 }
 
 /// Whether the main window's document area shows the active document in place of the floating windows: in Full

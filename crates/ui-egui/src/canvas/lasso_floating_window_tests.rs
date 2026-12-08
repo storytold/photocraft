@@ -112,6 +112,29 @@ fn closing_the_lasso_owner_ends_the_open_outline() {
 }
 
 #[test]
+fn arranging_away_the_owning_canvas_ends_the_lasso_without_closing_the_document() {
+    let mut h = floating_documents();
+    let ctx = h.ctx.clone();
+    for command in ["window.arrange.consolidateAllToTabs", "window.arrange.floatAllInWindows"] {
+        if h.state().ui.document_windows.floating.is_empty() {
+            h.state_mut().session.set_active(2);
+            h.run_steps(2);
+        }
+        start_lasso(&mut h, true);
+        assert!(h.state().canvas_tools.selection.outline_open());
+        crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
+        h.run_steps(2);
+
+        assert_eq!(h.state().session.documents().len(), 3);
+        assert!(!h.state().canvas_tools.selection.outline_open(), "{command} removes the canvas that owns the outline");
+        assert!(h.query_all_by_label("Selection outline").next().is_none());
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+        assert!(h.state().session.documents().iter().all(|state| state.doc.selection.is_none()));
+    }
+}
+
+#[test]
 fn closing_another_document_keeps_the_lasso_on_its_window() {
     let mut h = floating_documents();
     start_lasso(&mut h, true);
