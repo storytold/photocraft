@@ -765,7 +765,7 @@ fn liquify_opened_on_composite_pixels_ignores_a_later_single_colour_target() {
         assert!(!is_open(&app));
         let after = layer_pixels(&app);
         assert!(
-            after.chunks_exact(4).zip(before.chunks_exact(4)).any(|(after, before)| after[2] != before[2]),
+            after.as_chunks::<4>().0.iter().zip(before.as_chunks::<4>().0).any(|(after, before)| after[2] != before[2]),
             "the warp changes blue even when red is the only channel selected at OK"
         );
         after
