@@ -102,14 +102,15 @@ fn blend_items(behind: bool, clear: bool) -> Vec<Item> {
 
 /// `tool`'s menu, top to bottom. Empty for a tool without one (its Shift+right-click keeps its
 /// other route). Only what the tool's options bar offers is listed: the reference application's
-/// Behind for the Clone Stamp, History Brush, Gradient and Paint Bucket, the Blur, Sharpen and
+/// Behind for the Clone Stamp, Gradient and Paint Bucket, the Blur, Sharpen and
 /// Smudge modes, the Spot Healing modes and the Healing Brush's source have no setting here.
 pub(crate) fn items(tool: Tool) -> Vec<Item> {
     let with_brush = |rest: Vec<Item>| std::iter::once(Item::EditBrush).chain(std::iter::once(Item::Separator)).chain(rest).collect::<Vec<_>>();
     match tool {
         Tool::Brush | Tool::Pencil => with_brush(blend_items(true, true)),
-        Tool::PatternStamp => with_brush(blend_items(true, false)),
-        Tool::CloneStamp | Tool::HistoryBrush => with_brush(blend_items(false, false)),
+        // The History Brush's measured list has Behind after Dissolve and no Clear (#12849).
+        Tool::PatternStamp | Tool::HistoryBrush => with_brush(blend_items(true, false)),
+        Tool::CloneStamp => with_brush(blend_items(false, false)),
         Tool::MixerBrush | Tool::ColorReplacement | Tool::BackgroundEraser | Tool::Blur | Tool::Sharpen | Tool::Smudge => vec![Item::EditBrush],
         Tool::Eraser => ["brush", "pencil", "block"].into_iter().map(Item::Eraser).collect(),
         Tool::Dodge | Tool::Burn => with_brush(["shadows", "midtones", "highlights"].into_iter().map(Item::Range).collect()),
@@ -166,10 +167,13 @@ pub(crate) fn allowed_on_layer_mask(item: Item) -> bool {
 /// ([`painting_enabled`]).
 pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
     if app.ui.tool == Tool::HistoryBrush
-        && let Item::Blend(mode) = item
-        && app.session.active().is_some_and(|st| photocraft_engine::retouch_cmds::history_brush_greyed_modes(st.doc.mode).contains(&mode))
+        && let Some(st) = app.session.active()
     {
-        return false;
+        let greyed = photocraft_engine::retouch_cmds::history_brush_greyed_modes(st.doc.mode);
+        // Behind is greyed with the restricted Indexed and Bitmap lists, as the options bar's.
+        if matches!(item, Item::Blend(mode) if greyed.contains(&mode)) || (item == Item::Behind && !greyed.is_empty()) {
+            return false;
+        }
     }
     if !allowed_on_layer_mask(item) && limits_layer_mask_modes(app, app.ui.tool) {
         return false;
@@ -311,8 +315,8 @@ pub(crate) fn current(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
     let item = match tool {
         Tool::Brush => painting(o.brush_clear),
         Tool::Pencil => painting(o.pencil_clear),
-        Tool::PatternStamp => painting(false),
-        Tool::CloneStamp | Tool::HistoryBrush => Item::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode)),
+        Tool::PatternStamp | Tool::HistoryBrush => painting(false),
+        Tool::CloneStamp => Item::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode)),
         // Replace wins over the brush's blend mode: it is the row the tool option selects (#12101).
         Tool::Healing => {
             if o.healing_replace {
@@ -370,10 +374,10 @@ pub(crate) fn opens_on(app: &PhotocraftApp, tool: Tool, mods: Mods, doc: Option<
 /// set or clear Behind (Clear keeps the underlying mode, as the options bar does).
 pub(crate) fn engine_call(app: &PhotocraftApp, tool: Tool, item: Item) -> Option<(&'static str, Value)> {
     let brush = match (tool, item) {
-        (Tool::Brush | Tool::Pencil | Tool::PatternStamp, Item::Blend(m)) => json!({"mode": m, "behind": false}),
-        (Tool::Brush | Tool::Pencil | Tool::PatternStamp, Item::Behind) => json!({"mode": BlendMode::Normal, "behind": true}),
+        (Tool::Brush | Tool::Pencil | Tool::PatternStamp | Tool::HistoryBrush, Item::Blend(m)) => json!({"mode": m, "behind": false}),
+        (Tool::Brush | Tool::Pencil | Tool::PatternStamp | Tool::HistoryBrush, Item::Behind) => json!({"mode": BlendMode::Normal, "behind": true}),
         (Tool::Brush | Tool::Pencil, Item::Clear) => json!({"mode": app.session.tools.brush.mode, "behind": false}),
-        (Tool::CloneStamp | Tool::HistoryBrush | Tool::Healing, Item::Blend(m)) => json!({"mode": m}),
+        (Tool::CloneStamp | Tool::Healing, Item::Blend(m)) => json!({"mode": m}),
         _ => return None,
     };
     Some(("tools.setBrush", json!({ "brush": brush })))
@@ -489,3 +493,7 @@ mod paint_bucket_right_click_menu_tests;
 #[cfg(test)]
 #[path = "brush_mode_no_document_tests.rs"]
 mod brush_mode_no_document_tests;
+
+#[cfg(test)]
+#[path = "history_brush_behind_menu_tests.rs"]
+mod history_brush_behind_menu_tests;

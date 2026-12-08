@@ -349,7 +349,9 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     let brush = (*app.session.tools.brush).clone();
     let doc_mode = app.session.active().map(|st| st.doc.mode);
     let entries = if tool == Tool::HistoryBrush {
-        fill::history_brush_mode_entries(doc_mode)
+        // Behind is greyed on the Background (#12849).
+        let behind = crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind);
+        fill::history_brush_mode_entries(doc_mode).into_iter().map(|e| if e.value() == Some(&PaintMode::Behind) { e.enabled(behind) } else { e }).collect()
     } else {
         let threshold = doc_mode == Some(photocraft_doc::ColorMode::Indexed) && matches!(tool, Tool::CloneStamp | Tool::PatternStamp);
         fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), threshold)
@@ -357,7 +359,7 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if !entries.is_empty() {
         let current = if tool == Tool::Healing && app.ui.tool_options.healing_replace {
             PaintMode::HealingReplace
-        } else if tool == Tool::PatternStamp && brush.behind {
+        } else if matches!(tool, Tool::PatternStamp | Tool::HistoryBrush) && brush.behind {
             PaintMode::Behind
         } else {
             PaintMode::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
@@ -382,7 +384,7 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
                 match mode {
                     PaintMode::Blend(blend) => {
                         after.mode = blend;
-                        if tool == Tool::PatternStamp {
+                        if matches!(tool, Tool::PatternStamp | Tool::HistoryBrush) {
                             after.behind = false;
                         }
                     }
