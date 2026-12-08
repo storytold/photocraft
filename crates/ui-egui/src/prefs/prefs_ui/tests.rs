@@ -6,11 +6,12 @@ use craft::keymap::{Binding, CommandRef, Policy};
 use craft::menu::{Chord, ItemKind, Node, ThemeChoice, ThemeLabels};
 use craft::settings::testing::{MemoryFiles, retry_delay};
 use craft::settings::{Location, OpenOptions, Settings, SettingsFiles, SettingsStore};
-use craft::theme::ThemeId;
+use craft::theme::{ModeChoice, Selection, SuiteChoice, ThemeId};
+use craft::theme_store::SelectionChange;
 use craft::ui::patterns::preferences::{PrefValue, SettingsDraft};
 use egui::{Color32, vec2};
+use photocraft_engine::prefs;
 use photocraft_engine::prefs::SavedPrefsExt;
-use photocraft_engine::prefs::{self, AppearanceMode};
 use photocraft_engine::preset_store::PresetStoreExt;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -221,19 +222,28 @@ fn rendering_mode_display_respects_explicit_mode_and_legacy_disable() {
     assert_eq!(rendering_mode_value(&automatic), "auto");
 }
 
+/// A selection showing `mode` with the dark and light slots `dark` and `light`.
+fn selection(mode: ModeChoice, dark: &str, light: &str) -> Selection {
+    let mut selection = SuiteChoice::default().with_defaults(&crate::app::framework::defaults());
+    selection.mode = mode;
+    selection.theme.dark = ThemeId::parse(dark).unwrap();
+    selection.theme.light = ThemeId::parse(light).unwrap();
+    selection
+}
+
 #[test]
-fn appearance_resolves_both_saved_themes_and_follows_system() {
-    let mut interface = prefs::Interface { appearance_mode: AppearanceMode::Auto, ..prefs::Interface::default() };
-    assert_eq!(selected_theme(&interface, Some(egui::Theme::Dark)), shown(AppTheme::pro_medium()));
-    assert_eq!(selected_theme(&interface, Some(egui::Theme::Light)), shown(AppTheme::pro_light()));
-    interface.dark_theme = "craft.studio".into();
-    interface.light_theme = "craft.classic".into();
-    assert_eq!(selected_theme(&interface, Some(egui::Theme::Dark)), shown(AppTheme::studio()));
-    assert_eq!(selected_theme(&interface, Some(egui::Theme::Light)), shown(AppTheme::classic()));
-    interface.appearance_mode = AppearanceMode::Dark;
-    assert_eq!(selected_theme(&interface, Some(egui::Theme::Light)), shown(AppTheme::studio()));
-    interface.appearance_mode = AppearanceMode::Light;
-    assert_eq!(selected_theme(&interface, Some(egui::Theme::Dark)), shown(AppTheme::classic()));
+fn appearance_resolves_both_chosen_themes_and_follows_system() {
+    let mut shown_selection = selection(ModeChoice::System, "craft.artcraft", "craft.pro");
+    assert_eq!(selected_theme(&shown_selection, Some(egui::Theme::Dark)), shown(AppTheme::pro_medium()));
+    assert_eq!(selected_theme(&shown_selection, Some(egui::Theme::Light)), shown(AppTheme::pro_light()));
+    shown_selection.theme.dark = ThemeId::parse("craft.studio").unwrap();
+    shown_selection.theme.light = ThemeId::parse("craft.classic").unwrap();
+    assert_eq!(selected_theme(&shown_selection, Some(egui::Theme::Dark)), shown(AppTheme::studio()));
+    assert_eq!(selected_theme(&shown_selection, Some(egui::Theme::Light)), shown(AppTheme::classic()));
+    shown_selection.mode = ModeChoice::Dark;
+    assert_eq!(selected_theme(&shown_selection, Some(egui::Theme::Light)), shown(AppTheme::studio()));
+    shown_selection.mode = ModeChoice::Light;
+    assert_eq!(selected_theme(&shown_selection, Some(egui::Theme::Dark)), shown(AppTheme::classic()));
 }
 
 /// The theme id and mode `theme` shows, as `selected_theme` answers.
@@ -242,31 +252,38 @@ fn shown(theme: AppTheme) -> (ThemeId, bool) {
 }
 
 #[test]
-fn breeze_themes_are_chosen_by_preference_and_fix_the_matching_mode() {
+fn breeze_themes_are_chosen_in_the_app_entry_and_fix_the_matching_mode() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
     for (id, kind, mode) in [
-        ("breezeLight", AppTheme::breeze_light(), AppearanceMode::Light),
-        ("breezeDark", AppTheme::breeze_dark(), AppearanceMode::Dark),
-        ("softLight", AppTheme::soft_light(), AppearanceMode::Light),
-        ("softDark", AppTheme::soft_dark(), AppearanceMode::Dark),
+        ("breezeLight", AppTheme::breeze_light(), ModeChoice::Light),
+        ("breezeDark", AppTheme::breeze_dark(), ModeChoice::Dark),
+        ("softLight", AppTheme::soft_light(), ModeChoice::Light),
+        ("softDark", AppTheme::soft_dark(), ModeChoice::Dark),
     ] {
-        app.run("prefs.set", json!({"path": "interface.theme", "value": id})).unwrap();
+        pick_named(&mut app, &ctx, id);
         tick(&mut app, &ctx);
-        let interface = app.session.prefs().interface.clone();
-        assert_eq!(interface.appearance_mode, mode, "{id}");
-        assert_eq!(selected_theme(&interface, None), shown(kind.clone()), "{id}");
+        let chosen = app.framework.selection().clone();
+        assert_eq!(chosen.mode, mode, "{id}");
+        assert_eq!(selected_theme(&chosen, None), shown(kind.clone()), "{id}");
         assert_eq!(app.ui.theme, kind, "{id}");
     }
     // The two slots are independent: choosing the dark one left the light choice alone.
-    assert_eq!(app.session.prefs().interface.light_theme, "craft.soft");
-    assert_eq!(app.session.prefs().interface.dark_theme, "craft.soft");
+    assert_eq!(app.framework.selection().theme.light.as_str(), "craft.soft");
+    assert_eq!(app.framework.selection().theme.dark.as_str(), "craft.soft");
+}
+
+/// Picks the theme a pre-id name (`breezeLight`, `studio`) stands for, as `ui.set {"theme": name}` does.
+fn pick_named(app: &mut PhotocraftApp, ctx: &egui::Context, name: &str) {
+    let (id, dark) = photocraft_engine::prefs::theme_ids::parse(name).unwrap();
+    let dark = dark.unwrap_or(app.ui.theme.is_dark());
+    app.pick_theme(ctx, &id, dark);
 }
 
 #[test]
 fn auto_uses_native_system_theme_when_egui_does_not_report_one() {
     let (mut app, _) = app_with_store();
-    app.run("prefs.set", json!({"path": "interface.appearanceMode", "value": "auto"})).unwrap();
+    app.framework.choose(SelectionChange::mode(ModeChoice::System));
     let ctx = egui::Context::default();
     // The reader reports light; no `Event::SystemTheme` reaches egui (X11, and Wayland without the settings portal).
     craft::ui::testing::style::report_os_theme(&ctx, false);
@@ -278,15 +295,15 @@ fn auto_uses_native_system_theme_when_egui_does_not_report_one() {
 fn next_appearance_mode_cycles_modes_without_losing_theme_choices() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
-    app.run("prefs.set", json!({"values": {"interface.darkTheme": "studio", "interface.lightTheme": "classic"}})).unwrap();
-    for (mode, visible) in
-        [(AppearanceMode::Auto, AppTheme::studio()), (AppearanceMode::Light, AppTheme::classic()), (AppearanceMode::Dark, AppTheme::studio())]
-    {
+    app.framework.choose(
+        SelectionChange::theme_dark(ThemeId::parse("craft.studio").unwrap()).then(SelectionChange::theme_light(ThemeId::parse("craft.classic").unwrap())),
+    );
+    for (mode, visible) in [(ModeChoice::System, AppTheme::studio()), (ModeChoice::Light, AppTheme::classic()), (ModeChoice::Dark, AppTheme::studio())] {
         cycle_appearance(&mut app, &ctx);
-        assert_eq!(app.session.prefs().interface.appearance_mode, mode);
+        assert_eq!(app.framework.selection().mode, mode);
         assert_eq!(app.ui.theme, visible);
-        assert_eq!(app.session.prefs().interface.dark_theme, "craft.studio");
-        assert_eq!(app.session.prefs().interface.light_theme, "craft.classic");
+        assert_eq!(app.framework.selection().theme.dark.as_str(), "craft.studio");
+        assert_eq!(app.framework.selection().theme.light.as_str(), "craft.classic");
     }
 }
 
@@ -302,14 +319,14 @@ fn darken_and_lighten_interface_step_through_photoshops_brightnesses_and_stop_at
         assert_eq!(app.ui.theme, expected);
     }
     // Saved like a choice in Preferences › Interface: the light slot and the Light appearance.
-    let i = &app.session.prefs().interface;
-    assert_eq!((i.appearance_mode, i.light_theme.as_str()), (AppearanceMode::Light, "craft.pro"));
+    let chosen = app.framework.selection();
+    assert_eq!((chosen.mode, chosen.theme.light.as_str()), (ModeChoice::Light, "craft.pro"));
     for expected in [AppTheme::pro_light_gray(), AppTheme::pro_medium(), AppTheme::pro(), AppTheme::pro()] {
         press(&mut app, "view.darkenInterface");
         assert_eq!(app.ui.theme, expected);
     }
-    let i = &app.session.prefs().interface;
-    assert_eq!((i.appearance_mode, i.dark_theme.as_str()), (AppearanceMode::Dark, "craft.pro"));
+    let chosen = app.framework.selection();
+    assert_eq!((chosen.mode, chosen.theme.dark.as_str()), (ModeChoice::Dark, "craft.pro"));
     // Another theme steps from the nearest brightness.
     for (theme, id, expected) in [
         ("studio", "view.darkenInterface", AppTheme::pro()),
@@ -317,7 +334,7 @@ fn darken_and_lighten_interface_step_through_photoshops_brightnesses_and_stop_at
         ("classic", "view.darkenInterface", AppTheme::pro_medium()),
         ("classic", "view.lightenInterface", AppTheme::pro_light()),
     ] {
-        app.run("prefs.set", json!({"path": "interface.theme", "value": theme})).unwrap();
+        pick_named(&mut app, &ctx, theme);
         sync_appearance(&mut app, &ctx);
         press(&mut app, id);
         assert_eq!(app.ui.theme, expected, "{theme} {id}");
@@ -353,13 +370,16 @@ fn auto_appearance_follows_live_changes_without_saving_resolved_palettes() {
         let (mut app, store) = app_with_store();
         let ctx = egui::Context::default();
         PhotocraftApp::setup_context(&ctx, Default::default());
-        app.run("prefs.set", json!({"values": {"interface.appearanceMode": "auto", "interface.darkTheme": dark.id(), "interface.lightTheme": light.id()}}))
-            .unwrap();
+        app.framework.choose(
+            SelectionChange::mode(ModeChoice::System)
+                .then(SelectionChange::theme_dark(dark.id().clone()))
+                .then(SelectionChange::theme_light(light.id().clone())),
+        );
         appearance_frame(&mut app, &ctx, Some(egui::Theme::Light));
         let revision = app.session.prefs.rev();
         let interface = app.session.prefs().interface.clone();
         let saved = saved_text(&store).unwrap();
-        assert_eq!(stored(&store)["interface"]["appearanceMode"], "auto");
+        assert_eq!(app.framework.selection().mode, ModeChoice::System);
         let gpu_style = canvas_style(&app);
         for (appearance, expected) in
             [(Some(egui::Theme::Light), light.clone()), (Some(egui::Theme::Dark), dark.clone()), (Some(egui::Theme::Light), light.clone())]
@@ -372,17 +392,6 @@ fn auto_appearance_follows_live_changes_without_saving_resolved_palettes() {
             assert_eq!(saved_text(&store), Some(saved.clone()));
             assert_eq!(canvas_style(&app), gpu_style);
             assert_eq!(pasteboard_color(&app), None);
-        }
-        // A fresh launch resolves its saved Auto choice against the new OS input.
-        for (appearance, expected) in [(Some(egui::Theme::Light), light.clone()), (Some(egui::Theme::Dark), dark.clone()), (None, dark.clone())] {
-            let mut restarted = app_on(&store);
-            let fresh = egui::Context::default();
-            PhotocraftApp::setup_context(&fresh, Default::default());
-            appearance_frame(&mut restarted, &fresh, appearance);
-            assert_palette(&fresh, &expected);
-            assert_eq!(restarted.ui.theme, expected);
-            assert_eq!(restarted.session.prefs().interface, interface);
-            assert_eq!(saved_text(&store), Some(saved.clone()));
         }
         app.run("prefs.set", json!({"values": {"interface.canvasColor": "custom", "interface.canvasCustomColor": "#123456"}})).unwrap();
         for appearance in [Some(egui::Theme::Light), Some(egui::Theme::Dark)] {
@@ -399,12 +408,12 @@ fn manual_theme_tokens_and_global_styles_stay_fixed_across_os_changes() {
     let ctx = egui::Context::default();
     PhotocraftApp::setup_context(&ctx, Default::default());
     for kind in AppTheme::all() {
-        app.save_theme(&kind).unwrap();
+        app.save_theme(&kind);
         appearance_frame(&mut app, &ctx, Some(egui::Theme::Dark));
         let interface = app.session.prefs().interface.clone();
         let revision = app.session.prefs.rev();
         let saved = saved_text(&store).unwrap();
-        assert_eq!(interface.appearance_mode, if kind.tokens().dark() { AppearanceMode::Dark } else { AppearanceMode::Light });
+        assert_eq!(app.framework.selection().mode, if kind.tokens().dark() { ModeChoice::Dark } else { ModeChoice::Light });
         for appearance in [Some(egui::Theme::Dark), Some(egui::Theme::Light), Some(egui::Theme::Dark), None] {
             appearance_frame(&mut app, &ctx, appearance);
             assert_palette(&ctx, &kind);
@@ -422,7 +431,10 @@ fn system_theme_menu_choice_stays_checked_as_the_appearance_changes() {
     let (mut app, store) = app_with_store();
     let ctx = egui::Context::default();
     PhotocraftApp::setup_context(&ctx, Default::default());
-    app.run("prefs.set", json!({"values": {"interface.darkTheme": "solarizedDark", "interface.lightTheme": "adwaita"}})).unwrap();
+    app.framework.choose(
+        SelectionChange::theme_dark(ThemeId::parse("craft.solarized-dark").unwrap())
+            .then(SelectionChange::theme_light(ThemeId::parse("craft.adwaita").unwrap())),
+    );
     appearance_frame(&mut app, &ctx, Some(egui::Theme::Light));
     pick_theme(&mut app, &ctx, &ThemeChoice::System);
     appearance_frame(&mut app, &ctx, Some(egui::Theme::Light));
@@ -436,7 +448,7 @@ fn system_theme_menu_choice_stays_checked_as_the_appearance_changes() {
         for item in rows.iter().filter(|item| item.command != ThemeChoice::System.command() && item.command != ThemeChoice::NextMode.command()) {
             assert_eq!(item.kind, ItemKind::Radio(false), "{}", item.label);
         }
-        assert_eq!(app.session.prefs().interface.appearance_mode, AppearanceMode::Auto);
+        assert_eq!(app.framework.selection().mode, ModeChoice::System);
         assert_eq!(app.session.prefs().interface, interface);
         assert_eq!(app.session.prefs.rev(), revision);
         assert_eq!(saved_text(&store), Some(saved.clone()));
@@ -449,40 +461,29 @@ fn system_theme_menu_choice_stays_checked_as_the_appearance_changes() {
         let rows = theme_rows(&app);
         assert_eq!(theme_row(&rows, &solarized).kind, ItemKind::Radio(true));
         assert_eq!(theme_row(&rows, &ThemeChoice::System).kind, ItemKind::Radio(false));
-        assert_eq!(stored(&store)["interface"]["appearanceMode"], "dark");
-        assert_eq!(app.session.prefs().interface.light_theme, "craft.adwaita");
+        assert_eq!(app.framework.selection().mode, ModeChoice::Dark);
+        assert_eq!(app.framework.selection().theme.light.as_str(), "craft.adwaita");
     }
 }
 
 #[test]
-fn preferences_interface_offers_and_applies_sync_with_system() {
-    let (mut app, store) = app_with_store();
-    app.run(
-        "prefs.set",
-        json!({"values": {"interface.language": "en", "interface.appearanceMode": "dark", "interface.darkTheme": "solarizedDark", "interface.lightTheme": "adwaita"}}),
-    )
-    .unwrap();
-    let interface = app.session.prefs().interface.clone();
-    open_prefs(&mut app, "interface");
-    edit(&mut app, "interface.appearanceMode", PrefValue::Text("auto".into()));
-    assert_eq!(app.session.prefs().interface.appearance_mode, AppearanceMode::Dark, "nothing is applied before Apply");
-    apply_window(&mut app).unwrap();
-    assert_eq!(app.session.prefs().interface.appearance_mode, AppearanceMode::Auto);
-    assert_eq!(app.session.prefs().interface.dark_theme, interface.dark_theme);
-    assert_eq!(app.session.prefs().interface.light_theme, interface.light_theme);
-    let ctx = egui::Context::default();
-    PhotocraftApp::setup_context(&ctx, Default::default());
-    appearance_frame(&mut app, &ctx, Some(egui::Theme::Light));
-    assert_palette(&ctx, &AppTheme::adwaita());
-    assert_eq!(stored(&store)["interface"]["appearanceMode"], "auto");
-    let mut restarted = app_on(&store);
-    let fresh = egui::Context::default();
-    PhotocraftApp::setup_context(&fresh, Default::default());
-    appearance_frame(&mut restarted, &fresh, Some(egui::Theme::Dark));
-    assert_palette(&fresh, &AppTheme::solarized_dark());
-    assert_eq!(restarted.session.prefs().interface.appearance_mode, AppearanceMode::Auto);
-    assert_eq!(restarted.session.prefs().interface.dark_theme, interface.dark_theme);
-    assert_eq!(restarted.session.prefs().interface.light_theme, interface.light_theme);
+fn preferences_appearance_page_applies_a_theme_to_the_app_entry_only_on_apply() {
+    use egui_kittest::kittest::Queryable;
+    let (_, files) = app_with_store();
+    let mut h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |app| {
+        app.run("prefs.set", json!({"values": {"interface.language": "en"}})).unwrap();
+        app.framework.choose(SelectionChange::theme_light(ThemeId::parse("craft.adwaita").unwrap()));
+    });
+    let suite_before = h.state().framework.suite().accepted().suite.clone();
+    // The first "Classic" chip is the light theme's.
+    h.get_all_by_label("Classic").next().expect("the Classic chip").click();
+    h.run_steps(4);
+    assert_eq!(h.state().framework.selection().theme.light.as_str(), "craft.adwaita", "nothing is applied before Apply");
+    apply_window(h.state_mut()).unwrap();
+    h.run_steps(4);
+    let app = h.state_mut();
+    assert_eq!(app.framework.selection().theme.light.as_str(), "craft.classic");
+    assert_eq!(app.framework.suite().accepted().suite, suite_before, "the suite's choice is unchanged");
 }
 
 #[test]
@@ -506,10 +507,10 @@ fn theme_star_saves_favorite_and_menu_groups_it() {
     assert_eq!(listed.len(), 2, "the settings row and the one favourite: {listed:?}");
 }
 
-/// #17096: Comfortable picked in the Appearance page's Size row stays picked, is saved and goes to the suite; before,
+/// #17096: Comfortable picked in the Appearance page's Size row stays picked and is written to PhotoCraft's own choice; before,
 /// the page dropped the pick and showed Compact again on the next frame.
 #[test]
-fn appearance_size_row_keeps_comfortable_and_shares_it_with_the_suite() {
+fn appearance_size_row_keeps_comfortable_in_the_app_entry() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
     let (_, files) = app_with_store();
@@ -526,10 +527,10 @@ fn appearance_size_row_keeps_comfortable_and_shares_it_with_the_suite() {
     apply_window(h.state_mut()).unwrap();
     h.run_steps(4);
     let app = h.state_mut();
-    assert_eq!(app.session.prefs().interface.density, prefs::UiDensity::Comfortable);
-    assert_eq!(stored(&files)["interface"]["density"], "comfortable");
-    app.framework.sync_theme(&mut app.session);
-    assert_eq!(app.framework.suite().shown().size, Some(craft::theme::Size::Comfortable), "the suite has it");
+    app.framework.sync_theme();
+    assert_eq!(app.framework.suite().shown(&app_scope()).size, Some(craft::theme::Size::Comfortable), "PhotoCraft's own choice has it");
+    assert_eq!(app.framework.selection().size, craft::theme::Size::Comfortable);
+    assert_eq!(app.framework.suite().accepted().suite.size, None, "the suite's choice is unchanged");
 }
 
 // --- the settings store -------------------------------------------------------------------------------------------
@@ -670,42 +671,52 @@ fn failed_preference_saves_are_retried() {
     let ctx = egui::Context::default();
     tick(&mut app, &ctx);
     files.fail_writes(true);
-    app.run("prefs.set", json!({"values": {"interface.darkTheme": "craft.studio"}})).unwrap();
+    app.run("prefs.set", json!({"values": {"performance.historyStates": 33}})).unwrap();
     // The trial passes the store's backoff as an `Instant` instead of sleeping.
     let start = Instant::now();
     super::save::tick(&mut app, &ctx, start);
     assert!(crate::notices::shown_titled(&app, SAVE_NOTICE), "a failed write is reported");
-    assert!(saved_text(&files).is_none_or(|text| !text.contains("craft.studio")));
+    assert!(saved_text(&files).is_none_or(|text| !text.contains("33")));
     // A second failure keeps the one notice.
     super::save::tick(&mut app, &ctx, start + retry_delay(1));
     assert!(crate::notices::shown_titled(&app, SAVE_NOTICE));
     // Storage works again: the pending change is written once the backoff has passed, with no new edit.
     files.fail_writes(false);
     super::save::tick(&mut app, &ctx, start + retry_delay(1) + retry_delay(2));
-    assert_eq!(stored(&files)["interface"]["darkTheme"], "craft.studio");
+    assert_eq!(stored(&files)["performance"]["historyStates"], 33);
     assert!(!crate::notices::shown_titled(&app, SAVE_NOTICE), "the notice goes once preferences are saved");
 }
 
 #[test]
-fn preferences_persist_through_services_and_theme_follows() {
+fn preferences_persist_through_services_and_theme_follows_the_app_entry() {
     let (mut app, store) = app_with_store();
     let ctx = egui::Context::default();
     tick(&mut app, &ctx);
-    app.run("prefs.set", json!({"values": {"interface.lightTheme": "craft.studio", "interface.appearanceMode": "light", "performance.historyStates": 12}}))
-        .unwrap();
+    app.run("prefs.set", json!({"values": {"performance.historyStates": 12}})).unwrap();
+    app.framework.choose(SelectionChange::theme_light(ThemeId::parse("craft.studio").unwrap()).then(SelectionChange::mode(ModeChoice::Light)));
     tick(&mut app, &ctx);
     assert_eq!(app.ui.theme, AppTheme::studio_light());
     assert_eq!(stored(&store)["performance"]["historyStates"], 12);
-    // A new app instance loads them.
+    // The appearance choice belongs to the suite: the preferences file holds none of it.
+    for key in ["appearanceMode", "darkTheme", "lightTheme", "density"] {
+        assert!(stored(&store)["interface"].get(key).is_none(), "{key}");
+    }
+    // A new app instance loads the preferences.
     let mut app2 = app_on(&store);
     tick(&mut app2, &ctx);
     assert_eq!(app2.session.prefs().performance.history_states, 12);
-    assert_eq!(app2.ui.theme, AppTheme::studio_light());
-    // Picking a theme from the Window menu becomes the preference.
+    // Picking a theme from the Window menu becomes PhotoCraft's own choice, and the suite's stays as it was.
+    let suite_before = app2.framework.suite().accepted().suite.clone();
     pick_theme(&mut app2, &ctx, &ThemeChoice::theme(AppTheme::classic().id().clone(), false));
     tick(&mut app2, &ctx);
-    assert_eq!(app2.session.prefs().interface.light_theme, "craft.classic");
-    assert_eq!(stored(&store)["interface"]["lightTheme"], "craft.classic");
+    assert_eq!(app2.framework.selection().theme.light.as_str(), "craft.classic");
+    assert_eq!(app2.framework.suite().shown(&app_scope()).theme_light.as_ref().map(ThemeId::as_str), Some("craft.classic"));
+    assert_eq!(app2.framework.suite().accepted().suite, suite_before, "the suite's choice is unchanged");
+}
+
+/// The suite scope of PhotoCraft's own choice.
+fn app_scope() -> craft::theme_store::Scope {
+    craft::theme_store::Scope::App(craft::theme::AppId::parse("photocraft").unwrap())
 }
 
 // --- scale and fonts -----------------------------------------------------------------------------------------------
@@ -801,7 +812,8 @@ fn ui_font_size_commands_follow_themes_and_dpi_and_reset_live() {
     for (theme, scale, expected) in
         [("pro", "100", 1.0), ("studio", "auto", 1.5), ("studioLight", "200", 2.0), ("proMedium", "100", 1.0), ("classic", "auto", 1.5)]
     {
-        app.run("prefs.set", json!({"values": {"interface.uiFontSize": "large", "interface.theme": theme, "interface.uiScale": scale}})).unwrap();
+        app.run("prefs.set", json!({"values": {"interface.uiFontSize": "large", "interface.uiScale": scale}})).unwrap();
+        pick_named(&mut app, &ctx, theme);
         for _ in 0..3 {
             ctx.run_ui(input.clone(), |ui| tick(&mut app, ui.ctx())).textures_delta.clear();
         }

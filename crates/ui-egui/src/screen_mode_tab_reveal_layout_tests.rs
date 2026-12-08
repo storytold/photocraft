@@ -25,7 +25,7 @@ fn app_window() -> AppHarness {
     let mut h = Harness::builder().with_size(WINDOW).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default());
-        app.save_theme(&theme).unwrap();
+        app.save_theme(&theme);
         app
     });
     h.run_steps(6);

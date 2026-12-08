@@ -163,7 +163,7 @@ fn the_bar_is_on_screen_with_the_move_and_brush_tools() {
         let theme = crate::theme::AppTheme::pro();
         PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.save_theme(&theme).unwrap();
+        app.save_theme(&theme);
         s = Some(build(&mut app));
         app
     });

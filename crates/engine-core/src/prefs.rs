@@ -58,11 +58,6 @@ choice!(TypeUnit { Points = "points", Pixels = "pixels", Millimeters = "mm" } de
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
 choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
-choice!(AppearanceMode { Auto = "auto", Dark = "dark", Light = "light" } default Dark);
-choice!(
-    /// The interface density the Craft suite shares (Preferences › Interface › Size).
-    UiDensity { Compact = "compact", Comfortable = "comfortable" } default Compact
-);
 choice!(CanvasColor { Default = "default", Black = "black", DarkGray = "darkGray", MediumGray = "mediumGray", LightGray = "lightGray", Custom = "custom" } default Default);
 choice!(CanvasBorder { DropShadow = "dropShadow", Line = "line", None = "none" } default DropShadow);
 choice!(UiScale { Auto = "auto", P75 = "75", P80 = "80", P85 = "85", P90 = "90", P95 = "95", P100 = "100", P105 = "105", P110 = "110", P115 = "115", P120 = "120", P125 = "125", P150 = "150", P175 = "175", P200 = "200", P250 = "250", P300 = "300" } default Auto);
@@ -348,18 +343,10 @@ impl Default for General {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Interface {
-    pub appearance_mode: AppearanceMode,
-    /// The theme id of the dark slot (`craft.artcraft`, a library theme's id, ...); a name saved before theme ids reads as its id.
-    #[serde(deserialize_with = "theme_ids::theme")]
-    pub dark_theme: String,
-    /// The theme id of the light slot.
-    #[serde(deserialize_with = "theme_ids::theme")]
-    pub light_theme: String,
     /// Theme ids starred in Preferences › Interface; #13581 decides where they show.
     #[serde(deserialize_with = "theme_ids::themes")]
     pub favorite_themes: Vec<String>,
     /// Compact or Comfortable controls, shared with the other Craft apps like the mode and themes (#17096).
-    pub density: UiDensity,
     /// Pasteboard colour in standard screen mode (`canvasCustomColor` when "custom").
     pub canvas_color: CanvasColor,
     pub canvas_custom_color: String,
@@ -404,50 +391,10 @@ pub struct Interface {
     pub notification_duration_seconds: u32,
 }
 
-impl Interface {
-    /// The theme id of the slot the appearance mode shows; `Auto` answers the dark slot, since the
-    /// system's mode is the shell's to read.
-    pub fn shown_theme(&self) -> &str {
-        match self.appearance_mode {
-            AppearanceMode::Light => &self.light_theme,
-            AppearanceMode::Dark | AppearanceMode::Auto => &self.dark_theme,
-        }
-    }
-
-    /// The single-theme preference (`interface.theme`): a theme name or id puts its theme in the
-    /// slot of its mode. A name that says a mode also becomes the appearance mode; an id (what
-    /// `prefs.get` returns) goes in the slot the appearance mode shows and leaves the mode alone.
-    fn set_legacy_theme(&mut self, value: &Value) -> std::result::Result<(), String> {
-        let (id, dark) = value.as_str().and_then(theme_ids::parse).ok_or_else(|| format!("unknown theme `{value}`"))?;
-        let id = id.to_string();
-        let dark = dark.unwrap_or(self.appearance_mode != AppearanceMode::Light);
-        if dark {
-            self.dark_theme = id;
-        } else {
-            self.light_theme = id;
-        }
-        if value.as_str().is_some_and(|name| theme_ids::alias(name).is_some()) {
-            self.appearance_mode = if dark { AppearanceMode::Dark } else { AppearanceMode::Light };
-        }
-        Ok(())
-    }
-
-    /// Whether `interface.theme` inside a section or root object asks for a change. Clients write
-    /// back the section `prefs.get` returned, theme included; applying that unchanged theme after
-    /// the slots would undo a slot edit made in the same object.
-    fn section_theme_changes(&self, value: &Value) -> bool {
-        value.as_str() != Some(self.shown_theme())
-    }
-}
-
 impl Default for Interface {
     fn default() -> Self {
         Self {
-            appearance_mode: AppearanceMode::Dark,
-            dark_theme: "craft.artcraft".into(),
-            light_theme: "craft.pro".into(),
             favorite_themes: Vec::new(),
-            density: UiDensity::Compact,
             canvas_color: CanvasColor::Default,
             canvas_custom_color: "#282828".into(),
             show_canvas_dots: true,
@@ -1969,20 +1916,10 @@ impl Preferences {
             }
             _ => value,
         };
-        if path == "interface.theme" {
-            return self.interface.set_legacy_theme(&value);
-        }
-        // The pre-id single-theme preference inside the section object, applied after the rest of it.
-        let mut value = value;
-        let legacy_theme = if path == "interface" { value.as_object_mut().and_then(|interface| interface.remove("theme")) } else { None }
-            .filter(|theme| self.interface.section_theme_changes(theme));
         check_value(path, &value)?;
         let mut root = self.to_json();
         set_path(&mut root, path, value)?;
-        let mut next: Preferences = serde_json::from_value(root).map_err(|e| format!("invalid value for `{path}`: {e}"))?;
-        if let Some(theme) = legacy_theme {
-            next.interface.set_legacy_theme(&theme)?;
-        }
+        let next: Preferences = serde_json::from_value(root).map_err(|e| format!("invalid value for `{path}`: {e}"))?;
         if !defer_gridline_range
             && (matches!(path, validate::GRIDLINE_EVERY | "guidesGridAndSlices")
                 || self.guides_grid_and_slices.grid_unit != next.guides_grid_and_slices.grid_unit)

@@ -169,24 +169,6 @@ fn home_recent_files_preference_defaults_on_persists_and_resets() {
     assert!(s.prefs().interface.show_home_recent_files);
 }
 
-#[test]
-fn appearance_defaults_and_legacy_theme_migrate() {
-    let p = Preferences::default();
-    // New users keep Photoshop's default; following the system is opt-in.
-    assert_eq!(p.interface.appearance_mode, AppearanceMode::Dark);
-    assert_eq!(p.interface.dark_theme, "craft.artcraft");
-    assert_eq!(p.interface.light_theme, "craft.pro");
-    for (theme, mode, dark, light) in
-        [("pro", AppearanceMode::Dark, "craft.pro", "craft.pro"), ("classic", AppearanceMode::Light, "craft.artcraft", "craft.classic")]
-    {
-        let mut s = crate::session();
-        s.load_prefs_json(&json!({"interface": {"theme": theme}}).to_string()).unwrap();
-        assert_eq!(s.prefs().interface.appearance_mode, mode);
-        assert_eq!(s.prefs().interface.dark_theme, dark);
-        assert_eq!(s.prefs().interface.light_theme, light);
-    }
-}
-
 /// The Serbian interface language was saved as `sr` before the catalogs moved to craft-i18n,
 /// where it is `sr-latn`: a saved `sr` (any case) loads as `sr-latn` and is saved as `sr-latn`.
 /// Other codes, and `auto`, load as saved.
@@ -206,68 +188,21 @@ fn a_saved_serbian_language_migrates_to_sr_latn() {
     }
 }
 
+/// Names PhotoCraft saved before theme ids, in any spelling, read as ids in the favorites. The appearance keys the
+/// preferences once held (mode, theme slots, density, the single theme) belong to the suite now: a saved file that
+/// still has them loads and is saved without them.
 #[test]
-fn legacy_theme_migration_preserves_saved_theme_slots() {
-    for (legacy, slot, saved, id) in
-        [("proMedium", "darkTheme", "solarizedDark", "craft.solarized-dark"), ("studioLight", "lightTheme", "adwaita", "craft.adwaita")]
-    {
-        let mut interface = json!({"theme": legacy});
-        interface[slot] = json!(saved);
-        let mut session = crate::session();
-        session.load_prefs_json(&json!({"interface": interface}).to_string()).unwrap();
-        assert_eq!(session.prefs_value()["interface"][slot], id, "explicit {slot} survives migration");
-    }
-}
-
-#[test]
-fn appearance_choices_validate_and_legacy_theme_still_selects() {
-    let mut s = crate::session();
-    s.execute("prefs.set", json!({"values": {"interface.appearanceMode": "auto", "interface.darkTheme": "studio", "interface.lightTheme": "classic"}}))
-        .unwrap();
-    assert_eq!(s.prefs().interface.appearance_mode, AppearanceMode::Auto);
-    assert_eq!(s.prefs().interface.dark_theme, "craft.studio");
-    assert_eq!(s.prefs().interface.light_theme, "craft.classic");
-    let mut restarted = crate::session();
-    restarted.load_prefs_json(&s.prefs_to_json()).unwrap();
-    assert_eq!(restarted.prefs().interface, s.prefs().interface);
-    assert!(s.execute("prefs.set", json!({"path": "interface.darkTheme", "value": ""})).is_err());
-    s.execute("prefs.set", json!({"path": "interface.theme", "value": "pro"})).unwrap();
-    assert_eq!(s.prefs().interface.appearance_mode, AppearanceMode::Dark);
-    assert_eq!(s.prefs().interface.dark_theme, "craft.pro");
-    assert_eq!(s.prefs().interface.light_theme, "craft.classic");
-    s.execute("prefs.set", json!({"path": "interface", "value": {"theme": "studioLight"}})).unwrap();
-    assert_eq!(s.prefs().interface.appearance_mode, AppearanceMode::Light);
-    assert_eq!(s.prefs().interface.light_theme, "craft.studio");
-    assert_eq!(s.prefs().interface.dark_theme, "craft.pro");
-    // #2661: the light Pro brightness levels are light themes.
-    for (theme, light) in [("proLightGray", "craft.pro-light-gray"), ("proLight", "craft.pro")] {
-        s.execute("prefs.set", json!({"path": "interface.theme", "value": theme})).unwrap();
-        assert_eq!(s.prefs().interface.appearance_mode, AppearanceMode::Light);
-        assert_eq!(s.prefs().interface.light_theme, light);
-        s.execute("prefs.set", json!({"path": "interface.lightTheme", "value": theme})).unwrap();
-        let mut migrated = crate::session();
-        migrated.load_prefs_json(&json!({"interface": {"theme": theme}}).to_string()).unwrap();
-        assert_eq!(migrated.prefs().interface.appearance_mode, AppearanceMode::Light);
-        assert_eq!(migrated.prefs().interface.light_theme, light);
-    }
-}
-
-/// Names PhotoCraft saved before theme ids, in any spelling `ui.set` took, read as ids: in the
-/// slots and the favorites. Old clients still read the single theme: the id the appearance mode
-/// shows.
-#[test]
-fn pre_id_theme_names_read_as_ids_where_they_were_saved() {
+fn pre_id_favorite_names_read_as_ids_and_the_suite_owned_keys_are_dropped() {
     let mut s = crate::session();
     let saved = json!({
-        "interface": {"appearanceMode": "dark", "darkTheme": "Pro (Medium Gray)", "lightTheme": "gnome", "favoriteThemes": ["breezeDark"]},
+        "interface": {"appearanceMode": "dark", "darkTheme": "Pro (Medium Gray)", "lightTheme": "gnome", "density": "comfortable", "theme": "pro", "favoriteThemes": ["breezeDark"]},
     });
     s.load_prefs_json(&saved.to_string()).unwrap();
-    let p = s.prefs();
-    assert_eq!((p.interface.dark_theme.as_str(), p.interface.light_theme.as_str()), ("craft.artcraft", "craft.adwaita"));
-    assert_eq!(p.interface.favorite_themes, ["craft.breeze"]);
-    assert_eq!(s.execute("prefs.get", json!({"path": "interface.theme"})).unwrap(), json!("craft.artcraft"));
-    s.execute("prefs.set", json!({"path": "interface.appearanceMode", "value": "light"})).unwrap();
-    assert_eq!(s.execute("prefs.get", json!({"path": "interface.theme"})).unwrap(), json!("craft.adwaita"));
+    assert_eq!(s.prefs().interface.favorite_themes, ["craft.breeze"]);
+    let resaved: Value = serde_json::from_str(&s.prefs_to_json()).unwrap();
+    for key in ["appearanceMode", "darkTheme", "lightTheme", "density", "theme"] {
+        assert!(resaved["interface"].get(key).is_none(), "{key} is no preference");
+    }
 }
 
 /// The four Window › Workspace commands that moved to the workspace set keep a binding saved
@@ -291,24 +226,11 @@ fn old_workspace_command_ids_read_as_the_workspace_set_ids() {
 }
 
 #[test]
-fn writing_back_the_got_interface_keeps_a_slot_edit() {
-    for root in [false, true] {
-        let mut s = crate::session();
-        let mut interface = s.execute("prefs.get", json!({"path": "interface"})).unwrap();
-        interface["darkTheme"] = json!("craft.breeze");
-        let set = if root { json!({"path": "", "value": {"interface": interface}}) } else { json!({"path": "interface", "value": interface}) };
-        s.execute("prefs.set", set).unwrap();
-        assert_eq!(s.prefs().interface.dark_theme, "craft.breeze", "root object: {root}");
-    }
-}
-
-#[test]
 fn favorite_themes_persist_and_reject_invalid_lists() {
     let mut s = crate::session();
     assert!(s.prefs().interface.favorite_themes.is_empty());
     s.execute("prefs.set", json!({"path": "interface.favoriteThemes", "value": ["classic", "studio"]})).unwrap();
     assert_eq!(s.prefs().interface.favorite_themes, vec!["craft.classic", "craft.studio"]);
-    s.execute("prefs.set", json!({"path": "interface.theme", "value": "pro"})).unwrap();
     let mut restored = crate::session();
     restored.load_prefs_json(&s.prefs_to_json()).unwrap();
     assert_eq!(restored.prefs().interface.favorite_themes, vec!["craft.classic", "craft.studio"]);
@@ -360,8 +282,7 @@ fn reset_one_keyed_override() {
         "prefs.set",
         json!({"values": {
             "shortcuts.edit.undo": "Ctrl+Alt+Z", "shortcuts.edit.redo": "Ctrl+Alt+Y",
-            "menus.colors.edit.fill": "red", "menus.colors.filter.blur.gaussianBlur": "blue",
-            "interface.theme": "studioLight"
+            "menus.colors.edit.fill": "red", "menus.colors.filter.blur.gaussianBlur": "blue"
         }}),
     )
     .unwrap();
@@ -378,7 +299,6 @@ fn reset_one_keyed_override() {
     }
     assert_eq!(s.execute("prefs.get", json!({"path": "shortcuts"})).unwrap(), json!({"edit.redo": "Ctrl+Alt+Y"}));
     assert_eq!(s.execute("prefs.get", json!({"path": "menus.colors"})).unwrap(), json!({"edit.fill": "red"}));
-    assert_eq!(s.execute("prefs.get", json!({"path": "interface.lightTheme"})).unwrap(), json!("craft.studio"));
     assert_eq!(s.prefs().shortcut("edit.undo", undo), undo);
 }
 
@@ -466,8 +386,7 @@ fn whole_section_set_merges_keys() {
 #[test]
 fn json_round_trip_tolerates_unknown_and_missing_keys() {
     let mut s = session();
-    s.execute("prefs.set", json!({"values": {"interface.theme": "studioLight", "fileHandling.autosaveMinutes": 5, "shortcuts.edit.fill": "Cmd+Shift+F"}}))
-        .unwrap();
+    s.execute("prefs.set", json!({"values": {"interface.language": "de", "fileHandling.autosaveMinutes": 5, "shortcuts.edit.fill": "Cmd+Shift+F"}})).unwrap();
     s.execute("edit.colorSettings", json!({"workingRgb": "display-p3", "policyRgb": "convert"})).unwrap();
     let text = s.prefs_to_json();
     let mut t = crate::session();

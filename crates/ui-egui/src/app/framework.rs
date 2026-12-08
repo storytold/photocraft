@@ -17,8 +17,8 @@ use craft::host::target::{Backend, ShellInfo};
 use craft::host::{AppInfo, Files, Host, SectionStore};
 use craft::i18n::Direction;
 use craft::keymap::Overrides;
-use craft::theme::{AppDefaults, AppSizes, ComponentSet, ModeChoice, Size, SuiteChoice, ThemeId, ThemePair, resolve_sized};
-use craft::theme_store::{SelectionChange, SuiteClient};
+use craft::theme::{AppDefaults, AppId, AppSizes, ComponentSet, ModeChoice, Selection, Size, SuiteChoice, ThemeId, ThemePair, resolve_sized};
+use craft::theme_store::{Scope, SelectionChange, SuiteClient, SuiteView};
 use craft::ui::contract::{MemoProps, Tracked};
 use craft::ui::dialog::DialogHost;
 use craft::ui::fonts::UiFonts;
@@ -38,7 +38,6 @@ use craft::window::system::NoWindows as Desktop;
 use craft::window::system::SystemWindows as Desktop;
 use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
-use photocraft_engine::prefs::{AppearanceMode, Preferences, UiDensity};
 use serde_json::Value;
 
 use super::PhotocraftApp;
@@ -156,12 +155,10 @@ pub struct Framework {
     pub(crate) delivered: Vec<Fired>,
     /// The suite's theme selection, shared with the other Craft apps.
     suite: SuiteClient,
-    /// The theme slots and mode as PhotoCraft's preferences and the suite last agreed on them.
-    synced: Option<ThemePrefs>,
-    /// The preferences' rev `synced` was taken at: with no suite move since, nothing to sync.
-    synced_rev: Option<u64>,
-    /// Whether the start's agreement ran: the suite's chosen fields over the preferences, once the
-    /// suite's selection is read.
+    /// What PhotoCraft shows of the suite's selection: its own choice over the suite's, with its defaults filling the
+    /// rest. Refreshed when the suite moves and when PhotoCraft chooses, so a frame reads it without a clone of the suite.
+    selection: Selection,
+    /// Whether `sync_theme` has run since the suite was opened.
     started: bool,
     /// How many times `theme_for` ran, for tests that count resolves.
     #[cfg(test)]
@@ -189,75 +186,14 @@ impl ThemeUnavailable {
     }
 }
 
-/// The preferences that choose the theme: the appearance mode, the theme id of each slot and the size.
-#[derive(Clone, Debug, PartialEq)]
-struct ThemePrefs {
-    mode: AppearanceMode,
-    dark: String,
-    light: String,
-    size: UiDensity,
+/// PhotoCraft's id in the suite: the key of its own choice in `selection.json`.
+fn app_id() -> AppId {
+    AppId::parse("photocraft").unwrap_or_else(|_| unreachable!("a lowercase word is an app id"))
 }
 
-impl ThemePrefs {
-    fn of(prefs: &Preferences) -> Self {
-        let i = &prefs.interface;
-        ThemePrefs { mode: i.appearance_mode, dark: i.dark_theme.clone(), light: i.light_theme.clone(), size: i.density }
-    }
-
-    /// What the suite shows: its chosen fields, else PhotoCraft's defaults.
-    fn of_suite(choice: &SuiteChoice) -> Self {
-        let defaults = defaults();
-        let shown = choice.with_defaults(&defaults);
-        ThemePrefs {
-            mode: app_mode(shown.mode),
-            dark: shown.theme.dark.as_str().to_owned(),
-            light: shown.theme.light.as_str().to_owned(),
-            size: app_density(shown.size),
-        }
-    }
-
-    /// The suite fields that differ between `self` and `before`.
-    fn change_from(&self, before: &ThemePrefs) -> SelectionChange {
-        let id = |value: &str| ThemeId::parse(value).ok();
-        SelectionChange {
-            theme_dark: (self.dark != before.dark).then(|| id(&self.dark)).flatten(),
-            theme_light: (self.light != before.light).then(|| id(&self.light)).flatten(),
-            mode: (self.mode != before.mode).then(|| mode_choice(self.mode)),
-            size: (self.size != before.size).then(|| suite_size(self.size)),
-            ..SelectionChange::default()
-        }
-    }
-}
-
-fn app_mode(mode: ModeChoice) -> AppearanceMode {
-    match mode {
-        ModeChoice::System => AppearanceMode::Auto,
-        ModeChoice::Dark => AppearanceMode::Dark,
-        ModeChoice::Light => AppearanceMode::Light,
-    }
-}
-
-fn mode_choice(mode: AppearanceMode) -> ModeChoice {
-    match mode {
-        AppearanceMode::Auto => ModeChoice::System,
-        AppearanceMode::Dark => ModeChoice::Dark,
-        AppearanceMode::Light => ModeChoice::Light,
-    }
-}
-
-fn app_density(size: Size) -> UiDensity {
-    match size {
-        Size::Comfortable => UiDensity::Comfortable,
-        _ => UiDensity::Compact,
-    }
-}
-
-/// The suite's size for PhotoCraft's density preference; the root resolves its tokens under it.
-fn suite_size(density: UiDensity) -> Size {
-    match density {
-        UiDensity::Compact => Size::Compact,
-        UiDensity::Comfortable => Size::Comfortable,
-    }
+/// The suite scope PhotoCraft's own choice lives in.
+fn scope() -> Scope {
+    Scope::App(app_id())
 }
 
 /// PhotoCraft's theme in the dark mode when nobody chose one: Pro (Medium Gray).
@@ -267,7 +203,7 @@ const DEFAULT_LIGHT: &str = "craft.pro";
 
 /// What PhotoCraft shows for each suite field nobody has chosen: Pro (Medium Gray) in the dark
 /// mode, Pro in the light, and the dark mode, with the Creative component set.
-fn defaults() -> AppDefaults {
+pub(crate) fn defaults() -> AppDefaults {
     let theme = |id: &str| ThemeId::parse(id).unwrap_or_else(|_| ThemeId::suite_default());
     AppDefaults {
         theme: ThemePair { light: theme(DEFAULT_LIGHT), dark: theme(DEFAULT_DARK) },
@@ -275,6 +211,18 @@ fn defaults() -> AppDefaults {
         size: Size::default(),
         set: ComponentSet::Creative,
         sizes: (**app_sizes()).clone(),
+    }
+}
+
+/// The change that makes PhotoCraft's own choice what it shows when nobody chose: Reset Section in Preferences.
+pub(crate) fn default_choice() -> SelectionChange {
+    let defaults = defaults();
+    SelectionChange {
+        theme_light: Some(defaults.theme.light),
+        theme_dark: Some(defaults.theme.dark),
+        mode: Some(defaults.mode),
+        size: Some(defaults.size),
+        ..SelectionChange::default()
     }
 }
 
@@ -367,8 +315,7 @@ impl Framework {
             refused: false,
             delivered: Vec::new(),
             suite: SuiteClient::memory(),
-            synced: None,
-            synced_rev: None,
+            selection: SuiteChoice::default().with_defaults(&defaults()),
             started: false,
             #[cfg(test)]
             theme_resolves: Default::default(),
@@ -414,7 +361,7 @@ impl Framework {
             .mode(if theme.is_dark() { ModeChoice::Dark } else { ModeChoice::Light })
             .scale(Scale::new(crate::prefs_ui::interface_zoom(session.prefs().interface.ui_scale, ctx)))
             .direction(if rtl { Direction::Rtl } else { Direction::Ltr })
-            .density(suite_size(session.prefs().interface.density));
+            .density(self.selection.size);
         // Read each frame, so a preference change shows at once.
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
         // Framework tooltips do not consult the egui style delay used by legacy controls.
@@ -446,78 +393,50 @@ impl Framework {
         let ctx = ctx.clone();
         let options = StoreOptions::new(concat!("photocraft ", env!("CARGO_PKG_VERSION")));
         self.suite = SuiteClient::new(SuiteWatch::open(&SuiteDir::resolve(false), options, move || ctx.request_repaint()));
-        self.synced = None;
-        self.synced_rev = None;
         self.started = false;
+        self.refresh_selection();
     }
 
-    /// Brings the preferences and the suite's selection together: a change made in the
-    /// preferences goes to the suite, a change another app made to the suite goes to the
-    /// preferences. At the start, once the suite's selection is read, the suite's chosen fields
-    /// win and the preferences' own choices fill the fields it has not chosen; until then the
-    /// preferences show. Runs only when the suite moved or the preferences changed. Returns
-    /// whether the theme on screen may need to change.
-    pub(crate) fn sync_theme(&mut self, session: &mut Session) -> bool {
+    /// Replaces the suite with `client`, for tests that read a prepared folder.
+    #[cfg(test)]
+    pub(crate) fn use_suite(&mut self, client: SuiteClient) {
+        self.suite = client;
+        self.started = false;
+        self.refresh_selection();
+    }
+
+    /// Takes the suite's news: a snapshot another app's write produced, or the answer to PhotoCraft's own. Returns
+    /// whether the theme on screen may need to change. The first call after the suite opens always says yes.
+    pub(crate) fn sync_theme(&mut self) -> bool {
         let moved = self.suite.sync();
-        if !moved && self.synced_rev == Some(session.prefs.rev()) {
-            return false;
+        let first = !std::mem::replace(&mut self.started, true);
+        if moved || first {
+            self.refresh_selection();
         }
-        let mine = ThemePrefs::of(session.prefs());
-        let suite = moved.then(|| ThemePrefs::of_suite(&self.suite.shown()));
-        let previous = self.synced.take();
-        let agreed = match &previous {
-            _ if !self.suite.selection_read() => mine.clone(),
-            _ if !self.started => {
-                self.started = true;
-                let chosen = self.suite.accepted().suite.clone();
-                let blank = ThemePrefs::of_suite(&SuiteChoice::default());
-                let mut start = mine.clone();
-                let mut change = SelectionChange::default();
-                match &chosen.theme_dark {
-                    Some(id) => start.dark = id.as_str().to_owned(),
-                    None if mine.dark != blank.dark => change.theme_dark = ThemeId::parse(&mine.dark).ok(),
-                    None => {}
-                }
-                match &chosen.theme_light {
-                    Some(id) => start.light = id.as_str().to_owned(),
-                    None if mine.light != blank.light => change.theme_light = ThemeId::parse(&mine.light).ok(),
-                    None => {}
-                }
-                match chosen.mode {
-                    Some(mode) => start.mode = app_mode(mode),
-                    None if mine.mode != blank.mode => change.mode = Some(mode_choice(mine.mode)),
-                    None => {}
-                }
-                match chosen.size {
-                    Some(size) => start.size = app_density(size),
-                    None if mine.size != blank.size => change.size = Some(suite_size(mine.size)),
-                    None => {}
-                }
-                self.suite.change(change);
-                start
-            }
-            Some(agreed) if mine != *agreed => {
-                self.suite.change(mine.change_from(agreed));
-                mine.clone()
-            }
-            Some(agreed) => match suite {
-                Some(suite) if suite != *agreed => suite,
-                _ => agreed.clone(),
-            },
-            None => mine.clone(),
-        };
-        if agreed != mine {
-            session.edit_prefs(|p| {
-                p.interface.appearance_mode = agreed.mode;
-                p.interface.dark_theme = agreed.dark.clone();
-                p.interface.light_theme = agreed.light.clone();
-                p.interface.density = agreed.size;
-            });
+        moved || first
+    }
+
+    fn refresh_selection(&mut self) {
+        self.selection = self.suite.shown(&scope()).with_defaults(&defaults());
+    }
+
+    /// What PhotoCraft shows of the suite's selection: the theme of each mode, the mode and the size.
+    pub(crate) fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    /// Writes `change` to PhotoCraft's own choice; the suite's and the other apps' stay as they are. It shows at once.
+    pub(crate) fn choose(&mut self, change: SelectionChange) {
+        if change.is_empty() {
+            return;
         }
-        let changed = moved || previous.as_ref() != Some(&agreed);
-        self.synced = Some(agreed);
-        self.synced_rev = Some(session.prefs.rev());
-        changed
+        self.suite.change(scope(), change);
+        self.refresh_selection();
+    }
+
+    /// The view of PhotoCraft's own choice for the Appearance page: every field shown, PhotoCraft's defaults included.
+    pub(crate) fn view(&self) -> SuiteView {
+        SuiteView { shown: self.selection.clone().into(), ..self.suite.view(&scope()) }
     }
 
     /// The theme `id` to show in the dark or light mode: PhotoCraft's palette for it, else its
@@ -565,14 +484,6 @@ impl Framework {
         } else {
             Err(ThemeUnavailable::Unknown)
         }
-    }
-
-    /// The name of theme `id` for a menu: PhotoCraft's own name for its palettes, else the suite's.
-    pub(crate) fn theme_name(&self, id: &ThemeId, dark: bool) -> String {
-        AppTheme::palette_label(id.as_str(), dark)
-            .map(str::to_owned)
-            .or_else(|| self.suite.theme(id).map(|def| def.name))
-            .unwrap_or_else(|| id.as_str().to_owned())
     }
 
     /// What the runtime's keymap was last built from: the generations of the overrides and of the catalog. They
@@ -771,7 +682,7 @@ impl PhotocraftApp {
             let overrides = crate::shortcut_dispatch::overrides(self, &self.framework.catalog_rows);
             self.framework.set_overrides(overrides_key, overrides);
         }
-        if self.framework.sync_theme(&mut self.session) {
+        if self.framework.sync_theme() {
             crate::prefs_ui::show_selected_theme(self, ctx);
         }
         let mut held = std::mem::take(&mut self.framework.held_states);

@@ -942,7 +942,8 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
 fn theme_command(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
     match ThemeChoice::from_command(&CommandRef::with_params(THEME_COMMAND, params.clone())) {
         Some(ThemeChoice::System) => {
-            app.run("prefs.set", json!({"path": "interface.appearanceMode", "value": "auto"}))?;
+            let change = ThemeChoice::System.change(app.framework.selection());
+            app.framework.choose(change);
             crate::prefs_ui::sync_appearance(app, ctx);
             Ok(Value::Null)
         }

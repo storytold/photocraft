@@ -97,7 +97,7 @@ fn a_theme_clicked_in_the_window_menu_shows_it() {
         let before = shown(&h);
         click_top(&mut h, "Window");
         hover_top(&mut h, "Appearance");
-        let name = h.state().framework.theme_name(theme.id(), false);
+        let name = h.state().framework.suite().theme(theme.id()).expect("a built-in theme").name;
         click_top(&mut h, &name);
         assert_classic(&h, &before, document);
     }

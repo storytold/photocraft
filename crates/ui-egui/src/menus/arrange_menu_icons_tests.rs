@@ -46,7 +46,7 @@ fn app(documents: usize) -> Harness<'static, Box<PhotocraftApp>> {
         let theme = AppTheme::pro();
         PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.save_theme(&theme).unwrap();
+        app.save_theme(&theme);
         for n in 0..documents {
             app.run("file.new", json!({"width": 200, "height": 100, "name": format!("W{n}")})).unwrap();
         }

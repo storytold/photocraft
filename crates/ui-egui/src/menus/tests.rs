@@ -23,20 +23,23 @@ fn current_choice(app: &PhotocraftApp) -> String {
 }
 
 #[test]
-fn sync_with_system_menu_keeps_saved_slots_and_its_checkmark() {
-    use photocraft_engine::prefs::AppearanceMode;
+fn sync_with_system_menu_keeps_the_chosen_slots_and_its_checkmark() {
+    use craft::theme::{ModeChoice, ThemeId};
+    use craft::theme_store::SelectionChange;
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let ctx = app.ctx().clone();
-    app.run("prefs.set", json!({"values": {"interface.darkTheme": "studio", "interface.lightTheme": "classic"}})).unwrap();
+    app.framework.choose(
+        SelectionChange::theme_dark(ThemeId::parse("craft.studio").unwrap()).then(SelectionChange::theme_light(ThemeId::parse("craft.classic").unwrap())),
+    );
     invoke(&mut app, &ctx, THEME_COMMAND, json!({"mode": "system"})).unwrap();
-    assert_eq!(app.session.prefs().interface.appearance_mode, AppearanceMode::Auto);
-    assert_eq!(app.session.prefs().interface.dark_theme, "craft.studio");
-    assert_eq!(app.session.prefs().interface.light_theme, "craft.classic");
+    assert_eq!(app.framework.selection().mode, ModeChoice::System);
+    assert_eq!(app.framework.selection().theme.dark.as_str(), "craft.studio");
+    assert_eq!(app.framework.selection().theme.light.as_str(), "craft.classic");
     assert!(current_choice(&app).starts_with("System"), "the system row is the checked radio");
 
-    let studio = ThemeChoice::theme(craft::theme::ThemeId::parse("craft.studio").unwrap(), true).command();
+    let studio = ThemeChoice::theme(ThemeId::parse("craft.studio").unwrap(), true).command();
     invoke(&mut app, &ctx, &studio.id, studio.params.clone()).unwrap();
-    assert_eq!(app.session.prefs().interface.appearance_mode, AppearanceMode::Dark);
+    assert_eq!(app.framework.selection().mode, ModeChoice::Dark);
     assert!(current_choice(&app).starts_with("Theme"), "picking a theme leaves Auto: {}", current_choice(&app));
 }
 

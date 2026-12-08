@@ -4,9 +4,8 @@
 //! written before Apply or OK.
 
 use craft::behavior::{IconId, NumberCodec, PaintedCursor};
+use craft::theme::ThemeId;
 use craft::theme::variant::Tone;
-use craft::theme::{ModeChoice, Size, ThemeId};
-use craft::theme_store::ui::AppearancePage;
 use craft::theme_store::{SelectionChange, SuiteView};
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
@@ -15,6 +14,7 @@ use craft::ui::display::{Picture, PictureSize, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::preferences::PathSetting;
+use craft::ui::patterns::preferences::appearance::AppearancePage;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::painted_image;
 use craft::ui::runtime::cursor::CursorBitmap;
@@ -41,11 +41,9 @@ const USE_GPU: &str = "performance.useGpu";
 const GPU_BACKEND: &str = "performance.gpuBackend";
 const GPU_ADAPTER: &str = "performance.gpuAdapter";
 const SCRATCH_DISKS: &str = "scratchDisks.disks";
-const APPEARANCE_MODE: &str = "interface.appearanceMode";
-const LIGHT_THEME: &str = "interface.lightTheme";
-const DARK_THEME: &str = "interface.darkTheme";
+/// The Appearance row: PhotoCraft's theme choice lives in the suite, outside the preferences, so the row has a key of its own.
+pub(super) const APPEARANCE: &str = "interface.appearance";
 const FAVORITE_THEMES: &str = "interface.favoriteThemes";
-const DENSITY: &str = "interface.density";
 const RAW_XMP_SIDECARS: &str = "rawDefaults.writeXmpSidecars";
 const RAW_IGNORE_XMP_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
@@ -61,11 +59,28 @@ pub(super) const AGENTS_PAGE: &str = "integrations";
 /// The scratch disk entry that names the system's temporary folder rather than a path.
 const SYSTEM_TEMP: &str = "(system temp)";
 
+/// The Appearance row's edits, shared by every pass's `PrefsCustom` and the dialog: the draft the row shows over
+/// PhotoCraft's choice, and what Apply moved out of it for the dialog to write to the suite.
+#[derive(Clone, Default)]
+pub(super) struct AppearanceDraft(Arc<Mutex<(SelectionChange, SelectionChange)>>);
+
+impl AppearanceDraft {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (SelectionChange, SelectionChange)> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Moves what Apply committed out, for the dialog to write.
+    pub(super) fn take_applied(&self) -> SelectionChange {
+        std::mem::take(&mut self.lock().1)
+    }
+}
+
 /// The custom rows of the Preferences window. They read a copy of what they need from the app, taken before each pass
 /// of the dialog host (`PrefsCustom::new`), because the dialog runs inside the host and has no app to read.
 #[derive(Clone)]
 pub(super) struct PrefsCustom {
     suite: SuiteView,
+    appearance: AppearanceDraft,
     picker_open: bool,
     // Shared only by clones for this Preferences pass; never a global pending picker request.
     pending_color: Arc<Mutex<Option<ColorRequest>>>,
@@ -88,11 +103,12 @@ impl PrefsCustom {
 
     /// The rows for the next pass. `picker_open` is the dialog host's answer: whether a Color Picker opened from the
     /// window is open.
-    pub(super) fn new(app: &PhotocraftApp, picker_open: bool) -> Self {
+    pub(super) fn new(app: &PhotocraftApp, picker_open: bool, appearance: AppearanceDraft) -> Self {
         let mut gpu_info = app.perf.gpu_info.lines();
         gpu_info.extend(gpu_memory_lines(app));
         PrefsCustom {
-            suite: app.framework.suite().view(),
+            suite: app.framework.view(),
+            appearance,
             picker_open,
             pending_color: Arc::default(),
             lang: crate::i18n::Lang::from_pref(&app.session.prefs().interface.language),
@@ -107,8 +123,30 @@ impl PrefsCustom {
     }
 }
 
-// Every custom row and page writes the draft only: none has state of its own to report changed.
+// Every custom row and page writes a draft only: none has state of its own to report changed. The Appearance row's
+// draft is PhotoCraft's choice in the suite.
 impl CustomSettings<PrefPages> for PrefsCustom {
+    fn differs(&self) -> bool {
+        !self.appearance.lock().0.is_empty()
+    }
+
+    fn apply(&mut self, _saved: &PrefPages) -> Result<(), String> {
+        let mut state = self.appearance.lock();
+        let draft = std::mem::take(&mut state.0);
+        state.1 = std::mem::take(&mut state.1).then(draft);
+        Ok(())
+    }
+
+    fn cancel(&mut self) {
+        self.appearance.lock().0 = SelectionChange::default();
+    }
+
+    fn reset_page(&mut self, page: &str) {
+        if page == "interface" {
+            self.appearance.lock().0 = crate::app::framework::default_choice();
+        }
+    }
+
     fn row(&mut self, ui: &mut egui::Ui, key: &str, draft: &mut SettingsDraft) -> bool {
         match key {
             RESET_WARNING_DIALOGS_ROW => {
@@ -126,7 +164,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
             "tools.tabletInput" => tablet_input_row(ui, draft),
-            APPEARANCE_MODE => self.appearance_row(ui, draft),
+            APPEARANCE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             RECENT_FONTS => recent_fonts_row(ui, draft),
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
@@ -560,51 +598,16 @@ impl PrefsCustom {
         }
     }
 
-    /// The Appearance page over the suite. Its selection goes into the draft's own keys, so OK and Apply commit it like
-    /// any row and Cancel drops it; `Framework::sync_theme` sends the saved keys to the suite.
+    /// The Appearance page over PhotoCraft's own choice in the suite. Its edits go into the dialog's appearance draft,
+    /// so OK and Apply write them to PhotoCraft's entry like any row and Cancel drops them; the favourites are a
+    /// preference and go into the settings draft.
     fn appearance_row(&self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-        let theme = |key: &str| draft.get::<String>(key).and_then(|s| ThemeId::parse(&s).ok());
-        let mode = match draft.get::<String>(APPEARANCE_MODE).as_deref() {
-            Some("light") => ModeChoice::Light,
-            Some("dark") => ModeChoice::Dark,
-            _ => ModeChoice::System,
-        };
-        let size = match draft.get::<String>(DENSITY).as_deref() {
-            Some("comfortable") => Size::Comfortable,
-            _ => Size::Compact,
-        };
-        let shown =
-            SelectionChange { mode: Some(mode), theme_light: theme(LIGHT_THEME), theme_dark: theme(DARK_THEME), size: Some(size), ..Default::default() };
-        let mut change = shown.clone();
+        let mut change = self.appearance.lock().0.clone();
         let favorites: Vec<ThemeId> = draft.get::<Vec<String>>(FAVORITE_THEMES).unwrap_or_default().iter().filter_map(|s| ThemeId::parse(s).ok()).collect();
         // Unknown OS answer previews light, which is what Auto resolves to then.
         let system_dark = system_appearance(ui.ctx()).appearance.mode == Some(craft::theme::Mode::Dark);
         let out = AppearancePage::new(&self.suite, Bind::bound(&mut change)).favorites(&favorites).text_size(false).system_dark(system_dark).show(ui);
-        if change != shown {
-            if change.mode != shown.mode {
-                let name = match change.mode {
-                    Some(ModeChoice::Light) => "light",
-                    Some(ModeChoice::Dark) => "dark",
-                    _ => "auto",
-                };
-                draft.set(APPEARANCE_MODE, &name);
-            }
-            if change.theme_light != shown.theme_light
-                && let Some(id) = &change.theme_light
-            {
-                draft.set(LIGHT_THEME, &id.as_str());
-            }
-            if change.theme_dark != shown.theme_dark
-                && let Some(id) = &change.theme_dark
-            {
-                draft.set(DARK_THEME, &id.as_str());
-            }
-            if change.size != shown.size
-                && let Some(size) = change.size
-            {
-                draft.set(DENSITY, &if size == Size::Comfortable { "comfortable" } else { "compact" });
-            }
-        }
+        self.appearance.lock().0 = change;
         if let Some(id) = out.favorite_toggled {
             let mut saved: Vec<String> = draft.get(FAVORITE_THEMES).unwrap_or_default();
             if let Some(at) = saved.iter().position(|f| f == id.as_str()) {
