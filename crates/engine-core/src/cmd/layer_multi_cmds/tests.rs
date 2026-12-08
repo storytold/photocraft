@@ -165,6 +165,24 @@ fn translate_with_the_mask_targeted_moves_an_unlinked_mask_alone() {
     }
 }
 
+/// A whole-canvas wrap leaves a mask moved alone where it was, but a selection that doesn't wrap
+/// (a shape's) still moves.
+#[test]
+fn a_canvas_wide_mask_move_still_carries_an_unwrapped_selection() {
+    let mut s = session(8);
+    let id = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 30, 30], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("mask", |doc, _| {
+        let path = photocraft_vector::shapes::rect(10.0, 10.0, 10.0, 10.0);
+        doc.layer_mut(id).unwrap().vector_mask = Some(photocraft_doc::VectorMask { path, linked: false, enabled: true, density: 1.0, feather: 0.0 });
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("layer.translate", json!({"dx": 100, "dy": 0, "target": "vectorMask", "selection": true, "wrap": true})).unwrap();
+    let selection = doc(&s).selection.as_ref().unwrap();
+    assert!(selection.sample_channel(50, 40, 0) < 0.1 && selection.sample_channel(150, 40, 0) > 0.9, "the selection moved a canvas over");
+}
+
 #[test]
 fn moves_and_layer_props_report_only_their_area() {
     let mut s = session(8);

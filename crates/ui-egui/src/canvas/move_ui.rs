@@ -144,8 +144,12 @@ const PATTERN_BIT: u64 = 1 << 20;
 pub(crate) struct MovePreview {
     doc: DocId,
     revision: u64,
-    /// Layers that move ([`photocraft_engine::layer_multi_cmds::move_targets`]).
+    /// Layers that move: `whole` and `alone` together.
     ids: Vec<LayerId>,
+    /// Layers that move whole, and those whose targeted mask moves alone
+    /// ([`photocraft_engine::layer_multi_cmds::split_move`]).
+    whole: Vec<LayerId>,
+    alone: Vec<LayerId>,
     /// `ids` and every layer inside them: the layers shown at the drag's offset.
     moving: Vec<LayerId>,
     /// What moving them can change at offset (0, 0), not clipped to the canvas: a layer larger
@@ -480,7 +484,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     }
     let fresh = app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision);
     if !fresh {
-        let ids = photocraft_engine::layer_multi_cmds::move_targets(&doc, st.selected_layers());
+        let (alone, whole) = photocraft_engine::layer_multi_cmds::split_move(&doc, st.selected_layers(), aim);
+        let ids: Vec<LayerId> = whole.iter().chain(alone.iter().filter(|id| !whole.contains(id))).copied().collect();
         if ids.is_empty() {
             return None;
         }
@@ -491,7 +496,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let canvas = doc.bounds();
         let moving = with_descendants(&doc, &ids);
         let bounds = bounds.map(|b| moving.iter().filter_map(|id| shape_reach(doc.layer(*id)?, canvas)).fold(b, |acc, r| acc.union(&r)));
-        let too_big = exceeds(&doc, &ids, LIVE_LIMIT, aim) || costly_to_redraw(&doc, bounds);
+        let too_big = exceeds(&doc, &whole, LIVE_LIMIT, MoveAim::Layer) || exceeds(&doc, &alone, LIVE_LIMIT, aim) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
         // Preview tiles the canvas, which one picture can't follow: those drags keep the outline.
         let snapshot = if too_big && aim == MoveAim::Layer && !pattern { bounds.and_then(|b| start_snapshot(&doc, &moving, b)) } else { None };
@@ -503,6 +508,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             doc: doc_id,
             revision,
             ids,
+            whole,
+            alone,
             moving,
             bounds,
             canvas,
@@ -543,7 +550,10 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     if p.offsets.last() != Some(&offset) {
         let t0 = crate::gpu_canvas::now_ms();
         let wrap = app.ui.view.pattern_preview.then_some(doc.bounds());
-        match photocraft_engine::layer_multi_cmds::moved_wrapping(&doc, &p.ids, offset.0, offset.1, aim, wrap) {
+        use photocraft_engine::layer_multi_cmds::moved_wrapping;
+        let moved =
+            moved_wrapping(&doc, &p.whole, offset.0, offset.1, MoveAim::Layer, wrap).and_then(|d| moved_wrapping(&d, &p.alone, offset.0, offset.1, aim, wrap));
+        match moved {
             Ok(d) => {
                 // Duotone documents display through their inks.
                 let d = photocraft_engine::mode_cmds::display_document(&d).unwrap_or(d);
@@ -642,6 +652,8 @@ fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u
             doc: doc_id,
             revision,
             ids: vec![f.layer],
+            whole: vec![f.layer],
+            alone: Vec::new(),
             moving: Vec::new(),
             bounds,
             canvas,

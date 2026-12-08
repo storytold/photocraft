@@ -1005,6 +1005,30 @@ fn a_targeted_vector_mask_moves_alone_only_when_unlinked() {
     }
 }
 
+/// A mask dragged alone leaves linked layers where they are, in the preview as on release.
+#[test]
+fn a_mask_dragged_alone_leaves_linked_layers_in_the_preview() {
+    let (mut app, _) = vector_masked(false);
+    let masked = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let partner = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("paint", |doc, _| {
+            doc.layer_mut(partner).unwrap().surface_mut().unwrap().fill_rect(Rect::new(8, 8, 16, 16), &[0.0, 1.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": masked.0, "mode": "add"})).unwrap();
+    app.session.execute("layer.linkLayers", json!({})).unwrap();
+    app.session.execute("layer.select", json!({"layer": masked.0})).unwrap();
+    app.ui.vector_mask_target = true;
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 30.0, y: 20.0, pressure: 1.0 }, m);
+    let shown = super::display_doc(&mut app, 0).unwrap().0;
+    assert!(shown.layer(partner).unwrap().surface().unwrap().sample_channel(8, 8, 3) > 0.9, "the linked layer stays");
+}
+
 /// A layer of red pixels (8..48)² under a targeted vector mask, with the Move tool on.
 fn vector_masked(linked: bool) -> (Box<PhotocraftApp>, photocraft_doc::Path) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

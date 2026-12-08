@@ -168,6 +168,14 @@ fn shift_mask_alone(l: &mut Layer, aim: MoveAim, dx: i32, dy: i32, wrap: Option<
     }
 }
 
+/// Splits a move of `roots` aimed at `aim`: the roots whose mask moves alone, and the layers that
+/// move whole ([`move_targets`] of the other roots).
+pub fn split_move(doc: &Document, roots: &[LayerId], aim: impl Into<MoveAim>) -> (Vec<LayerId>, Vec<LayerId>) {
+    let aim = aim.into();
+    let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().partition(|id| doc.layer(**id).is_some_and(|l| moves_mask_alone(l, aim)));
+    (alone, move_targets(doc, &rest))
+}
+
 /// `layer.translate`: the explicit layer, or every selected layer, plus their linked layers.
 /// With `"target":"mask"` or `"vectorMask"` a layer whose mask of that kind is unlinked moves it
 /// alone.
@@ -219,15 +227,17 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     let tile = wrap.then(|| before.bounds());
     // A whole number of canvases changes nothing only when every target is raster samples.
     // Text, shapes and the rest keep the raw delta, so they still move.
-    if tile.is_some_and(|tile| wrapped_delta(dx, dy, tile) == (0, 0) && targets_only_wrap(&before, &roots, aim)) {
+    // A carried selection that doesn't wrap moves by that delta too.
+    if tile.is_some_and(|tile| wrapped_delta(dx, dy, tile) == (0, 0) && targets_only_wrap(&before, &roots, aim))
+        && (!carry || carried_selection_wraps(&before, &roots, aim))
+    {
         return Ok(Value::Null);
     }
     // Read before anything moves: auto-nesting can put a dragged layer into a dragged board.
     let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, aim);
     let mut shift = (0, 0);
     let nested = s.edit("Move", |doc, _| {
-        let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().partition(|id| doc.layer(**id).is_some_and(|l| moves_mask_alone(l, aim)));
-        let mut ids = move_targets(doc, &rest);
+        let (alone, mut ids) = split_move(doc, &roots, aim);
         if ids.is_empty() && alone.is_empty() {
             return Err(EngineError::NoLayer(roots[0]));
         }
@@ -498,8 +508,7 @@ fn shift_shown(doc: &Document, l: &mut Layer, dx: i32, dy: i32, wrap: Option<pho
 /// every descendant does. Text, shapes, smart objects, artboards and effect reference points do
 /// not. A linked vector mask on a wrapping layer folds with it.
 fn targets_only_wrap(doc: &Document, roots: &[LayerId], aim: MoveAim) -> bool {
-    let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().copied().partition(|id| doc.layer(*id).is_some_and(|l| moves_mask_alone(l, aim)));
-    let ids = move_targets(doc, &rest);
+    let (alone, ids) = split_move(doc, roots, aim);
     if ids.is_empty() && alone.is_empty() {
         return false;
     }
@@ -512,9 +521,8 @@ fn targets_only_wrap(doc: &Document, roots: &[LayerId], aim: MoveAim) -> bool {
 /// and one that only comes along through a link doesn't decide either: the canvas shows the
 /// selection following what was dragged (#21860). A mask moved alone counts as before.
 fn carried_selection_wraps(doc: &Document, roots: &[LayerId], aim: MoveAim) -> bool {
-    let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().copied().partition(|id| doc.layer(*id).is_some_and(|l| moves_mask_alone(l, aim)));
-    let targets = move_targets(doc, &rest);
-    targets.iter().filter(|id| rest.contains(id)).chain(&alone).any(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0)))
+    let (alone, targets) = split_move(doc, roots, aim);
+    targets.iter().filter(|id| roots.contains(id) && !alone.contains(id)).chain(&alone).any(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0)))
 }
 
 fn subtree_wraps_only(l: &Layer, depth: usize) -> bool {
