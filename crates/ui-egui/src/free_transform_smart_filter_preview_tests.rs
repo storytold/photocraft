@@ -97,6 +97,44 @@ fn several_layers_use_unfiltered_pixels_for_each_smart_object() {
 }
 
 #[test]
+fn several_layers_with_empty_filtered_caches_open_on_their_sources() {
+    let mut app = app_with_square(80, Rect::new(8, 12, 26, 36));
+    let red = convert_and_blur(&mut app);
+    app.session.execute("filter.other.offset", json!({"horizontal": 80, "undefinedAreas": "transparent"})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(44, 12, 62, 36), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let blue = convert_and_blur(&mut app);
+    app.session.execute("filter.other.offset", json!({"horizontal": 80, "undefinedAreas": "transparent"})).unwrap();
+    assert!([red, blue].iter().all(|id| smart(&app, *id).cache.as_ref().unwrap().content_bounds().is_empty()));
+    app.session.execute("layer.select", json!({"layer": red.0, "mode": "add"})).unwrap();
+
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert!(open(&app).session.homography().is_some());
+    assert_eq!(preview_color(&app, [8, 20]), egui::Color32::RED);
+    assert_eq!(preview_color(&app, [44, 20]), egui::Color32::BLUE);
+}
+
+#[test]
+fn a_frame_content_press_uses_the_cached_preview() {
+    let mut app = app_with_square(80, Rect::new(16, 16, 40, 40));
+    let id = convert_and_blur(&mut app);
+    let blur = cached_alpha(&app, id, [16, 26]);
+    assert!(blur > 0.0 && blur < 0.95);
+    app.ui.tool = crate::state::Tool::Frame;
+    let ctx = app.ctx().clone();
+    super::super::begin_from_frame(&mut app, &ctx).unwrap();
+
+    assert!(app.ui.transform.is_some(), "the press has a box before returning");
+    assert!((f32::from(preview_color(&app, [16, 26]).a()) / 255.0 - blur).abs() < 0.02);
+}
+
+#[test]
 fn a_filter_that_offsets_the_layer_does_not_crop_the_source_preview() {
     let mut app = app_with_square(128, Rect::new(16, 16, 36, 36));
     app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();

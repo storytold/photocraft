@@ -105,7 +105,9 @@ fn begin_layer_box(app: &mut PhotocraftApp, ctx: &egui::Context, frame_press: bo
         return Err("Adjustment layers have nothing to transform".into());
     }
     let authorize = super::preview_authorization(app);
-    let fit_unfiltered_pixels = !frame_only && matches!(&layer.content, LayerContent::Smart(smart) if has_rendered_smart_filters(smart));
+    // The Frame tool needs a box during the press. Reuse its cached pixels so that an offset
+    // filter leaving a small result cannot make the press re-render the entire source inline.
+    let fit_unfiltered_pixels = !frame_press && !frame_only && matches!(&layer.content, LayerContent::Smart(smart) if has_rendered_smart_filters(smart));
     // With a selection the box is the selection's (#5297).
     let b = photocraft_engine::transform_cmds::transform_frame(&doc, layer);
     if b.is_empty() && !fit_unfiltered_pixels {
@@ -170,9 +172,8 @@ fn begin_layer_box(app: &mut PhotocraftApp, ctx: &egui::Context, frame_press: bo
     // (with the jobs window's progress) and the box opens when it lands (`on_prepared`).
     let mut moving_area = b.size().area();
     // A filter can leave a tiny cached result over a large source. Use the placed source's
-    // footprint when known. Otherwise let the worker discover it. The Frame tool's press
-    // tracks its gesture against the box returned by this call, so it uses its existing sizing.
-    if fit_unfiltered_pixels && !frame_press {
+    // footprint when known. Otherwise let the worker discover it.
+    if fit_unfiltered_pixels {
         let unfiltered_area = placed.as_ref().map_or(PREPARE_IN_BACKGROUND_PX, |(_, quad, _)| {
             let first = (quad[0][0], quad[0][1]);
             let bounds = quad.iter().fold(Rect::from_points(first, first), |r, &[x, y]| r.union_pt((x, y)));
@@ -372,6 +373,12 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         return Err(LOCKED.into());
     }
     let b = tc::transform_frame_of(&doc, &ids);
+    let path = app.session.active().and_then(|state| state.path.clone());
+    let authorize = super::preview_authorization(app);
+    // Keep the normal several-layer frame. If it is empty, use the same unfiltered source
+    // pixels the preview will show, as the single-layer path does.
+    let fallback = b.is_empty().then(|| photocraft_engine::smart_cmds::with_source_context(path.as_deref(), authorize, || Several::shown(&doc, &ids, &[])));
+    let b = fallback.as_ref().map_or(b, |moving| Several::unfiltered_bounds(moving, &ids));
     let top = *ids.last().ok_or("no layer")?;
     if b.is_empty() {
         return Err("Could not transform: the layers are empty".into());
@@ -405,9 +412,13 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     let above = Above::new(&doc, top, max_side);
     above.hide_in(&mut under.layers);
     // Opacity, fill, masks and styles are in the composite already.
-    let path = app.session.active().and_then(|state| state.path.as_deref());
-    let authorize = super::preview_authorization(app);
-    let moving = photocraft_engine::smart_cmds::with_source_context(path, authorize, || Several::shown(&doc, &ids, &lifted));
+    let moving = if lifted.is_empty()
+        && let Some(fallback) = fallback
+    {
+        fallback
+    } else {
+        photocraft_engine::smart_cmds::with_source_context(path.as_deref(), authorize, || Several::shown(&doc, &ids, &lifted))
+    };
     let mut several = Several { name: format!("transform-{session}"), max_side, moving, lifted, ids: ids.clone(), frame: b, rect: b };
     let textures = several.render(&mut app.texture_serials);
     app.transform_preview = Some(OpenPreview {

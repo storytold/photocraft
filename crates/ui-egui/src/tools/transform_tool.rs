@@ -236,20 +236,26 @@ impl Several {
         d
     }
 
+    /// The bounds of the visible Smart Objects previewed without their filters.
+    fn unfiltered_bounds(moving: &Document, ids: &[LayerId]) -> photocraft_geom::Rect {
+        ids.iter()
+            .filter_map(|&id| {
+                let layer = moving.layer(id)?;
+                match &layer.content {
+                    LayerContent::Smart(smart) if layer.visible && !smart.filters_enabled && !smart.smart_filters.is_empty() => {
+                        smart.cache.as_ref().map(photocraft_raster::Surface::content_bounds)
+                    }
+                    _ => None,
+                }
+            })
+            .filter(|bounds| !bounds.is_empty())
+            .fold(photocraft_geom::Rect::EMPTY, |rect, bounds| rect.union(&bounds))
+    }
+
     /// Composite the moving layers over their frame and their styles' reach.
     fn render(&mut self, serials: &mut craft::ui::primitives::Serials) -> PreviewTextures {
-        // The frame still uses the live layer bounds. An unfiltered source can extend past
-        // that frame, for example when a filter offsets or crops the rendered layer.
-        let contents = self.ids.iter().filter_map(|&id| {
-            let layer = self.moving.layer(id)?;
-            match &layer.content {
-                LayerContent::Smart(smart) if layer.visible && !smart.filters_enabled && !smart.smart_filters.is_empty() => {
-                    smart.cache.as_ref().map(photocraft_raster::Surface::content_bounds)
-                }
-                _ => None,
-            }
-        });
-        let extent = contents.filter(|bounds| !bounds.is_empty()).fold(self.frame, |rect, bounds| rect.union(&bounds));
+        // An unfiltered source can extend past the live layer bounds, for example after Offset.
+        let extent = self.frame.union(&Self::unfiltered_bounds(&self.moving, &self.ids));
         self.rect = extent.inflate(style_reach(&self.moving, &self.ids));
         let (image, uv) = composite_image(&self.moving, self.rect, self.max_side);
         PreviewTextures::new(serials, self.name.clone(), PreviewPixels::new(image, uv))

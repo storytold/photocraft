@@ -183,7 +183,7 @@ pub(super) fn moving_preview_image(
                 }
             }
             if let Some(l) = solo.layer_mut(id) {
-                if let Some(bounds) = use_unfiltered_smart_pixels(doc, l).filter(|r| fit_unfiltered_pixels && !r.is_empty()) {
+                if fit_unfiltered_pixels && let Some(bounds) = use_unfiltered_smart_pixels(doc, l).filter(|bounds| !bounds.is_empty()) {
                     b = bounds;
                 }
                 if bare {
