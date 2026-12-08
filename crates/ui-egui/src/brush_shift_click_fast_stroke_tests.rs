@@ -172,3 +172,42 @@ fn a_shift_click_line_after_a_block_eraser_stroke_starts_at_the_release_point() 
     assert_eq!(stroke.last().copied(), Some([130.0, 15.0]), "the stroke ends at the release");
     assert_eq!(line, vec![[130.0, 15.0], [180.0, 80.0]], "the line starts where the block ended");
 }
+
+/// Smoothing changed during the drag (⌥+1 runs `tools.smoothing.1`) leaves the stroke being drawn
+/// with the Smoothing it started with: its live pixels are the ones committed, so the line starts
+/// where that unsmoothed paint ended, the release point, not where 10 % Smoothing would have left
+/// the brush (#18541 review).
+#[test]
+fn a_shift_click_line_follows_the_smoothing_the_stroke_was_drawn_with() {
+    let mut h = harness();
+    small_brush(&mut h, json!({"amount": 0.0, "catchUpOnEnd": false}));
+    let path: Vec<[f32; 2]> = std::iter::once([10.0, 90.0]).chain(segment([10.0, 90.0], [130.0, 15.0], 24)).collect();
+    let start = screen(&h, path[0][0], path[0][1]);
+    h.event(egui::Event::PointerMoved(start));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for q in &path[1..] {
+        let q = screen(&h, q[0], q[1]);
+        h.event(egui::Event::PointerMoved(q));
+    }
+    h.run_steps(1);
+    assert!(h.state().live_stroke.is_some(), "the stroke is drawn live");
+    // What ⌥+1 runs mid-stroke: the session's Smoothing changes, the stroke being drawn keeps its own.
+    h.state_mut().run("tools.setBrush", json!({"brush": {"smoothing": {"enabled": true, "amount": 0.1}}})).unwrap();
+    assert_eq!(h.state().session.tools.brush.smoothing.amount, 0.1);
+    let end = screen(&h, 130.0, 15.0);
+    h.event(egui::Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    assert!(red(&h, 130.0, 15.0) < 64, "the committed paint is the live stroke's, which reached the release point");
+    let click = screen(&h, 180.0, 80.0);
+    h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    h.event(egui::Event::PointerMoved(click));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: click, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT });
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: click, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT });
+    h.run_steps(3);
+    let line = strokes(&h).last().cloned().expect("the line committed");
+    assert_eq!(line, vec![[130.0, 15.0], [180.0, 80.0]], "the line starts where the stroke's paint ended");
+}

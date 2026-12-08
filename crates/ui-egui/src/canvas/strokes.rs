@@ -332,6 +332,9 @@ pub(crate) struct LiveStroke {
     pub(super) damage: Vec<DRect>,
     /// Drag points rendered so far.
     fed: usize,
+    /// The Smoothing the stroke is drawn with: the session brush's when it began. Smoothing changed during the drag
+    /// (⌥+digit) leaves it alone, and its pixels are still the ones the commit takes.
+    smoothing: photocraft_paint::Smoothing,
 }
 
 /// The previous Pencil decision belongs to the exact paint target that produced its endpoint.
@@ -563,6 +566,7 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
         damage,
         fed: if d.tool == Tool::MixerBrush { 1 } else { d.points.len() },
         preview_failed: false,
+        smoothing: app.session.tools.brush.smoothing.clone(),
     })
 }
 
@@ -720,15 +724,10 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
         app.live_stroke = None;
         return;
     }
-    let mut end = brush_end(app, &d).or_else(|| d.points.last().copied()).unwrap_or([d.start[0], d.start[1], 1.0]);
-    let (sx, sy) = snap_aliased_tip(app, d.tool, end[0], end[1]);
-    end[0] = sx;
-    end[1] = sy;
-    // Where the next ⇧-click line starts.
-    if crate::stroke_constraint::connects(d.tool)
-        && let Some(st) = app.session.active()
-    {
-        app.last_stroke_end = Some((st.doc.id, end));
+    // Where the next ⇧-click line starts: where the live stroke's paint ended, as the commit takes its pixels.
+    let live_smoothing = app.live_stroke.as_ref().map(|l| l.smoothing.clone());
+    if crate::stroke_constraint::connects(d.tool) && app.session.active().is_some() {
+        set_stroke_end(app, &d, live_smoothing.as_ref());
         app.pencil_auto_erase_chain = None;
     }
     if d.tool == Tool::MixerBrush {
@@ -760,7 +759,12 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
         return;
     }
     if matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
-        let background = commit_brush_stroke(app, &d);
+        let (background, from_live) = commit_brush_stroke(app, &d);
+        // A commit that rendered the stroke again used the session's Smoothing, which changed during the drag: the
+        // paint ends where that leaves it.
+        if !from_live && crate::stroke_constraint::connects(d.tool) && live_smoothing.is_some_and(|smoothing| smoothing != app.session.tools.brush.smoothing) {
+            set_stroke_end(app, &d, None);
+        }
         if let (Some(mut chain), Some(background)) = (d.pencil_auto_erase_chain, background) {
             chain.background = Some(background);
             app.pencil_auto_erase_chain = Some(chain);
@@ -768,18 +772,32 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
     }
 }
 
+/// Records where the stroke's paint ended ([`brush_end`] with `smoothing`, else its last point), snapped to the
+/// Pencil's pixel grid, as the start of the next ⇧-click line on the active document.
+fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&photocraft_paint::Smoothing>) {
+    let mut end = brush_end(app, d, smoothing).or_else(|| d.points.last().copied()).unwrap_or([d.start[0], d.start[1], 1.0]);
+    let (sx, sy) = snap_aliased_tip(app, d.tool, end[0], end[1]);
+    end[0] = sx;
+    end[1] = sy;
+    if let Some(st) = app.session.active() {
+        app.last_stroke_end = Some((st.doc.id, end));
+    }
+}
+
 /// Where a Brush, Pencil or Eraser stroke's paint ended: Smoothing without Catch-up on Stroke End
 /// leaves the brush behind the pointer, most after a quick stroke, and the next ⇧-click line
-/// continues from the paint, not from where the pointer came up (#17941). The same smoothing the
-/// commit applies (the session brush's, at the stroke's zoom), run over the same timed points.
+/// continues from the paint, not from where the pointer came up (#17941). The smoothing the
+/// painted pixels were drawn with (`smoothing`, the live stroke's; the session brush's when
+/// `None`), at the stroke's zoom, run over the same timed points.
 /// `None` for other tools, for the Eraser in Block mode (its block isn't smoothed) and for a ⇧-click line,
 /// which isn't smoothed.
-fn brush_end(app: &PhotocraftApp, d: &PaintStroke) -> Option<[f64; 3]> {
+fn brush_end(app: &PhotocraftApp, d: &PaintStroke, smoothing: Option<&photocraft_paint::Smoothing>) -> Option<[f64; 3]> {
     if d.line || !matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) || crate::eraser_ui::block_mode(app, d.tool) {
         return None;
     }
     let points: Vec<_> = d.points.iter().enumerate().map(|(i, p)| app.stylus.stroke_point(i, p)).collect();
-    let smoothed = photocraft_paint::dynamics::smooth_points(&app.session.tools.brush.smoothing, app.point_zoom(), &points);
+    let smoothing = smoothing.unwrap_or(&app.session.tools.brush.smoothing);
+    let smoothed = photocraft_paint::dynamics::smooth_points(smoothing, app.point_zoom(), &points);
     let last = smoothed.last()?;
     Some([last.x, last.y, f64::from(last.pressure)])
 }
@@ -827,15 +845,20 @@ fn finish_mixer(app: &mut PhotocraftApp, d: &PaintStroke) {
 
 /// Commit a Brush, Pencil or Eraser drag. The live stroke already rendered it: its pixels are
 /// offered to the commit (`Session::offer_live_stroke`), so release costs no second render, and
-/// the canvas then refreshes only what it hadn't shown yet (`CommittedStroke`).
-pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) -> Option<bool> {
+/// the canvas then refreshes only what it hadn't shown yet (`CommittedStroke`). The Pencil's
+/// auto-erase background decision, and whether the commit took the live stroke's pixels.
+pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) -> (Option<bool>, bool) {
     let live = app.live_stroke.take();
     let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
     if let Some(seed) = live.as_ref().and_then(|l| l.seed) {
         p["seed"] = json!(seed);
     }
+    let rendered = |app: &mut PhotocraftApp, p| {
+        let background = app.run(stroke_command(app, d.tool), p).ok().and_then(|r| r.get("autoEraseBackground").and_then(serde_json::Value::as_bool));
+        (background, false)
+    };
     let Some(l) = live else {
-        return app.run(stroke_command(app, d.tool), p).ok()?.get("autoEraseBackground").and_then(serde_json::Value::as_bool);
+        return rendered(app, p);
     };
     // Points the live stroke hasn't rendered yet (the release frame's last moves).
     let rest: Vec<_> = (l.fed..d.points.len())
@@ -855,7 +878,7 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) -> O
     });
     // The live stroke can't show these points: the commit renders the stroke itself.
     let Some(stroke) = painted else {
-        return app.run(stroke_command(app, d.tool), p).ok()?.get("autoEraseBackground").and_then(serde_json::Value::as_bool);
+        return rendered(app, p);
     };
     let before = app.session.documents().iter().find(|st| st.doc.id == doc).map(|st| st.doc.clone());
     if let EngineStroke::Brush(stroke) = stroke
@@ -867,7 +890,7 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) -> O
     let result = app.run(stroke_command(app, d.tool), p);
     app.perf.stage.stroke_ms += crate::gpu_canvas::now_ms() - started;
     app.session.clear_live_stroke();
-    let r = result.ok()?;
+    let Ok(r) = result else { return (None, false) };
     let after = app.session.documents().iter().find(|st| st.doc.id == doc).map(|st| (st.revision, st.doc.clone()));
     let from_live = r.get("fromLive").and_then(serde_json::Value::as_bool) == Some(true);
     if from_live && let Some((revision, after)) = after {
@@ -879,7 +902,7 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) -> O
         // Raw preview key 0 = the document itself (its colour display folded in).
         shown_as_document(app, doc, |k| shown.since(k).is_some());
     }
-    if from_live { auto_erase_background } else { r.get("autoEraseBackground").and_then(serde_json::Value::as_bool) }
+    (if from_live { auto_erase_background } else { r.get("autoEraseBackground").and_then(serde_json::Value::as_bool) }, from_live)
 }
 
 /// Pencil (and a Pencil-mode Eraser) dabs sit on the pixel grid. Clicks anywhere inside one
