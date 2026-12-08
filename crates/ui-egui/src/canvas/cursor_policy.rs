@@ -374,6 +374,10 @@ mod quick_selection_cursor_tests;
 mod object_selection_cursor_tests;
 
 #[cfg(test)]
+#[path = "neutral_cursor_tests.rs"]
+mod neutral_cursor_tests;
+
+#[cfg(test)]
 #[path = "smart_fill_cursor_tests.rs"]
 mod smart_fill_cursor_tests;
 
