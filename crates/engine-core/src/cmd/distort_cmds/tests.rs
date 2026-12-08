@@ -648,3 +648,40 @@ fn puppet_refuses_a_fully_hidden_linked_mask_without_a_history_step() {
     assert_eq!(s.active().unwrap().history.past_len(), steps);
     assert_eq!(s.active().unwrap().doc, before);
 }
+
+#[test]
+fn puppet_keeps_hidden_pixels_outside_both_meshes_opaque_with_a_soft_selection() {
+    let mut s = masked_session(8, &[(30, 60)]);
+    let hidden = active_surface(&s).pixel(50, 25);
+    s.edit("soft selection", |doc, _| {
+        let mut selection = Surface::new(PixelFormat::GRAY8);
+        selection.fill_rect(Rect::new(10, 10, 60, 40), &[0.5]);
+        doc.selection = Some(selection);
+        Ok(())
+    })
+    .unwrap();
+    let reply = s.execute(PUPPET, json!({"pins": [{"src": [20, 25], "dst": [26, 29]}], "mode": "rigid", "expansion": 0})).unwrap();
+    assert_eq!(reply["changed"], true);
+    assert_eq!(active_surface(&s).pixel(50, 25), hidden, "the two stationary selection shares retain the original pixel");
+}
+
+#[test]
+fn puppet_does_not_reveal_hidden_raster_under_the_moved_mesh() {
+    for alpha in [0.5_f32, 1.0] {
+        let mut s = masked_session(8, &[(30, 60)]);
+        s.edit("paint the two regions", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(10, 10, 30, 40), &[1.0, 0.0, 0.0, alpha]);
+            surface.fill_rect(Rect::new(30, 10, 60, 40), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute(PUPPET, json!({"pins": [{"src": [20, 25], "dst": [44, 25]}], "mode": "rigid", "expansion": 0})).unwrap();
+
+        let moved = active_surface(&s).pixel(48, 25);
+        assert!(mask_at(&s, 48, 25) > 0.99, "the mask moved with the red pixels");
+        assert!(worst_px(&moved, &[1.0, 0.0, 0.0, alpha]) <= 1.0 / 255.0, "no hidden blue contamination at alpha {alpha}: {moved:?}");
+        assert!(active_surface(&s).sample_channel(57, 25, 2) > 0.99, "hidden blue outside the destination remains");
+        assert!(mask_at(&s, 57, 25) < 0.01, "remaining blue stays hidden");
+    }
+}

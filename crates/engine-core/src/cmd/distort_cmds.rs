@@ -472,13 +472,7 @@ pub fn puppet_masked_source(src: &Surface, layer: &Layer) -> Surface {
         return src.clone();
     }
     let bounds = src.content_bounds();
-    let feathered = if mask.feather > 0.0 {
-        let mut raster_mask = layer.clone();
-        raster_mask.vector_mask = None;
-        photocraft_compose::masks::combined_mask(&raster_mask, bounds)
-    } else {
-        None
-    };
+    let feathered = puppet_feathered_mask(layer, bounds);
     let fmt = src.format();
     let alpha = fmt.mode.color_channels();
     let mut out = Surface::new(PixelFormat { alpha: true, ..fmt });
@@ -513,9 +507,17 @@ pub fn puppet_masked_source(src: &Surface, layer: &Layer) -> Surface {
     out
 }
 
-/// Lift only the original mesh from the raster. Keep tiles outside it shared with the source.
-fn puppet_lift(src: &Surface, footprint: &Surface) -> Surface {
-    let mut rest = src.clone();
+fn puppet_feathered_mask(layer: &Layer, bounds: Rect) -> Option<Surface> {
+    if !layer.mask.as_ref().is_some_and(|m| m.feather > 0.0) {
+        return None;
+    }
+    let mut raster_mask = layer.clone();
+    raster_mask.vector_mask = None;
+    photocraft_compose::masks::combined_mask(&raster_mask, bounds)
+}
+
+/// Subtract alpha within a mesh footprint. Keep pixels and tiles outside that footprint intact.
+fn puppet_subtract(src: &mut Surface, footprint: &Surface, amount: impl Fn(i32, i32, f32) -> f32) {
     let bounds = src.content_bounds();
     let channels = src.format().channels();
     let alpha = channels - 1;
@@ -524,18 +526,22 @@ fn puppet_lift(src: &Surface, footprint: &Surface) -> Surface {
         if area.is_empty() || src.tile(*tile).is_none() {
             continue;
         }
+        let w = area.width() as usize;
         let cover = footprint.read_region(area);
         let mut pixels = src.read_region(area);
-        for (pixel, coverage) in pixels.chunks_exact_mut(channels).zip(cover.as_chunks::<2>().0) {
-            pixel[alpha] *= 1.0 - coverage[1];
+        for (i, (pixel, coverage)) in pixels.chunks_exact_mut(channels).zip(cover.as_chunks::<2>().0).enumerate() {
+            if coverage[1] <= 0.0 || pixel[alpha] <= 0.0 {
+                continue;
+            }
+            let (x, y) = (area.x0 + (i % w) as i32, area.y0 + (i / w) as i32);
+            let a = pixel[alpha];
+            pixel[alpha] = (a - coverage[1] * amount(x, y, a)).max(0.0);
             if pixel[alpha] <= 0.0 {
                 pixel.fill(0.0);
             }
         }
-        rest.write_region(area, &pixels);
+        src.write_region(area, &pixels);
     }
-    rest.prune();
-    rest
 }
 
 fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
@@ -553,26 +559,49 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let moved_mask: Arc<Mutex<Option<Surface>>> = Arc::default();
     let left = moved_mask.clone();
     let layer_fn: LayerFn = Box::new(move |surf, sel, _, _| {
-        deform_selected(surf, sel, &|x| {
-            let b = x.content_bounds();
-            if b.is_empty() {
-                return Ok(x.clone());
+        let too_far = || bad(&name, "the pins stretch the content too far: the result would cover more than 2^30 pixels");
+        let mask = linked_layer.as_ref().and_then(|l| l.mask.as_ref());
+        if let Some((layer, mask)) = linked_layer.as_ref().zip(mask.filter(|m| m.enabled)) {
+            let fmt = surf.format();
+            let mut rest = surf.try_convert(PixelFormat { alpha: true, ..fmt })?;
+            let piece = match sel {
+                Some(sel) => crate::transform_cmds::split_selected(surf, sel)?.0,
+                None => rest.clone(),
+            };
+            let bounds = piece.content_bounds();
+            if bounds.is_empty() {
+                return Ok(None);
             }
-            let too_far = || bad(&name, "the pins stretch the content too far: the result would cover more than 2^30 pixels");
-            let mask = linked_layer.as_ref().and_then(|l| l.mask.as_ref());
-            let mesh_src = linked_layer.as_ref().filter(|_| mask.is_some_and(|m| m.enabled)).map(|l| puppet_masked_source(x, l));
-            if mesh_src.as_ref().is_some_and(|s| s.content_bounds().is_empty()) {
+            let mesh_src = puppet_masked_source(&piece, layer);
+            if mesh_src.content_bounds().is_empty() {
                 return Err(bad(&name, "the linked mask leaves no visible pixels to warp"));
             }
-            let warp = puppet_warp_with_mesh_source(x, b, &w, it, mask.map(|m| &m.surface), mesh_src.as_ref()).ok_or_else(too_far)?;
+            let warp = puppet_warp_with_mesh_source(&piece, bounds, &w, it, Some(&mask.surface), Some(&mesh_src)).ok_or_else(too_far)?;
+            let Some([source, destination]) = warp.footprints else { return Ok(None) };
+            // Start with the full raster, not the two selection shares composited together.
+            // Only the share actually lifted by the source mesh is subtracted.
+            puppet_subtract(&mut rest, &source, |x, y, a| sel.map_or(a, |s| a.min(s.sample_channel(x, y, 0).max(0.0))));
+            // Moving the mask can reveal the destination. Don't let the formerly hidden part
+            // of the stationary pixels show through the incoming translucent pixels.
+            let feathered = puppet_feathered_mask(layer, rest.content_bounds());
+            puppet_subtract(&mut rest, &destination, |x, y, a| {
+                let visible = feathered.as_ref().map_or_else(|| mask.value(x, y), |m| m.sample_channel(x, y, 0)).clamp(0.0, 1.0);
+                a * (1.0 - visible)
+            });
+            crate::transform_cmds::composite_over(&mut rest, &warp.pixels);
+            rest.prune();
             *left.lock().unwrap_or_else(PoisonError::into_inner) = warp.mask;
-            if let Some(footprint) = warp.footprint {
-                let mut rest = puppet_lift(x, &footprint);
-                crate::transform_cmds::composite_over(&mut rest, &warp.pixels);
-                Ok(rest)
-            } else {
-                Ok(warp.pixels)
+            return Ok(Some(rest));
+        }
+
+        deform_selected(surf, sel, &|x| {
+            let bounds = x.content_bounds();
+            if bounds.is_empty() {
+                return Ok(x.clone());
             }
+            let (pixels, moved) = photocraft_algo::puppet::puppet_warp_with_mask(x, bounds, &w, it, mask.map(|m| &m.surface)).ok_or_else(too_far)?;
+            *left.lock().unwrap_or_else(PoisonError::into_inner) = moved;
+            Ok(pixels)
         })
         .map(Some)
     });
