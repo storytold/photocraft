@@ -242,10 +242,14 @@ impl PhotocraftApp {
         let bucket_background = if matches!(id, "file.close" | "file.closeAll" | "file.closeOthers") {
             // Consume only this close's origin, so a nested action/close qualifies at its own execution.
             let original_active = self.close_request_active.take().unwrap_or_else(|| self.session.active().map(|state| state.doc.id));
-            (self.ui.tool == state::Tool::PaintBucket && crate::panels::options_bar::fill::bucket_background_normal(self))
-                .then(|| self.session.active().filter(|st| st.doc.layers.len() == 1).map(|st| st.doc.id))
-                .flatten()
-                .filter(|closed| Some(*closed) == original_active)
+            original_active
+                .and_then(|origin| self.session.documents().iter().find(|st| st.doc.id == origin))
+                .filter(|st| {
+                    self.ui.tool == state::Tool::PaintBucket
+                        && st.doc.layers.len() == 1
+                        && crate::panels::options_bar::fill::bucket_background_normal_for_document(self, st)
+                })
+                .map(|st| st.doc.id)
         } else {
             None
         };

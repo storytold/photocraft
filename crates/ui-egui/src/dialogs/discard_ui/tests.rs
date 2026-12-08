@@ -862,3 +862,45 @@ fn a_refused_prompt_close_restores_its_enclosing_origin_context() {
     assert_eq!(app.session.active().map(|state| state.doc.id), Some(origin));
     assert!(app.ui.tool_options.bucket_clear);
 }
+
+#[test]
+fn close_all_qualifies_the_live_origin_after_prompting_another_tab() {
+    for behind in [false, true] {
+        for mask_on_c in [false, true] {
+            let mut app = app_with_docs_over(0, None);
+            app.run("file.new", json!({"width": 8, "height": 8, "background": "white", "name": "A"})).unwrap();
+            let origin = doc_id(&app, 0);
+            app.run("file.new", json!({"width": 8, "height": 8, "name": "B"})).unwrap();
+            make_dirty(&mut app, 1);
+            let prompted = doc_id(&app, 1);
+            app.run("file.new", json!({"width": 8, "height": 8, "name": "C"})).unwrap();
+            app.run("layer.new.layer", json!({})).unwrap();
+            if mask_on_c {
+                app.run("layer.layerMask.revealAll", json!({})).unwrap();
+                app.run("channel.target", json!({"channel": "mask"})).unwrap();
+            }
+            let revision = app.session.active().unwrap().revision;
+            app.session.active_mut().unwrap().saved_revision = revision;
+            assert!(app.session.documents()[2].doc.layers.len() > 1);
+            assert!(!app.session.documents()[0].is_dirty());
+            assert!(app.session.documents()[1].is_dirty());
+            assert!(!app.session.documents()[2].is_dirty());
+            app.session.set_active(0);
+            app.ui.tool = crate::state::Tool::PaintBucket;
+            app.ui.tool_options.bucket_clear = !behind;
+            app.ui.tool_options.bucket_behind = behind;
+            assert!(crate::panels::options_bar::fill::bucket_background_normal(&app));
+
+            let mut h = prompt_for(app, "file.closeAll", craft::host::target::Os::Windows);
+            assert!(asks_about(&h, prompted));
+            assert_eq!(h.state().session.active().map(|state| state.doc.id), Some(prompted), "the prompt activates B rather than its origin A");
+            assert_eq!(h.state().discard.as_ref().unwrap().original_active, Some(origin));
+            // Removing active B selects its following tab C before the final Close All runs.
+            answer(&mut h, "dontSave", false);
+            assert!(h.state().session.documents().is_empty());
+            assert!(!h.state().ui.tool_options.bucket_clear && !h.state().ui.tool_options.bucket_behind, "A still qualifies with C active, mask={mask_on_c}");
+            assert_eq!(h.state().ui.tool_options.bucket_blend_mode, photocraft_doc::BlendMode::Normal);
+            assert!(h.state().close_request_active.is_none());
+        }
+    }
+}

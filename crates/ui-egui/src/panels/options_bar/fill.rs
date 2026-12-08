@@ -115,15 +115,18 @@ pub(crate) const PAINT_BUCKET_TOLERANCE_ALERT: &str = "An integer between 0 and 
 /// A stored Clear or Behind is shown and applied as Normal on the measured RGB/8 Background.
 /// Other modes, depths and painting targets keep their previous behavior (#17738).
 pub(crate) fn bucket_background_normal(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| bucket_background_normal_for_document(app, st))
+}
+
+/// A resumed close qualifies its live origin, even if a prompt activated another document.
+pub(crate) fn bucket_background_normal_for_document(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> bool {
     (app.ui.tool_options.bucket_clear || app.ui.tool_options.bucket_behind)
-        && crate::canvas::paint_target(app) == serde_json::json!("pixels")
-        && app.session.active().is_some_and(|st| {
-            st.doc.mode == photocraft_doc::ColorMode::Rgb
-                && st.doc.depth == photocraft_doc::SampleType::U8
-                && st.active_layer.is_some_and(|id| {
-                    let locks = st.doc.effective_locks(id);
-                    st.doc.is_background(id) && !locks.pixels && !locks.all
-                })
+        && crate::canvas::paint_target_for_document(app, st) == serde_json::json!("pixels")
+        && st.doc.mode == photocraft_doc::ColorMode::Rgb
+        && st.doc.depth == photocraft_doc::SampleType::U8
+        && st.active_layer.is_some_and(|id| {
+            let locks = st.doc.effective_locks(id);
+            st.doc.is_background(id) && !locks.pixels && !locks.all
         })
 }
 
