@@ -47,6 +47,7 @@ pub mod home_recent_ui;
 pub mod i18n;
 mod icon_data;
 pub mod icons;
+mod import_data_set_dialog;
 pub mod jobs_ui;
 pub(crate) mod last_brush;
 pub mod levels_clipping;
@@ -69,6 +70,8 @@ pub mod theme;
 pub mod tone;
 pub(crate) mod tool_memory;
 pub mod updates_ui;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod warm;
 
 use std::collections::HashMap;
 
@@ -94,6 +97,7 @@ mod app;
 mod input;
 mod prefs;
 mod services;
+mod smart_objects_edit_contents_hint;
 #[cfg(not(target_arch = "wasm32"))]
 mod smart_svg_ui;
 #[cfg(target_arch = "wasm32")]
@@ -252,8 +256,8 @@ pub use services::{
     AutomationServices, AutomationWriteFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn, ClipboardSetFn, ClipboardUnreadableFn,
     CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource, FileStamp,
     FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
-    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, Services, SystemThemeFn, TabletPollFn, WindowFrameFn,
-    WriteFn,
+    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn,
+    WindowFrameFn, WriteFn,
 };
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
 pub use text::cjk_fonts;
@@ -292,6 +296,7 @@ pub use tools::perspective_crop_ui;
 pub use tools::perspective_ui;
 pub use tools::puppet_ui;
 pub use tools::retouch_ui;
+pub use tools::selection_brush_preview;
 pub use tools::shape_controls;
 use tools::shape_gradient_ui;
 use tools::shape_options;
@@ -356,6 +361,8 @@ pub struct PhotocraftApp {
     pub(crate) retouch_from_live: bool,
     /// Footprint trail of a retouching drag (see `stroke_trail`).
     trail: Option<stroke_trail::Trail>,
+    /// The selection a Selection Brush drag will commit, shown while it runs (`selection_brush_preview`).
+    selection_brush_preview: Option<selection_brush_preview::Preview>,
     /// Remove tool strokes waiting to be applied together (Remove after each stroke off), the
     /// document, layer and channel they belong to, and their tint on the canvas (`retouch_ui`).
     /// Each as a `paint.remove` `strokes` entry: its points and the size, hardness and spacing it
@@ -407,6 +414,9 @@ pub struct PhotocraftApp {
     pub(crate) data_set_preview: panels::apply_data_set_ui::PreviewState,
     /// The Brush or Pencil erase key is held this frame (`hold_keys::erase_held`, #3439).
     held_erase: bool,
+    /// Whether the main window was maximized when it was last seen in Standard Screen Mode: a launch after a quit in a
+    /// full-screen mode opens the window as it was before that mode (`services.save_window`, #19901).
+    standard_maximized: bool,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
     last_stroke_end: Option<(DocId, [f64; 3])>,
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
@@ -504,6 +514,8 @@ pub struct PhotocraftApp {
     pub(crate) color_targets: HashMap<craft::ui::dialog::DialogId, color_picker_ui::PickTarget>,
     /// Colours a Color Picker answered with OK, waiting for their owner: (dialog, field, colour).
     pub(crate) color_answers: Vec<(craft::ui::dialog::DialogId, String, craft::theme::Srgba)>,
+    /// The operating system's colour dialogs open in place of a Color Picker (`system_color_picker`).
+    pub(crate) system_picks: dialogs::system_color_picker::SystemPicks,
     /// The screen-colour pick in progress (`screen_picker`).
     pub(crate) screen_pick: craft::color_ui::ui::ScreenPick,
     /// Select and Mask / Content-Aware Fill / Liquify / Gallery / Vanishing Point sessions.
@@ -579,6 +591,9 @@ pub struct PhotocraftApp {
     transform_area: Option<crate::transform_tool::OpenArea>,
     /// A large layer's Free Transform box being prepared in the background.
     transform_preparing: Option<crate::transform_tool::Preparing>,
+    /// The smart-filter notice of a Free Transform that a held press opened (the Move tool's transform controls, the
+    /// Frame tool): shown once the button is let go, so the modal does not open in the middle of the drag (#17909).
+    held_notice: Option<&'static str>,
     /// The smart object box the Move tool's transform controls last showed, with what it was read at
     /// (`canvas::transform_controls`): reading the source's bounds can decode it, so it is kept per frame.
     pub(crate) placed_box_memo: Option<canvas::PlacedBoxMemo>,
@@ -671,6 +686,9 @@ pub struct PhotocraftApp {
     pub(crate) color_picker_preview: Option<color_picker_preview::Preview>,
     /// The brush tip last drawn for the cursor, with the key it was built for (`brush_cursor`).
     pub(crate) brush_tip: Option<(brush_cursor::TipKey, craft::ui::canvas_controls::brush::BrushTip)>,
+    /// What the brush ring last read under the pointer and the look it gave, and the read still running
+    /// (`brush_cursor::ring_tone`).
+    pub(crate) ring_backdrop: brush_cursor::RingBackdrop,
     /// Snap targets of the active document, derived data keyed on (document, revision,
     /// `SnapOptions`, excluded layers); `snap_ui::snap` reads and refills it through `&self`.
     pub(crate) snap_cache: std::sync::Mutex<Option<snap_ui::SnapCache>>,
@@ -717,6 +735,8 @@ pub struct PhotocraftApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// Close, Revert or Exit parked behind the unsaved-changes prompt (see `discard_ui`).
     pub(crate) discard: Option<discard_ui::Prompt>,
+    /// Original active document while an answered close resumes; outer None means no override.
+    pub(crate) close_request_active: Option<Option<photocraft_doc::DocId>>,
     /// A save parked behind a format's options prompt (TIFF, Targa, JPEG, DDS), run when the
     /// prompt closes (`format_prompts`).
     pub(crate) parked_save: Option<format_prompts::ParkedSave>,
@@ -804,6 +824,10 @@ mod menu_automate_groups_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
+mod panel_layers_missing_font_badge_tests;
+#[cfg(test)]
+mod patch_click_deselects_tests;
+#[cfg(test)]
 mod patch_rasterize_prompt_tests;
 #[cfg(test)]
 mod patch_shift_constrain_tests;
@@ -812,7 +836,11 @@ mod paths_scroll_tests;
 #[cfg(test)]
 mod pencil_pressure_toggles_tests;
 #[cfg(test)]
+mod smart_objects_edit_contents_hint_tests;
+#[cfg(test)]
 mod smudge_alt_finger_tests;
+#[cfg(test)]
+mod wand_no_pixels_warning_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
@@ -898,12 +926,17 @@ mod navigator_gpu_tests;
 #[cfg(test)]
 mod color_picker_drag_tests;
 #[cfg(test)]
+mod color_picker_position_memory_tests;
+#[cfg(test)]
 mod color_swatch_tests;
 #[cfg(test)]
 mod dialog_title_ellipsis_tests;
 
 #[cfg(test)]
 mod profile_open_tests;
+
+#[cfg(test)]
+mod type_missing_font_brackets_tests;
 
 #[cfg(test)]
 mod input_tests;
@@ -947,6 +980,10 @@ mod tool_shortcut_tests;
 #[cfg(test)]
 mod toolbar_custom_group_layout_tests;
 #[cfg(test)]
+mod toolbar_ellipsis_click_pseudo_tool_tests;
+#[cfg(test)]
+mod toolbar_ellipsis_slot_flyout_tests;
+#[cfg(test)]
 mod toolbar_extras_slot_tools_tests;
 #[cfg(test)]
 mod toolbar_group_order_tests;
@@ -970,6 +1007,8 @@ mod transform_drag_start_tests;
 mod artboard_from_group_label_tests;
 #[cfg(test)]
 mod free_transform_points_one_anchor_tests;
+#[cfg(test)]
+mod free_transform_smart_filter_warning_tests;
 #[cfg(test)]
 mod free_transform_smart_object_unchanged_commit_tests;
 #[cfg(test)]
@@ -1018,6 +1057,8 @@ mod move_target_default_tests;
 
 #[cfg(test)]
 mod paint_bucket_pasteboard_color_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod selection_mode_per_tool_tests;
 #[cfg(test)]
 mod wand_press_inside_selection_tests;
 
@@ -1050,6 +1091,9 @@ mod smart_filter_rows_tests;
 
 #[cfg(test)]
 mod blur_pins_tests;
+
+#[cfg(test)]
+mod blur_pins_click_tests;
 
 #[cfg(test)]
 mod filter_preview_locator_tests;
@@ -1154,6 +1198,17 @@ mod patch_reset_tool_tests;
 #[cfg(test)]
 mod patch_tool_history_names_tests;
 #[cfg(test)]
+mod polygon_lasso_close_cursor_tests;
+
+#[cfg(test)]
+mod polygon_lasso_ctrl_click_close_tests;
+#[cfg(test)]
+mod polygon_lasso_first_click_modifier_tests;
+#[cfg(test)]
+mod polygon_lasso_point_on_release_tests;
+#[cfg(test)]
+mod polygon_lasso_shift_axis_snap_tests;
+#[cfg(test)]
 mod polygon_lasso_tests;
 
 #[cfg(test)]
@@ -1178,6 +1233,12 @@ mod export_data_sets_missing_image_tests;
 #[cfg(test)]
 mod export_quality_tests;
 #[cfg(test)]
+mod layer_comps_to_files_destination_tests;
+#[cfg(test)]
+mod layer_comps_to_files_index_dialog_tests;
+#[cfg(test)]
+mod layer_comps_to_files_selected_tests;
+#[cfg(test)]
 mod select_and_mask_button_tests;
 #[cfg(test)]
 mod wand_tolerance_field_tests;
@@ -1200,6 +1261,8 @@ mod doc_tab_menu_tests;
 #[cfg(test)]
 mod preferences_submenu_tests;
 #[cfg(test)]
+mod selection_move_snap_tests;
+#[cfg(test)]
 mod selection_move_step_tests;
 #[cfg(test)]
 mod vertical_type_icon_tests;
@@ -1216,6 +1279,9 @@ mod lasso_click_tests;
 #[cfg(test)]
 mod mixer_reset_transfer_flow_tests;
 #[cfg(test)]
+#[path = "tools/quick_selection_reset_tests.rs"]
+mod quick_selection_reset_tests;
+#[cfg(test)]
 mod reset_tip_tests;
 #[cfg(test)]
 mod rotate_steps_tests;
@@ -1224,7 +1290,12 @@ mod window_options_toggle_tests;
 #[cfg(test)]
 mod zoom_keys_floating_active_document_tests;
 #[cfg(test)]
+mod zoom_min_toggle_tests;
+#[cfg(test)]
 mod zoom_mode_tests;
+
+#[cfg(test)]
+mod control_ui_pointer_zoom_tests;
 
 #[cfg(test)]
 mod red_eye_context_menu_tests;
@@ -1243,6 +1314,12 @@ mod place_visible_centre_tests;
 
 #[cfg(test)]
 mod screen_mode_tab_standard_tests;
+
+#[cfg(test)]
+mod screen_mode_shift_tab_full_screen_tests;
+
+#[cfg(test)]
+mod screen_mode_tab_reveal_layout_tests;
 
 #[cfg(test)]
 mod file_info_categories_tests;

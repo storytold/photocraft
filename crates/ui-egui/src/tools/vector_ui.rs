@@ -181,6 +181,9 @@ impl PenPath {
 mod tests;
 
 #[cfg(test)]
+mod paths_symmetry_menu_tests;
+
+#[cfg(test)]
 mod path_drag_preview_tests;
 
 #[cfg(test)]
@@ -194,6 +197,9 @@ mod path_selection_readout_tests;
 
 #[cfg(test)]
 mod path_selection_drag_snap_tests;
+
+#[cfg(test)]
+mod path_selection_smart_guides_tests;
 
 #[cfg(test)]
 mod pen_draw_tests;

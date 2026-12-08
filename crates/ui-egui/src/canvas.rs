@@ -38,6 +38,8 @@ pub(crate) mod filter_preview;
 pub mod gpu_canvas;
 mod gpu_picture;
 pub mod guide_select;
+#[cfg(test)]
+mod guide_snap_distance_tests;
 pub mod layer_pick_ui;
 pub mod move_ui;
 mod navigator;
@@ -76,6 +78,7 @@ mod transform_controls;
 pub(crate) use transform_controls::PlacedBoxMemo;
 pub(crate) mod viewport_pages;
 mod window_drop;
+pub(crate) mod zoom_all_windows;
 
 pub(crate) use cursor_policy::alt_samples;
 pub(crate) use display::GPU_OUTPUT;
@@ -109,6 +112,7 @@ pub(crate) use sampling::composite_color;
 pub(crate) use strokes::live_retouch_points;
 pub(crate) use strokes::multiple_color_target;
 pub use strokes::paint_target;
+pub(crate) use strokes::paint_target_for_document;
 #[cfg(test)]
 pub(crate) use strokes::strokes_live;
 pub(crate) use strokes::{CommittedStroke, LiveStroke, unsmoothed_line};
@@ -248,6 +252,9 @@ mod tabs_tests;
 #[cfg(test)]
 #[path = "screen_mode_floating_documents_tests.rs"]
 mod screen_mode_floating_documents_tests;
+#[cfg(test)]
+#[path = "zoom_resize_windows_menu_zoom_tests.rs"]
+mod zoom_resize_windows_menu_zoom_tests;
 
 #[cfg(test)]
 mod canvas_settle_trials;

@@ -108,10 +108,14 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<Dialo
     app.ui.type_panels.options = Some((kind.paragraph(), id));
     // The instance keeps two style pickers apart: the host replaces a dialog only by one of the same instance. No
     // screen eyedropper button, as in the reference application (#17017).
-    let picker = ColorPickerDialog::new(format!("textStyle.{}.{id}", kind.name()), tl!("Color Picker (Text Color)"), color)
+    let mut picker = ColorPickerDialog::new(format!("textStyle.{}.{id}", kind.name()), tl!("Color Picker (Text Color)"), color)
         .eyedropper(false)
         .instance((kind.name(), id));
-    let dialog = app.framework.dialogs.open(domain.configure(picker));
+    // In a Lab document every Color Picker opens on `L:` and keeps the Lab values it shows (#19716, #19720).
+    if crate::color_picker_ui::lab_document(app) {
+        picker = picker.focus_lab_lightness().lab_values_as_shown();
+    }
+    let dialog = crate::dialogs::system_color_picker::open(app, domain.configure(picker), None);
     app.ui.type_panels.color_target = Some(Target { document, revision, kind, id, color, domain, dialog });
     Ok(dialog)
 }

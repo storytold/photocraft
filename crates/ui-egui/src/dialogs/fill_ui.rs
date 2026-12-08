@@ -52,6 +52,21 @@ fn opening_contents(app: &PhotocraftApp) -> &'static str {
     if has_selection(app) { DEFAULT_CONTENTS } else { NO_SELECTION_CONTENTS }
 }
 
+/// Marks the Fill that Delete / Backspace opens with a selection on the Background (#18438).
+fn delete_key_id() -> egui::Id {
+    egui::Id::unique("photocraft.fill.deleteKeyBackground")
+}
+
+/// Runs `f`, which opens Fill for Delete / Backspace with a selection on the Background (#18438): that Fill starts on
+/// Content-Aware, Color Adaptation on, Normal, 100 % and Preserve Transparency off, whatever an earlier Fill
+/// remembered, and doesn't remember its own values. Edit › Fill and its other keys are unchanged.
+pub(crate) fn opened_by_delete_key<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> R {
+    ctx.data_mut(|d| d.insert_temp(delete_key_id(), true));
+    let r = f();
+    ctx.data_mut(|d| d.remove::<bool>(delete_key_id()));
+    r
+}
+
 /// The blend modes Fill greys on the Quick Mask channel (#17488): the colour-only modes, which a channel can't take,
 /// and Behind and Clear.
 const QUICK_MASK_GREYED_MODES: [BlendMode; 6] =
@@ -161,6 +176,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let inks = crate::color_picker_ui::ink_value(craft::theme::Srgba::rgb(r, g, b), app.session.tools.picked_role_cmyk(0));
     let mut reset = defaults([r, g, b], first, app.session.tools.picked_role_cmyk(0), preserve);
     reset.set("contents", opening_contents(app));
+    let delete_key = app.ctx().data(|d| d.get_temp::<bool>(delete_key_id())).unwrap_or(false);
     let mut fields = opening_fields(app.ctx(), COMMAND);
     // The picker starts on the remembered fill colour, which the dialog keeps over this one; the foreground until then.
     fields.set("color", FieldValue::Color([r, g, b]));
@@ -169,6 +185,19 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     fields.set(crate::color_picker_ui::ink_field("color"), remembered_inks.unwrap_or(inks));
     remembered_color(app, &mut fields);
     let title = Label::from(tl!("Fill"));
+    if delete_key {
+        fields.set("contents", "contentAware");
+        fields.set("colorAdaptation", true);
+        fields.set("mode", BlendMode::Normal.key().to_string());
+        fields.set("opacity", 100.0);
+        fields.set("preserveTransparency", preserve.unwrap_or(false));
+        return crate::dialogs::params::open_param_unsaved(app, COMMAND, fields, held, move |fields| {
+            ParamDialog::new(COMMAND, title.clone(), rows.clone())
+                .values(Bind::bound(fields))
+                .reset_to(reset.clone())
+                .patterns(crate::panels::preset_browser::pattern_source(patterns.clone()))
+        });
+    }
     open_param(app, COMMAND, fields, held, move |fields| {
         ParamDialog::new(COMMAND, title.clone(), rows.clone())
             .values(Bind::bound(fields))
