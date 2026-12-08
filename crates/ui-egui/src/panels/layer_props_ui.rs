@@ -215,7 +215,9 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
 /// sections (Character/Paragraph/Type Options for type, Appearance/Shape for shapes), then Quick
 /// Actions, all with the same collapsible headers (#155).
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
-    if let Some(s) = layer.surface() {
+    if let Some(bb) = component_box(app) {
+        components_transform_section(app, ui, bb);
+    } else if let Some(s) = layer.surface() {
         let bb = frame(layer, app.layer_frame_bounds(layer, s));
         transform_section(app, ui, layer, bb);
     }
@@ -236,6 +238,72 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     // Re-read: a section above may have changed the layer (e.g. point to paragraph type).
     let content = app.session.active().and_then(|s| s.doc.layer(layer.id)).map_or_else(|| layer.content.clone(), |l| l.content.clone());
     quick_actions_section(app, ui, &content);
+}
+
+/// The box of the path components Path Selection has selected, which the Transform section shows and edits instead of
+/// the layer's (#13296); `None` with none selected, with another tool, or for a live shape's components, which keep
+/// the shape's own Properties.
+fn component_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
+    if app.ui.tool != crate::state::Tool::PathSelection {
+        return None;
+    }
+    let (r, bb) = crate::path_components::selected_bounds(app)?;
+    if let crate::direct_select::PathRef::Layer(id) = r {
+        let mask = crate::vector_ui::targeted_vector_mask(app).is_some_and(|(m, _)| m == id);
+        let live =
+            app.session.active().and_then(|st| st.doc.layer(LayerId(id))).is_some_and(|l| matches!(&l.content, LayerContent::Shape(sh) if sh.live.is_some()));
+        if live && !mask {
+            return None;
+        }
+    }
+    Some(bb)
+}
+
+/// The Transform section over the selected path components' box `bb`: X, Y, W and H as for a layer (the box's top-left
+/// is the reference point, W and H scale from it), each edit one `path.transform` of only those components (#13296).
+fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: [f64; 4]) {
+    let (unit, dpi, ppi) = ruler_unit(app);
+    let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
+    let (x_text, y_text) = (ruler_text(unit, dpi, ppi, dw), ruler_text(unit, dpi, ppi, dh));
+    let mut groups = TransformGroups::NONE;
+    groups.position = true;
+    groups.size = true;
+    let rect = Rect::new(bb[0], bb[1], bb[2], bb[3]);
+    let corners = [Point::new(bb[0], bb[1]), Point::new(bb[2], bb[1]), Point::new(bb[2], bb[3]), Point::new(bb[0], bb[3])];
+    let row = TransformRow::new(BoxState::new(corners, corners[0]), 0.0);
+    let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
+        TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
+            .groups(groups)
+            .document(Size::new(dw, dh))
+            .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
+            .size_unit(SizeUnit::length(x_text, y_text))
+            .show(ui)
+    });
+    let Some(out) = shown.inner else { return };
+    let linked = app.ui.properties_linked;
+    for event in out.events.iter() {
+        let (EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. }) = event else {
+            continue;
+        };
+        let ((bw, bh), (aw, ah)) = (box_size(before), box_size(after));
+        let (mut sx, mut sy) = (if bw > 0.0 { aw / bw } else { 1.0 }, if bh > 0.0 { ah / bh } else { 1.0 });
+        // Linked, the typed side carries the other one along.
+        if linked && (sx - 1.0).abs() > 1e-9 && (sy - 1.0).abs() <= 1e-9 {
+            sy = sx;
+        } else if linked && (sy - 1.0).abs() > 1e-9 && (sx - 1.0).abs() <= 1e-9 {
+            sx = sy;
+        }
+        let x0 = bb[0] + (after.state.pivot.x - before.state.pivot.x);
+        let y0 = bb[1] + (after.state.pivot.y - before.state.pivot.y);
+        let matrix = [sx, 0.0, 0.0, sy, x0 - sx * bb[0], y0 - sy * bb[1]];
+        if matrix == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
+            continue;
+        }
+        if let Some(Err(e)) = crate::path_components::transform_selected(app, matrix) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+    }
 }
 
 /// The Align and Distribute section: the framework's align bar. The align commands are app commands
@@ -503,3 +571,7 @@ mod tests {
         assert_eq!(edit_tolerance(st.doc.layer(st.active_layer.unwrap()).unwrap(), step_px), 0.5, "a pixel layer keeps half a pixel");
     }
 }
+
+#[cfg(test)]
+#[path = "path_components_properties_tests.rs"]
+mod path_components_properties_tests;

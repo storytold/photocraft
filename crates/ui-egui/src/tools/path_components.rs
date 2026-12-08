@@ -257,6 +257,42 @@ fn moving_selected(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     (target(app).map(|(t, _)| t) == Some(r) && heads.len() < path.components().len()).then_some((r, path))
 }
 
+/// The selected components' subpath indices, in order.
+fn selected_subpaths(path: &Path, heads: &[usize]) -> Vec<usize> {
+    path.components().into_iter().filter(|c| heads.contains(&c.start)).flatten().collect()
+}
+
+/// The selected components' box `[x0, y0, x1, y1]` (their anchors and handles, document pixels) and their path: what
+/// Properties shows and edits for them (#13296). `None` with no component selected.
+pub(crate) fn selected_bounds(app: &PhotocraftApp) -> Option<(PathRef, [f64; 4])> {
+    let (r, path, heads) = selected(app)?;
+    let mut picked = path.clone();
+    picked.subpaths = selected_subpaths(&path, &heads).into_iter().map(|s| path.subpaths[s].clone()).collect();
+    let (x0, y0, x1, y1) = picked.control_bounds()?;
+    Some((r, [x0, y0, x1, y1]))
+}
+
+/// Maps the selected components through `matrix` (`[a, b, c, d, e, f]`), each anchor with its handles, in one History
+/// step (`path.transform` with `anchors`), keeping them selected (#13296). `None` with no component selected.
+pub(crate) fn transform_selected(app: &mut PhotocraftApp, matrix: [f64; 6]) -> Option<Result<(), String>> {
+    let (r, path, heads) = selected(app)?;
+    let anchors: Vec<[usize; 2]> = selected_subpaths(&path, &heads).into_iter().flat_map(|s| (0..path.subpaths[s].knots.len()).map(move |k| [s, k])).collect();
+    let mut params = r.params(app);
+    params["anchors"] = json!(anchors);
+    params["matrix"] = json!(matrix);
+    if let PathRef::Layer(id) = r
+        && crate::vector_ui::targeted_vector_mask(app).is_some_and(|(mask, _)| mask == id)
+    {
+        params["vectorMask"] = json!(true);
+    }
+    let result = run_selected_command(app, "path.transform", params);
+    if result.is_ok() {
+        // The geometry changed: re-sign the selection, as `move_selected` does, so it stays.
+        app.ui.direct_selection.signature = crate::direct_select::path_of(app, &r).map(|p| selection_signature(&p));
+    }
+    Some(result)
+}
+
 /// The path [`move_selected`] leaves after a drag by `d`, for the drag's live preview: the
 /// selected components moved with their handles, as `path.moveAnchors` moves them.
 pub(crate) fn moved_selected(app: &PhotocraftApp, d: [f64; 2]) -> Option<(PathRef, Path)> {
