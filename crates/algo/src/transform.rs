@@ -214,7 +214,7 @@ pub fn warp_surface_clipped_for_crop_method(
     crop_method_warp(src, src_rect, h, method, clip, None)
 }
 
-/// Crop method with the existing canvas-edge policy for legacy Bicubic reductions.
+/// Crop method with document-canvas edge sampling for legacy Bicubic and U8 Keys.
 pub fn warp_surface_clipped_for_crop_method_in_canvas(
     src: &Surface,
     src_rect: Rect,
@@ -747,7 +747,7 @@ fn sample_cached_crop_keys(
 }
 
 /// A Keys kernel can reach content even when its centre misses the direct sampler's one-pixel margin.
-/// This is a conservative support check: span generation and the unchanged edge coverage still decide each weight.
+/// This is a conservative support check: span generation and the selected edge policy still decide each weight.
 fn crop_keys_overlap(keys: CropKeys, position: [f64; 2], scale: [f64; 2], content: Rect) -> bool {
     let [u, v] = position;
     let [rx, ry] = [keys.reach(scale[0]), keys.reach(scale[1])];
@@ -856,6 +856,8 @@ fn warp(
     // Tiles finished so far, for progress reported per tile (from any worker thread).
     let finished = std::sync::atomic::AtomicUsize::new(0);
     let total = tiles.len().max(1);
+    let keys_rect = canvas.map_or(src_rect, |c| c.union(&src_rect));
+    let edge = if crop_keys.is_some() { keys_rect } else { src_rect };
     let work = |t: &Rect| -> Result<Option<(Rect, Vec<f32>)>, photocraft_raster::AllocationError> {
         if ctl.cancelled() {
             return Ok(None);
@@ -936,6 +938,9 @@ fn warp(
         // colour and opacity (the "pixel stretch", #3773); the outline is antialiased by coverage
         // instead. `foot_u`/`foot_v` are a destination pixel's extent in source pixels.
         let clamped = |x: i32, y: i32, c: usize| at(x.clamp(src_rect.x0, src_rect.x1 - 1), y.clamp(src_rect.y0, src_rect.y1 - 1), c);
+        // Like Image Size, canvas-aware Keys sampling repeats only the outer canvas/content edge.
+        // Interior taps read the surface's default pixel instead of stretching a small layer's ink.
+        let keys_at = |x: i32, y: i32, c: usize| at(x.clamp(keys_rect.x0, keys_rect.x1 - 1), y.clamp(keys_rect.y0, keys_rect.y1 - 1), c);
         let (mx, my) = ((t.x0 + t.x1) as f64 / 2.0, (t.y0 + t.y1) as f64 / 2.0);
         let (o, dx, dy) = (inv.apply(mx, my), inv.apply(mx + 1.0, my), inv.apply(mx, my + 1.0));
         let extent = |e: f64| if e.is_finite() && e > 1e-12 { e } else { 1.0 };
@@ -999,7 +1004,7 @@ fn warp(
                     }
                     Interp::Bicubic => {
                         if let Some(keys) = crop_keys {
-                            sample_cached_crop_keys(keys, [u, v], [sx, sy], src_rect, &clamped, &mut acc[..n], &mut crop_boxes)?;
+                            sample_cached_crop_keys(keys, [u, v], [sx, sy], keys_rect, &keys_at, &mut acc[..n], &mut crop_boxes)?;
                         } else {
                             let (ix, iy) = (u.floor() as i32, v.floor() as i32);
                             let (wx, wy) = (bicubic(u - ix as f64), bicubic(v - iy as f64));
@@ -1015,11 +1020,12 @@ fn warp(
                     }
                 }
                 if interp != Interp::Nearest && crop.is_none() {
-                    // Planned crop reductions already include coverage in their pixel-intersection weights.
-                    // Keep the existing edge coverage for the direct samplers.
+                    // Planned crop reductions already include coverage in their intersection weights.
+                    // Canvas-aware Keys weights include interior transparency, so their coverage uses
+                    // only the outer edge. Other direct samplers retain their content-edge coverage.
                     let (uc, vc) = (u + 0.5, v + 0.5);
-                    let cu = ((uc - src_rect.x0 as f64).min(src_rect.x1 as f64 - uc) / foot_u + 0.5).clamp(0.0, 1.0);
-                    let cv = ((vc - src_rect.y0 as f64).min(src_rect.y1 as f64 - vc) / foot_v + 0.5).clamp(0.0, 1.0);
+                    let cu = ((uc - edge.x0 as f64).min(edge.x1 as f64 - uc) / foot_u + 0.5).clamp(0.0, 1.0);
+                    let cv = ((vc - edge.y0 as f64).min(edge.y1 as f64 - vc) / foot_v + 0.5).clamp(0.0, 1.0);
                     for s in acc.iter_mut().take(n) {
                         *s *= cu * cv;
                     }

@@ -111,7 +111,7 @@ fn canvas_and_method_keep_legacy_depth_and_edge_policies_independent() {
 }
 
 #[test]
-fn sparse_keys_footprints_keep_the_impulse_without_changing_content_edge_coverage() {
+fn sparse_keys_footprints_keep_the_impulse_and_interior_transparency() {
     let canvas = Rect::new(0, 0, 64, 64);
     let clip = Rect::new(0, 0, 16, 16);
     let h = Homography([0.25, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 1.0]);
@@ -122,12 +122,67 @@ fn sparse_keys_footprints_keep_the_impulse_without_changing_content_edge_coverag
             source.fill_rect(content, &[1.0; 4]);
             let actual = warp_surface_clipped_for_crop_method_in_canvas(&source, content, &h, method, clip, canvas).unwrap();
             assert!(actual.rgba(0, 0)[3] > 0.0, "{method:?}: content at {coordinate} intersects the Keys footprint");
+            let expected = crate::resample::resize_surface_in_canvas(&source, 0.25, 0.25, method, canvas);
+            assert!(
+                (actual.rgba(0, 0)[3] - expected.rgba(0, 0)[3]).abs() <= 1.0 / 255.0,
+                "{method:?} at {coordinate}: transparent interior matches Image Size: {:?} vs {:?}",
+                actual.rgba(0, 0),
+                expected.rgba(0, 0)
+            );
             if coordinate == 1 {
-                assert!((actual.rgba(0, 0)[3] - 64.0 / 255.0).abs() < 1e-6, "existing clamped content-edge coverage stays unchanged");
+                let legacy = warp_surface_clipped_for_crop_method(&source, content, &h, method, clip).unwrap();
+                assert!((legacy.rgba(0, 0)[3] - 64.0 / 255.0).abs() < 1e-6, "the no-canvas layer path retains its content-edge coverage");
             }
             let outside = Rect::new(8, 8, 16, 16);
             let empty = warp_surface_clipped_for_crop_method_in_canvas(&source, content, &h, method, outside, canvas).unwrap();
             assert!(empty.read_region(outside).iter().all(|value| *value == 0.0), "a crop outside the footprint stays transparent");
         }
+    }
+}
+
+#[test]
+fn keys_repeat_canvas_edges_without_repeating_interior_content_edges() {
+    let canvas = Rect::new(0, 0, 64, 64);
+    for scale in [0.25, 0.0625] {
+        let side = (64.0 * scale) as i32;
+        let clip = Rect::new(0, 0, side, side);
+        let h = Homography([scale, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, 1.0]);
+        for method in [Resample::BicubicSmoother, Resample::BicubicSharper] {
+            for content in [Rect::new(0, 0, 1, 1), Rect::new(0, 0, 1, 64), Rect::new(63, 63, 64, 64), canvas] {
+                let mut source = Surface::new(PixelFormat::RGBA8);
+                source.fill_rect(content, &[0.3, 0.6, 0.9, 1.0]);
+                let actual = warp_surface_clipped_for_crop_method_in_canvas(&source, content, &h, method, clip, canvas).unwrap();
+                let expected = crate::resample::resize_surface_in_canvas(&source, scale, scale, method, canvas);
+                for (x, y) in [(0, 0), (side - 1, side - 1)] {
+                    assert!(
+                        (actual.rgba(x, y)[3] - expected.rgba(x, y)[3]).abs() <= 1.0 / 255.0,
+                        "{method:?} {scale} {content:?} at {x},{y}: {:?} vs {:?}",
+                        actual.rgba(x, y),
+                        expected.rgba(x, y)
+                    );
+                }
+                if content == canvas {
+                    assert!(actual.rgba(0, 0)[3] > 0.99, "opaque canvas edges stay opaque");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn keys_keep_existing_coverage_where_the_crop_crosses_the_canvas_edge() {
+    let canvas = Rect::new(0, 0, 64, 64);
+    let clip = Rect::new(-1, -1, 18, 18);
+    let h = Homography([0.25, 0.0, 0.125, 0.0, 0.25, 0.125, 0.0, 0.0, 1.0]);
+    let mut source = Surface::new(PixelFormat::RGBA8);
+    source.fill_rect(canvas, &[0.3, 0.6, 0.9, 1.0]);
+    for method in [Resample::BicubicSmoother, Resample::BicubicSharper] {
+        let actual = warp_surface_clipped_for_crop_method_in_canvas(&source, canvas, &h, method, clip, canvas).unwrap();
+        let previous = warp_surface_clipped_for_crop_method(&source, canvas, &h, method, clip).unwrap();
+        assert_eq!(
+            actual.read_region(clip),
+            previous.read_region(clip),
+            "{method:?}: changing interior weights must not change coverage at the actual canvas boundary"
+        );
     }
 }
