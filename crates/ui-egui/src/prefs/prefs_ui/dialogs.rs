@@ -82,6 +82,10 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
                 return Some(Err(photocraft_engine::commands::find(id)
                     .map_or("not available".into(), |c| format!("{} is not available right now", c.label.trim_end_matches('…')))));
             }
+            // Auto-Blend Layers: the Blend Method radios with their pictures and the two boxes (#14207).
+            if id == crate::dialogs::auto_blend_ui::COMMAND {
+                return dialog(Ok(crate::dialogs::auto_blend_ui::open(app)));
+            }
             dialog(crate::filter_dialog::open(app, id))
         }
         // Photoshop's Content-Aware Fill workspace (caf_ui); the engine command with params
