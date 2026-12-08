@@ -225,3 +225,43 @@ fn modified_commands_other_tools_and_unmeasured_modes_keep_the_options_rule() {
     );
     assert_eq!(count(&app), layers + 1, "other Shape tools do not inherit this press override");
 }
+
+#[test]
+fn joining_the_shape_just_placed_clears_its_previous_placement_box() {
+    for (press, op) in [
+        (Mods { shift: true, ..Mods::default() }, PathOp::Combine),
+        (Mods { alt: true, ..Mods::default() }, PathOp::Subtract),
+        (Mods { shift: true, alt: true, ..Mods::default() }, PathOp::Intersect),
+    ] {
+        let mut app = app();
+        let placed = ShapeGeometry::Custom { rect: Rect::new(400.0, 300.0, 600.0, 500.0), keep_proportions: false };
+        finish_drag_pressed(&mut app, ShapeKind::Custom, &placed, Mods::default(), Mods::default());
+        let (target, layers, history) = (active(&app), count(&app), past(&app));
+        assert_eq!(app.ui.presets_ui.placed_custom_shape, Some((app.session.active().unwrap().doc.id, target.0)), "a normal placement starts its box");
+        let component = ShapeGeometry::Custom { rect: Rect::new(450.0, 350.0, 550.0, 450.0), keep_proportions: false };
+        finish_drag_pressed(&mut app, ShapeKind::Custom, &component, Mods::default(), press);
+        joined(&app, target, layers, history, op);
+    }
+}
+
+#[test]
+fn joining_a_different_shape_or_failing_keeps_an_unrelated_placement_record() {
+    let mut app = app();
+    let other = active(&app);
+    let placed = ShapeGeometry::Custom { rect: Rect::new(400.0, 300.0, 600.0, 500.0), keep_proportions: false };
+    finish_drag_pressed(&mut app, ShapeKind::Custom, &placed, Mods::default(), Mods::default());
+    let record = app.ui.presets_ui.placed_custom_shape;
+    assert!(record.is_some());
+    app.run("layer.select", json!({"layer": other.0})).unwrap();
+    let history = past(&app);
+    let component = ShapeGeometry::Custom { rect: Rect::new(450.0, 350.0, 550.0, 450.0), keep_proportions: false };
+    finish_drag_pressed(&mut app, ShapeKind::Custom, &component, Mods::default(), Mods { shift: true, ..Mods::default() });
+    assert_eq!(active(&app), other);
+    assert_eq!(past(&app), history + 1, "the join succeeded on the other shape");
+    assert_eq!(shape(&app).path.subpaths.len(), 2);
+    assert_eq!(app.ui.presets_ui.placed_custom_shape, record);
+    let history = past(&app);
+    crate::preset_browser::finish_custom_shape(&mut app, [450.0, 350.0, 100.0, 100.0], false, Value::Null, Value::Null, Some((LayerId(u64::MAX), "combine")));
+    assert_eq!(past(&app), history, "the refused command records no edit");
+    assert_eq!(app.ui.presets_ui.placed_custom_shape, record, "failure must not discard a placement");
+}

@@ -863,15 +863,18 @@ pub fn finish_custom_shape(
         params["stroke"] = stroke;
     }
     let r = run(app, "shape.presets.place", params);
-    if add_to.is_none()
-        && let Some(r) = &r
-    {
+    if let Some(r) = &r {
         // Remember which layer this drag placed: the canvas box with its eight handles goes on the
         // shape just drawn (#13472). The command's answer names the layer.
         let doc = app.session.active().map(|st| st.doc.id);
         let layer = r.get("layer").and_then(Value::as_u64);
         if let (Some(doc), Some(layer)) = (doc, layer) {
-            app.ui.presets_ui.placed_custom_shape = Some((doc, layer));
+            if add_to.is_none() {
+                app.ui.presets_ui.placed_custom_shape = Some((doc, layer));
+            } else if app.ui.presets_ui.placed_custom_shape == Some((doc, layer)) {
+                // A join edits the existing layer: its earlier placement must not keep a box round the combined path.
+                app.ui.presets_ui.placed_custom_shape = None;
+            }
         }
     }
     if r.is_none() && !photocraft_engine::presets::shapes::all_groups(&app.session).iter().any(|g| g.items.iter().any(|s| s.name == name)) {
