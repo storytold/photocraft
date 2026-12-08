@@ -449,7 +449,8 @@ fn two_clients_over_a_link_survive_a_cut_and_resend() {
 
     bob.reopen(Box::new(relay.connect("bob")));
     assert!(bob.is_open());
-    let join = bob.join(Role::Editor, Some(1)).expect("bob rejoins and replays the missed operation");
+    // Bob never applied alice's dab: he was cut before receiving it, so his point is still 0.
+    let join = bob.join(Role::Editor, Some(0)).expect("bob rejoins and replays the missed operation");
     assert_eq!(join.replay.len(), 1);
     bob.submit(Edit::new("paint.stroke", changes), 1).expect("the resent dab lands");
     assert_eq!(relay.head(), 2);
