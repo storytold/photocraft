@@ -18,8 +18,6 @@ pub const GROUP: &str = "Could not use the {tool} because the pixels in a group 
 pub const CLONE_STAMP_GROUP: &str = "Could not use the {tool} because the source is a group.";
 /// The Brush's alert when an adjustment layer's own content, not its mask, is targeted (#17640).
 pub const CONTENT: &str = "Could not use the {tool} because the content of the layer is not directly editable.";
-/// The Eraser's refusal for the measured Levels content target (#17710).
-const ERASER_LEVELS_CONTENT: &str = "The Eraser cannot edit this adjustment layer's content directly.";
 /// The Color Replacement tool's group alert (#11924): its own wording, not the Brush's [`GROUP`].
 pub const TARGET_GROUP: &str = "Could not use the {tool} because the target is a group.";
 /// The Remove tool's one measured alert, Lock All (#12552): it doesn't name the tool.
@@ -115,7 +113,7 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     {
         return Some(tl!(why).to_owned());
     }
-    // The measured hidden Levels content gets this refusal before the hidden-layer fallback.
+    // Visible and hidden Levels content get the same Eraser refusal before the hidden-layer fallback (#17710).
     // Restrict it to Levels with a mask: other adjustments and missing masks were not measured.
     // Do not add Eraser to `tool_name`, which would also enable its unrelated layer alerts.
     if tool == Tool::Eraser
@@ -124,7 +122,7 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
             layer.mask.is_some() && matches!(layer.content, photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Levels { .. }))
         })
     {
-        return Some(tl!(ERASER_LEVELS_CONTENT).to_owned());
+        return Some(tl!("The Eraser cannot edit this adjustment layer's content directly.").to_owned());
     }
     if tool == Tool::BackgroundEraser {
         use photocraft_engine::hidden_target::{BACKGROUND_ERASER_HIDDEN, refusal};
@@ -157,7 +155,6 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     }
     // An adjustment layer's content targeted (its thumbnail, or ⌘2 / `channel.target composite`):
     // the Brush alerts instead of painting the mask that `paint_target` falls back to (#17640).
-    // Measured for the Brush only; the other tools keep painting the mask.
     if !hidden && tool == Tool::Brush && adjustment_content_targeted(app) {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
