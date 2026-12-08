@@ -332,7 +332,7 @@ fn gradient_overlay_interpolation_roundtrips_in_native_documents() {
 
     for mode in MODES {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            let mut doc = rich_doc(mode, depth);
+            let mut doc = Document::with_background("Gradient overlay", photocraft_geom::Size::new(4, 3), mode, depth, photocraft_doc::Color::WHITE);
             // Midpoints and Photoshop's own opacity stops too (#13557).
             let source = GradientInterpolation {
                 method: "smooth".into(),
@@ -433,7 +433,7 @@ fn old_effect_snapshots_need_no_interpolation_record() {
 fn custom_shape_stroke_roundtrip_keeps_every_style_field() {
     for mode in MODES {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            let mut d = rich_doc(mode, depth);
+            let mut d = Document::new("Custom stroke", photocraft_geom::Size::new(64, 64), mode, depth);
             let stroke = photocraft_doc::ShapeStroke {
                 width: 5.5,
                 opacity: 0.35,

@@ -599,7 +599,15 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let sized = asked_fit_or_fill(&start).and_then(|command| {
                 let free = free_canvas(ui.ctx(), canvas)?;
                 let drawn = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)?;
-                let fitted = fit_fill_view(command, &drawn, &start, canvas, free, &super::view_target(app, doc), ui.ctx().pixels_per_point());
+                let fitted = fit_fill_view(
+                    command,
+                    &drawn,
+                    &start,
+                    canvas,
+                    free,
+                    &super::view_target(app, doc, ui.ctx().pixels_per_point(), super::scroll_bar_thickness(app, ui)),
+                    ui.ctx().pixels_per_point(),
+                );
                 // The window's size is the canvas's frame (rulers, scroll bars) around the image at the new zoom.
                 let mut framed = fitted;
                 framed.rect = drawn.rect;
