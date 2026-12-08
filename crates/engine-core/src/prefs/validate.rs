@@ -36,7 +36,6 @@ pub const SECTIONS: [(&str, &str); 18] = [
 /// preference is read anywhere outside the prefs model (`prefs.rs` except its `impl Session`
 /// blocks), and while an unlisted one is read nowhere.
 pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
-    "general.colorPicker",
     "workspace.autoShowHiddenPanels",
     "workspace.enableFloatingDocumentWindowDocking",
     "performance.legacyCompositing",
@@ -74,6 +73,16 @@ pub(super) fn check_gridline_range(grid: &super::GuidesGridAndSlices) -> std::re
     let spacing = grid.gridline_every;
     if !(lo..=hi).contains(&spacing) {
         return Err(format!("`{GRIDLINE_EVERY}` must be within {lo}..{hi} for {} (got {spacing})", grid.grid_unit.name()));
+    }
+    Ok(())
+}
+
+/// The Preset row tells workflow presets apart by name, so a list may hold each name once (#17777).
+pub(super) fn check_workflow_presets(presets: &[super::RawWorkflowPreset]) -> std::result::Result<(), String> {
+    for (i, preset) in presets.iter().enumerate() {
+        if presets[..i].iter().any(|p| p.name == preset.name) {
+            return Err(format!("`rawDefaults.workflowPresets` names `{}` more than once; give each preset its own name", preset.name));
+        }
     }
     Ok(())
 }

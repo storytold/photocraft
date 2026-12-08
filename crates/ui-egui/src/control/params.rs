@@ -6,7 +6,7 @@ use super::{Reply, Value, json};
 /// field's value is validated before the first one is applied, so a typo, an unknown field, a
 /// bad value or a bad nested key can't reply with success while nothing — or only half of it —
 /// changed (#412).
-pub const UI_SET_FIELDS: [&str; 58] = [
+pub const UI_SET_FIELDS: [&str; 60] = [
     "updatesOpen",
     "tool",
     "strokeTrace",
@@ -33,6 +33,7 @@ pub const UI_SET_FIELDS: [&str; 58] = [
     "brushPickerTip",
     "brushPickerScale",
     "brushSize",
+    "selectionBrush",
     "gradientBlendMode",
     "gradientClassic",
     "eyedropperSampleSize",
@@ -52,6 +53,7 @@ pub const UI_SET_FIELDS: [&str; 58] = [
     "frameTarget",
     "camTransformOnDrop",
     "moveShowTransform",
+    "objectShowAllObjects",
     "tileGrid",
     "layerFilter",
     "histogramPanel",
