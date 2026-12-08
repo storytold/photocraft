@@ -60,6 +60,9 @@ pub struct Autosaver {
     key: String,
     tx: Option<Sender<Job>>,
     handle: Option<JoinHandle<()>>,
+    /// Earlier cleanups of this entry kept when the worker thread could not start, so `discard`
+    /// and `discard_deferred` still wait for them before removing the entry.
+    earlier: Vec<Arc<Completion>>,
     last: Arc<Mutex<Option<Result<SaveStats>>>>,
     /// Per-request write outcomes, delivered to the desktop without blocking its frame.
     completed: CompletedWrites,
@@ -72,9 +75,48 @@ pub struct Autosaver {
 /// incremental [`PcraftWriter`]; tests put a slow one in its place.
 type WriteFn = Box<dyn FnMut(&Job, &Path) -> Result<SaveStats> + Send>;
 
+struct Completion {
+    done: Mutex<bool>,
+    changed: std::sync::Condvar,
+}
+
+impl Completion {
+    fn pending() -> Arc<Self> {
+        Arc::new(Self { done: Mutex::new(false), changed: std::sync::Condvar::new() })
+    }
+
+    fn mark_done(&self) {
+        let mut done = self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *done = true;
+        self.changed.notify_all();
+    }
+
+    fn is_done(&self) -> bool {
+        *self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn wait(&self) {
+        let mut done = self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !*done {
+            done = self.changed.wait(done).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+struct SignalOnDrop(Arc<Completion>);
+
+impl Drop for SignalOnDrop {
+    fn drop(&mut self) {
+        self.0.mark_done();
+    }
+}
+
 /// A discard that finishes off the calling thread: the writer is joined, then the entry removed.
 #[must_use = "dropping it detaches the cleanup; `join` waits for it"]
-pub struct Cleanup(CleanupState);
+pub struct Cleanup {
+    state: CleanupState,
+    completion: Arc<Completion>,
+}
 
 enum CleanupState {
     Running(JoinHandle<Result<()>>),
@@ -84,19 +126,28 @@ enum CleanupState {
 impl Cleanup {
     /// Whether the entry is gone (or its removal failed): `join` will not wait.
     pub fn is_finished(&self) -> bool {
-        match &self.0 {
-            CleanupState::Running(h) => h.is_finished(),
+        match &self.state {
+            CleanupState::Running(h) => h.is_finished() || self.completion.is_done(),
             CleanupState::Done(_) => true,
         }
     }
 
     /// Wait for the cleanup, reporting a failed removal.
     pub fn join(self) -> Result<()> {
-        match self.0 {
+        match self.state {
             CleanupState::Running(h) => h.join().unwrap_or_else(|_| Err(FormatError::Io(std::io::Error::other("the recovery cleanup thread panicked")))),
             CleanupState::Done(r) => r,
         }
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn completion(&self) -> Arc<Completion> {
+        self.completion.clone()
+    }
+}
+
+fn default_spawn(name: String, f: Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>> {
+    std::thread::Builder::new().name(name).spawn(f)
 }
 
 fn sanitize(key: &str) -> String {
@@ -107,17 +158,33 @@ fn sanitize(key: &str) -> String {
 impl Autosaver {
     /// `key` identifies the document across autosaves (e.g. its DocId).
     pub fn new(recovery_dir: impl Into<PathBuf>, key: &str) -> Self {
-        Self::after(recovery_dir, key, None)
+        Self::after_with(recovery_dir, key, Vec::new(), default_spawn)
     }
 
-    /// [`new`](Self::new) whose worker first waits for `earlier`, a discard of the same entry that
-    /// is still running: the wait is on the worker thread, so the caller never blocks on it.
-    fn after(recovery_dir: impl Into<PathBuf>, key: &str, earlier: Option<Cleanup>) -> Self {
+    /// [`new`](Self::new) whose worker first waits for `earlier` discards of the same entry that
+    /// are still running: the wait is on the worker thread, so the caller never blocks on it.
+    fn after_with(
+        recovery_dir: impl Into<PathBuf>,
+        key: &str,
+        earlier: Vec<Arc<Completion>>,
+        spawn: impl FnOnce(String, Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
+    ) -> Self {
         let mut writer = PcraftWriter::new();
-        Self::with_writer(recovery_dir, key, earlier, Box::new(move |job, bundle| writer.save_dir(&job.snapshot, bundle, &job.opts)))
+        Self::with_writer_and_spawner(recovery_dir, key, earlier, Box::new(move |job, bundle| writer.save_dir(&job.snapshot, bundle, &job.opts)), spawn)
     }
 
-    fn with_writer(recovery_dir: impl Into<PathBuf>, key: &str, earlier: Option<Cleanup>, write: WriteFn) -> Self {
+    #[cfg(test)]
+    fn with_writer(recovery_dir: impl Into<PathBuf>, key: &str, earlier: Vec<Arc<Completion>>, write: WriteFn) -> Self {
+        Self::with_writer_and_spawner(recovery_dir, key, earlier, write, default_spawn)
+    }
+
+    fn with_writer_and_spawner(
+        recovery_dir: impl Into<PathBuf>,
+        key: &str,
+        earlier: Vec<Arc<Completion>>,
+        write: WriteFn,
+        spawn: impl FnOnce(String, Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
+    ) -> Self {
         let dir = recovery_dir.into();
         let key = sanitize(key);
         let (tx, rx) = mpsc::channel::<Job>();
@@ -129,18 +196,18 @@ impl Autosaver {
         let completed2 = completed.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
+        let worker_earlier = earlier.clone();
         // A thread that never started must not look like a working autosave: record the
         // failure where `last_result`/`flush` report it, so recovery health checks see it.
-        let spawned =
-            std::thread::Builder::new().name(format!("autosave-{key}")).spawn(move || worker(rx, (bundle, sidecar), last2, completed2, stop2, earlier, write));
-        let handle = match spawned {
-            Ok(h) => Some(h),
+        let spawned = spawn(format!("autosave-{key}"), Box::new(move || worker(rx, (bundle, sidecar), last2, completed2, stop2, worker_earlier, write)));
+        let (handle, earlier) = match spawned {
+            Ok(h) => (Some(h), Vec::new()),
             Err(e) => {
                 note(&last, Err(FormatError::Io(std::io::Error::other(format!("the autosave thread could not start: {e}")))));
-                None
+                (None, earlier)
             }
         };
-        Autosaver { dir, key, tx: Some(tx), handle, last, completed, stop }
+        Autosaver { dir, key, tx: Some(tx), handle, earlier, last, completed, stop }
     }
 
     pub fn bundle_path(&self) -> PathBuf {
@@ -190,6 +257,9 @@ impl Autosaver {
     /// The document was saved normally or closed: drop its recovery data.
     pub fn discard(mut self) -> Result<()> {
         self.shutdown();
+        for c in self.earlier.drain(..) {
+            c.wait();
+        }
         remove_entry(&self.dir, &self.key)
     }
 
@@ -201,13 +271,23 @@ impl Autosaver {
     pub fn discard_deferred(mut self) -> Cleanup {
         self.stop.store(true, Ordering::SeqCst);
         self.tx.take();
+        let earlier = std::mem::take(&mut self.earlier);
         let worker = Arc::new(Mutex::new(self.handle.take()));
         let (dir, key) = (self.dir.clone(), self.key.clone());
-        let (worker2, dir2, key2) = (worker.clone(), dir.clone(), key.clone());
-        match std::thread::Builder::new().name(format!("autosave-cleanup-{key}")).spawn(move || finish_discard(&worker2, &dir2, &key2)) {
-            Ok(h) => Cleanup(CleanupState::Running(h)),
+        let (earlier2, worker2, dir2, key2) = (earlier.clone(), worker.clone(), dir.clone(), key.clone());
+        let completion = Completion::pending();
+        let completion2 = completion.clone();
+        match std::thread::Builder::new().name(format!("autosave-cleanup-{key}")).spawn(move || {
+            let _signal = SignalOnDrop(completion2);
+            finish_discard(&earlier2, &worker2, &dir2, &key2)
+        }) {
+            Ok(h) => Cleanup { state: CleanupState::Running(h), completion },
             // No thread to do it on: wait here, as `discard` does.
-            Err(_) => Cleanup(CleanupState::Done(finish_discard(&worker, &dir, &key))),
+            Err(_) => {
+                let r = finish_discard(&earlier, &worker, &dir, &key);
+                completion.mark_done();
+                Cleanup { state: CleanupState::Done(r), completion }
+            }
         }
     }
 
@@ -225,8 +305,11 @@ impl Drop for Autosaver {
     }
 }
 
-/// Joins the writer, then removes the entry: the order that keeps the removal last.
-fn finish_discard(worker: &Mutex<Option<JoinHandle<()>>>, dir: &Path, key: &str) -> Result<()> {
+/// Joins any earlier cleanups and the writer, then removes the entry: the order that keeps the removal last.
+fn finish_discard(earlier: &[Arc<Completion>], worker: &Mutex<Option<JoinHandle<()>>>, dir: &Path, key: &str) -> Result<()> {
+    for c in earlier {
+        c.wait();
+    }
     let handle = worker.lock().ok().and_then(|mut g| g.take());
     if let Some(h) = handle {
         let _ = h.join();
@@ -240,13 +323,13 @@ fn worker(
     last: Arc<Mutex<Option<Result<SaveStats>>>>,
     completed: CompletedWrites,
     stop: Arc<AtomicBool>,
-    earlier: Option<Cleanup>,
+    earlier: Vec<Arc<Completion>>,
     mut write: WriteFn,
 ) {
-    // The earlier discard of this entry removes it after its last write; wait, so that removal
-    // cannot delete what this worker writes. Its failure is not this saver's.
-    if let Some(earlier) = earlier {
-        let _ = earlier.join();
+    // Earlier discards of this entry remove it after their last write; wait, so those removals
+    // cannot delete what this worker writes. Their failures are reported through `cleaning`.
+    for c in earlier {
+        c.wait();
     }
     while let Ok(mut job) = rx.recv() {
         // Coalesce: skip to the newest queued snapshot.
@@ -446,8 +529,10 @@ pub struct RecoveryStore {
     savers: HashMap<u64, Autosaver>,
     adopted: HashMap<u64, String>,
     /// Entries being removed in the background (see [`discard_deferred`](Self::discard_deferred)),
-    /// by key.
-    cleaning: HashMap<String, Cleanup>,
+    /// by key. Kept here even after a newer saver subscribes to their completion so
+    /// [`wait_for_cleanups`](Self::wait_for_cleanups), [`flush`](Self::flush), store drop, and a
+    /// retry after worker-spawn failure all remain ordered after them.
+    cleaning: HashMap<String, Vec<Cleanup>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -482,14 +567,24 @@ impl RecoveryStore {
 
     /// Queue a snapshot, reporting enqueue failures to the application.
     pub fn autosave_checked(&mut self, doc: &Arc<Document>, revision: u64, original_path: Option<String>) -> std::result::Result<(), String> {
+        self.autosave_checked_with(doc, revision, original_path, default_spawn)
+    }
+
+    fn autosave_checked_with(
+        &mut self,
+        doc: &Arc<Document>,
+        revision: u64,
+        original_path: Option<String>,
+        spawn: impl FnOnce(String, Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
+    ) -> std::result::Result<(), String> {
         let id = doc.id.0;
         if !self.savers.contains_key(&id) {
             let key = self.adopted.get(&id).cloned().unwrap_or_else(|| format!("doc-{}-{id}", self.session));
             // An earlier document's removal of this very entry may still be running: the new
-            // saver's worker waits for it (not this thread), or it would delete what the saver
-            // writes. `flush` and dropping the store wait for the saver, hence for the removal.
-            let earlier = self.cleaning.remove(&key);
-            self.savers.insert(id, Autosaver::after(&self.dir, &key, earlier));
+            // saver's worker waits for its completion (not this thread), while the `Cleanup` stays
+            // in `cleaning` for `wait_for_cleanups`, `flush`, store drop, and spawn-failure retries.
+            let earlier = self.cleaning.get(&key).map(|cs| cs.iter().map(Cleanup::completion).collect()).unwrap_or_default();
+            self.savers.insert(id, Autosaver::after_with(&self.dir, &key, earlier, spawn));
         }
         let saver = self.savers.get(&id).ok_or_else(|| "autosave worker is unavailable".to_string())?;
         saver.request_checked(doc.clone(), revision, original_path, SaveOptions::default())
@@ -522,9 +617,17 @@ impl RecoveryStore {
     /// Document `doc_id` was saved or closed: remove its recovery data, both its own autosaves
     /// and the entry it adopted.
     pub fn discard(&mut self, doc_id: u64) -> Result<()> {
-        let own = self.savers.remove(&doc_id).map_or(Ok(()), Autosaver::discard);
-        let adopted = self.adopted.remove(&doc_id).map_or(Ok(()), |key| remove_entry(&self.dir, &key));
-        own.and(adopted)
+        let saver = self.savers.remove(&doc_id);
+        let adopted_key = self.adopted.remove(&doc_id);
+        let mut clean = Ok(());
+        for key in [saver.as_ref().map(|s| s.key.as_str()), adopted_key.as_deref()].into_iter().flatten() {
+            if let Some(cs) = self.cleaning.remove(key) {
+                clean = clean.and(cs.into_iter().map(Cleanup::join).fold(Ok(()), Result::and));
+            }
+        }
+        let own = saver.map_or(Ok(()), Autosaver::discard);
+        let adopted = adopted_key.map_or(Ok(()), |key| remove_entry(&self.dir, &key));
+        clean.and(own).and(adopted)
     }
 
     /// [`discard`](Self::discard) that does not wait for the document's autosave writer: the
@@ -550,14 +653,12 @@ impl RecoveryStore {
             (Some(key), Some((own, _))) if key == own => Ok(()),
             // A removal of this entry is already running and ends with removing it, after the
             // last write of its writer; removing here could race that writer's recreation of it.
-            (Some(key), _) if self.cleaning.contains_key(key) => Ok(()),
+            (Some(key), _) if self.cleaning.get(key).is_some_and(|cs| !cs.is_empty()) => Ok(()),
             (Some(key), _) => remove_entry(&self.dir, key),
             (None, _) => Ok(()),
         };
-        if let Some((key, cleanup)) = own_key
-            && let Some(older) = self.cleaning.insert(key, cleanup)
-        {
-            let _ = older.join();
+        if let Some((key, cleanup)) = own_key {
+            self.cleaning.entry(key).or_default().push(cleanup);
         }
         earlier.and(adopted)
     }
@@ -565,13 +666,25 @@ impl RecoveryStore {
     /// Wait for every background removal started by [`discard_deferred`](Self::discard_deferred);
     /// the first failure is returned.
     pub fn wait_for_cleanups(&mut self) -> Result<()> {
-        self.cleaning.drain().map(|(_, cleanup)| cleanup.join()).fold(Ok(()), Result::and)
+        self.cleaning.drain().flat_map(|(_, cs)| cs).map(Cleanup::join).fold(Ok(()), Result::and)
     }
 
     /// Forget the background removals that are done, returning the first failure among them.
     fn reap_cleanups(&mut self) -> Result<()> {
-        let done: Vec<String> = self.cleaning.iter().filter(|(_, c)| c.is_finished()).map(|(k, _)| k.clone()).collect();
-        done.into_iter().filter_map(|k| self.cleaning.remove(&k)).map(Cleanup::join).fold(Ok(()), Result::and)
+        let mut done = Vec::new();
+        self.cleaning.retain(|_, cs| {
+            let mut pending = Vec::new();
+            for c in std::mem::take(cs) {
+                if c.is_finished() {
+                    done.push(c);
+                } else {
+                    pending.push(c);
+                }
+            }
+            *cs = pending;
+            !cs.is_empty()
+        });
+        done.into_iter().map(Cleanup::join).fold(Ok(()), Result::and)
     }
 }
 
@@ -924,7 +1037,7 @@ mod tests {
         let dir = scratch_dir("slow");
         let gate = Gate::new();
         let mut store = RecoveryStore::new(&dir);
-        let saver = Autosaver::with_writer(&dir, "doc-slow", None, gate.writer());
+        let saver = Autosaver::with_writer(&dir, "doc-slow", Vec::new(), gate.writer());
         saver.request(snapshot(), 1, None, SaveOptions::default());
         store.savers.insert(7, saver);
         gate.wait_started(1);
@@ -955,7 +1068,7 @@ mod tests {
     fn snapshots_queued_behind_a_discarded_write_are_dropped() {
         let dir = scratch_dir("queued");
         let gate = Gate::new();
-        let saver = Autosaver::with_writer(&dir, "doc-queued", None, gate.writer());
+        let saver = Autosaver::with_writer(&dir, "doc-queued", Vec::new(), gate.writer());
         saver.request(snapshot(), 1, None, SaveOptions::default());
         gate.wait_started(1);
         saver.request(snapshot(), 2, None, SaveOptions::default());
@@ -976,7 +1089,7 @@ mod tests {
         let dir = scratch_dir("newer");
         let gate = Gate::new();
         let mut store = RecoveryStore::new(&dir);
-        let saver = Autosaver::with_writer(&dir, "doc-same", None, gate.writer());
+        let saver = Autosaver::with_writer(&dir, "doc-same", Vec::new(), gate.writer());
         saver.request(snapshot(), 1, None, SaveOptions::default());
         store.savers.insert(1, saver);
         gate.wait_started(1);
@@ -1015,7 +1128,7 @@ mod tests {
         let dir = scratch_dir("adopted");
         let gate = Gate::new();
         let mut store = RecoveryStore::new(&dir);
-        let saver = Autosaver::with_writer(&dir, "doc-adopted", None, gate.writer());
+        let saver = Autosaver::with_writer(&dir, "doc-adopted", Vec::new(), gate.writer());
         saver.request(snapshot(), 1, None, SaveOptions::default());
         store.savers.insert(1, saver);
         gate.wait_started(1);
@@ -1032,6 +1145,108 @@ mod tests {
         store.wait_for_cleanups().unwrap();
         assert_eq!(*gate.finished.lock().unwrap(), 1, "the write under way lost its bundle");
         assert!(list_recovery(&dir).is_empty());
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `wait_for_cleanups` must still wait for an in-flight cleanup even after a new saver for the
+    /// same key has subscribed to its completion.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn wait_for_cleanups_covers_a_cleanup_after_a_new_saver_adopts_its_key() {
+        let dir = scratch_dir("wait-transferred");
+        let gate = Gate::new();
+        let mut store = RecoveryStore::new(&dir);
+        let saver = Autosaver::with_writer(&dir, "doc-transfer", Vec::new(), gate.writer());
+        saver.request(snapshot(), 1, None, SaveOptions::default());
+        store.savers.insert(1, saver);
+        gate.wait_started(1);
+        store.discard_deferred(1).unwrap();
+
+        store.adopt(2, "doc-transfer");
+        let queued = off_thread(move || {
+            let r = store.autosave_checked(&snapshot_with_id(2), 6, None);
+            (store, r)
+        });
+        let Some((mut store, queued)) = queued() else {
+            gate.release();
+            panic!("autosaving waited for the previous document's writer");
+        };
+        queued.unwrap();
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let _ = entered_tx.send(());
+            let r = store.wait_for_cleanups();
+            let _ = done_tx.send(r.is_ok());
+            store
+        });
+        entered_rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        assert_eq!(
+            done_rx.recv_timeout(std::time::Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "wait_for_cleanups returned before the transferred cleanup finished"
+        );
+        gate.release();
+        assert_eq!(done_rx.recv_timeout(std::time::Duration::from_secs(20)), Ok(true));
+        let mut store = waiter.join().unwrap();
+        assert_eq!(*gate.finished.lock().unwrap(), 1);
+
+        store.flush();
+        let entries = list_recovery(&dir);
+        assert_eq!(entries.len(), 1, "the newer autosave survives");
+        assert_eq!(entries[0].info.revision, 6);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// If a replacement saver fails to spawn its worker thread, the earlier pending cleanup must
+    /// remain tracked in `cleaning` so `flush` and subsequent retries still wait for it and never
+    /// lose a newer autosave to a detached late removal.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_replacement_worker_keeps_the_earlier_cleanup_tracked() {
+        let dir = scratch_dir("spawn-fail");
+        let gate = Gate::new();
+        let mut store = RecoveryStore::new(&dir);
+        let saver = Autosaver::with_writer(&dir, "doc-spawn-fail", Vec::new(), gate.writer());
+        saver.request(snapshot(), 1, None, SaveOptions::default());
+        store.savers.insert(1, saver);
+        gate.wait_started(1);
+        store.discard_deferred(1).unwrap();
+
+        store.adopt(2, "doc-spawn-fail");
+        let err = store
+            .autosave_checked_with(&snapshot_with_id(2), 2, None, |_name, _f| Err(std::io::Error::other("simulated thread exhaustion")))
+            .expect_err("spawn failure must be reported");
+        assert!(err.contains("could not start"), "{err}");
+
+        // `flush` must wait for the still-blocked earlier cleanup rather than returning while A is detached.
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (flushed_tx, flushed_rx) = mpsc::channel();
+        let flusher = std::thread::spawn(move || {
+            let _ = entered_tx.send(());
+            let _ = store.flush();
+            let _ = flushed_tx.send(());
+            store
+        });
+        entered_rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        assert_eq!(
+            flushed_rx.recv_timeout(std::time::Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "flush returned while the earlier cleanup was still running"
+        );
+        gate.release();
+        flushed_rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        let mut store = flusher.join().unwrap();
+
+        // A retry after `flush` writes the newer revision without a detached cleanup deleting it.
+        store.autosave_checked(&snapshot_with_id(2), 3, None).unwrap();
+        store.flush();
+        let entries = list_recovery(&dir);
+        assert_eq!(entries.len(), 1, "the retried autosave survives");
+        assert_eq!(entries[0].info.revision, 3);
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
