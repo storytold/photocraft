@@ -183,15 +183,37 @@ fn dab_radius(size: f32, style: Style) -> Option<f32> {
 
 /// Walk `points` and emit posed dabs. `seed` is typically [`RNG_SEED`] XOR the history index.
 pub fn place_dabs(points: &[[f32; 2]], size: f32, area: f32, style: Style, seed: u32) -> Result<Vec<Dab>, StampError> {
-    place_dabs_from_points(points.iter().map(|&[x, y]| [x, y, 1.0]), size, area, style, seed)
+    place_dabs_from_points(points.iter().map(|&[x, y]| [x, y, 1.0]), size, area, style, seed, PressureFor::default())
 }
 
 /// Walk `[x, y, pressure]` events. Each event supplies one opacity multiplier for every dab it emits.
 pub fn place_dabs_with_pressure(points: &[[f32; 3]], size: f32, area: f32, style: Style, seed: u32) -> Result<Vec<Dab>, StampError> {
-    place_dabs_from_points(points.iter().copied(), size, area, style, seed)
+    place_dabs_from_points(points.iter().copied(), size, area, style, seed, PressureFor { size: false, opacity: true })
 }
 
-fn place_dabs_from_points(points: impl Iterator<Item = [f32; 3]>, size: f32, area: f32, style: Style, seed: u32) -> Result<Vec<Dab>, StampError> {
+/// What an event's pressure scales in the dabs it emits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PressureFor {
+    /// The dab's diameter: a lighter press paints smaller dabs (#18333).
+    pub size: bool,
+    /// The dab's opacity (#18334).
+    pub opacity: bool,
+}
+
+/// Walk `[x, y, pressure]` events. Each event's pressure scales what `scales` names in every dab
+/// it emits; spacing and scatter stay those of the full tip.
+pub fn place_dabs_with_pressure_for(points: &[[f32; 3]], size: f32, area: f32, style: Style, seed: u32, scales: PressureFor) -> Result<Vec<Dab>, StampError> {
+    place_dabs_from_points(points.iter().copied(), size, area, style, seed, scales)
+}
+
+fn place_dabs_from_points(
+    points: impl Iterator<Item = [f32; 3]>,
+    size: f32,
+    area: f32,
+    style: Style,
+    seed: u32,
+    scales: PressureFor,
+) -> Result<Vec<Dab>, StampError> {
     let mut points = points.peekable();
     let first = points.next().ok_or(StampError::Empty)?;
     let spacing = spacing_px(size, area, style).ok_or(StampError::Empty)?;
@@ -219,7 +241,14 @@ fn place_dabs_from_points(points: impl Iterator<Item = [f32; 3]>, size: f32, are
         if out.len() >= MAX_DABS {
             return Err(StampError::TooLarge);
         }
-        out.push(Dab { x: cx, y: cy, theta, radius, pressure: pressure.clamp(0.0, 1.0) });
+        let pressure = pressure.clamp(0.0, 1.0);
+        out.push(Dab {
+            x: cx,
+            y: cy,
+            theta,
+            radius: if scales.size { radius * pressure } else { radius },
+            pressure: if scales.opacity { pressure } else { 1.0 },
+        });
         Ok(())
     };
 
@@ -701,6 +730,9 @@ pub fn stamp(p: &mut StampParams<'_>) -> Result<u32, StampError> {
     Ok(written)
 }
 
+#[cfg(test)]
+#[path = "art_history_pen_pressure_size_tests.rs"]
+mod art_history_pen_pressure_size_tests;
 #[cfg(test)]
 #[path = "art_history_pressure_for_opacity_tests.rs"]
 mod art_history_pressure_for_opacity_tests;
