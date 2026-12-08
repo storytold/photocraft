@@ -197,6 +197,7 @@ fn a_malformed_packet_is_shown_as_it_is() {
         "<a> <!--note--> </a>",
         "<x:xmpmeta><rdf:RDF><rdf:Description><xmp:Label> <!--note--> </xmp:Label></rdf:Description></rdf:RDF></x:xmpmeta>",
         "<a><b>\n<?pi x?></b></a>",
+        "<a><b>x]]>y</b></a>",
     ] {
         assert_eq!(raw_data_text(malformed), malformed);
     }
@@ -484,6 +485,8 @@ fn valid_names_and_comments_between_elements_still_format() {
     // Whitespace beside a comment is layout when the element also holds a child element, or is an RDF container.
     assert_eq!(raw_data_text("<a>\n <!--note-->\n <b/>\n</a>"), "<a>\n   <!--note-->\n   <b/>\n</a>");
     assert_eq!(raw_data_text("<rdf:RDF>\n <!--note-->\n</rdf:RDF>"), "<rdf:RDF>\n   <!--note-->\n</rdf:RDF>");
+    // An escaped `]]&gt;` is text.
+    assert_eq!(raw_data_text("<a><b>x]]&gt;y</b></a>"), "<a>\n   <b>x]]&gt;y</b>\n</a>");
     assert_eq!(
         raw_data_text("<a><b k=\"&quot;&#65;\">&amp;&lt;&gt;&apos;&quot;&#x42;&#67;</b></a>"),
         "<a>\n   <b k=\"&quot;&#65;\">&amp;&lt;&gt;&apos;&quot;&#x42;&#67;</b>\n</a>"

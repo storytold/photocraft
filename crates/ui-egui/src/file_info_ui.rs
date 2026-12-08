@@ -150,7 +150,8 @@ fn indent_xml(xml: &str) -> Option<String> {
         if text_len > 0 {
             let (text, after) = rest.split_at(text_len);
             rest = after;
-            if !references_well_formed(text) {
+            // `]]>` may appear only as the end of a CDATA section, not in text (`<b>x]]>y</b>`).
+            if !references_well_formed(text) || text.contains("]]>") {
                 return None;
             }
             // Whitespace between tags is layout, but a value of only whitespace (`<a> </a>`) is kept,
