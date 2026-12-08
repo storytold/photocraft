@@ -272,12 +272,28 @@ pub(super) fn reset_params(kind: &Value, current: &CameraRaw, original: &CameraR
 
 /// Every setting at its default, keeping what describes the image rather than the edit.
 pub(super) fn defaults_for(current: &CameraRaw) -> CameraRaw {
-    CameraRaw { pixel_scale: current.pixel_scale, seed: current.seed, encoding_gamma: current.encoding_gamma, ..CameraRaw::default() }
+    CameraRaw {
+        pixel_scale: current.pixel_scale,
+        seed: current.seed,
+        encoding_gamma: current.encoding_gamma,
+        document_primaries: current.document_primaries,
+        ..CameraRaw::default()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reset to Default clears the edit, not what describes the image: an Adobe RGB or P3
+    /// document keeps its primaries, so the preview and OK still read its colours right.
+    #[test]
+    fn defaults_keep_the_documents_primaries() {
+        let pm = [[0.5151, 0.2920, 0.1571], [0.2412, 0.6922, 0.0666], [-0.0011, 0.0419, 0.7843]];
+        let p = CameraRaw { exposure: 1.0, encoding_gamma: 2.2, seed: 7, pixel_scale: 0.5, document_primaries: Some(pm), ..CameraRaw::default() };
+        let d = defaults_for(&p);
+        assert_eq!((d.exposure, d.encoding_gamma, d.seed, d.pixel_scale, d.document_primaries), (0.0, 2.2, 7, 0.5, Some(pm)));
+    }
 
     #[test]
     fn hidden_panels_apply_their_defaults_and_keep_the_rest() {
