@@ -1,14 +1,32 @@
 use std::collections::BTreeSet;
 
-use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, LayerContent, LayerId, Pattern};
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_doc::{Document, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::Session;
 
+/// Document 0 (`w`×`h`, `depth`) with a red 10×10 square at (4, 6) on layer "paint" above the
+/// Background, and document 1 (60×50, 8-bit RGB). Document 0 is active.
+fn two_docs(w: u32, h: u32, depth: u32) -> (Session, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": w, "height": h, "depth": depth})).unwrap();
+    let paint = LayerId(s.execute("layer.new.layer", json!({"name": "paint"})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("select.rect", json!({"x": 4, "y": 6, "width": 10, "height": 10})).unwrap();
+    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
+    s.set_active(0);
+    (s, paint)
+}
+
 fn doc(s: &Session, i: usize) -> &Document {
     &s.documents()[i].doc
+}
+
+fn bounds(s: &Session, i: usize, id: LayerId) -> Rect {
+    crate::layer_multi_cmds::layer_bounds(doc(s, i).layer(id).unwrap()).unwrap()
 }
 
 fn copied(r: &Value) -> LayerId {
