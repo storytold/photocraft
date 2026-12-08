@@ -58,6 +58,16 @@
 //!
 //! Presence, transport and the wire envelope are listed in `docs/collab/adapters.md`.
 //!
+//! ## The tile frame
+//!
+//! [`frame`] turns the tile deltas of one operation into a compact payload compressed with zstd
+//! and bounds both ends: [`frame::DEFAULT_FRAME_LIMIT`] caps one encoded frame,
+//! [`frame::encode_batch`] splits a wide set at tile boundaries and [`frame::decode`] refuses a
+//! declared payload over the caller's limit before decompressing. The bytes are validated on the
+//! way in — format, default pixel, patch index count and order, pixel length, whole-tile length —
+//! so [`delta::apply`] never sees a frame that only fails after allocation. The module changes no
+//! delta semantics: it is the adapter's frame codec until the shared layer owns the envelope.
+//!
 //! ## The engine hook
 //!
 //! `Session::edit_with` is `pub(crate)`, so the adapter cannot subscribe to it. The engine instead
@@ -77,6 +87,7 @@
 
 pub mod commit;
 pub mod delta;
+pub mod frame;
 pub mod ids;
 pub mod props;
 pub mod relay;
@@ -89,6 +100,7 @@ pub use commit::{CommitReceipt, CommitSink, FailingSink};
 pub use delta::{
     ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, TilePatch, apply, diff, fingerprint, image_fingerprint, tile_fingerprint, tile_image,
 };
+pub use frame::{DEFAULT_DECODED_LIMIT, DEFAULT_FRAME_LIMIT, FrameError, decode, decode_batch, encode, encode_batch};
 pub use ids::{IDS_PER_REPLICA, LayerIdIssuer, Part, SERVER_ID_BASE, TileAddr, is_server_id, replica_base};
 pub use props::{LayerOrder, PropertyDelta, PropertyKind, PropertySide, order_of};
 pub use relay::{MockClient, MockRelay};

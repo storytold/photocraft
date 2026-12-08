@@ -13,3 +13,9 @@ photocraft-color = { workspace = true }
 photocraft-doc = { workspace = true }
 photocraft-geom = { workspace = true }
 photocraft-raster = { workspace = true }
+# Pure-Rust zstd (the `.pcraft` tile codec's dependency family): encodes a stroke's patch and
+# builds for wasm32 without a C toolchain.
+ruzstd = "0.9.1"
+
+[dev-dependencies]
+ruzstd = "0.9.1"

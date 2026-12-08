@@ -6605,6 +6605,7 @@ dependencies = [
  "photocraft-doc",
  "photocraft-geom",
  "photocraft-raster",
+ "ruzstd",
 ]
 
 [[package]]
@@ -6859,6 +6860,7 @@ dependencies = [
  "lopdf",
  "miniz_oxide 0.9.1",
  "photocraft-algo",
+ "photocraft-collab-adapter",
  "photocraft-color",
  "photocraft-compose",
  "photocraft-doc",

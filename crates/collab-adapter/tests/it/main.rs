@@ -1,6 +1,7 @@
 //! Conformance cases for the adapter: tile deltas, per-actor undo, layer fields, structure and
 //! the live-session seam.
 
+mod frame;
 mod live;
 
 use photocraft_collab_adapter::{
