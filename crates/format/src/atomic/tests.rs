@@ -510,6 +510,33 @@ fn no_follow_replaces_a_symlink_and_leaves_its_target() {
     assert_eq!(std::fs::read(&real).unwrap(), ORIGINAL);
 }
 
+/// No-follow mode replaces a link, never the file it points at, so a read-only target does not refuse
+/// the write; a read-only file at the path itself still does.
+#[cfg(unix)]
+#[test]
+fn no_follow_replaces_a_link_to_a_read_only_file() {
+    let d = TempDir::new("nofollow-ro");
+    let real = d.0.join("real.psd");
+    let link = d.0.join("link.psd");
+    std::fs::write(&real, ORIGINAL).unwrap();
+    let mut perms = std::fs::metadata(&real).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&real, perms.clone()).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let through_link = crate::atomic::atomic_write_no_follow(&link, b"new");
+    let on_file = crate::atomic::atomic_write_no_follow(&real, b"new");
+    let real_bytes = std::fs::read(&real).unwrap();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(&real, perms).unwrap();
+    through_link.unwrap();
+    assert!(!std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read(&link).unwrap(), b"new");
+    assert_eq!(on_file.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(real_bytes, ORIGINAL);
+    assert_no_temp(&d.0);
+}
+
 /// Replacing a link that points at a FIFO with no writer must not open the FIFO to copy its attributes.
 #[cfg(unix)]
 #[test]
