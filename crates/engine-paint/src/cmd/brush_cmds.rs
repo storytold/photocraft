@@ -986,6 +986,11 @@ impl LiveStroke {
         self.renderer.smoothing_string()
     }
 
+    /// Pulled String Mode's brush end and string length, in document units: the canvas rings the brush end with it.
+    pub fn pulled_string(&self) -> Option<([f64; 2], f64)> {
+        self.renderer.pulled_string()
+    }
+
     /// Does the stroke change with time while the pointer is held still (airbrush Build-up, or
     /// smoothing still catching up)? See `photocraft_paint::dynamics::DabGenerator::wants_time`.
     pub fn wants_time(&self) -> bool {
