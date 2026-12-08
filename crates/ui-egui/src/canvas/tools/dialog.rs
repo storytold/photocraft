@@ -45,7 +45,10 @@ pub(super) fn doc_point(pointer: &ToolPointer, cx: &ToolContext<'_>) -> [f64; 2]
 /// (the dialog edits the active document). `None` leaves the selected tool in charge.
 pub(crate) fn dialog_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut DialogTools, host: CanvasHost) -> Option<FamilyTool<'a>> {
     let pick = scope.with_app(|app| (app.session.active_index() == Some(host.idx)).then(|| canvas_input::armed(app)).flatten())?;
-    Some(Box::new(DialogTool { scope, state, pick, sample_pasteboard: pick == DialogPick::Color && host.window.is_none() }))
+    // The document's own canvas samples its pasteboard, in the main area or a floating window; a New Window for
+    // Document view does not.
+    let sample_pasteboard = pick == DialogPick::Color && scope.with_app(|app| host.is_primary(app));
+    Some(Box::new(DialogTool { scope, state, pick, sample_pasteboard }))
 }
 
 /// Ends the gesture of a dialog's pick when a pass of its press runs without that pick: a dialog opened above the one
@@ -81,9 +84,10 @@ impl CanvasTool for DialogTool<'_> {
             && cx.rect.contains(pointer.pos)
             && cx.space().is_some_and(|space| self.scope.with_app(|app| canvas_input::pick_pasteboard(app, at, space.pasteboard())));
         if pointer.button == PointerButton::Secondary {
-            // The secondary press is let through to the canvas menu only under the Eyedropper, whose menu holds the
-            // sampling options. Under any other tool it would open that tool's menu behind the modal picker.
-            let eyedropper = self.scope.with_app(|app| app.ui.tool == Tool::Eyedropper);
+            // The secondary press on the image is let through to the canvas menu only under the foreground or
+            // background picker's Eyedropper, whose menu holds the sampling options (#19715). Under any other tool it
+            // would open that tool's menu behind the modal picker; a dialog's picker (Fill) keeps it blocked.
+            let eyedropper = self.scope.with_app(|app| app.ui.tool == Tool::Eyedropper && canvas_input::tool_color_picker(app));
             return if sampled_pasteboard || !eyedropper { ToolAction::Done } else { ToolAction::Ignored };
         }
         let (pick, mods) = (self.pick, pointer.mods);

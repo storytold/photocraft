@@ -107,6 +107,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
         outline(app, ui, canvas, id);
     }
     crate::type_transform::show(app, ui, canvas, false);
+    crate::paint_mouse::note_type_background_release(app, ui);
     editor(app, ui, &view, id);
     // The editor may have ended the session.
     if app.ui.text_edit.is_none() {
