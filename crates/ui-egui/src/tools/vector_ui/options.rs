@@ -7,7 +7,7 @@ use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePan
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked};
-use craft::ui::display::{Divider, Text};
+use craft::ui::display::{Divider, Elide, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::runtime::env::{Label, UnitKind};
@@ -41,9 +41,10 @@ fn document_ppi(app: &PhotocraftApp) -> f64 {
     app.session.active().map_or(72.0, |st| f64::from(st.doc.resolution_dpi))
 }
 
-/// A line of muted help text in the bar.
+/// A line of muted help text in the bar. It stays one line, cut at the end when the bar runs out of room: a
+/// wrapped hint makes the bar's line taller than the shell's options slot (#21965).
 fn hint(ui: &mut egui::Ui, text: &str) {
-    Text::new(label(text)).show(ui);
+    Text::new(label(text)).elide(Elide::End).show(ui);
 }
 
 const PEN_MODES: [(VectorMode, bool); 3] = [(VectorMode::Shape, true), (VectorMode::Path, true), (VectorMode::Pixels, false)];
@@ -615,3 +616,7 @@ mod custom_shape_path_make_tests;
 #[cfg(test)]
 #[path = "triangle_path_make_tests.rs"]
 mod triangle_path_make_tests;
+
+#[cfg(test)]
+#[path = "pen_hint_bar_height_tests.rs"]
+mod pen_hint_bar_height_tests;
