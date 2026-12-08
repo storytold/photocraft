@@ -448,3 +448,7 @@ mod marquee_mode_badge_no_selection_tests;
 #[cfg(test)]
 #[path = "history_brush_source_cursor_tests.rs"]
 mod history_brush_source_cursor_tests;
+
+#[cfg(test)]
+#[path = "caps_lock_other_cursors_tests.rs"]
+mod caps_lock_other_cursors_tests;
