@@ -230,3 +230,18 @@ fn a_right_click_on_another_documents_second_view_samples_at_that_views_zoom() {
     assert_eq!(front_key(&app, 1), Some(keys[1]));
     assert_eq!(history(&app), before);
 }
+
+/// Decision 3: right-click sampling without a menu is for other documents' panes. On the active document's other view
+/// the Eyedropper menu opens, as on main, and nothing is sampled.
+#[test]
+fn a_right_click_on_the_active_documents_other_view_opens_the_eyedropper_menu() {
+    let (mut app, keys) = scene(1, [1.0, 0.5]);
+    let colors = (app.session.tools.foreground, app.session.tools.background);
+    let pos = at(&app, keys[0], 150.0);
+    click(&mut app, pos, PointerButton::Secondary, Mods::NONE);
+    let menu = app.ui.canvas_tool_menu.take().expect("the Eyedropper menu opens");
+    assert_eq!(menu.kind, crate::canvas_tool_menu::MenuKind::Tool);
+    assert_eq!(menu.tool, Tool::Eyedropper);
+    assert_eq!((app.session.tools.foreground, app.session.tools.background), colors, "nothing is sampled");
+    assert_eq!(app.session.active_index(), Some(1));
+}

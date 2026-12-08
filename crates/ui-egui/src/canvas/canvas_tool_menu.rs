@@ -2301,7 +2301,7 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
     out
 }
 
-/// Takes an ordinary Eyedropper right-click in an inactive tile without changing the active document.
+/// Takes an ordinary Eyedropper right-click in another document's tile without changing the active document.
 fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, request: ContextRequest) -> bool {
     if request.source != ContextSource::Pointer
         || request.mods != Mods::NONE
@@ -2309,7 +2309,13 @@ fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, requ
     {
         return false;
     }
-    let Some((key, idx)) = crate::canvas::document_area::inactive_tiled_view(app, canvas.response.id) else { return false };
+    // Only another document's pane samples without a menu: on the active document's other view the Eyedropper menu
+    // opens, as on the active tile (#16893).
+    let Some((key, idx)) =
+        crate::canvas::document_area::inactive_tiled_view(app, canvas.response.id).filter(|&(_, idx)| app.session.active_index() != Some(idx))
+    else {
+        return false;
+    };
     // Once the inactive tile owns the click, an unavailable sample must not open a menu for the active document.
     let Some(space) = canvas.space.as_ref().filter(|space| space.view.rect.contains(request.at)) else { return true };
     let point = space.view.to_doc(request.at);
@@ -2364,7 +2370,9 @@ pub(crate) fn run(
         };
         if let Some(tool) = tool
             && !(tool == Tool::Eyedropper && request.momentary.is_none() && eyedropper_inactive_tile(app, canvas, request))
-            && let Some(view) = crate::canvas::document_display::active_view(app)
+            // The press maps through the canvas it landed on: a second view of the active document shows another
+            // zoom and centre than the front view (#16893).
+            && let Some(view) = canvas.space.as_ref().map(|space| space.view).or_else(|| crate::canvas::document_display::active_view(app))
         {
             let doc = view.to_doc(request.at);
             open_at_from(app, tool, request.mods, request.at, [doc.x, doc.y], None, request.source);
