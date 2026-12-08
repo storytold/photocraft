@@ -106,6 +106,9 @@ fn byte_range(text: &str, a: usize, b: usize) -> (usize, usize) {
 }
 
 #[cfg(test)]
+mod baseline_shift_overlay_tests;
+
+#[cfg(test)]
 mod vertical_align_buttons_tests;
 
 #[cfg(test)]
@@ -124,6 +127,9 @@ mod font_picker_tests;
 mod panels_toggle_tests;
 #[cfg(test)]
 mod paragraph_mixed_alignment_tests;
+
+#[cfg(test)]
+mod tab_key_tests;
 
 #[cfg(test)]
 mod tests;
