@@ -659,6 +659,52 @@ fn enter_in_the_workspace_applies_the_warp() {
     assert_eq!(app.session.active().unwrap().history.past_len(), past);
 }
 
+/// With background jobs (the desktop app) Enter keeps the workspace open until the apply job ends: a job that
+/// fails or is cancelled leaves the workspace open with its stroke, as a refused apply does.
+#[test]
+fn enter_with_a_background_apply_waits_for_the_job() {
+    let mut app = app_with_layer();
+    app.background_jobs = true;
+    let before = layer_pixels(&app);
+    let past = app.session.active().unwrap().history.past_len();
+    open_ws(&mut app).unwrap();
+    warp_stroke(&mut app, 40.0);
+    crate::canvas::testing::key(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
+    // A frame polls the jobs before the dialogs run, so the job started by Enter has not been reported yet.
+    assert!(is_open(&app) && la(&app).applying.is_some(), "the workspace waits for the background job");
+    // No deadline of its own: the test runner's timeout catches a job that never ends.
+    while app.session.has_jobs() {
+        crate::canvas::testing::frame(&mut app);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    crate::canvas::testing::frame(&mut app);
+    assert!(!is_open(&app) && app.liquify.is_none(), "the applied job closes the workspace");
+    assert_ne!(layer_pixels(&app), before, "Enter warps the layer");
+    assert_eq!(app.session.active().unwrap().history.past_len(), past + 1, "one Liquify step");
+
+    for outcome in [JobOutcome::Failed("refused".into()), JobOutcome::Cancelled] {
+        open_ws(&mut app).unwrap();
+        warp_stroke(&mut app, 40.0);
+        crate::canvas::testing::key(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
+        let job = la(&app).applying.expect("the warp runs as a background job");
+        let event = JobEvent { id: job, command: "filter.liquify".into(), label: String::new(), document: None, outcome: outcome.clone(), error: None };
+        on_job_event(&mut app, &event);
+        crate::canvas::testing::frame(&mut app);
+        assert!(is_open(&app), "{outcome:?} leaves the workspace open");
+        assert_eq!(strokes(&app), 1, "{outcome:?} keeps the stroke");
+        assert_eq!(la(&app).applying, None, "{outcome:?} ends the wait");
+        // The real job's end no longer answers the workspace.
+        while app.session.has_jobs() {
+            crate::canvas::testing::frame(&mut app);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(is_open(&app), "{outcome:?}: the workspace stays open");
+        crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        crate::canvas::testing::frame(&mut app);
+        assert!(!is_open(&app), "Esc closes it");
+    }
+}
+
 /// Counts the proxy pixels outside the selection (document x >= 60) that differ from `original`, and those inside
 /// that do: the preview shows Liquify only inside the selection.
 fn assert_masked_to_left_half(d: &Engine, original: &[[u8; 4]]) {
