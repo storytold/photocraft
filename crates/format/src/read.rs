@@ -7,7 +7,7 @@
 //!   that large with `ERROR_INVALID_PARAMETER` ("The parameter is incorrect", #375).
 //! - **A clear out-of-memory error.** The buffer is reserved up front with `try_reserve_exact`,
 //!   and a file larger than the memory available says how much it needed. A file that grows past
-//!   its stat length while being read grows the buffer with `try_reserve` too.
+//!   its stat length while being read grows the buffer with fallible, bounded reservations too.
 //! - **A total limit.** No read returns more than [`MAX_OPEN_BYTES`], so a file that keeps growing
 //!   while it is read cannot keep an open or a save from finishing.
 //!
@@ -42,10 +42,29 @@ pub fn read_file_limited(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     read_path(path, READ_CHUNK, max.min(MAX_OPEN_BYTES))
 }
 
+/// The first `max` bytes of `path` (all of a shorter file) and the length of the whole file, without
+/// reading the rest. It refuses what [`read_file`] refuses: anything but a regular file, and a file over
+/// [`MAX_OPEN_BYTES`].
+pub fn read_head(path: &Path, max: u64) -> io::Result<(Vec<u8>, u64)> {
+    let (f, len) = open_regular(path)?;
+    if len > MAX_OPEN_BYTES {
+        return Err(too_large(MAX_OPEN_BYTES));
+    }
+    let head = len.min(max);
+    let bytes = read_all_with(&mut f.take(head), head, READ_CHUNK, head)?;
+    Ok((bytes, len))
+}
+
 /// [`read_file_with`] with a chosen total limit (tests use small ones).
 fn read_path(path: &Path, chunk: usize, max: u64) -> io::Result<Vec<u8>> {
+    let (mut f, len) = open_regular(path)?;
+    read_all_with(&mut f, len, chunk, max)
+}
+
+/// Opens the regular file at `path` without blocking on anything else, with its length.
+fn open_regular(path: &Path) -> io::Result<(std::fs::File, u64)> {
     #[cfg(unix)]
-    let (mut f, metadata) = {
+    let (f, metadata) = {
         use rustix::fs::{Mode, OFlags, open};
         let fd = open(path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).map_err(io::Error::from)?;
         let f = std::fs::File::from(fd);
@@ -57,7 +76,7 @@ fn read_path(path: &Path, chunk: usize, max: u64) -> io::Result<Vec<u8>> {
         (f, metadata)
     };
     #[cfg(not(unix))]
-    let (mut f, metadata) = {
+    let (f, metadata) = {
         let f = std::fs::File::open(path)?;
         let metadata = f.metadata()?;
         if !metadata.is_file() {
@@ -65,8 +84,7 @@ fn read_path(path: &Path, chunk: usize, max: u64) -> io::Result<Vec<u8>> {
         }
         (f, metadata)
     };
-    let len = metadata.len();
-    read_all_with(&mut f, len, chunk, max)
+    Ok((f, metadata.len()))
 }
 
 /// Read `reader` to its end in reads of at most [`READ_CHUNK`] bytes, for an already open file
@@ -92,8 +110,9 @@ fn read_all_with(reader: &mut impl Read, size_hint: u64, chunk: usize, max: u64)
     loop {
         if buf.len() == buf.capacity() {
             let mut probe = [0; 4096];
+            let probe_len = chunk.min(probe.len());
             let n = loop {
-                match reader.read(&mut probe) {
+                match reader.read(&mut probe[..probe_len]) {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     r => break r?,
                 }
@@ -107,7 +126,10 @@ fn read_all_with(reader: &mut impl Read, size_hint: u64, chunk: usize, max: u64)
                 return Err(too_large(max));
             }
             let room = usize::try_from(max - buf.len() as u64).unwrap_or(usize::MAX);
-            buf.try_reserve(n.max(chunk).min(room)).map_err(|_| out_of_memory(needed))?;
+            // Keep geometric growth for expanding files, capped at the caller's remaining budget.
+            // try_reserve can double capacity even when the requested increment fits.
+            let growth = n.max(chunk).max(buf.capacity()).min(room);
+            buf.try_reserve_exact(growth).map_err(|_| out_of_memory(needed))?;
             buf.extend_from_slice(&probe[..n]);
         }
         let room = u64::try_from((buf.capacity() - buf.len()).min(chunk)).unwrap_or(u64::MAX);
@@ -183,6 +205,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn probe_reads_respect_the_configured_chunk_size() {
+        struct SmallReads<'a> {
+            data: &'a [u8],
+            max_request: usize,
+        }
+        impl Read for SmallReads<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if buf.len() > self.max_request {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "read request exceeds the configured chunk size"));
+                }
+                self.data.read(buf)
+            }
+        }
+        let data = b"ninebytes";
+        for chunk in [0, 1, 7, 4096] {
+            for hint in [0, 3, data.len() as u64] {
+                let mut reader = SmallReads { data, max_request: chunk.max(1) };
+                let result = read_all_with(&mut reader, hint, chunk, 64);
+                assert_eq!(result.unwrap_or_else(|e| panic!("chunk {chunk}, hint {hint}: {e}")), data);
+            }
+        }
+    }
+
     /// Nothing over the total limit is returned (#8601): a file larger than it, a reader that
     /// gives more than it whatever its hint says, and one that never ends are `FileTooLarge`
     /// errors, while a file exactly at the limit is read whole.
@@ -218,9 +264,12 @@ mod tests {
     #[test]
     fn growing_past_the_hint_stays_within_the_limit() {
         let data = vec![3u8; 4_000];
-        let buf = read_all_with(&mut std::io::Cursor::new(&data), 0, 1 << 20, 5_000).unwrap();
-        assert_eq!(buf, data);
-        assert!(buf.capacity() <= 5_000, "reserved {}", buf.capacity());
+        // A 3,000-byte initial capacity would double past the limit with try_reserve.
+        for hint in [0, 3_000] {
+            let buf = read_all_with(&mut std::io::Cursor::new(&data), hint, 1 << 20, 5_000).unwrap();
+            assert_eq!(buf, data);
+            assert!(buf.capacity() <= 5_000, "hint {hint}, reserved {}", buf.capacity());
+        }
         let e = read_all_with(&mut std::io::Cursor::new(vec![3u8; 9_000]), 0, 1 << 20, 5_000).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::FileTooLarge);
     }

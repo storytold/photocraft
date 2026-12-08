@@ -4,8 +4,6 @@
 //! that crosses a tile edge paints the same as an untiled pass. Scatter is seeded, so the same
 //! stroke is replayable.
 
-#![allow(clippy::needless_range_loop)]
-
 /// Mixes the history-state index into dab scatter so two documents with different snapshots diverge.
 pub const RNG_SEED: u32 = 0xA7B1_57E0;
 
@@ -183,16 +181,24 @@ fn dab_radius(size: f32, style: Style) -> Option<f32> {
 
 /// Walk `points` and emit posed dabs. `seed` is typically [`RNG_SEED`] XOR the history index.
 pub fn place_dabs(points: &[[f32; 2]], size: f32, area: f32, style: Style, seed: u32) -> Result<Vec<Dab>, StampError> {
-    if points.is_empty() {
-        return Err(StampError::Empty);
-    }
+    place_dabs_from_points(points.iter().map(|&[x, y]| [x, y, 1.0]), size, area, style, seed)
+}
+
+/// Walk `[x, y, pressure]` events. Each event supplies one opacity multiplier for every dab it emits.
+pub fn place_dabs_with_pressure(points: &[[f32; 3]], size: f32, area: f32, style: Style, seed: u32) -> Result<Vec<Dab>, StampError> {
+    place_dabs_from_points(points.iter().copied(), size, area, style, seed)
+}
+
+fn place_dabs_from_points(points: impl Iterator<Item = [f32; 3]>, size: f32, area: f32, style: Style, seed: u32) -> Result<Vec<Dab>, StampError> {
+    let mut points = points.peekable();
+    let first = points.next().ok_or(StampError::Empty)?;
     let spacing = spacing_px(size, area, style).ok_or(StampError::Empty)?;
     let radius = dab_radius(size, style).ok_or(StampError::TooLarge)?;
     let curl = style.curl_deg().to_radians();
     let scatter = style.scatter_mul();
     let mut out = Vec::new();
     let mut emit = |i: u32, x: f32, y: f32, tx: f32, ty: f32, pressure: f32| -> Result<(), StampError> {
-        if !(x.is_finite() && y.is_finite() && tx.is_finite() && ty.is_finite()) {
+        if !(x.is_finite() && y.is_finite() && tx.is_finite() && ty.is_finite() && pressure.is_finite()) {
             return Err(StampError::Empty);
         }
         let u = signed01(seed, i, 1);
@@ -215,27 +221,26 @@ pub fn place_dabs(points: &[[f32; 2]], size: f32, area: f32, style: Style, seed:
         Ok(())
     };
 
-    let Some(first) = points.first() else {
-        return Err(StampError::Empty);
-    };
     if !first[0].is_finite() || !first[1].is_finite() {
         return Err(StampError::Empty);
     }
     let (mut px, mut py) = (first[0], first[1]);
     let (mut tx, mut ty) = (1.0f32, 0.0f32);
-    if let Some(second) = points.get(1) {
+    if let Some(second) = points.peek() {
         tx = second[0] - px;
         ty = second[1] - py;
         if tx == 0.0 && ty == 0.0 {
             tx = 1.0;
         }
     }
-    emit(0, px, py, tx, ty, 1.0)?;
+    emit(0, px, py, tx, ty, first[2])?;
 
     let mut carry = 0.0f32;
     let mut i = 1u32;
-    for w in points.windows(2) {
-        let (Some(a), Some(b)) = (w.first(), w.get(1)) else { continue };
+    let mut previous = first;
+    for b in points {
+        let a = previous;
+        previous = b;
         if !(a[0].is_finite() && a[1].is_finite() && b[0].is_finite() && b[1].is_finite()) {
             return Err(StampError::Empty);
         }
@@ -262,7 +267,7 @@ pub fn place_dabs(points: &[[f32; 2]], size: f32, area: f32, style: Style, seed:
             let t = consumed / len;
             px = a[0] + dx * t;
             py = a[1] + dy * t;
-            emit(i, px, py, tx, ty, 1.0)?;
+            emit(i, px, py, tx, ty, b[2])?;
             i = i.saturating_add(1);
             carry = 0.0;
         }
@@ -333,10 +338,12 @@ struct SrcView<'a> {
     h: usize,
     origin: (i32, i32),
     ch: usize,
+    alpha: Option<usize>,
 }
 
 fn sample_bilinear(src: SrcView<'_>, sx: f32, sy: f32, out: &mut [f32]) -> bool {
     let ch = src.ch;
+    let alpha = src.alpha.filter(|&a| a < ch);
     if ch == 0 || out.len() < ch {
         return false;
     }
@@ -370,10 +377,17 @@ fn sample_bilinear(src: SrcView<'_>, sx: f32, sy: f32, out: &mut [f32]) -> bool 
             let (Ok(ux), Ok(uy)) = (usize::try_from(px), usize::try_from(py)) else { continue };
             let Some(base) = pixel_index(ux, uy, src.w, src.h, ch) else { continue };
             let Some(pxs) = src.data.get(base..base.saturating_add(ch)) else { continue };
-            for (d, s) in dst.iter_mut().zip(pxs.iter()) {
-                *d += *s * wt;
+            let coverage = alpha.and_then(|a| pxs.get(a)).copied().unwrap_or(1.0);
+            for (c, (d, s)) in dst.iter_mut().zip(pxs.iter()).enumerate() {
+                *d += *s * wt * if alpha.is_some_and(|a| c < a) { coverage } else { 1.0 };
             }
             any = true;
+        }
+    }
+    if let Some(a) = alpha {
+        let coverage = dst.get(a).copied().unwrap_or(0.0);
+        for value in dst.iter_mut().take(a) {
+            *value = if coverage > 0.0 { *value / coverage } else { 0.0 };
         }
     }
     any
@@ -433,6 +447,7 @@ pub struct StampParams<'a> {
     pub hardness: f32,
     pub opacity: f32,
     pub flow: f32,
+    /// Tolerance as a fraction (Tolerance 50 % is `0.5`).
     pub tolerance: f32,
     /// Destination tile edge; `0` processes the whole buffer as one tile.
     pub tile: i32,
@@ -535,7 +550,11 @@ fn stamp_dab_on_rect(p: &mut StampParams<'_>, dab: &Dab, rect: (i32, i32, i32, i
                 continue;
             }
             let (sx, sy) = rotated_source(dab, x, y);
-            if !sample_bilinear(SrcView { data: p.src, w: p.src_w, h: p.src_h, origin: p.src_origin, ch: p.ch }, sx, sy, &mut sampled) {
+            if !sample_bilinear(SrcView { data: p.src, w: p.src_w, h: p.src_h, origin: p.src_origin, ch: p.ch, alpha: p.alpha }, sx, sy, &mut sampled) {
+                continue;
+            }
+            // Stamping a fully transparent sample leaves the pixel as it is.
+            if p.alpha.is_some_and(|a| sampled.get(a).is_some_and(|&v| v == 0.0)) {
                 continue;
             }
             let Some(li) = pixel_index(lx, ly, tw, th, p.ch) else { continue };
@@ -568,56 +587,81 @@ fn dab_intersects(dab: &Dab, tile: (i32, i32, i32, i32)) -> bool {
     x0 < tile.2 && x1 > tile.0 && y0 < tile.3 && y1 > tile.1
 }
 
-/// Mean difference between `src` and `dest` over the dab's covered pixels (working-space peak is
-/// 1, so a tolerance of 50% is `0.5`). Per pixel it is the larger of the mean colour change and the
-/// alpha change: an opaque pixel's unchanged alpha must not water a colour change down, and the
-/// Eraser keeps the colour and lowers only the alpha. `None` if nothing is covered.
-fn dab_mean_diff(p: &StampParams<'_>, dab: &Dab) -> Option<f32> {
-    let (x0, y0, x1, y1) = dab_bounds(dab)?;
+/// Radius, in pixels, of the neighbourhood around a stroke's start that Tolerance measures.
+const START_RADIUS: f32 = 2.5;
+
+/// Keep the existing alpha threshold in working-space units. Colour distances use this same
+/// scale, so their threshold is equivalent to Euclidean distance greater than Tolerance.
+const TOLERANCE_SCALE: f32 = 0.6;
+
+/// Mean difference between `src` and `dest` around the dab's centre, where its stroke starts
+/// (working-space peak is 1). Per pixel it is the larger of the scaled Euclidean colour distance
+/// and the alpha change. The flag records whether colour contributes to the mean, requiring a
+/// strict threshold while alpha-only changes keep their inclusive threshold. Fully transparent
+/// source samples are left out; an entirely transparent start has a mean of `0.0`.
+fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<(f32, bool)> {
+    if !(dab.x.is_finite() && dab.y.is_finite()) {
+        return None;
+    }
+    let x0 = floor_i32(dab.x - START_RADIUS);
+    let y0 = floor_i32(dab.y - START_RADIUS);
+    let x1 = floor_i32(dab.x + START_RADIUS).saturating_add(1);
+    let y1 = floor_i32(dab.y + START_RADIUS).saturating_add(1);
     let mut sampled = vec![0.0f32; p.ch];
-    let mut sum = 0.0f32;
+    // Avoid summation drift turning equal per-pixel distances into a larger neighbourhood mean.
+    let mut sum = 0.0f64;
     let mut count = 0u32;
+    let mut transparent = 0u32;
+    let mut colour_contributes = false;
     for y in y0..y1 {
         for x in x0..x1 {
-            if coverage_at(dab, x, y, p.hardness) <= 0.0 {
+            // The history state at the same position, not the dab's rotated read.
+            let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+            if (cx - dab.x).hypot(cy - dab.y) > START_RADIUS {
                 continue;
             }
             let Some(di) = origin_index(p.dest_origin, x, y, p.dest_w, p.dest_h, p.ch) else { continue };
             let Some(dst) = p.dest.get(di..di.saturating_add(p.ch)) else { continue };
-            let (sx, sy) = rotated_source(dab, x, y);
-            if !sample_bilinear(SrcView { data: p.src, w: p.src_w, h: p.src_h, origin: p.src_origin, ch: p.ch }, sx, sy, &mut sampled) {
+            if !sample_bilinear(SrcView { data: p.src, w: p.src_w, h: p.src_h, origin: p.src_origin, ch: p.ch, alpha: p.alpha }, cx, cy, &mut sampled) {
                 continue;
             }
             let nch = p.ch.min(dst.len()).min(sampled.len());
             if nch == 0 {
                 continue;
             }
-            let (mut colour, mut colours, mut alpha) = (0.0f32, 0u32, 0.0f32);
+            if p.alpha.is_some_and(|a| sampled.get(a).is_some_and(|&v| v == 0.0)) {
+                transparent = transparent.saturating_add(1);
+                continue;
+            }
+            let (mut colour, mut alpha) = (0.0f32, 0.0f32);
             for i in 0..nch {
                 let Some((&s, &d)) = sampled.get(i).zip(dst.get(i)) else { continue };
                 if p.alpha == Some(i) {
                     alpha = (s - d).abs();
                 } else {
-                    colour += (s - d).abs();
-                    colours += 1;
+                    colour += (s - d) * (s - d);
                 }
             }
-            let colour = if colours == 0 { 0.0 } else { colour / colours as f32 };
-            sum += colour.max(alpha);
+            let colour = colour.sqrt() * TOLERANCE_SCALE;
+            colour_contributes |= colour > alpha;
+            sum += f64::from(colour.max(alpha));
             count = count.saturating_add(1);
         }
     }
     if count == 0 {
-        return None;
+        // Stamping a fully transparent sample leaves the pixel as it is.
+        return (transparent > 0).then_some((0.0, false));
     }
-    let mean = sum / count as f32;
-    mean.is_finite().then_some(mean)
+    let mean = (sum / f64::from(count)) as f32;
+    mean.is_finite().then_some((mean, colour_contributes))
 }
 
 /// Stamp posed dabs into `dest`, tile by tile, reading `src` at each dab's rotated positions.
 ///
-/// Sequential dabs overlap: dab *n* sees dab *n − 1*. Returns how many destination pixels were
-/// written (tolerance-skipped dabs count as zero).
+/// Sequential dabs overlap: dab *n* sees dab *n − 1*. Tolerance is decided where a dab starts
+/// (around its centre), so a dab that starts on a changed area also paints the unchanged pixels
+/// it reaches. Returns how many destination pixels were written (tolerance-skipped dabs count as
+/// zero).
 pub fn stamp(p: &mut StampParams<'_>) -> Result<u32, StampError> {
     dest_pixels(p)?;
     if p.src_w == 0 || p.src_h == 0 {
@@ -633,9 +677,10 @@ pub fn stamp(p: &mut StampParams<'_>) -> Result<u32, StampError> {
     let tiles = tile_grid(p.dest_w, p.dest_h, p.dest_origin, p.tile);
     let mut written = 0u32;
     let dabs: Vec<Dab> = p.dabs.to_vec();
+    let threshold = p.tolerance * TOLERANCE_SCALE;
     for dab in &dabs {
         let Some(bounds) = dab_bounds(dab) else { continue };
-        if p.tolerance > 0.0 && dab_mean_diff(p, dab).is_some_and(|m| m < p.tolerance) {
+        if p.tolerance > 0.0 && start_diff(p, dab).is_some_and(|(m, colour)| m < threshold || (colour && m == threshold)) {
             continue;
         }
         let overlapping: Vec<(i32, i32, i32, i32)> = tiles.iter().copied().filter(|t| dab_intersects(dab, *t)).collect();
@@ -655,4 +700,11 @@ pub fn stamp(p: &mut StampParams<'_>) -> Result<u32, StampError> {
 }
 
 #[cfg(test)]
+#[path = "art_history_pressure_for_opacity_tests.rs"]
+mod art_history_pressure_for_opacity_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tolerance_distance_tests;
+#[cfg(test)]
+mod tolerance_tests;
