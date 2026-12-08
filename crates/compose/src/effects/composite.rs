@@ -228,10 +228,11 @@ pub(super) fn blends_inside(layer: &Layer) -> bool {
 }
 
 /// Composites `content` (the layer's own pixels over `big`, alpha already
-/// masked, clipped layers applied) plus its effects into `backdrop`.
-pub fn composite_with_effects(layer: &Layer, content: &Buffer, backdrop: &mut Buffer, maps: &FxMaps, layer_bounds: Rect, patterns: &[Pattern]) {
+/// masked, clipped layers applied) plus its effects into `backdrop`. `canvas` is the frame of
+/// gradients not aligned with the layer.
+pub fn composite_with_effects(layer: &Layer, content: &Buffer, backdrop: &mut Buffer, maps: &FxMaps, layer_bounds: Rect, canvas: Rect, patterns: &[Pattern]) {
     let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES);
-    composite_with_effects_prepared(layer, content, backdrop, maps, layer_bounds, &prepared, None);
+    composite_with_effects_prepared(layer, content, backdrop, maps, (layer_bounds, canvas), &prepared, None);
 }
 
 pub(crate) fn composite_with_effects_prepared(
@@ -239,11 +240,11 @@ pub(crate) fn composite_with_effects_prepared(
     content: &Buffer,
     backdrop: &mut Buffer,
     maps: &FxMaps,
-    layer_bounds: Rect,
+    frames: (Rect, Rect),
     patterns: &PreparedPatterns<'_>,
     vstroke: Option<VectorStroke<'_>>,
 ) {
-    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke), layer_bounds, patterns, &InfallibleBufferAlloc) {
+    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke), frames, patterns, &InfallibleBufferAlloc) {
         Ok(()) => {}
         Err(never) => match never {},
     }
@@ -254,12 +255,12 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     content: &Buffer,
     backdrop: &mut Buffer,
     prepared: (&FxMaps, Option<VectorStroke<'_>>),
-    layer_bounds: Rect,
+    frames: (Rect, Rect),
     patterns: &PreparedPatterns<'_>,
     alloc: &A,
 ) -> Result<(), A::Error> {
     let (maps, vstroke) = prepared;
-    let pass = EffectPass::new(layer, maps, content.rect, layer_bounds, patterns, vstroke.as_ref());
+    let pass = EffectPass::new(layer, maps, content.rect, frames, patterns, vstroke.as_ref());
     let big = pass.big;
     let shape = pass.effect_shape(content);
     let rect = backdrop.rect;
@@ -372,6 +373,8 @@ struct EffectPass<'a> {
     /// Layer bounds (gradients aligned with the layer use the whole layer, independent of the
     /// render rect).
     sb: Rect,
+    /// The canvas: the frame of a Gradient Overlay with "Align with layer" off.
+    canvas: Rect,
     /// Linked patterns tile from the effects reference point (else the layer's top-left).
     anchor: (f64, f64),
     /// The enabled effects. Multiple instances: the first listed is on top, so paint in reverse.
@@ -383,11 +386,11 @@ impl<'a> EffectPass<'a> {
         layer: &'a Layer,
         maps: &'a FxMaps,
         big: Rect,
-        layer_bounds: Rect,
+        frames: (Rect, Rect),
         patterns: &'a PreparedPatterns<'a>,
         vstroke: Option<&'a VectorStroke<'a>>,
     ) -> Self {
-        let sb = layer_bounds;
+        let (sb, canvas) = frames;
         Self {
             layer,
             maps,
@@ -397,6 +400,7 @@ impl<'a> EffectPass<'a> {
             w: big.width() as usize,
             h: big.height() as usize,
             sb,
+            canvas,
             anchor: layer.effects.reference.unwrap_or((f64::from(sb.x0), f64::from(sb.y0))),
             items: layer.effects.items.iter().filter(|e| e.enabled()).collect(),
         }
@@ -508,7 +512,8 @@ impl<'a> EffectPass<'a> {
         }
         for (_, e) in self.rev() {
             if let Effect::GradientOverlay { common, gradient, .. } = e {
-                paint_fx(lay, &full, &FxPaint::Gradient(gradient.clone()), sb, anchor, big, common.blend, common.opacity, patterns)
+                let frame = if gradient.align { sb } else { self.canvas };
+                paint_fx(lay, &full, &FxPaint::Gradient(gradient.clone()), frame, anchor, big, common.blend, common.opacity, patterns)
             }
         }
         for (_, e) in self.rev() {
@@ -949,7 +954,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new(&layer, &maps, rect, rect, &patterns, None);
+        let pass = EffectPass::new(&layer, &maps, rect, (rect, rect), &patterns, None);
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);
@@ -990,7 +995,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new(&layer, &maps, rect, rect, &patterns, None);
+        let pass = EffectPass::new(&layer, &maps, rect, (rect, rect), &patterns, None);
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);

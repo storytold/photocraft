@@ -1943,6 +1943,26 @@ fn gradient_overlay_follows_angle_and_reverse() {
     assert!(px(&d, 10, 20)[0] > 0.9);
 }
 
+// "Align with layer" off lays the overlay out over the canvas, not the layer's bounds: the
+// square (x 10..30 of a 40 px canvas) shows only the middle of the gradient.
+#[test]
+fn gradient_overlay_without_align_with_layer_spans_the_canvas() {
+    let edges = |align: bool| {
+        let gradient = Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], angle: 0.0, align, ..Gradient::default() };
+        let d = fx_doc(vec![Effect::GradientOverlay {
+            common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+            gradient,
+            dither: false,
+            interpolation: None,
+        }]);
+        (px(&d, 10, 20)[0], px(&d, 29, 20)[0])
+    };
+    let (layer_l, layer_r) = edges(true);
+    let (canvas_l, canvas_r) = edges(false);
+    assert!(canvas_l > layer_l + 0.1 && canvas_r < layer_r - 0.1, "layer {layer_l} {layer_r}, canvas {canvas_l} {canvas_r}");
+    assert!(canvas_l < canvas_r, "still runs left to right: {canvas_l} {canvas_r}");
+}
+
 #[test]
 fn satin_and_bevel_stay_inside_shape() {
     let satin = Effect::Satin(Satin {
