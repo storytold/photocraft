@@ -494,8 +494,9 @@ pub(crate) fn clear_area(doc: &mut Document, id: LayerId, area: Rect, sel: Optio
     Ok(())
 }
 
-/// Paste as a new layer (or into the targeted mask or channel: [`paste_to_target`]). A new raster layer without an
-/// origin in this document uses the selection as its default center. Explicit placement and Paste in Place take priority.
+/// Paste as a new layer (or into the targeted mask or channel: [`paste_to_target`]). A new raster layer is centred
+/// on the active selection, also when it was copied in this document (#21540). Explicit placement, an artboard
+/// shift and Paste in Place take priority.
 fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     if !in_place && s.active().is_none() {
         return Err(EngineError::NoDocument);
@@ -532,7 +533,7 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     let fmt = d.doc.pixel_format();
     let shift = board_shift(&clip, &d.doc, d.active_layer, p, true);
     let board = shift.map(|(_, _, b)| b);
-    let selection = if !in_place && mode.is_none() && clip.source != Some(d.doc.id) && clip.layers.is_none() && clip.svg.is_none() {
+    let selection = if !in_place && mode.is_none() && clip.layers.is_none() && clip.svg.is_none() {
         d.doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty())
     } else {
         None
@@ -636,7 +637,8 @@ pub(crate) fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_
 
 fn paste_offset_with_selection(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool, selection: Option<Rect>) -> (i32, i32) {
     let home = clip.source == Some(doc);
-    if in_place || (home && clip.bounds.intersect(&canvas) == clip.bounds && p.get("center").is_none() && p.get("viewportCenter").is_none()) {
+    let unplaced = p.get("center").is_none() && p.get("viewportCenter").is_none() && selection.is_none();
+    if in_place || (home && clip.bounds.intersect(&canvas) == clip.bounds && unplaced) {
         return (0, 0);
     }
     let point = |key| p.get(key).and_then(Value::as_array).filter(|a| a.len() >= 2).map(|a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)));
@@ -1307,7 +1309,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Edit"],
             Some("Cmd+V"),
             concat!(
-                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default keeps the original position when it fits the source document),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
+                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else keeps the original position when it fits the source document),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
                 paste_target!(),
                 "}"
             ),

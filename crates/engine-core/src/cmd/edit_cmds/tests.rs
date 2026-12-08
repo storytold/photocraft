@@ -80,6 +80,45 @@ fn ordinary_raster_paste_centers_cross_document_pixels_on_selection_without_a_ma
     }
 }
 
+/// The reference application centres a same-document paste on the active selection too: on a moved
+/// selection, and on the copied one when the copied pixels only fill part of it (#21540).
+#[test]
+fn same_document_paste_centres_on_the_active_selection() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    let layer = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.edit("paint", |doc, a| {
+        doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::from_xywh(50, 50, 40, 20), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let paste = |s: &mut Session| {
+        s.execute("edit.paste", json!({})).unwrap();
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
+    };
+    let rect = |s: &mut Session, [x, y, w, h]: [i32; 4]| s.execute("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
+    for (copy, select, expected) in [
+        ([50, 50, 40, 20], Some([200, 150, 60, 40]), Rect::from_xywh(210, 160, 40, 20)),
+        ([30, 30, 100, 100], None, Rect::from_xywh(60, 70, 40, 20)),
+        ([30, 30, 100, 100], Some([250, 50, 100, 100]), Rect::from_xywh(280, 90, 40, 20)),
+    ] {
+        s.execute("layer.select", json!({"layer": layer})).unwrap();
+        rect(&mut s, copy);
+        s.execute("edit.copy", json!({})).unwrap();
+        if let Some(select) = select {
+            rect(&mut s, select);
+        }
+        assert_eq!(paste(&mut s), expected, "copied {copy:?}, selected {select:?}");
+    }
+    // Without a selection a same-document copy that fits keeps its place.
+    s.execute("layer.select", json!({"layer": layer})).unwrap();
+    rect(&mut s, [50, 50, 40, 20]);
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    assert_eq!(paste(&mut s), Rect::from_xywh(50, 50, 40, 20));
+}
+
 #[test]
 fn ordinary_raster_paste_centers_on_off_canvas_selection_before_clamping() {
     let mut s = crate::session();

@@ -628,8 +628,8 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app))
         }
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
-            // Retain a visible in-app copy's origin. When it needs centering, the engine can
-            // use an active selection before falling back to the view center.
+            // The engine centres on an active selection first. Without one, a visible in-app
+            // copy keeps its origin and anything else is centred in the view.
             app.import_os_clipboard()?;
             app.clip_read_for_paste = true;
             let external = app.clip_external;
