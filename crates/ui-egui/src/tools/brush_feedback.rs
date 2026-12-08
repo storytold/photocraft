@@ -1,8 +1,11 @@
 //! The brush feedback the Canvas body shows after the displays: the stroke's footprint trail, the
 //! Clone Source crosshair and overlay, the smoothing string, the Object Finder highlight, the ⇧
-//! line preview and the brush-resize preview. Each part reads its own state and shows nothing when
-//! its input is absent, so a pass without a stroke, marker, finder, ⇧ or resize costs only the
-//! checks. The module is `brush_feedback` because `crate::tool_feedback` is the canvas's own.
+//! line preview and the brush-resize preview. It also shows the tip cell outline of the Pencil, or
+//! the Eraser in Pencil or Block mode, in place of a pointer the tool's cursor hid: not after the
+//! displays but right after the tools run, before the picture ([`show_tip_cell`]). Each part reads
+//! its own state and shows nothing when its input is absent, so a pass without a stroke, marker,
+//! finder, ⇧, resize or hidden pointer costs only the checks. The module is `brush_feedback`
+//! because `crate::tool_feedback` is the canvas's own.
 
 use craft::behavior::geometry::Homography;
 use craft::behavior::kurbo::{self, Point, Shape as _};
@@ -20,7 +23,8 @@ use crate::state::Tool;
 /// hover position this pass; the parts that follow the pointer show only on the active document's
 /// main canvas. `active` is whether this canvas shows the active document: the Object Finder's
 /// preview and the live stroke's string are that document's, so only its canvases show them.
-/// Called once per pass after the displays, in the order the parts stack.
+/// Called once per pass after the displays, in the order the parts stack. The tip cell is not one
+/// of them: the canvas shows it with [`show_tip_cell`] right after the tools run.
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect, pointer: Option<egui::Pos2>, active: bool) {
     crate::stroke_trail::show(ui, app, rect);
     show_source_marker(ui, app, rect);

@@ -68,18 +68,30 @@ fn hovered_in(tool: Tool, eraser_mode: &str, zoom: f32, size: f32, rotation: f32
     hover(&mut h, 100.0, 150.0, Modifiers::NONE);
     let cursor = h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone()).expect("the tool cursor over the canvas");
     let at = screen(&h, 100.0, 150.0);
-    // The cell is at most the tip (or the Block's square) wide on screen, turned or stretched 2:1, with the outline's
-    // halo; the document's edge is far wider.
-    let widest = size.max(32.0) * zoom * 2.0 + 8.0;
+    // The outline is no wider than the cell's own box on screen, turned or stretched as the view shows it, with the
+    // outline's halo; the document's edge is far wider.
+    let widest = cell_width(&h, tool) + HALO;
     (cursor, marks_around(&h, at, widest))
 }
 
+/// How far, in points, the outline's halo may reach past the cell's width in all.
+const HALO: f32 = 8.0;
+
+/// The screen width of the box round the cell `tool` fills at document point (100, 150), as `brush_cursor::cursor`
+/// builds it: the Pencil's tip cell, or the Block's square that the zoom sizes, its corners through the view.
+fn cell_width(h: &H, tool: Tool) -> f32 {
+    let (size, block) = super::aliased(h.state(), tool).expect("a tool whose tip is a pixel cell");
+    let square = if block { photocraft_engine::paint::block_square } else { photocraft_engine::paint::grid_square };
+    let [x0, y0, x1, y1] = square(100.0, 150.0, size);
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| screen(h, x as f32, y as f32));
+    Rect::from_points(&corners).width()
+}
+
 /// Hovers document point (100, 150) with `tool` in `eraser_mode` at `zoom` and a `size` tip; returns the cursor the
-/// tool asked for and the outlines drawn around the pointer.
+/// tool asked for and the outlines drawn around the pointer, each no wider than the cell with its halo.
 fn hovered(tool: Tool, eraser_mode: &str, zoom: f32, size: f32) -> (Cursor, Vec<Rect>) {
     let (cursor, marks) = hovered_turned(tool, eraser_mode, zoom, size, 0.0);
-    let widest = size.max(32.0) * zoom + 8.0;
-    (cursor, marks.iter().map(|points| Rect::from_points(points)).filter(|rect| rect.width() <= widest).collect())
+    (cursor, marks.iter().map(|points| Rect::from_points(points)).collect())
 }
 
 /// At 100 % and zoomed in, for each tool whose tip is a pixel cell.
@@ -116,7 +128,7 @@ fn a_turned_view_outlines_the_turned_cell() {
     for points in &marks {
         let width = Rect::from_points(points).width();
         // The halo reaches a few points past the cell; the upright box round the turned cell is √2 as wide.
-        assert!(width <= size * zoom + 8.0, "the disc's outline is no wider than the cell, {width} points");
+        assert!(width <= size * zoom + HALO, "the disc's outline is no wider than the cell, {width} points");
     }
 }
 
