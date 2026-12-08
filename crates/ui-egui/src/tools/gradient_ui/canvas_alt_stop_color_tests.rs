@@ -81,6 +81,17 @@ fn a_raw_alt_click_and_modifier_release_batch_keeps_the_selected_stop_route() {
         let (before, old, fg) = (past(&app), get(&mut app), app.session.tools.foreground);
         let rgb = expected(&mut app, PICK);
         assert_ne!(stop_rgb(&app), rgb, "the sampled composite changes the selected stop");
+        assert!(super::sample_target(&app).is_some(), "the raw press starts with a selected stop");
+        let route = |app: &PhotocraftApp| {
+            (
+                super::sample_target(app).is_some(),
+                app.canvas_tools.last_response.as_ref().and_then(|response| response.gesture),
+                app.session.tools.foreground,
+                stop_rgb(app),
+                app.session.journal.last().cloned(),
+            )
+        };
+        let mut trace = vec![route(&app)];
         let at = to_screen(&app, PICK);
         let mut events = vec![
             Event::ModifiersChanged(ALT),
@@ -98,13 +109,19 @@ fn a_raw_alt_click_and_modifier_release_batch_keeps_the_selected_stop_route() {
         });
         events.push(Event::ModifiersChanged(Modifiers::NONE));
         raw_frame(&mut app, events);
+        trace.push(route(&app));
         for _ in 0..4 {
             frame(&mut app);
+            trace.push(route(&app));
         }
+        assert_eq!(
+            past(&app),
+            before + 1,
+            "raw sample history, Alt up before button up={alt_up_before_button_up}; (selected target, host gesture, foreground, stop, last command): {trace:?}"
+        );
         same_rgb(stop_rgb(&app), rgb);
         assert_eq!(app.session.tools.foreground, fg, "the raw batch must not choose the foreground eyedropper");
         assert_eq!(geometry(&get(&mut app)), geometry(&old));
-        assert_eq!(past(&app), before + 1);
         assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Change gradient stop color"));
     }
 }
