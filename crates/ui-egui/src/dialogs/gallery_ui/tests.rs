@@ -544,6 +544,22 @@ fn gallery_browser_paints_filter_thumbnails() {
     assert!(thumbs.iter().all(|size| size[0] > 1 && size[1] > 1));
 }
 
+/// The sizes are fixed, so the uploaded pixels show whether a tile is painted.
+#[test]
+fn gallery_browser_uploads_visible_distinct_thumbnails() {
+    let mut app = app();
+    app.run("edit.fill", json!({"color": "#3366cc"})).unwrap();
+    let ctx = app.ctx().clone();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    crate::menus::invoke(&mut app, &ctx, KEY, json!({})).unwrap();
+    let artistic = GalleryFilter::ALL.iter().filter(|f| f.category() == GalleryFilter::ColoredPencil.category()).count();
+    let thumbs = uploaded_thumbnails(&mut app, &ctx, artistic);
+    for (slot, image) in thumbs.iter().enumerate() {
+        assert!(image.pixels.iter().any(|pixel| pixel.a() != 0), "Artistic tile {slot} is transparent");
+    }
+    assert!(thumbs.iter().any(|image| image.pixels != thumbs[0].pixels), "every Artistic tile shows the same picture");
+}
+
 #[test]
 fn gallery_paints_fixed_thumbnails_on_empty_and_painted_layers() {
     let mut app = app();
