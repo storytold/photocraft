@@ -20,7 +20,7 @@ const INSIDE: [f32; 2] = [320.0, 40.0];
 
 const SHIFT_ALT: Modifiers = Modifiers { shift: true, alt: true, ..Modifiers::NONE };
 
-/// The options bar's Intersect button (`ui.selection_mode`).
+/// The options bar's Intersect button (`ui.set_selection_mode`).
 const INTERSECT: u8 = 3;
 
 fn with_selection(tool: Tool, caps_lock: bool) -> Harness<'static, Box<PhotocraftApp>> {
@@ -45,9 +45,9 @@ fn caps_lock_shift_alt_shows_the_star_inside_and_outside_the_selection() {
         let mut h = with_selection(tool, true);
         for at in [OUTSIDE, INSIDE] {
             assert_eq!(cursor(&mut h, at, SHIFT_ALT), crosshair(CursorBadge::IntersectStar), "{tool:?} at {at:?}, Shift+Alt");
-            h.state_mut().ui.selection_mode = INTERSECT;
+            h.state_mut().ui.set_selection_mode(INTERSECT);
             assert_eq!(cursor(&mut h, at, Modifiers::NONE), crosshair(CursorBadge::IntersectStar), "{tool:?} at {at:?}, Intersect mode");
-            h.state_mut().ui.selection_mode = 0;
+            h.state_mut().ui.set_selection_mode(0);
         }
     }
 }
