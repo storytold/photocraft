@@ -1087,6 +1087,13 @@ impl Clone for RegionPool {
 }
 
 impl StrokeRenderer {
+    /// Brush/Pencil Clear uses erasing compositing with the ordinary tool response,
+    /// without the Eraser-specific light-pressure accumulation ceiling.
+    pub fn with_brush_clear(mut self, clear: bool) -> Self {
+        self.generator = self.generator.with_brush_clear(clear);
+        self
+    }
+
     /// History Brush coverage, including its measured very-light hard pressure-size drop-off.
     /// Keep this opt-in separate from Brush, Eraser, and other retouching tools.
     pub fn for_history_brush(brush: &BrushSettings) -> Self {
@@ -1734,8 +1741,39 @@ pub fn render_stroke_clipped(
     if points.is_empty() {
         return Rect::EMPTY;
     }
+    let renderer = StrokeRenderer::new(brush, Some(target.format()), zoom);
+    render_with_renderer(target, renderer, points, selection, lock_transparency, clip)
+}
+
+/// [`render_stroke_clipped`] for Brush/Pencil Clear mode rather than the Eraser.
+pub fn render_brush_clear_stroke_clipped(
+    target: &mut Surface,
+    brush: &BrushSettings,
+    points: &[StrokePoint],
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    zoom: f32,
+    clip: Option<Rect>,
+) -> Rect {
+    if points.is_empty() {
+        return Rect::EMPTY;
+    }
+    let renderer = StrokeRenderer::new(brush, Some(target.format()), zoom).with_brush_clear(true);
+    render_with_renderer(target, renderer, points, selection, lock_transparency, clip)
+}
+
+fn render_with_renderer(
+    target: &mut Surface,
+    mut r: StrokeRenderer,
+    points: &[StrokePoint],
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    clip: Option<Rect>,
+) -> Rect {
+    if points.is_empty() {
+        return Rect::EMPTY;
+    }
     let pre = target.clone();
-    let mut r = StrokeRenderer::new(brush, Some(target.format()), zoom);
     if let Some(c) = clip {
         r = r.with_clip(c);
     }

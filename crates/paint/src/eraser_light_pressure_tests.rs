@@ -173,3 +173,47 @@ fn toolbar_pressure_size_overrides_preset_controls_for_the_eraser_ceiling() {
         }
     }
 }
+
+#[test]
+fn brush_clear_keeps_ordinary_coverage_instead_of_the_eraser_ceiling() {
+    let stroke = stroke(eraser(13.0), 0.01);
+    for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        let mut clear = StrokeRenderer::new(&stroke.brush, Some(format), 1.0).with_brush_clear(true);
+        clear.push(&stroke.points);
+        clear.finish();
+        let ordinary = BrushSettings { erase: false, ..stroke.brush.clone() };
+        let mut reference = StrokeRenderer::new(&ordinary, Some(format), 1.0);
+        reference.push(&stroke.points);
+        reference.finish();
+        assert_eq!(clear.dense_coverage(), reference.dense_coverage(), "{format:?}");
+        let pre = Surface::with_default(format, &[0.0, 0.0, 0.0, 1.0]);
+        let mut streamed = pre.clone();
+        clear.composite(&pre, &mut streamed, None, false, true);
+        let mut one_shot = pre;
+        crate::render_brush_clear_stroke_clipped(&mut one_shot, &stroke.brush, &stroke.points, None, false, 1.0, None);
+        assert_eq!(alpha_rows(&streamed), alpha_rows(&one_shot));
+        assert!(alpha_rows(&one_shot).iter().any(|alpha| *alpha < 128), "Clear keeps full coverage: {format:?}");
+        assert!(alpha_rows(&paint(&stroke, format)).iter().all(|alpha| *alpha >= 235), "Eraser retains its ceiling: {format:?}");
+    }
+}
+
+#[test]
+fn size_jitter_does_not_turn_high_pressure_into_a_light_pressure_ceiling() {
+    use crate::dynamics::{DabBuilder, StepInput};
+    use crate::rng::{rand01, stream};
+    let seed = (0..10000).find(|seed| 1.0 - rand01(*seed, 0, stream::SIZE) < 0.01).unwrap();
+    let mut brush = eraser(13.0);
+    brush.seed = seed;
+    brush.shape_dynamics.enabled = true;
+    brush.shape_dynamics.size.jitter = 1.0;
+    let mut outputs = Vec::new();
+    for pressure in [0.999, 1.0] {
+        let mut dabs = Vec::new();
+        DabBuilder::new(&brush).build(&StepInput { point: StrokePoint::new(20.0, 20.0, pressure), direction: 0.0, initial_direction: 0.0, step: 0 }, &mut dabs);
+        assert_eq!(dabs.len(), 1);
+        outputs.push(dabs[0]);
+    }
+    assert_eq!(outputs[0].radius, outputs[1].radius, "both jittered tips use the same radius floor");
+    assert_eq!(outputs[0].opacity, outputs[1].opacity, "size jitter must not create a full-pressure opacity jump");
+    assert_eq!(outputs[1].opacity, 1.0);
+}

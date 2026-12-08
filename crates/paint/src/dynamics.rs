@@ -729,11 +729,13 @@ pub struct DabBuilder {
     next_index: u64,
     /// Only History Brush opts into the measured small pressure-dab restore ceiling.
     history_brush: bool,
+    // Brush Clear erases too, but keeps the ordinary Brush response.
+    eraser: bool,
 }
 
 impl DabBuilder {
     pub fn new(brush: &BrushSettings) -> Self {
-        Self { brush: brush.clone(), seed: brush.seed, stroke_color: None, next_index: 0, history_brush: false }
+        Self { brush: brush.clone(), seed: brush.seed, stroke_color: None, next_index: 0, history_brush: false, eraser: brush.erase }
     }
 
     pub fn step_len(&self, p: &StrokePoint) -> f64 {
@@ -851,8 +853,9 @@ impl DabBuilder {
             if b.pressure_opacity {
                 opacity *= s.point.pressure.clamp(0.0, 1.0);
             }
-            if b.erase {
-                opacity *= eraser_small_dab_ceiling(b, s, diameter);
+            if self.eraser {
+                // Pressure sets this ceiling; random size jitter does not indicate lighter pressure.
+                opacity *= eraser_small_dab_ceiling(b, s, base_d);
             }
             if self.history_brush {
                 opacity *= history_brush_small_dab_ceiling(b, s, diameter);
@@ -960,14 +963,14 @@ impl DualBuilder {
 /// This measured area model reaches the legacy ceiling at diameter sqrt(2), before the
 /// already-matching 41 px / 0.05 and 101 px / 0.02 strokes. Unmeasured paths keep their ceiling,
 /// as do tips whose set size is itself below sqrt(2): pressure did not shrink those below the floor.
-fn eraser_small_dab_ceiling(b: &BrushSettings, s: &StepInput, diameter: f32) -> f32 {
+fn eraser_small_dab_ceiling(b: &BrushSettings, s: &StepInput, pressure_diameter: f32) -> f32 {
     let sd = &b.shape_dynamics;
     // Match base_diameter: the toolbar's Pressure for Size overrides a preset's control.
     let pressure_size = b.pressure_size || (sd.enabled && sd.size.control == Control::PenPressure);
     if pressure_size
         && s.point.pressure < 1.0
         && b.size >= std::f32::consts::SQRT_2
-        && diameter < std::f32::consts::SQRT_2
+        && pressure_diameter < std::f32::consts::SQRT_2
         && b.hardness >= 1.0
         && b.flow >= 1.0
         && b.opacity >= 1.0
@@ -978,7 +981,7 @@ fn eraser_small_dab_ceiling(b: &BrushSettings, s: &StepInput, diameter: f32) -> 
         && !(b.smoothing.enabled && b.smoothing.amount > 0.0)
         && matches!(&*b.tip, crate::brush::TipShape::Round)
     {
-        diameter.max(0.0).powi(2) * 0.5
+        pressure_diameter.max(0.0).powi(2) * 0.5
     } else {
         1.0
     }
@@ -1060,6 +1063,11 @@ pub struct DabGenerator {
 }
 
 impl DabGenerator {
+    pub(crate) fn with_brush_clear(mut self, clear: bool) -> Self {
+        self.builder.eraser = self.builder.brush.erase && !clear;
+        self
+    }
+
     pub(crate) fn for_history_brush(mut self) -> Self {
         self.builder.history_brush = true;
         self
