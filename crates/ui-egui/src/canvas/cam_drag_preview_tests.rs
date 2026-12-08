@@ -196,4 +196,3 @@ fn the_copy_of_pixels_the_layer_mask_hides_shows_where_the_mask_reveals() {
         assert_eq!(dragging, released, "the drag shows what release leaves (sample all layers: {sample_all})");
     }
 }
-
