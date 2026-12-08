@@ -358,6 +358,7 @@ pub(crate) fn invert_resize_for_ctrl_alt_zoom(input: &egui::InputState) -> bool 
 
 /// Closes the floating window `id`: its own view goes, and its documents return to the docked tabs.
 fn close_window(app: &mut PhotocraftApp, id: u64) {
+    app.canvas_tools.selection.retain_lasso_canvas(|_, window| window != Some(id));
     app.ui.window_views.remove(&id);
     app.ui.document_windows.close_window(id);
 }
@@ -367,6 +368,7 @@ fn close_window(app: &mut PhotocraftApp, id: u64) {
 /// it. The framework keeps groups of document ids and has no add of its own, so a new document floats in a
 /// throwaway window and closing that window docks it.
 pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
+    app.canvas_tools.selection.retain_lasso_canvas(|doc, _| ids.contains(&doc));
     let windows = &mut app.ui.document_windows;
     for group in windows.docked.iter_mut().chain(windows.floating.iter_mut().map(|(group, _)| group)) {
         group.documents.retain(|id| ids.contains(id));

@@ -39,7 +39,7 @@ fn assert_only_one_outline(h: &AppHarness, canvas: Rect) {
     assert!(canvas.contains(outlines[0].center()), "the outline is in the window that received the drag");
 }
 
-fn drag_lasso(h: &mut AppHarness, keep_open: bool) {
+fn start_lasso(h: &mut AppHarness, keep_open: bool) {
     let host = CanvasHost::primary(h.state(), 2);
     let view = ToolHost::shown_space(&h.ctx, host.canvas_id()).expect("the drawing window is shown").view;
     let point = |x, y| view.to_screen(craft::behavior::kurbo::Point::new(x, y));
@@ -64,10 +64,12 @@ fn drag_lasso(h: &mut AppHarness, keep_open: bool) {
         h.run_steps(2);
         assert_only_one_outline(h, view.rect);
         assert!(h.state().session.documents()[2].doc.selection.is_none(), "holding Alt keeps the outline open");
-        h.event(Event::ModifiersChanged(Modifiers::NONE));
     } else {
         h.event(button(end, false, Modifiers::NONE));
     }
+}
+
+fn assert_lasso_committed(h: &mut AppHarness) {
     h.run_steps(2);
     assert!(h.query_all_by_label("Selection outline").next().is_none(), "the open outline is gone after release");
     let documents = h.state().session.documents();
@@ -77,10 +79,49 @@ fn drag_lasso(h: &mut AppHarness, keep_open: bool) {
 
 #[test]
 fn lasso_outline_stays_in_the_floating_window_that_received_the_drag() {
-    drag_lasso(&mut floating_documents(), false);
+    let mut h = floating_documents();
+    start_lasso(&mut h, false);
+    assert_lasso_committed(&mut h);
 }
 
 #[test]
 fn lasso_outline_stays_in_the_floating_window_between_straight_segments() {
-    drag_lasso(&mut floating_documents(), true);
+    let mut h = floating_documents();
+    start_lasso(&mut h, true);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    assert_lasso_committed(&mut h);
+}
+
+#[test]
+fn closing_the_lasso_owner_ends_the_open_outline() {
+    let mut h = floating_documents();
+    start_lasso(&mut h, true);
+    assert!(h.state().canvas_tools.selection.outline_open());
+
+    let owner = h.state().session.documents()[2].doc.id;
+    let ctx = h.ctx.clone();
+    super::tabs::close_document(h.state_mut(), &ctx, owner);
+    h.run_steps(2);
+
+    assert_eq!(h.state().session.documents().len(), 2);
+    assert!(!h.state().canvas_tools.selection.outline_open(), "the closed document's draft must no longer block the other canvases");
+    assert!(h.query_all_by_label("Selection outline").next().is_none());
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(2);
+    assert!(h.state().session.documents().iter().all(|state| state.doc.selection.is_none()));
+}
+
+#[test]
+fn closing_another_document_keeps_the_lasso_on_its_window() {
+    let mut h = floating_documents();
+    start_lasso(&mut h, true);
+    let other = h.state().session.documents()[0].doc.id;
+    let ctx = h.ctx.clone();
+    super::tabs::close_document(h.state_mut(), &ctx, other);
+    h.run_steps(2);
+
+    assert_eq!(h.state().session.documents().len(), 2);
+    let owner = CanvasHost::primary(h.state(), 1);
+    let view = ToolHost::shown_space(&h.ctx, owner.canvas_id()).expect("the drawing window is still shown").view;
+    assert_only_one_outline(&h, view.rect);
 }
