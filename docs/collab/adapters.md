@@ -307,12 +307,49 @@
   `cargo fmt --all --check` чисто. Форк-CI — прогон на гейт-ветке от
   `origin/main`.
 
+## Восьмой инкремент (2026-12-08, `collab/adapter` `89be90f240`)
+
+- `DocSession` разделён на транспортный seam и `session::SessionCore`:
+  документ, версия, срез `LayerId`, undo и presence. Блокирующий клиент и
+  кадровый цикл применяют доставки одним и тем же `delta::apply`; публичный API
+  `DocSession` не изменился.
+- `ws::browser::BrowserClient` — автомат над `BrowserSocket`: один запрос в
+  полёте, id назначает клиент, ответ с чужим id — `BadRequest`, второй запрос
+  ждёт. `on_close` возвращает `RefusalCode::Offline` и различает кадр, который
+  цикл ещё не отдал JS (безопасно переслать), и отданный браузеру (мог уйти:
+  rejoin и sync, не resend). Очередь исходящих при закрытии сбрасывается.
+- `ws::browser_session::BrowserSession` ведёт цепочки join → presence,
+  submit → accepted → receive, undo/redo, presence и reconnect. Механизм B,
+  роль, incremental join и per-user undo — те же, что у `DocSession`; шаг undo
+  возвращается в стек только если запрос доказуемо не покинул цикл. Отказ
+  join/хвоста ставит `needs_reload` (документного кодека на этом конверте нет).
+- `RelayService::answer` отвечает на один кадр, `serve` — цикл по нему; битый
+  кадр получает отказ id 0 и соединение закрывается. Это половина, которой
+  кадровый цикл и был лишён.
+- `examples/browser_conformance.rs` собирается под `wasm32-unknown-unknown`
+  (экспорт `main`). В headless Chromium (Playwright headless shell) модуль был
+  загружен, `main()` вернулся нормально за 167 мс: два пира через кадровый цикл,
+  сходимость, merge двух штрихов в одном тайле, presence без версии, undo новой
+  операцией, оба случая обрыва (до и после передачи кадра JS), rejoin с хвостом.
+  Нативно тот же пример и 10 кейсов `tests/it/browser.rs` зелёные.
+- Чего прогон не устанавливает: это два пира в одном wasm-инстансе, а не два
+  профиля браузера; реальный WebSocket/TLS в нём не участвует (кадры RFC 6455
+  закрывает native TCP-эхо), кабинетный хост и два разных профиля — следующий
+  шаг. Сервер и релей остаются in-process.
+- Тесты: крейт 96 (84 it + 12 unit; +10 браузерных it: сходимость, оба обрыва,
+  возврат undo-шага, отказ structural, viewer, чужой id, битый кадр, join
+  впереди релея, round-trip конверта; +4 unit у сокета/автомата). Новых
+  зависимостей нет, `Cargo.lock` не менялся, `.github` не тронут.
+- Локально: `cargo test -p photocraft-collab-adapter` 96/96, `clippy
+  --all-targets -- -D warnings` и `fmt --all --check` чисто; wasm-сборка примера
+  прошла. Полный гейт — форк-CI на гейт-ветке от `origin/main`.
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
 |---|---|
 | Документный кодекс для structural и join-from-document на конверте | контракты |
-| Conformance «два браузера» в настоящем браузере, 100+ МП, PSD round-trip после мержа | тесты/клиент |
+| Два профиля браузера через настоящий WebSocket (in-process автомат уже прогнан в Chromium), 100+ МП, PSD round-trip после мержа | тесты/клиент |
 | Замена локального `seam` общим контрактом `craft-crdt`/`craft-libs` | контракты |
 
 ## Гейты

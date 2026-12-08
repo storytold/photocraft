@@ -2,6 +2,37 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.17 — 2026-12-08 — инкремент 8: браузерный автомат, конформанс в Chromium
+
+- #16985 `89be90f240`: `DocSession` разделён на транспортный seam и
+  `SessionCore` (документ, версия, срез `LayerId`, undo, presence). Блокирующий
+  клиент и кадровый цикл применяют доставки одним и тем же `delta::apply`;
+  публичный API `DocSession` не менялся.
+- `ws::browser::BrowserClient` — автомат над `BrowserSocket`: один запрос в
+  полёте, id назначает клиент, чужой ответ — `BadRequest`, повторный запрос
+  ждёт. `on_close` различает кадр, который цикл ещё не отдал JS (Offline,
+  «resend»), и отданный (Offline, «may be sequenced» — rejoin+sync, не resend).
+- `ws::browser_session::BrowserSession` ведёт join → presence, submit →
+  accepted → receive, undo/redo, presence и reconnect через тот же core.
+  Механизм B, роль, incremental join и per-user undo те же; шаг undo
+  возвращается в стек только если запрос доказуемо не ушёл.
+- `RelayService::answer` — один кадр за вызов, `serve` — цикл по нему;
+  битый кадр отвечает отказом id 0 и закрывает соединение.
+- `examples/browser_conformance.rs` собирается под wasm32 (экспорт `main`).
+  В headless Chromium (Playwright headless shell) модуль вызван и вернулся
+  нормально за 167 мс: два пира, сходимость, пиксельный merge в одном тайле,
+  presence, undo, оба случая обрыва, rejoin с хвостом. Нативно тот же пример
+  и 10 интеграционных кейсов `tests/it/browser.rs` зелёные.
+- Граница честная: один wasm-инстанс, реальный WebSocket/TLS и два разных
+  профиля браузера не задействованы (RFC 6455-кадры закрыты native TCP-эхо);
+  полный гейт — форк-CI на гейт-ветке.
+- Тесты крейта 96 (84 it + 12 unit). Локально: `cargo test`, `clippy
+  --all-targets -- -D warnings`, `fmt --all --check` — чисто; wasm-сборка
+  примера прошла. `.github` не тронут.
+- Дальше: документный кодекс на конверте (structural, join из журнала) на
+  `craft-crdt`/`craft-libs#160`, затем два профиля браузера поверх настоящего
+  WebSocket и замеры (Patch штриха, `Document::clone`, 100 МП).
+
 ## 5.16 — 2026-12-08 — инкремент 7 закрыт: гейт `48131994256` зелёный, оба PR MERGEABLE
 
 - Прогон `48119380924` (origin/main `4682e1600d`) упал не на коде, а на двух
@@ -408,17 +439,15 @@
 
 ## Next session
 
-0. Инкремент 7 закрыт: `wire`/`ws`/`panel` на `collab/adapter` `951f60a707`,
-   PR #16985; гейт форк-CI `48131994256` (ветка `gate/rfc0020-adapter` от
-   `origin/main` `3652a9103a`, head `8b374ae9a2`) — success, оба PR MERGEABLE,
-   unresolved 0/0.
-1. Следующий шаг — документный кодекс на конверте: structural-дельта (`Create`
-   везёт `Layer`) и join из компактного журнала (`Document`). Сейчас они
-   отвергаются `WireError::Unsupported`; нужен общий `craft-crdt`/`craft-libs#160`,
-   чтобы отправить их, не меняя документную половину.
-2. Затем настоящий браузерный автомат над `ws::browser::BrowserSocket`
-   (web-sys-колбэки уже описаны) и конформанс «два браузера» в браузере;
-   headless-пара через конверт уже зелёная.
+0. Инкремент 8 закрыт: `BrowserClient`/`BrowserSession` на `collab/adapter`
+   `89be90f240`, PR #16985; конформанс двух пиров прогнан в headless Chromium,
+   гейт форк-CI на новой гейт-ветке (результат — в шине).
+1. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
+   и join из компактного журнала (`Document`). Сейчас они отвергаются
+   `WireError::Unsupported`; нужен общий `craft-crdt`/`craft-libs#160`, чтобы
+   отправить их, не меняя документную половину.
+2. Затем два профиля браузера поверх настоящего WebSocket (`BrowserSocket`
+   уже кормится web-sys-колбэками) и кабинетный хост, без in-process релея.
 3. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
    появляются в пине; заменить локальный seam на общий, не меняя документную
    половину адаптера.
