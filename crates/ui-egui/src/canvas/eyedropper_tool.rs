@@ -57,7 +57,8 @@ pub(crate) struct PcEyedropper<'a> {
     stand_in: bool,
     /// Runs as a shape tool's Alt stand-in: a pick also sets the tool's Fill.
     shape_fill: bool,
-    /// The named Eyedropper uses a target for the Precise Other Cursors preference.
+    /// The named Eyedropper uses a target under the canvas's precise cursor (Precise Other Cursors, swapped by Caps
+    /// Lock); the Alt stand-in keeps the crosshair.
     precise_target: bool,
     /// The canvas the tool runs on, which keeps the sampling ring.
     canvas: egui::Id,
@@ -108,7 +109,7 @@ impl<'a> PcEyedropper<'a> {
             native,
             stand_in,
             shape_fill: stand_in && shape_fill,
-            precise_target: precise && !stand_in,
+            precise_target: !stand_in,
             canvas,
         }
     }
