@@ -1,8 +1,10 @@
+use craft::behavior::geometry::TransformMode;
 use craft::behavior::{RulerUnits, Ticks};
 use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformRequest};
 use craft::imaging::ui::warp::{CylinderValues, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput, WarpGridChoice, WarpStyleEntry};
 use craft::ui::canvas::RulerText;
-use craft::ui::contract::{Bind, Entry};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
 use craft::ui::runtime::env::{Label, UnitKind};
 use photocraft_engine::prefs::Unit;
 
@@ -51,6 +53,16 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             groups.position = true;
             groups.size = true;
             bar = bar.groups(groups).extra(BarSlot::new(|ui| crate::cas_transform::fields(app, ui, &t)));
+        }
+        if t.placed.is_some() && t.content_aware.is_none() && t.session.current_mode() == TransformMode::Free {
+            // A smart object has no skew fields and no Interpolation menu; a greyed Anti-alias box follows the angle
+            // instead (#17883). The handles still skew it.
+            let mut groups = TransformGroups::ALL;
+            groups.skew = false;
+            groups.interpolation = false;
+            bar = bar.groups(groups).after_fields(BarSlot::new(|ui| {
+                Checkbox::new(Bind::given(false)).label(tl!("Anti-alias").to_owned()).enabled(false).show(ui);
+            }));
         }
         if let Some((values, on_type)) = &warp {
             bar = bar.warp_fields(BarSlot::new(|ui| {
