@@ -302,8 +302,10 @@ fn other_mark_entry(reader: Reader, other: char, start: Option<f64>) -> impl Fn(
         }
         let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
         let groups = chars.iter().enumerate().filter(|(_, c)| **c == other).all(|(at, _)| {
-            let after_digit = at.checked_sub(1).and_then(|before| chars.get(before)).is_some_and(char::is_ascii_digit);
-            let digits = chars.iter().skip(at.saturating_add(1)).take_while(|c| c.is_ascii_digit()).count();
+            // Digits of any script, as the reader reads them (`١,٠٠٠` groups); it refuses one number mixing two sets.
+            let digit = |c: &char| craft_i18n::decimal_digit(*c).is_some();
+            let after_digit = at.checked_sub(1).and_then(|before| chars.get(before)).is_some_and(digit);
+            let digits = chars.iter().skip(at.saturating_add(1)).take_while(|c| digit(c)).count();
             after_digit && digits == 3
         });
         if groups {

@@ -128,6 +128,16 @@ fn the_elliptical_marquee_and_the_lassos_read_the_same_way() {
 }
 
 #[test]
+fn grouping_counts_digits_of_any_script() {
+    // The reader reads Arabic-Indic digits, so a thousands mark between them groups as it does between ASCII digits.
+    check(DOT, Tool::RectMarquee, "\u{661},\u{660}\u{660}\u{660}", 1000.0);
+    check(COMMA, Tool::RectMarquee, "\u{661}.\u{660}\u{660}\u{660}", 1000.0);
+    // One number mixing two digit sets stays refused, as the reader refuses it.
+    let (got, _) = from_ten(DOT, Tool::RectMarquee, "\u{661},0\u{660}\u{660}");
+    assert_eq!(got, 10.0, "mixed digit sets keep the previous value");
+}
+
+#[test]
 fn unmeasured_letters_keep_the_previous_value_and_the_alert() {
     // Letters no unit holds are tool keys (#18133); `x` is a unit letter that makes no number.
     for locale in [DOT, COMMA] {
