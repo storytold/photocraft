@@ -129,7 +129,7 @@ impl Suffix {
             return None;
         }
         let mut context = doc.clone();
-        let layers = std::mem::take(&mut context.layers);
+        let layers = std::mem::take(&mut *context.layers);
         let same_context = self.context.as_ref() == Some(&context);
         let changed = self
             .layers

@@ -4,7 +4,7 @@ use super::convert::{CONVERT_BATCH, convert_tile, convert_tiles, keep_overlap, p
 use super::kit::{Bound, FrameRes, clear_slot, texture_group, uniform_group};
 use super::paging::cell_rect;
 use super::textures::{CachedPattern, Cell, ChunkOut, ResKey, Resident, ResidentRef, Stats, Tex, TexKind};
-use super::{Arc, Compositor, DocId, HashMap, I, Kernel, Pattern, Plan, Rect, Surface, TILE_SIZE, TileCoord, Unsupported, plan};
+use super::{Arc, Compositor, DocId, HashMap, I, Kernel, Pattern, Plan, Rect, Surface, TILE_SIZE, TileCoord, Unsupported, plan, prefix, suffix};
 
 /// Each of the RGBA and encoded upload buffers is bounded independently, rather
 /// than retaining two expanded copies of a compact pattern's entire texture.
