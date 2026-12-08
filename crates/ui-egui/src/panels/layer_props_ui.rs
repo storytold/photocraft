@@ -293,6 +293,8 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
         let (EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. }) = event else {
             continue;
         };
+        // Each edit maps the components as they are now: an earlier edit of the same pass has already moved them.
+        let Some((_, bb)) = crate::path_components::selected_bounds(app) else { break };
         let ((bw, bh), (aw, ah)) = (box_size(before), box_size(after));
         // A typed size keeps at least one pixel, as the layer fields do: 0 would flatten the components for good.
         let at_least_one = |typed: f64, was: f64| if (typed - was).abs() > 1e-9 { typed.max(1.0) } else { typed };
@@ -304,6 +306,7 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
         } else if linked && (sy - 1.0).abs() > 1e-9 && (sx - 1.0).abs() <= 1e-9 {
             sx = sy;
         }
+        // The edit's move applies to where the box is now, so an earlier edit of the pass is not undone.
         let x0 = bb[0] + (after.state.pivot.x - before.state.pivot.x);
         let y0 = bb[1] + (after.state.pivot.y - before.state.pivot.y);
         let matrix = [sx, 0.0, 0.0, sy, x0 - sx * bb[0], y0 - sy * bb[1]];
