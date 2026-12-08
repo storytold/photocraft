@@ -1173,3 +1173,7 @@ mod blur_dab_kernel_tests;
 #[cfg(test)]
 #[path = "sharpen_dab_kernel_tests.rs"]
 mod sharpen_dab_kernel_tests;
+
+#[cfg(test)]
+#[path = "blur_32bit_linear_tests.rs"]
+mod blur_32bit_linear_tests;
