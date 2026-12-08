@@ -404,6 +404,18 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
 
 const EDIT_HISTORY: &str = "Edit Gradient Fill";
 
+/// History compares the colors the editor presents, rather than document-model tags on equivalent stops.
+fn history_view(fill: &Fill) -> Fill {
+    let mut view = source_view(fill);
+    if let Fill::Gradient { stops, .. } = &mut view {
+        for (_, color) in stops {
+            let [r, g, b] = color.to_rgb();
+            *color = Color::rgba(r, g, b, color.alpha);
+        }
+    }
+    view
+}
+
 fn effective_opacity(stops: &[(f32, f32)]) -> &[(f32, f32)] {
     if stops.is_empty() { &[(0.0, 1.0), (1.0, 1.0)] } else { stops }
 }
@@ -421,7 +433,8 @@ fn equivalent_history_view(mut before: Fill, mut after: Fill) -> bool {
     let segments = a.len().max(b.len()).saturating_sub(1);
     if (0..segments).any(|i| am.get(i).copied().unwrap_or(0.5) != bm.get(i).copied().unwrap_or(0.5))
         || effective_opacity(ao) != effective_opacity(bo)
-        || ai.as_ref().map(|v| (v.method.as_str(), v.smoothness)) != bi.as_ref().map(|v| (v.method.as_str(), v.smoothness))
+        || ai.as_ref().map(|v| (v.method.as_str(), v.smoothness)).unwrap_or(("classic", 0.0))
+            != bi.as_ref().map(|v| (v.method.as_str(), v.smoothness)).unwrap_or(("classic", 0.0))
     {
         return false;
     }
@@ -437,14 +450,14 @@ fn equivalent_history_view(mut before: Fill, mut after: Fill) -> bool {
 /// A single actual property change gets a descriptive name even when a Properties commit
 /// carries unchanged stop arrays/defaults. Multiple changes and other gestures keep the generic name.
 fn edit_history_label(before: &Fill, after: &Fill, style_only: Option<&Fill>) -> &'static str {
-    let mut before = source_view(before);
-    let after = source_view(after);
+    let mut before = history_view(before);
+    let after = history_view(after);
     let (Fill::Gradient { style: old_style, reverse: old_reverse, .. }, Fill::Gradient { style: new_style, reverse: new_reverse, .. }) = (&before, &after)
     else {
         return EDIT_HISTORY;
     };
     if old_style != new_style {
-        return if style_only.is_some_and(|expected| equivalent_history_view(source_view(expected), after)) {
+        return if style_only.is_some_and(|expected| equivalent_history_view(history_view(expected), after)) {
             "Change gradient fill style"
         } else {
             EDIT_HISTORY
@@ -502,6 +515,33 @@ fn stop_history_label(mut before: Fill, mut after: Fill) -> &'static str {
     EDIT_HISTORY
 }
 
+/// The isolated style result with unchanged explicit geometry kept in its original payload form.
+/// Explicit geometry suppresses handle preservation in `apply_set`; it must also do so here. Compare parsed
+/// geometry with parsed old values first, so a genuine second edit stays generic without mistaking normal
+/// angle/percentage round trips for edits.
+fn style_history_view(layer: &Layer, fill: &Fill, canvas: Rect, p: &Value, style: GradientStyle, fg: [f32; 4], bg: [f32; 4]) -> Option<Fill> {
+    let Fill::Gradient { angle, scale, offset, .. } = source_view(fill) else { return None };
+    let unchanged = json!({"angle":angle,"scale":scale * 100.0,"offset":[offset.0 * 100.0,offset.1 * 100.0]});
+    let mut only = json!({"style":style_name(style)});
+    let mut geometry = json!({});
+    let mut baseline = json!({});
+    for key in ["angle", "scale", "offset"] {
+        if let Some(value) = p.get(key) {
+            geometry[key] = value.clone();
+            baseline[key] = unchanged[key].clone();
+            only[key] = value.clone();
+        }
+    }
+    if geometry.as_object().is_some_and(|value| !value.is_empty()) {
+        let requested = apply_set(layer, fill, canvas, &geometry, fg, bg).ok()?;
+        let unchanged = apply_set(layer, fill, canvas, &baseline, fg, bg).ok()?;
+        if !equivalent_history_view(history_view(&unchanged), history_view(&requested)) {
+            return None;
+        }
+    }
+    apply_set(layer, fill, canvas, &only, fg, bg).ok()
+}
+
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let gesture = Gesture::of(SET, p)?;
@@ -517,8 +557,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         let label = if let Some(gesture) = gesture {
             gesture.label()
         } else {
-            // A style change preserves the placed handles, which also changes stored geometry.
-            let style_only = style_param(SET, p)?.and_then(|style| apply_set(&layer, &fill, canvas, &json!({"style":style_name(style)}), fg, bg).ok());
+            let style_only = style_param(SET, p)?.and_then(|style| style_history_view(&layer, &fill, canvas, p, style, fg, bg));
             edit_history_label(&fill, &new, style_only.as_ref())
         };
         replace_fill(s, id, label, new)?;

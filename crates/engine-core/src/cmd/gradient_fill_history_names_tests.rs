@@ -119,3 +119,101 @@ fn read_only_selection_and_unchanged_options_add_no_document_history() {
     assert_eq!(s.active().unwrap().doc, before);
     assert_eq!(s.active().unwrap().history.past_len(), steps);
 }
+
+#[test]
+fn style_history_accepts_full_and_partial_unchanged_geometry_payloads() {
+    let styles = ["linear", "radial", "angle", "reflected", "diamond"];
+    for from in styles {
+        for to in styles {
+            if from == to {
+                continue;
+            }
+            for keys in [&["angle", "scale", "offset"][..], &["angle"][..], &["scale"][..], &["offset"][..]] {
+                let mut s = gradient();
+                s.execute(SET, json!({"style":from})).unwrap();
+                let old = s.execute(GET, json!({})).unwrap();
+                let mut params = json!({"style":to});
+                for key in keys {
+                    params[*key] = old[*key].clone();
+                }
+                roundtrip(&mut s, SET, params, "Change gradient fill style");
+            }
+        }
+    }
+}
+
+#[test]
+fn style_history_does_not_hide_actual_geometry_changes() {
+    for from in ["linear", "radial", "angle", "reflected", "diamond"] {
+        let to = if from == "linear" { "radial" } else { "linear" };
+        for key in ["angle", "scale", "offset"] {
+            let mut s = gradient();
+            s.execute(SET, json!({"style":from})).unwrap();
+            let old = s.execute(GET, json!({})).unwrap();
+            let mut params = json!({"style":to,"angle":old["angle"],"scale":old["scale"],"offset":old["offset"]});
+            params[key] = match key {
+                "angle" => json!(old[key].as_f64().unwrap() + 7.0),
+                "scale" => json!(old[key].as_f64().unwrap() * 0.5),
+                _ => json!([old[key][0].as_f64().unwrap() + 10.0, old[key][1]]),
+            };
+            roundtrip(&mut s, SET, params, "Edit Gradient Fill");
+        }
+    }
+}
+
+fn classic_history_gradient(mode: &str, record: bool) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":64,"height":40,"mode":mode,"background":"white"})).unwrap();
+    s.execute(CREATE, json!({"from":[0,20],"to":[64,20],"dither":false,"stops":[[0,"#000000"],[1,"#ffffff"]]})).unwrap();
+    s.execute(SET, json!({"method":"classic"})).unwrap();
+    if record {
+        // RGB conversion can retain a formerly Lab Classic/0 record, even though its stops are now RGB.
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("Prepare retained Classic record", |doc, _| {
+            let layer = doc.layer_mut(id).unwrap();
+            let LayerContent::Fill(fill) = &mut layer.content else { panic!("gradient fixture") };
+            let mut view = source_view(fill);
+            let Fill::Gradient { stops, interpolation, .. } = &mut view else { panic!("gradient fixture") };
+            *interpolation = Some(Box::new(GradientInterpolation::new("classic", 0.0, stops.clone())));
+            *fill = view;
+            Ok(())
+        })
+        .unwrap();
+    }
+    s
+}
+
+#[test]
+fn explicit_classic_zero_record_does_not_add_a_history_property_change() {
+    for (params, label) in [
+        (json!({"stops":[[0,"#336699"],[1,"#ffffff"]]}), "Change gradient stop color"),
+        (json!({"transparency":[[0,35],[1,100]]}), "Change gradient stop opacity"),
+    ] {
+        let mut s = classic_history_gradient("rgb", true);
+        roundtrip(&mut s, SET, params, label);
+        let id = s.active().unwrap().active_layer.unwrap();
+        assert!(matches!(&s.active().unwrap().doc.layer(id).unwrap().content, LayerContent::Fill(Fill::Gradient { interpolation: None, .. })));
+    }
+    for extra in [json!({"method":"perceptual"}), json!({"smoothness":50})] {
+        let mut s = classic_history_gradient("rgb", true);
+        let mut params = json!({"stops":[[0,"#336699"],[1,"#ffffff"]]});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        roundtrip(&mut s, SET, params, "Edit Gradient Fill");
+    }
+}
+
+#[test]
+fn grayscale_properties_payloads_count_actual_stop_changes_in_editor_colors() {
+    for (params, label) in [
+        (json!({"stops":[[0,[0.25,0.25,0.25,1]],[1,[1,1,1,1]]]}), "Change gradient stop color"),
+        (json!({"stops":[[0,[0,0,0,1]],[1,[1,1,1,1]]],"transparency":[[0,35],[1,100]]}), "Change gradient stop opacity"),
+        (json!({"stops":[[0,[0.25,0.25,0.25,1]],[1,[0.75,0.75,0.75,1]]]}), "Edit Gradient Fill"),
+        (json!({"stops":[[0,[0.25,0.25,0.25,1]],[1,[1,1,1,1]]],"transparency":[[0,35],[1,100]]}), "Edit Gradient Fill"),
+    ] {
+        let mut s = classic_history_gradient("grayscale", false);
+        let id = s.active().unwrap().active_layer.unwrap();
+        assert!(matches!(&s.active().unwrap().doc.layer(id).unwrap().content,
+            LayerContent::Fill(Fill::Gradient { stops, interpolation: None, .. }) if stops.iter().all(|(_, color)| color.mode == ColorMode::Grayscale)));
+        roundtrip(&mut s, SET, params, label);
+    }
+}
