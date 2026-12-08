@@ -1763,11 +1763,12 @@ fn a_large_copy_runs_as_a_job_with_the_inline_result_and_small_copies_and_cut_st
     let (a, b) = (s.clipboard.as_ref().unwrap(), inline.clipboard.as_ref().unwrap());
     assert_eq!(a.bounds, b.bounds);
     assert_eq!(a.surface, b.surface, "the inline clip's pixels");
+    let large = a.bounds.width();
     // A small copy is done before the next input, as before the job existed, so a Paste or
     // File › New right after it sees the new clip.
     s.execute("select.rect", json!({"x": 20, "y": 30, "width": 8, "height": 4})).unwrap();
     assert!(matches!(s.start("edit.copy", json!({})).unwrap(), Started::Done(_)));
-    assert!(s.clipboard.as_ref().unwrap().bounds.width() < a.bounds.width(), "the small clip is in place at once");
+    assert!(s.clipboard.as_ref().unwrap().bounds.width() < large, "the small clip is in place at once");
     // Cut clears the pixels right after copying them, so it copies on the calling thread.
     assert!(matches!(s.start("edit.cut", json!({})).unwrap(), Started::Done(_)));
 }
