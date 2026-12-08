@@ -56,11 +56,11 @@ fn shift_over_the_canvas_shows_add_and_its_release_shows_new_again() {
     hold(&mut h, at, Modifiers::SHIFT);
     assert!(chosen(&h, ADD), "Shift held over the canvas shows Add as chosen");
     assert!(!chosen(&h, NEW), "and New unselected");
-    assert_eq!(h.state().ui.selection_mode, 0, "holding the key leaves the stored mode");
+    assert_eq!(h.state().ui.selection_mode(), 0, "holding the key leaves the stored mode");
     assert_eq!(h.ctx.memory(|m| m.focused()), focus, "the keyboard focus stays where it was");
     hold(&mut h, at, Modifiers::NONE);
     assert!(chosen(&h, NEW) && !chosen(&h, ADD), "the release shows the stored mode again");
-    assert_eq!(h.state().ui.selection_mode, 0);
+    assert_eq!(h.state().ui.selection_mode(), 0);
 }
 
 #[test]
