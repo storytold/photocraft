@@ -212,45 +212,60 @@ fn keyboard_document(h: &App, desktop: &Desktop) -> Option<DocId> {
     h.state().ui.document_windows.floating.iter().find(|(group, _)| group.id == window)?.0.shown
 }
 
-#[test]
-fn f_and_escape_preserve_the_last_active_document_and_native_focus() {
-    for full_screen in ["fullScreenWithMenuBar", "fullScreen"] {
-        for escape in [false, true] {
-            for switch in [false, true] {
-                for initial in [0, 1] {
-                    let (mut h, desktop) = floating_pair();
-                    h.state_mut().session.set_active(initial);
-                    let placed = h.state().ui.document_windows.floating.clone();
-                    mode(&mut h, &desktop, full_screen);
-                    assert!(desktop.borrow().windows.is_empty(), "full screen hides both native windows");
-                    if switch {
-                        // The activation command shared by Ctrl+Tab.
-                        h.state_mut().run("document.activate", json!({"offset": 1})).unwrap();
-                        steps(&mut h, &desktop, 2);
-                    }
-                    let expected = h.state().session.active().unwrap().doc.id;
-                    desktop.borrow_mut().raised.clear();
-                    if escape {
-                        key(&mut h, &desktop, egui::Key::Escape);
-                    } else {
-                        // F cycles With Menu Bar through Full Screen before Standard.
-                        if full_screen == "fullScreenWithMenuBar" {
-                            key(&mut h, &desktop, egui::Key::F);
-                        }
-                        key(&mut h, &desktop, egui::Key::F);
-                    }
-                    steps(&mut h, &desktop, 4);
-                    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::Standard);
-                    assert_eq!(h.state().session.active().unwrap().doc.id, expected, "{full_screen}, Escape {escape}, switch {switch}, initial {initial}");
-                    assert_eq!(keyboard_document(&h, &desktop.borrow()), Some(expected), "the OS keyboard follows the preserved document");
-                    assert_eq!(h.state().ui.document_windows.floating, placed, "window places and sizes survive the return");
-                    let requests = desktop.borrow().raised.len();
-                    steps(&mut h, &desktop, 4);
-                    assert_eq!(desktop.borrow().raised.len(), requests, "restoration stops requesting focus after the OS acknowledges it");
-                }
+fn return_to_standard_preserves_document_and_native_focus(full_screen: &str, escape: bool) {
+    for switch in [false, true] {
+        for initial in [0, 1] {
+            let (mut h, desktop) = floating_pair();
+            h.state_mut().session.set_active(initial);
+            let placed = h.state().ui.document_windows.floating.clone();
+            mode(&mut h, &desktop, full_screen);
+            assert!(desktop.borrow().windows.is_empty(), "full screen hides both native windows");
+            if switch {
+                // The activation command shared by Ctrl+Tab.
+                h.state_mut().run("document.activate", json!({"offset": 1})).unwrap();
+                steps(&mut h, &desktop, 2);
             }
+            let expected = h.state().session.active().unwrap().doc.id;
+            desktop.borrow_mut().raised.clear();
+            if escape {
+                key(&mut h, &desktop, egui::Key::Escape);
+            } else {
+                // F cycles With Menu Bar through Full Screen before Standard.
+                if full_screen == "fullScreenWithMenuBar" {
+                    key(&mut h, &desktop, egui::Key::F);
+                }
+                key(&mut h, &desktop, egui::Key::F);
+            }
+            steps(&mut h, &desktop, 4);
+            assert_eq!(h.state().ui.view.screen_mode, ScreenMode::Standard);
+            assert_eq!(h.state().session.active().unwrap().doc.id, expected, "{full_screen}, Escape {escape}, switch {switch}, initial {initial}");
+            assert_eq!(keyboard_document(&h, &desktop.borrow()), Some(expected), "the OS keyboard follows the preserved document");
+            assert_eq!(h.state().ui.document_windows.floating, placed, "window places and sizes survive the return");
+            let requests = desktop.borrow().raised.len();
+            steps(&mut h, &desktop, 4);
+            assert_eq!(desktop.borrow().raised.len(), requests, "restoration stops requesting focus after the OS acknowledges it");
         }
     }
+}
+
+#[test]
+fn f_from_full_screen_with_menu_bar_preserves_document_and_native_focus() {
+    return_to_standard_preserves_document_and_native_focus("fullScreenWithMenuBar", false);
+}
+
+#[test]
+fn escape_from_full_screen_with_menu_bar_preserves_document_and_native_focus() {
+    return_to_standard_preserves_document_and_native_focus("fullScreenWithMenuBar", true);
+}
+
+#[test]
+fn f_from_full_screen_preserves_document_and_native_focus() {
+    return_to_standard_preserves_document_and_native_focus("fullScreen", false);
+}
+
+#[test]
+fn escape_from_full_screen_preserves_document_and_native_focus() {
+    return_to_standard_preserves_document_and_native_focus("fullScreen", true);
 }
 
 #[test]
