@@ -23,6 +23,7 @@ use crate::{EngineError, Result, Session};
 mod batch_run;
 mod export;
 mod info;
+mod info_gps;
 mod open;
 mod open_as_smart_object;
 mod paths;
@@ -49,6 +50,7 @@ use info::file_info;
 pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, read_file_info, starting_xmp, write_file_info};
 #[cfg(test)]
 use info::{exposure_text, find_element};
+pub use info_gps::{GPS_FIELDS, gps_data};
 pub use open::{PLACE_EMBEDDED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, raw_defaults, raw_layout_param};
 pub(crate) use open::{PlaceInput, apply_place, import, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
@@ -368,7 +370,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?} (no keys: read; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
+            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?} (no keys: read; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only)"##,
             has_doc,
             file_info
         ),
@@ -487,6 +489,10 @@ mod new_document_xmp_tests;
 #[cfg(test)]
 #[path = "file_cmds/file_info_history_page_tests.rs"]
 mod file_info_history_page_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/file_info_gps_tests.rs"]
+mod file_info_gps_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]

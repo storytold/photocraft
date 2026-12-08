@@ -333,7 +333,7 @@ fn date_text(s: &str) -> String {
 }
 
 /// A single XMP value: the first `rdf:li` of a container, element text or attribute.
-fn xmp_value(x: &str, prop: &str) -> Option<String> {
+pub(super) fn xmp_value(x: &str, prop: &str) -> Option<String> {
     let v = match find_element(x, prop) {
         Some((_, _, inner)) => li_values(inner).into_iter().next(),
         None => tag_attr(x, prop, true).map(|(_, _, v)| xml_unescape(v)),
@@ -343,7 +343,7 @@ fn xmp_value(x: &str, prop: &str) -> Option<String> {
 }
 
 /// An XMP number: a rational "331/10" or a decimal.
-fn xmp_number(x: &str, prop: &str) -> Option<f64> {
+pub(super) fn xmp_number(x: &str, prop: &str) -> Option<f64> {
     let v = xmp_value(x, prop)?;
     let n = match v.split_once('/') {
         Some((a, b)) => {
@@ -710,6 +710,7 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
     let mut info = read_file_info(d.doc.metadata.xmp.as_deref());
     if let Value::Object(m) = &mut info {
         m.insert("camera".into(), camera_data(d.doc.metadata.exif.as_deref().map(Vec::as_slice), d.doc.metadata.xmp.as_deref()));
+        m.insert("gps".into(), super::info_gps::gps_data(d.doc.metadata.exif.as_deref().map(Vec::as_slice), d.doc.metadata.xmp.as_deref()));
         m.insert("history".into(), json!(file_history(d.doc.metadata.xmp.as_deref())));
     }
     Ok(info)

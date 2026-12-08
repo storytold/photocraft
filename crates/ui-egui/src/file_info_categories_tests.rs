@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::app::framework::BuildApp as _;
 
-type H = Harness<'static, Box<PhotocraftApp>>;
+pub(super) type H = Harness<'static, Box<PhotocraftApp>>;
 
 const CATEGORIES: [(&str, &str); 12] = [
     ("basic", "Basic"),
@@ -85,7 +85,7 @@ fn extra_camera_exif() -> Vec<u8> {
     bytes
 }
 
-fn harness(size: egui::Vec2, camera: bool) -> H {
+pub(super) fn harness(size: egui::Vec2, camera: bool) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 48, "name": "first.psd"})).unwrap();
     if camera {
@@ -119,7 +119,7 @@ fn harness(size: egui::Vec2, camera: bool) -> H {
     h
 }
 
-fn call(h: &mut H, method: &str, params: Value) -> Value {
+pub(super) fn call(h: &mut H, method: &str, params: Value) -> Value {
     let ctx = h.ctx.clone();
     let (request, _rx) = crate::control::ControlRequest::new(method, params);
     match crate::control::handle(h.state_mut(), &ctx, &request) {
@@ -128,7 +128,7 @@ fn call(h: &mut H, method: &str, params: Value) -> Value {
     }
 }
 
-fn dialog(h: &mut H) -> Value {
+pub(super) fn dialog(h: &mut H) -> Value {
     let inspection = call(h, "ui.inspect", json!({}));
     let dialogs = inspection["result"]["dialogs"].as_array().unwrap();
     let matching: Vec<_> = dialogs.iter().filter(|dialog| dialog["key"] == "file.fileInfo").cloned().collect();
@@ -136,14 +136,14 @@ fn dialog(h: &mut H) -> Value {
     matching[0].clone()
 }
 
-fn open(h: &mut H) {
+pub(super) fn open(h: &mut H) {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "file.fileInfo", json!({})).unwrap();
     h.run_steps(5);
     assert_eq!(dialog(h)["key"], "file.fileInfo");
 }
 
-fn set(h: &mut H, field: &str, value: Value) {
+pub(super) fn set(h: &mut H, field: &str, value: Value) {
     let reply = call(h, "ui.dialog.set", json!({"dialog": "top", "field": field, "value": value}));
     assert_eq!(reply["ok"], true, "{reply}");
     h.run_steps(3);
@@ -164,7 +164,7 @@ fn camera_value_node(node: &egui_kittest::kittest::AccessKitNode<'_>, label: &st
         && node.parent().is_some_and(|part| part.role() == Role::GenericContainer && part.children().any(value_input))
 }
 
-fn camera_value(h: &H, label: &str) -> String {
+pub(super) fn camera_value(h: &H, label: &str) -> String {
     h.get_by(|node| camera_value_node(node, label)).accesskit_node().value().unwrap().to_owned()
 }
 
