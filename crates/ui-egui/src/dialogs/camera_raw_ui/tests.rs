@@ -1541,16 +1541,16 @@ fn done_keeps_an_edited_raw_when_its_sidecar_is_skipped_after_another_write() {
 
     assert!(done(&mut app, &ctx).is_err());
     assert_eq!(app.session.documents().len(), docs);
-    assert_eq!(shown(&app).contrast, 20);
+    assert_eq!(shown(&app).contrast, 20.0);
     let held = app.raw_shelf.iter().find(|held| held.raw.path.as_deref() == Some(foreign.as_str())).expect("edited raw stays in the filmstrip");
-    assert_eq!(held.kept.as_ref().map(|(settings, _)| settings.contrast), Some(35));
+    assert_eq!(held.kept.as_ref().map(|(settings, _)| settings.contrast), Some(35.0));
     assert_eq!(std::fs::read_to_string(&foreign_sidecar).unwrap(), LIGHTROOM_SIDECAR);
     let writes = written.lock().unwrap();
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].0, sidecar_path(&raw_path));
     let mut saved = CameraRaw::default();
     photocraft_io::camera_raw_xmp::load(&mut saved, &writes[0].1).unwrap();
-    assert_eq!(saved.contrast, 20);
+    assert_eq!(saved.contrast, 20.0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
