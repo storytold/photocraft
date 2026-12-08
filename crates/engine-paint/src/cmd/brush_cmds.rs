@@ -742,8 +742,14 @@ pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, "paint.stroke")?, p, threshold_mode(s, p)));
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Brush Tool" };
     if flag(p, "fill", false) {
-        // The command's guard admits a Multichannel document for the Eraser; a fill is refused there.
-        ink_erase_grey(s, p, &brush, s.tools.background)?;
+        // The command's guard admits a Multichannel document for the Eraser. A fill has no ink
+        // behaviour, so it is refused there, not painted onto the empty layer (the reference is unmeasured).
+        if ink_erase_grey(s, p, &brush, s.tools.background)?.is_some() {
+            return Err(bad(
+                "paint.stroke",
+                "\"fill\" can't erase the channels of a Multichannel document; erase with a stroke, or select the region and delete it",
+            ));
+        }
         return fill_region(s, p, label, brush, pts);
     }
     let warning = spacing_warning(&brush, &pts);
@@ -928,7 +934,7 @@ impl LiveStroke {
     pub fn begin_with(s: &Session, cmd: &str, p: &Value) -> Result<Self> {
         let captured = crate::channel_cmds::inject_target(s, cmd, p.clone());
         let p = &captured;
-        has_paintable(s).map_err(EngineError::Other)?;
+        crate::cmd::has_paintable_or_ink_erase(s).map_err(EngineError::Other)?;
         let pts = parse_points(p, cmd)?;
         let pencil = match cmd {
             "paint.stroke" => false,
@@ -938,6 +944,10 @@ impl LiveStroke {
         let brush =
             if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, cmd)?, p, threshold_mode(s, p))) };
         let (seed, fg) = (brush.seed, brush.color);
+        // An Eraser stroke on a Multichannel document's inks has no layer to preview on; it is drawn on release.
+        if ink_erase_grey(s, p, &brush, s.tools.background)?.is_some() {
+            return Err(EngineError::Other("an Eraser stroke in a Multichannel document has no live preview".into()));
+        }
         let (layer, mut brush, zoom) = stroke_target(s, p, brush, false)?;
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let base = (st.doc.id, st.revision);

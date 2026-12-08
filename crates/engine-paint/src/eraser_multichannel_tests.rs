@@ -160,3 +160,23 @@ fn a_filled_brush_region_is_refused_like_any_brush_stroke() {
     assert_eq!(tones(&s, 20, 20), before);
     assert_eq!(s.active().unwrap().history.past_len(), steps);
 }
+
+#[test]
+fn an_erase_fill_is_refused_and_changes_nothing() {
+    for mut s in [session(8), layerless()] {
+        let (before, steps) = (tones(&s, 20, 20), s.active().unwrap().history.past_len());
+        let fill = json!({"points": [[5, 5], [35, 5], [20, 35]], "fill": true, "erase": true, "opacity": 1.0, "hardness": 1.0});
+        let err = s.execute("paint.stroke", fill).unwrap_err();
+        assert!(err.to_string().contains("Multichannel"), "{err}");
+        assert_eq!(tones(&s, 20, 20), before);
+        assert_eq!(s.active().unwrap().history.past_len(), steps);
+    }
+}
+
+#[test]
+fn the_live_preview_does_not_draw_the_eraser_on_a_layer() {
+    for s in [session(8), layerless()] {
+        let err = super::LiveStroke::begin(&s, &erase(json!({}))).err().expect("an ink Eraser stroke has no live preview");
+        assert!(err.to_string().contains("Multichannel"), "{err}");
+    }
+}
