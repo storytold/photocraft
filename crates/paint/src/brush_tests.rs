@@ -140,7 +140,7 @@ fn enlarged_solid_sampled_tip_preserves_corners_and_a_one_pixel_edge() {
     for side in [1, 2, 8] {
         for size in [8.0, 24.0, 80.0] {
             for aliased in [false, true] {
-                let b = BrushSettings { tip: TipShape::Sampled(GrayTile::from_fn(side, side, |_, _| 1.0)), aliased, ..brush() };
+                let b = BrushSettings { tip: TipShape::Sampled(GrayTile::from_fn(side, side, |_, _| 1.0)).into(), aliased, ..brush() };
                 let r = raster(&b, &Dab::round(Point::new(50.0, 50.0), size / 2.0, 1.0));
                 let lo = (50.0 - size / 2.0) as i32;
                 let hi = (50.0 + size / 2.0) as i32 - 1;
@@ -156,7 +156,7 @@ fn enlarged_solid_sampled_tip_preserves_corners_and_a_one_pixel_edge() {
 
 #[test]
 fn sampled_tip_fractional_corner_multiplies_both_axis_coverages() {
-    let b = BrushSettings { tip: TipShape::Sampled(GrayTile::from_fn(1, 1, |_, _| 1.0)), ..brush() };
+    let b = BrushSettings { tip: TipShape::Sampled(GrayTile::from_fn(1, 1, |_, _| 1.0)).into(), ..brush() };
     let r = raster(&b, &Dab::round(Point::new(50.5, 50.5), 4.0, 1.0));
     assert!((at(&r, 46, 46) - 0.25).abs() < 1e-6, "a half-covered corner is a quarter-covered pixel");
 }
