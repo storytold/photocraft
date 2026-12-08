@@ -810,6 +810,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     tools.zoom.out = !app.ui.tool_options.zoom_in && !crate::spring_tools::holds(app, Tool::Zoom);
     tools.zoom.options = navigation;
     tools.zoom.options.scrubby_zoom = app.ui.tool_options.zoom_scrubby;
+    // At the minimum, a zoom-out click steps up once and the next one returns. Only the selected tool's clicks do:
+    // View > Zoom Out and the held-key zooms keep stopping at the minimum.
+    tools.zoom.options.zoom_out_click_toggles_minimum = true;
     let smart = super::snap_ui::smart_guide_color(app);
     // A Zoom tool held by its key (spring-loaded) zooms only its own view: Zoom All Windows is the selected tool's.
     let temporary = crate::spring_tools::holds(app, tool);
