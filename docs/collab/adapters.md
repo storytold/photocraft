@@ -1,7 +1,7 @@
 # PhotoCraft adapter to RFC-0020 — plan and first increment
 
-- Дата: 2026-11-25 (обновлено 2026-12-07: hook, свойства слоя и structural-конверт
-  реализованы)
+- Дата: 2026-11-25 (обновлено 2026-12-08: hook, свойства слоя, structural-конверт,
+  кадр тайловых дельт, серверный снапшот и presence реализованы)
 - Ветка: `collab/adapter` (от `origin/main` 13520900d)
 - Крейт: `crates/collab-adapter` (`photocraft-collab-adapter`), Class L2 в
   `xtask/src/layers.rs` (doc + raster + geom + color, без движка и UI)
@@ -95,12 +95,26 @@
    удалённое поддерево и его якорь берутся из `before`-документа, а не из
    дельты (пиксели удаления не едут по сети). `crates/ops` не трогаем.
 4. **Presence.** Курсор, выделение, активный слой, вьюпорт — отдельный кадр,
-   не журналируется; в первый инкремент не входит (нет транспорта).
+   не журналируется и не входит ни в версию, ни в снапшот. `presence::PresenceBoard`
+   держит последнюю запись на пира (latest-wins по монотонным часам), роль ставит
+   релей из сессии, а не отправитель; `PresenceEntry` несёт `peer`, `role`, `at:
+   Option<Presence>` и `clock`. Релей фанаутит записи с ограниченной историей
+   (128) и отдаёт текущий board как handoff при join/reconnect; `Session::presence_since`
+   в шве и `DocSession::{presence, presence_updates, publish_presence}` —
+   клиентская половина. Presence разрешён и viewer'у; публикация не двигает head
+   и не пишет в журнал. Сам сокет (WebSocket native+wasm, host-bridge кабинета)
+   остаётся в слоях сервера и клиента; здесь — то, что он несёт.
 5. **Commit.** `Headless::save` на сервере; адаптер отдаёт авторитетный
    `Document`, не байты файла. Callback объявлен (`commit::CommitSink`, четвёртый
    инкремент): релей передаёт документ и версию, коммит не двигает head и журнал.
    Сам кодировщик `.pcraft` — в слое сервера (`format` L3 выше адаптера L2);
    сквозной round-trip проверен тестом `photocraft-io`.
+   **Снапшот** — второй callback того же разреза (`snapshot::SnapshotSink`):
+   сервер пишет образ авторитетного документа на текущей версии, и эта версия
+   становится точкой компакции. `MockRelay::snapshot()` сначала зовёт sink, потом
+   атомарно режет журнал: упавший sink не трогает журнал, а пир за точкой
+   пересобирается из документа (`Resync`), а не из обрезанного хвоста. Снапшот не
+   двигает head, роли и оставшиеся операции.
 6. **Host.** `photocraft:session`/`presence`/`commit` в iframe кабинета —
    после клиентского транспорта и общей оболочки.
 
@@ -218,13 +232,44 @@
 - `.github` не тронут; `Cargo.lock` дополнен `ruzstd` и связью
   `photocraft-io → collab-adapter`, которая уже была в `crates/io/Cargo.toml`.
 
+## Шестой инкремент (2026-12-08, `collab/adapter` `56ee135ac7`)
+
+- `snapshot` — серверная половина commit-разреза: `SnapshotSink` (кодировщик
+  `.pcraft` остаётся в L3), `Snapshot { version, bytes }`, `FailingSnapshot`.
+  `MockRelay::{with_snapshot, with_sinks}`; `snapshot()` зовёт sink на
+  авторитетном документе и только на успехе делает версию точкой компакции
+  (`journal.retain(> version)`, `first_served`), сохраняет `last_snapshot`.
+  `last_snapshot`/`snapshot_version` — для метрик и следующего сервера. Это не
+  коммит: commit по-прежнему не режет журнал; и не операция: head не двигается.
+- `presence` — data-половина транспорта: `PresenceBoard` (одна запись на пира,
+  монотонные часы, latest-wins merge, handoff) и `PresenceEntry { peer, role,
+  at, clock }`. Релей ставит роль из своих ролей, кэпит историю записей
+  (128) и на `presence_since` отдаёт хвост или текущий handoff, если пир отстал
+  за кэп. `seam::Session::presence_since`, `RefusalCode::Offline`;
+  `DocSession::{presence, presence_updates, publish_presence}` — панель
+  участников получает changed-count и не перерисовывается зря.
+- `transport::Link` — состояние сокета, которое должен пережить клиент:
+  `cut()` заставляет каждый запрос вернуть `Offline` (ничего не ушло и не
+  встало в очередь), `reopen(backend)` возвращает ссылку; после `reopen`
+  вызывающий делает `join(Some(version))` и пересылает удержанную дельту.
+  Реконнект `DocSession` по-прежнему сам решает replay/Resync.
+- Тесты: крейт +5 (presence ephemeral/latest-wins/роль релея; упавший снапшот
+  не трогает журнал; снапшот компактит и отставший пир пересобирается без
+  потери undo; два клиента через `Link` переживают разрыв и пересылку; handoff
+  presence после reconnect), `photocraft-io` +1 (снапшот `.pcraft`
+  открывается как документ релея, оба пикселя, затем Resync пира за точкой).
+  Итого кейсов крейта: 52 + 14 frame + 5 = 71; io — 2 collab-теста.
+- Новых зависимостей нет, `Cargo.lock` не менялся, `.github` не тронут.
+- Гейты: `cargo fmt --all --check` локально зелёный; сборка/тесты — форк-CI на
+  гейт-ветке (origin/main `bb1eebce` + merge голов, `.github` из `fork/main`).
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
 |---|---|
-| Снапшот `.pcraft` в сервере (`Headless::save` вокруг `CommitSink`) | сервер |
-| Транспорт WebSocket (native + wasm), presence, панель участников | клиент |
+| WebSocket-транспорт (native + wasm) поверх `Session`, presence-панель | клиент |
 | Conformance «два браузера», 100+ МП, PSD round-trip после мержа | тесты |
+| Замена локального `seam` общим контрактом `craft-crdt`/`craft-libs` | контракты |
 
 ## Гейты
 

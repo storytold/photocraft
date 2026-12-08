@@ -2,6 +2,33 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.14 — 2026-12-08 — инкремент 6: снапшот `.pcraft`, presence и резаная ссылка
+
+- #16985 `b3106a52f4` (от `7e6050d995`): `snapshot` — серверный callback
+  `SnapshotSink` вокруг `CommitSink` (кодировщик `.pcraft` остаётся в L3).
+  `MockRelay::snapshot()` пишет образ на текущей версии и только на успехе
+  делает её точкой компакции: упавший sink журнал не трогает, пир за точкой
+  пересобирается из документа; head, роли и коммит не меняются.
+- `presence`: `PresenceBoard`/`PresenceEntry` — одна запись на пира, монотонные
+  часы, latest-wins, роль от релея, handoff на join/reconnect, история 128.
+  `Session::presence_since`; `DocSession::{presence, presence_updates,
+  publish_presence}`. Presence не двигает версию, не пишется в журнал и
+  разрешён viewer'у.
+- `transport::Link` — ссылка, которую можно разрезать: запросы отказывают
+  `RefusalCode::Offline` (ничего не уходит и не встаёт в очередь), `reopen` +
+  `join(Some(applied))` добирает журнал, вызывающий пересылает дельту.
+- Тесты: крейт 71 (52 + 14 frame + 5), `photocraft-io` +1; новых зависимостей
+  и `.github`-изменений нет.
+- Гейты на ветке `97f2425313` (origin/main `bb1eebce` + merge голов,
+  `.github` из `fork/main`), прогон 48086750324 — **success**: Linux build/
+  lint/test 1–4/4, web/wasm, git-sources; Windows build/lint и test 1–6/6.
+  Прогон вскрыл два реальных дефекта (граница `'static` у `&mut dyn Session`;
+  `since=1` у клиента, применившего 0) — закрыты в той же голове.
+- #16985/#16984 MERGEABLE, `merge-tree` к `origin/main` rc0; scorecard 28→29
+  остаётся пунктом мержа.
+- Дальше: WebSocket-транспорт (native + wasm) поверх `Session`, панель
+  участников, конформанс «два браузера».
+
 ## 5.13 — 2026-12-08 — гейты через форк-CI: origin/main + головы, шесть реальных падений закрыты
 
 - Маршрут: `agents` нет, у токена `copoka` нет scope `workflow`. Actions в
@@ -330,15 +357,16 @@
 
 ## Next session
 
-0. Гейты 5.11–5.12 закрыты через форк-CI (прогон 48013111375 success на
-   `952d6ab7fe`). При мерже #16985 перегенерировать `docs/scorecard.md`
-   (`cargo xtask scorecard`, 28→29 корней) — единственное, что не влезает в
-   PR на старой базе без конфликта.
-1. Инкремент 5.13 (кадр `Patch`) сделан на `14434ebee2`. Дальше по
-   `adapters.md`: снапшот `.pcraft` вокруг `CommitSink`, транспорт WebSocket и
-   presence, панель участников.
+0. Гейты 5.11–5.14 закрыты: прогон 48086750324 **success** на `97f2425313`
+   (Linux build/lint/test 1–4/4 + web/wasm + git-sources, Windows 1–6/6). При
+   мерже #16985 перегенерировать `docs/scorecard.md` (`cargo xtask scorecard`,
+   28→29 корней) — единственное, что не влезает в PR на старой базе без
+   конфликта.
+1. Инкремент 6 (снапшот `.pcraft` вокруг `CommitSink`, presence, `transport::Link`)
+   сделан на `b3106a52f4`. Дальше по `adapters.md`: WebSocket-транспорт
+   (native + wasm) поверх `Session`, панель участников, «два браузера».
 2. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
    появляются в пине; заменить локальный seam на общий, не меняя документную
    половину адаптера.
-3. Измерить на agents: размер `Patch` для реального штриха, `Document::clone`,
+3. Измерить на гейт-ране: размер `Patch` для реального штриха, `Document::clone`,
    compose на 100 МП, детерминизм `paint.stroke` между платформами.
