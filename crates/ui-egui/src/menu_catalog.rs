@@ -65,6 +65,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["File", "Scripts"], "Script Events Manager…", None, "file.scripts.scriptEventsManager"),
     (&["File", "Scripts"], "---", None, "---"),
     (&["File", "Scripts"], "Load Files into Stack…", None, "file.scripts.loadFilesIntoStack"),
+    (&["File", "Scripts"], "Load Multiple DICOM Files…", None, "file.scripts.loadMultipleDicomFiles"),
     (&["File", "Scripts"], "Statistics…", None, "file.scripts.statistics"),
     (&["File", "Scripts"], "---", None, "---"),
     (&["File", "Scripts"], "Browse…", None, "file.scripts.browse"),

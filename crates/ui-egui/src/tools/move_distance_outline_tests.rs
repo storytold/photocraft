@@ -73,7 +73,11 @@ fn collect(shape: &Shape, out: &mut Painted) {
         Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
         Shape::PaintChunk(shapes) => shapes.iter().for_each(|shape| collect(&shape.shape, out)),
         Shape::LineSegment { points, stroke } if stroke.color == COLOR => out.rules.push(*points),
-        Shape::Rect(rect) if rect.fill == COLOR => out.labels.push(rect.rect),
+        // A label is a square fill with a notch at each corner, painted as bands that touch: they join into one.
+        Shape::Rect(rect) if rect.fill == COLOR => match out.labels.iter_mut().find(|label| label.intersects(rect.rect)) {
+            Some(label) => *label = label.union(rect.rect),
+            None => out.labels.push(rect.rect),
+        },
         Shape::Mesh(mesh) if !mesh.vertices.is_empty() && mesh.vertices.iter().all(|v| v.color == COLOR) => {
             out.dots.extend(mesh.vertices.chunks(4).map(|quad| egui::Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())));
         }
@@ -86,6 +90,16 @@ fn painted(h: &Harness<'static, Box<PhotocraftApp>>) -> Painted {
     for shape in &h.output().shapes {
         collect(&shape.shape, &mut out);
     }
+    // A label's fill is several square-cornered rects that leave its corners out (#19847): a label is the union of the
+    // fill rects that touch.
+    let mut labels: Vec<egui::Rect> = Vec::new();
+    for part in out.labels {
+        match labels.iter_mut().find(|label| label.expand(0.01).intersects(part)) {
+            Some(label) => *label = label.union(part),
+            None => labels.push(part),
+        }
+    }
+    out.labels = labels;
     out
 }
 
