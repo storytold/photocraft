@@ -149,6 +149,8 @@ mod tests {
     /// and a panel would report a feature that never worked.
     #[test]
     fn every_granted_command_exists() {
+        // Nextest starts this test in a fresh process with an empty registry.
+        crate::install().unwrap();
         for (id, _) in PANEL_COMMANDS {
             assert!(crate::commands::find(id).is_some(), "`{id}` is not in the command registry");
         }
