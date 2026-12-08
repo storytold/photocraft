@@ -179,6 +179,29 @@ fn a_space_before_the_percent_sign_is_refused_as_on_main() {
     }
 }
 
+/// An operator before a number written with the other decimal mark is one more use of that mark: 0 px, no alert.
+#[test]
+fn an_operator_before_the_other_decimal_mark_gives_zero_pixels() {
+    for text in ["*2,5", "/2,5"] {
+        check(DOT, Tool::RectMarquee, text, 0.0);
+    }
+    for text in ["*2.5", "/2.5"] {
+        check(COMMA, Tool::RectMarquee, text, 0.0);
+    }
+}
+
+/// Not measured in the reference application: a signed percentage stays refused, as on main.
+#[test]
+fn a_signed_percentage_is_refused_as_on_main() {
+    for locale in [DOT, COMMA] {
+        for text in ["+50%", "-50%"] {
+            let (got, alert) = from_ten(locale, Tool::RectMarquee, text);
+            assert_eq!(got, 10.0, "{locale}: `{text}` keeps the previous value");
+            assert!(alert.is_some_and(|message| message.contains("previous value was kept")), "{locale}: `{text}` keeps its alert");
+        }
+    }
+}
+
 /// Not measured in the reference application. A lone zero before the other mark keeps main's reading: in a comma
 /// region `0.125` is a number written with a period, which is 0 (as `0.5` is, #18132), not 0.125 and not 125; in a
 /// dot region `0,125` stays 0.125 (0.1 px), as main's reader read it.

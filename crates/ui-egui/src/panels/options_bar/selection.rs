@@ -151,7 +151,7 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         None => data.remove_temp::<f32>(start_id).and(None),
     });
     let refused = focused.is_some() && refuse_tool_letters(app, ui, &unit_letters(&units));
-    // The value the running edit started from, for an operator before grouped digits (`*1,000`): `other_mark_entry`
+    // The value the running edit started from, for an operator before the other mark (`*1,000`): `other_mark_entry`
     // runs outside the codec, which keeps that operand to itself. A new edit starts from the stored value.
     let edit_start_id = ui.scope_id().with("feather-edit-start");
     let edit_start = ui.data(|data| data.get_temp::<f64>(edit_start_id)).unwrap_or(value);
@@ -266,13 +266,14 @@ fn refuse_tool_letters(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit_letters:
 }
 
 /// What Feather reads when `reader` refuses the text, as the reference application does: `50%` is 50 px (#19768). A
-/// space before the percent sign stays refused as on main (not measured), so the check runs on the raw text, which the
-/// reader would otherwise strip of spaces. Text holding the other decimal mark goes to [`other_mark_entry`] (on a comma
-/// region a number with a period is 0, #18132), and a number with an exponent reads as such (`1e2` is 100, #18132).
+/// space before the percent sign and a signed percentage (`+50%`) stay refused as on main (not measured). The codec
+/// trims only the ends of the text, so the check sees that space, which the reader would otherwise drop. Text holding
+/// the other decimal mark goes to [`other_mark_entry`] (on a comma region `2.5` is 0, #18132, and `1.000` is 1000,
+/// #19768), and a number with an exponent reads as such (`1e2` is 100, #18132).
 fn feather_fallback(reader: Reader, other: char, start: f64) -> impl Fn(&str) -> Option<f64> + Send + Sync + 'static {
     let other_mark = other_mark_entry(reader.clone(), other, Some(start));
     move |text| {
-        if let Some(number) = text.strip_suffix('%').filter(|number| !number.ends_with(char::is_whitespace)) {
+        if let Some(number) = text.strip_suffix('%').filter(|number| !number.ends_with(char::is_whitespace) && !number.contains(['+', '-'])) {
             return reader.read(number, Some(start)).ok().or_else(|| other_mark(number));
         }
         if let Some(value) = other_mark(text) {
@@ -292,8 +293,9 @@ fn feather_fallback(reader: Reader, other: char, start: f64) -> impl Fn(&str) ->
 /// What Feather reads when `reader` refuses text holding `other`, the other decimal mark, as the reference application
 /// does (#19768): marks that each sit after a digit and before exactly three digits group thousands (`1,000` in a dot
 /// region, `1.000` in a comma region); any other use makes the entry 0 (`2,5` in a dot region, `2.5` in a comma
-/// region). Text that does not read as a number either way stays refused. Spaces don't count, as the reader drops
-/// them (`1, 000` groups), and an operator acts on `start`, the value the edit started from (`*1,000`).
+/// region). A lone zero does not group: `0,125` in a dot region is 0.125, and `0.125` in a comma region is 0. Text
+/// that does not read as a number either way stays refused. Spaces don't count, as the reader drops them (`1, 000`
+/// groups), and an operator acts on `start`, the value the edit started from (`*1,000`; `*2,5` is 0 too).
 fn other_mark_entry(reader: Reader, other: char, start: Option<f64>) -> impl Fn(&str) -> Option<f64> + Send + Sync + 'static {
     let grouped = reader.clone().group(other);
     move |text| {
@@ -319,7 +321,7 @@ fn other_mark_entry(reader: Reader, other: char, start: Option<f64>) -> impl Fn(
             return grouped.read(text, start).ok();
         }
         let decimal = reader.decimal_separator().to_string();
-        reader.read(&text.replace(other, &decimal), None).is_ok().then_some(0.0)
+        reader.read(&text.replace(other, &decimal), start).is_ok().then_some(0.0)
     }
 }
 

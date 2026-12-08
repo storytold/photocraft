@@ -122,8 +122,8 @@ fn invalid_pixels_restore_the_previous_value_on_enter_or_focus_loss() {
     for commit in [Key::Enter, Key::Tab] {
         let (mut f, app) = rig("de-DE", Tool::Lasso);
         type_value(&mut f, "7,5", Key::Enter);
-        // A period on a comma locale is #18132's case (measured later: 0 without an alert), and `50%` reads as 50 px
-        // since #19768: neither is pinned here.
+        // A period on a comma locale is #18132's case (measured later: 0 without an alert, though `1.000` groups to
+        // 1000), and `50%` reads as 50 px since #19768: neither is pinned here.
         // Letters no unit holds are tool keys (#18133); `x` is a unit letter that makes no number.
         for text in ["x", "1 cm", "10 mm"] {
             type_value(&mut f, text, commit);
