@@ -263,6 +263,7 @@ impl PhotocraftApp {
             })
             .show(ui, self);
         self.ui.view.screen_mode = mode;
+        crate::dialogs::full_screen_notice::finish_cycle(self, &ctx);
         // The Properties Reset session starts anew once the panel was not shown (`properties_hidden`).
         // Home shows no dock, so no Properties panel either.
         if home || !crate::panel_docking::is_front(self, "properties") {

@@ -150,3 +150,13 @@ fn other_toolbar_edges_keyboard_and_menu_keep_their_existing_routes() {
     assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
     assert!(h.state().framework.dialogs.is_empty());
 }
+
+#[test]
+fn toolbar_activation_checks_the_mode_applied_earlier_in_the_same_pass() {
+    let mut h = app_harness(app(ScreenMode::Standard, false));
+    assert!(commands::fire(&h.ctx, ScreenModeCommands::Cycle, FireSource::Menu));
+    h.get_by_label("Cycle Screen Mode").click();
+    h.run_steps(4);
+    pending(&h);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreenWithMenuBar);
+}

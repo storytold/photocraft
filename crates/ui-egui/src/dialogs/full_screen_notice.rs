@@ -1,6 +1,8 @@
 //! The toolbar cycle asks before entering Full Screen; the shell still owns every other screen-mode path.
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
-use craft::ui::runtime::commands::{self, Binding, CommandDef, CommandDefError, CommandRef, CommandScope, CommandSet, EditCommand, FireSource, Platform};
+use craft::ui::runtime::commands::{
+    self, Binding, CommandDef, CommandDefError, CommandRef, CommandScope, CommandSet, EditCommand, FireSource, Fired, Platform,
+};
 use craft::ui::runtime::env::Env;
 use craft::ui::shell::{ScreenMode, ScreenModeCommands};
 
@@ -43,24 +45,33 @@ impl CommandSet for EnteringCycle {
     }
 }
 
-/// Called immediately after the real toolbar button, before the shell can consume its newly queued command.
-/// Keyboard/menu/control commands already reached the shell at the beginning of its pass and keep their normal route.
+fn pending_cycle() -> egui::Id {
+    egui::Id::unique("photocraft.full_screen_toolbar_cycle")
+}
+
+/// Take a toolbar cycle before the next shell pass can apply it.
 pub(crate) fn after_button(app: &mut PhotocraftApp, ui: &egui::Ui, button: egui::Id) {
     if alerts::dismissed(app, PREF) {
         return;
     }
     let chain = Env::of(ui).view().command_chain().clone();
-    let command = match app.ui.view.screen_mode {
-        ScreenMode::FullScreenWithMenuBar => commands::take_around::<EnteringCycle>(ui.ctx(), button, &chain).map(|(_, fired)| fired),
-        _ => None,
-    };
-    let Some(fired) = command else { return };
+    let Some((_, fired)) = commands::take_around::<EnteringCycle>(ui.ctx(), button, &chain) else { return };
     if !matches!(fired.source, FireSource::Pointer | FireSource::Access) {
         // Only toolbar activation asks. A future producer queuing a key/menu command during the body keeps its route.
         commands::fire(ui.ctx(), fired.command, fired.source);
         return;
     }
-    ask(app);
+    ui.ctx().data_mut(|data| data.insert_temp(pending_cycle(), Some(fired)));
+}
+
+/// Decide using the mode the shell applied this pass, including any command it took before drawing the toolbar.
+pub(crate) fn finish_cycle(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let Some(fired) = ctx.data_mut(|data| data.remove_temp::<Option<Fired>>(pending_cycle()).flatten()) else { return };
+    if app.ui.view.screen_mode == ScreenMode::FullScreenWithMenuBar {
+        ask(app);
+    } else {
+        commands::fire(ctx, fired.command, fired.source);
+    }
 }
 
 fn ask(app: &mut PhotocraftApp) {
