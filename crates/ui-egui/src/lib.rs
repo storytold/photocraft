@@ -1127,6 +1127,8 @@ mod warp_text_dialog_tests;
 
 #[cfg(test)]
 mod options_bar_brush_size_tests;
+#[cfg(test)]
+mod options_bar_field_wheel_focus_tests;
 
 #[cfg(test)]
 mod options_bar_lead_centred_tests;
