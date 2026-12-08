@@ -17,18 +17,19 @@ use craft::behavior::{EditEvent, EditEvents, IconId, Mixed};
 use craft::color_ui::ui::gradient::{ColorStop, GradientStops};
 use craft::draw::ui::gradient::{GradientGroup, GradientItem, GradientMap, GradientMapEditor, GradientMapOutput};
 use craft::imaging::ui::adjust::{
-    AdjustDialogCx, AdjustField, AdjustSliders, AdjustWords, BlackWhite, BrightnessContrast, BrightnessContrastEditor, ChannelMixer, ChannelMixerEditor,
-    ColorBalance, ColorBalanceEditor, ColorBalanceTone, CurvesPanel, HueSaturation, HueSaturationEditor, Levels, LevelsClip, LevelsPanel, PhotoFilter,
-    PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannels, ToneCurves, ToneSpace,
+    AdjustContext, AdjustDialogCx, AdjustField, AdjustSliders, AdjustWords, BlackWhite, BrightnessContrast, BrightnessContrastEditor, ChannelMixer,
+    ChannelMixerEditor, ColorBalance, ColorBalanceEditor, ColorBalanceTone, CurvesPanel, HueSaturation, HueSaturationEditor, Levels, LevelsClip, LevelsPanel,
+    PhotoFilter, PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannels, ToneCurves, ToneSpace,
 };
 use craft::imaging::ui::histogram::{ChannelColor, HistogramData};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, PopupMark};
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::form::SliderField;
 use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
-use craft::ui::runtime::env::{Env, Label, WheelScope, with_env};
+use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft::ui::runtime::requests::ColorRequest;
 use egui::Ui;
 use photocraft_doc::LayerId;
@@ -49,7 +50,8 @@ mod curves_preset_menu_tests;
 pub(crate) use session::PropertiesAdjust;
 pub use session::{layer_editor, layer_reset};
 
-/// Kinds edited here (Color Lookup has its own editor in `adjust_ui`; Invert has none).
+/// Kinds with an Image › Adjustments dialog edited here (Color Lookup has its own editor in `adjust_ui`; Invert has
+/// none). Grain, a layer only, is edited here in the Properties panel alone.
 pub const KINDS: [&str; 14] = [
     "brightnessContrast",
     "levels",
@@ -114,6 +116,13 @@ pub enum AdjustValue {
     Posterize {
         /// The one row.
         values: Vec<f64>,
+    },
+    /// Grain: Amount, Size, Roughness ([`values::GRAIN_KEYS`]) and Monochrome.
+    Grain {
+        /// The three rows.
+        values: Vec<f64>,
+        /// One grain for every channel.
+        monochrome: bool,
     },
     /// Hue/Saturation.
     HueSaturation {
@@ -302,6 +311,29 @@ fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: 
     if reset && value.legacy != previous_legacy { BrightnessContrast::new(0.0, 0.0, value.legacy) } else { value }
 }
 
+/// Grain's editor: the Amount, Size and Roughness sliders, then Monochrome. A toggle of Monochrome is one `Set` of
+/// the whole value, as a slider's reset is.
+fn grain(ui: &mut Ui, values: &mut Vec<f64>, monochrome: &mut bool, context: AdjustContext) -> AdjustOut {
+    let (amount, size, roughness, _) = photocraft_doc::adjust::GRAIN_DEFAULTS;
+    let [amount_key, size_key, roughness_key] = values::GRAIN_KEYS;
+    let percent = |key, label: &'static str, default: f32| AdjustField::new(key, label, 0.0..=100.0, default.into()).unit_kind(UnitKind::Percent);
+    let fields = [percent(amount_key, tl!("Amount"), amount), percent(size_key, tl!("Size"), size), percent(roughness_key, tl!("Roughness"), roughness)];
+    let mono = *monochrome;
+    let mut out = lifted(AdjustSliders::new(tl!("Grain"), &fields, Bind::bound(&mut *values)).context(context).show(ui).events, |values| AdjustValue::Grain {
+        values,
+        monochrome: mono,
+    });
+    if let Some(next) = Checkbox::new(Bind::given(mono)).label(tl!("Monochrome").to_owned()).show(ui).value().copied()
+        && next != mono
+    {
+        let from = AdjustValue::Grain { values: values.clone(), monochrome: mono };
+        *monochrome = next;
+        let to = AdjustValue::Grain { values: values.clone(), monochrome: next };
+        out.edit.push(EditEvent::set(Mixed::Same(from), to, Arc::from(tl!("Monochrome")), None));
+    }
+    out
+}
+
 /// Shows the editor of `kind` over `value` for one pass.
 fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, cx: &mut AdjustDialogCx<'_>) -> AdjustOut {
     let context = cx.context;
@@ -391,6 +423,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             let out = AdjustSliders::new("Posterize", &fields, Bind::bound(values)).context(context).show(ui);
             lifted(out.events, |values| AdjustValue::Posterize { values })
         }
+        ("grain", AdjustValue::Grain { values, monochrome }) => grain(ui, values, monochrome, context),
         ("hueSaturation", AdjustValue::HueSaturation { value }) => {
             let out = HueSaturationEditor::new("Hue/Saturation", Bind::bound(value)).adjusted(&values::hue_saturation_adjusted).context(context).show(ui);
             lifted(out.edit.events, |value| AdjustValue::HueSaturation { value })

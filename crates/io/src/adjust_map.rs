@@ -790,8 +790,9 @@ fn complement_constant(a: f32, b: f32, c: f32, k: f32) -> f32 {
 }
 
 /// Serializes an adjustment into its PSD blocks: `(key, data)` pairs
-/// (Brightness/Contrast also writes a `CgEd` descriptor). Every evaluated kind has an
-/// encoding; the result is empty only for an [`Adjustment::Unsupported`] with a malformed key.
+/// (Brightness/Contrast also writes a `CgEd` descriptor). Every evaluated kind but Grain has an
+/// encoding; the result is empty for Grain and for an [`Adjustment::Unsupported`] with a
+/// malformed key (the export then warns).
 pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
     let block = |key: &[u8; 4], data: Vec<u8>| vec![(*key, data)];
     match adj {
@@ -839,8 +840,10 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
                 return vec![([k[0], k[1], k[2], k[3]], raw.to_vec())];
             }
         }
+        // No PSD layout for Grain is confirmed by a corpus sample yet (#1748).
+        Adjustment::Grain { .. } => {}
     }
-    // Only an `Unsupported` block whose key is not four bytes has no encoding.
+    // Grain, and an `Unsupported` block whose key is not four bytes, have no encoding.
     Vec::new()
 }
 

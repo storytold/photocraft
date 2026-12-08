@@ -402,7 +402,7 @@ impl LayerTree for PhotoLayers {
         };
         // Each adjustment shows its own glyph, the one its Adjustments panel button has (#9038).
         if let LayerContent::Adjustment(adj) = &l.content {
-            info.icon = adjustment_kind(adj).map(AdjustmentKind::icon);
+            info.icon = adjustment_glyph(adj);
         }
         if let Some(m) = &l.mask {
             info.masks.push(MaskInfo::new(LayerPart::LayerMask, m.enabled, m.linked));
@@ -927,8 +927,18 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
     row_menu_rows(app, tree, target).into_iter().filter_map(|row| if let MenuRow::Entry(entry) = row { Some(entry) } else { None }).collect()
 }
 
-/// The Adjustments panel's kind of `adj`, whose glyph its Layers panel row shows; none for an adjustment kept as
-/// imported, which keeps the generic glyph.
+/// The glyph of `adj`'s Layers panel row: its Adjustments panel kind's ([`adjustment_kind`]). Grain, which that panel
+/// doesn't offer yet, shows the dotted `grip` glyph until the framework has one of its own (#1748); an adjustment kept
+/// as imported has none and keeps the generic glyph.
+fn adjustment_glyph(adj: &Adjustment) -> Option<craft::behavior::IconId> {
+    match adj {
+        Adjustment::Grain { .. } => Some(craft::behavior::IconId::new("grip")),
+        _ => adjustment_kind(adj).map(AdjustmentKind::icon),
+    }
+}
+
+/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported, or one the framework's panel
+/// doesn't offer yet (Grain).
 pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
     Some(match adj {
         Adjustment::BrightnessContrast { .. } => AdjustmentKind::BrightnessContrast,
@@ -947,7 +957,7 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
         Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
         Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
         Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
-        Adjustment::Unsupported { .. } => return None,
+        Adjustment::Grain { .. } | Adjustment::Unsupported { .. } => return None,
     })
 }
 
