@@ -18,6 +18,34 @@ fn invoke(app: &mut PhotocraftApp, name: &str) {
     crate::menus::invoke(app, &ctx, name, json!({})).unwrap();
 }
 
+#[test]
+fn match_all_from_a_floating_viewport_requests_a_main_window_repaint() {
+    let mut app = app();
+    app.session.set_active(1);
+    let floating_doc = app.session.active().unwrap().doc.id;
+    invoke(&mut app, "window.arrange.floatInWindow");
+    assert!(app.ui.document_windows.floating.iter().any(|(group, _)| group.documents.contains(&floating_doc)));
+    app.ui.views[0].zoom = 0.25;
+    app.ui.views[1].zoom = 0.5;
+
+    let ctx = app.ctx().clone();
+    let main = egui::ViewportId::ROOT;
+    // Consume the preceding setup's repaint requests without running the app again.
+    for _ in 0..3 {
+        let _ = ctx.run_logic(&egui::RawInput::default(), |_| {});
+    }
+    let floating = egui::ViewportId::from_hash_of("floating Match All");
+    let mut input = egui::RawInput { viewport_id: floating, focused: true, ..Default::default() };
+    input.viewports.insert(floating, egui::ViewportInfo::default());
+    let _ = ctx.run_ui(input, |ui| {
+        assert_eq!(ui.ctx().viewport_id(), floating);
+        assert!(!ctx.has_requested_repaint_for(&main), "the main window was idle");
+        invoke(&mut app, "window.arrange.matchAll");
+        assert_eq!(app.ui.views[0].zoom, 0.5);
+        assert!(ctx.has_requested_repaint_for(&main), "the updated camera must reach the main window");
+    });
+}
+
 fn assert_center(view: &crate::state::View, expected: [f32; 2]) {
     for (actual, expected) in view.center.into_iter().zip(expected) {
         assert!((actual - expected).abs() < 0.001, "expected {expected}, got {actual}");
