@@ -65,3 +65,28 @@ fn navigator_viewport_follows_the_canvas_zoom_ease() {
     h.run_steps(90);
     assert!(percents(&h).iter().any(|p| (p - 200.0).abs() < 0.5), "the ease ends on the target: {:?}", percents(&h));
 }
+
+/// #22013: with Animated Zoom on (the default), a drag on the Navigator's zoom slider zooms with the pointer.
+/// Before, each drag step started a zoom ease, the panel read the canvas's barely moved camera back on the
+/// next pass, and the drag fell back to where it started after its first step.
+#[test]
+fn a_zoom_slider_drag_follows_the_pointer_with_animated_zoom() {
+    use egui::accesskit::Role;
+    let mut h = whole_app(true);
+    let slider = h.get_by_role_and_label(Role::Slider, "Zoom").rect();
+    let from = slider.center();
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    h.run_steps(1);
+    let mut zooms = vec![h.state().ui.views[0].zoom];
+    for i in 1..=6 {
+        h.hover_at(from + vec2(4.0 * i as f32, 0.0));
+        h.run_steps(1);
+        zooms.push(h.state().ui.views[0].zoom);
+    }
+    h.drop_at(from + vec2(24.0, 0.0));
+    h.run_steps(30);
+    assert!(zooms.windows(2).all(|w| w[1] > w[0]), "each step to the right zooms further in: {zooms:?}");
+    assert!(h.state().ui.views[0].zoom >= zooms[zooms.len() - 1], "the drag's zoom stays after the release: {zooms:?}");
+}
