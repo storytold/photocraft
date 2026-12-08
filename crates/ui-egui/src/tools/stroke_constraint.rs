@@ -211,16 +211,17 @@ pub fn line_preview_start(app: &crate::PhotocraftApp, tool: Tool, shift: bool) -
 /// ended to the pointer (`pointer`, document units) shows the line a click will paint, with the
 /// brush footprint at the pointer (shown here only when the painting cursor doesn't already show
 /// the tip). Nothing shows without a start (see [`line_preview_start`]) or with a non-finite one.
-pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, pointer: Point, tool: Tool, shift: bool) {
+pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, canvas: egui::Rect, pointer: Point, tool: Tool, shift: bool) {
     let Some(from) = line_preview_start(app, tool, shift) else { return };
     if !(from[0].is_finite() && from[1].is_finite()) {
         return;
     }
-    StraightLinePreview::new(tl!("Line preview"), Point::new(from[0], from[1]), pointer).show(ui);
+    // These canvas overlays have no layout size of their own. Give them the canvas as their paint bounds.
+    StraightLinePreview::new(tl!("Line preview"), Point::new(from[0], from[1]), pointer).show_at(ui, canvas);
     if preview_shows_footprint(app.session.prefs().cursors.painting, app.caps_lock) {
         let half = f64::from(app.session.tools.brush.size) / 2.0;
         let cell = Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half);
-        TipCell::new(cell, true).show(ui);
+        TipCell::new(cell, true).show_at(ui, canvas);
     }
 }
 
@@ -535,6 +536,63 @@ mod tests {
         // Another document has no line start.
         app.run("file.new", json!({"width": 60, "height": 60})).unwrap();
         assert_eq!(line_preview_start(&app, Tool::Brush, true), None);
+    }
+
+    #[test]
+    fn shift_click_guide_is_visible_between_the_stroke_and_pointer() {
+        use crate::app::framework::BuildApp as _;
+        use crate::canvas::testing::{document_area, to_screen};
+        use egui::{Event, Modifiers, PointerButton, Pos2, Shape, vec2};
+        use egui_kittest::Harness;
+
+        fn shows_line(shape: &Shape, clip: egui::Rect, from: Pos2, to: Pos2) -> bool {
+            if !clip.contains(from) || !clip.contains(to) {
+                return false;
+            }
+            let spans = |a: Pos2, b: Pos2| a.distance(from) < 1.5 && b.distance(to) < 1.5;
+            match shape {
+                Shape::LineSegment { points: [a, b], .. } => spans(*a, *b) || spans(*b, *a),
+                Shape::Path(path) if !path.closed => {
+                    matches!(path.points.as_slice(), [a, b] if spans(*a, *b) || spans(*b, *a))
+                }
+                Shape::Vec(shapes) => shapes.iter().any(|shape| shows_line(shape, clip, from, to)),
+                Shape::PaintChunk(shapes) => shapes.iter().any(|shape| shows_line(&shape.shape, clip.intersect(shape.clip_rect), from, to)),
+                _ => false,
+            }
+        }
+
+        let mut app = app();
+        app.ui.tool = Tool::Brush;
+        app.sync_views();
+        let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 600.0)).build_app(
+            |ui, app: &mut PhotocraftApp| {
+                egui::CentralPanel::default().show(ui, |ui| document_area(app, ui));
+            },
+            app,
+        );
+        h.run_steps(4);
+        let start = to_screen(h.state(), [30.0, 35.0]);
+        h.event(Event::PointerMoved(start));
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        let (_, [x, y, _]) = h.state().last_stroke_end.expect("the brush stroke supplies the guide's start");
+        let from = to_screen(h.state(), [x, y]);
+        let to = to_screen(h.state(), [90.0, 80.0]);
+        let history = h.state().session.active().unwrap().history.past_len();
+        let visible = |h: &Harness<'_, Box<PhotocraftApp>>| h.output().shapes.iter().any(|shape| shows_line(&shape.shape, shape.clip_rect, from, to));
+        h.event(Event::PointerMoved(to));
+        h.run_steps(2);
+        assert!(!visible(&h), "no guide with Shift released");
+        h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+        h.run_steps(2);
+        assert!(visible(&h), "the guide is painted and its clip contains both ends");
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+        assert!(!visible(&h), "releasing Shift hides the guide");
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), history, "previewing adds no history step");
     }
 }
 

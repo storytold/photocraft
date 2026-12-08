@@ -39,7 +39,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect,
     if let Some(at) = at {
         let shift = craft::ui::runtime::pointer::mods(ui.ctx()).shift;
         let tool = app.ui.tool;
-        crate::stroke_constraint::show_line_preview(ui, app, at, tool, shift);
+        crate::stroke_constraint::show_line_preview(ui, app, rect, at, tool, shift);
     }
     app.brush_resize.show_preview(ui, app, rect);
 }
