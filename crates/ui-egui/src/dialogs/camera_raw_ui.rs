@@ -400,10 +400,12 @@ impl PcRawSource {
             };
             // The frame of these settings is shown, or a job develops it now: a pan or a zoom develops nothing.
             loop {
+                // The shown frame is read while holding the claim: a job that publishes does so before it lets the
+                // claim go, so a frame of these settings is seen here or the claim is still theirs.
+                let mut now = developing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(shown) = developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().filter(|d| d.generation == generation) {
                     return Ok(done(shown));
                 }
-                let mut now = developing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 // The web runs one job at a time: nothing to wait for there.
                 if *now != Some(generation) || cfg!(target_arch = "wasm32") {
                     *now = Some(generation);
