@@ -173,3 +173,42 @@ fn a_click_on_the_active_documents_other_view_samples_it_and_makes_it_the_front_
     assert_eq!(front_key(&app, 1), Some(keys[0]), "the clicked view is B's front view");
     assert_eq!(history(&app), before);
 }
+
+/// A Shift press on the floating window of B's view 0, while A is active and B's front view is view 1, activates B
+/// with view 0 as its front view, as every other activation of a view does.
+#[test]
+fn a_modifier_press_on_another_documents_second_view_window_makes_that_view_the_front_view() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 800, "height": 600, "name": "A", "background": "white"})).unwrap();
+    app.run("file.new", json!({"width": 400, "height": 300, "name": "B", "background": "#f0c814"})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let b = app.session.documents()[1].doc.id;
+    let key = ViewKey::first(b);
+    let front = front_key(&app, 1).unwrap();
+    assert_ne!(front, key);
+    let rect = egui::Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+    let window = app.ui.document_windows.float(&key, rect).unwrap();
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    app.ui.tool = Tool::Eyedropper;
+    let mut view = super::super::document_windows::view_of(&app, key).unwrap();
+    view.zoom = 1.0;
+    view.center = [200.0, 150.0];
+    view.pending.clear();
+    let canvas = CanvasHost { idx: 1, window: Some(window), view: key.view };
+    let shift = egui::Modifiers::SHIFT;
+    let at = Pos2::new(200.0, 150.0);
+    let press = |pressed: bool| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: shift };
+    for event in [Some(egui::Event::PointerMoved(at)), Some(press(true)), Some(press(false)), None] {
+        let events = std::iter::once(egui::Event::ModifiersChanged(shift)).chain(event).collect();
+        let input = egui::RawInput { screen_rect: Some(rect), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            super::super::document_windows::document_window_canvas(&mut app, ui, canvas, key, view.clone(), false);
+        });
+        out.textures_delta.clear();
+    }
+    assert_eq!(app.session.active_index(), Some(1), "the modifier press activates B");
+    assert_eq!(front_key(&app, 1), Some(key), "with the pressed window's view as its front view");
+}

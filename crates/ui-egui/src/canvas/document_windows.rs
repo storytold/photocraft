@@ -1252,7 +1252,8 @@ pub(super) fn document_window_canvas(
         if focus_only
             && matches!(canvas.press.phase, craft::behavior::PressPhase::Down { start, .. } | craft::behavior::PressPhase::Release { start, click: true, .. } if start.button == craft::behavior::PointerButton::Primary)
         {
-            app.session.set_active(doc);
+            // The pressed window's view becomes its document's front view, as every other activation of a view does.
+            activate_view(app, key);
             ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
         }
         // The host releases ownership during its finishing pass. That pass still belongs to the sample.
