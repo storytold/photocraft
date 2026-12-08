@@ -209,9 +209,10 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         // lone shape, type or smart object, as Photoshop does (#7538, #21860): one step, so Undo
         // takes both back. Wrap it only when a wrapping layer is dragged; a selection of shapes
         // would jump a canvas if it folded. A raster that only comes along through a link
-        // doesn't decide: the selection follows what was dragged, as the canvas showed it.
+        // doesn't decide: the selection follows what was dragged, as the canvas showed it. A
+        // selected layer inside a selected group moves with the group, so only the group counts.
         if carry {
-            let sel_wrap = tile.filter(|_| roots.iter().any(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0))));
+            let sel_wrap = tile.filter(|_| top_level(doc, &roots).iter().any(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0))));
             doc.selection = doc.selection.as_ref().map(|sel| move_surface(sel, dx, dy, sel_wrap));
         }
         Ok(nested)

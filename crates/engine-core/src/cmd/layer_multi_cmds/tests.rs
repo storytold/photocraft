@@ -2472,6 +2472,23 @@ fn translate_wrap_keeps_a_lone_shapes_selection_on_the_raw_delta_past_a_linked_r
     assert_eq!(sel, Some(Rect::new(9, 1, 11, 2)), "the selection followed the shape a canvas over");
 }
 
+/// A group holding a shape keeps the carried selection on the raw delta when its raster child is
+/// selected too: the group moves the child, so the child doesn't make the selection wrap.
+#[test]
+fn translate_wrap_keeps_a_mixed_groups_selection_on_the_raw_delta_with_its_child_selected() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 4, "background": "transparent"})).unwrap();
+    let raster = rect_layer(&mut s, Rect::new(5, 1, 6, 2));
+    s.execute("shape.create", json!({"kind": "rect", "rect": [1, 1, 2, 2]})).unwrap();
+    s.execute("layer.select", json!({"layer": raster.0, "mode": "add"})).unwrap();
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    s.execute("layer.select", json!({"layer": raster.0, "mode": "add"})).unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 2, "height": 1})).unwrap();
+    s.execute("layer.translate", json!({"dx": 8, "dy": 0, "wrap": true, "selection": true})).unwrap();
+    let sel = doc(&s).selection.as_ref().map(|m| m.content_bounds());
+    assert_eq!(sel, Some(Rect::new(9, 1, 11, 2)), "the selection followed the group a canvas over");
+}
+
 /// A group that also holds a shape keeps its linked mask on the raw delta, so the mask still
 /// covers the shape after a wrap move.
 #[test]
