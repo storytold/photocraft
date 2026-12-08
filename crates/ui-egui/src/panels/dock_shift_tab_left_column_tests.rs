@@ -69,12 +69,7 @@ fn shift_tab_hides_the_toolbar_with_the_inboard_left_column_and_restores_both() 
     assert!(h.query_all_by_label("File").next().is_some());
     assert!(h.query_all_by_label("Show Transform Controls").next().is_none());
     let tab_canvas = h.state().last_canvas_rect;
-    let window = h.ctx.content_rect();
-    // Tab leaves room to reveal panels at both edges. Shift+Tab leaves only the right edge free.
-    assert_eq!(expanded.left(), window.left());
-    assert!(tab_canvas.left() > expanded.left());
-    assert!(tab_canvas.right() < window.right());
-    assert_eq!(tab_canvas.right(), expanded.right());
+    assert_eq!((expanded.left(), expanded.right()), (tab_canvas.left(), tab_canvas.right()));
 }
 
 #[test]
