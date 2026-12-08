@@ -120,6 +120,7 @@ fn gpu() -> Option<Gpu> {
         }
     };
     eprintln!("GPU parity backend: {:?} ({}, {:?})", info.backend, info.name, info.device_type);
+    eprintln!("GPU parity identity: vendor={:04x} device={:04x}", info.vendor, info.device);
     // Exact parity needs 32-bit float targets. Adapters without them (e.g. GL software
     // rasterizers) use the CPU compositor in the app, so there is nothing to compare there.
     if Compositor::preferred_acc_format(&adapter) != wgpu::TextureFormat::Rgba32Float {
@@ -255,6 +256,7 @@ fn diff_rect(g: &mut Gpu, doc: &Document, rect: Rect, what: &str) -> Result<phot
     diff_rect_full(g, doc, rect, what).map(|pass| pass.whole_stats)
 }
 
+/// Require CPU/GPU agreement for the whole canvas and the paged rendering paths in `diff_rect`.
 fn check(g: &mut Gpu, doc: &Document, what: &str) {
     diff_rect(g, doc, doc.bounds(), what).unwrap_or_else(|e| panic!("{e}"));
 }
@@ -2782,6 +2784,33 @@ fn float_documents_blend_past_white() {
 }
 
 #[test]
+fn clipped_vector_stroke_and_effects_match_cpu_at_zero_fill() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    use photocraft_doc::{Effect, FxCommon};
+
+    let mut d = Document::with_background("t", Size::new(320, 64), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let path = Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)])]);
+    let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::BLACK), ..ShapeStroke::default() };
+    let mut shape = ShapeLayer { path, fill: Some(Fill::Solid(Color::rgb(1.0, 0.0, 0.0))), stroke: Some(stroke), ..ShapeLayer::default() };
+    shape.cache = Some(photocraft_vector::render_shape(&shape, d.pixel_format(), d.bounds()));
+    let mut layer = Layer::new("shape", LayerContent::Shape(shape));
+    layer.fill_opacity = 0.0;
+    d.layers.push(layer);
+
+    check(&mut g, &d, "small vector stroke on a wider canvas");
+    d.layers[1].fill_opacity = 0.5;
+    check(&mut g, &d, "small vector stroke at partial Fill");
+    d.layers[1].fill_opacity = 0.0;
+    d.layers[1].clipped = true;
+    check(&mut g, &d, "clipped vector stroke");
+    d.layers[1].effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(0.0, 0.0, 1.0) }];
+    check(&mut g, &d, "clipped vector stroke with layer effect");
+    d.layers[1].effects.items = vec![Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 180.0, 6.0, 2.0, 0.0))];
+    check(&mut g, &d, "clipped vector stroke with drop shadow");
+}
+
+#[test]
 fn stroked_shapes_with_clipped_layers() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, Subpath};
@@ -2813,7 +2842,10 @@ fn stroked_shapes_with_clipped_layers() {
             d.layers.extend([l, c]);
             let st = photocraft_gpu::render_to_vec_stats(&mut g.comp, &g.device, &g.queue, &d, d.bounds());
             assert!(st.is_ok(), "planned on the GPU");
-            check(&mut g, &d, &format!("{depth:?} stroked shape + clipped {blend:?} masked {masked}"));
+            for fill in [1.0, 0.5, 0.0] {
+                d.layers[1].fill_opacity = fill;
+                check(&mut g, &d, &format!("{depth:?} stroked shape + clipped {blend:?} masked {masked} Fill {fill}"));
+            }
         }
     }
 }
@@ -3447,6 +3479,33 @@ fn layer_pages_that_just_miss_borrow_the_effect_map_share() {
     assert_eq!(comp.fit_layers(need, true), own, "an exact budget stays exact");
     comp.set_memory_budget(budget);
     assert_eq!(comp.resident_budget(), need, "the next memory budget lends again");
+}
+
+/// No-op and active F32 clips preserve HDR RGB at full and partial group opacity.
+/// Independent literals check the CPU oracle before whole-canvas and paged GPU comparisons.
+#[test]
+fn hdr_pass_through_clips_preserve_hdr_rgb() {
+    let Some(mut g) = gpu() else { return };
+    for group_opacity in [1.0, 0.5] {
+        for (clip_opacity, expected) in [(0.0, [2.0, -0.25, 0.5]), (0.5, [1.125, -0.125, 0.625])] {
+            let mut d = Document::new("HDR pass-through clip", Size::new(2, 2), ColorMode::Rgb, SampleType::F32);
+            let mut child = Layer::raster("HDR", PixelFormat::RGBA32F);
+            child.surface_mut().unwrap().fill_rect(d.bounds(), &[2.0, -0.25, 0.5, 1.0]);
+            let mut group = Layer::group("group", vec![child]);
+            group.blend = BlendMode::PassThrough;
+            group.opacity = group_opacity;
+            let mut clip = Layer::raster("clip", PixelFormat::RGBA32F);
+            clip.clipped = true;
+            clip.opacity = clip_opacity;
+            clip.surface_mut().unwrap().fill_rect(d.bounds(), &[0.25, 0.0, 0.75, 1.0]);
+            d.layers = vec![group, clip].into();
+            let literal = [expected[0], expected[1], expected[2], group_opacity];
+            let cpu = photocraft_compose::render(&d, d.bounds());
+            assert_eq!(cpu.px.len(), 4, "the literal oracle covers the full 2x2 canvas");
+            assert!(cpu.px.iter().all(|p| p.iter().zip(literal).all(|(got, want)| (got - want).abs() < 1e-6)), "{literal:?}: {:?}", cpu.px);
+            check(&mut g, &d, &format!("F32 group opacity {group_opacity}, clip opacity {clip_opacity}"));
+        }
+    }
 }
 
 // A pass-through group holding an adjustment renders isolated when layers clip to it, on the GPU

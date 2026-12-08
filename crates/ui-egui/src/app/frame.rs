@@ -72,6 +72,12 @@ impl PhotocraftApp {
         self.last_frame_time = now;
         self.sync_views();
         crate::brush_picker::note_recent(self);
+        // A selection gone by any route puts the Selection Brush's bar back on Add (#16848).
+        crate::retouch_ui::settle_selection_brush_mode(self);
+        // An Enter that asked for the Selection Brush's Opacity field lapses with the tool (#20341).
+        if self.ui.tool != crate::state::Tool::SelectionBrush {
+            self.ui.focus_selection_brush_opacity = false;
+        }
         crate::memory_warning::tick(self, now);
         self.check_gpu(ctx);
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
@@ -89,7 +95,7 @@ impl PhotocraftApp {
         // So does selecting another layer or document by any route (#6483).
         type_tool::end_if_left(self);
         transform_tool::end_if_left(self);
-        prefs_ui::tick(self, ctx, std::time::Instant::now());
+        prefs_ui::tick(self, ctx, web_time::Instant::now());
         updates_ui::tick(self);
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::tick(self, ctx);
@@ -223,17 +229,26 @@ impl PhotocraftApp {
         let home = self.home_screen_up();
         let panels_on = &self.ui.panels;
         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
+        let shell_status = status_bar && !home && panels::status_bar::uses_shell_slot(self);
         let window_title = panels::title_bar::window_title(self);
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
         // to the view after the pass.
         let mut mode = self.ui.view.screen_mode;
+        // Read before the shell can leave Standard this pass: a maximized window is restored before it goes full screen.
+        if mode == craft::ui::shell::ScreenMode::Standard {
+            let (full_screen, maximized) = ctx.input(|i| (i.viewport().fullscreen, i.viewport().maximized));
+            if let (Some(false), Some(maximized)) = (full_screen, maximized) {
+                self.standard_maximized = maximized;
+            }
+        }
         // The body is the dock layout whose canvas panel draws the document area, or Home.
         AppShell::new(WindowKey::main())
             .window_title(window_title)
             .screen_mode(Bind::bound(&mut mode))
             .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
             .options_bar(options_bar && !home, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
-            .status(status_bar && !home, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
+            .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
+            .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
                 canvas::document_area::each_pass(app, ui.ctx());
@@ -280,5 +295,48 @@ impl PhotocraftApp {
         view_cmds::persist(self, &ctx);
         self.automation_input = false;
         native_menu::sync(self, &ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PhotocraftApp;
+    use crate::theme::AppTheme;
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use serde_json::json;
+
+    fn options_height(harness: &Harness<'_, Box<PhotocraftApp>>) -> f32 {
+        // The shell's region contains the tool controls' own Options group.
+        harness.query_all_by_role_and_label(Role::Group, "Options").next().expect("the shell options region").rect().height()
+    }
+
+    #[test]
+    fn the_narrow_options_bar_preference_compacts_actions_at_the_normal_height() {
+        for theme in [AppTheme::studio(), AppTheme::pro()] {
+            let theme_id = theme.id().as_str().to_owned();
+            let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+                PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+                let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
+                app.set_theme(&cc.egui_ctx, theme);
+                app.run("file.new", json!({"width": 200, "height": 160, "background": "white"})).unwrap();
+                app.ui.tool = crate::state::Tool::RectMarquee;
+                app
+            });
+            h.run_steps(5);
+            assert_eq!(h.state().ui.theme.id().as_str(), theme_id);
+            let action_width = |h: &Harness<'_, Box<PhotocraftApp>>| h.get_by_role_and_label(Role::Button, "Select and Mask…").rect().width();
+            let height = options_height(&h);
+            let width = action_width(&h);
+            h.state_mut().run("prefs.set", json!({"path": "workspace.enableNarrowOptionsBar", "value": true})).unwrap();
+            h.run_steps(5);
+            assert_eq!(options_height(&h), height, "{theme_id}: the bar keeps its height");
+            assert!(action_width(&h) < width, "{theme_id}: the icon action is narrower");
+            h.state_mut().run("prefs.set", json!({"path": "workspace.enableNarrowOptionsBar", "value": false})).unwrap();
+            h.run_steps(5);
+            assert_eq!(options_height(&h), height, "{theme_id}");
+            assert_eq!(action_width(&h), width, "{theme_id}: the text button comes back");
+        }
     }
 }

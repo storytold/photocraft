@@ -45,6 +45,8 @@ pub(super) fn style_index(s: photocraft_doc::GradientStyle) -> f32 {
         photocraft_doc::GradientStyle::Angle => 2.0,
         photocraft_doc::GradientStyle::Reflected => 3.0,
         photocraft_doc::GradientStyle::Diamond => 4.0,
+        // Only strokes follow the outline (a Shape Burst stroke is left to the CPU, see `check_effect_gradients`).
+        photocraft_doc::GradientStyle::ShapeBurst => 0.0,
     }
 }
 

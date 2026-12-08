@@ -79,6 +79,39 @@ fn top_dialog(app: &PhotocraftApp) -> DialogId {
 }
 
 #[test]
+fn open_exr_parts_shows_import_warnings_after_confirmation() -> Result<(), String> {
+    use photocraft_codecs::{ChannelLayout, Format, Image, SampleType};
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let image = Image::from_f32(1, 1, ChannelLayout::Rgb, &[0.25, 0.5, 0.75]).map_err(|e| e.to_string())?;
+    let warning = "16-bit float samples are stored as 32-bit float";
+    for (name, depth, warns) in [("half.exr", SampleType::F16, true), ("full.exr", SampleType::F32, false)] {
+        let path = dir.path().join(name);
+        let image = image.convert(ChannelLayout::Rgb, depth);
+        let bytes = photocraft_codecs::encode(&image, Format::OpenExr, &Default::default()).map_err(|e| e.to_string())?;
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+
+        let mut app = new_app();
+        let ctx = app.ctx().clone();
+        let path = path.to_str().ok_or("EXR fixture path is not UTF-8")?;
+        crate::menus::invoke(&mut app, &ctx, "file.openExrParts", json!({"path": path}))?;
+        let id = top_dialog(&app);
+        assert!(try_set(&mut app, id, "path", json!("another.exr")).is_err(), "the selected file is read-only");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (_, params) = crate::control::dialogs::hosted_command(&app, id).ok_or("missing command for EXR Parts dialog")?;
+            assert_eq!(params["path"], path, "authorization sees the same source as confirmation");
+        }
+        assert!(ok(&mut app, id), "{name}: the form closes after opening");
+        let doc = &app.session.active().ok_or_else(|| format!("{name}: Open EXR Parts did not open a document: {}", app.ui.status))?.doc;
+        assert_eq!(doc.depth, photocraft_color::SampleType::F32);
+        assert_eq!(app.ui.status.contains(warning), warns, "{name}");
+        assert_eq!(app.ui.notices.iter().filter(|notice| notice.lines.iter().any(|line| line == warning)).count(), usize::from(warns), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
 fn color_settings_working_spaces_list_installed_profiles_of_their_space() {
     // #6323: a press condition installed in the system can be the CMYK working space, as in
     // Photoshop's Color Settings; each working-space menu lists only profiles of its space.
@@ -100,6 +133,7 @@ fn color_settings_working_spaces_list_installed_profiles_of_their_space() {
     let paths = |key: &str| rows::installed_choices("edit.colorSettings", key, &installed).into_iter().map(|(path, _)| path).collect::<Vec<_>>();
     assert_eq!(paths("workingCmyk"), ["gracol.icc"]);
     assert_eq!(paths("workingRgb"), ["monitor.icc"]);
+    assert_eq!(paths("monitorProfile"), ["monitor.icc"]);
     assert_eq!(paths("workingGray"), ["gray.icc"]);
     assert!(paths("policyCmyk").is_empty() && paths("intent").is_empty());
     assert_eq!(rows::installed_choices("edit.colorSettings", "workingCmyk", &installed)[0].1, "GRACOL.ICC", "listed by description");
@@ -109,14 +143,28 @@ fn color_settings_working_spaces_list_installed_profiles_of_their_space() {
 }
 
 #[test]
+fn load_selects_a_working_space_only_when_photoshop_would() {
+    assert!(offers_profile_load("edit.colorSettings") && offers_profile_load("view.proofSetup"));
+    assert!(!offers_profile_load("edit.assignProfile") && !offers_profile_load("filter.blur.gaussianBlur"));
+    assert_eq!(imported_profile_field("edit.colorSettings", "rgb", "input"), None);
+    assert_eq!(imported_profile_field("edit.colorSettings", "rgb", "output"), None);
+    assert_eq!(imported_profile_field("edit.colorSettings", "rgb", "display"), Some("workingRgb"));
+    assert_eq!(imported_profile_field("edit.colorSettings", "rgb", "colorSpace"), Some("workingRgb"));
+    assert_eq!(imported_profile_field("edit.colorSettings", "cmyk", "output"), Some("workingCmyk"));
+    assert_eq!(imported_profile_field("edit.colorSettings", "gray", "output"), Some("workingGray"));
+    assert_eq!(imported_profile_field("view.proofSetup", "rgb", "input"), Some("profile"));
+    assert_eq!(imported_profile_field("edit.convertToProfile", "cmyk", "output"), None);
+}
+
+#[test]
 fn indexed_matte_tool_seeds_use_document_encoded_rgb() {
     use craft::cms::Transform;
 
     let mut session = photocraft_engine::Session::new();
-    session.color_mut().settings.working_rgb = "display-p3".into();
     session.execute("file.new", json!({"width": 2, "height": 2, "background": "transparent"})).unwrap();
     session.execute("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
     let mut app = PhotocraftApp::new(session, crate::Services::default());
+    app.run("edit.colorSettings", json!({"workingRgb": "display-p3"})).unwrap();
     // The app holds the tool colours as a preferences section: they are set after it starts.
     app.run("tools.setColors", json!({"foreground": "#3366cc", "background": "#cc6633"})).unwrap();
     let colors = rows::indexed_matte_defaults(&app);
@@ -125,12 +173,25 @@ fn indexed_matte_tool_seeds_use_document_encoded_rgb() {
     let source = app.session.color().working(photocraft_doc::ColorMode::Rgb);
     let destination = photocraft_engine::color_cmds::document_profile(&doc);
     let transform = Transform::new(&source, &destination, app.session.color().settings.intent(), app.session.color().settings.bpc).unwrap();
-    for (value, input) in [("foreground", [0.2, 0.4, 0.8]), ("background", [0.8, 0.4, 0.2])] {
+    let swatches = [("foreground", [0.2, 0.4, 0.8]), ("background", [0.8, 0.4, 0.2])];
+    for (value, input) in swatches {
         let mut output = [0.0; 16];
         transform.eval(&input, &mut output).unwrap();
         let got = rows::indexed_matte_seed(&colors, value).unwrap_or_else(|| panic!("{value}: no seed"));
         for c in 0..3 {
             assert!((got[c] - output[c]).abs() < 1e-4, "{value}: channel {c} is {} want {}", got[c], output[c]);
+        }
+    }
+
+    app.run("edit.assignProfile", json!({"profile": "none"})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.icc_profile.is_none());
+    assert_ne!(source.content_hash(), photocraft_engine::color_cmds::document_profile(doc).content_hash());
+    let colors = rows::indexed_matte_defaults(&app);
+    for (value, input) in swatches {
+        let got = rows::indexed_matte_seed(&colors, value).unwrap_or_else(|| panic!("{value}: no seed"));
+        for c in 0..3 {
+            assert!((got[c] - input[c]).abs() < 1e-4, "{value}: untagged working RGB channel {c} is {} want {}", got[c], input[c]);
         }
     }
 }
@@ -653,9 +714,9 @@ fn match_color_refuses_a_changed_destination_without_closing() {
         assert_eq!(app.session.active_index(), Some(index), "refusal does not navigate");
         assert_eq!(app.session.documents().iter().map(|st| st.history.past_len()).collect::<Vec<_>>(), steps);
     };
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 0}));
+    assert!(app.session.set_active(0));
     refuse(&mut app, 0);
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 1}));
+    assert!(app.session.set_active(1));
     app.session.select_layer(other).unwrap();
     refuse(&mut app, 1);
 
@@ -740,7 +801,7 @@ fn match_color_after_source_change(change: &str) {
         "{change}: ordinary edits are modal-blocked"
     );
     if change == "delete-layer" {
-        match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 1}));
+        assert!(app.session.set_active(1));
         assert_eq!(app.session.active_index(), Some(1), "{change}");
     }
     if change == "delete-layer" {
@@ -764,7 +825,7 @@ fn match_color_after_source_change(change: &str) {
         assert!(ok(&mut app, child), "{change}: the nested command is confirmed");
     }
     let target_index = app.session.documents().iter().position(|st| st.doc.id == target_id).unwrap();
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": target_index}));
+    assert!(app.session.set_active(target_index));
     assert_eq!(app.session.active().unwrap().doc.id, target_id, "{change}");
     if change == "delete-layer" {
         assert!(app.session.documents()[1].doc.layer(reference_id).is_none(), "the supported nested command really deleted the selected source layer");
@@ -1995,14 +2056,14 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
         app.run("select.deselect", json!({})).unwrap();
     }
     let ctx = app.ctx().clone();
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 0}));
+    assert!(app.session.set_active(0));
     let id = open(&mut app, LENS_BLUR).unwrap();
     passes(&mut app, 2);
     set(&mut app, id, "depthMap", json!("channel:1"));
     passes(&mut app, 2);
     let steps: Vec<_> = app.session.documents().iter().map(|st| st.history.past_len()).collect();
 
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 1}));
+    assert!(app.session.set_active(1));
     assert!(crate::canvas::ensure_filter_preview(&mut app, 1, &ctx).is_none(), "no preview with the other document's channel");
     assert!(!ok(&mut app, id), "OK is refused and the dialog stays open");
     assert_eq!(app.session.documents().iter().map(|st| st.history.past_len()).collect::<Vec<_>>(), steps, "nothing was blurred");
@@ -2010,7 +2071,7 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
     let opened = crate::dialogs::params::captured(&app, LENS_BLUR);
     assert!(validate_lens_blur_document(&app, LENS_BLUR, &opened, Some("transparency")).is_ok());
 
-    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 0}));
+    assert!(app.session.set_active(0));
     assert!(ok(&mut app, id), "on the document it opened on, the channel is accepted");
     assert_eq!(app.session.documents()[0].history.past_len(), steps[0] + 1, "Lens Blur ran on the first document");
     assert_eq!(app.session.documents()[1].history.past_len(), steps[1], "the second document is untouched");

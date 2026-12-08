@@ -222,16 +222,16 @@ fn frame_commands_reject_invalid_geometry_and_locks_without_history_changes() {
     let id = s.execute("layer.new.frame", json!({"x":10,"y":10,"width":20,"height":20})).unwrap()["layer"].as_u64().unwrap();
     let before = s.active().unwrap().doc.clone();
     let history = s.active().unwrap().history.entries();
-    for p in [
-        json!({"layer":id,"transform":[0,0,0,0,1,1]}),
-        json!({"layer":id,"transform":[1e200,0,0,1,0,0]}),
-        json!({"layer":id,"stroke":{"width":1e8}}),
-        json!({"layer":id,"transform":"bad"}),
-    ] {
+    for p in [json!({"layer":id,"transform":[0,0,0,0,1,1]}), json!({"layer":id,"transform":[1e200,0,0,1,0,0]}), json!({"layer":id,"transform":"bad"})] {
         assert!(s.execute("layer.frame.set", p).is_err());
         assert_eq!(s.active().unwrap().doc.layer(LayerId(id)).unwrap(), before.layer(LayerId(id)).unwrap());
         assert_eq!(s.active().unwrap().history.entries(), history);
     }
+    // A stroke width past the range is no longer refused: it clamps to the top end with a warning (#19676).
+    let wide = s.execute("layer.frame.set", json!({"layer":id,"stroke":{"width":1e8}})).unwrap();
+    let width = s.active().unwrap().doc.layer(LayerId(id)).unwrap().frame.as_ref().unwrap().stroke.as_ref().map(|st| f64::from(st.width));
+    assert_eq!(width, Some(*super::FRAME_STROKE_WIDTH.end()));
+    assert!(wide["warning"].is_string(), "{wide}");
     s.execute("layer.setProps", json!({"layer":id,"locks":{"position":true}})).unwrap();
     assert!(s.execute("layer.frame.set", json!({"layer":id,"transform":[30,0,0,30,10,10]})).is_err());
     assert!(s.execute("layer.frame.fit", json!({"layer":id})).is_err());

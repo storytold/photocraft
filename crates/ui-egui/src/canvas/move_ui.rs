@@ -396,10 +396,14 @@ pub(crate) fn is_preview_key(key: u64) -> bool {
 }
 
 /// Does a Move drag of whole layers take the selection along? With several layers selected, as
-/// in Photoshop (#7538): their selected pixels can't float, so the layers move and the marching
-/// ants follow them.
+/// in Photoshop (#7538), or a lone layer that moves whole (a shape or type layer, #21860): their
+/// selected pixels can't float, so the layers move and the marching ants follow them.
 pub(crate) fn carries_selection(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some_and(|st| st.doc.selection.is_some() && st.selected_layers().len() > 1)
+    app.session.active().is_some_and(|st| {
+        let selected = st.selected_layers();
+        st.doc.selection.is_some()
+            && (selected.len() > 1 || selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole))
+    })
 }
 
 /// Release: one `layer.translate` by the drag's offset. The canvas already shows the result, so
@@ -416,10 +420,10 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     if dx == 0.0 && dy == 0.0 {
         return;
     }
-    // `nest`: a layer dropped on another artboard joins it (Photoshop's auto-nesting).
-    let Ok(result) =
-        app.run("layer.translate", pattern_wrap(app, json!({"dx": dx, "dy": dy, "selection": carries_selection(app), "nest": app.ui.artboard_tool.auto_nest})))
-    else {
+    // `nest`: a layer dropped on another artboard joins it, one dropped off every board leaves for
+    // the top level. Always, as in the reference application: the Artboard tool's Auto-nest Layers
+    // does not change what a Move drag does (#18155).
+    let Ok(result) = app.run("layer.translate", pattern_wrap(app, json!({"dx": dx, "dy": dy, "selection": carries_selection(app), "nest": true}))) else {
         return;
     };
     // A layer that changed board is clipped by its new board, not the old one the preview showed,
