@@ -117,6 +117,7 @@ pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     persist_colors(app, ctx);
     persist_group_tools(app, ctx, tool);
+    persist_recent_fonts(app, ctx);
     persist_brushes(app);
     if app.prefs_rt.tool_options.as_ref() == Some(&*app.ui.tool_options) {
         return;
@@ -319,6 +320,29 @@ fn persist_group_tools(app: &mut PhotocraftApp, ctx: &egui::Context, tool: Tool)
     }
 }
 
+fn persist_recent_fonts(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let list = &app.ui.recent_fonts;
+    let list = &list[..list.len().min(crate::type_tool::recent_font_limit(app))];
+    let saved = app.session.prefs().recent_font_list.as_array().map(Vec::as_slice).unwrap_or_default();
+    if saved.iter().map(Value::as_str).eq(list.iter().map(|f| Some(f.as_str()))) {
+        return;
+    }
+    let now = json!(list);
+    app.session.prefs.remember(|p| p.recent_font_list = now);
+    // As for the selected tool: prefs_ui::tick ran before the panels.
+    ctx.request_repaint();
+}
+
+fn restore_recent_fonts(app: &mut PhotocraftApp) {
+    let saved = &app.session.prefs().recent_font_list;
+    if !saved.is_null() && !saved.is_array() {
+        log::warn!("Preferences: the remembered recent fonts are not a list; using none");
+    }
+    let limit = crate::type_tool::recent_font_limit(app);
+    let list = saved.as_array().into_iter().flatten().filter_map(Value::as_str).take(limit).map(String::from).collect();
+    app.ui.recent_fonts = list;
+}
+
 /// Remember the painting tools' own brushes when they change (a compare per frame otherwise:
 /// tip bitmaps are shared, so equal brushes compare by pointer). A brush that can't be remembered
 /// yet (a sampled tip too big to embed, before the preset store takes it) keeps what was saved.
@@ -422,6 +446,7 @@ fn restore_group_tools(app: &mut PhotocraftApp) {
 /// Restore the selected tool before the first frame and its options field by field.
 pub fn restore(app: &mut PhotocraftApp) {
     restore_group_tools(app);
+    restore_recent_fonts(app);
     let saved = app.session.prefs().selected_tool.clone();
     if !saved.is_null() {
         match serde_json::from_value::<Tool>(saved) {

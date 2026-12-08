@@ -1934,6 +1934,9 @@ pub struct Preferences {
     /// tool it was left on and each tool key brings it back, as in Photoshop (#3569). Tool-name
     /// strings owned and validated by the shell; null in older files.
     pub group_tools: Value,
+    /// Recently picked type families, newest first (#217). Names owned and validated by the
+    /// shell; null in older files.
+    pub recent_font_list: Value,
     /// View › Extras, the View › Show items (Pixel Grid, Grid, Guides, …) and the View › Snap To
     /// targets that differ from their defaults, saved as the user toggles them and restored at
     /// launch, as Photoshop keeps them between sessions (#3762). JSON owned by the shell.
