@@ -321,8 +321,57 @@ mod tests {
             app.updates_rt.updater = None;
             let none = status_of(&app);
             assert_eq!((none["supported"].clone(), none["result"]["status"].clone()), (false.into(), "idle".into()));
+            assert!(menus::invoke(&mut app, &ctx, "help.checkForUpdates", serde_json::json!({})).is_err());
         }
         let _ = &mut app;
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn updates_status_polls_through_control_while_update_dialog_is_open() {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        let source: craft::update::updater::CheckSource = Arc::new(|| Ok(None));
+        app.updates_rt.updater = Some(craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION).with_source(source));
+        let call = |app: &mut PhotocraftApp, method: &str, params: Value| {
+            let (req, _) = crate::control::ControlRequest::new(method, params);
+            match crate::control::handle(app, &ctx, &req) {
+                crate::control::Reply::Done(value) => value,
+                _ => panic!("expected an immediate reply"),
+            }
+        };
+
+        let started = call(&mut app, "ui.menu.invoke", serde_json::json!({"command": "help.checkForUpdates"}));
+        assert_eq!(started["ok"], true, "{started}");
+        assert_eq!(started["result"]["supported"], true);
+        show(&mut app, &ctx);
+        assert!(app.dialog_open(), "UpdateCheckDialog opens on the next pass");
+
+        // Ordinary commands remain blocked by the modal dialog, while `updates.status` stays pollable.
+        let blocked = call(&mut app, "engine.execute", serde_json::json!({"command": "select.all"}));
+        assert_eq!(blocked["ok"], false, "{blocked}");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            show(&mut app, &ctx);
+            assert!(app.dialog_open());
+            let exec = call(&mut app, "engine.execute", serde_json::json!({"command": "updates.status"}));
+            let menu = call(&mut app, "ui.menu.invoke", serde_json::json!({"command": "updates.status"}));
+            assert_eq!(exec["ok"], true, "engine.execute blocked under modal: {exec}");
+            assert_eq!(menu["ok"], true, "ui.menu.invoke blocked under modal: {menu}");
+            assert_eq!(exec["result"], menu["result"]);
+            if exec["result"]["result"]["status"] == "upToDate" {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "never reached upToDate: {exec}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Authorization still guards `updates.status` despite the modal exemption.
+        app.services.automation_command = Some(Box::new(|id, _| if id == "updates.status" { Err("denied by policy".into()) } else { Ok(()) }));
+        let denied = call(&mut app, "engine.execute", serde_json::json!({"command": "updates.status"}));
+        assert_eq!(denied["ok"], false, "{denied}");
+        assert!(denied["error"].as_str().is_some_and(|e| e.contains("denied by policy")), "{denied}");
     }
 
     #[test]

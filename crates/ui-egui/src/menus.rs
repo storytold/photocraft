@@ -52,7 +52,11 @@ pub(crate) fn menu_gate(app: &PhotocraftApp) -> (Gate, ModalRules) {
     });
     // The active document's Window entry stays available during Perspective Crop.
     let revision = u64::from(workspace) | u64::from(pending) << 1 | perspective.map_or(0, |active| (active as u64 + 1) << 2);
-    let rules = ModalRules::default().in_dialogs(crate::shortcuts::NAV_COMMANDS.iter().copied()).workspace(workspace).pending(rule).with_revision(revision);
+    let rules = ModalRules::default()
+        .in_dialogs(crate::shortcuts::NAV_COMMANDS.iter().copied().chain(["updates.status"]))
+        .workspace(workspace)
+        .pending(rule)
+        .with_revision(revision);
     (gate, rules)
 }
 
@@ -93,6 +97,9 @@ pub(crate) fn allows(app: &PhotocraftApp, command: &CommandRef) -> bool {
 fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: bool, command: &CommandRef) -> bool {
     if refused.contains(command) {
         return false;
+    }
+    if command.id == "updates.status" {
+        return !gate.recording_shortcut;
     }
     let row = crate::shortcut_dispatch::screen_mode_row(command).map(CommandRef::new);
     let command = row.as_ref().unwrap_or(command);
