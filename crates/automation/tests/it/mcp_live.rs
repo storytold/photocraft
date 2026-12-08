@@ -13,27 +13,40 @@ use craft::automation::agents::{self, Connection};
 use photocraft_automation::PhotocraftMcp;
 use photocraft_automation::live::LiveConfig;
 use photocraft_engine::prefs::WhenAppClosed;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
-use rmcp::service::RunningService;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig, ReadResourceRequestParams};
+use rmcp::service::{NotificationContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::mcp::HEADLESS_FILE_TOOLS;
 
 #[derive(Clone, Default)]
-struct Client;
+struct Client(Option<mpsc::UnboundedSender<()>>);
 impl ClientHandler for Client {
     fn get_info(&self) -> ClientConfig {
         ClientConfig::default()
     }
+
+    async fn on_tool_list_changed(&self, _: NotificationContext<RoleClient>) {
+        if let Some(sender) = &self.0 {
+            let _ = sender.send(());
+        }
+    }
 }
 
 async fn connect(server: PhotocraftMcp) -> RunningService<RoleClient, Client> {
+    connect_with_client(server, Client::default()).await
+}
+
+async fn connect_with_client(server: PhotocraftMcp, client: Client) -> RunningService<RoleClient, Client> {
     let (s, c) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
         if let Ok(running) = server.serve(s).await {
             let _ = running.waiting().await;
         }
     });
-    Client.serve(c).await.expect("client init")
+    client.serve(c).await.expect("client init")
 }
 
 async fn call(client: &RunningService<RoleClient, Client>, name: &str, args: Value) -> CallToolResult {
@@ -303,6 +316,11 @@ async fn launch_starts_the_app_once_and_only_when_agents_may_connect() {
     let mut c = config(&dir);
     c.allowed = |_| true;
     let client = connect(PhotocraftMcp::live(c)).await;
+    let tools = client.list_all_tools().await.unwrap();
+    for (name, _) in HEADLESS_FILE_TOOLS {
+        assert!(!tools.iter().any(|tool| tool.name == name), "{name}");
+    }
+    assert_eq!(launches.load(Ordering::SeqCst), 0, "listing tools must leave the app closed");
     let r = call(&client, "ui_inspect", json!({})).await;
     assert_eq!(r.is_error, Some(false), "{}", text(&r));
     assert_eq!(launches.load(Ordering::SeqCst), 1);
@@ -352,6 +370,41 @@ async fn a_launch_that_never_listens_times_out_with_advice() {
     for c in [client, client2, client3] {
         c.cancel().await.unwrap();
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_file_tool_catalog_changes_when_a_resource_read_selects_headless() {
+    let dir = settings_dir("file-tool-catalog");
+    prefs(&dir, json!({"connectAgents": true, "whenAppClosed": "headless"}));
+    let app = fake_app(&dir, "desktop");
+    let (sender, mut changes) = mpsc::unbounded_channel();
+    let client = connect_with_client(PhotocraftMcp::live(live(&dir, None)), Client(Some(sender))).await;
+    let info = client.peer_info().unwrap();
+    assert_eq!(info.capabilities.tools.as_ref().and_then(|tools| tools.list_changed), Some(true));
+    let before = client.list_tools(None).await.unwrap();
+    assert_eq!(before.ttl_ms, Some(0));
+    for (name, _) in HEADLESS_FILE_TOOLS {
+        assert!(!before.tools.iter().any(|tool| tool.name == name), "{name}");
+    }
+
+    let result = call(&client, "doc_place", json!({"path": "example.png"})).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(text(&result).contains("headless"), "{}", text(&result));
+    let desktop_tools = client.list_all_tools().await.unwrap();
+    for (name, _) in HEADLESS_FILE_TOOLS {
+        assert!(!desktop_tools.iter().any(|tool| tool.name == name), "{name}");
+    }
+    assert!(changes.try_recv().is_err());
+    quit(app);
+
+    client.read_resource(ReadResourceRequestParams::new("photocraft://commands")).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), changes.recv()).await.unwrap().unwrap();
+    let headless_tools = client.list_all_tools().await.unwrap();
+    for (name, _) in HEADLESS_FILE_TOOLS {
+        assert!(headless_tools.iter().any(|tool| tool.name == name), "{name}");
+    }
+    client.cancel().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

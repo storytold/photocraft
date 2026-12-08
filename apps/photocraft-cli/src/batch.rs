@@ -229,6 +229,32 @@ mod batch_action_set_tests {
     use crate::test_support::{Invoke, invoke};
     use serde_json::Value;
 
+    #[test]
+    fn batch_plays_transitive_actions_captured_in_a_droplet() {
+        use photocraft_engine::actions_cmds::ActionStep;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        std::fs::create_dir(dir.path().join("in")).unwrap();
+        let Invoke { code, stderr, .. } = invoke(&["run", "--new", r#"{"width":8,"height":6}"#, "--out", &path("in/a.png")]);
+        assert_eq!(code, 0, "{stderr}");
+
+        let mut maker = photocraft_engine::Session::new();
+        let list = &mut maker.actions_mut().list;
+        list.push(Action::new("Middle", vec![ActionStep::new("actions.play", json!({"action": "Rotate"}))])).unwrap();
+        list.push(Action::new("Rotate", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])).unwrap();
+        maker
+            .execute("file.automate.createDroplet", json!({"path": path("turn.pcdroplet"), "steps": [["actions.play", {"action": "Middle"}]], "shim": false}))
+            .unwrap();
+
+        let Invoke { code, stdout, stderr } = invoke(&["batch", "--actions", &path("turn.pcdroplet"), "--in", &path("in"), "--out", &path("out")]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        let Invoke { code, stdout: info, stderr } = invoke(&["info", &path("out/a.png"), "--compact"]);
+        assert_eq!(code, 0, "{stderr}");
+        let info: Value = serde_json::from_str(&info).unwrap();
+        assert_eq!((info["width"].as_u64(), info["height"].as_u64()), (Some(6), Some(8)), "the captured leaf rotated the input");
+    }
+
     /// A folder of `.tx` textures (tiled MIP-mapped TIFFs the codecs read but can't write) is picked
     /// up by `batch`, and each one is written in the format asked for.
     #[test]

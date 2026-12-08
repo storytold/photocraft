@@ -45,7 +45,7 @@ pub fn applies(tool: Tool) -> bool {
 /// Tools that ⇧-click connects to the previous stroke with a straight line.
 /// The Art History Brush paints a separate cluster at the new click instead (#12627).
 pub fn connects(tool: Tool) -> bool {
-    tool.is_brushlike() && tool != Tool::ArtHistoryBrush
+    tool.is_brushlike() && tool != Tool::ArtHistoryBrush || tool == Tool::SelectionBrush
 }
 
 /// How a ⇧-constrained drag locks its direction. One shared lock (`constrain`) serves every
@@ -216,11 +216,21 @@ pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, p
         return;
     }
     StraightLinePreview::new(tl!("Line preview"), Point::new(from[0], from[1]), pointer).show(ui);
-    use photocraft_engine::prefs::PaintingCursor;
-    if matches!(app.session.prefs().cursors.painting, PaintingCursor::Standard | PaintingCursor::Precise) {
+    if preview_shows_footprint(app.session.prefs().cursors.painting, app.caps_lock) {
         let half = f64::from(app.session.tools.brush.size) / 2.0;
         let cell = Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half);
         TipCell::new(cell, true).show(ui);
+    }
+}
+
+/// Whether the line preview draws the brush footprint: only while the painting cursor shows no tip. Caps Lock swaps
+/// Standard for the crosshair and Precise for the Normal Brush Tip ring (#16830).
+fn preview_shows_footprint(painting: photocraft_engine::prefs::PaintingCursor, caps_lock: bool) -> bool {
+    use photocraft_engine::prefs::PaintingCursor;
+    match painting {
+        PaintingCursor::Standard => true,
+        PaintingCursor::Precise => !caps_lock,
+        PaintingCursor::NormalTip | PaintingCursor::FullSizeTip => false,
     }
 }
 
@@ -233,6 +243,17 @@ mod tests {
 
     fn close(a: [f64; 2], b: [f64; 2]) -> bool {
         (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6
+    }
+
+    /// Precise + Caps Lock shows the tip ring (#16830), so the line preview must not draw a second footprint over
+    /// it; Precise alone and Standard with or without Caps Lock show no tip and keep it.
+    #[test]
+    fn line_preview_footprint_follows_caps_lock_swap() {
+        use photocraft_engine::prefs::PaintingCursor;
+        assert!(preview_shows_footprint(PaintingCursor::Precise, false));
+        assert!(!preview_shows_footprint(PaintingCursor::Precise, true), "the cursor already shows the tip");
+        assert!(preview_shows_footprint(PaintingCursor::Standard, true), "Standard + Caps Lock is the crosshair");
+        assert!(!preview_shows_footprint(PaintingCursor::NormalTip, true));
     }
 
     #[test]
@@ -427,6 +448,10 @@ mod tests {
             app.ui.tool = tool;
             // The tool's own brush, which the press would swap in.
             crate::paint_mouse::sync_tool_brush(&mut app);
+            if tool == Tool::BackgroundEraser {
+                // Below 50% the mouse line is suppressed (#18100); use the first visible pitch.
+                app.session.tools.brush.spacing = 0.5;
+            }
             app.session.tools.brush.smoothing.amount = 0.6;
             app.session.tools.brush.smoothing.catch_up_on_end = false;
             let none = egui::Modifiers::NONE;
