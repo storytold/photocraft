@@ -1132,6 +1132,9 @@ fn no_data_points(source: &str) -> String {
     format!("{NO_DATA_POINTS}{}.\n{NO_DATA_POINTS_DETAIL}", data_points_source_name(source))
 }
 
+/// Record Measurements for the Count source with no marker stored in any group: nothing to measure, nothing logged.
+pub const NO_COUNT_MARKERS: &str = "no count markers to measure";
+
 fn record(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.analysis.recordMeasurements";
     let d = doc(s)?;
@@ -1186,6 +1189,9 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
             rows.push(m);
         }
         _ => {
+            if d.measurement.count_total() == 0 {
+                return Err(EngineError::Other(NO_COUNT_MARKERS.into()));
+            }
             let mut m = base_row(s, &d, source, &label, &now);
             m.insert("count".into(), json!(d.measurement.count_total()));
             rows.push(m);
@@ -1521,6 +1527,8 @@ mod data_points_empty_set_tests;
 
 #[cfg(test)]
 mod data_points_one_list_tests;
+#[cfg(test)]
+mod record_empty_source_tests;
 #[cfg(test)]
 mod record_no_data_points_tests;
 #[cfg(test)]
