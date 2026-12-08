@@ -472,6 +472,9 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Res
             rest = Some(stationary);
         }
         surface = photocraft_engine::distort_cmds::puppet_masked_source(&surface, l);
+        if surface.content_bounds().is_empty() {
+            return Err(tl!("Could not use Puppet Warp: the linked mask leaves no visible pixels to warp").to_string());
+        }
     }
     let bounds = surface.content_bounds();
     if bounds.is_empty() {

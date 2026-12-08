@@ -535,6 +535,9 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             let too_far = || bad(&name, "the pins stretch the content too far: the result would cover more than 2^30 pixels");
             let mask = linked_layer.as_ref().and_then(|l| l.mask.as_ref());
             let mesh_src = linked_layer.as_ref().filter(|_| mask.is_some_and(|m| m.enabled)).map(|l| puppet_masked_source(x, l));
+            if mesh_src.as_ref().is_some_and(|s| s.content_bounds().is_empty()) {
+                return Err(bad(&name, "the linked mask leaves no visible pixels to warp"));
+            }
             let (out, mask) = puppet_warp_with_mesh_source(x, b, &w, it, mask.map(|m| &m.surface), mesh_src.as_ref()).ok_or_else(too_far)?;
             *left.lock().unwrap_or_else(PoisonError::into_inner) = mask;
             Ok(out)

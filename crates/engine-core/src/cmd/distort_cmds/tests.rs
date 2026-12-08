@@ -633,3 +633,14 @@ fn puppet_mesh_excludes_pixels_hidden_by_a_linked_mask() {
     linked.undo();
     assert!(active_surface(&linked).sample_channel(50, 25, 3) > 0.9, "undo restores the hidden source");
 }
+
+#[test]
+fn puppet_refuses_a_fully_hidden_linked_mask_without_a_history_step() {
+    let mut s = masked_session(8, &[(10, 60)]);
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let result = s.execute(PUPPET, json!({"pins": [{"src": [20, 25], "dst": [26, 29]}]}));
+    assert!(result.unwrap_err().to_string().contains("linked mask leaves no visible pixels"));
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert_eq!(s.active().unwrap().doc, before);
+}
