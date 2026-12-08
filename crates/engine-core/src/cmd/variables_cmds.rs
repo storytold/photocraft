@@ -10,7 +10,7 @@ use photocraft_algo::resample::{Resample, resize_surface, translate_surface};
 use photocraft_doc::text::{ParagraphRun, TextRun};
 use photocraft_doc::variables::Value as VarValue;
 use photocraft_doc::{DataSet, DataValue, Document, Layer, LayerContent, LayerId, PixelAlign, PixelMethod, SmartSource, VarKind, VariableDef, Variables};
-use photocraft_geom::Affine;
+use photocraft_geom::{Affine, Rect};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -281,30 +281,31 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
         // place, so it keeps its full resolution; when clipping cuts the image, the clipped pixels.
         Some(LayerContent::Smart(_)) => {
             let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
-            match clipped.filter(|c| placed.as_ref().is_some_and(|p| c.content_bounds() != p.content_bounds())) {
+            // The file is kept only when the whole image lands inside the bounds: rendered from the
+            // file, its edges blur by a pixel even where its resized copy is transparent.
+            let image = Rect::new(dx, dy, dx.saturating_add(sw.ceil() as i32), dy.saturating_add(sh.ceil() as i32));
+            match clipped.filter(|_| !target.contains_rect(&image)) {
                 None => {
                     let source = SmartSource::Embedded { file_name: name, bytes: Arc::new(bytes) };
                     crate::smart_cmds::replace_placed_contents(doc, layer, source, Affine { m: [sx, 0.0, 0.0, sy, f64::from(dx), f64::from(dy)] })?;
                 }
                 Some(cut) => {
+                    // The clipped pixels in a document of their own bounds, placed back where they
+                    // were. Clipping that left nothing visible gives empty contents the size of the
+                    // layer's bounds, as the pixel layer is left empty.
                     let stem = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem).to_string();
-                    let (source, transform) = if cut.content_bounds().is_empty() {
-                        // Clipping left nothing visible: empty contents the size of the bounds, as
-                        // the pixel layer is left empty (converting an empty layer is refused).
-                        let mut empty =
-                            Document::new(format!("{stem}.pcraft"), photocraft_geom::Size::new(target.width(), target.height()), doc.mode, doc.depth);
-                        empty.resolution_dpi = doc.resolution_dpi;
-                        let bytes = crate::smart_cmds::encode_source(&empty)?;
-                        let source = SmartSource::Embedded { file_name: empty.name, bytes: Arc::new(bytes) };
-                        (source, Affine::translate(f64::from(target.x0), f64::from(target.y0)))
-                    } else {
-                        let made = crate::smart_cmds::layers_to_smart(doc, &stem, vec![Layer::new(stem.clone(), LayerContent::Raster(cut))])?;
-                        let LayerContent::Smart(sm) = made.content else {
-                            return Err(EngineError::Other("the replacement image could not be made into smart object contents".into()));
-                        };
-                        (sm.source, sm.transform)
-                    };
-                    crate::smart_cmds::replace_placed_contents(doc, layer, source, transform)?;
+                    let visible = cut.content_bounds();
+                    let bounds = if visible.is_empty() { target } else { visible };
+                    let mut contents = Document::new(format!("{stem}.pcraft"), bounds.size(), doc.mode, doc.depth);
+                    contents.resolution_dpi = doc.resolution_dpi;
+                    contents.icc_profile = doc.icc_profile.clone();
+                    if !visible.is_empty() {
+                        let pixels = translate_surface(&photocraft_algo::resample::crop_surface(&cut, visible), -visible.x0, -visible.y0);
+                        contents.layers.push(Layer::new(stem, LayerContent::Raster(pixels)));
+                    }
+                    let bytes = crate::smart_cmds::encode_source(&contents)?;
+                    let source = SmartSource::Embedded { file_name: contents.name, bytes: Arc::new(bytes) };
+                    crate::smart_cmds::replace_placed_contents(doc, layer, source, Affine::translate(f64::from(bounds.x0), f64::from(bounds.y0)))?;
                 }
             }
         }

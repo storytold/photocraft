@@ -203,3 +203,55 @@ fn clipping_that_leaves_nothing_visible_empties_the_smart_object_as_it_empties_a
         assert_eq!(composite_at(doc, 150, 150), composite_at(doc, 20, 20), "smart={smart}: the background shows");
     }
 }
+
+/// Writes a 100×50 PNG opaque blue only in columns 25..75 into `dir` and returns its path.
+fn middle_band(dir: &std::path::Path) -> String {
+    let mut band = Document::new("band", photocraft_geom::Size::new(100, 50), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let fmt = band.pixel_format();
+    let mut l = photocraft_doc::Layer::raster("band", fmt);
+    l.surface_mut().unwrap().fill_rect(Rect::new(25, 0, 75, 50), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 1.0, 1.0]));
+    band.layers.push(l);
+    let path = dir.join("band.png");
+    std::fs::write(&path, photocraft_io::export(&band, "png", &photocraft_io::ExportOptions::default()).unwrap().bytes).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+#[test]
+fn a_clipped_smart_object_shows_nothing_outside_the_layer_bounds() {
+    // #19209 review: the band filled into the 100×100 layer at (100, 100) is 200×100 at (50, 100).
+    // Its opaque part (100..200) fits the bounds, but the image does not, so it is clipped: the
+    // smart object shows nothing left of x = 100, where the file's own edge would blur in.
+    let dir = scratch("clip-edge");
+    let (red, band) = (png(&dir, "red.png", 100, 100, "#ff0000"), middle_band(&dir));
+    let mut s = crate::session();
+    let layer = placed(&mut s, &red, true);
+    define(&mut s, layer, json!({"method": "fill", "clip": true}));
+    sets(&mut s, &[("one", &band)]);
+    s.execute("image.applyDataSet", json!({"name": "one"})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert!(is_smart(doc, layer));
+    assert!(Rect::new(100, 100, 200, 200).contains_rect(&layer_bounds(doc, layer)), "{:?}", layer_bounds(doc, layer));
+    assert_eq!(composite_at(doc, 99, 150), composite_at(doc, 20, 20));
+    assert_eq!(composite_at(doc, 125, 150), [0, 0, 255, 255]);
+}
+
+#[test]
+fn clipped_contents_do_not_render_the_whole_canvas() {
+    // #19209 review: on a 40000×30000 document (more pixels than one render allows) the clipped
+    // replacement is still made, from its own bounds.
+    let dir = scratch("huge-canvas");
+    let (red, band) = (png(&dir, "red.png", 100, 100, "#ff0000"), middle_band(&dir));
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40000, "height": 30000, "background": "transparent"})).unwrap();
+    let r = s.execute("file.placeEmbedded", json!({"path": red, "smartObject": true, "center": [150, 150]})).unwrap();
+    let layer = LayerId(r["layer"].as_u64().unwrap());
+    define(&mut s, layer, json!({"method": "fill", "clip": true}));
+    sets(&mut s, &[("one", &band)]);
+    s.execute("image.applyDataSet", json!({"name": "one"})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert!(is_smart(doc, layer));
+    assert_eq!(layer_bounds(doc, layer), Rect::new(100, 100, 200, 200));
+    let (name, bytes) = crate::smart_cmds::contents_of(doc, layer).unwrap();
+    let contents = crate::smart_cmds::decode_source(&name, &bytes).unwrap();
+    assert_eq!((contents.size.width, contents.size.height), (100, 100));
+}
