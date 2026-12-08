@@ -1,7 +1,7 @@
 //! #21486: Print's Properties… opens the printer driver's own settings for the job (paper type, quality, borderless),
 //! and the settings chosen there go with the print. A stand-in takes the driver dialog's place.
 
-use std::sync::Arc;
+use std::{num::NonZeroIsize, sync::Arc};
 
 use craft::print::ui::HostedPrint;
 use craft::ui::dialog::DialogId;
@@ -46,7 +46,13 @@ fn turn(app: &mut PhotocraftApp) {
 /// Properties… with `driver` standing in for the driver's dialog. The spooler is held around the call only (the call
 /// takes it again on the same thread), so another print test of this binary holding it cannot skip the stand-in.
 fn properties(app: &mut PhotocraftApp, driver: impl FnOnce(&mut craft_print::Job) -> Result<bool, craft_print::Error>) {
-    photocraft_engine::print_cmds::with_spooler(|| driver_properties(app, driver));
+    let parent = NonZeroIsize::new(42).unwrap();
+    photocraft_engine::print_cmds::with_spooler(|| {
+        driver_properties(app, Some(parent), |job, owner| {
+            assert_eq!(owner, parent, "the driver's dialog is owned by the Print window");
+            driver(job)
+        });
+    });
 }
 
 /// The driver settings the print would hand the driver.
@@ -90,6 +96,18 @@ fn a_driver_dialog_that_fails_keeps_the_earlier_settings() {
         Err(craft_print::Error::Spool("the printer driver's settings dialog could not be shown".into()))
     });
     assert_eq!(printed_settings(&mut app, id), json!(chosen.to_hex()), "a failed dialog changes nothing");
+}
+
+#[test]
+fn properties_without_a_parent_window_keeps_the_earlier_settings() {
+    let (mut app, id) = opened();
+    let chosen = driver_settings(3);
+    properties(&mut app, |job| {
+        job.driver_settings = Some(craft_print::DriverSettings::new("Studio", chosen.clone()));
+        Ok(true)
+    });
+    driver_properties(&mut app, None, |_, _| panic!("must keep the ownerless driver dialog closed"));
+    assert_eq!(printed_settings(&mut app, id), json!(chosen.to_hex()));
 }
 
 #[test]

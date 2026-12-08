@@ -1,3 +1,5 @@
+use std::num::NonZeroIsize;
+
 use craft::behavior::EditEvent;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
@@ -5,6 +7,7 @@ use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, NumberUnit, Param, ParamKind};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
+use craft::ui::runtime::windows::WindowHost;
 use craft_print::ui::{
     Destination, DriverControls, Duplex, HostedPrint, PrintAnswer, PrintFinish, PrintMarks, PrintSection, PrintSheet, Printer, Settings, State,
 };
@@ -171,11 +174,19 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
 }
 
 /// Properties…: the printer driver's own settings for this job (paper type, print quality, borderless), shown by
-/// `run` (the driver's dialog), opened on the settings chosen before. The settings it returns go into
-/// `printerSettings`, which `file.print` hands the driver; Cancel, or OK with nothing changed, keeps the earlier
-/// ones. A failure, or a spooler busy with another print, shows under the preview.
-pub(super) fn driver_properties(app: &mut PhotocraftApp, run: impl FnOnce(&mut craft_print::Job) -> Result<bool, craft_print::Error>) {
+/// `run` (the driver's dialog), owned by the Print window and opened on the settings chosen before.
+/// The settings it returns go into `printerSettings`, which `file.print` hands the driver. Cancel or OK with
+/// nothing changed keeps the earlier settings. A failure or busy spooler shows under the preview.
+pub(super) fn driver_properties(
+    app: &mut PhotocraftApp,
+    parent: Option<NonZeroIsize>,
+    run: impl FnOnce(&mut craft_print::Job, NonZeroIsize) -> Result<bool, craft_print::Error>,
+) {
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    let Some(parent) = parent else {
+        dialog.set_message(Some(Label::from(tl!("Printer Properties needs an open PhotoCraft window."))));
+        return;
+    };
     let settings = &dialog.state().settings;
     let chosen = match &settings.destination {
         Destination::Printer(name) if !name.is_empty() => Some(name.clone()),
@@ -189,7 +200,7 @@ pub(super) fn driver_properties(app: &mut PhotocraftApp, run: impl FnOnce(&mut c
         let printer = chosen.or_else(|| craft_print::rgb::default_printer().ok().flatten());
         let driver_settings = printer.clone().zip(earlier).map(|(name, dev_mode)| craft_print::DriverSettings::new(name, dev_mode));
         let mut job = craft_print::Job { printer, copies, collate, driver_settings, ..craft_print::Job::default() };
-        run(&mut job).map(|changed| changed.then_some(job.driver_settings).flatten())
+        run(&mut job, parent).map(|changed| changed.then_some(job.driver_settings).flatten())
     });
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     match outcome {
@@ -581,7 +592,8 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         refresh_printers(app, ctx);
     }
     if properties {
-        driver_properties(app, |job| craft_print::driver_settings_dialog(job, None));
+        let parent = WindowHost::of(ctx).main_window_handle();
+        driver_properties(app, parent, |job, parent| craft_print::driver_settings_dialog(job, Some(parent.get())));
     }
     let Some((doc, revision)) = app.session.active().map(|d| (d.doc.clone(), d.revision)) else { return };
     let mut moved = false;
