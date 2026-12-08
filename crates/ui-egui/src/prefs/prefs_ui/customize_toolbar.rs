@@ -5,8 +5,8 @@
 //! default button, Enter) commits the two lists with `edit.toolbar`, Cancel (Esc, the title bar's ×) leaves the toolbar
 //! as it was.
 //!
-//! The dialog's state is its `toolbar` and `extras` fields (lists of groups of tool names), so `ui.inspect` reads it and
-//! `ui.dialog.set` changes it. The rail's "…" button keeps the Edit Toolbar drawer.
+//! The dialog's state is its `toolbar` and `extras` fields (lists of groups of tool names) and `restored` (Restore
+//! Defaults was pressed, so Done also turns every Show flag on), so `ui.inspect` reads it and `ui.dialog.set` changes it. The rail's "…" button and the Edit Toolbar row of its flyout open this dialog too.
 //!
 //! Drag and drop (#14618): the lists are the framework's `List`s. A tool row dropped on the line between two rows of a
 //! group joins that group there; dropped on any other line it becomes a one-tool group there; within a list or across
@@ -15,17 +15,26 @@
 //! only tool of a group moves its group. While dragging, a see-through copy of the row or group follows the pointer, a
 //! dragged group's rows draw dimmed and the insertion line marks the drop; nothing changes until the drop, and nothing
 //! is stored until Done. The `move` field makes the same moves over the control channel (`Move::from_json`).
+//!
+//! A tool's letter is edited in place (#14623): its tooltip says so, and a double-click on it opens a one-character
+//! field over it, shown in uppercase. Enter or Tab commits it; Escape (or another loss of focus) ends the edit without
+//! committing. A character that is no letter, or a letter that a command other than a tool holds, is refused with an
+//! alert titled "Customize Toolbar" and the old letter stays; a letter other tools hold is taken silently, and an empty
+//! field takes the tool's letter away. Done stores the changed letters through `edit.keyboardShortcuts`, the writer the
+//! Keyboard Shortcuts dialog uses; Cancel drops them. The `letters` field (tool name to letter, `""` for none) reads and
+//! sets them over the control channel.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use craft::behavior::{DisplayOrder, EditEvent, ItemSource};
+use craft::keymap::{Chord, CommandKind};
 use craft::ui::contract::{
     Bind, CollectionEvent, DragScope, DropAt, DropKind, DropPlace, ListDrag, ReorderRule, RowPreview, SelectMode, Show as _, ShowCollection as _,
     ShowContainer as _,
 };
-use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::dialog::{Alert, ButtonPlace, DialogId, DialogResult, DialogStack, HostedAlert, StackDialog, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow, RowInk};
@@ -45,6 +54,18 @@ use crate::theme::Tokens;
 /// The help text above the lists, in our own words (the clean-room rule: no copied wording).
 pub(super) const HELP: &str = "Arrange the tools and their groups in the Toolbar list. Tools you rarely use can go to the Extra Tools list; they then share one slot at the end of the toolbar.";
 
+/// The tooltip over a tool's letter.
+pub(super) const LETTER_TIP: &str = "Click to change the keyboard shortcut";
+
+/// The title of the alerts the letter editor shows.
+const TITLE: &str = "Customize Toolbar";
+
+/// The width of the field that edits a letter.
+const LETTER_WIDTH: f32 = 22.0;
+/// The width of the slot at a row's end that holds its letter: the letter, the row's padding after it, and room for a
+/// double-click on it.
+const LETTER_SLOT: f32 = 30.0;
+
 /// The footer index of Restore Defaults: the extra buttons count from 2, after Done and Cancel.
 const RESTORE_DEFAULTS: usize = 2;
 /// The footer index of Clear Tools.
@@ -59,17 +80,20 @@ fn label(text: &str) -> Label {
 pub struct ToolLists {
     pub toolbar: Vec<Vec<String>>,
     pub extras: Vec<Vec<String>>,
+    /// Restore Defaults was pressed: Done also turns the toolbar's Show flags back on, as the reference application's
+    /// Restore Defaults does.
+    pub restored: bool,
 }
 
 impl ToolLists {
     fn of(layout: ToolbarLayout) -> Self {
-        ToolLists { toolbar: layout.toolbar, extras: layout.extras }
+        ToolLists { toolbar: layout.toolbar, extras: layout.extras, restored: false }
     }
 
     /// Restore Defaults: the default groups and no Extra Tools (a tool the defaults leave out stays in Extra Tools, as
-    /// the layout itself places it).
+    /// the layout itself places it), and at Done every Show flag on.
     pub(super) fn restore_defaults(&mut self) {
-        *self = ToolLists::of(ToolbarCustomization::default().layout());
+        *self = ToolLists { restored: true, ..ToolLists::of(ToolbarCustomization::default().layout()) };
     }
 
     /// Clear Tools: every Toolbar group moves, in order, to the front of Extra Tools.
@@ -80,8 +104,40 @@ impl ToolLists {
     }
 }
 
-/// What a row shows besides its icon: the tool's translated name and its current letter.
-type Rows = Arc<HashMap<Tool, (String, String)>>;
+/// What Done commits: the two lists, and the letters the dialog changed (`None`: the tool has no letter).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Customized {
+    pub lists: ToolLists,
+    pub letters: Vec<(Tool, Option<String>)>,
+}
+
+/// Each tool's translated name, read from the app when the dialog opened (the host shows it without the app).
+type Rows = Arc<HashMap<Tool, String>>;
+
+/// The open letter editor: its tool, the field's text, and whether the field takes the focus in the next pass.
+struct Editor {
+    tool: Tool,
+    draft: String,
+    focus: bool,
+}
+
+/// What the rows asked for in a pass: the tool whose letter a double-click asked to edit, how the open editor ended
+/// (`Some(true)`: committed with Enter or Tab, `Some(false)`: left without committing), and whether the open editor's
+/// field was shown.
+#[derive(Default)]
+struct RowsOut {
+    open: Option<Tool>,
+    ended: Option<bool>,
+    field_shown: bool,
+}
+
+/// What the rows read and edit: the names, the letters, the open editor and what they asked for.
+struct RowsCx<'a> {
+    rows: &'a Rows,
+    letters: &'a HashMap<Tool, String>,
+    editor: &'a mut Option<Editor>,
+    out: &'a mut RowsOut,
+}
 
 /// The row height the first pass assumes, before the lists have drawn a row to measure.
 const FIRST_ROW_HEIGHT: f32 = 24.0;
@@ -100,8 +156,86 @@ fn shown_rows(ctx: &egui::Context, height: f32) -> u16 {
 /// The open Customize Toolbar dialog.
 pub(crate) struct CustomizeToolbarDialog {
     lists: ToolLists,
-    /// Each tool's name and letter, read from the app when the dialog opened (the host shows it without the app).
     rows: Rows,
+    /// Each tool's letter in the dialog: the current one as of the open, then the edits.
+    letters: HashMap<Tool, String>,
+    /// The letters as of the open, which Done compares with.
+    opened: HashMap<Tool, String>,
+    /// The plain letters that commands other than tools hold, with the command's name.
+    taken: HashMap<char, String>,
+    editor: Option<Editor>,
+    /// A refused letter's message, which the result pump shows as an alert over the dialog.
+    alert: Option<String>,
+}
+
+impl CustomizeToolbarDialog {
+    /// Gives `tool` the letter `text`: an empty text takes its letter away, and a letter other tools hold is taken as it
+    /// is. A character that is no letter A-Z, or a letter a command other than a tool holds, is refused with the
+    /// alert's message, and the old letter stays.
+    pub(super) fn set_letter(&mut self, tool: Tool, text: &str) -> Result<(), String> {
+        let mut chars = text.chars();
+        match (chars.next(), chars.next()) {
+            (None, _) => {
+                self.letters.remove(&tool);
+                Ok(())
+            }
+            (Some(c), None) if c.is_ascii_alphabetic() => {
+                let letter = c.to_ascii_uppercase();
+                if let Some(command) = self.taken.get(&letter) {
+                    return Err(in_use(letter, command));
+                }
+                self.letters.insert(tool, letter.to_string());
+                Ok(())
+            }
+            _ => Err(crate::i18n::fmt(tl!("{char} is an invalid shortcut.  You can only use A-Z for tool shortcuts."), &[("char", text)])),
+        }
+    }
+
+    /// The letters Done stores: the tools whose letter changed since the open.
+    fn changed(&self) -> Vec<(Tool, Option<String>)> {
+        Tool::ALL.into_iter().filter(|tool| self.letters.get(tool) != self.opened.get(tool)).map(|tool| (tool, self.letters.get(&tool).cloned())).collect()
+    }
+
+    /// What the rows asked for: the end of an edit commits it or drops it; a double-click opens the editor on a letter.
+    fn handle(&mut self, out: RowsOut) {
+        if let Some(commit) = out.ended
+            && let Some(Editor { tool, draft, .. }) = self.editor.take()
+            && commit
+            && let Err(message) = self.set_letter(tool, &draft)
+        {
+            self.alert = Some(message);
+        }
+        if let Some(tool) = out.open {
+            let draft = self.letters.get(&tool).cloned().unwrap_or_default();
+            self.editor = Some(Editor { tool, draft, focus: true });
+        }
+    }
+
+    fn customized(&self, lists: ToolLists) -> Customized {
+        Customized { lists, letters: self.changed() }
+    }
+}
+
+/// The alert for a letter that `command`, a command other than a tool, holds.
+fn in_use(letter: char, command: &str) -> String {
+    let letter = letter.to_string();
+    crate::i18n::fmt(tl!("The shortcut '{letter}' is already in use by {command}."), &[("letter", letter.as_str()), ("command", tl!(command))])
+}
+
+/// The plain letters that commands other than tools hold, each with the first such command's name: the letters a tool
+/// cannot take here. Read from the keymap the Keyboard Shortcuts dialog edits.
+fn taken_letters(app: &PhotocraftApp) -> HashMap<char, String> {
+    let keymap = super::shortcuts::draft_keymap(app);
+    ('A'..='Z')
+        .filter_map(|letter| {
+            let chord = Chord::parse(&letter.to_string()).ok()?;
+            let holder = keymap.holders(&chord).into_iter().find_map(|command| {
+                let def = keymap.bindable(&command)?;
+                (!matches!(def.kind, CommandKind::Tool { .. })).then(|| def.label.to_string())
+            })?;
+            Some((letter, holder))
+        })
+        .collect()
 }
 
 /// A list field set over the control channel: a list of groups of tool names; `null` is no groups. Anything else is an
@@ -417,18 +551,70 @@ fn held_id(side: Side) -> egui::Id {
     })
 }
 
-/// A tool row as the lists draw it: the tool's icon, name and letter.
-fn tool_row(tool: Tool, rows: &Rows, ink: RowInk) -> ListRow<'static> {
-    let (text, letter) = rows.get(&tool).cloned().unwrap_or_else(|| (name(tool).to_string(), String::new()));
+/// A tool row as the lists draw it: the tool's icon, name and letter (`None` while the field that edits it shows over
+/// its slot).
+fn tool_row(tool: Tool, rows: &Rows, letter: Option<&str>, ink: RowInk) -> ListRow<'static> {
+    let text = rows.get(&tool).cloned().unwrap_or_else(|| name(tool).to_string());
     let mut row = ListRow::new(label(&text)).icon(IconSpec::svg(crate::icons::tool_icon(tool)));
-    if !letter.is_empty() {
-        row = row.trailing(label(&letter));
+    if let Some(letter) = letter.filter(|letter| !letter.is_empty()) {
+        row = row.trailing(label(letter));
     }
     row.ink(ink)
 }
 
+/// The slot at the end of a row's `rect` that holds its letter.
+fn letter_slot(rect: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(egui::pos2(rect.right() - LETTER_SLOT, rect.top()), rect.max)
+}
+
+/// Over a shown row's letter `slot`: the letter's tooltip and the double-click that opens its editor, or the open
+/// editor. The row draws the letter; this takes the click on it, and a drag that starts there still drags the row.
+fn letter_spot(ui: &mut egui::Ui, row: usize, tool: Tool, slot: egui::Rect, cx: &mut RowsCx<'_>) {
+    let text = cx.rows.get(&tool).map_or_else(|| name(tool).to_string(), String::clone);
+    match cx.editor.as_mut() {
+        Some(editor) if editor.tool == tool => {
+            let mut field = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            cx.out.field_shown = true;
+            letter_field(&mut field, &text, editor, cx.out);
+        }
+        _ => {
+            let letter = cx.letters.get(&tool).map_or("", String::as_str);
+            let shown = ui.interact(slot, ui.scope_id().with(("customize-toolbar-letter", row)), egui::Sense::click());
+            let name = format!("{}: {text}", tl!("Keyboard Shortcut"));
+            shown.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} {letter}")));
+            if shown.on_hover_text(tl!(LETTER_TIP)).double_clicked() {
+                cx.out.open = Some(tool);
+            }
+        }
+    }
+}
+
+/// The open letter editor: one character, shown in uppercase. Enter or Tab commits it; Escape or another loss of focus
+/// ends it without committing.
+fn letter_field(ui: &mut egui::Ui, text: &str, editor: &mut Editor, out: &mut RowsOut) {
+    // Focus stays in the field on Tab, which commits it instead of moving on.
+    let field = egui::TextEdit::singleline(&mut editor.draft).char_limit(1).desired_width(LETTER_WIDTH).align(egui::Align2::CENTER_TOP).lock_focus(true);
+    let shown = ui.add(field);
+    let name = format!("{}: {text}", tl!("Keyboard Shortcut"));
+    shown.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name.clone()));
+    if std::mem::take(&mut editor.focus) {
+        shown.request_focus();
+    }
+    // ASCII only: a character whose Unicode uppercase is a letter (the long s) stays as typed, so the check refuses it.
+    let upper = editor.draft.to_ascii_uppercase();
+    if upper != editor.draft {
+        editor.draft = upper;
+    }
+    if shown.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Tab)) {
+        shown.surrender_focus();
+        out.ended = Some(true);
+    } else if shown.lost_focus() {
+        out.ended = Some(ui.input(|input| input.key_pressed(egui::Key::Enter)));
+    }
+}
+
 /// One list: its title over its rows; the move a drag dropped on it asks for.
-fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, shown_rows: u16) -> Option<Move> {
+fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], cx: &mut RowsCx<'_>, shown_rows: u16) -> Option<Move> {
     let title = tl!(side.title());
     Text::new(label(title)).show(ui);
     let shown = Entries::of(groups);
@@ -461,6 +647,9 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
     };
     // The line the list's own drag is over this pass, with the dragged row, as its drop test saw it.
     let over = std::cell::Cell::new(None);
+    let (rows, letters) = (cx.rows, cx.letters);
+    let editing = cx.editor.as_ref().map(|editor| editor.tool);
+    let letter = |tool: Tool| if editing == Some(tool) { None } else { letters.get(&tool).map(String::as_str) };
     let out = List::<usize>::new(label(title))
         .min_rows(shown_rows)
         .max_rows(shown_rows)
@@ -485,7 +674,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
             _ => false,
         }))
         .show_items(ui, &shown, &mut |key, _| match shown.entries.get(*key) {
-            Some(&Entry::Tool { tool, .. }) => tool_row(tool, rows, ink(*key)),
+            Some(&Entry::Tool { tool, .. }) => tool_row(tool, rows, letter(tool), ink(*key)),
             Some(Entry::Empty) => ListRow::new(Label::Empty),
             Some(Entry::Foot { last: true, .. }) => ListRow::spacer(),
             _ => ListRow::separator(),
@@ -493,6 +682,14 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
     if let Some(row) = out.shown.iter().find(|row| matches!(shown.entries.get(row.key), Some(Entry::Tool { .. }))) {
         let height = row.rect.height();
         ui.ctx().data_mut(|data| data.insert_temp(row_height_id(), height));
+    }
+    // Each letter wholly in view takes its double-click, or shows the field that edits it.
+    for row in &out.shown {
+        if let Some(&Entry::Tool { tool, .. }) = shown.entries.get(row.key)
+            && out.response.rect.contains_rect(row.rect)
+        {
+            letter_spot(ui, row.key, tool, letter_slot(row.rect), cx);
+        }
     }
     if let Some(carried) = carried.as_deref() {
         let tools: Vec<(Tool, egui::Rect)> = shown
@@ -503,7 +700,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
                 _ => None,
             })
             .collect();
-        ghost(ui, &tools, rows, if side == Side::Extras { RowInk::Muted } else { RowInk::Normal });
+        ghost(ui, &tools, rows, letters, if side == Side::Extras { RowInk::Muted } else { RowInk::Normal });
     }
     let moved = out.events.into_iter().find_map(|event| match event {
         CollectionEvent::Reorder(EditEvent::Set { after, .. }) => {
@@ -545,7 +742,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
 
 /// A see-through copy of the dragged rows (`tools`, with where the list shows them) as the list draws them, moved with
 /// the pointer from where the drag started, so it stays under the pointer where it was grabbed.
-fn ghost(ui: &egui::Ui, tools: &[(Tool, egui::Rect)], rows: &Rows, ink: RowInk) {
+fn ghost(ui: &egui::Ui, tools: &[(Tool, egui::Rect)], rows: &Rows, letters: &HashMap<Tool, String>, ink: RowInk) {
     let ctx = ui.ctx();
     let (Some(pointer), Some(origin)) = ctx.input(|input| (input.pointer.latest_pos(), input.pointer.press_origin())) else { return };
     let Some(source) = tools.iter().map(|(_, rect)| *rect).reduce(egui::Rect::union) else { return };
@@ -558,21 +755,22 @@ fn ghost(ui: &egui::Ui, tools: &[(Tool, egui::Rect)], rows: &Rows, ink: RowInk) 
             ui.set_width(source.width());
             ui.multiply_opacity(0.5);
             List::<usize>::new(label(tl!("Dragged tools"))).select(SelectMode::None).show_items(ui, &copy, &mut |key, _| match copy.entries.get(*key) {
-                Some(&Entry::Tool { tool, .. }) => tool_row(tool, rows, ink),
+                Some(&Entry::Tool { tool, .. }) => tool_row(tool, rows, letters.get(&tool).map(String::as_str), ink),
                 _ => ListRow::spacer(),
             });
         });
 }
 
 impl StackDialog for CustomizeToolbarDialog {
-    type Result = ToolLists;
+    type Result = Customized;
 
     fn id(&self) -> DialogId {
         dialog_id("photocraft.customizeToolbar")
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<ToolLists>> {
-        let CustomizeToolbarDialog { lists, rows } = self;
+    fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<Customized>> {
+        let mut out = RowsOut::default();
+        let CustomizeToolbarDialog { lists, rows, letters, editor, .. } = self;
         let extras = [
             FooterButton::new(label(tl!("Restore Defaults")), DialogRole::Other).stays_open(true),
             FooterButton::new(label(tl!("Clear Tools")), DialogRole::Other).stays_open(true),
@@ -595,10 +793,11 @@ impl StackDialog for CustomizeToolbarDialog {
                 // The two lists share the width evenly, so an empty Extra Tools list stands as wide as the Toolbar list
                 // and takes drops; sized from their rows they would shrink to their names, and an empty one to nothing.
                 let mut dropped = None;
+                let mut cx = RowsCx { rows, letters, editor, out: &mut out };
                 Row::new().fill().show(ui, |ui, _| {
                     for (side, groups) in [(Side::Toolbar, &lists.toolbar), (Side::Extras, &lists.extras)] {
                         Stack::new().fill().show(ui, |ui, _| {
-                            if let Some(mv) = list(ui, side, groups, rows, shown_rows) {
+                            if let Some(mv) = list(ui, side, groups, &mut cx, shown_rows) {
                                 dropped = Some(mv);
                             }
                         });
@@ -610,30 +809,43 @@ impl StackDialog for CustomizeToolbarDialog {
                 }
                 true
             });
+        // A field its row no longer shows wholly (scrolled away, moved, cleared) cannot lose focus where the edit sees it:
+        // the edit ends without committing, and the row shows its letter again.
+        if self.editor.is_some() && !out.field_shown && out.ended.is_none() {
+            out.ended = Some(false);
+        }
+        if out.open.is_some() || out.ended.is_some() {
+            ui.ctx().request_repaint();
+        }
+        self.handle(out);
         match shown.picked {
             Some(RESTORE_DEFAULTS) => {
-                lists.restore_defaults();
+                self.lists.restore_defaults();
                 ui.ctx().request_repaint();
             }
             Some(CLEAR_TOOLS) => {
-                lists.clear_tools();
+                self.lists.clear_tools();
                 ui.ctx().request_repaint();
             }
             _ => {}
         }
         match (shown.accepted, shown.closed) {
-            (Some(accepted), _) => Some(DialogResult::Ok(accepted)),
+            (Some(accepted), _) => Some(DialogResult::Ok(self.customized(accepted))),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
     }
 
-    fn confirm(&mut self, _ctx: &egui::Context) -> Option<ToolLists> {
-        Some(self.lists.clone())
+    fn confirm(&mut self, _ctx: &egui::Context) -> Option<Customized> {
+        Some(self.customized(self.lists.clone()))
     }
 
     fn json_fields(&self) -> Option<Value> {
-        Some(json!({"__command": "edit.toolbar", "toolbar": self.lists.toolbar, "extras": self.lists.extras}))
+        let letters: serde_json::Map<String, Value> =
+            Tool::ALL.into_iter().map(|tool| (format!("{tool:?}"), json!(self.letters.get(&tool).map_or("", String::as_str)))).collect();
+        Some(
+            json!({"__command": "edit.toolbar", "toolbar": self.lists.toolbar, "extras": self.lists.extras, "restored": self.lists.restored, "letters": letters}),
+        )
     }
 
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
@@ -641,6 +853,23 @@ impl StackDialog for CustomizeToolbarDialog {
             "move" => self.lists.apply(&Move::from_json(&value)?)?,
             "toolbar" => self.lists.toolbar = parse_groups(field, value)?,
             "extras" => self.lists.extras = parse_groups(field, value)?,
+            "restored" => self.lists.restored = value.as_bool().ok_or("`restored` is true or false")?,
+            // Each tool's letter as the editor commits it; one refused letter changes none of them.
+            "letters" => {
+                let Value::Object(letters) = value else { return Err("`letters` maps tool names to a letter, or \"\" for none".to_string()) };
+                let before = self.letters.clone();
+                for (name, letter) in letters {
+                    let result = match (Tool::from_name(&name), letter.as_str()) {
+                        (None, _) => Err(format!("`letters`: `{name}` is not a tool")),
+                        (Some(_), None) => Err(format!("`letters`: the letter of `{name}` is a string")),
+                        (Some(tool), Some(letter)) => self.set_letter(tool, letter),
+                    };
+                    if let Err(error) = result {
+                        self.letters = before;
+                        return Err(error);
+                    }
+                }
+            }
             _ => return Err(format!("the Customize Toolbar dialog has no field `{field}`")),
         }
         ctx.request_repaint();
@@ -649,27 +878,67 @@ impl StackDialog for CustomizeToolbarDialog {
 }
 
 /// Opens the dialog on the stored layout. It needs no document.
-pub(super) fn open(app: &mut PhotocraftApp) -> DialogId {
+pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
     let lists = ToolLists::of(app.session.prefs().toolbar.layout());
-    let rows = Tool::ALL
+    // The reference lists the bare names ("Rectangular Marquee"), without " Tool".
+    let rows = Tool::ALL.into_iter().map(|tool| (tool, tl!(tool.label()).trim_end_matches(" Tool").to_string())).collect();
+    let letters: HashMap<Tool, String> = Tool::ALL
         .into_iter()
-        .map(|tool| {
-            // The reference lists the bare names ("Rectangular Marquee"), without " Tool".
-            let text = tl!(tool.label()).trim_end_matches(" Tool").to_string();
-            let letter = crate::tool_shortcuts::shortcut(app, tool).unwrap_or_default();
-            (tool, (text, letter))
-        })
+        .filter_map(|tool| crate::tool_shortcuts::shortcut(app, tool).filter(|letter| !letter.is_empty()).map(|letter| (tool, letter)))
         .collect();
-    app.framework.dialogs.open(CustomizeToolbarDialog { lists, rows: Arc::new(rows) })
+    let taken = taken_letters(app);
+    let dialog = CustomizeToolbarDialog { lists, rows: Arc::new(rows), opened: letters.clone(), letters, taken, editor: None, alert: None };
+    app.framework.dialogs.open(dialog)
 }
 
-/// The dialog's result pump (a `TAKERS` row): Done makes the two lists the toolbar's layout. The single-tool `hidden`
-/// list is cleared, so the lists say everything (a tool it held is already in Extra Tools here). No history state.
+/// The dialog's result pump (a `TAKERS` row). A refused letter's alert opens over the dialog. Done makes the two lists
+/// the toolbar's layout, and after Restore Defaults turns every Show flag on; the single-tool `hidden` list is cleared,
+/// so the lists say everything (a tool it held is already in Extra Tools here). The changed letters go through
+/// `edit.keyboardShortcuts`; a letter back at the tool's default drops the override, so the tool keeps its group's Shift cycling. No history state.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    if let Some(dialog) = app.framework.dialogs.get_mut::<CustomizeToolbarDialog>()
+        && let Some(message) = dialog.alert.take()
+    {
+        let parent = dialog.id();
+        app.framework.dialogs.open_child(HostedAlert::new(Alert::new(tl!(TITLE), message)), parent);
+    }
     while let Some(result) = app.framework.dialogs.take::<CustomizeToolbarDialog>() {
-        let DialogResult::Ok(lists) = result else { continue };
-        if let Err(error) = app.run("edit.toolbar", json!({"toolbar": lists.toolbar, "extras": lists.extras, "hidden": []})) {
-            crate::notices::error(app, error);
+        let DialogResult::Ok(Customized { lists, letters }) = result else { continue };
+        let mut params = json!({"toolbar": lists.toolbar, "extras": lists.extras, "hidden": []});
+        if lists.restored {
+            for flag in ["showMore", "showColors", "showQuickMask", "showScreenMode"] {
+                params[flag] = json!(true);
+            }
+        }
+        let mut done = app.run("edit.toolbar", params).map(|_| ());
+        if done.is_ok() && !letters.is_empty() {
+            // A command other than a tool may have taken a letter while the dialog was open (a shortcut set over the
+            // control channel): the letter is refused now, with the same alert as at the edit, and the write takes no
+            // key away from another command (`removeConflicts: false`).
+            let taken = taken_letters(app);
+            let mut refused = None;
+            let mut set = serde_json::Map::new();
+            for (tool, letter) in letters {
+                if let Some((c, command)) = letter.as_deref().and_then(|l| l.chars().next()).and_then(|c| taken.get(&c).map(|command| (c, command))) {
+                    refused.get_or_insert_with(|| in_use(c, command));
+                    continue;
+                }
+                let id = crate::tool_shortcuts::id(tool);
+                // `null` drops only the letter's override, so the tool keeps its alternate keys and, back at its
+                // default, its group's Shift cycling; `reset` would take the alternates too.
+                if letter == crate::tool_shortcuts::default(tool) {
+                    set.insert(id, Value::Null);
+                } else {
+                    set.insert(id, json!(letter.unwrap_or_default()));
+                }
+            }
+            done = app.run("edit.keyboardShortcuts", json!({"set": set, "removeConflicts": false})).map(|_| ());
+            if let Some(message) = refused {
+                crate::dialogs::alerts::show(app, Alert::new(tl!(TITLE), message));
+            }
+        }
+        if let Err(error) = done {
+            crate::notices::error(app, error.to_string());
         }
     }
 }
@@ -681,3 +950,7 @@ mod customize_toolbar_dialog_tests;
 #[cfg(test)]
 #[path = "../../customize_toolbar_drag_drop_tests.rs"]
 mod customize_toolbar_drag_drop_tests;
+
+#[cfg(test)]
+#[path = "../../customize_toolbar_inline_shortcut_tests.rs"]
+mod customize_toolbar_inline_shortcut_tests;

@@ -38,6 +38,8 @@ pub(crate) mod filter_preview;
 pub mod gpu_canvas;
 mod gpu_picture;
 pub mod guide_select;
+#[cfg(test)]
+mod guide_snap_distance_tests;
 pub mod layer_pick_ui;
 pub mod move_ui;
 mod navigator;
@@ -76,6 +78,7 @@ mod transform_controls;
 pub(crate) use transform_controls::PlacedBoxMemo;
 pub(crate) mod viewport_pages;
 mod window_drop;
+pub(crate) mod zoom_all_windows;
 
 pub(crate) use cursor_policy::alt_samples;
 pub(crate) use display::GPU_OUTPUT;
@@ -248,6 +251,9 @@ mod tabs_tests;
 #[cfg(test)]
 #[path = "screen_mode_floating_documents_tests.rs"]
 mod screen_mode_floating_documents_tests;
+#[cfg(test)]
+#[path = "zoom_resize_windows_menu_zoom_tests.rs"]
+mod zoom_resize_windows_menu_zoom_tests;
 
 #[cfg(test)]
 mod canvas_settle_trials;
@@ -260,6 +266,9 @@ mod document_window_title_tests;
 
 #[cfg(test)]
 mod arrange_window_origin_tests;
+
+#[cfg(test)]
+mod arrange_active_document_tests;
 
 #[cfg(test)]
 mod tests;
@@ -288,6 +297,9 @@ mod live_frame_tests;
 #[cfg(test)]
 #[path = "canvas/art_history_shift_click_tests.rs"]
 mod art_history_shift_click_tests;
+
+#[cfg(test)]
+mod brush_leash_pref_tests;
 
 #[cfg(test)]
 mod rotation_preview_isolation_tests {
