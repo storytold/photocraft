@@ -67,10 +67,10 @@ pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_them
 #[cfg(test)]
 pub(crate) use customize_toolbar::CustomizeToolbarDialog;
 pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_customize_toolbar};
-#[cfg(test)]
-pub(crate) use dialogs::{preference_pages, set_draft};
 pub use dialogs::{apply_window, invoke, open_preferences, window_open};
 pub(crate) use dialogs::{feed, overlay_preview, overlay_preview_key, take as take_window};
+#[cfg(test)]
+pub(crate) use dialogs::{preference_pages, set_draft};
 pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
 pub(crate) use save::save_preferences;
 pub use save::{autosave_now, tick};
