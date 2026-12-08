@@ -123,11 +123,6 @@ impl Drop for DetailPreview {
 
 /// `rect` without the parts `tiles` cover: the bounding box of what is left, empty when they cover it.
 fn uncovered(rect: PixelRect, tiles: &[Tile]) -> PixelRect {
-    uncovered_by(rect, &tiles.iter().collect::<Vec<_>>())
-}
-
-/// [`uncovered`] over borrowed parts.
-fn uncovered_by(rect: PixelRect, tiles: &[&Tile]) -> PixelRect {
     let mut left = vec![rect];
     for t in tiles.iter().map(|t| t.rect) {
         left = left
@@ -245,8 +240,9 @@ impl DetailPreview {
         if !self.active || self.ready || self.pending.is_some() {
             return;
         }
-        if let Some(Wanted { order, params, inputs, ctx }) = self.wanted.take() {
-            let rect = self.develop_rect(&params, missing);
+        // Planned while `wanted` is in place: the parts shown are the wanted develop's.
+        let rect = self.wanted.as_ref().map(|w| self.develop_rect(&w.params, missing));
+        if let (Some(rect), Some(Wanted { order, params, inputs, ctx })) = (rect, self.wanted.take()) {
             self.request(&ctx, order, &params, &inputs, rect);
             self.wanted = Some(Wanted { order, params, inputs, ctx });
         }
@@ -256,21 +252,10 @@ impl DetailPreview {
     /// or the whole area when a stage reads the whole frame.
     fn develop_rect(&self, params: &CameraRaw, missing: PixelRect) -> PixelRect {
         let rest = if self.raw_curve.is_some() { without_raw_tone(params) } else { params.clone() };
-        // With every slot taken, the new part covers the whole view, so the parts it makes redundant can go.
+        // With every slot taken, the new part covers the whole view, so dropping the oldest part when it lands
+        // (`poll`) loses nothing the view needs.
         let missing = if self.shown_tiles().len() >= MAX_TILES { self.visible } else { missing };
         if frame_bound(&rest) { self.area } else { missing.inflate(MARGIN).intersect(&self.area) }
-    }
-
-    /// Drops parts beyond [`MAX_TILES`]: the oldest whose loss leaves no more of the view unrefined than before.
-    fn evict(&mut self) {
-        while self.tiles.len() > MAX_TILES {
-            let missing = uncovered(self.visible, &self.tiles);
-            let spare = (0..self.tiles.len()).find(|&i| {
-                let rest: Vec<&Tile> = self.tiles.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, t)| t).collect();
-                uncovered_by(self.visible, &rest) == missing
-            });
-            self.tiles.remove(spare.unwrap_or(0));
-        }
     }
 
     /// Takes a finished develop off the worker: kept when it is the wanted one, dropped when the
@@ -292,7 +277,9 @@ impl DetailPreview {
                     self.tiles_order = order;
                 }
                 self.tiles.push(tile);
-                self.evict();
+                if self.tiles.len() > MAX_TILES {
+                    self.tiles.remove(0);
+                }
                 self.landed += 1;
                 self.mask = None;
                 self.error = None;
@@ -954,32 +941,30 @@ mod tests {
         assert!(preview.pending(), "{:?}", preview.error);
     }
 
-    /// Panning through more parts than are kept never drops one the view still needs: a wide view refines and
-    /// becomes ready.
+    /// With every slot holding a part the view needs, the next develop covers the whole view, so dropping the oldest
+    /// part when it lands loses nothing and the view becomes refined (a part per gap would evict another needed part
+    /// each time).
     #[test]
-    fn eviction_keeps_the_parts_the_view_needs() {
+    fn a_full_cache_refines_the_whole_view_in_one_part() {
         let area = PixelRect::new(0, 0, 4000, 400);
         let source = Surface::with_default(PixelFormat::RGBA8, &[0.3, 0.3, 0.3, 1.0]);
-        let mut preview = DetailPreview::new(source, area, Coverage::None);
+        let mut preview = DetailPreview::new(source.clone(), area, Coverage::None);
+        preview.show_whole(1, source.clone());
+        // Eight narrow parts the view needs, and a gap left of them.
+        preview.tiles = (0..MAX_TILES as i32).map(|i| Tile { rect: PixelRect::new(500 + 250 * i, 0, 750 + 250 * i, 400), surface: source.clone() }).collect();
+        let visible = PixelRect::new(0, 0, 2500, 400);
         let ctx = Context::default();
-        let settle = |preview: &mut DetailPreview, visible: PixelRect| {
-            preview.want(&ctx, 1, &exposure_only(0.5), &inputs(), visible);
-            for _ in 0..3000 {
-                preview.refresh();
-                if preview.ready {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(2));
+        preview.want(&ctx, 1, &CameraRaw::default(), &inputs(), visible);
+        let developing = preview.developing().expect("the gap is refined");
+        assert!(developing.contains_rect(&visible), "one part covers the whole view: {developing:?}");
+        for _ in 0..3000 {
+            preview.refresh();
+            if preview.ready {
+                break;
             }
-            panic!("{visible:?} never refined: {} parts, pending {}, error {:?}", preview.tiles.len(), preview.pending(), preview.error);
-        };
-        settle(&mut preview, PixelRect::new(0, 0, 1000, 400));
-        for step in 1..=10 {
-            settle(&mut preview, PixelRect::new(250 * step, 0, 1000 + 250 * step, 400));
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        assert!(preview.tiles.len() <= MAX_TILES);
-        settle(&mut preview, PixelRect::new(0, 0, 3000, 400));
-        assert!(preview.tiles.len() <= MAX_TILES);
+        assert!(preview.ready && preview.tiles.len() <= MAX_TILES, "{} parts, error {:?}", preview.tiles.len(), preview.error);
     }
 
     /// A reduced read whose texel block spans two parts is not served from the parts (the overlay can't write it):
