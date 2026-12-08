@@ -31,7 +31,9 @@ const SPACE_GRAY: u16 = 8;
 /// bare paper; every PSD and TIFF Photoshop 27.11 saves stores it so). The conversion is its own
 /// inverse, so it serves both open and save. Every reader and writer of Photoshop-polarity spot
 /// planes goes through here: a change to the in-memory convention changes only this function.
-/// Alpha channels are stored straight (the maximum = selected) and never come here.
+/// Alpha channels never come here: their planes are read and written unchanged. A saved one holds
+/// the gray it shows, so the maximum is selected under Masked Areas and 0 under Selected Areas
+/// ([`AlphaChannel::selection_strength`]).
 pub(crate) fn photoshop_spot_plane(plane: &mut [u8], sample: SampleType) {
     crate::pixels::invert_plane(plane, sample);
 }
