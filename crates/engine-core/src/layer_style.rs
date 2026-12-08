@@ -807,7 +807,11 @@ fn overlay_shadow(s: &mut Shadow, p: &Value, inner: bool) {
 
 fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     overlay_common(&mut g.common, p);
-    if let Some(c) = color_of(p, "color") {
+    // The glow is a gradient (`stops`, `opacityStops`, #14946, #14921) or one colour, as Stroke is:
+    // stops win over a colour given with them, and a colour alone puts the colour back.
+    if p.get("stops").is_some() {
+        g.paint = FxPaint::Gradient(gradient(p));
+    } else if let Some(c) = color_of(p, "color") {
         g.paint = FxPaint::Color(c);
     }
     if let Some(t) = p.get("technique").and_then(Value::as_str) {
@@ -1284,12 +1288,12 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "outerGlow",
             "Outer Glow…",
-            r##"{"color":"#rrggbb","opacity":0..100=75,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"color":"#rrggbb","stops":[[position 0..1,"#rrggbb"],…]? (a gradient glow instead of the colour; at least 2 stops),"opacityStops":[[position 0..1,opacity 0..100],…]? (its transparency; none = opaque),"opacity":0..100=75,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "innerGlow",
             "Inner Glow…",
-            r##"{"color":"#rrggbb","opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"color":"#rrggbb","stops":[[position 0..1,"#rrggbb"],…]? (a gradient glow instead of the colour; at least 2 stops),"opacityStops":[[position 0..1,opacity 0..100],…]? (its transparency; none = opaque),"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "stroke",
@@ -1406,6 +1410,9 @@ mod satin_ranges_tests;
 
 #[cfg(test)]
 mod outer_glow_defaults_tests;
+
+#[cfg(test)]
+mod glow_gradient_tests;
 
 #[cfg(test)]
 mod inner_glow_defaults_tests;
