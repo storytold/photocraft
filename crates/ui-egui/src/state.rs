@@ -295,6 +295,10 @@ pub struct UiState {
     pub clone_source: Option<[f64; 2]>,
     #[serde(default)]
     pub clone_offset: Option<[f64; 2]>,
+    /// The desktop took an ⌥-click since the last one that reached the canvas (`alt_grab`): the
+    /// Clone Stamp's no-source alert then says how to get ⌥-click back.
+    #[serde(skip)]
+    pub alt_click_grabbed: bool,
     /// Pattern Stamp aligned origin in document pixels, kept across strokes.
     #[serde(default)]
     pub pattern_stamp_phase: Option<[f32; 2]>,
@@ -601,6 +605,7 @@ impl Default for UiState {
             tool_brushes: Vec::new(),
             clone_source: None,
             clone_offset: None,
+            alt_click_grabbed: false,
             pattern_stamp_phase: None,
             extras: Extras::default(),
             document_snap: Default::default(),

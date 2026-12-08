@@ -56,6 +56,7 @@ pub(crate) fn watch(app: &mut PhotocraftApp, ctx: &Context, id: Id, rect: Rect, 
         if focused && active {
             app.ui.status = message().into();
             app.ui.status_error = true;
+            app.ui.alt_click_grabbed = true;
         }
     }
     // Only the physical key: a latched Window › Modifier Keys ⌥ isn't held on the keyboard.

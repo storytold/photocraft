@@ -357,7 +357,11 @@ struct SourceTool<'a> {
 impl CanvasTool for SourceTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let at = doc_point(pointer, cx);
-        self.scope.with_app(|app| retouch_ui::set_source(app, at[0], at[1]));
+        self.scope.with_app(|app| {
+            // This ⌥-click reached the canvas: the desktop isn't taking it now.
+            app.ui.alt_click_grabbed = false;
+            retouch_ui::set_source(app, at[0], at[1]);
+        });
         ToolAction::Done
     }
 

@@ -327,6 +327,27 @@ fn an_alt_click_the_window_manager_took_says_so() {
     }
 }
 
+/// #21421: the Clone Stamp's no-source alert covers the status bar's line, so after the desktop
+/// took the ⌥-click the alert itself says how to get ⌥-click back; without a grab it doesn't.
+#[test]
+fn the_no_source_alert_after_a_grabbed_alt_click_names_the_remedy() {
+    let alerts = |h: &Harness<'static, Box<PhotocraftApp>>| -> Vec<String> {
+        let dialogs = h.state().framework.dialogs.open_dialogs();
+        dialogs.iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string)).collect()
+    };
+    for grabbed in [true, false] {
+        let mut h = harness(two_colours());
+        h.state_mut().ui.tool = Tool::CloneStamp;
+        if grabbed {
+            grabbed_alt_click(&mut h, 50.0, 50.0, true);
+        }
+        click(&mut h, 60.0, 50.0, Modifiers::NONE);
+        let shown = alerts(&h);
+        assert_eq!(shown.len(), 1, "grabbed={grabbed}: one alert: {shown:?}");
+        assert_eq!(shown[0].contains(crate::alt_grab::message()), grabbed, "grabbed={grabbed}: {shown:?}");
+    }
+}
+
 #[test]
 fn leaving_the_window_without_a_grab_says_nothing() {
     // Alt+Tab to another window: the pointer comes back to an unfocused window.
