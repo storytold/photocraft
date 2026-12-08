@@ -148,6 +148,19 @@ fn uncovered(rect: PixelRect, tiles: &[Tile]) -> PixelRect {
     left.iter().fold(PixelRect::EMPTY, |acc, r| acc.union(r))
 }
 
+/// The texels `0..n` from `origin`, one per `factor` pixels, whose blocks, clipped to `lo..hi` of the
+/// area, lie in `from..to` of a part: the first and the end of the run.
+fn texel_run(origin: i32, factor: u32, (from, to): (i32, i32), (lo, hi): (i32, i32), n: usize) -> Option<(usize, usize)> {
+    let f = i64::from(factor.max(1));
+    let covered = |t: usize| {
+        let a = (i64::from(origin) + t as i64 * f).max(i64::from(lo));
+        let b = (i64::from(origin) + (t as i64 + 1) * f).min(i64::from(hi));
+        b > a && a >= i64::from(from) && b <= i64::from(to)
+    };
+    let first = (0..n).find(|t| covered(*t))?;
+    Some((first, first + (first..n).take_while(|t| covered(*t)).count()))
+}
+
 /// The part of a develop of `rect` whose pixels equal the whole develop's: `rect` less [`MARGIN`] on
 /// each side that lies inside the area (at the area's edge the develop meets the same edge).
 fn kept(rect: PixelRect, area: PixelRect) -> PixelRect {
@@ -232,8 +245,9 @@ impl DetailPreview {
         if !self.active || self.ready || self.pending.is_some() {
             return;
         }
-        if let Some(Wanted { order, params, inputs, ctx }) = self.wanted.take() {
-            let rect = self.develop_rect(&params, missing);
+        // Planned while `wanted` is in place: the parts shown are the wanted develop's.
+        let rect = self.wanted.as_ref().map(|w| self.develop_rect(&w.params, missing));
+        if let (Some(rect), Some(Wanted { order, params, inputs, ctx })) = (rect, self.wanted.take()) {
             self.request(&ctx, order, &params, &inputs, rect);
             self.wanted = Some(Wanted { order, params, inputs, ctx });
         }
@@ -243,6 +257,9 @@ impl DetailPreview {
     /// or the whole area when a stage reads the whole frame.
     fn develop_rect(&self, params: &CameraRaw, missing: PixelRect) -> PixelRect {
         let rest = if self.raw_curve.is_some() { without_raw_tone(params) } else { params.clone() };
+        // With every slot taken, the new part covers the whole view, so dropping the oldest part when it lands
+        // (`poll`) loses nothing the view needs.
+        let missing = if self.shown_tiles().len() >= MAX_TILES { self.visible } else { missing };
         if frame_bound(&rest) { self.area } else { missing.inflate(MARGIN).intersect(&self.area) }
     }
 
@@ -292,10 +309,13 @@ impl DetailPreview {
         self.mask = None;
         self.error = None;
         // The engine's full-image pipeline needs multiple temporary float buffers. Never start
-        // an unbounded allocation just because a huge sparse document was zoomed into.
-        if u64::from(rect.width()) * u64::from(rect.height()) > MAX_DEVELOP_PIXELS {
+        // an unbounded allocation just because a huge sparse document was zoomed into. The open-time
+        // re-tone reads the whole area whatever part is developed. A refusal is this part's: a
+        // smaller part of the same settings may still start.
+        let pixels = |r: PixelRect| u64::from(r.width()) * u64::from(r.height());
+        let retones = self.raw_curve.is_some() && !raw_tone(params).is_neutral();
+        if pixels(rect) > MAX_DEVELOP_PIXELS || (retones && pixels(self.area) > MAX_DEVELOP_PIXELS) {
             self.error = Some("Full-resolution RAW Develop preview is limited to 64 megapixels; the proxy remains available".into());
-            self.failed_revision = Some(revision);
             return;
         }
         let source = self.source.clone();
@@ -404,9 +424,7 @@ impl DetailPreview {
         if tiles.is_empty() {
             return false;
         }
-        let f = factor.max(1) as i32;
-        let blocks = PixelRect::new(region.x0, region.y0, region.x0 + out.size[0] as i32 * f, region.y0 + out.size[1] as i32 * f);
-        if !uncovered(blocks.intersect(&self.area), tiles).is_empty() {
+        if !self.covers(region, factor, out.size) {
             return false;
         }
         out.pixels.fill(Color32::TRANSPARENT);
@@ -414,23 +432,45 @@ impl DetailPreview {
         true
     }
 
+    /// Whether every texel of an `size` read of `region` whose block meets the area lies, block and all,
+    /// in one refined part: the texels [`Self::overlay`] writes.
+    fn covers(&self, region: PixelRect, factor: u32, size: [usize; 2]) -> bool {
+        let (a, f) = (self.area, factor.max(1));
+        let runs: Vec<_> = self
+            .shown_tiles()
+            .iter()
+            .filter_map(|t| {
+                Some((
+                    texel_run(region.x0, f, (t.rect.x0, t.rect.x1), (a.x0, a.x1), size[0])?,
+                    texel_run(region.y0, f, (t.rect.y0, t.rect.y1), (a.y0, a.y1), size[1])?,
+                ))
+            })
+            .collect();
+        let (Some((nx0, nx1)), Some((ny0, ny1))) =
+            (texel_run(region.x0, f, (a.x0, a.x1), (a.x0, a.x1), size[0]), texel_run(region.y0, f, (a.y0, a.y1), (a.y0, a.y1), size[1]))
+        else {
+            return true;
+        };
+        (ny0..ny1).all(|ty| {
+            let mut row: Vec<(usize, usize)> = runs.iter().filter(|(_, (y0, y1))| (*y0..*y1).contains(&ty)).map(|(x, _)| *x).collect();
+            row.sort_unstable();
+            let mut reach = nx0;
+            for (x0, x1) in row {
+                if x0 > reach {
+                    break;
+                }
+                reach = reach.max(x1);
+            }
+            reach >= nx1
+        })
+    }
+
     /// Writes the texels of `out` (as in [`Self::read`]) whose blocks the refined parts of the wanted
     /// develop cover, and leaves the others as they are: the proxy shows there until its part lands.
     pub(crate) fn overlay(&self, region: PixelRect, factor: u32, display: &photocraft_engine::display_color::CanvasDisplay, out: &mut ColorImage) {
-        let f = i64::from(factor.max(1));
         let [out_w, out_h] = out.size;
         let area = self.area;
-        // The texels `0..n` from `origin` whose blocks, clipped to `lo..hi` of the area, lie in
-        // `from..to` of a part: the first and the end of the run.
-        let span = |origin: i32, (from, to): (i32, i32), (lo, hi): (i32, i32), n: usize| {
-            let covered = |t: usize| {
-                let a = (i64::from(origin) + t as i64 * f).max(i64::from(lo));
-                let b = (i64::from(origin) + (t as i64 + 1) * f).min(i64::from(hi));
-                b > a && a >= i64::from(from) && b <= i64::from(to)
-            };
-            let first = (0..n).find(|t| covered(*t))?;
-            Some((first, first + (first..n).take_while(|t| covered(*t)).count()))
-        };
+        let span = |origin: i32, part: (i32, i32), clip: (i32, i32), n: usize| texel_run(origin, factor, part, clip, n);
         let raster = RasterRect::new(region.x0, region.y0, region.x1, region.y1);
         for tile in self.shown_tiles() {
             let t = tile.rect;
@@ -912,7 +952,71 @@ mod tests {
         preview.request(&Context::default(), 1, &exposure_only(1.0), &inputs(), PixelRect::new(0, 0, 8001, 8000));
         assert!(!preview.pending());
         assert!(preview.error.as_deref().unwrap().contains("64 megapixels"));
-        assert_eq!(preview.failed_revision, Some(1));
+        // The refusal is the oversized part's: a part of the same settings within the limit starts.
+        preview.request(&Context::default(), 1, &exposure_only(1.0), &inputs(), PixelRect::new(0, 0, 1000, 800));
+        assert!(preview.pending() && preview.error.is_none(), "{:?}", preview.error);
+    }
+
+    /// The open-time re-tone reads the whole area, so an oversized area keeps the proxy for raw-stage sliders even
+    /// when the part on screen is small; without them the small part starts.
+    #[test]
+    fn an_oversized_whole_area_retone_keeps_the_proxy() {
+        let mut preview = DetailPreview::new(Surface::new(PixelFormat::RGBA8), PixelRect::new(0, 0, 8001, 8000), Coverage::None);
+        preview.raw_curve = Some(Arc::new(vec![[0.0, 0.0], [1.0, 1.0]]));
+        let part = PixelRect::new(0, 0, 500, 400);
+        let mut shadows = CameraRaw::default();
+        shadows.shadows = 40.0;
+        preview.request(&Context::default(), 1, &shadows, &inputs(), part);
+        assert!(!preview.pending() && preview.error.as_deref().is_some_and(|e| e.contains("64 megapixels")));
+        preview.request(&Context::default(), 1, &exposure_only(0.5), &inputs(), part);
+        assert!(preview.pending(), "{:?}", preview.error);
+    }
+
+    /// With every slot holding a part the view needs, the next develop covers the whole view, so dropping the oldest
+    /// part when it lands loses nothing and the view becomes refined (a part per gap would evict another needed part
+    /// each time).
+    #[test]
+    fn a_full_cache_refines_the_whole_view_in_one_part() {
+        let area = PixelRect::new(0, 0, 4000, 400);
+        let source = Surface::with_default(PixelFormat::RGBA8, &[0.3, 0.3, 0.3, 1.0]);
+        let mut preview = DetailPreview::new(source.clone(), area, Coverage::None);
+        preview.show_whole(1, source.clone());
+        // Eight narrow parts the view needs, and a gap left of them.
+        preview.tiles = (0..MAX_TILES as i32).map(|i| Tile { rect: PixelRect::new(500 + 250 * i, 0, 750 + 250 * i, 400), surface: source.clone() }).collect();
+        let visible = PixelRect::new(0, 0, 2500, 400);
+        let ctx = Context::default();
+        preview.want(&ctx, 1, &CameraRaw::default(), &inputs(), visible);
+        let developing = preview.developing().expect("the gap is refined");
+        assert!(developing.contains_rect(&visible), "one part covers the whole view: {developing:?}");
+        for _ in 0..3000 {
+            preview.refresh();
+            if preview.ready {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(preview.ready && preview.tiles.len() <= MAX_TILES, "{} parts, error {:?}", preview.tiles.len(), preview.error);
+    }
+
+    /// A reduced read whose texel block spans two parts is not served from the parts (the overlay can't write it):
+    /// the caller reads the proxy instead of a transparent seam.
+    #[test]
+    fn a_block_across_two_parts_is_not_read_from_them() {
+        let area = PixelRect::new(0, 0, 2002, 4);
+        let source = Surface::with_default(PixelFormat::RGBA8, &[0.5, 0.5, 0.5, 1.0]);
+        let mut preview = DetailPreview::new(source.clone(), area, Coverage::None);
+        preview.show_whole(1, source.clone());
+        preview.tiles =
+            vec![Tile { rect: PixelRect::new(0, 0, 1001, 4), surface: source.clone() }, Tile { rect: PixelRect::new(1001, 0, 2002, 4), surface: source }];
+        let mut doc =
+            photocraft_doc::Document::new("test", photocraft_geom::Size::new(2002, 4), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+        doc.icc_profile = Some(craft::cms::Builtin::Srgb.profile().to_bytes());
+        let display = photocraft_engine::color_cmds::ColorState::default().canvas_display(&doc).unwrap();
+        let mut out = ColorImage::new([2, 2], vec![Color32::RED; 4]);
+        assert!(!preview.read(PixelRect::new(1000, 0, 1004, 4), 2, &display, &mut out), "the block 1000..1002 spans both parts");
+        let mut out = ColorImage::new([2, 2], vec![Color32::RED; 4]);
+        assert!(preview.read(PixelRect::new(1002, 0, 1006, 4), 2, &display, &mut out), "blocks inside one part are read");
+        assert!(out.pixels.iter().all(|p| p.a() == 255));
     }
 
     #[test]

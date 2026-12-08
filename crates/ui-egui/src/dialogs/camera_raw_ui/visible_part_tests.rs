@@ -187,3 +187,20 @@ fn a_refined_part_shows_what_the_whole_develop_shows() {
         }
     }
 }
+
+/// A job whose settings were replaced before it ran develops nothing and does not take the claim from the newer job.
+#[test]
+fn a_job_for_replaced_settings_develops_nothing() {
+    let app = large_app();
+    let source = source(&app);
+    let whole = RasterRect::new(0, 0, 2400, 1200);
+    let stale = source.preview(&request(1, &settings(|s| s.exposure = 0.3), whole, 0.2));
+    let newer = source.preview(&request(1, &settings(|s| s.exposure = -0.3), whole, 0.2));
+    let before = source.proxy_develops.load(Ordering::Relaxed);
+    assert!(stale(&Cancel::new()).is_err(), "the replaced settings are not developed");
+    assert_eq!(source.proxy_develops.load(Ordering::Relaxed), before);
+    assert!(source.developed().is_none() || source.developed().is_some_and(|d| d.settings.exposure != 0.3), "nothing of the old settings is shown");
+    newer(&Cancel::new()).unwrap();
+    assert_eq!(source.proxy_develops.load(Ordering::Relaxed), before + 1);
+    assert_eq!(source.developed().map(|d| d.settings.exposure), Some(-0.3));
+}

@@ -412,10 +412,17 @@ impl PcRawSource {
             // runs at a time: newer settings wait for the running one, and a waiting job whose settings were replaced
             // meanwhile gives up, so a slider drag leaves at most one develop waiting, with the newest settings.
             loop {
+                // The shown frame is read while holding the claim: a job that publishes does so before it lets the
+                // claim go, so a frame of these settings is seen here or the claim is still theirs.
+                let mut now = developing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(shown) = developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().filter(|d| d.generation == generation) {
                     return Ok(done(shown));
                 }
-                let mut now = developing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                // Newer settings were asked for since: this frame would not be shown, so it neither takes the claim
+                // from their job nor develops. A pan cancels without changing the settings, so it still runs.
+                if generations.load(Ordering::Relaxed) != generation {
+                    return Err("RAW Develop preview cancelled".to_string());
+                }
                 // The web runs one job at a time: nothing to wait for there.
                 if (now.frame != Some(generation) && !now.develop) || cfg!(target_arch = "wasm32") {
                     *now = InFlight { frame: Some(generation), develop: true };
