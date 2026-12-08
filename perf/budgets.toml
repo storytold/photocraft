@@ -751,7 +751,7 @@ budget_ms = 30
 enforce = false  # new; as P61
 
 [[scenario]]
-id = "P83"
+id = "P119"
 title = "Change the top adjustment layer's settings among 150 full-canvas layers, 6 MP, GPU budget forced to 512 MB (CPU fallback)"
 issue = 6533
 bench = "perf_scenarios"

@@ -198,6 +198,18 @@ fn a_render_of_an_older_document_cannot_fill_the_cache_for_a_newer_one() {
 }
 
 #[test]
+fn a_render_prepared_before_its_document_was_forgotten_keeps_nothing() {
+    // A redraw still running when its document closes: its tiles would outlive the document.
+    let d = stack(SampleType::U8);
+    let t = Rect::new(0, 0, 256, 256);
+    let cache = PrefixCache::default();
+    let Some(p) = cache.prepare(&d) else { panic!("a checkpoint") };
+    cache.forget(d.id);
+    cache.store(t, p, &render(&d, t));
+    assert_eq!(cache.bytes(), 0);
+}
+
+#[test]
 fn the_budget_bounds_the_cache() {
     let d = stack(SampleType::F32);
     let bounds = d.bounds();

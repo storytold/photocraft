@@ -43,7 +43,7 @@ struct Inner {
     tiles: HashMap<Rect, Entry>,
     bytes: u64,
     budget: u64,
-    /// Bumped whenever the layers change: entries carry the generation of the render that stored
+    /// Bumped whenever the layers change or the cache is cleared: entries carry the generation of the render that stored
     /// them, so a render still running on an older document (a background redraw an edit
     /// restarted) can't hand its tiles to a newer one.
     generation: u64,
@@ -173,7 +173,6 @@ impl PrefixCache {
             inner.generation = next;
         } else {
             inner.clear();
-            inner.generation = inner.generation.wrapping_add(1);
         }
         let kept = inner.checkpoint.filter(|&k| same && changed.is_none() && boundary(&layers, k));
         // Just below the edit; on a first render, below the top layer (and its clipping group),
@@ -226,11 +225,14 @@ impl PrefixCache {
 }
 
 impl Inner {
+    /// Drops everything and starts a new generation, so a render prepared before can't store
+    /// its tiles afterwards (they would outlive the document `forget` or `retain` dropped).
     fn clear(&mut self) {
         self.context = None;
         self.layers.clear();
         self.checkpoint = None;
         self.tiles.clear();
         self.bytes = 0;
+        self.generation = self.generation.wrapping_add(1);
     }
 }
