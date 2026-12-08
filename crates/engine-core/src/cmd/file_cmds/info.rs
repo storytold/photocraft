@@ -624,6 +624,18 @@ fn decode_char_refs(s: &str) -> Option<String> {
     Some(out)
 }
 
+/// The packet [`write_file_info`] starts from when the document has none it can edit.
+const EMPTY_PACKET: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>";
+
+/// File Info's Raw Data preview: the packet OK would leave on the document for the dialog's
+/// `info` ([`write_file_info`]). When OK would only write the empty starting packet, the stored
+/// packet is shown as it is instead: nothing for a document without one, and a packet without an
+/// RDF element (malformed) unchanged.
+pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
+    let written = write_file_info(xmp, info);
+    if written == EMPTY_PACKET { xmp.unwrap_or_default().to_string() } else { written }
+}
+
 /// Rewrites only changed File Info fields of an XMP packet (creating one when there is none),
 /// keeping the other properties verbatim. Edited properties move into their own
 /// `rdf:Description` (several descriptions per packet are valid XMP). A packet whose RDF element
@@ -633,9 +645,7 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     let cur = read_file_info(xmp);
     // The dialog submits all fields, including unchanged language alternatives.
     let changed = |key: &str| info.get(key).is_some_and(|v| cur.get(key) != Some(v));
-    let mut x = xmp.filter(|s| rdf_end_tag(s).is_some()).map(str::to_string).unwrap_or_else(|| {
-        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>".to_string()
-    });
+    let mut x = xmp.filter(|s| rdf_end_tag(s).is_some()).map_or_else(|| EMPTY_PACKET.to_string(), str::to_string);
     for (key, prop, _) in INFO_FIELDS.into_iter().chain([("copyrightStatus", "xmpRights:Marked", ""), ("copyrightUrl", "xmpRights:WebStatement", "")]) {
         if !changed(key) {
             continue;

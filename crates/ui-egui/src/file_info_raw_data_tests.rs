@@ -1,0 +1,287 @@
+//! File Info's Raw Data page (#13841): the packet OK would write, read-only, through the real menu, dialog host,
+//! widgets and control channel.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use egui::accesskit::Role;
+use egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+use crate::app::framework::BuildApp as _;
+use crate::file_info_ui::raw_data_text;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+const BASIC_KEYS: [&str; 8] = ["title", "author", "authorTitle", "description", "keywords", "copyrightStatus", "copyright", "copyrightUrl"];
+
+/// A one-line packet with its `<?xpacket?>` wrapper, as producers often store it.
+const PACKET: &str = concat!(
+    "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>",
+    r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+    r#"<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/">"#,
+    r#"<dc:format>image/vnd.adobe.photoshop</dc:format><xmp:Rating>3</xmp:Rating><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Old title</rdf:li></rdf:Alt></dc:title>"#,
+    "</rdf:Description></rdf:RDF></x:xmpmeta>",
+    "<?xpacket end=\"w\"?>",
+);
+
+fn harness(xmp: Option<&str>) -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48, "name": "raw.psd"})).unwrap();
+    let xmp: Option<Arc<str>> = xmp.map(Arc::from);
+    app.session
+        .edit("Metadata fixture", |doc, _| {
+            doc.metadata.xmp = xmp;
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(1200.0, 900.0))
+        .with_step_dt(1.0 / 30.0)
+        .with_max_steps(64)
+        .build_app(|ui, app| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    h
+}
+
+fn call(h: &mut H, method: &str, params: Value) -> Value {
+    let ctx = h.ctx.clone();
+    let (request, _rx) = crate::control::ControlRequest::new(method, params);
+    match crate::control::handle(h.state_mut(), &ctx, &request) {
+        crate::control::Reply::Done(reply) => reply,
+        _ => panic!("{method} should complete immediately"),
+    }
+}
+
+fn fields(h: &mut H) -> Value {
+    let inspection = call(h, "ui.inspect", json!({}));
+    let dialogs = inspection["result"]["dialogs"].as_array().unwrap();
+    let file_info = dialogs.iter().find(|dialog| dialog["key"] == "file.fileInfo").unwrap_or_else(|| panic!("File Info is open: {inspection}"));
+    file_info["fields"].clone()
+}
+
+fn open(h: &mut H) {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.fileInfo", json!({})).unwrap();
+    h.run_steps(5);
+}
+
+fn set(h: &mut H, field: &str, value: Value) {
+    let reply = call(h, "ui.dialog.set", json!({"dialog": "top", "field": field, "value": value}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(3);
+}
+
+fn show_raw_data(h: &mut H) {
+    h.get_by_role_and_label(Role::ListItem, "Raw Data").click();
+    h.run_steps(5);
+}
+
+/// The text of every Raw Data piece the page laid out, in order.
+fn shown_pieces(h: &H) -> Vec<String> {
+    h.query_all_by(|node| node.role() == Role::Label && node.label().as_deref() == Some("Raw Data") && node.value().is_some())
+        .map(|node| node.accesskit_node().value().unwrap().to_owned())
+        .collect()
+}
+
+/// The packet `file.fileInfo` writes for these Basic fields, run on a twin document without the dialog.
+fn written_directly(xmp: Option<&str>, fields: &Value) -> Option<Arc<str>> {
+    let mut h = harness(xmp);
+    let params: serde_json::Map<String, Value> = BASIC_KEYS.iter().map(|key| ((*key).to_owned(), fields[*key].clone())).collect();
+    h.state_mut().run("file.fileInfo", Value::Object(params)).unwrap();
+    h.state().session.active().unwrap().doc.metadata.xmp.clone()
+}
+
+#[test]
+fn raw_data_text_is_the_xmpmeta_element_indented_without_the_xpacket_lines() {
+    let text = raw_data_text(PACKET);
+    let expected = [
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
+        r#"   <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"      <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/">"#,
+        "         <dc:format>image/vnd.adobe.photoshop</dc:format>",
+        "         <xmp:Rating>3</xmp:Rating>",
+        "         <dc:title>",
+        "            <rdf:Alt>",
+        r#"               <rdf:li xml:lang="x-default">Old title</rdf:li>"#,
+        "            </rdf:Alt>",
+        "         </dc:title>",
+        "      </rdf:Description>",
+        "   </rdf:RDF>",
+        "</x:xmpmeta>",
+    ]
+    .join("\n");
+    assert_eq!(text, expected);
+    // An already indented packet comes out the same, and text, CDATA and quoted `>` keep their characters.
+    assert_eq!(raw_data_text(&text.replace('\n', "\n \n")), expected);
+    let kept = r#"<x:xmpmeta><a b="1 > 0"><p:History><![CDATA[ one < two ]]></p:History><c>x &amp; y</c><d/></a></x:xmpmeta>"#;
+    assert_eq!(
+        raw_data_text(kept),
+        "<x:xmpmeta>\n   <a b=\"1 > 0\">\n      <p:History><![CDATA[ one < two ]]></p:History>\n      <c>x &amp; y</c>\n      <d/>\n   </a>\n</x:xmpmeta>"
+    );
+}
+
+#[test]
+fn a_malformed_packet_is_shown_as_it_is() {
+    for malformed in [
+        "<x:xmpmeta><rdf:RDF>",
+        "<a></b></a></a>",
+        "<a><b></a></b>",
+        "<a>",
+        "< >",
+        "</a>",
+        "text outside <a/>",
+        "<a b=\"unterminated",
+        "<!-- open",
+        "<a><![CDATA[ open </a>",
+        "<",
+        "",
+    ] {
+        assert_eq!(raw_data_text(malformed), malformed);
+    }
+    let mut h = harness(Some("<x:xmpmeta>broken <rdf:RDF"));
+    open(&mut h);
+    show_raw_data(&mut h);
+    assert_eq!(fields(&mut h)["rawData"], "<x:xmpmeta>broken <rdf:RDF");
+    assert_eq!(shown_pieces(&h), ["<x:xmpmeta>broken <rdf:RDF"]);
+}
+
+#[test]
+fn raw_data_shows_the_unsaved_edits_and_cancel_leaves_the_document_unchanged() {
+    let mut h = harness(Some(PACKET));
+    let before = h.state().session.active().unwrap().doc.clone();
+    let history = h.state().session.active().unwrap().history.entries();
+    open(&mut h);
+    show_raw_data(&mut h);
+    assert_eq!(fields(&mut h)["category"], "rawData");
+    let shown = shown_pieces(&h).join("\n");
+    assert!(shown.starts_with("<x:xmpmeta") && shown.ends_with("</x:xmpmeta>"), "{shown}");
+    assert!(shown.contains("Old title") && !shown.contains("xpacket"), "{shown}");
+
+    set(&mut h, "category", json!("basic"));
+    set(&mut h, "title", json!("New <title>"));
+    set(&mut h, "author", json!("Ada; Grace"));
+    show_raw_data(&mut h);
+    let draft = fields(&mut h);
+    let raw = draft["rawData"].as_str().unwrap().to_owned();
+    // Exactly what OK would write, from <x:xmpmeta> to </x:xmpmeta>, indented.
+    let written = written_directly(Some(PACKET), &draft).unwrap();
+    assert_eq!(raw, raw_data_text(&written));
+    assert!(raw.contains("New &lt;title&gt;") && raw.contains("<rdf:li>Ada</rdf:li>") && !raw.contains("Old title"), "{raw}");
+    assert_eq!(shown_pieces(&h).join("\n"), raw, "the page shows the inspected text");
+
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(5);
+    assert!(h.state().framework.dialogs.is_empty());
+    let state = h.state().session.active().unwrap();
+    assert!(Arc::ptr_eq(&before, &state.doc), "Cancel leaves the document unchanged");
+    assert_eq!(state.history.entries(), history);
+}
+
+#[test]
+fn the_raw_text_is_read_only_and_ok_writes_only_the_other_pages_edits() {
+    let mut h = harness(Some(PACKET));
+    open(&mut h);
+    set(&mut h, "category", json!("basic"));
+    set(&mut h, "title", json!("Kept title"));
+    show_raw_data(&mut h);
+    let draft = fields(&mut h);
+    let shown = draft["rawData"].as_str().unwrap().to_owned();
+    let refused = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "rawData", "value": "<x:xmpmeta/>"}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    // Typing into the text view changes nothing.
+    h.query_all_by(|node| node.role() == Role::Label && node.label().as_deref() == Some("Raw Data")).next().unwrap().click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("ZZ".into()));
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(3);
+    assert_eq!(fields(&mut h)["rawData"], shown);
+    assert!(!shown_pieces(&h).join("\n").contains("ZZ"));
+
+    let history = h.state().session.active().unwrap().history.entries().len();
+    let mut twin = harness(Some(PACKET));
+    let twin_history = twin.state().session.active().unwrap().history.entries().len();
+    let params: serde_json::Map<String, Value> = BASIC_KEYS.iter().map(|key| ((*key).to_owned(), draft[*key].clone())).collect();
+    twin.state_mut().run("file.fileInfo", Value::Object(params)).unwrap();
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(5);
+    assert!(h.state().framework.dialogs.is_empty());
+    let state = h.state().session.active().unwrap();
+    let expected = twin.state().session.active().unwrap();
+    assert_eq!(state.doc.metadata.xmp, expected.doc.metadata.xmp, "OK writes what the Basic edits write");
+    assert_eq!(state.history.entries().len() - history, expected.history.entries().len() - twin_history, "no history step for the typing");
+    assert_eq!(raw_data_text(state.doc.metadata.xmp.as_deref().unwrap()), shown, "the page showed what OK wrote");
+}
+
+#[test]
+fn a_document_without_xmp_shows_the_packet_ok_would_create() {
+    let mut h = harness(None);
+    open(&mut h);
+    show_raw_data(&mut h);
+    assert_eq!(fields(&mut h)["rawData"], "", "nothing would be written");
+    assert!(shown_pieces(&h).is_empty());
+    set(&mut h, "category", json!("basic"));
+    set(&mut h, "description", json!("Fresh"));
+    set(&mut h, "category", json!("rawData"));
+    let draft = fields(&mut h);
+    let written = written_directly(None, &draft).unwrap();
+    assert_eq!(draft["rawData"], raw_data_text(&written));
+    assert!(draft["rawData"].as_str().unwrap().contains(r#"<rdf:li xml:lang="x-default">Fresh</rdf:li>"#), "{draft}");
+    assert_eq!(h.state().session.active().unwrap().doc.metadata.xmp, None, "the preview writes nothing");
+}
+
+/// A synthetic packet of about `bytes` bytes: many small properties, as a long edit history or a big
+/// Photoshop:DocumentAncestors bag makes.
+fn large_packet(bytes: usize) -> String {
+    let mut items = String::new();
+    let mut at = 0;
+    while items.len() < bytes {
+        items.push_str(&format!("<rdf:li>xmp.did:{at:032x}</rdf:li>"));
+        at += 1;
+    }
+    PACKET.replace(
+        "<xmp:Rating>3</xmp:Rating>",
+        &format!(
+            "<photoshop:DocumentAncestors xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\"><rdf:Bag>{items}</rdf:Bag></photoshop:DocumentAncestors>"
+        ),
+    )
+}
+
+#[test]
+fn a_four_megabyte_packet_lays_out_only_the_pieces_in_view() {
+    let packet = large_packet(4 << 20);
+    let mut h = harness(Some(&packet));
+    open(&mut h);
+    let started = Instant::now();
+    show_raw_data(&mut h);
+    let first = started.elapsed();
+    let raw = fields(&mut h)["rawData"].as_str().unwrap().to_owned();
+    assert!(raw.len() > 4 << 20 && raw.lines().count() > 70_000, "{} bytes, {} lines", raw.len(), raw.lines().count());
+    let shown = shown_pieces(&h);
+    assert!(!shown.is_empty() && shown.len() < 10, "only the pieces in view lay out: {}", shown.len());
+    assert!(shown.iter().all(|piece| piece.lines().count() <= 64));
+    assert!(raw.starts_with(&shown.join("\n")), "the view starts at the packet's start");
+    let started = Instant::now();
+    h.run_steps(10);
+    let frames = started.elapsed();
+    eprintln!("4 MB Raw Data: first show {first:?} (5 frames), 10 more frames {frames:?}");
+}
+
+#[test]
+fn one_huge_line_is_shown_in_bounded_runs() {
+    let line = format!("<x:xmpmeta>{}", "é".repeat(1 << 20));
+    let mut h = harness(Some(&line));
+    open(&mut h);
+    show_raw_data(&mut h);
+    assert_eq!(fields(&mut h)["rawData"], line.as_str(), "malformed, so shown as it is");
+    let shown = shown_pieces(&h);
+    assert!(!shown.is_empty() && shown.len() < 10, "{}", shown.len());
+    assert!(shown.iter().flat_map(|piece| piece.lines()).all(|run| run.len() <= 2048));
+    assert!(line.starts_with(&shown.concat().replace('\n', "")));
+}

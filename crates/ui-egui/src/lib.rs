@@ -1306,6 +1306,9 @@ mod screen_mode_tab_standard_tests;
 mod file_info_categories_tests;
 
 #[cfg(test)]
+mod file_info_raw_data_tests;
+
+#[cfg(test)]
 mod quick_mask_exit_alert_tests;
 
 #[cfg(test)]

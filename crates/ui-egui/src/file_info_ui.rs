@@ -2,6 +2,8 @@
 //! module keeps the metadata draft and applies it to the document the dialog opened on.
 
 use std::borrow::Cow;
+use std::cell::{Ref, RefCell};
+use std::sync::Arc;
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
 use craft::theme::variant::Tone;
@@ -65,6 +67,193 @@ impl DisplayOrder<String> for Categories {
 }
 
 impl ItemSource<String> for Categories {}
+
+/// Raw Data lines in one lazily shown piece of the text view: only the pieces in view lay out.
+const RAW_PIECE_LINES: usize = 64;
+/// The most bytes of one shown line: a longer one (a malformed packet without line breaks) is
+/// shown over several lines so no single layout grows with the packet.
+const RAW_LINE_BYTES: usize = 2048;
+/// The indent of one element level in the Raw Data text.
+const RAW_INDENT: &str = "   ";
+/// The Raw Data text view's height in points.
+const RAW_VIEW_HEIGHT: f32 = 440.0;
+/// A Raw Data line's height before its piece was laid out, in points.
+const RAW_LINE_ESTIMATE: f32 = 16.0;
+
+/// The Raw Data text of a `packet`: from `<x:xmpmeta>` to `</x:xmpmeta>` without the
+/// `<?xpacket?>` lines, one element per line, indented by its depth. An element holding only text
+/// stays on one line, and text keeps its characters. A packet that is not well formed is shown as
+/// it is.
+pub(crate) fn raw_data_text(packet: &str) -> String {
+    indent_xml(packet).unwrap_or_else(|| packet.to_owned())
+}
+
+/// `xml` one markup item per line, indented, or `None` when its tags do not nest.
+fn indent_xml(xml: &str) -> Option<String> {
+    let mut out = String::with_capacity(xml.len() + xml.len() / 4);
+    // The names of the open elements: an end tag must close the innermost one.
+    let mut open: Vec<&str> = Vec::new();
+    // The last item was a start tag, or a start tag and its text: its end tag stays on its line.
+    let mut open_line = false;
+    let mut rest = xml.trim_start_matches('\u{feff}');
+    let newline = |out: &mut String, depth: usize| {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        for _ in 0..depth {
+            out.push_str(RAW_INDENT);
+        }
+    };
+    while !rest.is_empty() {
+        let Some(text_len) = rest.find('<') else {
+            if !rest.trim().is_empty() {
+                return None;
+            }
+            break;
+        };
+        if text_len > 0 {
+            let (text, after) = rest.split_at(text_len);
+            rest = after;
+            if !text.trim().is_empty() {
+                if open.is_empty() {
+                    return None;
+                }
+                if !open_line {
+                    newline(&mut out, open.len());
+                }
+                out.push_str(text);
+            }
+            continue;
+        }
+        let close = |open: &str, end: &str| rest.strip_prefix(open).and_then(|body| body.find(end)).map(|at| open.len() + at + end.len());
+        if rest.starts_with("<!--") || rest.starts_with("<?") || (rest.starts_with("<!") && !rest.starts_with("<![CDATA[")) {
+            let len = if rest.starts_with("<!--") {
+                close("<!--", "-->")
+            } else if rest.starts_with("<?") {
+                close("<?", "?>")
+            } else {
+                close("<!", ">")
+            }?;
+            let (item, after) = rest.split_at(len);
+            rest = after;
+            if !item.starts_with("<?xpacket") {
+                newline(&mut out, open.len());
+                out.push_str(item);
+                open_line = false;
+            }
+        } else if rest.starts_with("<![CDATA[") {
+            let (item, after) = rest.split_at(close("<![CDATA[", "]]>")?);
+            rest = after;
+            if open.is_empty() {
+                return None;
+            }
+            if !open_line {
+                newline(&mut out, open.len());
+            }
+            out.push_str(item);
+        } else if rest.starts_with("</") {
+            let (item, after) = rest.split_at(rest.find('>')? + 1);
+            rest = after;
+            let name = item.trim_start_matches("</").trim_end_matches('>').trim_end();
+            if open.pop() != Some(name) {
+                return None;
+            }
+            if !open_line {
+                newline(&mut out, open.len());
+            }
+            out.push_str(item);
+            open_line = false;
+        } else {
+            // A start tag ends at the first `>` outside a quoted attribute value.
+            let mut quote = None;
+            let end = rest.char_indices().skip(1).find_map(|(at, c)| match (quote, c) {
+                (Some(q), _) if c == q => {
+                    quote = None;
+                    None
+                }
+                (Some(_), _) => None,
+                (None, '"' | '\'') => {
+                    quote = Some(c);
+                    None
+                }
+                (None, '>') => Some(at),
+                _ => None,
+            })?;
+            let (item, after) = rest.split_at(end + 1);
+            rest = after;
+            newline(&mut out, open.len());
+            out.push_str(item);
+            if item.ends_with("/>") {
+                open_line = false;
+            } else {
+                let name = item.get(1..).unwrap_or_default().split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or_default();
+                if name.is_empty() {
+                    return None;
+                }
+                open.push(name);
+                open_line = true;
+            }
+        }
+    }
+    open.is_empty().then_some(out)
+}
+
+/// `text` in pieces of [`RAW_PIECE_LINES`] lines for lazy display, each line cut into runs of at
+/// most [`RAW_LINE_BYTES`] bytes.
+fn raw_pieces(text: &str) -> Vec<String> {
+    let mut pieces = Vec::new();
+    if text.is_empty() {
+        return pieces;
+    }
+    let mut piece = String::new();
+    let mut lines = 0;
+    for line in text.split('\n') {
+        let mut line = line;
+        loop {
+            let mut cut = line.len().min(RAW_LINE_BYTES);
+            while !line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let (run, after) = line.split_at(cut);
+            if lines == RAW_PIECE_LINES {
+                pieces.push(std::mem::take(&mut piece));
+                lines = 0;
+            }
+            if lines > 0 {
+                piece.push('\n');
+            }
+            piece.push_str(run);
+            lines += 1;
+            line = after;
+            if line.is_empty() {
+                break;
+            }
+        }
+    }
+    if !piece.is_empty() {
+        pieces.push(piece);
+    }
+    pieces
+}
+
+/// The Raw Data page's text for the Basic draft it was built from.
+struct RawData {
+    fields: DialogFields,
+    text: String,
+    pieces: Vec<String>,
+}
+
+/// The Raw Data text for the Basic draft `fields`: the packet OK would write on the document
+/// packet `xmp`, built again only after the draft changed.
+fn raw_data<'a>(cache: &'a RefCell<Option<RawData>>, xmp: Option<&str>, fields: &DialogFields) -> Option<Ref<'a, RawData>> {
+    if cache.borrow().as_ref().is_none_or(|raw| raw.fields != *fields) {
+        let packet = photocraft_engine::file_cmds::file_info_preview(xmp, &command_params(fields));
+        let text = raw_data_text(&packet);
+        let pieces = raw_pieces(&text);
+        *cache.borrow_mut() = Some(RawData { fields: fields.clone(), text, pieces });
+    }
+    Ref::filter_map(cache.borrow(), Option::as_ref).ok()
+}
 
 /// The Basic page schema, shared with its title/label contract tests.
 pub(crate) fn basic_rows() -> Vec<Param> {
@@ -157,6 +346,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let selected = saved_value::<String>(app.ctx(), &LAST_CATEGORY);
     let category = CATEGORIES.iter().find(|category| category.key == selected).map_or("basic", |category| category.key);
     let fields = initial_fields(&info);
+    let xmp = app.session.documents().iter().find(|state| state.doc.id == document).and_then(|state| state.doc.metadata.xmp.clone());
     let (camera_params, camera_fields) = camera_rows(&info["camera"]);
     Ok(app.framework.dialogs.open(FileInfoDialog {
         document,
@@ -167,6 +357,8 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         camera_params,
         camera_fields,
         history: info["history"].as_str().unwrap_or_default().to_owned(),
+        xmp,
+        raw: RefCell::new(None),
         category,
         reset_scroll: true,
         held: HeldAnswer::new(),
@@ -182,6 +374,10 @@ struct FileInfoDialog {
     camera_params: Vec<Param>,
     camera_fields: DialogFields,
     history: String,
+    /// The document's packet when the dialog opened, which OK edits.
+    xmp: Option<Arc<str>>,
+    /// The Raw Data text, built when shown or inspected and again after a Basic edit.
+    raw: RefCell<Option<RawData>>,
     category: &'static str,
     reset_scroll: bool,
     held: HeldAnswer<Answer>,
@@ -299,6 +495,21 @@ impl StackDialog for FileInfoDialog {
                                     });
                                 });
                             }
+                            "rawData" => {
+                                if let Some(raw) = raw_data(&self.raw, self.xmp.as_deref(), fields) {
+                                    // design: allow[literal-size/points](File Info Raw Data's text view height)
+                                    Stack::new().fill_width().room_height(RAW_VIEW_HEIGHT).show(ui, |ui, _| {
+                                        Stack::new().fill().scroll(Scroll::both()).label(tl!("Raw Data")).show(ui, |ui, _| {
+                                            for (at, piece) in raw.pieces.iter().enumerate() {
+                                                let lines = piece.lines().count().max(1) as f32;
+                                                Lazy::new(("file-info-raw", at), lines * RAW_LINE_ESTIMATE).show(ui, |ui| {
+                                                    SelectableText::new(tl!("Raw Data"), piece).field_inset().show(ui);
+                                                });
+                                            }
+                                        });
+                                    });
+                                }
+                            }
                             _ => {}
                         });
                     });
@@ -330,6 +541,8 @@ impl StackDialog for FileInfoDialog {
         fields.insert("category".into(), json!(self.category));
         fields.insert("camera".into(), self.camera.clone());
         fields.insert("history".into(), json!(self.history));
+        let raw = raw_data(&self.raw, self.xmp.as_deref(), &self.fields).map_or_else(String::new, |raw| raw.text.clone());
+        fields.insert("rawData".into(), json!(raw));
         fields.insert("document".into(), json!(self.document.0));
         Some(Value::Object(fields))
     }
@@ -348,7 +561,7 @@ impl StackDialog for FileInfoDialog {
                 self.reset_scroll = true;
                 set_saved_value(ctx, &LAST_CATEGORY, category.key.to_owned());
             }
-        } else if matches!(field, "camera" | "document" | "history") || field.starts_with("camera/") {
+        } else if matches!(field, "camera" | "document" | "history" | "rawData") || field.starts_with("camera/") {
             return Err(FieldRefusal::ReadOnly.message(field));
         } else {
             if self.category != "basic" {
