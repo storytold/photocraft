@@ -416,6 +416,8 @@ pub struct ToolOptions {
     /// Read it through [`Self::marquee_height_unit`].
     #[serde(default)]
     pub marquee_height_unit: Option<String>,
+    /// The Rectangular Marquee's Radius in px: its corners are rounded with a crisp edge. 0 keeps them square.
+    pub marquee_radius: f32,
     /// Slice tool options bar: the same Styles as the marquee's, with the ratio or the size in px
     /// (#8360).
     #[serde(default = "default_marquee_style")]
@@ -866,6 +868,7 @@ impl Default for ToolOptions {
             marquee_size: size_start(),
             marquee_unit: default_marquee_unit(),
             marquee_height_unit: None,
+            marquee_radius: 0.0,
             slice_style: default_marquee_style(),
             slice_width: 1.0,
             slice_height: 1.0,

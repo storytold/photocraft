@@ -253,7 +253,21 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             move_show_layers_hover_bounds,
             transform
         ),
-        Tool::RectMarquee | Tool::EllipseMarquee => {
+        Tool::RectMarquee => {
+            reset!(
+                feather,
+                anti_alias,
+                marquee_style,
+                marquee_width,
+                marquee_height,
+                marquee_ratio,
+                marquee_size,
+                marquee_unit,
+                marquee_height_unit,
+                marquee_radius
+            )
+        }
+        Tool::EllipseMarquee => {
             reset!(feather, anti_alias, marquee_style, marquee_width, marquee_height, marquee_ratio, marquee_size, marquee_unit, marquee_height_unit)
         }
         // The single-pixel marquees are never anti-aliased: Feather is their only option.

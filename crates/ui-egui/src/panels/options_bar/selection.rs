@@ -410,15 +410,29 @@ fn unit_text(unit: Unit) -> &'static str {
     }
 }
 
-/// The marquees: operations, Feather, Anti-alias, the constraint cells and Select and Mask.
+/// The Rectangular Marquee's Radius field: rounds the next selection's corners with a crisp edge.
+fn radius(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let value = f64::from(app.ui.tool_options.marquee_radius);
+    let tip = label("Rounds the selection's corners with a crisp edge");
+    if let Some(next) = number(ui, "marquee-radius", label("Radius"), value, 0.0..=1000.0, Some(UnitKind::Pixels), Some(tip)) {
+        app.ui.tool_options.marquee_radius = next as f32;
+    }
+}
+
+/// The marquees: operations, Feather, Radius (Rectangular), Anti-alias, the constraint cells and Select and Mask.
 fn marquee(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     operation_segments(app, ui, true);
     divider(ui);
     feather(app, ui);
+    if tool == Tool::RectMarquee {
+        radius(app, ui);
+    }
     let sized = matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee);
     if sized {
-        // Photoshop greys Anti-alias for the Rectangular Marquee (its edges are always hard).
-        anti_alias(app, ui, tool == Tool::EllipseMarquee);
+        // A square rectangle's edges are always hard, so Anti-alias is greyed for it; a curve (the ellipse,
+        // rounded corners) takes it.
+        let curved = tool == Tool::EllipseMarquee || app.ui.tool_options.marquee_radius > 0.0;
+        anti_alias(app, ui, curved);
     } else {
         let _ = check(ui, label("Anti-alias"), false, false);
     }

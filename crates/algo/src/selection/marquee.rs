@@ -264,6 +264,51 @@ pub fn ellipse_surface(r: Rect, clip: Rect, anti_alias: bool) -> Surface {
     s
 }
 
+/// The Rectangular Marquee's shape with rounded corners: `r` with each corner cut to a quarter circle of
+/// `radius` px (at most half the shorter side), cut to `clip`, as a GRAY8 selection. The curve stays crisp,
+/// unlike a feather: with anti-aliasing its edge pixels ramp across one pixel, as [`Ellipse::ramp`] does;
+/// without it a pixel is selected when its centre is inside. A radius of 0 is the plain rectangle.
+pub fn rounded_rect_surface(r: Rect, radius: f32, clip: Rect, anti_alias: bool) -> Surface {
+    let mut s = Surface::new(PixelFormat::GRAY8);
+    let cut = r.intersect(&clip);
+    if cut.is_empty() {
+        return s;
+    }
+    s.fill_rect(cut, &[1.0]);
+    // Checked before `min`, which would take the half side over a NaN.
+    if radius.is_nan() || radius <= 0.0 {
+        return s;
+    }
+    let radius = f64::from(radius).min(f64::from(r.width().min(r.height())) / 2.0);
+    let reach = radius.ceil() as i32;
+    let (x0, y0, x1, y1) = (f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1));
+    // Each corner's square of pixels, its circle's centre and the direction toward the corner.
+    let corners = [
+        (r.x0..r.x0 + reach, r.y0..r.y0 + reach, x0 + radius, y0 + radius, -1.0, -1.0),
+        (r.x1 - reach..r.x1, r.y0..r.y0 + reach, x1 - radius, y0 + radius, 1.0, -1.0),
+        (r.x0..r.x0 + reach, r.y1 - reach..r.y1, x0 + radius, y1 - radius, -1.0, 1.0),
+        (r.x1 - reach..r.x1, r.y1 - reach..r.y1, x1 - radius, y1 - radius, 1.0, 1.0),
+    ];
+    for (xs, ys, cx, cy, sx, sy) in corners {
+        for y in ys.start.max(cut.y0)..ys.end.min(cut.y1) {
+            for x in xs.start.max(cut.x0)..xs.end.min(cut.x1) {
+                // How far the pixel's centre is past the circle's centre toward the corner, on each axis.
+                let (ax, ay) = ((f64::from(x) + 0.5 - cx) * sx, (f64::from(y) + 0.5 - cy) * sy);
+                // Not past it on both axes: beside a straight side, already selected.
+                if ax <= 0.0 || ay <= 0.0 {
+                    continue;
+                }
+                let d = ax.hypot(ay);
+                let level = if anti_alias { (0.5 - (d - radius) * d / (ax + ay)).clamp(0.0, 1.0) } else { f64::from(u8::from(d <= radius)) };
+                if level < 1.0 {
+                    s.write_pixel(x, y, &[level as f32]);
+                }
+            }
+        }
+    }
+    s
+}
+
 /// `f(a, b)` per pixel over `area` for two selections, as a GRAY8 selection holding nothing
 /// outside `area`: the same bytes as reading both over `area`, mapping and writing the result.
 /// GRAY8 inputs (every selection) go tile by tile in parallel through a table of all 256×256
@@ -428,6 +473,44 @@ mod tests {
             }
         }
         shape
+    }
+
+    #[test]
+    fn rounded_rect_cuts_its_corners_with_a_crisp_edge() {
+        let area = Rect::new(0, 0, 200, 200);
+        let r = Rect::from_xywh(20, 30, 120, 80);
+        let radius = 16.0;
+        let plain = rounded_rect_surface(r, 0.0, area, true);
+        let mut rect = Surface::new(PixelFormat::GRAY8);
+        rect.fill_rect(r, &[1.0]);
+        assert_eq!(plain.read_region(area), rect.read_region(area), "a radius of 0 is the plain rectangle");
+        for aa in [true, false] {
+            let s = rounded_rect_surface(r, radius, area, aa);
+            let at = |x: i32, y: i32| s.sample_channel(x, y, 0);
+            for (x, y) in [(r.x0, r.y0), (r.x1 - 1, r.y0), (r.x0, r.y1 - 1), (r.x1 - 1, r.y1 - 1)] {
+                assert_eq!(at(x, y), 0.0, "corner ({x}, {y}) is cut");
+            }
+            for (x, y) in [(80, r.y0), (r.x0, 70), (r.x1 - 1, 70), (80, r.y1 - 1)] {
+                assert_eq!(at(x, y), 1.0, "the side at ({x}, {y}) stays selected");
+            }
+            // Not a feather: a partly selected pixel lies within a pixel of a corner's curve, and only when anti-aliased.
+            let centres = [(36.0, 46.0), (124.0, 46.0), (36.0, 94.0), (124.0, 94.0)];
+            for y in r.y0..r.y1 {
+                for x in r.x0..r.x1 {
+                    let level = at(x, y);
+                    if level > 0.0 && level < 1.0 {
+                        assert!(aa, "a hard edge has no partial pixel at ({x}, {y})");
+                        let off = centres
+                            .iter()
+                            .map(|(cx, cy)| ((f64::from(x) + 0.5 - cx).hypot(f64::from(y) + 0.5 - cy) - f64::from(radius)).abs())
+                            .fold(f64::MAX, f64::min);
+                        assert!(off < 1.0, "the partial pixel ({x}, {y}) is {off} px off the curve");
+                    }
+                }
+            }
+        }
+        let widest = rounded_rect_surface(r, 40.0, area, true).read_region(area);
+        assert_eq!(rounded_rect_surface(r, 1000.0, area, true).read_region(area), widest, "the radius stops at half the shorter side");
     }
 
     /// Combining two selections as it was: whole-area `f32` buffers.

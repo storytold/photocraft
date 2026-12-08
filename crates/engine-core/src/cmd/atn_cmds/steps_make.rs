@@ -1364,6 +1364,10 @@ pub(super) fn set_to(id: &str, p: &Value) -> Option<Descriptor> {
                 None | Some("replace") => {}
                 Some(_) => return None,
             }
+            // The action format has no rounded corners: a rounded rectangle is not exported as a square one.
+            if jbool(p, "ellipse") != Some(true) && jnum(p, "radius").is_some_and(|r| r > 0.0) {
+                return None;
+            }
             let (x, y, w, h) = (jnum(p, "x")?, jnum(p, "y")?, jnum(p, "width")?, jnum(p, "height")?);
             let cls = if jbool(p, "ellipse") == Some(true) { "Elps" } else { "Rctn" };
             sel(D::Descriptor(desc(cls).with("Top ", px(y)).with("Left", px(x)).with("Btom", px(y + h)).with("Rght", px(x + w))))

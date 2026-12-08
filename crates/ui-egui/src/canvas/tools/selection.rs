@@ -780,6 +780,7 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             match tool {
                 Tool::SingleRowMarquee => (params["line"], params["antiAlias"]) = (json!("row"), json!(false)),
                 Tool::SingleColumnMarquee => (params["line"], params["antiAlias"]) = (json!("column"), json!(false)),
+                Tool::RectMarquee => params["radius"] = json!(app.ui.tool_options.marquee_radius),
                 _ => {}
             }
             // A Rectangular Marquee intersect drag that leaves nothing of a selection warns (#18125); with no
@@ -1105,11 +1106,12 @@ mod tests {
                 Tool::RectMarquee,
                 "select.rect",
                 &[[20.0, 20.0], [60.0, 50.0]],
-                || json!({"x": 20, "y": 20, "width": 40, "height": 30, "mode": "replace", "ellipse": false, "antiAlias": true, "feather": 3}),
+                || json!({"x": 20, "y": 20, "width": 40, "height": 30, "mode": "replace", "ellipse": false, "antiAlias": true, "feather": 3, "radius": 6}),
             ),
             Row {
                 mods: Modifiers::SHIFT,
                 existing: Some(FAR),
+                absent: &["radius"],
                 ..row(
                     "ellipse, Shift at the press adds",
                     Tool::EllipseMarquee,
@@ -1228,6 +1230,7 @@ mod tests {
         app.ui.view.show.smart_guides = false;
         app.ui.tool_options.anti_alias = true;
         app.ui.tool_options.feather = 3.0;
+        app.ui.tool_options.marquee_radius = 6.0;
         app
     }
 
