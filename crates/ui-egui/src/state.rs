@@ -264,9 +264,9 @@ pub struct UiState {
     /// Font for subsequent typing at this caret, separate from existing character runs.
     #[serde(default)]
     pub type_insertion_style: Option<TypeInsertionStyle>,
-    /// Explicit horizontal new-type sizes, kept only while each document is open.
+    /// Explicit horizontal new-type sizes, keyed by each open tracked document source (not its saved ID).
     #[serde(skip)]
-    pub type_size_overrides: HashMap<DocId, f32>,
+    pub type_size_overrides: HashMap<u64, f32>,
     /// Tool to restore when an inline type edit session commits or cancels (e.g. Move tool, #1132).
     #[serde(skip)]
     pub text_edit_return_tool: Option<Tool>,

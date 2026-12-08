@@ -239,7 +239,7 @@ impl TypeSnapshot {
         let mut options = (*app.ui.tool_options).clone();
         // Only the gesture's snapshot takes the computed size: displaying it never rewrites saved tool defaults.
         // The active-layer inheritance in create_params still wins, and the other type tools keep their defaults.
-        if let Some(size) = super::options_bar::new_type_size(app) {
+        if let Some(size) = super::options_bar::creation_size(app) {
             options.type_size = size;
         }
         Self { tool: app.ui.tool, options, placeholder: app.session.prefs().type_.fill_new_type_layers_with_placeholder }

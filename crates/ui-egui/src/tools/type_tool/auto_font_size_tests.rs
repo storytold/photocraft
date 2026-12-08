@@ -155,7 +155,7 @@ fn the_canvas_click_uses_the_size_shown_before_it() {
 fn typing_and_picking_sizes_override_only_their_document_until_close() {
     for preset in [false, true] {
         let mut h = window(app(1.0, 72.0), 1.0);
-        let document = h.state().session.active().unwrap().doc.id;
+        let document = h.state().session.active_tracked().unwrap().source();
         let expected = if preset {
             field(&h).get_by_role_and_label(Role::Button, "Presets").click();
             h.run_steps(4);
@@ -202,7 +202,7 @@ fn actual_character_size_choice_is_authoritative_without_turning_other_edits_int
         .with_max_steps(64)
         .build_app(|ui, app| type_tool::character_panel(app, ui, false), app);
     h.run_steps(4);
-    let document = h.state().session.active().unwrap().doc.id;
+    let document = h.state().session.active_tracked().unwrap().source();
     h.get_by_role_and_label(Role::SpinButton, "Tracking").click();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -314,4 +314,75 @@ fn the_type_preference_checkbox_has_its_tooltip_and_only_applies_on_ok() {
     h.get_by_role_and_label(Role::Button, "OK").click();
     h.run_steps(4);
     assert!(!h.state().session.prefs().type_.set_default_font_size_automatically);
+}
+
+#[test]
+fn an_override_follows_the_open_instance_not_a_reopened_saved_id() {
+    let mut app = app(0.5, 300.0);
+    let document = app.session.active().unwrap().doc.id;
+    let source = app.session.active_tracked().unwrap().source();
+    type_tool::defaults::apply_defaults(&mut app, &json!({"size": 30.0}));
+    app.run("layer.new.layer", json!({"name": "ordinary edit"})).unwrap();
+    assert_eq!(app.session.active_tracked().unwrap().source(), source);
+    assert_eq!(super::new_type_size(&app), Some(30.0), "an ordinary edit preserves the choice");
+    let reopened = (**app.session.active().unwrap().doc()).clone();
+    app.session.close(0).unwrap();
+    app.session.add_document(reopened, None);
+    assert_eq!(app.session.active().unwrap().doc.id, document, "the native document keeps its saved ID");
+    assert_ne!(app.session.active_tracked().unwrap().source(), source);
+    assert_eq!(super::new_type_size(&app), Some(24.0), "the replacement cannot read the closed instance's choice, even before sync");
+    app.sync_views();
+    assert!(!app.ui.type_size_overrides.contains_key(&source));
+    assert_eq!(super::new_type_size(&app), Some(24.0));
+}
+
+#[test]
+fn a_paragraph_creation_resolves_automatic_size_without_changing_existing_text_display_or_point_inheritance() {
+    for explicit in [None, Some(30.0)] {
+        let mut app = app(0.5, 300.0);
+        app.ui.tool_options.type_size = 77.0;
+        app.run("type.create", json!({"text": "Existing", "size": 60, "x": 50, "y": 100})).unwrap();
+        if let Some(size) = explicit {
+            type_tool::defaults::apply_defaults(&mut app, &json!({"size": size}));
+        }
+        let expected = explicit.unwrap_or(24.0);
+        assert_eq!(super::new_type_size(&app), None, "the bar still displays existing text");
+        let snapshot = type_tool::TypeSnapshot::live(&app);
+        assert_eq!(type_tool::create_params(&app, false, &snapshot)["size"], 60.0, "point clicks still inherit active text");
+        let mut params = type_tool::create_params(&app, true, &snapshot);
+        assert_eq!(params["size"], expected, "a new paragraph uses zoom/resolution instead of the unrelated stored 77 pt");
+        params["box"] = json!([200, 200, 200, 100]);
+        let id = type_tool::create_layer(&mut app, params, None, &snapshot).unwrap();
+        assert_eq!(text_layer(&app.session.active().unwrap().doc, LayerId(id)).unwrap().char_runs()[0].style.size_pt, expected);
+    }
+}
+
+#[test]
+fn a_size_chosen_while_automatic_sizing_is_off_remains_authoritative_when_it_is_reenabled() {
+    let mut app = app(0.5, 300.0);
+    type_tool::defaults::apply_defaults(&mut app, &json!({"size": 30.0}));
+    app.run("prefs.set", json!({"path": "type.setDefaultFontSizeAutomatically", "value": false})).unwrap();
+    type_tool::defaults::apply_defaults(&mut app, &json!({"size": 42.0}));
+    assert_eq!(super::new_type_size(&app), None);
+    assert_eq!(type_tool::TypeSnapshot::live(&app).options.type_size, 42.0, "preference-off creation keeps the stored size");
+    app.run("prefs.set", json!({"path": "type.setDefaultFontSizeAutomatically", "value": true})).unwrap();
+    assert_eq!(super::new_type_size(&app), Some(42.0), "the latest explicit choice replaces the earlier 30 pt");
+}
+
+#[test]
+fn cancelling_an_off_preference_size_gesture_does_not_turn_automatic_state_into_an_override() {
+    let mut app = app(0.5, 300.0);
+    app.ui.tool_options.type_size = 77.0;
+    app.run("prefs.set", json!({"path": "type.setDefaultFontSizeAutomatically", "value": false})).unwrap();
+    let change = |size| TypeBarChange::Character(CharacterChange::Size(size));
+    let id = GestureId::new(2);
+    type_tool::values::apply_bar_events(
+        &mut app,
+        &[EditEvent::begin(id, Mixed::Same(change(77.0)), "Font size".into(), None), EditEvent::update(id, change(55.0))],
+    );
+    type_tool::values::apply_bar_events(&mut app, &[EditEvent::cancel(id, CancelReason::Escape, Some(Mixed::Same(change(77.0))))]);
+    assert_eq!(app.ui.tool_options.type_size, 77.0);
+    assert!(app.ui.type_size_overrides.is_empty(), "the cancelled choice restores automatic state even while the preference is off");
+    app.run("prefs.set", json!({"path": "type.setDefaultFontSizeAutomatically", "value": true})).unwrap();
+    assert_eq!(super::new_type_size(&app), Some(24.0));
 }

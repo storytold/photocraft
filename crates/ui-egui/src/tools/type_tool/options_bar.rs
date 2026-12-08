@@ -49,21 +49,30 @@ fn automatic_size(zoom: f32, dpi: f32) -> f32 {
     (50.0 / zoom * 72.0 / dpi).round().clamp(1.0, photocraft_engine::type_cmds::TYPE_SIZE_MAX_PT) as f32
 }
 
-/// A display/creation fallback, never a write to stored tool defaults or a selected/existing type layer.
+/// A display fallback that leaves a selected/existing type layer's properties authoritative.
 pub(super) fn new_type_size(app: &PhotocraftApp) -> Option<f32> {
-    if app.ui.tool != crate::state::Tool::Type || !app.session.prefs().type_.set_default_font_size_automatically || target(app).is_some() {
+    if target(app).is_some() {
         return None;
     }
-    let doc = &app.session.active()?.doc;
-    Some(app.ui.type_size_overrides.get(&doc.id).copied().unwrap_or_else(|| automatic_size(app.current_zoom(), doc.resolution_dpi)))
+    creation_size(app)
+}
+
+/// A new horizontal layer's size, independent of the existing layer whose properties the bar shows.
+/// Point-click inheritance still takes precedence in create_params; a new paragraph box does not inherit.
+pub(super) fn creation_size(app: &PhotocraftApp) -> Option<f32> {
+    if app.ui.tool != crate::state::Tool::Type || !app.session.prefs().type_.set_default_font_size_automatically {
+        return None;
+    }
+    let document = app.session.active_tracked()?;
+    Some(app.ui.type_size_overrides.get(&document.source()).copied().unwrap_or_else(|| automatic_size(app.current_zoom(), document.doc.resolution_dpi)))
 }
 
 /// Record a real size choice from the common controls/defaults path, never from merely showing a computed value.
 pub(crate) fn remember_size_choice(app: &mut PhotocraftApp, size: f32) {
-    if !app.session.prefs().type_.set_default_font_size_automatically || photocraft_engine::type_cmds::check_size_tracking(&json!({"size": size})).is_err() {
+    if photocraft_engine::type_cmds::check_size_tracking(&json!({"size": size})).is_err() {
         return;
     }
-    if let Some(document) = app.session.active().map(|st| st.doc.id) {
+    if let Some(document) = app.session.active_tracked().map(|st| st.source()) {
         app.ui.type_size_overrides.insert(document, size);
     }
 }
@@ -71,10 +80,7 @@ pub(crate) fn remember_size_choice(app: &mut PhotocraftApp, size: f32) {
 /// Remember automatic-vs-explicit state before either the Character panel or bar applies a gesture.
 /// Keep this separate from its default writeback: Cancel restores the document state after that writeback.
 pub(super) fn begin_size_gestures<T>(app: &mut PhotocraftApp, events: &[EditEvent<T>]) {
-    if !app.session.prefs().type_.set_default_font_size_automatically {
-        return;
-    }
-    let Some(document) = app.session.active().map(|st| st.doc.id) else { return };
+    let Some(document) = app.session.active_tracked().map(|st| st.source()) else { return };
     for event in events {
         if let EditEvent::Begin { id, .. } = event {
             let draft = egui::Id::unique("photocraft.auto-type-size-before").with(document).with(id);
@@ -85,7 +91,7 @@ pub(super) fn begin_size_gestures<T>(app: &mut PhotocraftApp, events: &[EditEven
 }
 
 pub(super) fn finish_size_gestures<T>(app: &mut PhotocraftApp, events: &[EditEvent<T>]) {
-    let Some(document) = app.session.active().map(|st| st.doc.id) else { return };
+    let Some(document) = app.session.active_tracked().map(|st| st.source()) else { return };
     for event in events {
         let Some(id) = event.id() else { continue };
         let draft = egui::Id::unique("photocraft.auto-type-size-before").with(document).with(id);
