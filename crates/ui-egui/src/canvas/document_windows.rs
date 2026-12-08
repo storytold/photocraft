@@ -470,6 +470,18 @@ fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) ->
     })
 }
 
+/// Marks the fallback-layer window a sample landed on for promotion by the next key, and drops a stale root mark
+/// when another press (another window, a panel, the main canvas) moves the keyboard elsewhere (#20144).
+fn note_fallback_sampling(ui: &egui::Ui, sampled_on_fallback: Option<u64>) {
+    if let Some(window) = sampled_on_fallback {
+        ui.ctx().data_mut(|d| d.insert_temp(deferred_activation_key(), DeferredActivation { window, viewport: egui::ViewportId::ROOT }));
+    } else if ui.input(|i| i.pointer.any_pressed())
+        && ui.ctx().data(|d| d.get_temp::<DeferredActivation>(deferred_activation_key())).is_some_and(|pending| pending.viewport == egui::ViewportId::ROOT)
+    {
+        ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
+    }
+}
+
 /// The floating document windows, each in its own OS window (or on the fallback layer where there is
 /// none). `ui` is the frame's root `Ui`: `DocumentWindow` is a container shown in a parent. None shows while the
 /// document area shows the active document full screen ([`full_screen_shows_active`]).
@@ -756,15 +768,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.session.set_active(next);
     }
     finish_screen_mode_return(app, ui.ctx(), returning, return_key, return_facts);
-    // Fallback-layer windows share the root viewport: a sample marks its window for promotion by the next key, and any
-    // other press (another window, a panel, the main canvas) moves the keyboard elsewhere and drops the mark.
-    if let Some(window) = sampled_on_fallback {
-        ui.ctx().data_mut(|d| d.insert_temp(deferred_activation_key(), DeferredActivation { window, viewport: egui::ViewportId::ROOT }));
-    } else if ui.input(|i| i.pointer.any_pressed())
-        && ui.ctx().data(|d| d.get_temp::<DeferredActivation>(deferred_activation_key())).is_some_and(|pending| pending.viewport == egui::ViewportId::ROOT)
-    {
-        ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
-    }
+    note_fallback_sampling(ui, sampled_on_fallback);
     // A window the app opened took the keyboard as it opened: the document that was active when the command ran is
     // still the active one, so its own window is the one the system should hold the keyboard in (#16891). The
     // request goes after the loop, because the window the command opened last is the one that took the keyboard.
