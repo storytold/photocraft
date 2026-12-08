@@ -31,7 +31,7 @@ pub use selection::top_level;
 use selection::{doc_state, find_layers, select_all_layers, select_linked};
 pub(crate) use selection::{mask_targets, recorded_step, reselect};
 pub use selection::{select, selected, set_selection};
-pub(crate) use structure::{check_group_depth, relink_copies};
+pub(crate) use structure::{can_group_layers, check_group_depth, relink_copies};
 pub use structure::{delete_selected, duplicate_selected, duplicate_selected_with_links, group_layers, set_visible_selected};
 pub use structure::{deletion_neighbours, merges_clipping_mask};
 use structure::{link_layers, lock_layers, merge_layers, rename_layer, reverse};

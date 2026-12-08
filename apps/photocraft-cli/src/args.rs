@@ -166,7 +166,7 @@ pub(crate) struct RunArgs {
     /// An engine command to run; repeat for several, run in order
     #[arg(long, value_name = "ID", action = ArgAction::Append)]
     pub(crate) cmd: Vec<String>,
-    /// JSON parameters for the --cmd before it (default {})
+    /// JSON parameters for the preceding --cmd, once per command (default {})
     #[arg(long, value_name = "JSON", action = ArgAction::Append, value_parser = json)]
     pub(crate) params: Vec<Value>,
     /// Save the result to this file
@@ -191,6 +191,14 @@ pub(crate) struct RunArgs {
 pub(crate) enum Step {
     Cmd(String),
     Params(Value),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum RunOptionError {
+    #[error("--params must follow a --cmd")]
+    ParamsBeforeCommand,
+    #[error("--params can be used only once per --cmd")]
+    RepeatedParams,
 }
 
 /// Apply an action list to every image in a directory
@@ -404,7 +412,7 @@ fn dpx_bits(s: &str) -> Result<DpxBits, ValueError> {
 }
 
 fn dds_compression(s: &str) -> Result<DdsCompression, ValueError> {
-    DdsCompression::from_name(s).ok_or(ValueError::DdsCompression)
+    photocraft_io::dds_compression(s).ok_or(ValueError::DdsCompression)
 }
 
 fn tiff_compression(s: &str) -> Result<TiffCompression, ValueError> {
@@ -489,7 +497,7 @@ fn json(s: &str) -> Result<Value, serde_json::Error> {
 
 /// `--cmd` and `--params` values back in command-line order: clap keeps each flag's values apart,
 /// their indices say how they interleave.
-fn steps(m: &ArgMatches) -> Vec<Step> {
+fn steps(m: &ArgMatches, sub: &mut clap::Command) -> Result<Vec<Step>, clap::Error> {
     let mut steps: Vec<(usize, Step)> = Vec::new();
     if let (Some(at), Ok(Some(ids))) = (m.indices_of("cmd"), m.try_get_many::<String>("cmd")) {
         steps.extend(at.zip(ids).map(|(i, id)| (i, Step::Cmd(id.clone()))));
@@ -498,7 +506,13 @@ fn steps(m: &ArgMatches) -> Vec<Step> {
         steps.extend(at.zip(params).map(|(i, p)| (i, Step::Params(p.clone()))));
     }
     steps.sort_by_key(|s| s.0);
-    steps.into_iter().map(|(_, s)| s).collect()
+    if matches!(steps.first(), Some((_, Step::Params(_)))) {
+        return Err(sub.error(ErrorKind::MissingRequiredArgument, RunOptionError::ParamsBeforeCommand));
+    }
+    if steps.windows(2).any(|pair| matches!(pair, [(_, Step::Params(_)), (_, Step::Params(_))])) {
+        return Err(sub.error(ErrorKind::ArgumentConflict, RunOptionError::RepeatedParams));
+    }
+    Ok(steps.into_iter().map(|(_, step)| step).collect())
 }
 
 /// Parse the arguments (without the binary name). clap reads them as `OsString`s: a path need not
@@ -524,8 +538,8 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     let mut cli = Cli::from_arg_matches(&matches)?;
     let from_env = |m: &ArgMatches, id: &str| m.value_source(id) == Some(ValueSource::EnvVariable);
     match (&mut cli.command, matches.subcommand()) {
-        (Command::Run(r), Some((_, m))) => {
-            r.steps = steps(m);
+        (Command::Run(r), Some((name, m))) => {
+            r.steps = if let Some(sub) = cmd.find_subcommand_mut(name) { steps(m, sub)? } else { steps(m, &mut cmd)? };
             check_gpu_env(&mut cmd, m)?;
         }
         (Command::Mcp(a), Some((name, m))) => {

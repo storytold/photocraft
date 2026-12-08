@@ -3,7 +3,9 @@
 use std::ops::Range;
 
 use craft::behavior::kurbo::Point;
-use craft::text::ui::editor::{CaretAffinity, CaretLine, EditKind, HostLine, HostRun, StyleKey, TextEditorHost, TextReplacement, TextSelection};
+use craft::text::ui::editor::{
+    CaretAffinity, CaretLine, CaretStop, EditKind, HostLine, HostRun, StyleKey, TabKeys, TextEditorHost, TextReplacement, TextSelection,
+};
 use photocraft_doc::LayerId;
 use photocraft_doc::text::ParagraphStyle;
 use photocraft_engine::type_cmds::leading_step_base;
@@ -119,7 +121,31 @@ fn line_chars<'t>(text: &'t str, bytes: &Range<usize>) -> (&'t str, Range<usize>
     (line, start..start + line.chars().count())
 }
 
+/// The measured forward stop skips one space between two words. Other boundaries use the editor's rules.
+fn next_word_start(text: &str, offset: usize) -> Option<usize> {
+    const BREAKS: [char; 3] = [' ', '\n', '\r'];
+    let (before, after) = text.split_at(byte_of(text, offset));
+    let prefix = before.rsplit(BREAKS).next()?;
+    let suffix = after.split(BREAKS).next()?;
+    let next = after[suffix.len()..].strip_prefix(' ')?.split(BREAKS).next()?;
+    if (prefix.is_empty() && suffix.is_empty()) || next.is_empty() || !prefix.chars().chain(suffix.chars()).chain(next.chars()).all(char::is_alphanumeric) {
+        return None;
+    }
+    Some(offset + suffix.chars().count() + 1)
+}
+
+impl TabKeys for LayerHost<'_> {
+    fn tab(&mut self, _: TextSelection, _: bool) -> Option<TextSelection> {
+        // Use the editor's default text actions: Tab inserts a character and Shift+Tab does nothing.
+        None
+    }
+}
+
 impl TextEditorHost for LayerHost<'_> {
+    fn tab_keys(&mut self) -> Option<&mut dyn TabKeys> {
+        Some(self)
+    }
+
     fn text(&self) -> &str {
         self.app.session.active().and_then(|st| text_layer(&st.doc, self.layer)).map_or("", |t| t.text.as_str())
     }
@@ -284,6 +310,13 @@ impl TextEditorHost for LayerHost<'_> {
         is_vertical(self.app, self.layer)
     }
 
+    fn caret_stop(&mut self, offset: usize, stop: CaretStop, forward: bool) -> Option<usize> {
+        if !forward || stop != CaretStop::Word || self.vertical() || self.app.ctx().os() == egui::os::OperatingSystem::Mac {
+            return None;
+        }
+        next_word_start(self.text(), offset)
+    }
+
     fn style_key(&mut self, key: StyleKey, selection: TextSelection) -> bool {
         // The formatting functions read their range from the session's selection.
         if let Some(ed) = self.app.ui.text_edit.as_mut() {
@@ -323,3 +356,7 @@ pub(crate) fn type_text(app: &mut PhotocraftApp, s: &str) {
 #[cfg(test)]
 #[path = "leading_baseline_step_tests.rs"]
 mod leading_baseline_step_tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "ctrl_right_word_tests.rs"]
+mod ctrl_right_word_tests;

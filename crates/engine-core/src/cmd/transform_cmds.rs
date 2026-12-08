@@ -37,6 +37,13 @@ pub fn moves_whole(layer: &Layer) -> bool {
     matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
 }
 
+/// Does a transform of the layers `ids` take the selection outline along? Only when one of them
+/// moves just its selected pixels: layers that [move whole](moves_whole) leave the selection where
+/// it is, as the reference application's Free Transform of a shape does (#21860).
+pub fn carries_selection(doc: &Document, ids: &[LayerId]) -> bool {
+    ids.iter().any(|&id| doc.layer(id).is_some_and(|l| !moves_whole(l)))
+}
+
 /// Document-space bounds a transform of `layer` starts from (what Free Transform frames): the
 /// content within the selection, or all of it for a layer that [`moves_whole`] (#2630).
 /// Content scans are cached per tile: snapping asks for every layer's bounds per Move drag.
@@ -102,19 +109,31 @@ pub fn warp_gray(s: &Surface, h: &Homography, interp: Interp) -> Result<Surface>
     }
     tmp.try_write_region(src, &lifted)?;
     let w = warp_surface(&tmp, src, h, interp)?;
+    // Certify the actual bilinear output of an integral move of a proven rectangle.
+    let preserve_proof = interp == Interp::Bilinear
+        && matches!(h.0, [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0] if dx.fract() == 0.0 && dy.fract() == 0.0)
+        && s.known_solid_selection().is_some()
+        && default == 0.0;
     // Clear the old content region, then composite the warped content over it. These are written as
     // two sparse regions rather than one dense `src ∪ warped` block: a transform that moves the
     // content far away (e.g. a huge translation) would otherwise allocate a buffer spanning both and
     // hang/OOM. `Surface` is tile-sparse, so distant regions cost only their own tiles.
-    let old_len = (src.width() as usize).checked_mul(src.height() as usize).ok_or_else(|| bad("the mask is too large to transform"))?;
-    let old = crate::allocation::filled(old_len, default, "transforming a mask or channel")?;
-    out.try_write_region(src, &old)?;
+    // The proof path starts with an empty zero-default surface, so it needs no old-area write.
+    if !preserve_proof {
+        let old_len = (src.width() as usize).checked_mul(src.height() as usize).ok_or_else(|| bad("the mask is too large to transform"))?;
+        let old = crate::allocation::filled(old_len, default, "transforming a mask or channel")?;
+        out.try_write_region(src, &old)?;
+    }
     let b = w.content_bounds();
     if !b.is_empty() {
         let px = crate::allocation::read_region(&w, b, "flattening a transformed mask or channel")?;
         let mut flat = crate::allocation::filled(px.len() / 2, 0.0, "flattening a transformed mask or channel")?;
         for (p, f) in px.as_chunks::<2>().0.iter().zip(&mut flat) {
             *f = p[0] * p[1] + default * (1.0 - p[1]);
+        }
+        // A certified solid output contains no all-default tiles to prune.
+        if preserve_proof && out.try_write_solid_selection(b, &flat)? {
+            return Ok(out);
         }
         out.try_write_region(b, &flat)?;
     }
@@ -302,6 +321,22 @@ pub fn background_among(doc: &Document, ids: &[LayerId]) -> Option<LayerId> {
         return None;
     }
     ids.iter().copied().find(|id| doc.is_background(*id))
+}
+
+/// Whether any of `ids`, or any layer inside a group among them (nested groups included), is a
+/// smart object with smart filters. A box over a group moves the layers in it, and a group selected
+/// with its children keeps only the group as a root, so the children count too. Free Transform's
+/// box says before it opens that the filters are applied again on commit (#17909). `edit.transform`
+/// has no box: it applies the filters to the result at once.
+pub fn smart_filtered_among(doc: &Document, ids: &[LayerId]) -> bool {
+    fn filtered(l: &Layer) -> bool {
+        match &l.content {
+            LayerContent::Smart(sm) => !sm.smart_filters.is_empty(),
+            LayerContent::Group(g) => g.children.iter().any(filtered),
+            _ => false,
+        }
+    }
+    ids.iter().filter_map(|id| doc.layer(*id)).any(filtered)
 }
 
 /// The layers one box over `targets` moves: `targets` with the layers linked to them, as the Move
@@ -1005,8 +1040,9 @@ fn transform_doc(
 ) -> Result<()> {
     let sampling = LayerInterpolation::free_transform(doc, interp);
     let sel = doc.selection.clone();
+    let carries = lone || carries_selection(doc, ids);
     // The selection outline moves too: price it before anything is built.
-    if let Some(sel) = sel.as_ref().filter(|_| !h.is_identity()) {
+    if let Some(sel) = sel.as_ref().filter(|_| carries && !h.is_identity()) {
         check_budget(sel.content_bounds(), h, "selection", sel.format())?;
     }
     if lone {
@@ -1061,8 +1097,8 @@ fn transform_doc(
             }
         }
         crate::smart_cmds::restore_unrendered(doc, taken, |c| warp_surface(c, c.content_bounds(), h, interp))?;
-        // The selection outline moves with the pixels.
-        if let Some(sel) = &doc.selection {
+        // The selection outline moves with the pixels; layers that move whole leave it.
+        if let Some(sel) = doc.selection.as_ref().filter(|_| carries) {
             doc.selection = Some(warp_gray(sel, h, Interp::Bilinear)?).filter(|s| !s.content_bounds().is_empty());
         }
     }

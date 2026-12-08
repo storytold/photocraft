@@ -4,6 +4,7 @@ use photocraft_algo::camera_raw::CameraRaw;
 use photocraft_io::{ImportResult, raw::RawTuning};
 
 use super::{EngineError, Result, Session, Value, json};
+use crate::prefs::RawColorSpace;
 
 /// The prior settings of a sidecar, and its crop (in the raw's stored orientation).
 type Prior = (CameraRaw, Option<photocraft_io::camera_raw_xmp::Crop>);
@@ -130,8 +131,36 @@ pub(super) fn prepare(
     Ok(Some((imported, settings)))
 }
 
+/// A saved installed RAW profile could not be used. Both open paths use the factory space.
+pub const RAW_PROFILE_FALLBACK: &str = "The saved RAW color profile is unavailable. The image opened in Display P3.";
+
+fn convert_profile(s: &mut Session, profile: &str) -> Result<()> {
+    s.execute("edit.convertToProfile", json!({"profile": profile, "intent": "relative"})).map(|_| ())
+}
+
+/// Apply the RAW default through the ordinary conversion command. A disappeared, unreadable or
+/// unsupported installed profile falls back to the factory space, with a notice for the caller.
+pub fn apply_raw_color_space(s: &mut Session, space: &RawColorSpace) -> Result<Option<&'static str>> {
+    if *space == RawColorSpace::ProPhoto {
+        return Ok(None);
+    }
+    if let RawColorSpace::Installed(path) = space {
+        // Use the installed RGB destination list, never a free-form preference path. A gated
+        // session does not acquire native profile reads through a saved preference.
+        let available =
+            s.authorize.is_none() && !crate::jobs::authorization_installed() && RawColorSpace::installed_rgb().iter().any(|profile| &profile.path == path);
+        if available && convert_profile(s, path).is_ok() {
+            return Ok(None);
+        }
+        convert_profile(s, RawColorSpace::default().profile_id())?;
+        return Ok(Some(RAW_PROFILE_FALLBACK));
+    }
+    convert_profile(s, space.profile_id())?;
+    Ok(None)
+}
+
 /// Finish the same RGB filter and workflow conversions used by interactive Camera Raw opening.
-pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<()> {
+pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<Option<&'static str>> {
     let defaults = s.batch_raw_open.clone().ok_or_else(|| EngineError::Other("RAW opening settings are missing".into()))?;
     let full = serde_json::to_value(&settings).map_err(|error| EngineError::Other(error.to_string()))?;
     let empty = serde_json::to_value(CameraRaw::default()).map_err(|error| EngineError::Other(error.to_string()))?;
@@ -146,18 +175,20 @@ pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<()> {
     if !params.is_empty() {
         s.execute("filter.cameraRaw", Value::Object(params))?;
     }
-    if defaults.color_space != crate::prefs::RawColorSpace::ProPhoto {
-        s.execute("edit.convertToProfile", json!({"profile":defaults.color_space.profile_id(),"intent":"relative"}))?;
-    }
+    let notice = apply_raw_color_space(s, &defaults.color_space)?;
     if defaults.bit_depth == crate::prefs::RawDepth::Eight {
         s.execute("image.mode.bits8", json!({}))?;
     }
     if defaults.open_as_smart_object {
         s.execute("layer.smartObjects.convertToSmartObject", json!({}))?;
     }
-    Ok(())
+    Ok(notice)
 }
 
 #[cfg(test)]
 #[path = "raw_defaults_sharpen_tests.rs"]
 mod raw_defaults_sharpen_tests;
+
+#[cfg(test)]
+#[path = "raw_defaults_spaces_tests.rs"]
+mod raw_defaults_spaces_tests;

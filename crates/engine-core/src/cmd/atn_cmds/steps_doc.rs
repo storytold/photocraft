@@ -29,9 +29,10 @@ pub(super) fn place_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(d.with("Lnkd", D::Boolean(id == "file.placeLinked")).with("Antl", D::Boolean(true)))
 }
 
-/// `open`: File › Open of a recorded path.
+/// `open`: File › Open of a recorded path. Photoshop CS6 gives the descriptor the event's class
+/// (`Opn `) and a localised name (#17196); neither carries a setting.
 pub(super) fn open_from(d: &Descriptor) -> Mapped {
-    if d.items.len() != 1 || !d.class_id.is("null") || !d.name.to_string_lossy().is_empty() {
+    if d.items.len() != 1 || !(d.class_id.is("null") || d.class_id.is("Opn ")) {
         return Mapped::Unsupported { harmless: false };
     }
     match d.get("null").and_then(path_text) {
@@ -132,9 +133,12 @@ pub(super) fn conditional_to(_: &str, p: &Value) -> Option<Descriptor> {
     for key in ["then", "else"] {
         if let Some(name) = jstr(p, key) {
             let mut items = vec![ReferenceItem::Name { class: class("Actn"), name: UnicodeString::new_nul(name) }];
-            let scope = if key == "then" { "thenSet" } else { "elseSet" };
-            if let Some(set) = jstr(p, scope).or_else(|| jstr(p, "set")) {
-                items.push(ReferenceItem::Name { class: class("ASet"), name: UnicodeString::new_nul(set) });
+            if let Some(scope) = crate::actions_edit_cmds::conditional_scope(p, key) {
+                items.push(match scope {
+                    Value::String(set) => ReferenceItem::Name { class: class("ASet"), name: UnicodeString::new_nul(set) },
+                    Value::Number(index) => ReferenceItem::Index { class: class("ASet"), index: u32::try_from(index.as_u64()?).ok()? },
+                    _ => return None,
+                });
             }
             d = d.with(key, D::Reference(items));
         }

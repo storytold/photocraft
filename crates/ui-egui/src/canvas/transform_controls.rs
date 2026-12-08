@@ -48,7 +48,7 @@ pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
 #[cfg(test)]
 /// The layers Move › Show Transform Controls frames: every selected layer, the Background too when
 /// it is among several (a handle drag then refuses, [`begin_controls`]), but not the Background
-/// alone (#11101).
+/// alone (#11101) unless a selection frames its pixels, as Free Transform then takes them.
 /// A corner radius drag hides the box, as in Photoshop. So does View › Extras (⌘H, #6699): the
 /// controls are an Extra, hidden and inert until Extras comes back, while Show Transform Controls
 /// keeps its setting.
@@ -71,7 +71,13 @@ fn framed_layers(app: &PhotocraftApp, pressed: bool) -> Vec<&photocraft_doc::Lay
     let Some(st) = app.session.active() else { return Vec::new() };
     let selected = st.selected_layers();
     let several = selected.len() > 1;
-    selected.iter().filter_map(|&id| st.doc.layer(id)).filter(|l| several || !crate::doc_props_ui::is_background(&st.doc, l)).collect()
+    let framed_pixels = st.doc.selection.is_some();
+    // With a selection, a lone layer that moves whole (shape, type) shows no box, as in the
+    // reference application: a drag on it moves it, and the selection with it (#21860).
+    if framed_pixels && !several && selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole) {
+        return Vec::new();
+    }
+    selected.iter().filter_map(|&id| st.doc.layer(id)).filter(|l| several || framed_pixels || !crate::doc_props_ui::is_background(&st.doc, l)).collect()
 }
 
 /// Move tool › Show Transform Controls: the boxes Free Transform would open on the selected
@@ -179,29 +185,64 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
 /// The Move tool's transform box in the accessibility tree.
 const CONTROLS_LABEL: &str = "Transform controls";
 
+/// The measured 100%-zoom zones, in screen points. Smaller boxes keep their original zones:
+/// opposing 23.5-pixel outer reaches must fit without overlapping. Other zooms and rotated views
+/// were not measured. Pixel distances divide by the display scale, not the document zoom.
+/// Half-pixel boundaries treat opposite sides symmetrically: integer offsets 0..=7 belong to
+/// the corner, 8..=10 to the edge, 11..=23 to rotation, and 24 and beyond to Move.
+fn measured_bands(view: &craft::behavior::CanvasView, start: kurbo::Rect, pixels_per_point: f32) -> Option<[f32; 4]> {
+    ((view.zoom * f64::from(pixels_per_point) - 1.0).abs() < 1e-6
+        && view.rotation == 0.0
+        && view.aspect == 1.0
+        && start.width() > 47.0
+        && start.height() > 47.0
+        && pixels_per_point.is_finite()
+        && pixels_per_point > 0.0)
+        .then(|| [10.5, 10.5, 7.5, 23.5].map(|pixels| pixels / pixels_per_point))
+}
+
+/// The Move tool's controls box: `start` and `state` from [`box_start`], with the measured zones
+/// ([`measured_bands`]) sized on the frame's on-canvas `bounds`.
+fn controls_box(
+    app: &PhotocraftApp,
+    start: kurbo::Rect,
+    state: BoxState,
+    bounds: kurbo::Rect,
+    view: &craft::behavior::CanvasView,
+    pixels_per_point: f32,
+    id: egui::Id,
+) -> TransformBox<'static> {
+    let settings = crate::transform_tool::settings(app);
+    let rules = BoxRules::in_mode(TransformMode::Free).with_scale(settings.scale_rule()).with_aspect_linked(settings.aspect_linked);
+    let control = TransformBox::new(CONTROLS_LABEL, Bind::given(state), start, 0.0)
+        .rules(rules)
+        .rotate_zone(RotateZone::Band)
+        .reference_point(true)
+        .inside_moves(false)
+        .session_arrows(false)
+        .id(id);
+    if let Some([inside, outside, corner, rotate]) = measured_bands(view, bounds, pixels_per_point) {
+        control.control_bands(inside, outside, corner, rotate)
+    } else {
+        control
+    }
+}
+
 /// Move › Show Transform Controls over the canvas body `rect`: a `TransformBox` on [`frame`] whose inside and outside
 /// (past the corner rotate bands) and arrow keys stay the Move tool's. Its centre is the reference point: a drag there
 /// moves the point in a Free Transform session, not the layer (measured, #18161). Its first `Begin` runs [`begin_controls`]; once
 /// a session starts, this pass's box events go to the session, and from the next pass the session's
-/// `TransformOverlay`, salted with the same [`BOX_ID_SALT`](crate::transform_tool::BOX_ID_SALT), carries the drag on.
+/// `TransformOverlay`, given the same [`box_id`](crate::transform_tool::box_id), carries the drag on.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, session_box_shown: bool) {
     if session_box_shown {
         return;
     }
     let Some(bounds) = frame(app) else { return };
     let (start, state) = box_start(app, bounds);
-    let settings = crate::transform_tool::settings(app);
+    let Some(space) = craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui).view()) else { return };
     // The rules a new session starts with (`TransformSession::box_rules` in Free mode), so the drag reads the same
     // before and after the hand-off.
-    let rules = BoxRules::in_mode(TransformMode::Free).with_scale(settings.scale_rule()).with_aspect_linked(settings.aspect_linked);
-    let out = TransformBox::new(CONTROLS_LABEL, Bind::given(state), start, 0.0)
-        .rules(rules)
-        .rotate_zone(RotateZone::Band)
-        .reference_point(true)
-        .inside_moves(false)
-        .session_arrows(false)
-        .id_salt(crate::transform_tool::BOX_ID_SALT)
-        .show_at(ui, rect);
+    let out = controls_box(app, start, state, bounds, &space.view, ui.ctx().pixels_per_point(), crate::transform_tool::box_id(ui)).show_at(ui, rect);
     if !out.edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
         return;
     }
@@ -224,3 +265,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
 #[cfg(test)]
 #[path = "../transform_hit_zone_tests.rs"]
 mod hit_zone_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_zone_tests.rs"]
+mod transform_controls_zone_tests;
