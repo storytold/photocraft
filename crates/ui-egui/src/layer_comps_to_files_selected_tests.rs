@@ -72,6 +72,22 @@ fn a_recorded_export_resolves_the_selection_when_played() {
     assert!(replayed_files[0].contains("Comp A"), "{replayed_files:?}");
     std::fs::remove_file(dir.path().join(&replayed_files[0])).unwrap();
 
+    // Export applies the comp it writes. Reset the applied comp to B while leaving the panel on A.
+    app.run("layerComp.apply", json!({"comp": ids[1]})).unwrap();
+    crate::comps_ui::select(&mut app, Some(ids[0]));
+    for (automation_input, programmatic_playback) in [(true, false), (false, true)] {
+        app.automation_input = automation_input;
+        app.programmatic_playback = programmatic_playback;
+        let result = app.run("actions.play", json!({"action": "Export selection"})).unwrap();
+        assert!(result.get("failed").is_none(), "{result}");
+        let files = written(dir.path());
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert!(files[0].contains("Comp B"), "programmatic playback should export the applied comp: {files:?}");
+        std::fs::remove_file(dir.path().join(&files[0])).unwrap();
+    }
+    app.automation_input = false;
+    app.programmatic_playback = false;
+
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     let applied = app.run("layerComp.new", json!({"name": "Applied"})).unwrap();
     let selected = app.run("layerComp.new", json!({"name": "Picked"})).unwrap();
