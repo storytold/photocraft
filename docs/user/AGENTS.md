@@ -15,7 +15,7 @@ either. Write for an artist, not a developer.
 - One question or problem per page. Lead with the answer or the fix in the first two lines.
 - Plain words, short sentences, numbered steps for anything the reader does.
 - Start the body at `##`. The page title comes from frontmatter.
-- Link to other pages instead of repeating them. Use a path relative to the current file.
+- Link to other pages instead of repeating them. Use a path to the target `.md` file relative to the current file.
   From this file, the Markdown is `[Install PhotoCraft](getting-started/install.md)`.
 - No marketing copy, no "simply", no claims you have not checked in the code or a release.
 - Call the product "PhotoCraft", as the app, its downloads and getartcraft.com do.
