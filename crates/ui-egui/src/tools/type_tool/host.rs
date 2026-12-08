@@ -3,7 +3,9 @@
 use std::ops::Range;
 
 use craft::behavior::kurbo::Point;
-use craft::text::ui::editor::{CaretAffinity, CaretLine, CaretStop, EditKind, HostLine, HostRun, StyleKey, TextEditorHost, TextReplacement, TextSelection};
+use craft::text::ui::editor::{
+    CaretAffinity, CaretLine, CaretStop, EditKind, HostLine, HostRun, StyleKey, TabKeys, TextEditorHost, TextReplacement, TextSelection,
+};
 use photocraft_doc::LayerId;
 use photocraft_doc::text::ParagraphStyle;
 use photocraft_engine::type_cmds::leading_step_base;
@@ -132,6 +134,13 @@ fn next_word_start(text: &str, offset: usize) -> Option<usize> {
     Some(offset + suffix.chars().count() + 1)
 }
 
+impl TabKeys for LayerHost<'_> {
+    fn tab(&mut self, _: TextSelection, _: bool) -> Option<TextSelection> {
+        // Use the editor's default text actions: Tab inserts a character and Shift+Tab does nothing.
+        None
+    }
+}
+
 impl TextEditorHost for LayerHost<'_> {
     fn plain_page_keys_move_caret(&self) -> bool {
         // Only point type was measured; paragraph text keeps the shared editor's paging.
@@ -140,6 +149,10 @@ impl TextEditorHost for LayerHost<'_> {
             .active()
             .and_then(|st| text_layer(&st.doc, self.layer))
             .is_none_or(|text| !matches!(text.shape, photocraft_doc::text::TextShape::Point))
+    }
+
+    fn tab_keys(&mut self) -> Option<&mut dyn TabKeys> {
+        Some(self)
     }
 
     fn text(&self) -> &str {
@@ -356,6 +369,7 @@ mod leading_baseline_step_tests;
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "ctrl_right_word_tests.rs"]
 mod ctrl_right_word_tests;
+
 #[cfg(test)]
 #[path = "page_keys_caret_tests.rs"]
 mod page_keys_caret_tests;
