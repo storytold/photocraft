@@ -250,7 +250,7 @@ fn off_canvas_shapes_survive_conversion_and_move_back() {
         let embedded = active_smart(&s);
         let SmartSource::Embedded { file_name, bytes } = &embedded.source else { panic!("expected an embedded source") };
         let inner = decode_source(file_name, bytes).unwrap();
-        assert!(inner.walk().any(|(_, _, layer)| matches!(layer.content, LayerContent::Shape(_))));
+        assert!(inner.walk().into_iter().any(|(_, _, layer)| matches!(layer.content, LayerContent::Shape(_))));
         let cache = embedded.cache.as_ref().unwrap();
         let bounds = cache.content_bounds();
         assert_eq!(inner.size, bounds.size(), "the embedded canvas covers the rendered extent");
