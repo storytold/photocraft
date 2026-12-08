@@ -331,7 +331,10 @@ pub(crate) fn preview_document(doc: &Document, k: u32) -> Document {
             m.feather /= k;
         }
         if let Some(v) = &mut l.vector_mask {
-            v.path = v.path.transform(&Affine::scale(1.0 / f64::from(k)));
+            // A frame's mask is its outline, which `proxy_document` already redrew at the reduced size.
+            if l.frame.is_none() {
+                v.path = v.path.transform(&Affine::scale(1.0 / f64::from(k)));
+            }
             v.feather /= k;
         }
         match &mut l.content {

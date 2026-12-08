@@ -203,6 +203,24 @@ fn the_reduced_document_scales_what_is_measured_in_document_pixels() {
 }
 
 #[test]
+fn the_reduced_document_keeps_a_frame_s_mask_on_its_reduced_outline() {
+    // A frame's vector mask is its outline, which the proxy already redraws at the reduced
+    // size; scaled once more, the frame's picture was cut to a quarter of it.
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 800, "height": 600})).expect("new");
+    s.execute("layer.new.frame", json!({"x": 80, "y": 40, "width": 400, "height": 320})).expect("frame");
+    let doc = s.active().expect("doc").doc.clone();
+    let p = preview_document(&doc, 4);
+    let l = p.layers.iter().find(|l| l.frame.is_some()).expect("the frame layer");
+    let outline = l.frame.as_ref().expect("frame").outline().control_bounds();
+    let mask = l.vector_mask.as_ref().expect("the frame's mask").path.control_bounds();
+    assert_eq!(mask, outline, "the mask is the reduced frame's outline");
+    let full = doc.layers.iter().find(|l| l.frame.is_some()).and_then(|l| l.vector_mask.as_ref()).expect("full mask").path.control_bounds();
+    let width = |b: Option<(f64, f64, f64, f64)>| b.map_or(0.0, |(x0, _, x1, _)| x1 - x0);
+    assert!(width(mask) > 0.0 && width(mask) < width(full), "reduced");
+}
+
+#[test]
 fn the_reduced_picture_of_a_stroked_styled_shape_matches_the_full_one() {
     // A stroked shape with an effect composites from its path (#5561 review): left at full
     // size, the reduced picture showed it four times too large.
