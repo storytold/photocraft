@@ -108,12 +108,15 @@ fn a_fixed_click_prefills_the_semantic_star_dialog_in_pixels_with_the_tools_poin
 fn dragged(fixed: bool, modifiers: Modifiers) -> (Value, Value) {
     let mut app = app(fixed);
     app.ui.tool_options.star_points = 8;
-    tool_event(&mut app, ToolEvent::Down { x: 400.0, y: 300.0, pressure: 1.0 }, modifiers);
+    // Alt at press samples a pixel; introduce drag constraints only after the Star owns the gesture.
+    tool_event(&mut app, ToolEvent::Down { x: 400.0, y: 300.0, pressure: 1.0 }, Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Move { x: 520.0, y: 340.0, pressure: 1.0 }, modifiers);
     tool_event(&mut app, ToolEvent::Up { x: 520.0, y: 340.0 }, modifiers);
     assert!(app.framework.dialogs.get::<CreateShapeDialog>().is_none(), "a real drag does not open the click dialog");
     let layer = app.session.active().unwrap().active_layer.unwrap().0;
     let info = app.run("shape.info", json!({"layer": layer})).unwrap();
+    assert_eq!(info["kind"], "star", "{modifiers:?}: compare a committed Star drag");
+    assert!(!info["path"]["subpaths"].as_array().unwrap().is_empty());
     (info["live"].clone(), info["path"].clone())
 }
 

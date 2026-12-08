@@ -123,6 +123,8 @@ fn preview_style_and_fixed_click_preferences_do_not_change_committed_drag_geomet
         tool_event(&mut app, ToolEvent::Up { x: 520.0, y: 340.0 }, modifiers);
         let layer = app.session.active().unwrap().active_layer.unwrap().0;
         let info: Value = app.run("shape.info", json!({"layer": layer})).unwrap();
+        assert_eq!(info["kind"], "star", "{modifiers:?}: compare a committed Star drag");
+        assert!(!info["path"]["subpaths"].as_array().unwrap().is_empty());
         (info["live"].clone(), info["path"].clone())
     };
     for modifiers in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT] {
