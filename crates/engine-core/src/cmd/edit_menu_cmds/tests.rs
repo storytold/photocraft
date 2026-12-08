@@ -670,7 +670,7 @@ fn tool_preset_import_is_validated_before_mutation_and_accepts_old_files() {
     let mut s = crate::session();
     let before = s.presets().tool_presets.clone();
     for preset in [
-        json!({"name":"", "tool":"crop", "options":{}}),
+        json!({"name":"   ", "tool":"crop", "options":{}}),
         json!({"name":"x".repeat(256), "tool":"crop", "options":{}}),
         json!({"name":"Crop", "tool":" ", "options":{}}),
         json!({"name":"Crop", "tool":"crop", "options":[]}),
@@ -687,4 +687,34 @@ fn tool_preset_import_is_validated_before_mutation_and_accepts_old_files() {
     assert_eq!(s.presets().tool_presets, before);
     let result = s.execute("edit.presets.exportImportPresets", json!({"action":"import", "data":{"format":PRESET_FORMAT, "version":1}})).unwrap();
     assert_eq!(result["tools"], 0);
+}
+
+#[test]
+fn explicitly_unnamed_tool_presets_round_trip_and_still_validate_the_whole_import() {
+    let mut source = crate::session();
+    source.execute("tool.presets.new", json!({"name": "Named", "tool": "crop", "options": {"toolOptions": {"crop_ratio": "2:3"}}})).unwrap();
+    source.execute("tool.presets.edit", json!({"action": "rename", "preset": "Named", "name": "", "allowEmptyName": true})).unwrap();
+    let exported = source.execute("edit.presets.exportImportPresets", json!({"action": "export", "kinds": ["tools"]})).unwrap();
+    assert_eq!(exported["tools"], 1);
+    assert_eq!(exported["data"]["toolPresets"][0]["name"], "");
+    let mut target = crate::session();
+    for _ in 0..2 {
+        target.execute("edit.presets.exportImportPresets", json!({"action": "import", "data": exported["data"]})).unwrap();
+    }
+    assert_eq!(target.presets().tool_presets.iter().filter(|preset| preset.name.is_empty()).count(), 1);
+    let selected = target.execute("tool.presets.select", json!({"preset": ""})).unwrap();
+    assert_eq!(selected["options"]["toolOptions"]["crop_ratio"], "2:3");
+    assert!(target.execute("tool.presets.edit", json!({"action": "rename", "preset": "", "name": ""})).is_err(), "default rename remains strict");
+    let before = target.presets().tool_presets.clone();
+    for invalid in [
+        json!({"name": " ", "tool": "crop", "options": {}}),
+        json!({"name": "", "tool": " ", "options": {}}),
+        json!({"name": "", "tool": "crop", "options": []}),
+        json!({"name": "", "tool": "brush", "options": {}}),
+    ] {
+        let mut data = exported["data"].clone();
+        data["toolPresets"] = json!([{"name": "Valid first", "tool": "crop", "options": {}}, invalid]);
+        assert!(target.execute("edit.presets.exportImportPresets", json!({"action": "import", "data": data})).is_err());
+        assert_eq!(target.presets().tool_presets, before, "invalid entries keep all existing presets and refuse the whole bundle");
+    }
 }
