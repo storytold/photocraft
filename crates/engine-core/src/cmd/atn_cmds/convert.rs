@@ -66,7 +66,7 @@ pub(super) fn clip_name(s: &str) -> String {
     s.chars().take(MAX_NAME_CHARS).collect()
 }
 
-/// Whole-library replacement resolves these explicit scopes against the archive.
+/// Retain the explicit set of a named action reference.
 fn retain_action_scopes(d: &Descriptor, id: &str, params: &mut Value) {
     let fields: &[(&str, &str)] = match id {
         "actions.play" => &[("null", "set")],
@@ -118,7 +118,9 @@ fn convert_action(file: &AtnFile, a: &AtnAction, set: &str, unsupported: &mut Ve
             }
         };
         for mut s in new_steps {
-            if replacing && let Some(descriptor) = &item.descriptor {
+            if (replacing || s.0 == "actions.conditional")
+                && let Some(descriptor) = &item.descriptor
+            {
                 retain_action_scopes(descriptor, &s.0, &mut s.1);
             }
             normalise(&mut s.1);
@@ -370,7 +372,13 @@ fn export_targeted_items(id: &str, params: &Value, set: &str, targets: &ExportTa
     let mut params = params.clone();
     for (name, scope) in fields {
         if let Some(target) = params.get(*name).and_then(Value::as_str) {
-            let original_scope = params.get(*scope).filter(|value| !value.is_null()).or_else(|| params.get("set")).and_then(Value::as_str);
+            let explicit = params.get(*scope).filter(|value| !value.is_null()).or_else(|| params.get("set").filter(|value| !value.is_null()));
+            // A Conditional can carry an indexed set; exporting a matching name must not turn
+            // that explicit index into an unqualified or local call.
+            if id == "actions.conditional" && explicit.is_some_and(|value| !value.is_string()) {
+                continue;
+            }
+            let original_scope = explicit.and_then(Value::as_str);
             if targets.internal(target, original_scope) {
                 params[*scope] = json!(set);
             }

@@ -93,6 +93,24 @@ fn opacity_pressure_temporarily_checks_transfer_without_overwriting_it() {
 }
 
 #[test]
+fn switching_away_from_loaded_rotation_hides_the_curve_in_the_selection_frame() {
+    let mut h = harness(6, Tool::Pencil);
+    let app = h.state_mut();
+    app.session.tools.brush.transfer.enabled = true;
+    app.session.tools.brush.transfer.opacity.control = Control::Rotation;
+    app.ui.brush_curves_open.insert("brush-opacity-ctl");
+    h.run_steps(3);
+    assert!(h.query_all_by_role(Role::Button).any(|node| node.accesskit_node().label().as_deref() == Some("Soft")));
+
+    h.query_all_by_role(Role::ComboBox).next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "Off").click();
+    h.step();
+    assert_eq!(h.state().session.tools.brush.transfer.opacity.control, Control::Off);
+    assert!(!h.query_all_by_role(Role::Button).any(|node| node.accesskit_node().label().as_deref() == Some("Soft")));
+}
+
+#[test]
 fn manual_pen_pressure_does_not_switch_on_the_options_bar_toggle() {
     let mut h = harness(1, Tool::Pencil);
     h.query_all_by_role(Role::ComboBox).next().unwrap().click();

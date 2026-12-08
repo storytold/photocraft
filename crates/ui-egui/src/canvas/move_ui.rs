@@ -396,10 +396,14 @@ pub(crate) fn is_preview_key(key: u64) -> bool {
 }
 
 /// Does a Move drag of whole layers take the selection along? With several layers selected, as
-/// in Photoshop (#7538): their selected pixels can't float, so the layers move and the marching
-/// ants follow them.
+/// in Photoshop (#7538), or a lone layer that moves whole (a shape or type layer, #21860): their
+/// selected pixels can't float, so the layers move and the marching ants follow them.
 pub(crate) fn carries_selection(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some_and(|st| st.doc.selection.is_some() && st.selected_layers().len() > 1)
+    app.session.active().is_some_and(|st| {
+        let selected = st.selected_layers();
+        st.doc.selection.is_some()
+            && (selected.len() > 1 || selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole))
+    })
 }
 
 /// Release: one `layer.translate` by the drag's offset. The canvas already shows the result, so

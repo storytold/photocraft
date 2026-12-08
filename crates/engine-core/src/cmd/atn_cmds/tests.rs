@@ -260,6 +260,23 @@ fn batch_override_open_and_unrepresented_open_settings_round_trip() {
     assert!(super::steps_doc::open_to("file.openAs", &json!({"path":"/recorded.png","as":"png"})).is_none());
 }
 
+#[test]
+fn cs6_open_with_the_event_class_and_a_localised_name_imports_as_open() {
+    // #17196: Photoshop CS6 gives the Open descriptor the event's class and a localised name.
+    let mut cs6 = desc("Opn ").with("null", path_value("C:\\in\\photo.psd"));
+    cs6.name = UnicodeString::new_nul("開く");
+    let mut other = cs6.clone();
+    other.class_id = Id::new("Plc ");
+    let file = one_action(vec![item("Opn ", "Open", Some(cs6.clone())), item("Opn ", "Open", Some(other))]);
+    let imp = import(&atn::write(&file).unwrap()).unwrap();
+    assert_eq!(imp.actions[0].steps[0], ActionStep::new("file.openAs", json!({"path": "C:\\in\\photo.psd"})));
+    // Any other class still keeps the step.
+    assert_eq!(imp.actions[0].steps[1].command, PHOTOSHOP_STEP);
+    let (out, skipped) = export("S", &[&imp.actions[0]], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    assert_eq!(import(&out).unwrap().actions[0].steps, imp.actions[0].steps);
+}
+
 /// Unsupported modes and misplaced fields must not lose data through a partial conversion.
 #[test]
 fn batch_unknown_components_wrong_start_placement_and_unsupported_modes_stay_whole() {
@@ -680,6 +697,7 @@ fn settings_at_the_value_the_event_plays_still_export() {
 fn every_mapped_command_exports_and_imports_back() {
     crate::install().unwrap();
     let cases: Vec<(&str, Value)> = vec![
+        ("image.perspectiveCrop", json!({"corners":[[4,4],[16,4],[16,20],[4,20]],"center":[10,12]})),
         (
             "edit.perspectiveWarp",
             json!({"planes":[{"src":[[4,4],[16,4],[16,20],[4,20]],"dst":[[5,5],[17,4],[18,20],[4,19]]}],
@@ -1151,6 +1169,9 @@ fn every_mapped_command_exports_and_imports_back() {
                 }
                 if *id == "edit.perspectiveWarp" {
                     back.as_object_mut().unwrap().remove("__atnPerspectiveWarp");
+                }
+                if *id == "image.perspectiveCrop" {
+                    back = super::crop_playback_params(&back, 72.0).unwrap();
                 }
                 normalise(&mut back);
                 if *id == "actions.play" || *id == "actions.conditional" {
@@ -1994,7 +2015,7 @@ fn remaining_events_import_in_their_photoshop_shapes() {
     assert_eq!(more_steps[2].params, json!({"target": {"index": 0}}));
     assert_eq!(more_steps[4].params, json!({"foreground": "#000000"}));
     assert!(more.unsupported.is_empty());
-    assert_eq!(rest_steps[0].params, json!({"if": "hasLayers", "then": "FS8-Layers", "else": "FS8-No-Layers"}));
+    assert_eq!(rest_steps[0].params, json!({"if": "hasLayers", "then": "FS8-Layers", "thenSet": "FS", "else": "FS8-No-Layers"}));
     assert_eq!(rest_steps[1].params, json!({"percent": 200, "resample": "bicubicAutomatic", "scaleStyles": true}));
     assert_eq!(rest_steps[2].params, json!({"x": 0, "y": 0, "tolerance": 32, "contiguous": false}));
     assert_eq!(rest_steps[4].params, json!({"path": "/Users/me/logo.png", "scale": 50}));
@@ -6789,6 +6810,55 @@ fn whole_library_conditional_scopes_roundtrip() {
     s.execute("actions.replace", json!({"data":b64(&bytes),"confirm":true})).unwrap();
     let params = &s.actions().list.actions()[0].steps[0].params;
     assert_eq!((params["then"].as_str(), params["else"].as_str()), (Some("Target"), Some("Target")), "{params}");
+}
+
+#[test]
+fn single_atn_load_and_play_keep_each_conditional_branch_in_its_set() {
+    let mut s = crate::session();
+    let mut foreign = Action::new("Target", vec![]);
+    foreign.set = Some("Foreign".into());
+    s.actions_mut().list.push(foreign).unwrap();
+    let mut target = Action::new("Target", vec![]);
+    target.set = Some("Original".into());
+    let mut caller = Action::new(
+        "Caller",
+        vec![ActionStep::new("actions.conditional", json!({"if": "always", "then": "Target", "thenSet": "Original", "else": "Target", "elseSet": "Foreign"}))],
+    );
+    caller.set = Some("Original".into());
+    let (bytes, _) = export("Original", &[&caller, &target], &[], false).unwrap();
+    s.execute("actions.load", json!({"data": b64(&bytes), "set": "Renamed"})).unwrap();
+    let mut branches = s.execute("actions.get", json!({"action": "Caller"})).unwrap()["steps"][0][1].clone();
+    assert_eq!(branches, json!({"if": "always", "then": "Target 2", "thenSet": "Renamed", "else": "Target", "elseSet": "Foreign"}));
+    assert_eq!(s.execute("actions.conditional", branches.clone()).unwrap()["played"], "Target 2");
+
+    branches["if"] = json!("never");
+    assert_eq!(s.execute("actions.conditional", branches.clone()).unwrap()["played"], "Target");
+    branches["elseSet"] = json!("Missing");
+    let error = s.execute("actions.conditional", branches.clone()).unwrap_err();
+    assert!(error.to_string().contains("Missing"), "{error}");
+    let mut steps = vec![("actions.conditional".into(), branches)];
+    let captured = crate::actions_cmds::called_actions(s.actions().list.actions(), &mut steps);
+    assert_eq!(captured.iter().map(|action| action.name.as_str()).collect::<Vec<_>>(), ["Target 2"]);
+
+    s.execute("actions.rename", json!({"action": "Target", "name": "Foreign Target"})).unwrap();
+    let branches = s.execute("actions.get", json!({"action": "Caller"})).unwrap()["steps"][0][1].clone();
+    assert_eq!(branches["then"], "Target 2");
+    assert_eq!(branches["else"], "Foreign Target");
+}
+
+#[test]
+fn an_indexed_conditional_set_stays_explicit_in_an_atn_round_trip() {
+    let mut caller = Action::new("Caller", vec![ActionStep::new("actions.conditional", json!({"if": "always", "then": "Child", "thenSet": 2}))]);
+    caller.set = Some("Example".into());
+    let mut child = Action::new("Child", vec![]);
+    child.set = Some("Example".into());
+    let (bytes, _) = export("Example", &[&caller, &child], &[], false).unwrap();
+    let imported = super::convert::import(&bytes).unwrap();
+    assert_eq!(imported.actions[0].steps[0].params["thenSet"], 2);
+    let mut s = crate::session();
+    s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Caller"})).unwrap();
+    assert!(played["failed"]["error"].as_str().is_some_and(|error| error.contains("set name")), "{played}");
 }
 
 /// Every engine command id, one per line: the app's registry order, which the top crate's order
