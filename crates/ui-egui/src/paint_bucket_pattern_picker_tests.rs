@@ -14,7 +14,8 @@ fn bar(pattern_source: bool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 40, "height": 40})).unwrap();
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 12, "height": 8})).unwrap();
-    app.run("edit.definePattern", json!({"name": "Swatchy", "rect": [0, 0, 12, 8]})).unwrap();
+    let made = app.run("edit.definePattern", json!({"name": "Swatchy", "rect": [0, 0, 12, 8]})).unwrap()["pattern"].clone();
+    app.run("pattern.presets.select", json!({"pattern": made})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
     app.ui.tool = Tool::PaintBucket;
     app.ui.tool_options.bucket_fill_pattern = pattern_source;
