@@ -141,13 +141,15 @@ fn a_stroke_keeps_the_thin_tip_shape_along_its_length() {
 
 /// Thin rotated tips the reference was not measured at keep the masks main painted (the plain
 /// ellipse test), also at hardness 50 and 0.
-const UNMEASURED: [(f32, f32, f32, &str); 6] = [
+const UNMEASURED: [(f32, f32, f32, &str); 7] = [
     (8.0, 30.0, 0.25, "....##/..###./.###../##...."),
     (8.0, 30.0, 0.1, ".....#/...##./.##.../#....."),
     (5.0, 30.0, 0.1, "...##/..#../##..."),
     (10.0, 30.0, 0.25, ".......#/....####/..#####./.#####../####..../#......."),
     (5.0, 60.0, 0.25, "..#/.##/.#./##./#.."),
     (6.0, 45.0, 0.25, "...#/.##./.##./#..."),
+    // Its roundness is raised to 25 % for the ellipse, which must not make it a measured tip.
+    (4.0, 30.0, 0.1, ".#/#."),
 ];
 
 #[test]

@@ -1994,8 +1994,9 @@ impl GeneralTip<'_> {
                 // (the long axis stays the tip's size), so a thin rotated tip isn't a broken line
                 // (#17759). Only the six tips measured there take this; every other tip (sizes 2
                 // and 3, tips already 3 px across, angle 0, and unmeasured thin tips) keeps the
-                // test below.
-                None if aliased && ro < 1.0 && d.angle != 0.0 && d.radius > 1.5 && d.radius * ro < 1.5 && measured_thin_tip(d.radius, ro, d.angle) => {
+                // test below. The tip is picked by its own roundness: `ro` is raised to 0.5 / radius,
+                // which turns a 10 % tip of size 4 into 25 %.
+                None if aliased && ro < 1.0 && d.angle != 0.0 && d.radius > 1.5 && d.radius * ro < 1.5 && measured_thin_tip(d.radius, d.roundness, d.angle) => {
                     let e2 = (u / d.radius).powi(2) + (v / 1.5).powi(2);
                     if e2.is_nan() || e2 > 1.0 {
                         continue;
