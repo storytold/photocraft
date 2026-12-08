@@ -150,6 +150,52 @@ fn preview_and_thumbnails_render() {
 }
 
 #[test]
+fn gallery_on_a_transparent_layer_shows_fixed_filter_samples() {
+    let mut empty = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    empty.session.execute("file.new", json!({"width": 90, "height": 60})).unwrap();
+    empty.session.execute("layer.new.layer", json!({})).unwrap();
+    empty.sync_views();
+    open(&mut empty).unwrap();
+    let empty_source = source_of(&empty);
+    assert!(empty_source.src.content_bounds().is_empty());
+    let canvas = empty_source.canvas;
+    let params = empty_source.command_params(&effects_of(&empty));
+    paint_preview(&empty_source.src, canvas, &params, canvas, 1, &empty_source.preview, &Interrupt::NONE).unwrap();
+    let (w, h) = (canvas.width() as usize, canvas.height() as usize);
+    let mut preview = egui::ColorImage::new([w, h], vec![Color32::BLACK; w * h]);
+    empty_source.preview.read(PixelRect::new(canvas.x0, canvas.y0, canvas.x1, canvas.y1), 1, &mut preview);
+    assert!(preview.pixels.iter().all(|pixel| pixel.a() == 0));
+
+    let mut painted = crate::distort_ui::component_tests::app("rgb", 16);
+    painted.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    painted.session.tools.background = [0.0, 0.0, 1.0, 1.0];
+    open(&mut painted).unwrap();
+    let painted_source = source_of(&painted);
+    let params = painted_source.command_params(&effects_of(&painted));
+    assert_eq!(params["target"]["colors"], json!([0, 2]));
+    assert_eq!(params["foreground"], json!([1.0, 0.0, 0.0, 1.0]));
+    assert!(!painted_source.src.content_bounds().is_empty());
+
+    let request = ThumbRequest::for_cell(80.0, 1.0);
+    let category = GalleryFilter::ColoredPencil.category();
+    for filter in GalleryFilter::ALL.iter().copied().filter(|filter| filter.category() == category) {
+        let key = GalleryThumb::new(filter.key());
+        let ThumbRender::Ready(empty_tile) = empty_source.thumb_source().render(&key, &request) else {
+            panic!("{}: missing thumbnail on an empty layer", filter.key());
+        };
+        let ThumbRender::Ready(painted_tile) = painted_source.thumb_source().render(&key, &request) else {
+            panic!("{}: missing thumbnail on a painted layer", filter.key());
+        };
+        assert_eq!(empty_tile.size, THUMB, "{}", filter.key());
+        assert!(empty_tile.pixels.iter().any(|pixel| pixel.a() != 0), "{}: transparent thumbnail", filter.key());
+        assert_eq!(empty_tile.pixels, painted_tile.pixels, "{}: thumbnail depends on the layer, swatches or channel target", filter.key());
+        if filter == GalleryFilter::ColoredPencil {
+            assert_ne!(empty_tile.pixels, image(&empty_source.thumb_src, THUMB[0], THUMB[1]).pixels);
+        }
+    }
+}
+
+#[test]
 fn native_component_gallery_previews_match_commit_and_capture_the_target() {
     for mode in ["rgb", "cmyk", "lab"] {
         for depth in [8, 16, 32] {
@@ -424,24 +470,67 @@ fn open_gallery(mut app: Box<PhotocraftApp>) -> GalleryHarness {
     gallery
 }
 
+fn drawn_thumbnail_textures(ctx: &egui::Context, output: &egui::FullOutput) -> Vec<(egui::TextureId, egui::Rect)> {
+    let painted = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
+    let manager = ctx.tex_manager();
+    let textures = manager.read();
+    let mut bounds = std::collections::HashMap::<_, egui::Rect>::new();
+    for item in painted {
+        if let egui::epaint::Primitive::Mesh(mesh) = item.primitive
+            && textures.meta(mesh.texture_id).is_some_and(|meta| meta.name.contains("filterGallery.thumbs"))
+        {
+            let visible = mesh.calc_bounds().intersect(item.clip_rect);
+            if visible.is_positive() {
+                bounds.entry(mesh.texture_id).and_modify(|rect| *rect = rect.union(visible)).or_insert(visible);
+            }
+        }
+    }
+    let mut drawn: Vec<_> = bounds.into_iter().collect();
+    // Texture ids and upload order can change. The same Artistic filters occupy the same grid slots.
+    drawn.sort_by(|(_, a), (_, b)| a.min.y.total_cmp(&b.min.y).then_with(|| a.min.x.total_cmp(&b.min.x)));
+    drawn
+}
+
 fn painted_thumbnails(gallery: &GalleryHarness) -> Vec<[usize; 2]> {
-    let output = gallery.output();
-    let painted = gallery.ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
-    let drawn: std::collections::HashSet<_> = painted
-        .iter()
-        .filter_map(|item| match &item.primitive {
-            egui::epaint::Primitive::Mesh(mesh) => Some(mesh.texture_id),
-            _ => None,
-        })
-        .collect();
-    gallery
-        .ctx
-        .tex_manager()
-        .read()
-        .allocated()
-        .filter(|(id, meta)| drawn.contains(id) && meta.name.contains("filterGallery.thumbs"))
-        .map(|(_, meta)| meta.size)
-        .collect()
+    let drawn = drawn_thumbnail_textures(&gallery.ctx, gallery.output());
+    let manager = gallery.ctx.tex_manager();
+    let textures = manager.read();
+    drawn.iter().map(|(id, _)| textures.meta(*id).unwrap().size).collect()
+}
+
+fn uploaded_thumbnails(app: &mut PhotocraftApp, ctx: &egui::Context, expected: usize) -> Vec<Arc<egui::ColorImage>> {
+    let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 950.0))), ..Default::default() };
+    input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(1.25);
+    // Read FullOutput directly: the harness renderer takes its texture deltas before output() sees them.
+    let mut uploaded = std::collections::HashMap::new();
+    for _ in 0..24 {
+        let mut output = ctx.run_ui(input.clone(), |ui| {
+            ui.scope_builder(egui::UiBuilder::new(), |ui| {
+                egui::Frame::central_panel(ui.style()).outer_margin(8.0).inner_margin(0.0).show(ui, |ui| {
+                    app.framework.dialogs.run(ui);
+                });
+            });
+        });
+        for (&id, changes) in &output.textures_delta.set {
+            if let Some(change) = changes.last().filter(|change| change.pos.is_none()) {
+                let egui::ImageData::Color(image) = &change.image;
+                uploaded.insert(id, image.clone());
+            } else {
+                uploaded.remove(&id);
+            }
+        }
+        for id in &output.textures_delta.free {
+            uploaded.remove(id);
+        }
+        output.textures_delta.clear();
+        let drawn = drawn_thumbnail_textures(ctx, &output);
+        // Each open starts a new upload record. A cached stand-in from a previous open cannot satisfy it.
+        if drawn.len() == expected && drawn.iter().all(|(id, _)| uploaded.contains_key(id)) {
+            assert!(drawn.windows(2).all(|pair| pair[0].1.min != pair[1].1.min), "each thumbnail occupies a distinct grid slot");
+            return drawn.iter().map(|(id, _)| uploaded[id].clone()).collect();
+        }
+    }
+    panic!("expected {expected} drawn Artistic thumbnails with fresh full uploads");
 }
 
 #[test]
@@ -455,20 +544,45 @@ fn gallery_browser_paints_filter_thumbnails() {
     assert!(thumbs.iter().all(|size| size[0] > 1 && size[1] > 1));
 }
 
+/// The sizes are fixed, so the uploaded pixels show whether a tile is painted.
 #[test]
-fn gallery_replaces_blank_thumbnails_when_reopened_on_paint() {
+fn gallery_browser_uploads_visible_distinct_thumbnails() {
+    let mut app = app();
+    app.run("edit.fill", json!({"color": "#3366cc"})).unwrap();
+    let ctx = app.ctx().clone();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    crate::menus::invoke(&mut app, &ctx, KEY, json!({})).unwrap();
+    let artistic = GalleryFilter::ALL.iter().filter(|f| f.category() == GalleryFilter::ColoredPencil.category()).count();
+    let thumbs = uploaded_thumbnails(&mut app, &ctx, artistic);
+    for (slot, image) in thumbs.iter().enumerate() {
+        assert!(image.pixels.iter().any(|pixel| pixel.a() != 0), "Artistic tile {slot} is transparent");
+    }
+    assert!(thumbs.iter().any(|image| image.pixels != thumbs[0].pixels), "every Artistic tile shows the same picture");
+}
+
+#[test]
+fn gallery_paints_fixed_thumbnails_on_empty_and_painted_layers() {
     let mut app = app();
     app.run("layer.new.layer", json!({})).unwrap();
-    let mut gallery = open_gallery(app);
-    let blank = painted_thumbnails(&gallery);
-    assert!(!blank.is_empty() && blank.iter().all(|size| *size == [1, 1]), "the first layer has no pixels");
-    let ctx = gallery.ctx.clone();
-    ui(gallery.state_mut(), json!({"cancel": true})).unwrap();
-    take(gallery.state_mut(), &ctx);
-    gallery.state_mut().run("edit.fill", json!({"color": "#3366cc"})).unwrap();
-    crate::menus::invoke(gallery.state_mut(), &ctx, KEY, json!({})).unwrap();
-    gallery.run_steps(4);
-    let painted = painted_thumbnails(&gallery);
-    assert_eq!(painted.len(), blank.len(), "every Artistic tile has a picture");
-    assert!(painted.iter().all(|size| size[0] > 1 && size[1] > 1), "reopening still paints blank previews: {painted:?}");
+    let ctx = app.ctx().clone();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    crate::menus::invoke(&mut app, &ctx, KEY, json!({})).unwrap();
+    let artistic = GalleryFilter::ALL.iter().filter(|f| f.category() == GalleryFilter::ColoredPencil.category()).count();
+    let empty = uploaded_thumbnails(&mut app, &ctx, artistic);
+    assert!(source_of(&app).src.content_bounds().is_empty());
+    assert!(empty.iter().all(|image| image.size[0] > 1 && image.size[1] > 1), "every Artistic tile is painted on the empty layer");
+
+    ui(&mut app, json!({"cancel": true})).unwrap();
+    take(&mut app, &ctx);
+    app.run("edit.fill", json!({"color": "#3366cc"})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, KEY, json!({})).unwrap();
+    let painted = uploaded_thumbnails(&mut app, &ctx, artistic);
+    assert!(!source_of(&app).src.content_bounds().is_empty());
+    assert!(painted.iter().all(|image| image.size[0] > 1 && image.size[1] > 1), "every Artistic tile is painted after reopening");
+
+    for (slot, (empty, painted)) in empty.iter().zip(&painted).enumerate() {
+        assert!(empty.pixels.iter().any(|pixel| pixel.a() != 0), "Artistic tile {slot} is transparent");
+        assert_eq!(empty.size, painted.size, "Artistic tile {slot} changed size on reopening");
+        assert!(empty.pixels == painted.pixels, "Artistic tile {slot} changed pixels on reopening");
+    }
 }
