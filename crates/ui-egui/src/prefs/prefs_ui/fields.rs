@@ -252,7 +252,15 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
 /// `prefs::Interface` lists its fields in this order.
 fn interface_group(key: &str) -> &'static str {
     match key {
-        "appearanceMode" | "darkTheme" | "lightTheme" | "favoriteThemes" | "density" | "canvasColor" | "canvasCustomColor" | "canvasBorder" => "Appearance",
+        "appearanceMode"
+        | "darkTheme"
+        | "lightTheme"
+        | "favoriteThemes"
+        | "density"
+        | "canvasColor"
+        | "canvasCustomColor"
+        | "canvasBorder"
+        | "dimBackgroundBehindDialogs" => "Appearance",
         "language" | "uiFontSize" | "uiScale" => "Presentation",
         _ => "Options",
     }
@@ -268,6 +276,7 @@ fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOn
 fn label_override(key: &str) -> Option<&'static str> {
     Some(match key {
         "appearanceMode" => "Appearance Mode",
+        "dimBackgroundBehindDialogs" => "Dim Background Behind Dialogs",
         "exrAcesCg" => "Open color-less EXR as ACEScg",
         "darkTheme" => "Dark Theme",
         "lightTheme" => "Light Theme",

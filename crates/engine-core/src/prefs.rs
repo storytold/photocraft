@@ -365,6 +365,8 @@ pub struct Interface {
     pub canvas_custom_color: String,
     /// Document border in standard screen mode.
     pub canvas_border: CanvasBorder,
+    /// Draw a dim backdrop behind modal dialogs. Modal input blocking applies at either setting.
+    pub dim_background_behind_dialogs: bool,
     /// UI language: `auto` (follow the system) or a language code such as `en`, `ja`. The list of
     /// languages belongs to the shell (`ui-egui` i18n); an unknown code falls back to `auto`.
     /// Command ids and the control protocol stay English.
@@ -453,6 +455,7 @@ impl Default for Interface {
             show_canvas_dots: true,
             show_home_recent_files: true,
             canvas_border: CanvasBorder::DropShadow,
+            dim_background_behind_dialogs: true,
             ui_scale: UiScale::Auto,
             language: "auto".into(),
             ui_font_size: UiFontSize::Small,
