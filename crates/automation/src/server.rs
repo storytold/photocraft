@@ -438,8 +438,9 @@ pub struct UiSetParams {
     /// ("normal", "fixedRatio" or "fixedSize") and marqueeSize ([width, height] for that style),
     /// actionsPanel (an object patching buttonMode and collapsed for the Actions panel),
     /// presetBrowsers (an object keyed by preset panel, each patching view ("grid" or "list") and
-    /// zoom of its browser), toolbarColumns (1 up to the toolbar's cells, its width in tool columns) and recentView
-    /// ("grid" or "list", the Home screen's recent files). Other fields are an error.
+    /// zoom of its browser), toolbarColumns (1 up to the toolbar's cells, its width in tool columns), recentView
+    /// ("grid" or "list", the Home screen's recent files) and pathSelectLayers ("active" or "all", the Path
+    /// Selection and Direct Selection tools' Select: choice). Other fields are an error.
     pub fields: Value,
 }
 
