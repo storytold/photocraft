@@ -176,12 +176,14 @@ fn doc_point(cx: &ToolContext<'_>, pos: egui::Pos2) -> Option<[f64; 2]> {
 
 /// Native mouse positions name a physical pixel's corner. Brush dabs use its centre, before
 /// mapping through the view, so zoom, scrolling and interface scale all share the same placement.
-fn brush_doc_point(app: &PhotocraftApp, cx: &ToolContext<'_>, pointer: &ToolPointer, tool: Tool) -> Option<[f64; 2]> {
+fn brush_doc_point(app: &PhotocraftApp, cx: &ToolContext<'_>, pointer: &ToolPointer, tool: Tool, pen_stroke: bool) -> Option<[f64; 2]> {
     let mut pos = pointer.pos;
     let ctx = app.ctx();
     if tool == Tool::Brush
         && pointer.button == PointerButton::Primary
         && pointer.kind == craft::behavior::PointerKind::Mouse
+        // Proximity exit can clear the current pen feed before its final pointer event.
+        && !pen_stroke
         // Injected document coordinates already name their exact dab position.
         && !craft::ui::runtime::windows::WindowHost::of(ctx).injected_pass()
     {
@@ -503,7 +505,7 @@ impl CanvasTool for PaintTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Self { scope, state } = self;
         scope.with_app(|app| {
-            let at = if alt_samples(app.ui.tool, pointer.mods) { doc_point(cx, pointer.pos) } else { brush_doc_point(app, cx, pointer, app.ui.tool) };
+            let at = if alt_samples(app.ui.tool, pointer.mods) { doc_point(cx, pointer.pos) } else { brush_doc_point(app, cx, pointer, app.ui.tool, false) };
             let Some(at) = at else { return ToolAction::Ignored };
             begin(app, state, pointer, at, cx)
         })
@@ -523,7 +525,7 @@ impl CanvasTool for PaintTool<'_> {
             }
             state.discard_background_connection_on_drag(pointer.pos, cx.slop);
             let Some(stroke) = state.stroke.as_mut() else { return };
-            let Some(at) = brush_doc_point(app, cx, pointer, stroke.tool) else { return };
+            let Some(at) = brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen) else { return };
             let now_ms = pointer.time * 1000.0;
             app.stylus.record_pointer(now_ms, Some(pointer.sample));
             stroke.track(pointer.mods);
@@ -576,7 +578,7 @@ impl CanvasTool for PaintTool<'_> {
                 crate::color_hud::release(&mut app.ui);
                 return;
             };
-            let at = brush_doc_point(app, cx, pointer, stroke.tool);
+            let at = brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen);
             app.stylus.record_pointer(pointer.time * 1000.0, Some(pointer.sample));
             stroke.track(pointer.mods);
             // A pen tap paints at its peak pressure; a mouse is unchanged.
