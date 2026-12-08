@@ -403,6 +403,11 @@ impl CanvasTool for Preflight<'_, '_> {
             if !resizes && self.refused(pointer, at) {
                 return ToolAction::Done;
             }
+            // The Adjustment Brush's ⌥-click with "Choose an object" on samples; the tool answers the press itself,
+            // while the ⌥ stand-in only lends its pointer (#20043).
+            if self.alt_stand_in && self.scope.with_app(|app| crate::adjustment_brush::alt_click(app, pointer.mods, at)) {
+                return ToolAction::Done;
+            }
         }
         self.inner.press(pointer, cx)
     }
@@ -463,6 +468,12 @@ impl CanvasTool for Preflight<'_, '_> {
             return false;
         }
         self.inner.takes(button, mods)
+    }
+
+    /// The Adjustment Brush keeps its own ⌥-press but lends the pointer to the Eyedropper stand-in
+    /// while "Choose an object" is on, so ⌥ shows the eyedropper (#20043).
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        self.inner.lends(cx) || (self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods)))
     }
 
     fn autoscrolls(&self) -> bool {
@@ -585,7 +596,7 @@ fn with_rig<R>(
     // an ignored press to the stand-in of a held key.
     let perspective_idle = fam == Family::PerspectiveCrop && crate::perspective_crop_ui::hands_command_to_move(&tools.perspective);
     let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || perspective_idle || takes_command_stand_in(tool));
-    let alt_wanted = stand_ins && !transform_open && super::cursor_policy::alt_eyedropper(tool);
+    let alt_wanted = stand_ins && !transform_open && (super::cursor_policy::alt_eyedropper(tool) || crate::adjustment_brush::choosing(app, tool));
     let source_wanted = stand_ins && matches!(tool, Tool::CloneStamp | Tool::Healing);
 
     let CanvasTools {

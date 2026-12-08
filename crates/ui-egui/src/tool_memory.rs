@@ -45,6 +45,11 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     // PLAN: R95 puts the end of a Type on a Path proposal (`type_path_placement::propose(app, None)`) in `tools::tool_changed` (canvas/tools/mod.rs), not here.
     if app.ui.tool != tool {
         crate::move_hover::tool_switched(app);
+        // An explicit switch to another tool ends the Adjustment Brush's "Choose an object" (#20043);
+        // a new document is no such switch and keeps it.
+        if tool != Tool::AdjustmentBrush {
+            app.ui.tool_options.adjustment_brush_choose_object = false;
+        }
     }
     app.ui.tool = tool;
     ended_by_tool(app);
