@@ -82,8 +82,7 @@ fn zoom_shift_click_steps_like_a_plain_click() {
     }
 }
 
-/// With Scrubby Zoom on, a horizontal drag zooms continuously (right in). The first move 12 points out
-/// only starts the scrub (photocraft#18681), so the drag zooms from there.
+/// With Scrubby Zoom on, a horizontal drag zooms continuously (right in).
 #[test]
 fn zoom_scrub_drag_raises_zoom() {
     let mut app = zoom_app(false, true);
@@ -92,7 +91,6 @@ fn zoom_scrub_drag_raises_zoom() {
         &mut app,
         json!({"tool": "zoom", "events": [
             {"kind": "down", "x": 16, "y": 16},
-            {"kind": "move", "x": 28, "y": 16},
             {"kind": "move", "x": 116, "y": 16},
             {"kind": "up", "x": 116, "y": 16},
         ]}),
