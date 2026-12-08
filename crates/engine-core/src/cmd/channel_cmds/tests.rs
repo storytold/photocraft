@@ -763,7 +763,7 @@ fn merge_channels_waits_for_three_grayscale_documents() {
 #[test]
 fn loading_a_layers_transparency_reads_only_its_tiles_with_the_same_result() {
     // A layer's own transparency is read from its tiles alone (`transparency_band`); the
-    // selection must match the full-canvas path (`planes` + `combine`) for the same source.
+    // selection must match the full-canvas path (`planes` + `combine_scaled`) for the same source.
     let cmd = "select.loadSelection";
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 600, "height": 300, "background": "transparent"})).unwrap();
@@ -786,7 +786,7 @@ fn loading_a_layers_transparency_reads_only_its_tiles_with_the_same_result() {
         let src = super::refs::resolve_source(&s, &p, cmd, true).unwrap();
         assert!(src.transparency_band(&|| false).is_some(), "{op}: a layer's own transparency takes the band path");
         let plane = src.planes(cmd).unwrap().into_iter().next().unwrap();
-        let expected = sel::combine(old.as_ref(), &plane, area, mode);
+        let expected = sel::combine_scaled(old.as_ref(), &plane, area, mode);
         s.execute(cmd, p).unwrap();
         for y in (0..300).step_by(7) {
             for x in (0..600).step_by(7) {
@@ -824,7 +824,7 @@ fn adding_to_a_selection_past_the_canvas_edge_matches_the_full_canvas_path() {
         let (old, area) = (doc(&s).selection.clone(), doc(&s).bounds());
         let src = super::refs::resolve_source(&s, &p, cmd, true).unwrap();
         let plane = src.planes(cmd).unwrap().into_iter().next().unwrap();
-        let expected = sel::combine(old.as_ref(), &plane, area, mode);
+        let expected = sel::combine_scaled(old.as_ref(), &plane, area, mode);
         s.execute(cmd, p).unwrap();
         let got = doc(&s).selection.clone();
         let bounds = |m: &Option<Surface>| m.as_ref().map_or(Rect::EMPTY, Surface::content_bounds);

@@ -723,7 +723,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.sync_views();
             crate::file_ui::print_status(app, result);
         }
-        JobOutcome::Done(ref result) if e.command == "select.loadSelection" => {
+        JobOutcome::Done(ref result) if matches!(e.command.as_str(), "select.loadSelection" | "select.loadLuminosity") => {
             app.sync_views();
             // As for an inline selection command (#5597): a new selection shows its outline
             // even after View > Extras was hidden, if its document is still the one shown.
