@@ -207,6 +207,30 @@ pub fn sample_color_at(doc: &Document, active: Option<LayerId>, x: f64, y: f64, 
     average(&buf.px, averaging_model(doc), doc.depth)
 }
 
+/// The [`average`] colour of what `which` samples over `rect`, each pixel weighted by `weight(x, y)`
+/// (0..1) as well as by its alpha: the Outline Fill's Average source (#13506), so an anti-aliased
+/// edge or a partly selected pixel counts for less. `active` is the layer Current Layer means.
+/// Transparent black when nothing under a weight is opaque.
+pub fn average_over(doc: &Document, active: Option<LayerId>, which: SampleLayers, rect: Rect, weight: impl Fn(i32, i32) -> f32) -> [f32; 4] {
+    let rect = rect.intersect(&doc.bounds());
+    if rect.is_empty() {
+        return [0.0; 4];
+    }
+    let Some(src) = sampled_document(doc, active, which) else { return [0.0; 4] };
+    let buf = photocraft_compose::render(&src, rect);
+    let w = rect.width() as usize;
+    let px: Vec<[f32; 4]> = buf
+        .px
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let (x, y) = (rect.x0 + (i % w) as i32, rect.y0 + (i / w) as i32);
+            [p[0], p[1], p[2], p[3] * weight(x, y).clamp(0.0, 1.0)]
+        })
+        .collect();
+    average(&px, averaging_model(doc), doc.depth)
+}
+
 /// The colour model the averages are taken in: the document's, except CMYK. CMYK documents are
 /// composited in RGB (see `photocraft_compose`), and the profile's RGB → CMYK → RGB round trip
 /// is not exact (deep shadows move by several levels), so averaging in CMYK would make a 3×3

@@ -11,6 +11,7 @@
 pub(crate) mod crop;
 pub(crate) mod dialog;
 pub(crate) mod move_tool;
+pub(crate) mod outline_fill;
 pub(crate) mod retouch;
 pub(crate) mod selection;
 
@@ -102,6 +103,8 @@ pub(crate) struct CanvasTools {
     pub(crate) slice: craft::draw::ui::slice::SliceTool,
     /// Patch, Content-Aware Move, Red Eye, Object Selection and the Clone Stamp and Healing source pick.
     pub(crate) retouch: retouch::RetouchTools,
+    /// The Outline Fill tool's outline.
+    pub(crate) outline_fill: outline_fill::OutlineFillState,
     /// The Perspective Crop tool.
     pub(crate) perspective: crate::perspective_crop_ui::PerspectiveCrop,
     /// The Crop tool.
@@ -141,6 +144,7 @@ impl Default for CanvasTools {
             frame: Default::default(),
             slice: Default::default(),
             retouch: Default::default(),
+            outline_fill: Default::default(),
             perspective: Default::default(),
             crop: Default::default(),
             gesture_on: None,
@@ -192,6 +196,8 @@ pub(crate) enum Family {
     Retouch,
     /// The Edit Toolbar pseudo-tool (#17833): it does nothing on the canvas.
     Inert,
+    /// The Outline Fill tool.
+    OutlineFill,
 }
 
 /// The family `tool` belongs to. Clone Stamp and Healing are painting tools whose Alt press is the retouch source pick;
@@ -220,6 +226,7 @@ pub(crate) fn family(tool: Tool) -> Family {
         Tool::Frame => Family::Frame,
         Tool::Slice | Tool::SliceSelect => Family::Slice,
         Tool::Patch | Tool::ContentAwareMove | Tool::RedEye | Tool::ObjectSelection => Family::Retouch,
+        Tool::OutlineFill => Family::OutlineFill,
         Tool::Pen
         | Tool::FreeformPen
         | Tool::CurvaturePen
@@ -296,7 +303,7 @@ fn hidden_target(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         // layer; only the classic one paints the target itself.
         Tool::Gradient if !app.ui.tool_options.gradient_classic => return None,
         // Every painting command follows the same target (layer, mask or channel) as a stroke.
-        t if t.is_brushlike() || matches!(t, Tool::Gradient | Tool::PaintBucket | Tool::MagicEraser) => "paint.stroke",
+        t if t.is_brushlike() || matches!(t, Tool::Gradient | Tool::PaintBucket | Tool::OutlineFill | Tool::MagicEraser) => "paint.stroke",
         _ => return None,
     };
     photocraft_engine::hidden_target::refusal(&app.session, cmd, &serde_json::json!({}))
@@ -635,9 +642,10 @@ fn with_rig<R>(
         slice,
         retouch,
         perspective,
+        outline_fill,
         ..
     } = tools;
-    let outline_open = selection.outline_open();
+    let outline_open = selection.outline_open() || outline_fill.outline_open();
     let result = {
         let scope = ToolScope::new(app, ctx.clone());
         let mut boxed: Option<FamilyTool<'_>> = None;
@@ -712,6 +720,7 @@ fn with_rig<R>(
                 },
                 Family::PerspectiveCrop => dynamic(boxed.insert(crate::perspective_crop_ui::tool(&scope, perspective, host))),
                 Family::Inert => dynamic(boxed.insert(Box::new(NoTool))),
+                Family::OutlineFill => dynamic(boxed.insert(outline_fill::tool(&scope, outline_fill, host))),
             }
         };
         if command_wanted
@@ -806,6 +815,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     // A tool switch ends the other lassos' outlines between presses; a gesture keeps its tool (`ToolHost`).
     if primary && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
         tools.selection.end_outlines_but(tool);
+        if tool != Tool::OutlineFill {
+            tools.outline_fill.end_outline();
+        }
     }
     let navigation = document_display::navigation(app);
     // A pick a dialog arms on the canvas stands in for the selected tool, so the Hand's Cmd and Alt zoom is not in effect.
@@ -925,6 +937,7 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     crate::frame_tool::drain(app, &mut tools.frame, response);
     crate::slice_ui::drain(app, &mut tools.slice, response);
     retouch::drain(app, &mut tools.retouch, response);
+    outline_fill::drain(app, &mut tools.outline_fill, response);
     crate::perspective_crop_ui::drain(app, &mut tools.perspective, response);
     // The other views follow the canvas `host` the pass ran on: the document's own canvas or a New Window for Document.
     let source = host.window.map_or(Source::Main(host.idx), Source::Window);

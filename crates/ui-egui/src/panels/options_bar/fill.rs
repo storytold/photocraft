@@ -237,6 +237,119 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The Outline Fill tool's members: Fill (Foreground or Average), Mode (the Paint Bucket's list), Opacity, Anti-alias
+/// and All Layers (what Average reads; greyed for Foreground). Its options are its own, so changing them leaves the
+/// Paint Bucket as it was; Anti-alias is the shared one, as on every selection-shaped tool.
+pub(super) fn outline_fill_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    if app.ui.tool != Tool::OutlineFill {
+        return;
+    }
+    let entries = bucket_mode_entries(app);
+    let shapes = [
+        Entry::new("freehand".to_owned(), tl!("Freehand").to_owned()),
+        Entry::new("rectangle".to_owned(), tl!("Rectangle").to_owned()),
+        Entry::new("ellipse".to_owned(), tl!("Ellipse").to_owned()),
+    ];
+    labelled(ui, tl!("Shape"), |ui| {
+        Select::new(tl!("Shape").to_owned(), bind_tracked!(app.ui.tool_options => outline_fill_shape), &shapes)
+            .tooltip(tl!("Draw the outline freehand, or drag a rectangle or an ellipse").to_owned())
+            .show(ui)
+    });
+    let styles = [
+        Entry::new("fill".to_owned(), tl!("Fill").to_owned()),
+        Entry::new("stroke".to_owned(), tl!("Stroke").to_owned()),
+        Entry::new("fillStroke".to_owned(), tl!("Fill & Stroke").to_owned()),
+    ];
+    labelled(ui, tl!("Style"), |ui| {
+        Select::new(tl!("Style").to_owned(), bind_tracked!(app.ui.tool_options => outline_fill_style), &styles)
+            .tooltip(tl!("Fill the outline, stroke it, or both (the stroke takes the background color)").to_owned())
+            .show(ui)
+    });
+    let stroked = app.ui.tool_options.outline_fill_style != "fill";
+    let _ = number(tl!("Width"), bind_tracked!(app.ui.tool_options => outline_fill_stroke_width), 1.0..=250.0)
+        .whole()
+        .unit("px")
+        .tooltip(tl!("Stroke width"))
+        .enabled(stroked)
+        .show(ui);
+    let positions = [
+        Entry::new("inside".to_owned(), tl!("Inside").to_owned()),
+        Entry::new("center".to_owned(), tl!("Center").to_owned()),
+        Entry::new("outside".to_owned(), tl!("Outside").to_owned()),
+    ];
+    labelled(ui, tl!("Position"), |ui| {
+        Select::new(tl!("Position").to_owned(), bind_tracked!(app.ui.tool_options => outline_fill_stroke_location), &positions)
+            .tooltip(tl!("Stroke inside, centered on or outside the outline").to_owned())
+            .enabled(stroked)
+            .show(ui)
+    });
+    let sources = [Entry::new(false, tl!("Foreground").to_owned()), Entry::new(true, tl!("Average").to_owned())];
+    labelled(ui, tl!("Fill"), |ui| {
+        Select::new(tl!("Fill").to_owned(), bind_tracked!(app.ui.tool_options => outline_fill_average), &sources)
+            .tooltip(tl!("Fill with the foreground color, or with the average color inside the outline").to_owned())
+            .show(ui)
+    });
+    let o = &app.ui.tool_options;
+    let shown = if o.outline_fill_clear {
+        PaintMode::Clear
+    } else if o.outline_fill_behind {
+        PaintMode::Behind
+    } else {
+        PaintMode::Blend(o.outline_fill_blend_mode)
+    };
+    let mut mode = shown;
+    labelled(ui, tl!("Mode"), |ui| mode_select(Bind::bound(&mut mode), &entries).tooltip(tl!("Fill Mode").to_owned()).show(ui));
+    if mode != shown {
+        let o = &mut app.ui.tool_options;
+        match mode {
+            PaintMode::Clear => {
+                o.outline_fill_clear = true;
+                o.outline_fill_behind = false;
+            }
+            PaintMode::Blend(blend) => {
+                o.outline_fill_clear = false;
+                o.outline_fill_behind = false;
+                o.outline_fill_blend_mode = blend;
+            }
+            PaintMode::Behind => {
+                o.outline_fill_clear = false;
+                o.outline_fill_behind = true;
+                o.outline_fill_blend_mode = BlendMode::Normal;
+            }
+            PaintMode::HealingReplace => {}
+        }
+    }
+    let opacity = number(tl!("Opacity"), bind_tracked!(app.ui.tool_options => outline_fill_opacity), 1.0..=100.0)
+        .whole()
+        .unit("%")
+        .popup_slider()
+        .tooltip(tl!("Set opacity for fill"))
+        .show(ui)
+        .out_of_range;
+    let _ = number(tl!("Feather"), bind_tracked!(app.ui.tool_options => outline_fill_feather), 0.0..=250.0)
+        .unit("px")
+        .tooltip(tl!("Soften the edge of the fill and the stroke"))
+        .show(ui);
+    let indexed = bucket_indexed(app);
+    let average = app.ui.tool_options.outline_fill_average;
+    let clear = app.ui.tool_options.outline_fill_clear;
+    let (anti_alias, all_layers, new_layer) = bind_tracked!(app.ui.tool_options => anti_alias, outline_fill_all_layers, outline_fill_new_layer);
+    Checkbox::new(anti_alias).label(tl!("Anti-alias").to_owned()).tooltip(tl!("Smoothes edge transition").to_owned()).enabled(!indexed).show(ui);
+    Checkbox::new(all_layers)
+        .label(tl!("All Layers").to_owned())
+        .tooltip(tl!("Average the colors of all visible layers, not just this one").to_owned())
+        .enabled(average)
+        .show(ui);
+    Checkbox::new(new_layer)
+        .label(tl!("New Layer").to_owned())
+        .tooltip(tl!("Paint each outline on a new layer above this one").to_owned())
+        .enabled(!clear)
+        .show(ui);
+    if opacity.is_some() {
+        let _ = crate::dialogs::alerts::alert(app, tl!(PAINT_BUCKET_OPACITY_ALERT));
+    }
+}
+
 #[cfg(test)]
 #[path = "fill_bucket_clear_background_tests.rs"]
 mod bucket_clear_background_tests;

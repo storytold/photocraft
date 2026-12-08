@@ -1,7 +1,9 @@
-//! Paint helpers: Paint Bucket and Gradient tool.
+//! Paint helpers: Paint Bucket, Outline Fill and Gradient tool.
 
 use photocraft_algo::paint::{FillMode, GradientShape, bucket_fill_inks, bucket_fill_region_inks, paint_gradient};
+use photocraft_algo::selection::Region;
 use photocraft_color::{ColorMode, SampleType};
+use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, parse_blend};
@@ -145,6 +147,236 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(ok)
     })?;
     Ok(json!({ "filled": filled }))
+}
+
+/// Outline Fill (#13506): fills the polygon `points` (document pixels, even-odd, as the Lasso
+/// selects it) with the foreground colour on the target, as one history step, without making
+/// or changing a selection. The active selection still clips the fill, as it clips the Paint
+/// Bucket's. `erase` clears the enclosed area instead. `source: "average"` fills with the average
+/// colour of what `sampleLayer` shows inside the outline (default: the layer being filled).
+/// `style` strokes the outline (`strokeWidth`, `strokeLocation`, as Edit › Stroke) instead of or
+/// after filling it, `feather` softens both, and `newLayer` paints on a new layer above the
+/// target, which becomes active, in the same history step.
+fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "paint.outlineFill";
+    let bad = |msg: &str| EngineError::BadParams { cmd: CMD.into(), msg: msg.into() };
+    let pts: Vec<(f32, f32)> = p
+        .get("points")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|q| Some((q.get(0)?.as_f64()? as f32, q.get(1)?.as_f64()? as f32))).collect())
+        .unwrap_or_default();
+    if pts.iter().any(|q| !q.0.is_finite() || !q.1.is_finite()) {
+        return Err(bad("every point must be a pair of finite numbers"));
+    }
+    if pts.len() < 3 {
+        return Err(bad("needs at least 3 points"));
+    }
+    let opacity = opacity(p, CMD)?;
+    let mode = if b(p, "erase", false) { FillMode::Clear } else { fill_mode(p, CMD, true)? };
+    let anti_alias = b(p, "antiAlias", true);
+    let average = match p.get("source") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(v)) if v == "foreground" => false,
+        Some(Value::String(v)) if v == "average" => true,
+        Some(v) => return Err(bad(&format!("unknown source {v} (foreground|average)"))),
+    };
+    // Average reads the layer being filled unless asked otherwise, unlike the Eyedropper's default.
+    let which = if p.get("sampleLayer").is_none_or(Value::is_null) {
+        crate::sample_cmds::SampleLayers::Current
+    } else {
+        crate::sample_cmds::layers_param(CMD, p)?
+    };
+    let (fill, stroke) = match p.get("style") {
+        None | Some(Value::Null) => (true, false),
+        Some(Value::String(v)) if v == "fill" => (true, false),
+        Some(Value::String(v)) if v == "stroke" => (false, true),
+        Some(Value::String(v)) if v == "fillStroke" => (true, true),
+        Some(v) => return Err(bad(&format!("unknown style {v} (fill|stroke|fillStroke)"))),
+    };
+    // Whole pixels, rounded up, as Edit › Stroke draws them.
+    let width = crate::eraser_cmds::number(p, CMD, "strokeWidth", 3.0, 1.0..=250.0)?.ceil() as usize;
+    let location = match p.get("strokeLocation") {
+        None | Some(Value::Null) => StrokeAt::Center,
+        Some(Value::String(v)) if v == "inside" => StrokeAt::Inside,
+        Some(Value::String(v)) if v == "center" => StrokeAt::Center,
+        Some(Value::String(v)) if v == "outside" => StrokeAt::Outside,
+        Some(v) => return Err(bad(&format!("unknown strokeLocation {v} (inside|center|outside)"))),
+    };
+    let feather = crate::eraser_cmds::number(p, CMD, "feather", 0.0, 0.0..=250.0)? as f32;
+    let new_layer = b(p, "newLayer", false);
+    if new_layer && mode == FillMode::Clear {
+        return Err(bad("erasing cannot make a new layer"));
+    }
+    let c = color(p.get("color"), s.tools.foreground);
+    if s.active().is_some_and(|d| d.doc.mode == ColorMode::Bitmap) {
+        return Err(EngineError::Other(OUTLINE_BITMAP_REFUSAL.into()));
+    }
+    // A foreground picked as CMYK fills a CMYK document with the picked inks, as the bucket does.
+    let inks = if p.get("color").is_none_or(Value::is_null) { s.tools.picked_role_cmyk(0) } else { s.tools.matching_cmyk([c[0], c[1], c[2]]) }
+        .filter(|_| c[3] >= 1.0);
+    // Fill & Stroke strokes with the background colour; Stroke alone with the fill's (`None`).
+    let stroke_paint = match p.get("strokeColor") {
+        Some(v) if !v.is_null() => {
+            let sc = color(Some(v), s.tools.background);
+            Some((sc, s.tools.matching_cmyk([sc[0], sc[1], sc[2]]).filter(|_| sc[3] >= 1.0)))
+        }
+        _ if fill => Some((s.tools.background, s.tools.picked_role_cmyk(1))),
+        _ => None,
+    };
+    let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let inside = outline_region(&pts, doc.bounds(), anti_alias);
+    let (fill_region, stroke_region) =
+        if stroke || feather > 0.0 { outline_masks(&pts, doc.bounds(), anti_alias, fill, stroke.then_some((width, location)), feather) } else { (inside.clone(), None) };
+    let clip = |r: Option<Region>| r.filter(|r| doc.selection.as_ref().is_none_or(|m| overlaps(r, m)));
+    let (fill_region, stroke_region) = (clip(fill_region), clip(stroke_region));
+    // An outline that covers no canvas pixel, or none the selection takes in, fills nothing and
+    // adds no history state, as a Paint Bucket click outside the selection does (#12535).
+    if fill_region.is_none() && stroke_region.is_none() {
+        if !new_layer {
+            // The target's refusals (a locked layer, a missing mask) stay errors: it is resolved on a copy.
+            let mut probe = (**doc).clone();
+            crate::channel_cmds::target_surface(&mut probe, layer, p)?;
+        }
+        return Ok(json!({ "filled": false }));
+    }
+    let (c, inks) = if average && mode != FillMode::Clear {
+        // Each pixel counts as much as the outline covers it (unfeathered), clipped by the selection.
+        let sel = doc.selection.as_ref();
+        let avg = inside.as_ref().map_or([0.0; 4], |r| {
+            crate::sample_cmds::average_over(doc, layer, which, r.bbox, |x, y| r.at(x, y) * sel.map_or(1.0, |m| m.sample_channel(x, y, 0)))
+        });
+        if avg[3] <= 0.0 {
+            return Err(EngineError::Other(OUTLINE_AVERAGE_EMPTY.into()));
+        }
+        ([avg[0], avg[1], avg[2], 1.0], None)
+    } else {
+        (c, inks)
+    };
+    let (sc, stroke_inks) = stroke_paint.unwrap_or((c, inks));
+    let pixels = Value::Null;
+    let made = s.edit("Outline Fill", |doc, active| {
+        let sel = doc.selection.clone();
+        let (target, tp) = if new_layer {
+            let l = photocraft_doc::Layer::raster(doc.next_layer_name("Layer"), doc.pixel_format());
+            let id = crate::layer_place::insert_new(doc, layer, l, crate::layer_place::Place::Auto);
+            *active = Some(id);
+            (Some(id), &pixels)
+        } else {
+            (layer, p)
+        };
+        let (surf, lock) = crate::channel_cmds::target_surface(doc, target, tp)?;
+        if let Some(r) = &fill_region {
+            bucket_fill_region_inks(surf, r, opacity, sel.as_ref(), lock, |_, _| c, inks, mode);
+        }
+        if let Some(r) = &stroke_region {
+            bucket_fill_region_inks(surf, r, opacity, sel.as_ref(), lock, |_, _| sc, stroke_inks, mode);
+        }
+        surf.prune();
+        Ok(target.filter(|_| new_layer))
+    })?;
+    Ok(match made {
+        Some(id) => json!({ "filled": true, "layer": id.0 }),
+        None => json!({ "filled": true }),
+    })
+}
+
+/// Where the outline's stroke lies, as Edit › Stroke's Location.
+#[derive(Clone, Copy)]
+enum StrokeAt {
+    Inside,
+    Center,
+    Outside,
+}
+
+/// The fill and stroke coverage of polygon `pts` on `canvas`, each feathered by `feather` px, or
+/// `None` where it covers no canvas pixel. Worked on a window reaching past the canvas, so an
+/// outline that leaves it is stroked along its own edge, not the canvas's.
+fn outline_masks(pts: &[(f32, f32)], canvas: Rect, anti_alias: bool, fill: bool, stroke: Option<(usize, StrokeAt)>, feather: f32) -> (Option<Region>, Option<Region>) {
+    use photocraft_algo::selection as sel;
+    // Whole-pixel bands: Center puts the odd pixel inside, as Edit › Stroke does.
+    let (out_px, in_px) = match stroke {
+        Some((w, StrokeAt::Inside)) => (0, w),
+        Some((w, StrokeAt::Outside)) => (w, 0),
+        Some((w, StrokeAt::Center)) => (w / 2, w.div_ceil(2)),
+        None => (0, 0),
+    };
+    let margin = (out_px.max(in_px) + sel::feather_reach(feather) + 2) as i32;
+    let grow = |r: Rect| Rect::new(r.x0 - margin, r.y0 - margin, r.x1 + margin, r.y1 + margin);
+    let reach = grow(canvas);
+    let (lo, hi) = pts.iter().fold(((f32::INFINITY, f32::INFINITY), (f32::NEG_INFINITY, f32::NEG_INFINITY)), |(lo, hi), &(x, y)| {
+        ((lo.0.min(x), lo.1.min(y)), (hi.0.max(x), hi.1.max(y)))
+    });
+    // Clamped before the cast, so a point far off the canvas can't wrap.
+    let cx = |v: f32| v.clamp(reach.x0 as f32, reach.x1 as f32) as i32;
+    let cy = |v: f32| v.clamp(reach.y0 as f32, reach.y1 as f32) as i32;
+    let window = grow(Rect::new(cx(lo.0.floor()), cy(lo.1.floor()), cx(hi.0.ceil()), cy(hi.1.ceil()))).intersect(&reach);
+    let area = window.intersect(&canvas);
+    if area.is_empty() {
+        return (None, None);
+    }
+    let (w, h) = (window.width() as usize, window.height() as usize);
+    let cov = sel::polygon(pts, window, anti_alias);
+    let soften = |m: Vec<f32>| if feather > 0.0 { sel::feather(&m, w, h, feather) } else { m };
+    let crop = |m: Vec<f32>| {
+        let mask: Vec<u8> = (area.y0..area.y1)
+            .flat_map(|y| (area.x0..area.x1).map(move |x| (y, x)))
+            .map(|(y, x)| {
+                let v = m.get((y - window.y0) as usize * w + (x - window.x0) as usize).copied().unwrap_or(0.0);
+                (v.clamp(0.0, 1.0) * 255.0).round() as u8
+            })
+            .collect();
+        mask.iter().any(|&v| v > 0).then_some(Region { bbox: area, mask })
+    };
+    let band = stroke.map(|_| {
+        // As Edit › Stroke: a hard outline strokes hard (inside measured to width + ½ from the
+        // edge), an anti-aliased one keeps soft edges.
+        let hard = cov.iter().all(|v| *v <= 0.0 || *v >= 1.0);
+        let in_r = if hard && in_px > 0 { in_px as f32 - 0.5 } else { in_px as f32 };
+        let mut outer = sel::expand(&cov, w, h, out_px as f32);
+        let mut inner = sel::contract(&cov, w, h, in_r);
+        if hard {
+            outer.iter_mut().for_each(|v| *v = if *v > 0.0 { 1.0 } else { 0.0 });
+            inner.iter_mut().for_each(|v| *v = if *v >= 1.0 { 1.0 } else { 0.0 });
+        }
+        outer.iter().zip(&inner).map(|(o, i)| (o - i).clamp(0.0, 1.0)).collect::<Vec<f32>>()
+    });
+    let filled = if fill { crop(soften(cov)) } else { None };
+    (filled, band.and_then(|b| crop(soften(b))))
+}
+
+/// The Outline Fill's alert in a Bitmap document, worded as the Paint Bucket's.
+pub const OUTLINE_BITMAP_REFUSAL: &str = "Could not use the outline fill because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
+
+/// Average over an outline with nothing opaque inside it (on an empty layer, say): there is no
+/// colour to fill with, so nothing changes.
+pub const OUTLINE_AVERAGE_EMPTY: &str = "Could not fill with the average color because there are no pixels inside the outline. Turn on All Layers to average what you see.";
+
+/// The coverage of polygon `pts` over the canvas pixels its bounding box spans, or `None` when it
+/// covers none. Rasterised against the whole `canvas`, so its edges match a Lasso selection's.
+fn outline_region(pts: &[(f32, f32)], canvas: Rect, anti_alias: bool) -> Option<Region> {
+    let (lo, hi) = pts.iter().fold(((f32::INFINITY, f32::INFINITY), (f32::NEG_INFINITY, f32::NEG_INFINITY)), |(lo, hi), &(x, y)| {
+        ((lo.0.min(x), lo.1.min(y)), (hi.0.max(x), hi.1.max(y)))
+    });
+    // Clamped to the canvas before the cast, so a point far off it can't wrap.
+    let cx = |v: f32| v.clamp(canvas.x0 as f32, canvas.x1 as f32) as i32;
+    let cy = |v: f32| v.clamp(canvas.y0 as f32, canvas.y1 as f32) as i32;
+    let window = Rect::new(cx(lo.0.floor()), cy(lo.1.floor()), cx(hi.0.ceil()), cy(hi.1.ceil())).intersect(&canvas);
+    if window.is_empty() {
+        return None;
+    }
+    let coverage = photocraft_algo::selection::polygon_window(pts, canvas, window, anti_alias);
+    let mask: Vec<u8> = coverage.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+    mask.iter().any(|&v| v > 0).then_some(Region { bbox: window, mask })
+}
+
+/// Whether any pixel `region` covers is at least partly selected in `selection`.
+fn overlaps(region: &Region, selection: &photocraft_raster::Surface) -> bool {
+    let w = region.bbox.width() as usize;
+    region.mask.iter().enumerate().any(|(i, &v)| {
+        let (x, y) = (region.bbox.x0 + (i % w) as i32, region.bbox.y0 + (i / w) as i32);
+        v > 0 && selection.sample_channel(x, y, 0) > 0.0
+    })
 }
 
 fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
@@ -351,6 +583,16 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: true,
         },
         CommandSpec {
+            id: "paint.outlineFill",
+            label: "Outline Fill",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"points":[[x,y],…] (document px, at least 3; the outline closes back to the first),"erase":bool=false (clears the enclosed area),"antiAlias":bool=true,"color":"#rrggbb"=foreground,"opacity":1..100=100,"mode":"normal|multiply|…|behind (fills only transparency)|clear (erases the enclosed area)"="normal","source":"foreground"|"average" (the mean colour inside the outline)="foreground","sampleLayer":"current"|"all"|…="current" (what Average reads),"style":"fill"|"stroke"|"fillStroke"="fill","strokeWidth":1..250=3,"strokeLocation":"inside"|"center"|"outside"="center","strokeColor":"#rrggbb"=the fill colour (Stroke) or background (Fill & Stroke),"feather":0..250 px=0,"newLayer":bool=false (paints a new layer above, made active; not with clear),"layer":id?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+            enabled: crate::cmd::has_paintable,
+            run: outline_fill,
+            journal: true,
+        },
+        CommandSpec {
             id: "paint.gradient",
             label: "Gradient",
             menu: &[],
@@ -382,6 +624,9 @@ mod gradient_mask_smooth_transparency_tests;
 
 #[cfg(test)]
 mod bucket_behind_tests;
+
+#[cfg(test)]
+mod outline_fill_tests;
 
 #[cfg(test)]
 #[path = "gradient_opacity_step_tests.rs"]

@@ -201,7 +201,7 @@ fn push_point(app: &mut PhotocraftApp, stroke: &mut PaintStroke, at: [f64; 2]) {
 /// (#11897): at the press of a Brush stroke on the Background's own pixels, Clear (chosen in the
 /// options bar, not a held `~`) is turned off, so the stroke is sent as Normal. A Background whose
 /// pixels are locked refuses the stroke, so Clear stays chosen there.
-fn clear_off_on_background(app: &mut PhotocraftApp, tool: Tool) {
+pub(crate) fn clear_off_on_background(app: &mut PhotocraftApp, tool: Tool) {
     let on_background = app.session.active().is_some_and(|st| {
         st.active_layer.is_some_and(|id| {
             st.doc.is_background(id) && {
@@ -222,6 +222,10 @@ fn clear_off_on_background(app: &mut PhotocraftApp, tool: Tool) {
         && !crate::panels::options_bar::fill::bucket_background_normal(app)
     {
         app.ui.tool_options.bucket_behind = false;
+    }
+    // Outline Fill shares the Paint Bucket's Mode list, so its Behind turns off there the same way.
+    if tool == Tool::OutlineFill && app.ui.tool_options.outline_fill_behind && on_background && paint_target(app) == json!("pixels") {
+        app.ui.tool_options.outline_fill_behind = false;
     }
 }
 

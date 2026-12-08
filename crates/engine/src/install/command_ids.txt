@@ -444,6 +444,7 @@ select.sky
 select.isolateLayers
 select.transformSelection
 paint.bucket
+paint.outlineFill
 paint.gradient
 edit.stroke
 edit.transform.rotate180

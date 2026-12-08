@@ -277,6 +277,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let _ = paint::members(app, ui, tool) || selection::members(app, ui, tool);
     fill::members(app, ui);
+    fill::outline_fill_members(app, ui);
     navigate::members(app, ui);
 }
 

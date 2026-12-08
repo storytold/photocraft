@@ -249,6 +249,33 @@ pub struct ToolOptions {
     /// it sets `bucket_blend_mode` to Normal, as the Brush's Behind does; picking any other mode
     /// leaves it.
     pub bucket_behind: bool,
+    /// Outline Fill › Mode (any layer mode; Clear is `outline_fill_clear`, Behind is
+    /// `outline_fill_behind`), kept apart from the Paint Bucket's so one tool does not change the other.
+    pub outline_fill_blend_mode: photocraft_color::BlendMode,
+    /// Outline Fill › Mode: Clear, which erases the area inside the outline.
+    pub outline_fill_clear: bool,
+    /// Outline Fill › Mode: Behind, which fills only the pixels' transparency.
+    pub outline_fill_behind: bool,
+    /// Outline Fill › Opacity, 1..=100.
+    pub outline_fill_opacity: f32,
+    /// Outline Fill › Fill: Average, which fills with the mean colour inside the outline instead
+    /// of the foreground colour.
+    pub outline_fill_average: bool,
+    /// Outline Fill › All Layers: Average reads the visible image instead of the layer being filled.
+    pub outline_fill_all_layers: bool,
+    /// Outline Fill › Shape: `freehand` (the Lasso's outline), `rectangle` or `ellipse` (a marquee drag).
+    pub outline_fill_shape: String,
+    /// Outline Fill › Style: `fill`, `stroke` (the outline only) or `fillStroke` (the stroke in the
+    /// background colour).
+    pub outline_fill_style: String,
+    /// Outline Fill › Width of the stroke, whole pixels 1..=250.
+    pub outline_fill_stroke_width: f32,
+    /// Outline Fill › Position of the stroke: `inside`, `center` or `outside` the outline.
+    pub outline_fill_stroke_location: String,
+    /// Outline Fill › Feather, in pixels 0..=250: softens the edge of the fill and the stroke.
+    pub outline_fill_feather: f32,
+    /// Outline Fill › New Layer: paints on a new layer above the target instead of on it.
+    pub outline_fill_new_layer: bool,
     /// Type tool: family, style name, size (pt), anti-aliasing and paragraph alignment.
     pub type_font: String,
     pub type_style: String,
@@ -791,6 +818,18 @@ impl Default for ToolOptions {
             bucket_blend_mode: photocraft_color::BlendMode::Normal,
             bucket_clear: false,
             bucket_behind: false,
+            outline_fill_blend_mode: photocraft_color::BlendMode::Normal,
+            outline_fill_clear: false,
+            outline_fill_behind: false,
+            outline_fill_opacity: 100.0,
+            outline_fill_average: false,
+            outline_fill_all_layers: false,
+            outline_fill_shape: "freehand".into(),
+            outline_fill_style: "fill".into(),
+            outline_fill_stroke_width: 3.0,
+            outline_fill_stroke_location: "center".into(),
+            outline_fill_feather: 0.0,
+            outline_fill_new_layer: false,
             type_font: "Inter".into(),
             type_style: "Regular".into(),
             type_size: 50.0,

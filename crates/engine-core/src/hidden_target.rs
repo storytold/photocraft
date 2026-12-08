@@ -50,6 +50,7 @@ const GATED: &[&str] = &[
     "paint.mixerBrush",
     "paint.colorReplacement",
     "paint.bucket",
+    "paint.outlineFill",
     "paint.gradient",
     "paint.magicEraser",
     "paint.backgroundEraser",

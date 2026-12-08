@@ -378,3 +378,7 @@ display_name = "mexicann"
 
 [people.webglobepl]
 real_name = "Maciej Malinowski"
+
+[people.GravyThirsty]
+display_name = "GravyThirsty"
+sync_github_name = false

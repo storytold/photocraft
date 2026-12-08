@@ -294,6 +294,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::MagicEraser => reset!(tolerance, anti_alias, contiguous, magic_eraser_opacity),
         Tool::Gradient => reset!(gradient_style, gradient_reverse, gradient_dither, gradient_classic, gradient_blend_mode, gradient_behind, fill_opacity),
         Tool::PaintBucket => reset!(bucket_fill_pattern, bucket_blend_mode, bucket_clear, bucket_behind, fill_opacity, tolerance, anti_alias, contiguous),
+        Tool::OutlineFill => reset!(outline_fill_blend_mode, outline_fill_clear, outline_fill_behind, outline_fill_opacity, outline_fill_average, outline_fill_all_layers, outline_fill_shape, outline_fill_style, outline_fill_stroke_width, outline_fill_stroke_location, outline_fill_feather, outline_fill_new_layer, anti_alias),
         Tool::Type | Tool::VerticalType | Tool::HorizontalTypeMask | Tool::VerticalTypeMask => {
             reset!(type_font, type_style, type_size, type_aa, type_align, type_direction, type_style_defaults)
         }

@@ -1,0 +1,302 @@
+//! #13506: Outline Fill fills the enclosed area on the target in one history step, without
+//! touching the selection; the selection clips it, Transparency lock and `erase` hold, and an
+//! outline that fills nothing adds no state. Stroke, Feather and New Layer shape what it paints.
+
+use super::*;
+
+/// The upper-left half of a 20x20 canvas: (4, 4) is inside, (16, 16) outside.
+const TRIANGLE: [[f32; 2]; 3] = [[2.0, 2.0], [18.0, 2.0], [2.0, 18.0]];
+
+#[test]
+fn fills_inside_the_outline_only_as_one_step() {
+    let mut s = white();
+    let before = past(&s);
+    let r = s.execute("paint.outlineFill", fill(json!({}))).unwrap();
+    assert_eq!(r["filled"], true, "{r}");
+    assert!(red(&px(&s, 4, 4)), "inside is filled: {:?}", px(&s, 4, 4));
+    assert!(white_px(&px(&s, 16, 16)), "outside is untouched: {:?}", px(&s, 16, 16));
+    assert_eq!(past(&s), before + 1, "one history state");
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Outline Fill"));
+    assert!(s.active().unwrap().doc.selection.is_none(), "no selection is made");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(white_px(&px(&s, 4, 4)), "undo restores the pixels");
+}
+
+#[test]
+fn the_selection_clips_the_fill_and_stays_as_it_was() {
+    let mut s = white();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 6, "height": 20, "antiAlias": false})).unwrap();
+    let selection = s.active().unwrap().doc.selection.clone();
+    s.execute("paint.outlineFill", fill(json!({}))).unwrap();
+    assert!(red(&px(&s, 4, 4)), "inside both is filled");
+    assert!(white_px(&px(&s, 10, 4)), "inside the outline but outside the selection is untouched");
+    assert!(s.active().unwrap().doc.selection == selection, "the selection is unchanged");
+}
+
+#[test]
+fn erase_clears_the_enclosed_area_to_transparency() {
+    let mut s = white();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+    s.execute("paint.outlineFill", fill(json!({"erase": true}))).unwrap();
+    assert!(px(&s, 4, 4)[3] < 0.01, "inside is cleared: {:?}", px(&s, 4, 4));
+    assert!(px(&s, 16, 16)[3] > 0.99, "outside keeps its paint: {:?}", px(&s, 16, 16));
+}
+
+#[test]
+fn transparency_lock_keeps_empty_pixels_empty() {
+    let mut s = white();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 6, "height": 20, "antiAlias": false})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
+    s.execute("paint.outlineFill", fill(json!({}))).unwrap();
+    assert!(red(&px(&s, 4, 4)), "painted pixels take the fill");
+    assert!(px(&s, 10, 4)[3] < 0.01, "transparent pixels stay transparent: {:?}", px(&s, 10, 4));
+}
+
+/// The whole 20x20 canvas.
+const SQUARE: [[f32; 2]; 4] = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];
+
+mod average {
+    use super::*;
+
+    fn close(p: &[f32], want: [f32; 3]) -> bool {
+        p[..3].iter().zip(want).all(|(a, b)| (a - b).abs() < 0.02)
+    }
+
+    #[test]
+    fn fills_with_the_mean_colour_inside_the_outline() {
+        let mut s = white();
+        // Left half red, right half yellow: their average is orange.
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 20, "antiAlias": false})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+        s.execute("select.inverse", json!({})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#ffff00"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        let before = past(&s);
+        let r = s.execute("paint.outlineFill", json!({"points": SQUARE, "source": "average", "antiAlias": false})).unwrap();
+        assert_eq!(r["filled"], true, "{r}");
+        for (x, y) in [(2, 2), (17, 17)] {
+            assert!(close(&px(&s, x, y), [1.0, 0.5, 0.0]), "({x}, {y}) is orange: {:?}", px(&s, x, y));
+        }
+        assert_eq!(past(&s), before + 1, "one history state");
+    }
+
+    #[test]
+    fn transparent_pixels_do_not_count() {
+        let mut s = white();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 5, "height": 20, "antiAlias": false})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        s.execute("paint.outlineFill", json!({"points": SQUARE, "source": "average", "antiAlias": false})).unwrap();
+        assert!(close(&px(&s, 15, 15), [0.0, 0.0, 1.0]), "only the blue counts: {:?}", px(&s, 15, 15));
+        assert!(px(&s, 15, 15)[3] > 0.99, "the fill is opaque");
+    }
+
+    #[test]
+    fn an_empty_layer_is_refused_unless_all_layers_are_sampled() {
+        let mut s = white();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let before = past(&s);
+        let r = s.execute("paint.outlineFill", json!({"points": TRIANGLE, "source": "average"}));
+        assert!(r.is_err(), "nothing to average on an empty layer: {r:?}");
+        assert_eq!(past(&s), before, "no state");
+        let all = json!({"points": TRIANGLE, "source": "average", "sampleLayer": "all", "antiAlias": false});
+        s.execute("paint.outlineFill", all).unwrap();
+        assert!(white_px(&px(&s, 4, 4)) && px(&s, 4, 4)[3] > 0.99, "All Layers averages the white below: {:?}", px(&s, 4, 4));
+    }
+
+    #[test]
+    fn an_unknown_source_is_refused() {
+        let mut s = white();
+        for source in [json!("pattern"), json!(3)] {
+            let r = s.execute("paint.outlineFill", fill(json!({"source": source})));
+            assert!(r.is_err(), "{source} is refused: {r:?}");
+        }
+    }
+}
+
+/// A 10x10 square in the middle of the canvas: pixels 5..15 on each axis.
+const BOX: [[f32; 2]; 4] = [[5.0, 5.0], [15.0, 5.0], [15.0, 15.0], [5.0, 15.0]];
+
+/// Stroke, Fill & Stroke, Feather and New Layer.
+mod stroke_feather_layer {
+    use super::*;
+
+    fn boxed(extra: Value) -> Value {
+        let mut p = json!({"points": BOX, "color": "#ff0000", "antiAlias": false});
+        if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+            p.extend(e.clone());
+        }
+        p
+    }
+
+    /// Which of the pixels x = 2..=8 on row 10 the stroke painted red.
+    fn red_row(s: &Session) -> Vec<i32> {
+        (2..=8).filter(|&x| red(&px(s, x, 10))).collect()
+    }
+
+    #[test]
+    fn stroke_paints_a_band_inside_centred_on_or_outside_the_outline() {
+        for (location, want) in [("inside", vec![5, 6]), ("center", vec![4, 5]), ("outside", vec![3, 4])] {
+            let mut s = white();
+            s.execute("paint.outlineFill", boxed(json!({"style": "stroke", "strokeWidth": 2, "strokeLocation": location}))).unwrap();
+            assert_eq!(red_row(&s), want, "{location}");
+            assert!(white_px(&px(&s, 10, 10)), "{location}: the middle is not filled");
+        }
+    }
+
+    #[test]
+    fn fill_and_stroke_strokes_with_the_background_colour_in_one_step() {
+        let mut s = white();
+        s.tools.background = [0.0, 0.0, 1.0, 1.0];
+        let before = past(&s);
+        s.execute("paint.outlineFill", boxed(json!({"style": "fillStroke", "strokeWidth": 1, "strokeLocation": "inside"}))).unwrap();
+        assert!(red(&px(&s, 10, 10)), "the middle takes the fill: {:?}", px(&s, 10, 10));
+        let edge = px(&s, 5, 10);
+        assert!(edge[2] > 0.99 && edge[0] < 0.01, "the edge takes the background: {edge:?}");
+        assert_eq!(past(&s), before + 1, "one history state");
+        let r = s.execute("paint.outlineFill", boxed(json!({"style": "fillStroke", "strokeColor": "#00ff00"}))).unwrap();
+        assert_eq!(r["filled"], true);
+        assert!(px(&s, 5, 10)[1] > 0.99, "an explicit stroke colour wins: {:?}", px(&s, 5, 10));
+    }
+
+    #[test]
+    fn the_stroke_follows_the_outline_not_the_canvas_edge() {
+        let mut s = white();
+        let before = past(&s);
+        let outside = json!({"points": SQUARE, "color": "#ff0000", "antiAlias": false, "style": "stroke", "strokeLocation": "outside"});
+        assert_eq!(s.execute("paint.outlineFill", outside).unwrap()["filled"], false, "an outside stroke of the whole canvas lies off it");
+        assert_eq!(past(&s), before);
+        let inside = json!({"points": SQUARE, "color": "#ff0000", "antiAlias": false, "style": "stroke", "strokeLocation": "inside", "strokeWidth": 1});
+        s.execute("paint.outlineFill", inside).unwrap();
+        assert!(red(&px(&s, 0, 10)) && white_px(&px(&s, 1, 10)), "inside it frames the canvas");
+    }
+
+    #[test]
+    fn feather_softens_the_edge_and_keeps_the_middle() {
+        let mut s = white();
+        s.execute("paint.outlineFill", boxed(json!({"feather": 2}))).unwrap();
+        assert!(px(&s, 10, 10)[1] < 0.05, "the middle is fully filled: {:?}", px(&s, 10, 10));
+        let edge = px(&s, 5, 10)[1];
+        assert!(edge > 0.2 && edge < 0.8, "the edge is half filled: {edge}");
+        assert!(px(&s, 3, 10)[1] < 0.99, "the fill spreads past the outline: {:?}", px(&s, 3, 10));
+        assert!(px(&s, 0, 10)[1] > 0.97, "and fades out: {:?}", px(&s, 0, 10));
+    }
+
+    #[test]
+    fn new_layer_paints_a_new_active_layer_above_in_one_step() {
+        let mut s = white();
+        let below = s.active().unwrap().active_layer.unwrap();
+        let layers = s.active().unwrap().doc.walk().len();
+        let before = past(&s);
+        let r = s.execute("paint.outlineFill", boxed(json!({"newLayer": true}))).unwrap();
+        let made = s.active().unwrap().active_layer.unwrap();
+        assert_eq!(r["layer"], made.0, "{r}");
+        assert_ne!(made, below, "the new layer is active");
+        assert_eq!(s.active().unwrap().doc.walk().len(), layers + 1);
+        assert!(red(&px(&s, 10, 10)) && px(&s, 2, 2)[3] < 0.01, "only the outline is painted on it");
+        let bg = s.active().unwrap().doc.layer(below).unwrap().surface().unwrap().pixel(10, 10);
+        assert!(white_px(&bg), "the layer below is untouched: {bg:?}");
+        assert_eq!(past(&s), before + 1, "one history state");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.active().unwrap().doc.walk().len(), layers, "undo removes the layer");
+        assert_eq!(s.active().unwrap().active_layer, Some(below));
+    }
+
+    #[test]
+    fn average_on_a_new_layer_reads_the_layer_it_was_drawn_on() {
+        let mut s = white();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#00ff00"})).unwrap();
+        s.execute("paint.outlineFill", json!({"points": BOX, "antiAlias": false, "source": "average", "newLayer": true})).unwrap();
+        assert!(px(&s, 10, 10)[1] > 0.99 && px(&s, 10, 10)[0] < 0.01, "green from below: {:?}", px(&s, 10, 10));
+    }
+
+    #[test]
+    fn bad_values_are_refused_without_a_state() {
+        let mut s = white();
+        let before = past(&s);
+        for extra in [
+            json!({"style": "outline"}),
+            json!({"style": "stroke", "strokeLocation": "middle"}),
+            json!({"feather": "soft"}),
+            json!({"erase": true, "newLayer": true}),
+        ] {
+            let r = s.execute("paint.outlineFill", boxed(extra.clone()));
+            assert!(r.is_err(), "{extra} is refused: {r:?}");
+        }
+        assert_eq!(past(&s), before);
+    }
+}
+
+mod fills_nothing {
+    use super::*;
+
+    #[test]
+    fn an_outline_off_the_canvas_adds_no_state() {
+        let mut s = white();
+        let before = past(&s);
+        let off = json!({"points": [[-30, -30], [-10, -30], [-30, -10]], "color": "#ff0000"});
+        assert_eq!(s.execute("paint.outlineFill", off).unwrap()["filled"], false);
+        assert_eq!(past(&s), before);
+    }
+
+    #[test]
+    fn an_outline_outside_the_selection_adds_no_state() {
+        let mut s = white();
+        s.execute("select.rect", json!({"x": 14, "y": 14, "width": 6, "height": 6, "antiAlias": false})).unwrap();
+        let before = past(&s);
+        assert_eq!(s.execute("paint.outlineFill", fill(json!({}))).unwrap()["filled"], false);
+        assert_eq!(past(&s), before);
+        assert!(white_px(&px(&s, 4, 4)));
+    }
+
+    #[test]
+    fn too_few_or_bad_points_are_refused_without_a_state() {
+        let mut s = white();
+        let before = past(&s);
+        for points in [json!([]), json!([[1, 1], [5, 5]]), json!([[1, 1], [5, 5], [null, 3]]), json!("nope")] {
+            let r = s.execute("paint.outlineFill", json!({"points": points}));
+            assert!(r.is_err(), "{points} is refused: {r:?}");
+        }
+        // A huge but finite point still fills the canvas part and doesn't wrap or panic.
+        let huge = json!({"points": [[1.0, 1.0], [5.0, 5.0], [1.0, 1e30]], "color": "#ff0000"});
+        assert!(s.execute("paint.outlineFill", huge).is_ok());
+        assert_eq!(past(&s), before + 1);
+    }
+}
+
+fn white() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 20, "height": 20, "background": "white"})).unwrap();
+    s
+}
+
+/// The triangle in red, without anti-aliasing, plus `extra` params.
+fn fill(extra: Value) -> Value {
+    let mut p = json!({"points": TRIANGLE, "color": "#ff0000", "antiAlias": false});
+    if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+        p.extend(e.clone());
+    }
+    p
+}
+
+fn past(s: &Session) -> usize {
+    s.active().unwrap().history.past_len()
+}
+
+fn px(s: &Session, x: i32, y: i32) -> Vec<f32> {
+    let d = s.active().unwrap();
+    d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().pixel(x, y)
+}
+
+fn red(p: &[f32]) -> bool {
+    p[0] > 0.99 && p[1] < 0.01 && p[2] < 0.01
+}
+
+fn white_px(p: &[f32]) -> bool {
+    p[..3].iter().all(|&v| v > 0.99)
+}
