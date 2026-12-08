@@ -232,14 +232,6 @@ fn retargeting_type_survives_bad_resolutions() {
     assert!(size(&d).is_finite() && size(&d) > 0.0, "{}", size(&d));
 }
 
-/// The colour Character Style 1 of document `i` sets, and whether "He" of `id` overrides it.
-fn style_color(s: &mut Session, i: usize, id: LayerId) -> (photocraft_color::Color, bool) {
-    s.set_active(i);
-    let c = s.execute("type.characterStyle.list", json!({"layer": id.0, "range": [0, 2]})).unwrap();
-    let style = c["styles"].as_array().unwrap().iter().find(|x| x["name"] == "Character Style 1").unwrap();
-    (serde_json::from_value(style["attrs"]["color"].clone()).unwrap(), c["current"]["characterOverride"].as_bool().unwrap())
-}
-
 /// A copy started as a job lands the same layers, placement, pixels and history as one run inline.
 #[test]
 fn a_started_copy_runs_as_a_job_and_lands_like_the_inline_one() {
