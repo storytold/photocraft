@@ -945,7 +945,11 @@ physical RAM (excluding swap) and, where measurable, system commit headroom:
   cannot be read, or whose membership file is malformed or empty, leaves the host's
   `MemAvailable` and `SwapFree` (flagged `constraint_unreadable`): an upper bound, as on the
   platforms that have no cgroup figure at all. Reading it as zero refused every file, even a
-  small JPEG, on machines with plenty of free RAM.
+  small JPEG, on machines with plenty of free RAM. PSD/PSB and layered-TIFF admission then treats
+  available RAM as unknown, with the host's free RAM as the headroom: up to 2 GiB opens without
+  asking, more needs approval (with the uncertain-capacity warning above 8 GiB), and nothing past
+  the host's free RAM less its reserve is admitted. Flat imports (`check_fits`) are bounded by the
+  host's free RAM and swap.
 - Applications can lower the admission threshold with `ImportOptions::psd_max_pixel_bytes`; explicit caller limits may lower admission, never bypass the hard boundary.
 - Concurrent PSD decodes are serialized using a process-wide, cancellation-aware admission gate, with nested decodes sharing the enclosing allowance.
 - A pending high-memory approval is bound to one source and one estimate. The engine keeps at

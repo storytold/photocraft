@@ -166,8 +166,18 @@ impl MemorySnapshot {
 }
 
 impl From<photocraft_raster::memory::system::SystemMemory> for MemorySnapshot {
-    /// The shared detector's measurement; an unreadable constraint leaves the host's figures.
+    /// The shared detector's measurement.
+    ///
+    /// A memory limit the detector could not read leaves the host's figures, an upper bound only:
+    /// the RAM this process may use is unknown, so admission takes the unknown-memory policy
+    /// ([`NATIVE_FALLBACK_BUDGET`] opens without asking, more needs approval and carries the
+    /// uncertain-capacity warning above [`UNKNOWN_MEMORY_WARNING_THRESHOLD`]), with the host's free
+    /// RAM as the headroom that bounds the hard limit. Neither every file refused nor a large
+    /// import admitted silently.
     fn from(m: photocraft_raster::memory::system::SystemMemory) -> Self {
+        if m.constraint_unreadable {
+            return Self { available_ram: None, swap_free: m.swap_free, commit_headroom: m.available_ram.or(m.commit_headroom) };
+        }
         Self { available_ram: m.available_ram, swap_free: m.swap_free, commit_headroom: m.commit_headroom }
     }
 }
@@ -898,6 +908,39 @@ mod tests {
         let b_room = resolve_budget(snap_room, None);
         assert_eq!(b_room.hard_limit, 4 * gb - COMMIT_RESERVE);
         assert_eq!(b_room.soft_limit, NATIVE_FALLBACK_BUDGET);
+    }
+
+    /// An unreadable cgroup limit on a machine with ample host RAM: small files still open without
+    /// asking, a large one needs approval, a huge one carries the uncertain-capacity warning, and
+    /// nothing past the host's free RAM is admitted (#12504, review of #21893).
+    #[test]
+    fn an_unreadable_limit_neither_refuses_everything_nor_admits_silently() {
+        if cfg!(any(target_arch = "wasm32", target_pointer_width = "32")) {
+            return;
+        }
+        let host = 64 * GIB;
+        let detected = |unreadable| photocraft_raster::memory::system::SystemMemory {
+            available_ram: Some(host),
+            swap_free: Some(8 * GIB),
+            commit_headroom: None,
+            constraint_unreadable: unreadable,
+        };
+        let snap = MemorySnapshot::from(detected(true));
+        let budget = resolve_budget_for(Platform::Native, snap, None);
+        assert_eq!(budget.decide(100 * MIB), BudgetDecision::Automatic, "a small file opens without asking");
+        let large = 3 * GIB;
+        assert_eq!(budget.decide(large), BudgetDecision::RequiresApproval, "a large import is not admitted silently");
+        let read = resolve_budget_for(Platform::Native, MemorySnapshot::from(detected(false)), None);
+        assert_eq!(read.decide(large), BudgetDecision::Automatic, "with the limit read, the same import opens");
+        assert!(matches!(
+            evaluate_psd_admission_for(Platform::Native, large, 0, 0, false, None, snap),
+            Err(IoError::PsdApprovalRequired { available_ram: None, .. })
+        ));
+        assert!(evaluate_psd_admission_for(Platform::Native, large, 0, 0, true, None, snap).is_ok());
+        assert!(budget.requires_uncertainty_warning(16 * GIB), "a huge import warns the capacity is uncertain");
+        assert!(uncertain_capacity_warning(16 * GIB, snap.available_ram));
+        assert!(budget.hard_limit < host, "the host's free RAM still bounds the hard limit");
+        assert_eq!(budget.decide(host), BudgetDecision::Refused);
     }
 
     #[test]
