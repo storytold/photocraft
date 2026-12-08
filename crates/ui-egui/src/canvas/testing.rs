@@ -20,6 +20,10 @@ use crate::stylus::PenSample;
 /// Frames a queued input may take before the driver gives up: a click with a count of 2 is five steps.
 const MAX_FRAMES: usize = 64;
 
+/// Frames the queued input may take while it rests (a `ui.pointer` `wait`, up to ten seconds at the frames' sixty a
+/// second), on top of [`MAX_FRAMES`]: the window host hands a rest out frame by frame, on the frames' clock.
+const REST_FRAMES: usize = 10 * 60;
+
 /// One pointer event of a tool test, in document coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ToolEvent {
@@ -143,13 +147,13 @@ pub(crate) fn hold_ime_reset_answer(app: &PhotocraftApp) {
 /// Runs frames until the window host has delivered everything queued.
 fn settle(app: &mut PhotocraftApp) {
     let host = WindowHost::of(&ctx(app));
-    for _ in 0..MAX_FRAMES {
+    for _ in 0..MAX_FRAMES + REST_FRAMES {
         run_frame(app);
         if host.injected_idle() {
             return;
         }
     }
-    panic!("the injected input was not taken in {MAX_FRAMES} frames");
+    panic!("the injected input was not taken in {} frames", MAX_FRAMES + REST_FRAMES);
 }
 
 /// The active document's main canvas view as its last pass showed it, rect included.
