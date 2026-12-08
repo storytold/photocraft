@@ -253,3 +253,78 @@ fn a_move_controls_handle_drag_on_a_filtered_smart_object_completes_and_then_sho
     assert_eq!(quad(&app), dragged, "OK leaves the box where the drag left it");
     assert_eq!(history(&app), steps, "neither the notice nor the preview adds a History step");
 }
+
+/// A notice held for one box belongs to that box: when the press that opened it is still down, the box closes and
+/// another opens over a layer without smart filters, the release shows nothing on the new box.
+#[test]
+fn a_held_notice_is_dropped_when_its_box_is_replaced_before_the_release() {
+    use crate::canvas::testing::control;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1000, "height": 700, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 700, "height": 400})).unwrap();
+    app.run("edit.fill", json!({"color": "#2950b3"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+    app.sync_views();
+    crate::canvas::testing::window(&mut app, egui::vec2(1400.0, 900.0));
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    let set = control(&mut app, "ui.set", json!({"tool": "Move", "moveShowTransform": true, "zoom": 1.0, "center": [500, 350]}));
+    assert_eq!(set["ok"], true, "{set}");
+    let pointer = |app: &mut PhotocraftApp, kind: &str, at: [f64; 2]| {
+        let reply = control(app, "ui.pointer", json!({"events": [{"kind": kind, "x": at[0], "y": at[1]}]}));
+        assert_eq!(reply["ok"], true, "{kind}: {reply}");
+    };
+    pointer(&mut app, "down", [800.0, 500.0]);
+    pointer(&mut app, "move", [750.0, 470.0]);
+    let first = app.ui.transform.as_ref().expect("the drag opened a box over the filtered smart object").id;
+    assert!(notice(&app).is_none(), "no modal opens while the press is held");
+    crate::transform_tool::cancel(&mut app);
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#bb5522"})).unwrap();
+    invoke(&mut app, "edit.freeTransform");
+    let second = app.ui.transform.as_ref().expect("Free Transform opened a box over the pixel layer").id;
+    assert_ne!(second, first, "another box is open");
+    pointer(&mut app, "up", [750.0, 470.0]);
+    assert!(notice(&app).is_none(), "the first box's notice does not show on a box over a layer without smart filters");
+}
+
+/// The held notice belongs to its box, not to its layer: when the press that opened it is still down, the box closes
+/// and Transform Selection opens another box on the same document and layer, the release shows nothing.
+#[test]
+fn a_held_notice_is_dropped_when_another_box_opens_on_the_same_layer_before_the_release() {
+    use crate::canvas::testing::control;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1000, "height": 700, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 700, "height": 400})).unwrap();
+    app.run("edit.fill", json!({"color": "#2950b3"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+    app.sync_views();
+    crate::canvas::testing::window(&mut app, egui::vec2(1400.0, 900.0));
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    let set = control(&mut app, "ui.set", json!({"tool": "Move", "moveShowTransform": true, "zoom": 1.0, "center": [500, 350]}));
+    assert_eq!(set["ok"], true, "{set}");
+    let pointer = |app: &mut PhotocraftApp, kind: &str, at: [f64; 2]| {
+        let reply = control(app, "ui.pointer", json!({"events": [{"kind": kind, "x": at[0], "y": at[1]}]}));
+        assert_eq!(reply["ok"], true, "{kind}: {reply}");
+    };
+    pointer(&mut app, "down", [800.0, 500.0]);
+    pointer(&mut app, "move", [750.0, 470.0]);
+    let first = app.ui.transform.as_ref().map(|t| (t.id, t.layer)).expect("the drag opened a box over the filtered smart object");
+    assert!(notice(&app).is_none(), "no modal opens while the press is held");
+    crate::transform_tool::cancel(&mut app);
+    app.run("select.rect", json!({"x": 200, "y": 200, "width": 300, "height": 200})).unwrap();
+    invoke(&mut app, "select.transformSelection");
+    let second = app.ui.transform.as_ref().map(|t| (t.id, t.layer)).expect("Transform Selection opened a box");
+    assert!(second.0 != first.0 && second.1 == first.1, "another box is open on the same layer: {first:?} -> {second:?}");
+    pointer(&mut app, "up", [750.0, 470.0]);
+    assert!(notice(&app).is_none(), "the first box's notice does not show on another box over the same layer");
+}

@@ -36,7 +36,7 @@ pub(crate) use begin::begin_content_aware;
 pub(crate) use begin::moving_layers;
 #[cfg(test)]
 pub(crate) use begin::moving_texel;
-pub(crate) use begin::show_held_notice;
+pub(crate) use begin::{HeldNotice, show_held_notice};
 pub use begin::{
     WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, leave_warp, warps_active_layer,
     warps_type,
@@ -64,6 +64,8 @@ pub(crate) struct Preparing {
     job: JobId,
     out: Arc<std::sync::Mutex<Option<begin::Prepared>>>,
     finish: FinishPrepared,
+    /// The id the box gets when it opens.
+    session: u64,
     /// The document and layer the box is for.
     layer: (DocId, LayerId),
     /// The layer was made for this box (⌥⌘T's copy, a placed file): the opened session gets the
