@@ -13,6 +13,7 @@ use craft::behavior::{Cursor, CursorIcon, OutlineWeight, PaintedCursor, PointerS
 use craft::keymap::Mods;
 use craft::ui::canvas::ToolContext;
 use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTip, BrushTipOutline, PaintingCursor, TipPose, TipRings};
+use photocraft_engine::display_color::CanvasDisplay;
 use photocraft_engine::prefs::{BrushTipOutlineWeight, PaintingCursor as PaintingPref};
 use photocraft_paint::brush::{BrushSettings, Control, TipShape};
 use photocraft_paint::dynamics::{StepInput, apply_pose, control_angle};
@@ -158,6 +159,7 @@ pub(crate) struct BackdropKey {
     pixel: [i64; 2],
     reach: i32,
     clear: u32,
+    display: u64,
 }
 
 /// What [`ring_tone`] keeps between passes: the last answer with the key it was read for, and the read still
@@ -194,18 +196,21 @@ fn luma([r, g, b]: [f32; 3]) -> f32 {
 /// The ring's look for the `side` by `side` pixel square at `shown` of `doc`: black when more than half of its
 /// pixels are light. Composites the square, which on a layer with effects can take seconds (their maps are built over
 /// the whole layer), so it never runs on the UI thread.
-fn read_tone(doc: &photocraft_doc::Document, shown: photocraft_geom::Rect, side: i64, clear: f32) -> RingTone {
+fn read_tone(doc: &photocraft_doc::Document, shown: photocraft_geom::Rect, side: i64, clear: f32, display: Option<&CanvasDisplay>) -> RingTone {
     let light = if shown.is_empty() {
         0
     } else {
-        photocraft_compose::render(doc, shown)
-            .px
-            .iter()
-            .filter(|[r, g, b, a]| {
-                let alpha = a.clamp(0.0, 1.0);
-                luma([*r, *g, *b]) * alpha + clear * (1.0 - alpha) >= DARK_RING_LUMA
-            })
-            .count()
+        let composite = photocraft_compose::render(doc, shown);
+        let is_light = |[r, g, b, a]: [f32; 4]| {
+            let alpha = a.clamp(0.0, 1.0);
+            luma([r, g, b]) * alpha + clear * (1.0 - alpha) >= DARK_RING_LUMA
+        };
+        if let Some(display) = display.filter(|d| !d.is_identity()) {
+            let shown = display.to_rgba8(&composite);
+            shown.pixels.as_chunks::<4>().0.iter().filter(|&&rgba| is_light(rgba.map(|v| f32::from(v) / 255.0))).count()
+        } else {
+            composite.px.iter().filter(|&&rgba| is_light(rgba)).count()
+        }
     };
     if (light as i64) * 2 > side * side { RingTone::Dark } else { RingTone::Light }
 }
@@ -250,7 +255,9 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
     };
     // Saturating float-to-int casts: a point far off the canvas still names a pixel, which then reads only pasteboard.
     let pixel = [at.x.floor() as i64, at.y.floor() as i64];
-    let key = BackdropKey { doc: st.doc.id.0, revision: st.revision, pixel, reach, clear: clear.to_bits() };
+    let output = crate::monitor_status::view_display(app, app.ctx());
+    let (display, display_key) = crate::canvas::canvas_display(app, &st.doc, output);
+    let key = BackdropKey { doc: st.doc.id.0, revision: st.revision, pixel, reach, clear: clear.to_bits(), display: display_key };
     if let Some((seen, tone)) = app.ring_backdrop.seen
         && seen == key
     {
@@ -272,20 +279,22 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
     let shown = area.intersect(&st.doc.bounds());
     #[cfg(test)]
     if !app.ring_backdrop.on_worker {
-        let tone = read_tone(&st.doc, shown, side, clear);
+        let tone = read_tone(&st.doc, shown, side, clear, display.as_deref());
         app.ring_backdrop.seen = Some((key, tone));
         return tone;
     }
     let doc = st.doc.clone();
     let result = std::sync::Arc::new(std::sync::Mutex::new(None));
     let shared = result.clone();
+    let worker_display = display.clone();
     let started = std::thread::Builder::new().name("brush-ring-backdrop".into()).spawn(move || {
-        let tone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_tone(&doc, shown, side, clear))).unwrap_or(RingTone::Light);
+        let read = || read_tone(&doc, shown, side, clear, worker_display.as_deref());
+        let tone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or(RingTone::Light);
         *shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tone);
     });
     if started.is_err() {
         // No thread to read on (the web build): read here.
-        let tone = read_tone(&st.doc, shown, side, clear);
+        let tone = read_tone(&st.doc, shown, side, clear, display.as_deref());
         app.ring_backdrop.seen = Some((key, tone));
         return tone;
     }
