@@ -265,8 +265,8 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
 /// Finish a Shape-tool drag with the geometry the framework tool committed (⇧ and ⌥ are already in
 /// it): Path mode adds the outline to the Work Path, Custom Shape places the preset, the others
 /// make a shape layer. A geometry too small to draw changes nothing. `mods` are the modifiers held
-/// at the release, `press` the ones held at the press, which can pick the path operation
-/// ([`press_path_op`]).
+/// at release. `press` can pick the Polygon or Custom Shape path operation
+/// ([`press_path_op`], [`custom_press_path_op`]).
 pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods, press: Mods) {
     let Some(geometry) = snapped(geometry, mods.shift, snaps_to_pixels(app, kind)) else { return };
     if draws_path(&app.ui.tool_options) {
@@ -309,8 +309,7 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
             && let Some(target) = super::options::selected_shape(&app.session)
             && let Ok(rect) = serde_json::from_value(json!(box_of(rect)))
         {
-            let (fill, stroke) = (fill_param(app), stroke_param(app));
-            crate::preset_panels::finish_custom_shape(app, rect, *keep_proportions, fill, stroke, Some((target, op)));
+            crate::preset_panels::finish_custom_shape(app, rect, *keep_proportions, Value::Null, Value::Null, Some((target, op)));
             return;
         }
         // With an operation other than New Layer the shape joins the active shape layer as one
@@ -364,8 +363,8 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
     }
 }
 
-/// The operation the next Shape-tool drag is added with: the one the modifiers held at the press
-/// pick ([`press_path_op`]), else the options bar's Path operations; None for a new shape layer.
+/// The shared route uses the Polygon press operation, then the options bar's Path operations.
+/// Custom Shape press operations are handled in [`finish_drag_pressed`] before this fallback.
 fn drag_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
     press_path_op(app, kind, press).or_else(|| super::pen::shape_path_op(&app.ui.tool_options))
 }

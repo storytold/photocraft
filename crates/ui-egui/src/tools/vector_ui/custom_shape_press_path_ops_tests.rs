@@ -69,6 +69,7 @@ fn joined(app: &PhotocraftApp, target: LayerId, layers: usize, history: usize, o
     assert_eq!(past(app), history + 1, "one operation is one History step; #13461 owns its name");
     assert_eq!(shape(app).path.subpaths.len(), 2);
     assert_eq!(shape(app).path.subpaths.last().unwrap().op, op);
+    assert!(app.ui.presets_ui.placed_custom_shape.is_none(), "joining does not give the existing layer a new placement box");
 }
 
 #[test]
@@ -82,6 +83,18 @@ fn shift_at_press_combines_a_proportional_component() {
     assert!(((y1 - y0) / (x1 - x0) - 0.58).abs() < 1e-5, "the preset keeps its defined proportions");
     // Corner anchoring of this proportional box is separately tracked by #13464 / #13604.
     assert!(covered(&mut app, 500.0, 500.0) && covered(&mut app, 575.0, 375.0));
+}
+
+#[test]
+fn adding_a_component_does_not_submit_the_next_new_layers_stroke() {
+    let mut app = app();
+    let (target, layers, history) = (active(&app), count(&app), past(&app));
+    let stroke = shape(&app).stroke.clone();
+    app.ui.tool_options.stroke_width = 2_000_000.0;
+    let geometry = ShapeGeometry::Custom { rect: Rect::new(450.0, 450.0, 550.0, 550.0), keep_proportions: false };
+    finish_drag_pressed(&mut app, ShapeKind::Custom, &geometry, Mods::default(), Mods { shift: true, ..Mods::default() });
+    joined(&app, target, layers, history, PathOp::Combine);
+    assert_eq!(shape(&app).stroke, stroke, "the target's style is retained");
 }
 
 #[test]

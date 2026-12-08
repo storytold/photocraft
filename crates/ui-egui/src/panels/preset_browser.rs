@@ -854,14 +854,18 @@ pub fn finish_custom_shape(
     add_to: Option<(photocraft_doc::LayerId, &'static str)>,
 ) {
     let name = app.ui.presets_ui.shape().to_string();
-    let mut params =
-        json!({"preset": name, "rect": rect, "keepAspect": keep, "fill": fill, "stroke": stroke, "useAlignedRendering": app.ui.tool_options.align_edges});
+    let mut params = json!({"preset": name, "rect": rect, "keepAspect": keep, "useAlignedRendering": app.ui.tool_options.align_edges});
     if let Some((target, op)) = add_to {
         params["addTo"] = json!(target.0);
         params["op"] = json!(op);
+    } else {
+        params["fill"] = fill;
+        params["stroke"] = stroke;
     }
     let r = run(app, "shape.presets.place", params);
-    if let Some(r) = &r {
+    if add_to.is_none()
+        && let Some(r) = &r
+    {
         // Remember which layer this drag placed: the canvas box with its eight handles goes on the
         // shape just drawn (#13472). The command's answer names the layer.
         let doc = app.session.active().map(|st| st.doc.id);
