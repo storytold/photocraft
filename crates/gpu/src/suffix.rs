@@ -28,9 +28,18 @@ pub(crate) const BACKDROPS: [wgpu::Color; 3] =
 
 /// Flags whose passes aren't affine in the backdrop: knockout of a group (not the drop shadow's
 /// own `F_KNOCKOUT` on `FxPaint`), a clipping base forced opaque, Lab mixing, quantising,
-/// Blend If, text gamma, channel restrictions, HDR and the additive difference modes.
-const NOT_AFFINE: u32 =
-    plan::F_ATOP | plan::F_LAB | plan::F_QUANT | plan::F_BLEND_IF | plan::F_TEXT_GAMMA | plan::F_CHANNELS | plan::F_HDR | plan::F_ADD_DIFF | plan::F_FIRST;
+/// Blend If, text gamma, channel restrictions, HDR, the additive difference modes and an inside
+/// or center stroke that replaces the layer beneath it (refused until a parity case covers it).
+const NOT_AFFINE: u32 = plan::F_ATOP
+    | plan::F_LAB
+    | plan::F_QUANT
+    | plan::F_BLEND_IF
+    | plan::F_TEXT_GAMMA
+    | plan::F_CHANNELS
+    | plan::F_HDR
+    | plan::F_ADD_DIFF
+    | plan::F_FIRST
+    | plan::F_REPLACE;
 
 /// Whether `p`'s output is an affine function of the backdrop slots it reads. Layer pixels,
 /// masks, coverage and effect maps never depend on the backdrop; only the blend onto it does,
