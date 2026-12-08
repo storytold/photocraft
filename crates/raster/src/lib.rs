@@ -36,7 +36,7 @@ pub fn stored_tiles_bytes(tiles: u64, fmt: &PixelFormat) -> u64 {
 
 /// A region edited tile by tile only pays for the thread pool from this many pixels on.
 #[cfg(not(target_arch = "wasm32"))]
-const PARALLEL_MIN_PIXELS: usize = 1 << 16;
+const PARALLEL_MIN_PIXELS: usize = 1 << 15;
 
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
@@ -1416,7 +1416,7 @@ impl Surface {
             }
         };
         #[cfg(not(target_arch = "wasm32"))]
-        if parallel(pixels) {
+        if work.len() > 1 && parallel(pixels) {
             use rayon::prelude::*;
             // The buffer is taken out for the item and put back after: a closure that edits
             // another region (a re-entrant call) then finds an empty one instead of a borrow panic.

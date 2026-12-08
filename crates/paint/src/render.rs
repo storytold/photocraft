@@ -101,13 +101,10 @@ pub(crate) fn set_parallel_min_pixels(n: usize) {
 /// `f` over `items`, collecting its results in order, in parallel when `pixels` are worth it.
 #[cfg(not(target_arch = "wasm32"))]
 fn map_items<T: Sync, R: Send>(items: &[T], pixels: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    #[cfg(not(target_arch = "wasm32"))]
     if parallel(pixels) {
         use rayon::prelude::*;
         return items.par_iter().map(&f).collect();
     }
-    #[cfg(target_arch = "wasm32")]
-    let _ = pixels;
     items.iter().map(&f).collect()
 }
 // Tests: scan every pixel of a sampled dab's square on this thread, as before rows were cut to
@@ -853,38 +850,6 @@ fn tile_rect(tx: i32, ty: i32) -> Rect {
     Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-thread_local! {
-    /// One row buffer per worker, kept from one dab to the next: a large tip's tile row is up to
-    /// 64 KB of f32, and allocating one per tile per dab is most of a 250 px soft dab's frame.
-    static ROW_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// `f` over `work`, each item with a scratch row buffer, in parallel when the tiles are worth it.
-#[cfg(not(target_arch = "wasm32"))]
-fn map_with_row<T: Send, R: Send>(work: &mut [T], pixels: usize, f: impl Fn(&mut T, &mut Vec<f32>) -> R + Sync + Send) -> Vec<R> {
-    use rayon::prelude::*;
-    // The buffer is taken out per item and put back after, so a re-entrant call on the same
-    // thread finds an empty one instead of a borrow panic.
-    let once = |item: &mut T| {
-        let mut row = ROW_SCRATCH.try_with(|b| std::mem::take(&mut *b.borrow_mut())).unwrap_or_default();
-        let out = f(item, &mut row);
-        let _ = ROW_SCRATCH.try_with(|b| *b.borrow_mut() = row);
-        out
-    };
-    if parallel(pixels) {
-        return work.par_iter_mut().map(once).collect();
-    }
-    work.iter_mut().map(once).collect()
-}
-
-/// Serial counterpart, for the web build (there are no threads to spread the tiles over).
-#[cfg(target_arch = "wasm32")]
-fn map_with_row<T, R>(work: &mut [T], _pixels: usize, f: impl Fn(&mut T, &mut Vec<f32>) -> R) -> Vec<R> {
-    let mut row = Vec::new();
-    work.iter_mut().map(|item| f(item, &mut row)).collect()
-}
-
 /// Preserve both signed coordinates without collisions. FxHash mixes the packed word so
 /// horizontal and vertical runs both distribute across the table's buckets.
 fn tile_key((tx, ty): (i32, i32)) -> u64 {
@@ -995,6 +960,7 @@ impl CoverageMap {
         if rect.is_empty() {
             return true;
         }
+        self.bounds = self.bounds.union(&rect);
         let rows = RowValues { ceil, color, nc: self.nc };
         let (t0x, t0y) = (rect.x0.div_euclid(COV_TILE), rect.y0.div_euclid(COV_TILE));
         let (t1x, t1y) = ((rect.x1 - 1).div_euclid(COV_TILE), (rect.y1 - 1).div_euclid(COV_TILE));
@@ -1005,15 +971,15 @@ impl CoverageMap {
                 work.push(((tx, ty), self.tiles.remove(&tile_key((tx, ty)))));
             }
         }
-        let round = |((tx, ty), tile): &mut ((i32, i32), Option<CovTile>), row: &mut Vec<f32>| -> bool {
+        let round = |((tx, ty), tile): &mut ((i32, i32), Option<CovTile>)| -> bool {
             let (tx, ty) = (*tx, *ty);
             let tr = tile_rect(tx, ty).intersect(&rect);
             let tip = RoundTip { x0: tr.x0, y0: tr.y0, ..tip };
             let w = tr.width() as usize;
+            let mut scratch = [0.0; COV_TILE as usize];
+            let row = &mut scratch[..w];
             let mut any = false;
             for y in tr.y0..tr.y1 {
-                row.clear();
-                row.resize(w, 0.0);
                 tip.row((y - tr.y0) as usize, row);
                 if !any && row.iter().any(|v| *v > 0.0) {
                     any = true;
@@ -1025,8 +991,15 @@ impl CoverageMap {
             }
             any
         };
-        let pixels = work.len().saturating_mul((COV_TILE * COV_TILE) as usize);
-        let touched = map_with_row(&mut work, pixels, round);
+        #[cfg(not(target_arch = "wasm32"))]
+        let touched: Vec<_> = if parallel(work.len().saturating_mul((COV_TILE * COV_TILE) as usize)) {
+            use rayon::prelude::*;
+            work.par_iter_mut().map(round).collect()
+        } else {
+            work.iter_mut().map(round).collect()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let touched: Vec<_> = work.iter_mut().map(round).collect();
         for (((tx, ty), tile), any) in work.into_iter().zip(touched) {
             // A tile the tip does not reach is not created, and keeps what it already had.
             if let Some(tile) = tile {
@@ -1483,8 +1456,6 @@ impl StrokeRenderer {
                 self.ctx.rasterize_into(d, false, rect, &mut self.scratch, wet.then_some(&mut self.depth_scratch));
                 self.cov.accumulate(rect, &self.scratch, d.opacity, col, wet.then_some(&self.depth_scratch[..]));
             }
-            // Bounds track the full dab rectangle (even fully transparent parts), like the damage.
-            self.cov.bounds = self.cov.bounds.union(&rect);
         }
         if let Some(dm) = self.dual.as_mut() {
             for d in &duals {

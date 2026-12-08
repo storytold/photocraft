@@ -1673,3 +1673,18 @@ fn edit_tiles_from_matches_a_read_modify_write() {
         }
     }
 }
+
+#[test]
+fn edit_tiles_from_reads_missing_tiles_and_invalidates_the_selection_proof() {
+    let source = Surface::with_default(PixelFormat::GRAY8, &[0.4]);
+    let mut target = Surface::new(PixelFormat::GRAY8);
+    let region = Rect::new(-16, -16, 300, 300);
+    target.fill_rect(region, &[1.0]);
+    let before = target.clone();
+    let rect = Rect::new(-1, -1, 3, 3);
+    target.edit_tiles_from(&source, &[rect], |_, _, _, _, _| {});
+    assert_eq!(target.read_region(rect), source.read_region(rect));
+    assert_eq!(target.known_solid_selection(), None);
+    assert_eq!(before.known_solid_selection(), Some(region));
+    assert_ne!(target.generation(), before.generation());
+}
