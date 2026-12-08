@@ -177,6 +177,6 @@ fn stationary_pen_release_with_proximity_exit_keeps_its_endpoint() {
     feed.set(None);
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     h.run_steps(4);
-    let (_, actual) = h.state().last_stroke_end.expect("the stroke commits");
-    assert_eq!(actual, press_point, "release must not add a shifted endpoint");
+    let (_, [x, y, _]) = h.state().last_stroke_end.expect("the stroke commits");
+    assert_eq!([x, y], press_point, "release must not add a shifted endpoint");
 }
