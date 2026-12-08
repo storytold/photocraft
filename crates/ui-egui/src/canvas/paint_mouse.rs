@@ -1,14 +1,22 @@
-//! Mouse buttons on the canvas. Tools follow the left button. The right button never paints with
-//! the tool: with a painting tool it opens the Brush Preset picker at the pointer (Photoshop), or,
-//! with Preferences › Tools › Right-click with painting tools set to Erase, a right drag with the
-//! Brush erases with the current brush (Krita, Paint). Each right stroke is one `paint.stroke`
-//! with `"erase": true`, so one undo step, with the pen pressure and tilt of a normal stroke.
+//! What a mouse button does with a painting tool. The left button paints. The right button never
+//! paints with the tool unless it is told to: with a painting tool it opens the Brush Preset picker
+//! at the pointer (Photoshop), or, with Preferences › Tools › Right-click with painting tools set
+//! to Erase, a right drag with the Brush erases with the current brush (Krita, Paint). Each right
+//! stroke is one `paint.stroke` with `"erase": true`, so one undo step, with the pen pressure and
+//! tilt of a normal stroke.
+//!
+//! [`secondary_takes`] says what a secondary press does for the paint tool; [`context_popup`] is the
+//! one router that says which popup a press the tool refused opens, for every canvas tool.
 
-use egui::{PointerButton, Pos2, Response};
+use craft::keymap::Mods;
+use craft::ui::canvas::ContextSource;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::prefs::RightClickPaint;
+use photocraft_engine::preset_store::PresetStoreExt;
+use photocraft_engine::presets::PresetsExt;
 
 use crate::PhotocraftApp;
+use crate::canvas_tool_menu::MenuKind;
 use crate::state::Tool;
 
 /// The brush is a tool option, kept per tool like Photoshop's options bar: switching from the
@@ -22,14 +30,22 @@ use crate::state::Tool;
 /// or painting with the Eraser works with any tool's brush.
 pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     let tool = app.ui.tool;
+    initialize_new_brush(app);
     if !has_brush_picker(tool) || app.ui.brush_tool == tool {
         return;
     }
     // The live brush is the outgoing tool's, so save it there before the new one takes over: any
     // edit it made since it was last active is in it, so its copy never goes stale.
-    let current = app.session.tools.brush.clone();
-    save_brush(app, app.ui.brush_tool, current.clone());
-    app.session.tools.brush = match app.ui.tool_brushes.iter().find(|(t, _)| *t == tool) {
+    let current = (*app.session.tools.brush).clone();
+    let outgoing_tool = app.ui.brush_tool;
+    let mut outgoing = current.clone();
+    if new_brush_pending(app) {
+        // Another tool may be picked before Brush is ever used. Seed only the Brush's saved
+        // slot, leaving the current brush that other tools inherit exactly as it was.
+        brush_pressure_defaults(&mut outgoing);
+    }
+    save_brush(app, outgoing_tool, outgoing);
+    *app.session.tools.brush = match app.ui.tool_brushes.iter().find(|(t, _)| *t == tool) {
         Some((_, b)) => {
             // A brush remembered from the previous run holds its stored tips as references:
             // load their full bitmaps (a missing one keeps painting with its preview).
@@ -40,14 +56,71 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
         // A tool seen for the first time takes what the brush has, at Photoshop's smoothing, but
         // in Normal mode: each tool's Mode starts at Normal, so a Multiply Brush doesn't make the
         // first Pattern Stamp stroke multiply (or give Healing a mode its menu doesn't have).
-        // The Art History Brush also starts at full opacity (#10263): its Opacity is its own.
-        // The Background Eraser, the Healing Brush, the Burn tool and the Clone Stamp start with
-        // their own measured tips instead, as the whole brush Reset Tool gives them (#11911,
-        // #12099, #12671, #12601).
-        None if matches!(tool, Tool::BackgroundEraser | Tool::Healing | Tool::Burn | Tool::CloneStamp) => fresh_brush(tool, &current),
+        // The Pattern Stamp also starts at full opacity and flow (#12616): those fields are its own.
+        // The Brush, the Background Eraser, the Healing Brush, the Burn, Dodge and Sponge tools, the Clone
+        // Stamp, the Smudge tool, the Adjustment Brush and the Art History Brush start with their own measured tips
+        // instead, as the whole brush Reset Tool gives them (#11911, #12099, #12671, #12684,
+        // #13029, #12601, #12964, #12631); the Art History Brush's is at full opacity (#10263).
+        // The Art History Brush's Angle and pressure toggles are its own bar controls, so they
+        // start at 0° and off too, whatever the outgoing brush has (#12629).
+        None if matches!(
+            tool,
+            Tool::Brush
+                | Tool::BackgroundEraser
+                | Tool::Healing
+                | Tool::Burn
+                | Tool::Dodge
+                | Tool::Sponge
+                | Tool::CloneStamp
+                | Tool::Smudge
+                | Tool::AdjustmentBrush
+                | Tool::ArtHistoryBrush
+                | Tool::SelectionBrush
+        ) =>
+        {
+            fresh_brush(tool, &current)
+        }
+        // The Pencil starts with its own 1 px hard round (#12200) regardless of the Brush, keeping
+        // the outgoing opacity.
+        None if tool == Tool::Pencil => BrushSettings { opacity: current.opacity, ..fresh_brush(tool, &current) },
+        // The Eraser starts with its Reset Tool tip and no smoothing (#11936), keeping the outgoing
+        // opacity and flow as before (a first use's are not measured).
+        None if tool == Tool::Eraser => BrushSettings { opacity: current.opacity, flow: current.flow, ..fresh_brush(tool, &current) },
+        // Quick Selection starts with its own measured tip (#12928) at 30 px (#12929).
+        None if tool == Tool::QuickSelection => first_quick_selection_brush(&current),
         None => {
-            let opacity = if tool == Tool::ArtHistoryBrush { BrushSettings::default().opacity } else { current.opacity };
-            BrushSettings { smoothing: first_smoothing(), mode: photocraft_color::BlendMode::Normal, opacity, ..current }
+            let fresh = BrushSettings::default();
+            let (opacity, flow) = match tool {
+                Tool::PatternStamp => (fresh.opacity, fresh.flow),
+                _ => (current.opacity, current.flow),
+            };
+            // The Remove tool starts at its measured 19 px; the rest is the current brush (#12548).
+            let size = if tool == Tool::Remove { REMOVE_TOOL_SIZE } else { current.size };
+            // Blur's Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
+            // (CodeRabbit on #16117).
+            let pressure_size = if tool == Tool::Blur { false } else { current.pressure_size };
+            // The Brush preset's pressure-controlled size is the Brush's own (#17626): a tool first picked
+            // after a Brush whose preset dynamics are untouched gets the generic ones, as before the preset.
+            let shape_dynamics = if outgoing_tool == Tool::Brush && current.shape_dynamics == brush_preset_dynamics() {
+                BrushSettings::default().shape_dynamics
+            } else {
+                current.shape_dynamics.clone()
+            };
+            let mut b = BrushSettings {
+                smoothing: first_smoothing(),
+                mode: photocraft_color::BlendMode::Normal,
+                opacity,
+                flow,
+                size,
+                pressure_size,
+                shape_dynamics,
+                ..current
+            };
+            // Color Replacement's size follows pen pressure from its first use, as after Reset Tool (#17785).
+            if tool == Tool::ColorReplacement {
+                crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
+            }
+            b
         }
     };
     // The picked preset was the outgoing tool's brush: forget it, so Update Brush can't overwrite
@@ -55,6 +128,83 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     app.session.tools.current_preset = None;
     app.session.tools.brush_changed();
     app.ui.brush_tool = tool;
+}
+
+/// A genuinely new Brush already owns the live brush, so the normal tool-swap path would
+/// return before applying its preset. Initialize it only when selected, with no saved brush
+/// or explicit session edits. Other startup owners and user brushes keep their exact settings.
+pub(crate) fn initialize_new_brush(app: &mut PhotocraftApp) {
+    if app.ui.tool == Tool::Brush && new_brush_pending(app) {
+        // Preserve the existing launch tip; only the Brush's measured preset dynamics change.
+        brush_pressure_defaults(&mut app.session.tools.brush);
+        app.session.tools.brush_changed();
+    }
+}
+
+fn new_brush_pending(app: &PhotocraftApp) -> bool {
+    if app.ui.brush_tool != Tool::Brush
+        || !app.session.prefs().last_brush.is_null()
+        || app.session.tools.current_preset.is_some()
+        || app.session.tools.brush_rev != 0
+    {
+        return false;
+    }
+    let current = &*app.session.tools.brush;
+    let initial = BrushSettings {
+        smoothing: first_smoothing(),
+        color: current.color,
+        color_cmyk: current.color_cmyk,
+        background: current.background,
+        erase: current.erase,
+        seed: current.seed,
+        ..Default::default()
+    };
+    *current == initial
+}
+
+/// The Brush preset's measured Shape Dynamics (#17626), separate from either bar override.
+fn brush_pressure_defaults(brush: &mut BrushSettings) {
+    crate::bg_eraser_popup::set_size_control(brush, crate::bg_eraser_popup::PEN_PRESSURE);
+    brush.shape_dynamics.tilt_scale = 2.0;
+    brush.shape_dynamics.roundness.minimum = 0.25;
+}
+
+/// The Shape Dynamics `brush_pressure_defaults` gives, to tell an untouched Brush preset.
+fn brush_preset_dynamics() -> photocraft_engine::paint::ShapeDynamics {
+    let mut brush = BrushSettings::default();
+    brush_pressure_defaults(&mut brush);
+    brush.shape_dynamics
+}
+
+/// Keep the outgoing brush and its preset when Define Brush Preset will switch to Brush.
+pub(crate) fn brush_before_define(app: &PhotocraftApp) -> Option<(BrushSettings, Option<String>)> {
+    if !matches!(app.ui.tool, Tool::Move | Tool::ColorReplacement | Tool::BackgroundEraser | Tool::SpotHealing | Tool::Healing | Tool::QuickSelection) {
+        return None;
+    }
+    // A Brush in Extra Tools is hidden from the toolbar, even if a shortcut can still select it.
+    let toolbar = app.session.prefs().toolbar.layout().toolbar;
+    if !toolbar.iter().flatten().any(|name| name == "Brush") {
+        return None;
+    }
+    let selected = app.ui.presets_ui.selected.get(crate::panels::preset_browser::TOOL_PRESETS.id);
+    if selected
+        .is_some_and(|name| app.session.presets().tool_presets.iter().any(|preset| &preset.name == name && Tool::from_name(&preset.tool) == Some(app.ui.tool)))
+    {
+        return None;
+    }
+    Some(((*app.session.tools.brush).clone(), app.session.tools.current_preset.clone()))
+}
+
+/// Move a successfully defined preset to Brush, saving the old tool's brush before the switch.
+pub(crate) fn select_defined_brush(app: &mut PhotocraftApp, previous: (BrushSettings, Option<String>)) {
+    let (previous_brush, previous_preset) = previous;
+    let brush = std::mem::replace(&mut *app.session.tools.brush, previous_brush);
+    let preset = std::mem::replace(&mut app.session.tools.current_preset, previous_preset);
+    crate::tool_memory::select(app, Tool::Brush);
+    sync_tool_brush(app);
+    *app.session.tools.brush = brush;
+    app.session.tools.current_preset = preset;
+    app.session.tools.brush_changed();
 }
 
 /// The brush `tool` had when it was last active.
@@ -74,30 +224,118 @@ fn session_fields(current: &BrushSettings, brush: &BrushSettings) -> BrushSettin
 /// The Brush tool's tip after Reset Tool, as the reference measures it (#11810): size, hardness
 /// and spacing of a 13 px soft round at 25 % spacing.
 const BRUSH_TOOL_TIP: (f32, f32, f32) = (13.0, 0.0, 0.25);
+/// The Mixer Brush's tip after Reset Tool (#11945): a 35 px soft round at 25 % spacing.
+const MIXER_BRUSH_TIP: (f32, f32, f32) = (35.0, 0.0, 0.25);
+/// The Eraser's tip after Reset Tool (#11936): a 13 px hard round at 25 % spacing, with no
+/// smoothing.
+const ERASER_TOOL_TIP: (f32, f32, f32) = (13.0, 1.0, 0.25);
 /// The Background Eraser's tip after Reset Tool (#11911): a 13 px hard round at 25 % spacing.
 const BACKGROUND_ERASER_TIP: (f32, f32, f32) = (13.0, 1.0, 0.25);
 /// The Healing Brush's tip after Reset Tool (#12099): a 19 px hard round at 25 % spacing.
 const HEALING_BRUSH_TIP: (f32, f32, f32) = (19.0, 1.0, 0.25);
-/// The Burn tool's tip after Reset Tool (#12671): a 65 px soft round at 25 % spacing.
-const BURN_TOOL_TIP: (f32, f32, f32) = (65.0, 0.0, 0.25);
+/// The Pencil tool's starting and Reset Tool tip, as the reference measures it (#12200): size,
+/// hardness and spacing of a 1 px hard round at 25 % spacing.
+const PENCIL_TOOL_TIP: (f32, f32, f32) = (1.0, 1.0, 0.25);
+/// The Burn, Dodge and Sponge tools' tip after Reset Tool (#12671, #12684, #13029): a 65 px soft
+/// round at 25 % spacing.
+const TONING_TOOL_TIP: (f32, f32, f32) = (65.0, 0.0, 0.25);
 /// The Clone Stamp's tip after Reset Tool (#12601): a 21 px soft round at 25 % spacing.
 const CLONE_STAMP_TIP: (f32, f32, f32) = (21.0, 0.0, 0.25);
+/// The Art History Brush's tip after Reset Tool (#12631): a 21 px soft round at 25 % spacing.
+const ART_HISTORY_BRUSH_TIP: (f32, f32, f32) = (21.0, 0.0, 0.25);
+/// The Remove tool's size after Reset Tool (#12548): 19 px. Its hardness and spacing are not
+/// measured, so they stay the default brush's.
+const REMOVE_TOOL_SIZE: f32 = 19.0;
+/// The Smudge tool's tip after Reset Tool (#12964): a 13 px soft round at 25 % spacing.
+const SMUDGE_TOOL_TIP: (f32, f32, f32) = (13.0, 0.0, 0.25);
+/// The Color Replacement tool's measured tip after Reset Tool (#11932).
+const COLOR_REPLACEMENT_TIP: (f32, f32, f32) = (13.0, 1.0, 0.25);
+/// The Adjustment Brush's starting tip (#12519): a 100 px soft round (hardness 0 %). Its spacing
+/// was not measured, so it stays the default brush's.
+const ADJUSTMENT_BRUSH_TIP: (f32, f32) = (100.0, 0.0);
+/// Quick Selection's own tip on first use, as its compact picker shows it (#12928): hardness 100 %
+/// and spacing 25 %, at angle 0°.
+const QUICK_SELECTION_TIP: (f32, f32) = (1.0, 0.25);
+/// The Quick Selection tool's size on first use and after Reset Tool (#12929): 30 px. A reset
+/// keeps its hardness, spacing and angle (#12929).
+const QUICK_SELECTION_SIZE: f32 = 30.0;
+
+/// Quick Selection's brush the first time it is picked (#12928, #12929): its own tip at 30 px, with
+/// the session's own fields of `current`.
+pub(crate) fn first_quick_selection_brush(current: &BrushSettings) -> BrushSettings {
+    let (hardness, spacing) = QUICK_SELECTION_TIP;
+    BrushSettings { hardness, spacing, angle: 0.0, ..fresh_brush(Tool::QuickSelection, current) }
+}
 
 /// `tool`'s brush as it starts out (Reset Tool, #2825): the default brush at Photoshop's
 /// smoothing, with the session's own fields of `current`. The Brush tool's tip is
-/// [`BRUSH_TOOL_TIP`], the Background Eraser's [`BACKGROUND_ERASER_TIP`], the Healing Brush's
-/// [`HEALING_BRUSH_TIP`], the Burn tool's [`BURN_TOOL_TIP`], the Clone Stamp's
-/// [`CLONE_STAMP_TIP`] with no smoothing; the other tools keep the default tip.
+/// [`BRUSH_TOOL_TIP`], the Mixer Brush's [`MIXER_BRUSH_TIP`] and measured mixer settings, the
+/// Eraser's [`ERASER_TOOL_TIP`] with no smoothing, the Background Eraser's [`BACKGROUND_ERASER_TIP`], the Healing Brush's
+/// [`HEALING_BRUSH_TIP`], the Burn, Dodge and Sponge tools' [`TONING_TOOL_TIP`], the Clone Stamp's
+/// [`CLONE_STAMP_TIP`] and the Art History Brush's [`ART_HISTORY_BRUSH_TIP`], both with no
+/// smoothing, the Remove tool's size [`REMOVE_TOOL_SIZE`], the Smudge tool's [`SMUDGE_TOOL_TIP`],
+/// the Color Replacement tool's [`COLOR_REPLACEMENT_TIP`] and the Pencil's [`PENCIL_TOOL_TIP`].
+/// Quick Selection gets [`QUICK_SELECTION_SIZE`] but keeps its hardness, spacing and angle
+/// (#12929); the other tools keep the default tip.
 pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings {
     let mut brush = BrushSettings { smoothing: first_smoothing(), ..BrushSettings::default() };
     match tool {
-        Tool::Brush => (brush.size, brush.hardness, brush.spacing) = BRUSH_TOOL_TIP,
+        Tool::Brush => {
+            (brush.size, brush.hardness, brush.spacing) = BRUSH_TOOL_TIP;
+            brush_pressure_defaults(&mut brush);
+        }
+        Tool::MixerBrush => {
+            (brush.size, brush.hardness, brush.spacing) = MIXER_BRUSH_TIP;
+            brush.mixer.wet = 0.8;
+            brush.mixer.load = 0.75;
+            brush.mixer.mix = 0.9;
+            brush.mixer.flow = 1.0;
+            brush.mixer.load_after_stroke = true;
+            brush.mixer.clean_after_stroke = true;
+            brush.mixer.sample_all_layers = false;
+            brush.transfer.enabled = true;
+            brush.transfer.flow.control = photocraft_engine::paint::brush::Control::PenPressure;
+        }
+        Tool::Eraser => {
+            (brush.size, brush.hardness, brush.spacing) = ERASER_TOOL_TIP;
+            brush.smoothing.amount = 0.0;
+            // The preset scales size with pressure independently of the options-bar override (#17664).
+            crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
+        }
         Tool::BackgroundEraser => (brush.size, brush.hardness, brush.spacing) = BACKGROUND_ERASER_TIP,
         Tool::Healing => (brush.size, brush.hardness, brush.spacing) = HEALING_BRUSH_TIP,
-        Tool::Burn => (brush.size, brush.hardness, brush.spacing) = BURN_TOOL_TIP,
+        Tool::Pencil => {
+            (brush.size, brush.hardness, brush.spacing) = PENCIL_TOOL_TIP;
+            // Its preset follows pen pressure even with both options-bar overrides off (#17764).
+            crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
+        }
+        Tool::Burn | Tool::Dodge | Tool::Sponge => (brush.size, brush.hardness, brush.spacing) = TONING_TOOL_TIP,
+        Tool::Smudge => (brush.size, brush.hardness, brush.spacing) = SMUDGE_TOOL_TIP,
+        // Its own starting tip, separate from the Brush tool's (#20339).
+        Tool::SelectionBrush => {
+            use photocraft_engine::selection_brush_cmds as sb;
+            (brush.size, brush.hardness) = (sb::DEFAULT_SIZE, sb::DEFAULT_HARDNESS / 100.0);
+        }
+        Tool::ColorReplacement => {
+            (brush.size, brush.hardness, brush.spacing) = COLOR_REPLACEMENT_TIP;
+            // Its popup's "Size:" starts at Pen Pressure, so strokes thin with lighter pressure (#11931, #17785).
+            crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
+        }
         Tool::CloneStamp => {
             (brush.size, brush.hardness, brush.spacing) = CLONE_STAMP_TIP;
             brush.smoothing.amount = 0.0;
+        }
+        Tool::ArtHistoryBrush => {
+            (brush.size, brush.hardness, brush.spacing) = ART_HISTORY_BRUSH_TIP;
+            brush.smoothing.amount = 0.0;
+        }
+        Tool::Remove => brush.size = REMOVE_TOOL_SIZE,
+        Tool::AdjustmentBrush => (brush.size, brush.hardness) = ADJUSTMENT_BRUSH_TIP,
+        Tool::QuickSelection => {
+            brush.size = QUICK_SELECTION_SIZE;
+            brush.hardness = current.hardness;
+            brush.spacing = current.spacing;
+            brush.angle = current.angle;
         }
         _ => {}
     }
@@ -110,7 +348,7 @@ fn first_smoothing() -> photocraft_engine::paint::brush::Smoothing {
 }
 
 /// Does a stroke with `tool` starting now paint in Photoshop's Clear mode, erasing with its own
-/// brush (#3439)? Clear chosen in its Mode dropdown, or `~` held (`hold_keys::erase_held`).
+/// brush (#3439)? Clear chosen in its Mode dropdown, or `~` held (`hold_keys::erase_key`).
 pub fn clears(app: &PhotocraftApp, tool: Tool) -> bool {
     let chosen = match tool {
         Tool::Brush => app.ui.tool_options.brush_clear,
@@ -120,24 +358,16 @@ pub fn clears(app: &PhotocraftApp, tool: Tool) -> bool {
     crate::hold_keys::erases_while_held(tool) && (chosen || app.held_erase)
 }
 
-/// Which tool events this frame's canvas response produces.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Buttons {
-    pub started: bool,
-    pub dragged: bool,
-    pub stopped: bool,
-    pub clicked: bool,
-}
-
 /// Tools with the options-bar brush chip, which opens the Brush Preset picker.
 pub fn has_brush_picker(tool: Tool) -> bool {
-    tool.is_brushlike() || tool == Tool::QuickSelection
+    tool.is_brushlike() || matches!(tool, Tool::QuickSelection | Tool::SelectionBrush)
 }
 
 /// Tools whose canvas right-click opens the Brush Preset picker: the painting tools. The Quick
-/// Selection tool has the picker too, but its right-click opens the selection menu (#7268).
+/// Selection tool has the picker too, but its right-click opens the selection menu (#7268); the
+/// Selection Brush's right-click opens nothing (#20339).
 pub fn right_click_picker(tool: Tool) -> bool {
-    has_brush_picker(tool) && !crate::canvas_tool_menu::applies(tool)
+    has_brush_picker(tool) && !crate::canvas_tool_menu::applies(tool) && tool != Tool::SelectionBrush
 }
 
 /// Does a right-button drag with `tool` erase (rather than open the picker)?
@@ -145,410 +375,159 @@ pub fn right_erases(app: &PhotocraftApp, tool: Tool) -> bool {
     matches!(tool, Tool::Brush | Tool::Eraser) && app.session.prefs().tools.right_click_with_painting_tools == RightClickPaint::Erase
 }
 
-/// A right-click on the canvas, as the system reads one: the right button pressed on the canvas
-/// and released over it, the pointer having moved no more than a few pixels while it was down
-/// (`right_click_reach`). egui reports `secondary_clicked` only within its click distance of the
-/// press, and a high-DPI mouse can move that far just from the button going down; egui then sees
-/// a drag (#10183). A right press that a gesture used (an Alt+right brush resize, a right-erase
-/// stroke, a pan, another button pressed with it, a move of the view under it), or that Escape
-/// cancelled, is no click.
-pub fn right_clicked(response: &Response) -> bool {
-    right_click_at(response).is_some()
+/// What a secondary press does for the paint tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SecondaryUse {
+    /// A right stroke that erases with the current brush (the Erase preference).
+    Erase,
+    /// The Alt+right brush resize drag.
+    Resize,
+    /// Shift+Alt+right: Photoshop's HUD Color Picker, which stays up until the button is released.
+    Hud,
+    /// The press is not the paint tool's: it reaches the canvas menu as a context press.
+    None,
 }
 
-/// Where a `right_clicked` click points, in the canvas's coordinates: every canvas menu hit-tests
-/// its target there (a guide, the layers under it, the pasteboard, a pending crop) and opens there.
-///
-/// A click egui reports itself (`secondary_clicked`, within its click distance and click time)
-/// counts as it always has, at the pointer. Otherwise the canvas's own record of the press
-/// (`track_right_press`) decides, and the release is a right-click when all of these hold:
-/// - the press went down on the canvas itself: inside it, under no popup or window, and on no
-///   widget drawn over it (a scrollbar);
-/// - the pointer never went farther from the press than `right_click_reach` (three times egui's
-///   click distance, 18 points by default) while the button was down, at any point between the
-///   press and the release, also within one frame's moves: past it the press is a drag;
-/// - no other mouse button was down when it went down, and none was pressed while it was held;
-/// - no gesture used it: an Alt+right brush resize, a right-erase stroke, a pan (Space's too);
-/// - the view did not move under it while it was held (a scroll, a zoom, a turn), so it still
-///   points at what was pressed (`track_right_press_view`);
-/// - Escape was not pressed while it was held;
-/// - it came up on the canvas.
-///
-/// Such a click points where the button went down, at what was right-clicked, not where those few
-/// pixels of movement took the pointer by the release. The record also covers a slow frame where
-/// the move and the release arrive together, which egui reports as neither a click nor a drag,
-/// and a still press held past egui's click time, which egui no longer calls a click: that counts
-/// on release, as a system context menu does.
-pub fn right_click_at(response: &Response) -> Option<Pos2> {
-    if response.secondary_clicked() {
-        return response.interact_pointer_pos();
+/// What a secondary press of `tool` with `mods` held (the press's, latched modifiers included)
+/// does for the paint tool. The order is the rule's: a brush mode menu press and a layer list press
+/// (Cmd, or the Move tool) are menus, so neither erases nor resizes; a resize beats the erase; the
+/// HUD is the Shift+Alt press of a tool whose right click is the picker, unless the right button
+/// erases.
+pub(crate) fn secondary_takes(app: &PhotocraftApp, tool: Tool, mods: Mods) -> SecondaryUse {
+    // The press has no document point here: a plain bucket press over the pasteboard is no paint
+    // press either way (`context_popup` tells the two menus apart).
+    if crate::brush_mode_menu::opens_on(app, tool, mods, None) {
+        return SecondaryUse::None;
     }
-    let ctx = &response.ctx;
-    let down = ctx.data(|d| d.get_temp::<Option<Pos2>>(right_pressed_id(response))).flatten()?;
-    let up = ctx.input(|i| i.pointer.button_released(PointerButton::Secondary).then(|| i.pointer.latest_pos()).flatten())?;
-    on_canvas(response, up).then(|| to_layer(response, down))
-}
-
-/// Is a right press down on this canvas that may still be a right-click (`right_click_at`)?
-pub fn right_click_pending(response: &Response) -> bool {
-    response.ctx.data(|d| d.get_temp::<Option<Pos2>>(right_pressed_id(response))).flatten().is_some()
-}
-
-/// The right press now down was used by a gesture, so its release is no right-click.
-pub fn right_press_used(response: &Response) {
-    response.ctx.data_mut(|d| d.insert_temp::<Option<Pos2>>(right_pressed_id(response), None));
-}
-
-/// How far, in points, the pointer may stray from a right press while the button is down for its
-/// release to still be a right-click: three times egui's click distance (6 points by default, so
-/// 18). That is the "few pixels" a high-DPI mouse moves as its button goes down, or a slow frame's
-/// move, at any display scale (points follow it), and well short of a deliberate drag, which is
-/// no click: a long right drag opens nothing, as before #10183, and the selected Hand's pans.
-fn right_click_reach(ctx: &egui::Context) -> f32 {
-    3.0 * ctx.options(|o| o.input_options.max_click_dist)
-}
-
-/// A screen point in the coordinates of `response`'s layer (its `rect`'s).
-fn to_layer(response: &Response, p: Pos2) -> Pos2 {
-    response.ctx.layer_transform_from_global(response.layer_id).map_or(p, |t| t * p)
-}
-
-/// Is screen point `p` on the canvas itself, so that a press there is the canvas's: inside it,
-/// under no popup or window, and on no widget drawn over it (a scrollbar). egui only hit-tests
-/// where the pointer is at the end of the frame, which a slow frame can have moved away from the
-/// press; this asks the same of last frame's widgets at `p`.
-fn on_canvas(response: &Response, p: Pos2) -> bool {
-    let ctx = &response.ctx;
-    let q = to_layer(response, p);
-    if !response.rect.contains(q) || ctx.layer_id_at(p).is_some_and(|l| l != response.layer_id) {
-        return false;
+    let layer_menu = crate::layer_pick_ui::is_gesture(tool, mods);
+    // Block mode still takes Alt+right as Resize so the paint tool claims the press; the resize
+    // itself is a no-op there (`brush_resize`, #17696).
+    if crate::brush_resize::PaintResize::takes(app, craft::behavior::PointerButton::Secondary, mods) {
+        return SecondaryUse::Resize;
     }
-    // A layer's widgets are listed back to front: the last one there that senses the press is on top.
-    let top = ctx.viewport(|v| {
-        v.prev_pass
-            .widgets
-            .get_layer(response.layer_id)
-            .filter(|w| w.enabled && (w.sense.senses_click() || w.sense.senses_drag()) && w.interact_rect.contains(q))
-            .last()
-            .map(|w| w.id)
-    });
-    top.is_none_or(|id| id == response.id)
-}
-
-/// Temp-data key, one per canvas: where the right press now down (or released this frame) went
-/// down, in screen points, when that was on this canvas and nothing has used it since; `None` once
-/// it is no right-click.
-fn right_pressed_id(response: &Response) -> egui::Id {
-    response.id.with("canvas-right-pressed")
-}
-
-/// Keeps `right_pressed_id` for this frame: set on a right press (on the canvas or not), dropped
-/// once the button is up again. A right-click is the right button on its own: a press made while
-/// another button is down is none, and another button pressed while it is held uses it. Escape
-/// pressed while it is held cancels it, and so does a move farther than `right_click_reach` from
-/// the press: every pointer position this frame's events had while the button was down counts,
-/// not just where the pointer ends up, so a drag out and back is no click either. The canvas runs
-/// this every frame, panning or not, before the open brush mode menu skips the buttons, so a
-/// press made while the menu is open is not mistaken for an older one.
-pub fn track_right_press(response: &Response) {
-    let id = right_pressed_id(response);
-    let reach = right_click_reach(&response.ctx);
-    let tracked = response.ctx.data(|d| d.get_temp::<Option<Pos2>>(id)).flatten();
-    let (pressed, released, held, origin, others, escape, far) = response.ctx.input(|i| {
-        let right_press = |e: &egui::Event| matches!(e, egui::Event::PointerButton { button: PointerButton::Secondary, pressed: true, .. });
-        // Where the button went down. With the release in the same frame, the pointer is
-        // already where it came up and egui has dropped the press origin: the event has it.
-        let last_press = i.events.iter().rposition(right_press);
-        let pressed_at = last_press.and_then(|k| i.events.get(k)).and_then(|e| match e {
-            egui::Event::PointerButton { pos, .. } => Some(*pos),
-            _ => None,
-        });
-        let pressed = i.pointer.button_pressed(PointerButton::Secondary);
-        let origin = pressed_at.or_else(|| i.pointer.press_origin());
-        // The pointer while the button was down this frame: after its press, up to its release.
-        let start = if pressed { last_press.map_or(0, |k| k.saturating_add(1)) } else { 0 };
-        let from = if pressed { origin } else { tracked };
-        let mut far = false;
-        for e in i.events.iter().skip(start) {
-            let (p, up) = match e {
-                egui::Event::PointerMoved(p) => (*p, false),
-                egui::Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, .. } => (*pos, true),
-                _ => continue,
-            };
-            far |= from.is_some_and(|o| o.distance(p) > reach);
-            if up {
-                break;
-            }
-        }
-        let others = [PointerButton::Primary, PointerButton::Middle, PointerButton::Extra1, PointerButton::Extra2]
-            .into_iter()
-            .any(|b| i.pointer.button_down(b) || i.pointer.button_pressed(b));
-        // The frame's own events: a shortcut, a closing popup or the HUD may already have
-        // consumed this Escape from `events`, and it still cancels the press.
-        let escape = i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
-        let b = PointerButton::Secondary;
-        (pressed, i.pointer.button_released(b), i.pointer.secondary_down(), origin, others, escape, far)
-    });
-    if pressed {
-        let at = origin.filter(|&p| !others && !escape && !far && on_canvas(response, p));
-        response.ctx.data_mut(|d| {
-            d.insert_temp(id, at);
-            d.remove_temp::<ViewKey>(right_view_id(response));
-        });
-    } else if !released && !held {
-        response.ctx.data_mut(|d| d.remove_temp::<Option<Pos2>>(id));
-    } else if others || escape || far {
-        right_press_used(response);
+    // Cmd beats Erase: the layer list is `layer_pick_ui::is_gesture`'s.
+    let erase = right_erases(app, tool) && !layer_menu;
+    if erase {
+        return SecondaryUse::Erase;
     }
+    if right_click_picker(tool) && !layer_menu && mods.shift && mods.alt {
+        return SecondaryUse::Hud;
+    }
+    SecondaryUse::None
 }
 
-/// A canvas's camera and place on screen, as bits: the zoom, the document point at the centre, the
-/// rotation, the flip and the canvas rect.
-type ViewKey = [u32; 9];
-
-/// Temp-data key, one per canvas: the `ViewKey` the tracked right press went down in.
-fn right_view_id(response: &Response) -> egui::Id {
-    right_pressed_id(response).with("view")
+/// The popup a context press opens.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ContextPopup {
+    /// A canvas menu of this kind.
+    Menu(MenuKind),
+    /// The Brush Preset picker.
+    BrushPicker,
 }
 
-/// Ties the tracked right press to the view it went down in. A scroll, a zoom or a turn of the
-/// view while the button is held moves the image under the press, so its release is no
-/// right-click: it would point at whatever is under the press's screen point now, not at what was
-/// pressed. `view` and `flip` are this frame's camera; the canvas calls this once the frame's
-/// navigation has moved it, before its menus read the click.
-pub fn track_right_press_view(response: &Response, view: &crate::state::View, flip: bool) {
-    let r = response.rect;
-    let now: ViewKey =
-        [view.zoom, view.center[0], view.center[1], view.rotation, f32::from(u8::from(flip)), r.min.x, r.min.y, r.max.x, r.max.y].map(f32::to_bits);
-    let key = right_view_id(response);
-    let tracked = response.ctx.data(|d| d.get_temp::<Option<Pos2>>(right_pressed_id(response))).flatten().is_some();
-    let then = response.ctx.data_mut(|d| {
-        if !tracked {
-            d.remove_temp::<ViewKey>(key);
+/// The popup a context press (a press its tool refused, or a press with no tool use) of `tool` with
+/// `mods` held at document point `doc` opens, in the order the canvas menus have: the brush mode
+/// menu; the layer list of Cmd or the Move tool (the pasteboard colour menu off the image without
+/// Cmd); nothing over a Magnetic Lasso border being drawn; a pending crop's menu, also outside the
+/// image; the pasteboard menu; the view menu of the Zoom and Hand tools; the Brush Preset picker of
+/// the painting tools; and the tool's own menu, the type edit menu or the type layer menu. Guide
+/// menus come from the guides' own output and transform menus from the transform box.
+pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc: [f64; 2], source: ContextSource) -> Option<ContextPopup> {
+    use crate::canvas_tool_menu as menu;
+    // Puppet Warp's pin menu, opened earlier in the pass, takes the right-click (#16734).
+    if crate::puppet_ui::menu_open(app) {
+        return None;
+    }
+    if crate::brush_mode_menu::opens_on(app, tool, mods, Some(doc)) {
+        // A Shift+right-click over a live Gradient fill leaves its canvas controls in place (#17507).
+        if tool == Tool::Gradient
+            && !app.ui.tool_options.gradient_classic
+            && app.session.active().is_some_and(|st| {
+                st.doc.mode == photocraft_doc::ColorMode::Rgb
+                    && st.doc.depth == photocraft_doc::SampleType::U8
+                    && (0.0..f64::from(st.doc.size.width)).contains(&doc[0])
+                    && (0.0..f64::from(st.doc.size.height)).contains(&doc[1])
+            })
+            && super::paint_target(app).as_str() == Some("pixels")
+            && crate::gradient_ui::fill_layer_active(app)
+        {
             return None;
         }
-        let then = d.get_temp::<ViewKey>(key);
-        if then.is_none() {
-            d.insert_temp(key, now);
+        return Some(ContextPopup::Menu(MenuKind::BrushMode { plain: !crate::brush_mode_menu::is_gesture(tool, mods) }));
+    }
+    if crate::layer_pick_ui::is_gesture(tool, mods) {
+        let layers = crate::layer_pick_ui::layers_at(app, doc[0], doc[1]);
+        if !layers.is_empty() {
+            return Some(ContextPopup::Menu(MenuKind::Layers { layers, depth: Vec::new(), isolate: false }));
         }
-        then
-    });
-    if then.is_some_and(|v| v != now) {
-        right_press_used(response);
+        return (!mods.cmd && menu::pasteboard_at(app, tool, doc)).then_some(ContextPopup::Menu(MenuKind::Pasteboard));
     }
-}
-
-/// Route the canvas response's buttons: the left one drives the tool; the right one resizes the
-/// brush with Alt held (#297), erases (Erase preference) or opens the Brush Preset picker. Arms
-/// `secondary_erase` or `brush_resize_armed` for this frame's `Down`.
-pub fn canvas_buttons(app: &mut PhotocraftApp, response: &Response, tool: Tool) -> Buttons {
-    if crate::brush_mode_menu::blocks_canvas(app, &response.ctx) {
-        app.secondary_erase = false;
-        return Buttons::default();
+    if menu::magnetic_drawing(app) {
+        return None;
     }
-    let physical_right = app.services.right_button_down.as_ref().is_some_and(|f| f());
-    let (mods, mut right_down) = response.ctx.input(|i| (i.modifiers, i.pointer.secondary_down()));
-    right_down |= physical_right;
-    let right_started = response.drag_started_by(PointerButton::Secondary) || (physical_right && response.drag_started());
-    let right_dragged = response.dragged_by(PointerButton::Secondary) || (physical_right && response.dragged());
-    let resizing = app.brush_resize.is_some_and(|r| r.secondary);
-    let right_stopped = response.drag_stopped_by(PointerButton::Secondary) || (resizing && response.drag_stopped());
-
-    if physical_right && crate::brush_resize::is_right_gesture(crate::workspace_ui::sticky_mods(app, mods)) {
-        app.alt_sampling = false;
+    if tool == Tool::Crop && crate::crop_ui::pending(app) {
+        let presets = crate::crop_presets::user_presets(app).into_iter().map(|preset| preset.name).collect();
+        return Some(ContextPopup::Menu(MenuKind::Crop { presets }));
     }
-
-    // Alt+right-drag resizes the brush (brush_resize.rs); its events reach `tool_event` like a
-    // left drag's, and nothing paints. A resize whose release was missed ends here.
-    crate::brush_resize::release_stale(app, right_down || response.drag_stopped_by(PointerButton::Secondary) || response.drag_stopped());
-    let resize_start = crate::brush_resize::applies(tool)
-        && app.drag.is_none()
-        && crate::brush_resize::is_right_gesture(crate::workspace_ui::sticky_mods(app, mods))
-        && (right_started || (physical_right && response.dragged() && app.brush_resize.is_none()));
-    let resizing = app.brush_resize.is_some_and(|r| r.secondary);
-    app.brush_resize_armed = resize_start || (physical_right && resizing);
-    // ⌘/Ctrl+right-click lists the layers under the pointer instead (layer_pick_ui.rs, #307).
-    let layer_menu = crate::layer_pick_ui::is_gesture(tool, mods);
-    // Decided by the modifiers held when the button went down, not by those of the release frame that reports the click.
-    let mode_menu =
-        crate::brush_mode_menu::opens_on(app, tool, crate::workspace_ui::sticky_mods(app, crate::brush_mode_menu::gesture_mods(&response.ctx, mods)));
-    if mode_menu && !resizing && app.drag.is_none() {
-        app.secondary_erase = false;
-        if let Some(p) = right_click_at(response) {
-            crate::brush_mode_menu::open(app, &response.ctx, [p.x, p.y]);
-        }
-        return Buttons {
-            started: response.drag_started_by(PointerButton::Primary),
-            dragged: response.dragged_by(PointerButton::Primary),
-            stopped: response.drag_stopped_by(PointerButton::Primary),
-            clicked: response.clicked(),
-        };
+    if menu::pasteboard_at(app, tool, doc) {
+        return Some(ContextPopup::Menu(MenuKind::Pasteboard));
     }
-    let erase = right_erases(app, tool) && !resize_start && !resizing && !layer_menu;
-    // Shift+Alt+right-press opens Photoshop's HUD Color Picker (#6098) instead of the picker.
-    // Tools whose right-click is the canvas tool menu (Quick Selection, #7268) keep that menu.
-    let sticky = crate::workspace_ui::sticky_mods(app, mods);
-    let hud_gesture = right_click_picker(tool) && !layer_menu && !erase && sticky.shift && sticky.alt;
-    let right_press = response.ctx.input(|i| i.pointer.button_pressed(PointerButton::Secondary)) && response.contains_pointer();
-    if hud_gesture
-        && right_press
-        && let Some(p) = response.ctx.input(|i| i.pointer.hover_pos())
+    // #19567: Alt alone over the image does not open the marquee or lasso selection menu.
+    if source == ContextSource::Pointer
+        && mods == Mods::ALT
+        && matches!(
+            tool,
+            Tool::RectMarquee
+                | Tool::EllipseMarquee
+                | Tool::SingleRowMarquee
+                | Tool::SingleColumnMarquee
+                | Tool::Lasso
+                | Tool::PolygonLasso
+                | Tool::MagneticLasso
+        )
+        && super::tool_feedback::has_selection(app)
     {
-        crate::color_hud::open(app, [p.x, p.y], true);
+        return None;
     }
-    let right_stroke = erase && app.drag.is_some();
-    let right_start = erase && right_started;
-    if right_start || resize_start || resizing {
-        right_press_used(response);
+    if menu::is_view_tool(tool) {
+        return Some(ContextPopup::Menu(MenuKind::View));
     }
-    let right_at = right_click_at(response);
-    let right_click = right_at.is_some();
-    if !erase
-        && !layer_menu
-        && !crate::color_hud::is_open(&app.ui)
-        && right_click_picker(tool)
-        && let Some(p) = right_at
-    {
-        crate::brush_picker::open(&mut app.ui, &response.ctx, [p.x, p.y]);
+    // A waiting Remove stroke takes no right-click: nothing opens over its tint (#12551).
+    if right_click_picker(tool) && !crate::retouch_ui::remove_pending_live(app) {
+        return Some(ContextPopup::BrushPicker);
     }
-    let erase_click = erase && right_click;
-    app.secondary_erase = right_start || erase_click;
-    let right_drag = right_stroke || resizing;
-    Buttons {
-        started: response.drag_started_by(PointerButton::Primary) || right_start || resize_start,
-        dragged: response.dragged_by(PointerButton::Primary) || (right_drag && right_dragged),
-        stopped: response.drag_stopped_by(PointerButton::Primary) || (right_drag && right_stopped),
-        clicked: response.clicked() || erase_click,
+    if menu::editing_text(app, tool) {
+        return Some(ContextPopup::Menu(MenuKind::TypeEdit { spelling: None }));
     }
-}
-
-/// `ui.pointer` with `"button": "secondary"`: true when its events should reach the tool (an
-/// Alt+right-drag brush resize, `brush_resize_armed` for its `Down`; or an erasing right stroke,
-/// `secondary_erase` armed for its `Down`). Otherwise a right-click with a painting tool opens
-/// the Brush Preset picker at screen point `at`, and nothing paints.
-pub fn pointer_secondary(app: &mut PhotocraftApp, ctx: &egui::Context, down: bool, mods: egui::Modifiers, at: [f32; 2]) -> bool {
-    let tool = app.ui.tool;
-    // Shift+Alt+right is Photoshop's HUD Color Picker (#6098): the down opens it, the up closes
-    // it. As on the canvas, the right-erase preference wins over the HUD, and a tool whose
-    // right-click is the canvas tool menu keeps that menu (handled by the caller).
-    let hud_gesture = right_click_picker(tool) && mods.shift && mods.alt && !right_erases(app, tool);
-    // A control-channel request carries one modifier set, so the Up need not repeat the Down's:
-    // the caller may release Shift and Alt first. Any Up therefore closes a non-held HUD that is
-    // still open; `release` leaves a real-mouse (held) one to its button release.
-    let hud_up = !down && app.ui.color_hud.is_some_and(|h| !h.hold);
-    if hud_gesture || hud_up {
-        if down {
-            crate::color_hud::open(app, at, false);
-        } else {
-            crate::color_hud::release(&mut app.ui);
-        }
-        return false;
+    if menu::type_layer_at(app, tool, doc).is_some() {
+        return Some(ContextPopup::Menu(MenuKind::TypeLayer { shape: menu::TypeShape::Other }));
     }
-    if crate::brush_resize::applies(tool) && (crate::brush_resize::is_right_gesture(mods) || app.brush_resize.is_some_and(|r| r.secondary)) {
-        app.brush_resize_armed = down && app.drag.is_none();
-        return true;
-    }
-    if crate::brush_mode_menu::opens_on(app, tool, mods) && app.drag.is_none() && app.brush_resize.is_none() {
-        app.secondary_erase = false;
-        if down {
-            crate::brush_mode_menu::open(app, ctx, at);
-        }
-        return false;
-    }
-    if right_erases(app, tool) {
-        app.secondary_erase = down;
-        return true;
-    }
-    if down && right_click_picker(tool) {
-        crate::brush_picker::open(&mut app.ui, ctx, at);
-    }
-    false
-}
-
-/// The Brush Preset picker a right-click or the options-bar brush chip opened, at the pointer. It
-/// edits the session brush like the Brushes panel; a press outside, Escape, Enter or a
-/// double-click on a preset closes it.
-pub fn show_picker(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let opened_id = crate::brush_picker::opened_id();
-    let Some([x, y]) = app.ui.brush_picker else {
-        ctx.data_mut(|d| d.remove_temp::<crate::brush_picker::Opened>(opened_id));
-        return;
-    };
-    if !has_brush_picker(app.ui.tool) {
-        app.ui.brush_picker = None;
-        ctx.data_mut(|d| d.remove_temp::<crate::brush_picker::Opened>(opened_id));
-        return;
-    }
-    let mut opened = ctx.data_mut(|d| d.get_temp_mut_or_insert_with(opened_id, || crate::brush_picker::Opened::new(&app.session.tools.brush)).clone());
-    // Escape and Enter close it once this frame's edits are in (a typed size applies), unless they
-    // end a rename in its rename bar. Escape then reverts what was typed (#11816).
-    let typing_done = app.ui.brush_picker_list.renaming.is_none();
-    let escape = typing_done && ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    let key_close = escape || (typing_done && ctx.input(|i| i.key_pressed(egui::Key::Enter)));
-    let screen = ctx.content_rect();
-    // The picker's content size: the one its grip was dragged to, or the one it last closed with
-    // (kept in egui's own memory, which outlives the app's), or the default. The frame's chrome
-    // sits around it, and together they keep the whole picker on screen.
-    let id = crate::brush_picker::picker_id();
-    let size_id = id.with("content-size");
-    let content = app.ui.brush_picker_size.or_else(|| ctx.data_mut(|d| d.get_persisted::<[f32; 2]>(size_id))).map_or_else(
-        || egui::vec2(crate::brush_picker::DEFAULT_SIZE[0], crate::brush_picker::DEFAULT_SIZE[1]),
-        |s| crate::brush_picker::clamp_size(s, screen.size()),
-    );
-    // Remember it for the picker's next open, and — egui's memory being saved — the next run.
-    ctx.data_mut(|d| d.insert_persisted(size_id, [content.x, content.y]));
-    let style = ctx.global_style();
-    let size = content + style.spacing.menu_margin.sum() + egui::Vec2::splat(2.0 * style.visuals.window_stroke().width);
-    let pos = egui::pos2(x.min(screen.right() - size.x).max(screen.left()), y.min(screen.bottom() - size.y).max(screen.top()));
-    let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
-        let before = app.session.tools.brush.clone();
-        let mut b = before.clone();
-        let list = &mut app.ui.brush_picker_list;
-        let frame = egui::Frame::popup(ui.style()).show(ui, |ui| {
-            // The Background Eraser has its own compact popup, without presets (#11910).
-            if app.ui.tool == Tool::BackgroundEraser {
-                crate::bg_eraser_popup::body(ui, &mut b, &mut app.ui.tool_options.bg_tolerance_control);
-                Vec::new()
-            } else {
-                crate::brush_picker::body(ui, &mut b, &app.session.tools.presets, app.session.tools.current_preset.as_deref(), list, content)
-            }
-        });
-        let picks = frame.inner;
-        // The corner grip resizes the picker, and the size is remembered across opens.
-        if let Some(new) = crate::brush_picker::resize_grip(ui, frame.response.rect, content) {
-            app.ui.brush_picker_size = Some([new.x, new.y]);
-        }
-        crate::brush_panel::commit_gesture(app, ui.ctx(), &before, &b);
-        if b != before {
-            opened.typed(&b);
-        }
-        let closes = picks.iter().any(crate::brush_picker::Pick::closes);
-        let picked =
-            picks.iter().any(|p| matches!(p, crate::brush_picker::Pick::List(crate::brushes_tab::Action::Select(_) | crate::brushes_tab::Action::Choose(_))));
-        crate::brush_picker::apply(app, ui.ctx(), picks);
-        // A preset picked stays picked, Escape or not.
-        if picked {
-            opened = crate::brush_picker::Opened::new(&app.session.tools.brush);
-        }
-        closes
-    });
-    ctx.data_mut(|d| d.insert_temp(opened_id, opened.clone()));
-    if escape {
-        let now = app.session.tools.brush.clone();
-        let back = opened.revert(&now);
-        crate::brush_panel::commit_gesture(app, ctx, &now, &back);
-    }
-    // Not a press on a menu the picker opened (the gear, a preset's context menu), nor on the
-    // options-bar chip, whose click toggles the picker. A menu floats over the picker in the
-    // foreground order, so the press is told apart by the layer it lands on, not by any popup
-    // just being open: a press elsewhere closes the picker in the same click that closes the menu.
-    let press = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
-    let on_menu = press.is_some_and(|p| ctx.layer_id_at(p).is_some_and(|l| l.order == egui::Order::Foreground));
-    let outside = crate::canvas_popup::outside_pressed(ctx, id, area.response.rect) && press.is_some_and(|p| !crate::brush_picker::on_chip(ctx, p)) && !on_menu;
-    if outside || key_close || area.inner {
-        crate::brush_picker::close(&mut app.ui);
-    }
+    menu::applies(tool).then_some(ContextPopup::Menu(MenuKind::Tool))
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "selection_alt_right_click_tests.rs"]
+mod selection_alt_right_click_tests;
+
+#[cfg(test)]
+#[path = "define_brush_preset_tool_switch_tests.rs"]
+mod define_brush_preset_tool_switch_tests;
+
+#[cfg(test)]
+#[path = "../pencil_reset_defaults_tests.rs"]
+mod pencil_reset_defaults_tests;
+
+#[cfg(test)]
+#[path = "remove_right_click_tests.rs"]
+mod remove_right_click_tests;
+
+#[cfg(test)]
+#[path = "../tools/brush_default_pressure_tests.rs"]
+mod brush_default_pressure_tests;
+
+#[cfg(test)]
+#[path = "../tools/eraser_default_pressure_size_tests.rs"]
+mod eraser_default_pressure_size_tests;
