@@ -772,7 +772,7 @@ fn a_content_kind_change_is_structural() {
 /// identities; the existing child moves in, so the replica never holds two layers with one id.
 #[test]
 fn a_group_created_around_an_existing_child_does_not_duplicate_it() {
-    let mut doc = document();
+    let doc = document();
     let a = layer(&doc, 0);
     let b = layer(&doc, 1);
     let mut issuer = LayerIdIssuer::for_replica(1);
@@ -883,7 +883,7 @@ fn a_batch_of_adjacent_moves_applies_after_a_sibling_leaves() {
 /// order delta is computed against the stack the create produced, not the one before it.
 #[test]
 fn a_reorder_that_accompanies_a_create_is_preserved() {
-    let mut doc = document();
+    let doc = document();
     let a = layer(&doc, 0);
     let mut issuer = LayerIdIssuer::for_replica(1);
     let before = doc.clone();
@@ -904,7 +904,7 @@ fn a_reorder_that_accompanies_a_create_is_preserved() {
 /// the swapped order delta must still name the ids the receiver holds after that removal.
 #[test]
 fn undo_restores_a_reorder_that_accompanied_a_create() {
-    let mut doc = document();
+    let doc = document();
     let a = layer(&doc, 0);
     let mut issuer = LayerIdIssuer::for_replica(1);
     let before = doc.clone();
