@@ -90,6 +90,14 @@ pub(super) fn pen_clicks(app: &mut PhotocraftApp, at: &[(f64, f64)]) {
     }
 }
 
+/// The open canvas menu's row named `label`: a menu item, not a control of the same name elsewhere on the canvas (the
+/// image task bar's Free Transform button).
+pub(crate) fn menu_row<'h>(h: &'h Harness<'static, Box<PhotocraftApp>>, label: &'h str) -> Option<egui_kittest::Node<'h>> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+    h.query_all_by_label(label).find(|n| matches!(n.accesskit_node().role(), Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio))
+}
+
 pub(crate) fn harness(mut app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     app.sync_views();
     let mut h = Harness::builder().with_size(vec2(1000.0, 700.0)).with_context(app.ctx().clone()).build_ui_state(

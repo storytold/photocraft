@@ -114,7 +114,7 @@ the opted-in test; an unset variable leaves the ordinary behavior tests availabl
 After review, remove only the two generated PNGs and their owned temporary directory. The same
 Rust test and variable work on Windows with the native shell's environment-variable syntax.
 
-**GPU tests without a GPU.** Linux CI uses the shared `craft-common-actions` gate with Mesa's Vulkan driver installed. The gate builds the tests once into a nextest archive (`cargo xtask ci archive`) and runs them in shards from it (`cargo xtask ci tests`). One shard runs the configured `gpu` group alone, through `python3 scripts/ci-gpu-lavapipe.py`, with `WGPU_BACKEND=vulkan` and the lavapipe ICD explicitly selected; the other shards split the remaining tests. The script requires Vulkan parity evidence in that shard's output and rejects authored skips, except the documented software-adapter timing exceptions. xtask reads the group's filter from `.config/nextest.toml`, so no second filter needs maintaining. To run locally on Linux, install `mesa-vulkan-drivers libvulkan1`, build an archive and run `python3 scripts/ci-gpu-lavapipe.py <extracted>/target/debug/xtask ci tests --from <extracted> --gpu` as `scripts/ci-test-shard.sh` does. Windows uses WARP; this check does not certify Windows skip coverage.
+**GPU tests without a GPU.** Linux CI uses the shared `craft-common-actions` gate with Mesa's Vulkan driver installed. The gate builds the tests once into a nextest archive (`cargo xtask ci archive`) and runs them in shards from it (`cargo xtask ci tests`). One shard runs the configured `gpu` group alone, with `WGPU_BACKEND=vulkan` and the lavapipe ICD explicitly selected by `scripts/ci-test-shard.sh`, and pipes its output through `python3 scripts/ci-gpu-lavapipe.py`; the other shards split the remaining tests. The script reads that output from standard input, requires Vulkan parity evidence in it and rejects authored skips, except the documented software-adapter timing exceptions. xtask reads the group's filter from `.config/nextest.toml`, so no second filter needs maintaining. To run locally on Linux, install `mesa-vulkan-drivers libvulkan1`, build an archive and run `scripts/ci-test-shard.sh --gpu-shard` with `NEXTEST_ARCHIVE_FILE`, `GATE_SHARD=1` and `GATE_SHARDS=2` set, as the gate does. Windows uses WARP; this check does not certify Windows skip coverage.
 
 ## Fonts (craft-fonts)
 
@@ -171,6 +171,12 @@ If the device is lost while running (#243), every GPU entry point checks the dev
 
 The window itself draws with the same device (or, with the CPU canvas, one it watches), and nothing can draw it once wgpu reports that device lost, for example after a driver reset while the PC slept (#3438). A frame with shapes then panicked inside egui-wgpu ("Failed to create staging buffer", #1215). A frame without any froze the window, and the close button opened an unsaved-changes prompt nobody could see. `gpu_status::check_window` polls the device each frame. Once wgpu reports it lost, frames draw nothing, every unsaved document is written to crash recovery (`Services::flush_autosaves` waits for the writes), and the app closes; the next launch reopens them. `ui.gpu.simulateLoss {destroy: true}` destroys the real device to test this path.
 
+Automatic startup on Windows first scans DXGI vendor IDs. A complete scan without Intel skips
+the D3D12 capability probe. Finding Intel, or any factory, enumeration or adapter-description
+error, retains the original wgpu probe and its capability filtering before deciding whether to
+exclude Vulkan. This keeps legacy Intel and mixed-GPU behavior while avoiding device creation
+just to identify vendors on other systems.
+
 ## Logs
 
 Native pixel residency, RAM limits and scratch failure recovery are described in
@@ -199,7 +205,6 @@ A file dragged in from the desktop logs two lines at `info` (`file_open.rs`; fil
 | `PHOTOCRAFT_AUTOMATION_WRITE_ROOT` | Desktop app only: automation write root (`--automation-write-root`). Headless CLI modes require the flag |
 | `PHOTOCRAFT_IN_WINDOW_MENUS=1` (or `--in-window-menus`) | macOS: keep the menus inside the window instead of the menu bar. `0`, `false`, `no`, `off` or empty is off |
 | `PHOTOCRAFT_CPU_CANVAS=1` | Force the CPU canvas path instead of the wgpu shader canvas |
-| `PHOTOCRAFT_NATIVE_WAYLAND=1` | Linux: stay on native Wayland when a pen is attached (by default the window then opens through Xwayland, because Wayland gives the app no pen input; #639). A pen is an input device with `BTN_TOOL_PEN` and the `ABS_X`/`ABS_Y` axes; virtual keyboards that claim every key are not pens (#1072) |
 | `PHOTOCRAFT_GPU_ADAPTER=nvidia` | Linux: use the graphics adapter whose name contains this (case-insensitive); overrides `performance.gpuAdapter` for one launch |
 | `WGPU_BACKEND=dx12` | Pick the wgpu backend(s) (`vulkan`, `dx12`, `metal`, `gl`); overrides `performance.gpuBackend` and the startup fallback. Tests read it too: on Windows with an Intel GPU, run them with `WGPU_BACKEND=dx12`, since loading the Intel Vulkan driver crashes the test process with `STATUS_ACCESS_VIOLATION` (#4) |
 | `WGPU_DX12_COMPILER=fxc` | DX12 shader compiler (`fxc`, `dxc`, `auto`); `dxc` and `auto` look `dxcompiler.dll` up through the DLL search path |
@@ -276,8 +281,11 @@ cargo run -p photocraft-cli -- run in.png --cmd layer.new.layer --params '{"name
 cargo run -p photocraft-cli -- run --new '{"width":800,"height":600}' --cmd document.inspect
 cargo run -p photocraft-cli -- batch --actions actions.json --in photos/ --out done/ --format jpg
 cargo run -p photocraft-cli -- commands --filter blur                    # the command registry
+cargo run -p photocraft-cli -- commands file.automate.photomerge           # parameters for one command ID
 cargo run -p photocraft-cli --example man-and-completions -- out/       # man pages + bash/zsh/fish/elvish/PowerShell completions
 ```
+
+`commands <ID> --json` returns one registry entry as an object. `commands --json` returns an array, with an optional `--filter` for discovery.
 
 The Linux AppImage includes the same CLI. Select it with a leading `--cli`:
 
@@ -323,9 +331,8 @@ At startup the desktop lists recovery metadata, then decodes one document at a t
 
 `photocraft-cli mcp` serves MCP on stdio using `crates/automation`, which is built on `rmcp`:
 
-- **Headless:** `photocraft-cli mcp --headless --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`. Use `--headless` in scripts, tests and agent sessions: without it `mcp` works in the open window while the ArtCraft Launcher's agents switch is on, and may start PhotoCraft (When PhotoCraft Is Closed defaults to starting it). It drives an in-process engine session with ordered read directories and one write directory.
+- **Headless:** `photocraft-cli mcp --headless --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`. This is the setup for agents (client configuration: [MCP conventions](mcp.md#set-up)); use `--headless` in scripts, tests and agent sessions so the session never reaches a window. It drives an in-process engine session with ordered read directories and one write directory.
 - **Live app:** start `photocraft --control 7878 --control-token-file <private-path> --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`, then run `photocraft-cli mcp --bridge 127.0.0.1:7878 --control-token-file <private-path>`. The desktop process owns the roots; root flags on the bridging CLI are a usage error. See `docs/control-protocol.md#mcp-bridge`.
-- **Live app, no flags:** with the `AI-MCP` flag, turn on ArtCraft Launcher › Settings › AI agents and add the MCP client there; plain `photocraft-cli mcp` then works in the open window. The app publishes its port and token file in `agent-connection.json` in the settings folder; `mcp` reads it on every call. Without a launcher, a scratch `CRAFT_MCP_DIR` with an `apps.json` naming `photocraft` (the format in storytold/craft-ai-integrations, crate `craft-ai-agents`) turns the switch on for a test. See [MCP conventions](mcp.md#connecting-the-desktop-app-no-terminal). Test it against a scratch settings folder with `PHOTOCRAFT_CONFIG_DIR`, which both the app and the CLI honour.
 
 For headless MCP clients, pass absolute paths to deliberately chosen trusted workspace directories in the launch arguments. Desktop `PHOTOCRAFT_AUTOMATION_READ_ROOT` and `PHOTOCRAFT_AUTOMATION_WRITE_ROOT` environment variables do **not** grant headless CLI access. Omitting a root flag deliberately denies that direction of access.
 
@@ -862,14 +869,17 @@ clipped.
 Native desktop platforms use an adaptive memory policy evaluated against currently available
 physical RAM (excluding swap) and, where measurable, system commit headroom:
 - **Hard budget (H)** for known memory, with A the available RAM and C the commit headroom:
-  $\min(\lfloor 3A/4 \rfloor, A - 256 \text{ MiB}, C - r(C), \text{aggregate address-space cap})$, where the
-  commit reserve $r(C) = \min(\max(C/4, 256 \text{ MiB}), 512 \text{ MiB})$. An approved import therefore
-  always leaves at least `LOW_MEMORY_RESERVE` (256 MiB) free.
+  where C is known (Windows), $\min(C - r(C), \text{aggregate address-space cap})$, where the
+  commit reserve $r(C) = \min(\max(C/4, 256 \text{ MiB}), 512 \text{ MiB})$; otherwise
+  $\min(\lfloor 3A/4 \rfloor, A - 256 \text{ MiB}, \text{aggregate address-space cap})$. C counts the page
+  file, which backs what free RAM cannot hold, and Windows refuses an allocation only past it, so
+  there little free RAM asks for approval instead of refusing. An approved import therefore
+  always leaves at least `LOW_MEMORY_RESERVE` (256 MiB) of the measurement that set H.
 - **Soft budget (S)**: $\min(A/2, 8 \text{ GiB}, \max(A - 1 \text{ GiB}, A/4), \max(C - 512 \text{ MiB}, C/4), H)$
   (the commit term only where C is known).
 - The low-memory band: with more than 4/3 GiB free, automatic opening is unchanged (it leaves
   1 GiB free). Below that, up to a quarter of the free RAM opens automatically and the rest goes
-  to approval, up to $\min(3A/4, A - 256 \text{ MiB})$. The commit reserve shrinks from a flat
+  to approval, up to $\min(3A/4, A - 256 \text{ MiB})$ (or the commit room where C is known). The commit reserve shrinks from a flat
   512 MiB to a quarter of the headroom with a 256 MiB floor. At or below 256 MiB of either
   measurement there is no room and every file is refused. For example 1 GiB free gives S = 256 MiB
   and H = 768 MiB; 512 MiB free gives S = 128 MiB and H = 256 MiB.
@@ -932,10 +942,14 @@ physical RAM (excluding swap) and, where measurable, system commit headroom:
   `total_inactive_file` on v1). A v1 `memsw` limit also caps RAM; per ancestor its swap allowance
   is `memsw limit - memory limit - swap already used`, and those allowances are combined
   separately from RAM headroom. A memory cgroup whose mount, path, membership, limit or usage
-  cannot be read, or whose membership file is malformed or empty, fails closed (available memory
-  is treated as zero, `Some(0)`) rather than falling back to unrestricted host RAM. That reading
-  gives H = 0 from the formula, so it stays refused (only a credited tile share can pass), and
-  the refusal says PhotoCraft measured no free memory or could not read the system's memory limit.
+  cannot be read, or whose membership file is malformed or empty, leaves the host's
+  `MemAvailable` and `SwapFree` (flagged `constraint_unreadable`): an upper bound, as on the
+  platforms that have no cgroup figure at all. Reading it as zero refused every file, even a
+  small JPEG, on machines with plenty of free RAM. PSD/PSB and layered-TIFF admission then treats
+  available RAM as unknown, with the host's free RAM as the headroom: up to 2 GiB opens without
+  asking, more needs approval (with the uncertain-capacity warning above 8 GiB), and nothing past
+  the host's free RAM less its reserve is admitted. Flat imports (`check_fits`) are bounded by the
+  host's free RAM and swap.
 - Applications can lower the admission threshold with `ImportOptions::psd_max_pixel_bytes`; explicit caller limits may lower admission, never bypass the hard boundary.
 - Concurrent PSD decodes are serialized using a process-wide, cancellation-aware admission gate, with nested decodes sharing the enclosing allowance.
 - A pending high-memory approval is bound to one source and one estimate. The engine keeps at
@@ -986,8 +1000,8 @@ Headless RPC and MCP report approval-required memory errors with byte counts (`r
 `softLimit`, `hardLimit`, and `availableRam` when known); here `availableRam` means available
 physical RAM. A hard-budget refusal reports
 `required` and `hardLimit`, plus `available` and `availableRam` when measured free memory set the
-limit (the typed `free_memory` field). Both fields then contain the smaller of available RAM and
-commit headroom (or the one measurement available), so `availableRam` can represent commit
+limit (the typed `free_memory` field). Both fields then contain the commit headroom where it is
+known, else the available RAM, so `availableRam` can represent commit
 headroom rather than physical RAM. There is never a soft limit, because no approval can raise
 that ceiling. A limit set by the caller, the platform cap, or an unknown capacity carries no
 free-memory figure. This holds for `doc.open` and `doc.place` and for the MCP `doc_open` and
@@ -995,8 +1009,7 @@ free-memory figure. This holds for `doc.open` and `doc.place` and for the MCP `d
 command. GUI automation imports currently cross a service boundary that returns string errors.
 
 When measured free memory set the limit, the refusal message gives the free amount and ends with
-"Close other apps and try again"; a reading of zero says PhotoCraft measured no free memory or
-could not read the system's memory limit. The approval prompt warns that PhotoCraft may run out of
+"Close other apps and try again"; a reading of zero says PhotoCraft measured no free memory. The approval prompt warns that PhotoCraft may run out of
 memory when opening the file would leave less than 1 GiB of the measured free RAM
 (`LOW_MEMORY_WARNING_MARGIN`).
 

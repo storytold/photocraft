@@ -375,6 +375,8 @@ fn use_swatch(s: &mut Session, p: &Value) -> Result<Value> {
     // shows them and a CMYK document is painted with them, not with the sRGB round trip (#7474).
     let role = if target == "background" { 1 } else { 0 };
     s.tools.clear_role_cmyk(role);
+    // A swatch is a new colour: the HSB the old one was picked as no longer applies, even to the same RGB (#19690).
+    s.tools.model_roles[role] = None;
     if let SwatchColor::Cmyk(inks) = color
         && inks.iter().all(|v| v.is_finite())
     {
@@ -653,7 +655,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Swatch",
             menu: &[],
             shortcut: None,
-            params: leak(format!(r##"{{{target}; "swatch" may be a list of names}} → {{deleted:[names]}}"##)),
+            params: r##"{"swatch":name|[names]? or "index":n? (across all groups),"group":name? (narrows the name lookup)} → {deleted:[names]}"##,
             enabled: has_swatches,
             run: delete,
             journal: true,
@@ -723,9 +725,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Use Swatch",
             menu: &[],
             shortcut: None,
-            params: leak(format!(
-                r##"{{{target},"target":"foreground|background"="foreground"}} → {{swatch,target,hex}}. CMYK, Lab and gray swatches are converted to the RGB working space with colour management."##
-            )),
+            params: r##"{"swatch":name? or "index":n? (across all groups),"group":name? (narrows the name lookup),"target":"foreground|background"="foreground"} → {swatch,target,hex}. CMYK, Lab and gray swatches are converted to the RGB working space with colour management."##,
             enabled: has_swatches,
             run: use_swatch,
             journal: true,
