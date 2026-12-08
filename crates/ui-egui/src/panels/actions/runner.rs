@@ -538,6 +538,8 @@ impl ActionRunner for ShellRunner<'_> {
         let result = match id {
             "actions.play" => play_owned(app, &p, None, &[], budget),
             "actions.conditional" => conditional(app, &p, budget),
+            // Closing qualifies the displayed bucket mode at this step, after earlier action edits.
+            "file.close" | "file.closeAll" | "file.closeOthers" => app.run(id, p.clone()),
             _ if actions_cmds::saves_smart_contents(&app.session, id) => app.session.execute(actions_cmds::SAVE_CONTENTS, json!({})).map_err(|e| e.to_string()),
             _ if actions_cmds::shell_save_command(id) => {
                 // Write synchronously, so the next step doesn't meet a document locked by a
