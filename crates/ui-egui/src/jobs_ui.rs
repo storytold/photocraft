@@ -566,6 +566,11 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// making Undo and Redo appear unavailable.
 pub fn keep_polling(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
     if !app.session.has_jobs() {
+        // A clip converting for the OS clipboard, started after `tick` (an inline Cut), would
+        // otherwise wait for the next input to be handed over.
+        if app.os_clip_export.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         return false;
     }
     // Animate progress and poll for results at display rate; the UI thread only draws.

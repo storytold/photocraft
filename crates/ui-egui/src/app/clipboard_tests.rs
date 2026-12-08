@@ -697,6 +697,27 @@ fn app_mirroring_to(os: &OsClip) -> Box<PhotocraftApp> {
 }
 
 #[test]
+fn a_copy_run_as_a_job_reaches_the_os_clipboard_when_it_lands() {
+    let os: OsClip = Arc::default();
+    let mut app = app_mirroring_to(&os);
+    app.session.execute("file.new", serde_json::json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    app.run("select.rect", serde_json::json!({"x": 0, "y": 0, "width": 8, "height": 4})).unwrap();
+    app.background_jobs = true;
+    let started = app.run("edit.copy", serde_json::json!({})).unwrap();
+    assert_eq!(started.get("pending"), Some(&serde_json::Value::Bool(true)), "the copy runs as a job: {started}");
+    assert!(os.lock().unwrap().is_none(), "nothing is mirrored before the copy lands");
+    let ctx = egui::Context::default();
+    let start = std::time::Instant::now();
+    while os.lock().unwrap().is_none() && start.elapsed() < std::time::Duration::from_secs(10) {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (w, h, px) = os.lock().unwrap().clone().expect("the landed copy reached the OS clipboard");
+    assert_eq!((w, h, px.len()), (8, 4, 8 * 4 * 4));
+}
+
+#[test]
 fn a_background_export_reaches_the_os_clipboard_and_one_runs_at_a_time() {
     let os: OsClip = Arc::default();
     let mut app = app_mirroring_to(&os);
