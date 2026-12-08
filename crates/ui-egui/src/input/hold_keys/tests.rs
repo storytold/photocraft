@@ -21,6 +21,8 @@ fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
         app.ui.tool = tool;
+        // No update check: a release found on the network opens a prompt over the canvas, which takes a click.
+        app.session.edit_prefs(|p| p.general.automatically_check_updates = false);
         app
     });
     h.run_steps(8);
