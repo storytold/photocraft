@@ -38,7 +38,11 @@ fn space_drag_pans_after_a_click_in_the_layers_panel() {
         move_to(&mut h, 200.0, 150.0);
         let before = center(&h);
         let p = screen(&h, 200.0, 150.0);
-        key(&mut h, Key::Space, true, Modifiers::NONE);
+        // egui-winit sends the typed space with the press.
+        h.input_mut()
+            .events
+            .extend([Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, Event::Text(" ".into())]);
+        h.run_steps(2);
         button(&mut h, p, true, Modifiers::NONE);
         move_to(&mut h, 250.0, 180.0);
         let q = screen(&h, 250.0, 180.0);
@@ -63,10 +67,9 @@ fn space_hand_view_menu_stays_open_while_space_repeats() {
     assert!(h.state().ui.canvas_tool_menu.as_ref().is_some_and(|m| m.kind == MenuKind::View), "Space's Hand opens the view menu");
     for _ in 0..6 {
         // egui-winit sends the typed space with each repeat.
-        h.input_mut().events.extend([
-            Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE },
-            Event::Text(" ".into()),
-        ]);
+        h.input_mut()
+            .events
+            .extend([Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE }, Event::Text(" ".into())]);
         h.run_steps(2);
     }
     assert!(h.state().ui.canvas_tool_menu.is_some(), "the held Space's repeats leave the menu open");
