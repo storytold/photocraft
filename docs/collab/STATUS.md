@@ -2,6 +2,32 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.13 — 2026-12-08 — гейты через форк-CI: origin/main + головы, шесть реальных падений закрыты
+
+- Маршрут: `agents` нет, у токена `copoka` нет scope `workflow`. Actions в
+  форке включены; workflow-файлы зарегистрированы пустым коммитом в
+  `fork/main` (без этого 0 workflows и 404 у dispatch). Гейт-ветка
+  `gate/rfc0020-adapter` = `origin/main` `bb1eebce` + merge голов PR;
+  `.github` зафиксирован в состоянии `fork/main`, PR и их CI не менялись.
+- Прогоны 47977794452…48013111375 вскрыли то, чего не мог поймать ни один
+  проход без сборки: `Cargo.lock` нового крейта 0.23.1 против workspace
+  0.24.3; `MockClient::join` в io-тесте без `Session`; 26 диффов rustfmt;
+  `ruzstd`-декодер с окном 64 КиБ против 128 КиБ энкодера в `frame`;
+  `pixel()` live-тестов по абсолютным координатам при `TILE_SIZE=256`;
+  scorecard 28→29 корней; clippy (`CommitSink` без `Send`, self-named
+  `Edit::edit`, auto-deref/op_ref, unused `mut`).
+- Фиксы в голове #16985 `14434ebee2`, гейт-ветка `952d6ab7fe`. Прогон
+  48013111375 (attempt 2): Linux build/lint/test 1–4/4, web/wasm,
+  git-sources — success; Windows 5/6 шардов success, shard 6 (`ui-egui`
+  agent-link, файлы PR не трогает) — флейк, перезапуск success; весь
+  прогон success.
+- #16985 MERGEABLE (head `14434ebee2`), #16984 MERGEABLE (STATUS §5.13),
+  unresolved 0/0, `merge-tree` rc0 к `origin/main`.
+- Scorecard 29/29 остаётся на гейт-ветке: в PR он конфликтует с уехавшей
+  таблицей `origin/main`; merge-результат требует `cargo xtask scorecard`.
+  Пункт очереди: ребейз PR на `origin/main` заблокирован платформой (нет
+  scope `workflow`; `merge-upstream` и второй форк недоступны).
+
 ## 5.12 — 2026-12-08 — инкремент 5.12: кадр тайловых дельт (zstd + лимит)
 
 - #16985 `9783873ce2` (от `34482b4458`): `crates/collab-adapter/src/frame.rs` —
@@ -304,13 +330,11 @@
 
 ## Next session
 
-0. Как только `agents` снова доступен: `cargo test -p
-   photocraft-collab-adapter -p photocraft-io` (io — тест `.pcraft`), `cargo
-   test -p photocraft-engine-core`, `cargo clippy -p
-   photocraft-collab-adapter -p photocraft-engine-core --all-targets -- -D
-   warnings`, `cargo fmt --check` на весь workspace (как CI), `cargo xtask
-   layers` на голове `34482b4458` (гейты 5.11 не запускались).
-1. Инкремент 5.12 (кадр `Patch`) сделан на `9783873ce2`. Дальше по
+0. Гейты 5.11–5.12 закрыты через форк-CI (прогон 48013111375 success на
+   `952d6ab7fe`). При мерже #16985 перегенерировать `docs/scorecard.md`
+   (`cargo xtask scorecard`, 28→29 корней) — единственное, что не влезает в
+   PR на старой базе без конфликта.
+1. Инкремент 5.13 (кадр `Patch`) сделан на `14434ebee2`. Дальше по
    `adapters.md`: снапшот `.pcraft` вокруг `CommitSink`, транспорт WebSocket и
    presence, панель участников.
 2. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
