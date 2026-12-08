@@ -168,11 +168,11 @@ fn the_source_dropdown_has_no_fill_label() {
     assert!(h.query_all_by_role(Role::ComboBox).any(|n| n.accesskit_node().label().as_deref() == Some("Source")), "the Source dropdown is shown");
 }
 
-/// The Magic Wand and the Magic Eraser share Tolerance and keep today's behaviour: a value past
-/// 0..255 is clamped without an alert.
+/// The Magic Wand shares Tolerance and keeps today's behaviour: a value past 0..255 is clamped without
+/// an alert. (The Magic Eraser's field alerts since #12019: `magic_eraser_options_fields_tests`.)
 #[test]
-fn magic_wand_and_magic_eraser_tolerance_are_unchanged() {
-    for tool in [Tool::MagicWand, Tool::MagicEraser] {
+fn magic_wand_tolerance_is_unchanged() {
+    for tool in [Tool::MagicWand] {
         for (typed, want) in [("300", 255.0), ("-5", 0.0), ("128", 128.0)] {
             let mut h = bar(tool);
             type_into(&mut h, "Tolerance", typed);

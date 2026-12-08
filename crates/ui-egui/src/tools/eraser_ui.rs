@@ -179,14 +179,30 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
 }
 
 fn magic_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
-    // The field clamps without an alert, as the reference's Magic Eraser Tolerance does.
-    let _ = option_cells::number(tl!("Tolerance:"), bind_tracked!(app.ui.tool_options => tolerance), 0.0..=255.0).show(ui);
+    // Whole numbers; a value past the range keeps the closest one and says so (#12019).
+    let mut alerts = Vec::new();
+    let tolerance = option_cells::number(tl!("Tolerance:"), bind_tracked!(app.ui.tool_options => tolerance), 0.0..=255.0)
+        .whole()
+        .tooltip(tl!("Erase range of similar colors"))
+        .show(ui);
+    alerts.extend(tolerance.out_of_range);
     let (anti_alias, contiguous, sample_all) = bind_tracked!(app.ui.tool_options => anti_alias, contiguous, sample_all.magic_eraser);
-    check(ui, tl!("Anti-alias"), anti_alias, None);
-    check(ui, tl!("Contiguous"), contiguous, None);
-    check(ui, tl!("Sample All Layers"), sample_all, None);
+    check(ui, tl!("Anti-alias"), anti_alias, Some(tl!("Smoothes edge transition")));
+    check(ui, tl!("Contiguous"), contiguous, Some(tl!("Erase only contiguous pixels")));
+    check(ui, tl!("Sample All Layers"), sample_all, Some(tl!("Use merged data to determine areas to erase")));
     Divider::vertical().show(ui);
-    let _ = option_cells::number(tl!("Opacity:"), bind_tracked!(app.ui.tool_options => magic_eraser_opacity), 1.0..=100.0).unit("%").show(ui);
+    let opacity = option_cells::number(tl!("Opacity:"), bind_tracked!(app.ui.tool_options => magic_eraser_opacity), 1.0..=100.0)
+        .whole()
+        .unit("%")
+        .tooltip(tl!("Set opacity for fill"))
+        .show(ui);
+    for alert in &alerts {
+        option_cells::range_alert(app, ui, alert);
+    }
+    // The framework would write "1 %" with a space; the reference writes "1%", as for the Paint Bucket's Opacity.
+    if opacity.out_of_range.is_some() {
+        let _ = crate::dialogs::alerts::alert(app, tl!(crate::panels::options_bar::fill::PAINT_BUCKET_OPACITY_ALERT));
+    }
 }
 
 fn background_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
