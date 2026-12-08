@@ -212,6 +212,11 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if id == "ui.symmetryTransform" {
         return Some(crate::symmetry_ui::begin(app).map(|_| Value::Null));
     }
+    // The toolbar chips' picker, reachable from a key (#8762).
+    if let Some(target) = id.strip_prefix("color.picker.").filter(|t| matches!(*t, "foreground" | "background")) {
+        crate::color_picker_ui::open(app, target);
+        return Some(Ok(Value::Null));
+    }
     if let Some(r) = crate::tool_reset::invoke(app, id, params) {
         return Some(r);
     }
