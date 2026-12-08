@@ -80,9 +80,12 @@ fn style_preset_captures_and_applies_complete_layer_blending_options() {
 
     s.execute("layer.new.layer", json!({})).unwrap();
     let target = active(&s);
-    std::sync::Arc::make_mut(&mut s.active_mut().unwrap().doc).layer_mut(target).unwrap().effects.items.push(
-        crate::layer_style::effect_from_params("stroke", &json!({"size": 4})).unwrap(),
-    );
+    std::sync::Arc::make_mut(&mut s.active_mut().unwrap().doc)
+        .layer_mut(target)
+        .unwrap()
+        .effects
+        .items
+        .push(crate::layer_style::effect_from_params("stroke", &json!({"size": 4})).unwrap());
     s.execute("style.presets.apply", json!({"preset": "Blend Capture", "layer": target.0})).unwrap();
     let applied = s.active().unwrap().doc.layer(target).unwrap();
     assert_eq!(applied.effects.items.len(), 1, "a preset without the effects category leaves target effects intact");

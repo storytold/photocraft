@@ -53,21 +53,11 @@ pub fn open_at(app: &mut PhotocraftApp, brush: Option<&BrushSettings>, destinati
     open_at_panel(app, "brushes", brush, destination)
 }
 
-pub fn open_at_named(
-    app: &mut PhotocraftApp,
-    brush: Option<&BrushSettings>,
-    destination: Option<(String, Vec<String>, usize)>,
-    name: Option<&str>,
-) -> u64 {
+pub fn open_at_named(app: &mut PhotocraftApp, brush: Option<&BrushSettings>, destination: Option<(String, Vec<String>, usize)>, name: Option<&str>) -> u64 {
     open_at_panel_named(app, "brushes", brush, destination, name)
 }
 
-pub fn open_at_panel(
-    app: &mut PhotocraftApp,
-    panel: &str,
-    brush: Option<&BrushSettings>,
-    destination: Option<(String, Vec<String>, usize)>,
-) -> u64 {
+pub fn open_at_panel(app: &mut PhotocraftApp, panel: &str, brush: Option<&BrushSettings>, destination: Option<(String, Vec<String>, usize)>) -> u64 {
     open_at_panel_named(app, panel, brush, destination, None)
 }
 
@@ -84,7 +74,9 @@ pub fn open_at_panel_named(
     fields.insert("__label".into(), json!("New Brush Preset…"));
     fields.insert("__insertPanel".into(), json!(panel));
     fields.insert("name".into(), json!(suggested_name(&tools.presets, tools.current_preset.as_deref())));
-    if let Some(name) = name { fields.insert("name".into(), json!(name)); }
+    if let Some(name) = name {
+        fields.insert("name".into(), json!(name));
+    }
     fields.insert("captureSize".into(), json!(true));
     fields.insert("toolSettings".into(), json!(false));
     fields.insert("color".into(), json!(false));
@@ -227,11 +219,7 @@ pub fn confirm(app: &mut PhotocraftApp, f: &Map<String, Value>) -> Result<Value,
     if let Some(preset) = app.session.tools.presets.iter().find(|preset| preset.name == created_name) {
         let key = crate::pickers::adapters::brush_engine_adapter::preview_identity(preset);
         let panel = f.get("__insertPanel").and_then(Value::as_str).unwrap_or("brushes");
-        let projection = crate::pickers::adapters::brush_engine_adapter::project_brush_browser(
-            &app.session.tools.presets,
-            &mut app.ui.presets_ui,
-            panel,
-        );
+        let projection = crate::pickers::adapters::brush_engine_adapter::project_brush_browser(&app.session.tools.presets, &mut app.ui.presets_ui, panel);
         let group = crate::pickers::adapters::brush_engine_adapter::container_key_for_preset(&projection, preset);
         app.ui.presets_ui.clear_browser_selection(panel);
         app.ui.presets_ui.set_selected_item(panel, &group, &[], &key);
@@ -261,9 +249,7 @@ mod tests {
         let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         confirm(&mut app, &fields("Created brush", "", &[], 0)).unwrap();
         let preset = app.session.tools.presets.iter().find(|preset| preset.name == "Created brush").unwrap();
-        let projection = crate::pickers::adapters::brush_engine_adapter::project_brush_browser(
-            &app.session.tools.presets, &mut app.ui.presets_ui, "brushes",
-        );
+        let projection = crate::pickers::adapters::brush_engine_adapter::project_brush_browser(&app.session.tools.presets, &mut app.ui.presets_ui, "brushes");
         let group = crate::pickers::adapters::brush_engine_adapter::container_key_for_preset(&projection, preset);
         assert!(app.ui.presets_ui.is_selected_item("brushes", &group, &[], "Created brush"));
         assert!(app.ui.presets_ui.browser_selection.get("brushes").is_none_or(|selection| selection.is_empty()));
@@ -288,11 +274,14 @@ mod tests {
         let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("brush.presets.save", json!({"name":"Ink"})).unwrap();
         app.run("brush.presets.move", json!({"name":"Ink", "group":"Pens", "folder":["Fine"]})).unwrap();
-        let projection = crate::pickers::adapters::brush_engine_adapter::project_brush_browser(
-            &app.session.tools.presets, &mut app.ui.presets_ui, "brushes",
-        );
-        let key = projection.containers.values().find(|container| container.engine_group == "Pens" && container.folder == vec!["Fine".to_owned()])
-            .unwrap().key.clone();
+        let projection = crate::pickers::adapters::brush_engine_adapter::project_brush_browser(&app.session.tools.presets, &mut app.ui.presets_ui, "brushes");
+        let key = projection
+            .containers
+            .values()
+            .find(|container| container.engine_group == "Pens" && container.folder == vec!["Fine".to_owned()])
+            .unwrap()
+            .key
+            .clone();
         let expanded = format!("brushes/{}", crate::pickers::state::escape_hierarchy_key_part(&key));
         app.ui.presets_ui.expanded_groups.remove(&expanded);
         crate::brush_preset_dialog::open_at(&mut app, None, Some(("Pens".into(), vec!["Fine".into()], 1)));

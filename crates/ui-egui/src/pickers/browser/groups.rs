@@ -84,6 +84,7 @@ pub(crate) fn paint_with_opacity(ui: &egui::Ui, rect: Rect, open: bool, name: &s
     paint_header_contents(ui, rect, open, name, depth, with_opacity(colors.background), with_opacity(colors.foreground), with_opacity(tokens.card_border));
 }
 
+#[allow(clippy::too_many_arguments)] // Header paint inputs are independent visual properties.
 fn paint_header_contents(
     ui: &egui::Ui,
     rect: Rect,

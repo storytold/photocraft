@@ -1309,10 +1309,12 @@ fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) 
 fn brush_picker_collapsed_paths(app: &PhotocraftApp) -> Vec<String> {
     let panel = "brushes";
     let mut preset_ui = app.ui.presets_ui.clone();
-    let mut collapsed: Vec<String> = crate::pickers::adapters::brushes::browser_groups(&app.session.tools.presets, &mut preset_ui, panel)
+    let collapsed: Vec<String> = crate::pickers::adapters::brushes::browser_groups(&app.session.tools.presets, &mut preset_ui, panel)
         .into_iter()
         .filter_map(|group| {
-            if group.root_only { return None; }
+            if group.root_only {
+                return None;
+            }
             let key = format!("{panel}/{}", crate::pickers::state::escape_hierarchy_key_part(&group.name));
             (!app.ui.presets_ui.expanded_groups.contains(&key)).then_some(group.display_label().to_owned())
         })

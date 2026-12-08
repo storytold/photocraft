@@ -32,7 +32,7 @@ pub(crate) const HEAD_MAX_W: f32 = 350.0;
 #[derive(Debug)]
 pub enum Pick {
     /// A preset-list action: pick, reorder, rename or delete a preset, as in the Brushes panel.
-    List(Action),
+    List(Box<Action>),
     /// Open the picker options menu anchored to its header button.
     OpenMenu(egui::Response),
     /// Save the current brush as a new preset, then name it in the rename bar.
@@ -43,7 +43,7 @@ impl Pick {
     /// Does this pick dismiss the picker? A double-click on a preset does (Photoshop), and so does
     /// choosing a preset; actions that open a dialog leave the picker underneath it.
     pub fn closes(&self) -> bool {
-        matches!(self, Pick::List(Action::Choose(_)))
+        matches!(self, Pick::List(action) if matches!(action.as_ref(), Action::Choose(_)))
     }
 }
 
@@ -89,7 +89,7 @@ pub fn close(ui: &mut crate::state::UiState) {
 pub fn apply(app: &mut PhotocraftApp, picks: Vec<Pick>) {
     for pick in picks {
         match pick {
-            Pick::List(a) => brushes_tab::apply(app, vec![a]),
+            Pick::List(a) => brushes_tab::apply(app, vec![*a]),
             Pick::OpenMenu(response) => {
                 crate::pickers::picker_panel_menu::panel_menu_popup(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     crate::menu_keys::with_menu_item_indent(ui, |ui| {
@@ -102,7 +102,12 @@ pub fn apply(app: &mut PhotocraftApp, picks: Vec<Pick>) {
             // Photoshop asks for the new preset's name and what it captures first, in a dialog that
             // previews the brush; keep the picker open underneath it.
             Pick::NewPreset => {
-                let selection = app.ui.presets_ui.browser_selection_snapshot.get("brushes").cloned()
+                let selection = app
+                    .ui
+                    .presets_ui
+                    .browser_selection_snapshot
+                    .get("brushes")
+                    .cloned()
                     .or_else(|| crate::pickers::adapters::brush_engine_adapter::active_brush_selection(&app.ui.presets_ui, "brushes"));
                 brushes_tab::apply(app, vec![Action::NewAtSelection { panel: "brushes".into(), selection }]);
             }
@@ -155,7 +160,7 @@ pub fn body(
     // the shell so its header/search/browser layout stays consistent with other pickers. The
     // action buttons own a real column: sliders never paint or interact underneath them.
     let row_top = ui.cursor().min;
-    let controls_width = (size.x - 44.0).min(HEAD_MAX_W).max(60.0);
+    let controls_width = (size.x - 44.0).clamp(60.0, HEAD_MAX_W);
     let controls_rect = egui::Rect::from_min_size(row_top, vec2(controls_width, size.y));
     let mut controls_ui = ui.new_child(egui::UiBuilder::new().max_rect(controls_rect));
     controls_ui.set_width(controls_width);
@@ -206,12 +211,9 @@ pub fn body(
         presets,
         current,
         preset_ui,
-        crate::pickers::shell::ShellOptions {
-            max_total_height: Some((size.y - controls_h).max(0.0)),
-            ..Default::default()
-        },
+        crate::pickers::shell::ShellOptions { max_total_height: Some((size.y - controls_h).max(0.0)), ..Default::default() },
     );
-    picks.borrow_mut().extend(actions.into_iter().map(Pick::List));
+    picks.borrow_mut().extend(actions.into_iter().map(|action| Pick::List(Box::new(action))));
     picks.into_inner()
 }
 
@@ -342,9 +344,9 @@ mod menu_tests {
         use crate::pickers::adapters::brush_engine_adapter::Action;
 
         assert!(!super::Pick::NewPreset.closes());
-        assert!(!super::Pick::List(Action::NewAtSelection { panel: "brushes".into(), selection: None }).closes());
-        assert!(!super::Pick::List(Action::NewNamed { panel: "brushes".into(), name: "Copy".into(), selection: None }).closes());
-        assert!(super::Pick::List(Action::Choose("Hard Round".into())).closes());
+        assert!(!super::Pick::List(Box::new(Action::NewAtSelection { panel: "brushes".into(), selection: None })).closes());
+        assert!(!super::Pick::List(Box::new(Action::NewNamed { panel: "brushes".into(), name: "Copy".into(), selection: None })).closes());
+        assert!(super::Pick::List(Box::new(Action::Choose("Hard Round".into()))).closes());
 
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.ui.brush_picker = Some([100.0, 100.0]);

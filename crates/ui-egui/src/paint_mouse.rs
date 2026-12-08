@@ -221,7 +221,8 @@ pub fn show_picker(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // just being open: a press elsewhere closes the picker in the same click that closes the menu.
     let press = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
     let on_menu = press.is_some_and(|p| ctx.layer_id_at(p).is_some_and(|l| l.order == egui::Order::Foreground));
-    let outside = !dialog_open && crate::canvas_popup::outside_pressed(ctx, id, area.response.rect)
+    let outside = !dialog_open
+        && crate::canvas_popup::outside_pressed(ctx, id, area.response.rect)
         && press.is_some_and(|p| !crate::pickers::adapters::brush_picker::on_chip(ctx, p))
         && !on_menu;
     if outside || key_close || area.inner {

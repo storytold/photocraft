@@ -17,8 +17,7 @@ const PANEL: &str = "shared-browser-ui-tests";
 type UiTestState = (PresetUi, Vec<BrowserAction>, Vec<(String, String, String, usize)>);
 
 fn group(name: &str, items: Vec<ItemView>) -> GroupView {
-    GroupView {
-            label: String::new(), name: name.into(), root_only: false, items }
+    GroupView { label: String::new(), name: name.into(), root_only: false, items }
 }
 
 fn item(key: &str, name: &str, path: &[&str]) -> ItemView {
@@ -143,13 +142,7 @@ fn all_display_modes_allocate_the_exact_requested_card_height() {
 
     let groups = vec![group("A", vec![item("one", "One card", &[])])];
     for (mode, expected_height) in
-        [
-            (Mode::TextOnly, 20.0),
-            (Mode::SmallThumbnail, 32.0),
-            (Mode::LargeThumbnail, 64.0),
-            (Mode::SmallList, 20.0),
-            (Mode::LargeList, 34.0),
-        ]
+        [(Mode::TextOnly, 20.0), (Mode::SmallThumbnail, 32.0), (Mode::LargeThumbnail, 64.0), (Mode::SmallList, 20.0), (Mode::LargeList, 34.0)]
     {
         let mut state = PresetUi::default();
         state.display_modes.insert(PANEL.to_owned(), mode);
@@ -1074,13 +1067,12 @@ fn actual_open_nonempty_group_header_body_drops_into_the_group() {
         assert_eq!(h.state().0.parent_of(PANEL, "C"), Some("A"));
     }
 
-    for y in [5.0] {
-        let mut h = harness(mixed_tree(), vec2(520.0, 900.0));
-        drag_labels(&mut h, "C", "A", vec2(0.0, y));
-        let children = &h.state().0.hierarchy_order[PANEL]["A"];
-        assert_eq!(children.first(), Some(&HierarchyOrderEntry::Group("C".into())), "header offset y={y}: {children:?}");
-        assert_eq!(h.state().0.parent_of(PANEL, "C"), Some("A"), "lower-half drop into an open non-empty group");
-    }
+    let y = 5.0;
+    let mut h = harness(mixed_tree(), vec2(520.0, 900.0));
+    drag_labels(&mut h, "C", "A", vec2(0.0, y));
+    let children = &h.state().0.hierarchy_order[PANEL]["A"];
+    assert_eq!(children.first(), Some(&HierarchyOrderEntry::Group("C".into())), "header offset y={y}: {children:?}");
+    assert_eq!(h.state().0.parent_of(PANEL, "C"), Some("A"), "lower-half drop into an open non-empty group");
 }
 
 #[test]
@@ -1274,30 +1266,29 @@ fn actual_nested_item_above_group_lower_half_drops_group_as_parent_sibling() {
 
 #[test]
 fn actual_parent_indent_gutter_drops_into_parent_across_nested_child_header() {
-    for offset in [1.0] {
-        let mut h = harness_with_state(nested_group_tree(), vec2(520.0, 900.0), with_b_nested_in_a());
-        let source = h.get_by_label("C").rect().center();
-        let parent_header = h.get_by_label("A").rect();
-        let child_header = h.get_by_label("B").rect();
-        let boundary = child_header.top();
-        let point = pos2(parent_header.left() + 2.0, boundary + offset);
+    let offset = 1.0;
+    let mut h = harness_with_state(nested_group_tree(), vec2(520.0, 900.0), with_b_nested_in_a());
+    let source = h.get_by_label("C").rect().center();
+    let parent_header = h.get_by_label("A").rect();
+    let child_header = h.get_by_label("B").rect();
+    let boundary = child_header.top();
+    let point = pos2(parent_header.left() + 2.0, boundary + offset);
 
-        h.event(Event::PointerMoved(source));
+    h.event(Event::PointerMoved(source));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: source, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for step in 1..=8 {
+        h.event(Event::PointerMoved(source + (point - source) * (step as f32 / 8.0)));
         h.run_steps(1);
-        h.event(Event::PointerButton { pos: source, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-        h.run_steps(1);
-        for step in 1..=8 {
-            h.event(Event::PointerMoved(source + (point - source) * (step as f32 / 8.0)));
-            h.run_steps(1);
-        }
-
-        h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-        h.run_steps(3);
-
-        let children = &h.state().0.hierarchy_order[PANEL]["A"];
-        assert!(children.contains(&HierarchyOrderEntry::Group("C".into())), "parent indent gutter appends into A at offset {offset}: {children:?}");
-        assert_eq!(h.state().0.parent_of(PANEL, "C"), Some("A"));
     }
+
+    h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+
+    let children = &h.state().0.hierarchy_order[PANEL]["A"];
+    assert!(children.contains(&HierarchyOrderEntry::Group("C".into())), "parent indent gutter appends into A at offset {offset}: {children:?}");
+    assert_eq!(h.state().0.parent_of(PANEL, "C"), Some("A"));
 }
 
 #[test]
@@ -1329,31 +1320,30 @@ fn actual_group_header_before_area_inserts_after_the_preceding_root_subtree() {
 
 #[test]
 fn actual_open_group_bottom_is_a_sibling_boundary_after_its_visible_subtree() {
-    for offset in [1.0] {
-        let groups = vec![group("A", vec![item("a1", "A card", &[])]), group("B", vec![item("b1", "B card", &[])])];
-        let mut h = harness_with_state(groups, vec2(520.0, 900.0), with_root_item_between_groups("B", "b1"));
-        let group_card = h.get_by_label("A card").rect();
-        let source_rect = h.get_by_label("B card").rect();
-        let source = source_rect.center();
-        let boundary = (group_card.bottom() + source_rect.top()) * 0.5;
-        let point = pos2(group_card.center().x, boundary + offset);
-        pointer_drag(&mut h, source, point);
+    let offset = 1.0;
+    let groups = vec![group("A", vec![item("a1", "A card", &[])]), group("B", vec![item("b1", "B card", &[])])];
+    let mut h = harness_with_state(groups, vec2(520.0, 900.0), with_root_item_between_groups("B", "b1"));
+    let group_card = h.get_by_label("A card").rect();
+    let source_rect = h.get_by_label("B card").rect();
+    let source = source_rect.center();
+    let boundary = (group_card.bottom() + source_rect.top()) * 0.5;
+    let point = pos2(group_card.center().x, boundary + offset);
+    pointer_drag(&mut h, source, point);
 
-        let group_after = test_drop_geometry(&h)
-            .hits
-            .into_iter()
-            .find(|(object, area, _, _)| object == &format!("GroupHeader({:?})", PickerId::group("A")) && *area == DropArea::After)
-            .expect("open group should own its trailing boundary");
-        assert!(group_after.2.top() > group_card.bottom(), "group boundary hit target must start after the final child's hit target");
-        assert_eq!(group_after.2.height(), 9.0, "open-group bottom hit area should extend three pixels farther down");
-        assert_eq!(group_after.3.center().y, group_card.bottom(), "open-group indicator should sit in the gap immediately after the final child");
-        assert!(group_after.2.top() >= group_after.3.bottom(), "the lower hit area should remain below and connected to the visible indicator");
+    let group_after = test_drop_geometry(&h)
+        .hits
+        .into_iter()
+        .find(|(object, area, _, _)| object == &format!("GroupHeader({:?})", PickerId::group("A")) && *area == DropArea::After)
+        .expect("open group should own its trailing boundary");
+    assert!(group_after.2.top() > group_card.bottom(), "group boundary hit target must start after the final child's hit target");
+    assert_eq!(group_after.2.height(), 9.0, "open-group bottom hit area should extend three pixels farther down");
+    assert_eq!(group_after.3.center().y, group_card.bottom(), "open-group indicator should sit in the gap immediately after the final child");
+    assert!(group_after.2.top() >= group_after.3.bottom(), "the lower hit area should remain below and connected to the visible indicator");
 
-        let root = h.state().0.hierarchy_order[PANEL].get("").cloned().unwrap_or_default();
-        let group_index = root.iter().position(|entry| *entry == HierarchyOrderEntry::Group("A".into())).unwrap();
-        let card_index = root.iter().position(|entry| *entry == HierarchyOrderEntry::RootItem { group: "B".into(), key: "b1".into() }).unwrap();
-        assert_eq!(card_index, group_index + 1, "group After keeps the card as the next root sibling at offset {offset}: {root:?}");
-    }
+    let root = h.state().0.hierarchy_order[PANEL].get("").cloned().unwrap_or_default();
+    let group_index = root.iter().position(|entry| *entry == HierarchyOrderEntry::Group("A".into())).unwrap();
+    let card_index = root.iter().position(|entry| *entry == HierarchyOrderEntry::RootItem { group: "B".into(), key: "b1".into() }).unwrap();
+    assert_eq!(card_index, group_index + 1, "group After keeps the card as the next root sibling at offset {offset}: {root:?}");
 }
 
 #[test]
@@ -1377,28 +1367,26 @@ fn actual_open_empty_group_uses_the_same_bottom_drop_area_as_a_closed_group() {
 
 #[test]
 fn actual_open_nested_group_bottom_inserts_after_its_visible_subtree() {
-    for offset in [3.0] {
-        let groups =
-            vec![group("A", vec![item("a1", "A card", &[])]), group("B", vec![item("b1", "B card", &[])]), group("C", vec![item("c1", "C card", &[])])];
-        let mut initial = PresetUi::default();
-        initial.nest_group(PANEL, &["A".into(), "B".into(), "C".into()], "A", Some("B"));
-        initial.set_hierarchy_order(PANEL, "B", vec![HierarchyOrderEntry::Group("A".into()), HierarchyOrderEntry::Item("b1".into())]);
-        let mut h = harness_with_state(groups, vec2(520.0, 900.0), initial);
-        let group_card = h.get_by_label("A card").rect();
-        let sibling_card = h.get_by_label("B card").rect();
-        let source = h.get_by_label("C card").rect().center();
-        let boundary = (group_card.bottom() + sibling_card.top()) * 0.5;
-        let point = pos2(group_card.center().x, boundary + offset);
-        pointer_drag(&mut h, source, point);
+    let offset = 3.0;
+    let groups = vec![group("A", vec![item("a1", "A card", &[])]), group("B", vec![item("b1", "B card", &[])]), group("C", vec![item("c1", "C card", &[])])];
+    let mut initial = PresetUi::default();
+    initial.nest_group(PANEL, &["A".into(), "B".into(), "C".into()], "A", Some("B"));
+    initial.set_hierarchy_order(PANEL, "B", vec![HierarchyOrderEntry::Group("A".into()), HierarchyOrderEntry::Item("b1".into())]);
+    let mut h = harness_with_state(groups, vec2(520.0, 900.0), initial);
+    let group_card = h.get_by_label("A card").rect();
+    let sibling_card = h.get_by_label("B card").rect();
+    let source = h.get_by_label("C card").rect().center();
+    let boundary = (group_card.bottom() + sibling_card.top()) * 0.5;
+    let point = pos2(group_card.center().x, boundary + offset);
+    pointer_drag(&mut h, source, point);
 
-        let siblings = &h.state().0.hierarchy_order[PANEL]["B"];
-        let group_index = siblings.iter().position(|entry| *entry == HierarchyOrderEntry::Group("A".into())).unwrap();
-        let moved_index = siblings.iter().position(|entry| *entry == HierarchyOrderEntry::Item("c1".into())).unwrap();
-        let next_card_index = siblings.iter().position(|entry| *entry == HierarchyOrderEntry::Item("b1".into())).unwrap();
-        assert_eq!(moved_index, group_index + 1, "group After inserts the dragged card immediately after Group A at offset {offset}: {siblings:?}");
-        assert_eq!(next_card_index, moved_index + 1, "the existing sibling card remains after the moved card: {siblings:?}");
-        assert!(!h.state().0.hierarchy_order[PANEL]["A"].contains(&HierarchyOrderEntry::Item("c1".into())));
-    }
+    let siblings = &h.state().0.hierarchy_order[PANEL]["B"];
+    let group_index = siblings.iter().position(|entry| *entry == HierarchyOrderEntry::Group("A".into())).unwrap();
+    let moved_index = siblings.iter().position(|entry| *entry == HierarchyOrderEntry::Item("c1".into())).unwrap();
+    let next_card_index = siblings.iter().position(|entry| *entry == HierarchyOrderEntry::Item("b1".into())).unwrap();
+    assert_eq!(moved_index, group_index + 1, "group After inserts the dragged card immediately after Group A at offset {offset}: {siblings:?}");
+    assert_eq!(next_card_index, moved_index + 1, "the existing sibling card remains after the moved card: {siblings:?}");
+    assert!(!h.state().0.hierarchy_order[PANEL]["A"].contains(&HierarchyOrderEntry::Item("c1".into())));
 }
 
 #[test]
@@ -3185,7 +3173,11 @@ pub(crate) fn filter_groups(groups: &[GroupView], query: &str) -> Vec<GroupView>
                 .map(|item| ItemView { key: item.key.clone(), name: item.name.clone(), group_path: item.group_path.clone() })
                 .collect();
             (query.is_empty() || group_matches || !items.is_empty()).then(|| GroupView {
-            label: String::new(), name: group.name.clone(), root_only: group.root_only, items })
+                label: String::new(),
+                name: group.name.clone(),
+                root_only: group.root_only,
+                items,
+            })
         })
         .collect()
 }
@@ -3253,8 +3245,7 @@ mod moved_unit_tests {
 
         #[test]
         fn item_context_actions_target_the_selected_cards_and_keep_single_card_fallback() {
-            let clicked_group = GroupView {
-            label: String::new(), name: "A".into(), root_only: false, items: Vec::new() };
+            let clicked_group = GroupView { label: String::new(), name: "A".into(), root_only: false, items: Vec::new() };
             let clicked = ItemView { key: "one".into(), name: "One".into(), group_path: Vec::new() };
             let selected = vec![
                 ("A".to_owned(), clicked.clone()),
@@ -3657,8 +3648,7 @@ mod moved_unit_tests {
         use super::{GroupView, HierarchyOrderEntry, ItemView, filter_groups, group_render_segments, item_occurrence_position, test_projection_keys};
 
         fn group(name: &str, items: Vec<ItemView>) -> GroupView {
-            GroupView {
-            label: String::new(), name: name.into(), root_only: false, items }
+            GroupView { label: String::new(), name: name.into(), root_only: false, items }
         }
 
         fn item(key: &str, name: &str, group_path: &[&str]) -> ItemView {
@@ -3698,7 +3688,11 @@ mod moved_unit_tests {
         #[test]
         fn adjacent_root_cards_share_an_unindented_grid_segment() {
             let groups = vec![GroupView {
-            label: String::new(), name: "Presets".into(), root_only: true, items: vec![item("first", "First", &[]), item("second", "Second", &[])] }];
+                label: String::new(),
+                name: "Presets".into(),
+                root_only: true,
+                items: vec![item("first", "First", &[]), item("second", "Second", &[])],
+            }];
             let orders = std::collections::BTreeMap::from([(
                 "".into(),
                 vec![

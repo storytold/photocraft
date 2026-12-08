@@ -185,6 +185,7 @@ impl PickerBrowserData {
     /// Flatten nested group membership for legacy group-only panels while retaining card entries
     /// in their original parent sequences. Descendants are appended to the root in depth-first
     /// sibling order, matching the visible hierarchy order before flattening.
+    #[cfg(test)]
     pub(crate) fn flatten_group_nesting(&mut self, panel: &str) {
         fn collect_descendants(layout: &PickerBrowserData, panel: &str, parent: &str, seen: &mut BTreeSet<String>, out: &mut Vec<HierarchyOrderEntry>) {
             let mut pending: Vec<String> = layout

@@ -264,10 +264,6 @@ pub(crate) fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 app.ui.presets_ui.set_selected("gradients", key);
                 run(app, "gradient.presets.apply", json!({"preset": key}));
             }
-            BrowserAction::ActivateItem { group, group_path, key } => {
-                app.ui.presets_ui.set_selected_item("gradients", group, group_path, key);
-                run(app, "gradient.presets.apply", json!({"preset": key}));
-            }
             BrowserAction::New => {
                 let mut state = std::mem::take(&mut app.ui.presets_ui);
                 new_gradient(app, &mut state);
@@ -277,7 +273,7 @@ pub(crate) fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 run(app, "gradient.presets.reset", json!({"append": true}));
             }
             BrowserAction::Import => crate::preset_files_ui::import_gradients_dialog(app),
-            BrowserAction::ExportSelected(names) => export_selected_gradients_dialog(app, &names),
+            BrowserAction::ExportSelected(names) => export_selected_gradients_dialog(app, names),
             _ => {
                 generic(app, "gradients", "gradient.presets", &event, json!({"name": "Custom"}));
             }

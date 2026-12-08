@@ -58,11 +58,9 @@ impl PickerIdRegistry {
         id
     }
 
+    #[cfg(test)]
     pub(crate) fn rekey(&mut self, old: PickerIdentityKey, new: PickerIdentityKey, id: &PickerId) {
         // Keep both keys until the next projection confirms which domain identity survived.
-        // Adapter callbacks can enqueue a domain action before the application model commits it;
-        // retaining the old key makes a rejected action harmless, while a successful projection
-        // resolves through `new` and prunes the stale alias.
         if self.ids.get(&old) == Some(id) && self.ids.get(&new).is_none_or(|existing| existing == id) {
             self.ids.insert(new, id.clone());
         }

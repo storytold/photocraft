@@ -99,7 +99,7 @@ pub(crate) fn resolve_targets(
     }
     let mut targets = Vec::new();
     for id in order.iter().filter(|id| selected.contains(*id)) {
-        match identities.get(&id) {
+        match identities.get(id) {
             Some(PickerNodeIdentity::Group(group)) => targets.push(SelectionTarget::Group(group.clone())),
             Some(PickerNodeIdentity::Folder { group, path }) => targets.push(SelectionTarget::Folder { group: group.clone(), path: path.clone() }),
             Some(PickerNodeIdentity::Item { group, key }) => targets.push(SelectionTarget::Item { group: group.clone(), path: Vec::new(), key: key.clone() }),

@@ -21,9 +21,7 @@ use crate::{PhotocraftApp, widgets};
 use egui::{RichText, vec2};
 use photocraft_engine::paint::MAX_BRUSH_SIZE;
 
-pub use crate::pickers::adapters::brushes::{
-    Action, ListLayout, PANEL_LIST, apply, preset_list,
-};
+pub use crate::pickers::adapters::brushes::{Action, ListLayout, PANEL_LIST, apply, preset_list};
 fn responsive_list_layout(ui: &egui::Ui) -> ListLayout {
     let height = ui.available_height().clamp(180.0, 640.0);
     ListLayout { max_height: height, ..PANEL_LIST }
@@ -63,17 +61,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The brush adapter owns one complete shared shell: search row, browser viewport and footer.
     if !app.ui.presets_ui.display_modes.contains_key("brushes") {
         let list_layout = app.ui.presets_ui.display_mode("brushes").uses_list_layout();
-        app.ui.presets_ui.sizes.insert("brushes".to_owned(), if list_layout {
-            crate::pickers::browser::asset_browser::MIN_THUMB
-        } else { 40.0 });
+        app.ui.presets_ui.sizes.insert("brushes".to_owned(), if list_layout { crate::pickers::browser::asset_browser::MIN_THUMB } else { 40.0 });
     }
-    let acts = preset_list(
-        ui,
-        &app.session.tools.presets,
-        app.session.tools.current_preset.as_deref(),
-        &mut app.ui.presets_ui,
-        layout,
-    );
+    let acts = preset_list(ui, &app.session.tools.presets, app.session.tools.current_preset.as_deref(), &mut app.ui.presets_ui, layout);
     apply(app, acts);
     // Forget previews of presets that no longer exist.
     let live_identities: std::collections::HashSet<String> = app.session.tools.presets.iter().map(preview_identity).collect();

@@ -134,9 +134,7 @@ fn picker_context_menu_actions(
     selection: &crate::pickers::state::BrowserSelectionSnapshot,
     events: &mut Vec<BrowserAction>,
 ) -> Option<PickerAsset> {
-    let Some(asset) = PickerAsset::from_panel(panel) else {
-        return None;
-    };
+    let asset = PickerAsset::from_panel(panel)?;
     let (supports_append, supports_import, supports_export) = match panel {
         "gradients" | "patterns" | "swatches" | "brushes" | "brush-picker" => (true, true, true),
         "styles" | "shapes" => (true, false, false),
@@ -156,11 +154,9 @@ fn picker_context_menu_actions(
         events.push(BrowserAction::ExportSelected(menu.export_items.clone()));
         ui.close();
     }
-    if panel == "swatches" {
-        if crate::menu_keys::menu_item_button(ui, tl!("Export Swatches for Exchange…"), true).clicked() {
-            events.push(BrowserAction::ExportAll("ase".into()));
-            ui.close();
-        }
+    if panel == "swatches" && crate::menu_keys::menu_item_button(ui, tl!("Export Swatches for Exchange…"), true).clicked() {
+        events.push(BrowserAction::ExportAll("ase".into()));
+        ui.close();
     }
     selection_actions_menu(ui, asset, selection, events);
     Some(asset)
@@ -857,7 +853,6 @@ mod tests {
                 crate::pickers::browser::selection::SelectionTarget::Group("B".into()),
                 crate::pickers::browser::selection::SelectionTarget::Item { group: "A".into(), path: Vec::new(), key: "one".into() },
             ],
-            ..Default::default()
         };
         let mut harness = Harness::builder().with_size(vec2(520.0, 420.0)).build_ui(|ui| {
             ui.menu_button("Picker", |ui| {

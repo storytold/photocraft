@@ -1,17 +1,15 @@
 //! Shared brush preset browser used by the Brushes tab and the right-click Brush Picker.
 
 use egui::Color32;
-use std::cell::RefCell;
 use photocraft_engine::paint::BrushPreset;
+use std::cell::RefCell;
 
 pub(crate) use super::brush_engine_adapter::browser_groups;
 pub use super::brush_engine_adapter::{
-    Action, Renaming, UNGROUPED, apply, browser_actions_to_actions_for_panel,
-    preset_by_identity, preview_identity, run_or_status,
+    Action, Renaming, UNGROUPED, apply, browser_actions_to_actions_for_panel, preset_by_identity, preview_identity, run_or_status,
 };
 use super::brush_engine_adapter::{
-    active_brush_selection, brush_group_move_actions, brush_item_move_action, container_key_for_preset, project_brush_browser,
-    ROOT_ITEMS_GROUP,
+    ROOT_ITEMS_GROUP, active_brush_selection, brush_group_move_actions, brush_item_move_action, container_key_for_preset, project_brush_browser,
 };
 use crate::PhotocraftApp;
 use crate::brush_preview;
@@ -57,13 +55,21 @@ pub(crate) fn draw_brush_footer_controls(
     let mut actions = Vec::new();
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let delete = ui.add_enabled_ui(!delete_targets.is_empty(), |ui| crate::icons::button(ui, "trash", 24.0, false, tl!("Delete"))).inner;
-        if delete.clicked() { actions.extend(delete_targets); }
-        if crate::icons::button(ui, "plus", 24.0, false, tl!("Create new brush preset")).clicked() { actions.push(BrowserAction::New); }
-        if crate::icons::button(ui, "folder-plus", 24.0, false, tl!("Create new group")).clicked() { actions.push(BrowserAction::NewGroup); }
+        if delete.clicked() {
+            actions.extend(delete_targets);
+        }
+        if crate::icons::button(ui, "plus", 24.0, false, tl!("Create new brush preset")).clicked() {
+            actions.push(BrowserAction::New);
+        }
+        if crate::icons::button(ui, "folder-plus", 24.0, false, tl!("Create new group")).clicked() {
+            actions.push(BrowserAction::NewGroup);
+        }
         if preview_size {
             ui.add_space(8.0);
             let response = crate::widgets::slider(ui, &mut state.brush_picker.scale, 0.15..=2.0, None);
-            if response.is_pointer_button_down_on() { egui::Popup::close_all(&response.ctx); }
+            if response.is_pointer_button_down_on() {
+                egui::Popup::close_all(&response.ctx);
+            }
         }
     });
     actions
@@ -90,9 +96,13 @@ pub(crate) fn picker_browser_with_shell(
             if let Some(preset) = presets.iter().find(|preset| preset.name.eq_ignore_ascii_case(name)) {
                 let container = container_key_for_preset(&projection, preset);
                 preset_ui.set_selected_item(PANEL, &container, &[], &preset.name);
-            } else { preset_ui.clear_selected(PANEL); }
+            } else {
+                preset_ui.clear_selected(PANEL);
+            }
         }
-    } else if !selected_container { preset_ui.clear_selected(PANEL); }
+    } else if !selected_container {
+        preset_ui.clear_selected(PANEL);
+    }
 
     let hierarchy_actions = RefCell::new(Vec::new());
     let mut paint_item = |ui: &egui::Ui, rect: egui::Rect, group_index: usize, item_index: usize, state: ItemPaintState| {
@@ -105,8 +115,8 @@ pub(crate) fn picker_browser_with_shell(
         Ok(())
     };
     let mut group_move = |intent: &crate::pickers::browser::dragging_model::DropMoveIntent,
-                         hierarchy: &PickerBrowserHierarchy,
-                         identities: &std::collections::BTreeMap<PickerId, PickerNodeIdentity>| {
+                          hierarchy: &PickerBrowserHierarchy,
+                          identities: &std::collections::BTreeMap<PickerId, PickerNodeIdentity>| {
         hierarchy_actions.borrow_mut().extend(brush_group_move_actions(PANEL, &projection, hierarchy, identities, intent)?);
         Ok(())
     };
@@ -115,8 +125,12 @@ pub(crate) fn picker_browser_with_shell(
         groups: &groups,
         projection_keys: Some(&projection_keys),
         options: BrowserOptions {
-            canvas: egui::Rect::NOTHING, flush: false, center_grid: false, compact_context_menus: false,
-            domain_hierarchy_actions: false, root_item_group: Some(ROOT_ITEMS_GROUP.into()),
+            canvas: egui::Rect::NOTHING,
+            flush: false,
+            center_grid: false,
+            compact_context_menus: false,
+            domain_hierarchy_actions: false,
+            root_item_group: Some(ROOT_ITEMS_GROUP.into()),
         },
         capabilities: BrowserCapabilities { item_drag: true, item_drop: true, group_drag: true, selection: true, activation: true },
         item_context_menu: Some(asset_browser::standard_item_context_menu),
@@ -136,7 +150,11 @@ pub(crate) fn picker_browser_with_shell(
     if browser_actions.iter().any(|action| matches!(action, BrowserAction::NewGroup)) {
         crate::pickers::browser::popup_dialogs::request_new_group(ui.ctx(), PANEL);
     }
-    let selection = preset_ui.browser_selection_snapshot.get(PANEL).filter(|selection| !selection.targets.is_empty()).cloned()
+    let selection = preset_ui
+        .browser_selection_snapshot
+        .get(PANEL)
+        .filter(|selection| !selection.targets.is_empty())
+        .cloned()
         .or_else(|| active_brush_selection(preset_ui, PANEL));
     let mut actions = browser_actions_to_actions_for_panel(presets, PANEL, browser_actions, selection.as_ref());
     let staged_actions = hierarchy_actions.borrow_mut().drain(..).collect::<Vec<_>>();
@@ -190,8 +208,6 @@ fn brush_picker_card_size(view: &crate::pickers::state::BrushPickerView) -> egui
     };
     egui::vec2(width.max(1.0), height.max(1.0))
 }
-
-/// Translate the shared browser's asset-neutral events into brush preset commands.
 
 /// Paint only the brush tip inside the shared asset-browser cell. The browser owns card
 /// geometry, labels, selection, clipping, and list/grid presentation.
@@ -291,9 +307,13 @@ pub fn preset_list(ui: &mut egui::Ui, presets: &[BrushPreset], current: Option<&
             if let Some(preset) = presets.iter().find(|preset| preset.name.eq_ignore_ascii_case(name)) {
                 let container = container_key_for_preset(&projection, preset);
                 preset_ui.set_selected_item(PANEL, &container, &[], &preset.name);
-            } else { preset_ui.clear_selected(PANEL); }
+            } else {
+                preset_ui.clear_selected(PANEL);
+            }
         }
-    } else if !selected_container { preset_ui.clear_selected(PANEL); }
+    } else if !selected_container {
+        preset_ui.clear_selected(PANEL);
+    }
 
     let hierarchy_actions = RefCell::new(Vec::new());
     let mut paint_item = |ui: &egui::Ui, rect: egui::Rect, group_index: usize, item_index: usize, state: ItemPaintState| {
@@ -306,8 +326,8 @@ pub fn preset_list(ui: &mut egui::Ui, presets: &[BrushPreset], current: Option<&
         Ok(())
     };
     let mut group_move = |intent: &crate::pickers::browser::dragging_model::DropMoveIntent,
-                         hierarchy: &PickerBrowserHierarchy,
-                         identities: &std::collections::BTreeMap<PickerId, PickerNodeIdentity>| {
+                          hierarchy: &PickerBrowserHierarchy,
+                          identities: &std::collections::BTreeMap<PickerId, PickerNodeIdentity>| {
         hierarchy_actions.borrow_mut().extend(brush_group_move_actions(PANEL, &projection, hierarchy, identities, intent)?);
         Ok(())
     };
@@ -317,8 +337,12 @@ pub fn preset_list(ui: &mut egui::Ui, presets: &[BrushPreset], current: Option<&
         groups: &groups,
         projection_keys: Some(&projection_keys),
         options: BrowserOptions {
-            canvas: egui::Rect::NOTHING, flush: false, center_grid: false, compact_context_menus: false,
-            domain_hierarchy_actions: false, root_item_group: Some(ROOT_ITEMS_GROUP.into()),
+            canvas: egui::Rect::NOTHING,
+            flush: false,
+            center_grid: false,
+            compact_context_menus: false,
+            domain_hierarchy_actions: false,
+            root_item_group: Some(ROOT_ITEMS_GROUP.into()),
         },
         capabilities: BrowserCapabilities { item_drag: true, item_drop: true, group_drag: true, selection: true, activation: true },
         item_context_menu: Some(asset_browser::standard_item_context_menu),
@@ -333,7 +357,9 @@ pub fn preset_list(ui: &mut egui::Ui, presets: &[BrushPreset], current: Option<&
         paint_list_item: None,
     };
     let browser_actions = crate::pickers::shell::picker_shell(
-        ui, preset_ui, &mut adapter,
+        ui,
+        preset_ui,
+        &mut adapter,
         crate::pickers::shell::ShellOptions { custom_footer: Some((&mut footer, 28.0)), max_total_height: Some(layout.max_height), ..Default::default() },
     );
     drop(adapter);
@@ -341,7 +367,11 @@ pub fn preset_list(ui: &mut egui::Ui, presets: &[BrushPreset], current: Option<&
         crate::pickers::browser::popup_dialogs::request_new_group(ui.ctx(), PANEL);
     }
     apply_inline_rename_actions(preset_ui, PANEL, &browser_actions);
-    let selection = preset_ui.browser_selection_snapshot.get(PANEL).filter(|selection| !selection.targets.is_empty()).cloned()
+    let selection = preset_ui
+        .browser_selection_snapshot
+        .get(PANEL)
+        .filter(|selection| !selection.targets.is_empty())
+        .cloned()
         .or_else(|| active_brush_selection(preset_ui, PANEL));
     let mut actions = browser_actions_to_actions_for_panel(presets, PANEL, browser_actions, selection.as_ref());
     let staged_actions = hierarchy_actions.borrow_mut().drain(..).collect::<Vec<_>>();
@@ -358,7 +388,7 @@ fn apply_inline_rename_actions(state: &mut PresetUi, panel: &str, actions: &[Bro
                 state.item_rename_queue.clear();
                 state.renaming = None;
             }
-            BrowserAction::RenameItem { .. } | BrowserAction::Rename(_, _) => {
+            BrowserAction::RenameItem { .. } => {
                 state.renaming = state.item_renaming.as_ref().map(|rename| (panel.to_owned(), rename.key.clone(), rename.text.clone()));
             }
             _ => {}

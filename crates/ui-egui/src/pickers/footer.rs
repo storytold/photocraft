@@ -61,10 +61,10 @@ pub(crate) fn draw(ui: &mut egui::Ui, st: &mut PresetUi, panel: &str, footer: Fo
             if footer.delete {
                 let delete = delete_action(st, panel);
                 let response = ui.add_enabled_ui(delete.is_some(), |ui| crate::icons::button(ui, "trash", 24.0, false, tl!("Delete"))).inner;
-                if response.clicked() {
-                    if let Some(action) = delete {
-                        actions.push(action);
-                    }
+                if response.clicked()
+                    && let Some(action) = delete
+                {
+                    actions.push(action);
                 }
             }
             if footer.new_item {

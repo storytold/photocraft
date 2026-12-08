@@ -30,8 +30,6 @@ fn browser_actions_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut 
     if panel != "shapes" && crate::menu_keys::menu_item_button(ui, &preset_label, new_preset_enabled).clicked() {
         if panel == "gradients" {
             crate::pickers::browser::popup_dialogs::request_new_gradient_preset(ui.ctx());
-        } else if panel == "swatches" || panel == "styles" {
-            crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel);
         } else {
             crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel);
         }
@@ -45,13 +43,8 @@ fn browser_actions_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut 
     ui.separator();
 
     if crate::menu_keys::menu_item_button(ui, &menu.rename_label, menu.rename_action.is_some()).clicked() {
-        if let Some(action) = menu.rename_action.clone() {
-            match action {
-                BrowserAction::BeginRenameSelection { .. } => {
-                    crate::pickers::browser::popup_dialogs::request_rename_selection(ui.ctx(), panel, action);
-                }
-                _ => {}
-            }
+        if let Some(action @ BrowserAction::BeginRenameSelection { .. }) = menu.rename_action.clone() {
+            crate::pickers::browser::popup_dialogs::request_rename_selection(ui.ctx(), panel, action);
         }
         ui.close();
     }

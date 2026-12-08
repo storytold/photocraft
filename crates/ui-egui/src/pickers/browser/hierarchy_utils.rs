@@ -38,43 +38,6 @@ pub(crate) fn group_relation(parents: &BTreeMap<String, String>, candidate: &str
     GroupRelation::Unrelated
 }
 
-/// Path-qualified structural result used by the Brushes compatibility helper. Browser hit areas
-/// no longer produce this type; the canonical drag path carries `DropPosition` directly.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum HierarchyDrop {
-    MoveGroup { group: String, group_path: Vec<String>, before: Option<String> },
-    MoveInto { group: String, group_path: Vec<String>, into: Option<(String, Vec<String>)>, before: Option<String> },
-}
-
-/// Resolve the legacy Brushes API's before/into choice using only group paths, with no pointer or
-/// egui geometry. Runtime browser dragging uses object-owned `DropPosition` instead.
-pub(crate) fn hierarchy_group_drop(src_group: &str, src_path: &[String], target_group: &str, target_path: &[String], edge: bool) -> Option<HierarchyDrop> {
-    if src_group == target_group && target_path.starts_with(src_path) {
-        return None;
-    }
-    let group = src_group.to_owned();
-    let group_path = src_path.to_vec();
-    if !edge {
-        let parent = src_path.split_last().map(|(_, parent)| parent);
-        if src_group == target_group && parent == Some(target_path) {
-            return None;
-        }
-        return Some(HierarchyDrop::MoveInto { group, group_path, into: Some((target_group.to_owned(), target_path.to_vec())), before: None });
-    }
-    match target_path.split_last() {
-        None if src_path.is_empty() => Some(HierarchyDrop::MoveGroup { group, group_path, before: Some(target_group.to_owned()) }),
-        None => Some(HierarchyDrop::MoveInto { group, group_path, into: None, before: Some(target_group.to_owned()) }),
-        Some((leaf, parent)) => {
-            let siblings = src_group == target_group && src_path.split_last().map(|(_, source_parent)| source_parent) == Some(parent);
-            if siblings {
-                Some(HierarchyDrop::MoveGroup { group, group_path, before: Some(leaf.clone()) })
-            } else {
-                Some(HierarchyDrop::MoveInto { group, group_path, into: Some((target_group.to_owned(), parent.to_vec())), before: Some(leaf.clone()) })
-            }
-        }
-    }
-}
-
 /// Selected roots in a safe insertion order for a shared before/after/prepend anchor.
 pub(crate) fn hierarchy_move_sources(selection: &[PickerId], position: &DropPosition) -> Vec<PickerId> {
     if matches!(position, DropPosition::After { .. } | DropPosition::PrependTo { .. }) { selection.iter().rev().cloned().collect() } else { selection.to_vec() }

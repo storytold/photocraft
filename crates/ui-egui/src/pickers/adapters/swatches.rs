@@ -182,10 +182,6 @@ fn handle(app: &mut PhotocraftApp, e: BrowserAction, background: bool) {
             app.ui.presets_ui.set_selected_item(PANEL, &group, &group_path, &key);
             use_swatch(app, &key, background);
         }
-        BrowserAction::ActivateItem { group, group_path, key } => {
-            app.ui.presets_ui.set_selected_item(PANEL, &group, &group_path, &key);
-            app.ui.presets_ui.renaming = Some((PANEL.into(), key.clone(), key));
-        }
         // Swatches don't drop onto the canvas.
         BrowserAction::Drop(..) => {}
         BrowserAction::AppendDefault => {
@@ -359,7 +355,7 @@ pub fn panel_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut Preset
         "import" => import_dialog(app, false),
         "selected" => export_dialog(app, "aco", Some(&SelectionMenuModel::new(PickerAsset::Swatch, &selection).export_items)),
         "ase" => export_dialog(app, "ase", None),
-        _ => unreachable!(),
+        _ => return,
     };
     if let Err(e) = r
         && e != "cancelled"

@@ -128,16 +128,8 @@ pub(crate) enum BrowserAction {
         group_path: Vec<String>,
         key: String,
     },
-    /// Activate one item occurrence, qualified by its owning root group.
-    ActivateItem {
-        group: String,
-        group_path: Vec<String>,
-        key: String,
-    },
     /// Drop an item onto a canvas position in screen coordinates.
     Drop(String, Pos2),
-    /// Rename an item from its stable key to a new display name.
-    Rename(String, String),
     RenameItem {
         group: String,
         group_path: Vec<String>,
@@ -597,7 +589,6 @@ pub(crate) enum ItemPaintState {
     Recent,
     /// Floating drag preview originating from the compact history strip.
     RecentDragGhost,
-    DragGhost,
 }
 /// Consumer preview painter for a grid card, list thumbnail, or drag ghost.
 pub(crate) type PaintItem<'a> = dyn FnMut(&egui::Ui, Rect, usize, usize, ItemPaintState) + 'a;
@@ -915,6 +906,7 @@ fn allocate_browser_item_grid(ui: &mut egui::Ui, item_count: usize, layout: Item
 }
 
 /// Paint one item in its selected list/grid presentation without changing its hit target.
+#[allow(clippy::too_many_arguments)] // The renderer receives independent layout, paint, rename, and panel state.
 fn paint_browser_item(
     ui: &mut egui::Ui,
     painted: &PaintedCell<'_>,
@@ -945,7 +937,7 @@ fn paint_browser_item(
                     && rename.group_path == painted.item.item.group_path
                     && rename.key == painted.item.item.key
             }) {
-                return paint_item_name(&mut label_ui, rename, panel, &painted.item.group.name, &painted.item.item);
+                return paint_item_name(&mut label_ui, rename, panel, &painted.item.group.name, painted.item.item);
             }
             crate::widgets::elided_label(&mut label_ui, name, label_rect.width());
         } else if painters.has_list_item() {
@@ -962,7 +954,7 @@ fn paint_browser_item(
                 ui.painter().rect_filled(label_rect, 0.0, if selected { tokens.picker_selection() } else { tokens.card });
                 let mut label_ui = ui.new_child(egui::UiBuilder::new().max_rect(label_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
                 label_ui.set_clip_rect(label_rect.intersect(ui.clip_rect()));
-                inline_action = paint_item_name(&mut label_ui, rename, panel, &painted.item.group.name, &painted.item.item);
+                inline_action = paint_item_name(&mut label_ui, rename, panel, &painted.item.group.name, painted.item.item);
                 true
             } else {
                 false
@@ -989,7 +981,7 @@ fn paint_browser_item(
                     && rename.group_path == painted.item.item.group_path
                     && rename.key == painted.item.item.key
             }) {
-                return paint_item_name(&mut label_ui, rename, panel, &painted.item.group.name, &painted.item.item);
+                return paint_item_name(&mut label_ui, rename, panel, &painted.item.group.name, painted.item.item);
             }
             label_ui.painter().text(pos2(label_rect.left(), rect.center().y), Align2::LEFT_CENTER, name, FontId::proportional(11.5), tokens.text);
         }

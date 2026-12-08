@@ -206,12 +206,8 @@ pub(crate) fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 app.ui.presets_ui.set_selected("patterns", key);
                 run(app, "pattern.presets.apply", json!({"pattern": key}));
             }
-            BrowserAction::ActivateItem { group, group_path, key } => {
-                app.ui.presets_ui.set_selected_item("patterns", group, group_path, key);
-                run(app, "pattern.presets.apply", json!({"pattern": key}));
-            }
             BrowserAction::Import => crate::preset_files_ui::import_patterns_dialog(app),
-            BrowserAction::ExportSelected(names) => export_selected_patterns_dialog(app, &names),
+            BrowserAction::ExportSelected(names) => export_selected_patterns_dialog(app, names),
             BrowserAction::ExportAll(_) | BrowserAction::CopyItem { .. } => {}
             BrowserAction::AppendDefault => {
                 run(app, "pattern.presets.reset", json!({"append": true}));
@@ -391,7 +387,7 @@ pub(crate) fn compact_pattern_browser(
     let mut action_events = Vec::new();
     for event in browser(ui, state, &mut adapter, browser_h) {
         match event {
-            BrowserAction::SelectItem { group, group_path, key } | BrowserAction::ActivateItem { group, group_path, key } => {
+            BrowserAction::SelectItem { group, group_path, key } => {
                 state.set_selected_item(panel, &group, &group_path, &key);
                 if key != selected {
                     picked = Some(key);
@@ -422,12 +418,11 @@ pub(crate) fn apply_compact_pattern_actions(app: &mut PhotocraftApp, panel: &'st
             _ => None,
         };
         let selected_before = deleted_key.and_then(|_| app.ui.presets_ui.selected.get(panel).cloned());
-        if generic(app, panel, "pattern.presets", &event, json!({})) {
-            if let (Some(key), Some(selected)) = (deleted_key, selected_before)
-                && selected != key
-            {
-                app.ui.presets_ui.selected.insert(panel.into(), selected);
-            }
+        if generic(app, panel, "pattern.presets", &event, json!({}))
+            && let (Some(key), Some(selected)) = (deleted_key, selected_before)
+            && selected != key
+        {
+            app.ui.presets_ui.selected.insert(panel.into(), selected);
         }
     }
 }

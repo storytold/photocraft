@@ -9,6 +9,7 @@ pub(crate) const MAX_HIERARCHY_DEPTH: usize = crate::pickers::browser::path_iden
 
 /// An item or nested group in the projected hierarchy.
 #[derive(Debug)]
+#[allow(dead_code)] // The legacy tree is retained for focused compatibility tests.
 pub enum HierarchyNode<'a, T> {
     /// An item that belongs directly at this level of the hierarchy.
     Preset(&'a T),
@@ -22,12 +23,14 @@ pub struct HierarchyGroup<'a, T> {
     /// Full path from the item's root group to this nested group.
     pub path: Vec<String>,
     /// Items and child groups in their original library order.
+    #[allow(dead_code)] // Legacy recursive traversal is exercised by focused tests.
     pub children: Vec<HierarchyNode<'a, T>>,
 }
 
 /// Project ordered items and their group paths into a hierarchy, truncating paths at `max_depth`.
 /// Paths deeper than `max_depth` are truncated before grouping, so the view cannot recurse beyond
 /// the consumer's supported nesting limit. Item references remain borrowed from the source library.
+#[cfg(test)]
 pub(crate) fn hierarchy_tree<'a, T>(items: Vec<(&'a [String], &'a T)>, max_depth: usize) -> Vec<HierarchyNode<'a, T>> {
     let bounded = items.into_iter().map(|(path, item)| (&path[..path.len().min(max_depth)], item)).collect();
     hierarchy_level(bounded, &[])
@@ -77,9 +80,11 @@ pub(crate) fn draw_hierarchy<'a, 'b, T>(
     flush(ui, &mut run, draw_items);
 }
 
+#[cfg(test)]
 type HierarchyEntry<'a, T> = (&'a [String], &'a T);
 
 /// Build one level of the tree while retaining the first-seen order of items and groups.
+#[cfg(test)]
 fn hierarchy_level<'a, T>(items: Vec<HierarchyEntry<'a, T>>, prefix: &[String]) -> Vec<HierarchyNode<'a, T>> {
     enum Slot {
         Item(usize),

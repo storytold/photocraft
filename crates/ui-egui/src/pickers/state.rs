@@ -185,20 +185,30 @@ impl PresetUi {
             }
         }
         for key in self.selected.values_mut() {
-            if key.as_str() == from { *key = to.to_owned(); }
+            if key.as_str() == from {
+                *key = to.to_owned();
+            }
         }
         for recent in self.recent_items.values_mut() {
             for item in recent {
-                if item.key == from { item.key = to.to_owned(); }
+                if item.key == from {
+                    item.key = to.to_owned();
+                }
             }
         }
         for selection in self.browser_selection_snapshot.values_mut() {
             for (_, item) in &mut selection.selected_items {
-                if item.key.as_str() == from { item.key = to.to_owned(); }
-                if item.name.as_str() == from { item.name = to.to_owned(); }
+                if item.key.as_str() == from {
+                    item.key = to.to_owned();
+                }
+                if item.name.as_str() == from {
+                    item.name = to.to_owned();
+                }
             }
             for (_, key) in selection.cards.iter_mut().chain(selection.selected_cards.iter_mut()) {
-                if key.as_str() == from { *key = to.to_owned(); }
+                if key.as_str() == from {
+                    *key = to.to_owned();
+                }
             }
             for target in &mut selection.targets {
                 if let super::browser::selection::SelectionTarget::Item { key, .. } = target
@@ -208,11 +218,15 @@ impl PresetUi {
                 }
             }
         }
-        if let Some(rename) = &mut self.item_renaming {
-            if rename.key == from { rename.key = to.to_owned(); }
+        if let Some(rename) = &mut self.item_renaming
+            && rename.key == from
+        {
+            rename.key = to.to_owned();
         }
         for rename in &mut self.item_rename_queue {
-            if rename.key == from { rename.key = to.to_owned(); }
+            if rename.key == from {
+                rename.key = to.to_owned();
+            }
         }
         let panels = self.browser_selection.keys().chain(self.browser_selection_snapshot.keys()).cloned().collect::<BTreeSet<_>>();
         for panel in panels {
@@ -232,16 +246,22 @@ impl PresetUi {
             }
         }
         self.selected.retain(|_, selected| selected.as_str() != key);
-        for recent in self.recent_items.values_mut() { recent.retain(|item| item.key != key); }
+        for recent in self.recent_items.values_mut() {
+            recent.retain(|item| item.key != key);
+        }
         for selection in self.browser_selection_snapshot.values_mut() {
             selection.selected_items.retain(|(_, item)| item.key != key);
             selection.cards.retain(|(_, item)| item != key);
             selection.selected_cards.retain(|(_, item)| item != key);
             selection.targets.retain(|target| !matches!(target, super::browser::selection::SelectionTarget::Item { key: item, .. } if item == key));
         }
-        if self.item_renaming.as_ref().is_some_and(|rename| rename.key == key) { self.item_renaming = None; }
+        if self.item_renaming.as_ref().is_some_and(|rename| rename.key == key) {
+            self.item_renaming = None;
+        }
         self.item_rename_queue.retain(|rename| rename.key != key);
-        if self.renaming.as_ref().is_some_and(|(_, selected, _)| selected == key) { self.renaming = None; }
+        if self.renaming.as_ref().is_some_and(|(_, selected, _)| selected == key) {
+            self.renaming = None;
+        }
         let panels = self.browser_selection.keys().chain(self.browser_selection_snapshot.keys()).cloned().collect::<BTreeSet<_>>();
         for panel in panels {
             self.clear_browser_selection(&panel);
@@ -428,7 +448,9 @@ fn migrate_legacy_brush_picker_panel(state: &mut PresetUi) {
         for (parent, entries) in old_orders {
             let sequence = new_orders.entry(parent).or_default();
             for entry in entries {
-                if !sequence.contains(&entry) { sequence.push(entry); }
+                if !sequence.contains(&entry) {
+                    sequence.push(entry);
+                }
             }
         }
     }
@@ -441,27 +463,37 @@ fn migrate_legacy_brush_picker_panel(state: &mut PresetUi) {
         state.layout.toggled.insert(key.replacen("brush-picker/", "brushes/", 1));
     }
     if !state.selected.contains_key("brushes") {
-        if let Some(value) = state.selected.remove("brush-picker") { state.selected.insert("brushes".into(), value); }
+        if let Some(value) = state.selected.remove("brush-picker") {
+            state.selected.insert("brushes".into(), value);
+        }
     } else {
         state.selected.remove("brush-picker");
     }
     if !state.selected_group.contains_key("brushes") {
-        if let Some(value) = state.selected_group.remove("brush-picker") { state.selected_group.insert("brushes".into(), value); }
+        if let Some(value) = state.selected_group.remove("brush-picker") {
+            state.selected_group.insert("brushes".into(), value);
+        }
     } else {
         state.selected_group.remove("brush-picker");
     }
     if !state.selected_group_path.contains_key("brushes") {
-        if let Some(value) = state.selected_group_path.remove("brush-picker") { state.selected_group_path.insert("brushes".into(), value); }
+        if let Some(value) = state.selected_group_path.remove("brush-picker") {
+            state.selected_group_path.insert("brushes".into(), value);
+        }
     } else {
         state.selected_group_path.remove("brush-picker");
     }
     if !state.search.contains_key("brushes") {
-        if let Some(value) = state.search.remove("brush-picker") { state.search.insert("brushes".into(), value); }
+        if let Some(value) = state.search.remove("brush-picker") {
+            state.search.insert("brushes".into(), value);
+        }
     } else {
         state.search.remove("brush-picker");
     }
     if !state.search_visible.contains_key("brushes") {
-        if let Some(value) = state.search_visible.remove("brush-picker") { state.search_visible.insert("brushes".into(), value); }
+        if let Some(value) = state.search_visible.remove("brush-picker") {
+            state.search_visible.insert("brushes".into(), value);
+        }
     } else {
         state.search_visible.remove("brush-picker");
     }
@@ -486,7 +518,11 @@ fn migrate_brush_group_expansion(presets: &[photocraft_engine::paint::BrushPrese
         let old_toggle = state.toggled.remove(&old_path);
         let default_open = index == 0 || legacy_all_open;
         let open = if old_expanded { true } else { default_open != old_toggle };
-        if open { state.expanded_groups.insert(new_key); } else { state.expanded_groups.remove(&new_key); }
+        if open {
+            state.expanded_groups.insert(new_key);
+        } else {
+            state.expanded_groups.remove(&new_key);
+        }
         let old_folder_prefix = format!("{old_path}/");
         state.toggled.retain(|key| !key.starts_with(&old_folder_prefix));
     }
@@ -709,6 +745,7 @@ impl PresetUi {
 
     /// Keep legacy unqualified Item identities attached to their sibling position after a rename.
     /// RootItem identities require the source-group-aware helper below.
+    #[cfg(test)]
     pub(crate) fn rename_hierarchy_item(&mut self, panel: &str, from: &str, to: &str) {
         if from == to {
             return;
@@ -1054,7 +1091,7 @@ impl PresetUi {
             if !seen.insert(group.to_owned()) {
                 return;
             }
-            let children: Vec<String> = parents.iter().filter_map(|(child, parent)| (parent == group).then(|| child.clone())).collect();
+            let children: Vec<String> = parents.iter().filter(|(_, parent)| *parent == group).map(|(child, _)| child.clone()).collect();
             for child in children {
                 visit(&child, parents, seen, out);
             }
@@ -1293,7 +1330,9 @@ mod tests {
         let first_pattern = app.session.presets.pattern_groups.first().expect("built-in pattern group").name.clone();
         let first_swatch = app.session.presets.swatches.first().expect("built-in swatch group").name.clone();
         let first_brush_group = crate::pickers::adapters::brushes::browser_groups(&app.session.tools.presets, &mut app.ui.presets_ui, "brushes")
-            .into_iter().find(|group| !group.root_only).expect("built-in brush group");
+            .into_iter()
+            .find(|group| !group.root_only)
+            .expect("built-in brush group");
         let first_brush_label = first_brush_group.display_label().to_owned();
         let first_brush_key = first_brush_group.name.clone();
         let legacy_toggles = [
@@ -1350,18 +1389,17 @@ mod tests {
     #[test]
     fn brush_item_rename_preserves_saved_positions_and_selection_keys() {
         let mut state = PresetUi::default();
-        state.set_hierarchy_order(
-            "brushes",
-            "",
-            vec![HierarchyOrderEntry::RootItem { group: "__photocraft_root_items__".into(), key: "Old".into() }],
-        );
+        state.set_hierarchy_order("brushes", "", vec![HierarchyOrderEntry::RootItem { group: "__photocraft_root_items__".into(), key: "Old".into() }]);
         state.set_hierarchy_order("brushes", "Pens", vec![HierarchyOrderEntry::Item("Old".into())]);
         state.selected.insert("brushes".into(), "Old".into());
         state.record_recent_item("brushes", "Pens", &[], "Old");
 
         state.rename_item_key("Old", "Renamed");
 
-        assert_eq!(state.hierarchy_order["brushes"][""], vec![HierarchyOrderEntry::RootItem { group: "__photocraft_root_items__".into(), key: "Renamed".into() }]);
+        assert_eq!(
+            state.hierarchy_order["brushes"][""],
+            vec![HierarchyOrderEntry::RootItem { group: "__photocraft_root_items__".into(), key: "Renamed".into() }]
+        );
         assert_eq!(state.hierarchy_order["brushes"]["Pens"], vec![HierarchyOrderEntry::Item("Renamed".into())]);
         assert_eq!(state.selected["brushes"], "Renamed");
         assert_eq!(state.recent_items["brushes"][0].key, "Renamed");

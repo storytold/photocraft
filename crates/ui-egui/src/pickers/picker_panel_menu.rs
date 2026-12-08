@@ -120,6 +120,7 @@ fn recents_toggle(ui: &mut egui::Ui, st: &mut PresetUi, panel: &str) {
 
 /// Compose a preset picker's menu. The shell owns shared points, their order, and section boundary;
 /// consumers contribute only their optional domain-specific entries.
+#[cfg(test)]
 pub(crate) fn picker_menu_contents(ui: &mut egui::Ui, state: &mut PresetUi, panel: &str, options: PickerMenuOptions, extra: Option<MenuContentsCallback<'_>>) {
     picker_menu_contents_ordered(ui, state, panel, options, None, extra);
 }

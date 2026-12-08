@@ -433,11 +433,7 @@ fn brush_menu_selection(app: &PhotocraftApp, state: &mut crate::pickers::state::
         let key = crate::pickers::adapters::brushes::preview_identity(preset);
         let projection = crate::pickers::adapters::brush_engine_adapter::project_brush_browser(&app.session.tools.presets, state, panel);
         let container = crate::pickers::adapters::brush_engine_adapter::container_key_for_preset(&projection, preset);
-        selection.targets.push(crate::pickers::browser::selection::SelectionTarget::Item {
-            group: container.clone(),
-            path: Vec::new(),
-            key: key.clone(),
-        });
+        selection.targets.push(crate::pickers::browser::selection::SelectionTarget::Item { group: container.clone(), path: Vec::new(), key: key.clone() });
         selection.cards.push((container, key));
         selection.contains_card = true;
         selection.contains_selected_card = true;
@@ -477,12 +473,8 @@ fn brush_menu_leading(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut cr
     } else {
         Vec::new()
     };
-    let confirmed = popup_dialogs::confirm_deletions(
-        ui,
-        panel,
-        &crate::pickers::adapters::brushes::browser_groups(&app.session.tools.presets, state, panel),
-        requested,
-    );
+    let confirmed =
+        popup_dialogs::confirm_deletions(ui, panel, &crate::pickers::adapters::brushes::browser_groups(&app.session.tools.presets, state, panel), requested);
     if !confirmed.is_empty() {
         let actions = crate::pickers::adapters::brushes::browser_actions_to_actions_for_panel(&app.session.tools.presets, panel, confirmed, Some(&selection));
         crate::pickers::adapters::brushes::apply(app, actions);
@@ -528,7 +520,12 @@ pub(crate) fn append_default_brush_library(app: &mut PhotocraftApp, state: &mut 
     let mut root_order = state.layout.hierarchy_order.get(panel).and_then(|orders| orders.get("")).cloned().unwrap_or_default();
     let mut seen_root_entries = Vec::new();
     root_order.retain(|entry| {
-        if seen_root_entries.contains(entry) { false } else { seen_root_entries.push(entry.clone()); true }
+        if seen_root_entries.contains(entry) {
+            false
+        } else {
+            seen_root_entries.push(entry.clone());
+            true
+        }
     });
     if let Some(groups) = result.get("groups").and_then(Value::as_array) {
         for group in groups.iter().filter_map(Value::as_str) {
@@ -608,7 +605,7 @@ fn brush_library_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, panel: &str) {
         state.recents_visible.insert(panel.to_owned(), !recents_visible);
     }
     ui.separator();
-                    brush_menu_trailing(app, ui, &mut state, panel);
+    brush_menu_trailing(app, ui, &mut state, panel);
     app.ui.presets_ui = state;
 }
 

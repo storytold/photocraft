@@ -34,31 +34,6 @@ pub(crate) fn generic_with_state(
 ) -> bool {
     let edit = format!("{prefix}.edit");
     match e {
-        BrowserAction::Rename(k, n) => {
-            let (command, params) = if prefix == "swatches" {
-                ("swatches.rename".to_owned(), json!({"swatch": k, "name": n}))
-            } else {
-                (edit.clone(), json!({"action": "rename", "preset": k, "name": n}))
-            };
-            if run(app, &command, params).is_some() {
-                // Pattern item keys are stable library IDs, not display names. Keep the selected ID
-                // when a pattern is renamed; other standard presets use their names as identity.
-                if prefix != "pattern.presets" && state.selected.get(panel) == Some(k) {
-                    if let Some(group) = state.selected_group.get(panel).cloned() {
-                        state.set_selected_item(panel, &group, &[], n);
-                    } else {
-                        state.set_selected(panel, n);
-                    }
-                }
-                if prefix != "pattern.presets" {
-                    state.rename_hierarchy_item(panel, k, n);
-                }
-                state.clear_browser_selection(panel);
-                true
-            } else {
-                false
-            }
-        }
         BrowserAction::RenameItem { group, group_path, key, text } => {
             let (command, params) = if prefix == "swatches" {
                 ("swatches.rename".to_owned(), json!({"swatch": key, "name": text}))
@@ -380,7 +355,6 @@ pub(crate) fn generic_with_state(
             run(app, &format!("{prefix}.reset"), json!({"append": true})).is_some()
         }
         BrowserAction::SelectItem { .. }
-        | BrowserAction::ActivateItem { .. }
         | BrowserAction::CreateStyle { .. }
         | BrowserAction::Drop(_, _)
         | BrowserAction::AppendDefault
@@ -399,13 +373,13 @@ fn generic_active_selection(
 ) -> crate::pickers::browser::selection::BrowserSelection {
     use crate::pickers::browser::selection::{BrowserSelection, SelectionTarget};
 
-    if let Some(key) = state.selected.get(panel) {
-        if let Some(group) = state.selected_group.get(panel).cloned().or_else(|| generic_item_group(app, prefix, key)) {
-            return BrowserSelection {
-                targets: vec![SelectionTarget::Item { group, path: state.selected_group_path.get(panel).cloned().unwrap_or_default(), key: key.clone() }],
-                ..Default::default()
-            };
-        }
+    if let Some(key) = state.selected.get(panel)
+        && let Some(group) = state.selected_group.get(panel).cloned().or_else(|| generic_item_group(app, prefix, key))
+    {
+        return BrowserSelection {
+            targets: vec![SelectionTarget::Item { group, path: state.selected_group_path.get(panel).cloned().unwrap_or_default(), key: key.clone() }],
+            ..Default::default()
+        };
     }
     match state.selected_group.get(panel) {
         Some(group) => {
@@ -667,13 +641,14 @@ fn sibling_entries(
     let child_groups = names.iter().filter(|name| parents.get(*name).map(String::as_str).unwrap_or("") == parent).cloned().collect::<Vec<_>>();
     let item_keys = if parent.is_empty() { Vec::new() } else { generic_group_item_keys(app, prefix, parent) };
     let mut entries = state.ordered_hierarchy_entries(panel, parent, &item_keys, &child_groups);
-    if parent.is_empty() && prefix == "gradient.presets" {
-        if let Some(root) = app.session.presets.gradients.iter().find(|group| group.name == "__photocraft_root_items__") {
-            for item in &root.items {
-                let entry = crate::pickers::state::HierarchyOrderEntry::RootItem { group: root.name.clone(), key: item.name.clone() };
-                if !entries.contains(&entry) {
-                    entries.push(entry);
-                }
+    if parent.is_empty()
+        && prefix == "gradient.presets"
+        && let Some(root) = app.session.presets.gradients.iter().find(|group| group.name == "__photocraft_root_items__")
+    {
+        for item in &root.items {
+            let entry = crate::pickers::state::HierarchyOrderEntry::RootItem { group: root.name.clone(), key: item.name.clone() };
+            if !entries.contains(&entry) {
+                entries.push(entry);
             }
         }
     }

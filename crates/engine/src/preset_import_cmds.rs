@@ -337,7 +337,7 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
     let mut merged = st.gradients.clone();
     merged.push(Group::new(&group, items));
     crate::presets::gradients::make_gradient_names_unique(&mut merged);
-    let imported = merged.pop().expect("the imported gradient group was just appended");
+    let imported = merged.pop().ok_or_else(|| bad(cmd, "could not retrieve the imported gradient group"))?;
     let names: Vec<String> = imported.items.iter().map(|g| g.name.clone()).collect();
     st.gradients = merged;
     st.gradients.push(imported);

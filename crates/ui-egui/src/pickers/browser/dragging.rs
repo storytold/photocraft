@@ -146,6 +146,7 @@ fn push_boundary(drag: &BrowserDragState, object: DropObject, area: DropArea, hi
 
 /// Register the two edge regions owned by a card. Grid cards split horizontally; list rows split
 /// vertically, so each layout follows its visible insertion axis.
+#[allow(clippy::too_many_arguments)] // The registration keeps each geometric hit region explicit at the call site.
 pub(super) fn register_card(
     drag: &BrowserDragState,
     id: PickerId,
@@ -329,21 +330,12 @@ pub(super) fn resolve_canonical_drop(
         hit.hit = hit.hit.intersect(clip);
         hit.hit.is_positive()
     });
-    let hit_index = match arbitrate(pointer, &hits) {
-        Some(index) => index,
-        None => return None,
-    };
-    let hit = match hits.get(hit_index) {
-        Some(hit) => hit,
-        None => return None,
-    };
+    let hit_index = arbitrate(pointer, &hits)?;
+    let hit = hits.get(hit_index)?;
     let selection = match &dragged {
         AssetDrag::Preset { selection, .. } | AssetDrag::CanonicalGroup { selection, .. } => selection.clone(),
     };
-    let candidate = match hit.candidate(&source, &selection, &projection.hierarchy) {
-        Some(candidate) => candidate,
-        None => return None,
-    };
+    let candidate = hit.candidate(&source, &selection, &projection.hierarchy)?;
     let layer_id = match dragged {
         AssetDrag::Preset { .. } => ("preset-drag", ctx.panel, ui.layer_id()),
         AssetDrag::CanonicalGroup { .. } => ("preset-group-drag", ctx.panel, ui.layer_id()),

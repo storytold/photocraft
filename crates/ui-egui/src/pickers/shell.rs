@@ -4,9 +4,9 @@ use crate::pickers::browser::asset_browser::{BrowserAction, BrowserAdapter, brow
 use crate::pickers::footer::FooterOptions;
 use crate::pickers::state::{HierarchyOrderEntry, PresetUi};
 
+pub(crate) use crate::pickers::picker_panel_menu::{MenuContentsCallback, PickerMenuOptions, picker_menu_contents_ordered};
 #[cfg(test)]
-pub(crate) use crate::pickers::picker_panel_menu::picker_menu_popup;
-pub(crate) use crate::pickers::picker_panel_menu::{MenuContentsCallback, PickerMenuOptions, picker_menu_contents, picker_menu_contents_ordered};
+pub(crate) use crate::pickers::picker_panel_menu::{picker_menu_contents, picker_menu_popup};
 
 const FOOTER_GUESS: f32 = 32.0;
 type UiCallback<'a> = &'a mut dyn FnMut(&mut egui::Ui);
@@ -21,18 +21,22 @@ pub(crate) struct ShellOptions<'a> {
     /// Standard shared footer controls, when the picker needs them.
     pub(crate) footer: Option<FooterOptions<'a>>,
     /// Consumer footer content for controls such as a card-scale slider.
-    pub(crate) custom_footer: Option<(&'a mut dyn FnMut(&mut egui::Ui, &mut PresetUi) -> Vec<BrowserAction>, f32)>,
+    pub(crate) custom_footer: Option<StatefulCustomFooter<'a>>,
     /// Optional authoritative ordering for mixed root groups and items.
     pub(crate) root_sequence: Option<Vec<HierarchyOrderEntry>>,
     /// Total height reserved for the shell, including its controls and footer.
     pub(crate) max_total_height: Option<f32>,
 }
 
+pub(crate) type StatefulCustomFooter<'a> = (&'a mut dyn FnMut(&mut egui::Ui, &mut PresetUi) -> Vec<BrowserAction>, f32);
+
+#[cfg(test)]
 pub(crate) type CustomFooter<'a> = (UiCallback<'a>, f32);
 
 /// Controls for a consumer-owned browser renderer. Its footer is a renderer plus an explicit
 /// height reservation; it does not expose standard-browser options that this shell cannot honor.
 #[derive(Default)]
+#[cfg(test)]
 pub(crate) struct CustomShellOptions<'a> {
     /// Optional consumer-owned header content above the shared picker controls.
     pub(crate) header: Option<UiCallback<'a>>,
@@ -126,7 +130,6 @@ pub(crate) fn picker_shell(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut B
         ui.add_space(4.0);
         events.extend(footer(ui, st));
     }
-    let mut events = events;
     if panel == "gradients" {
         if events.iter().any(|event| matches!(event, BrowserAction::New)) {
             events.retain(|event| !matches!(event, BrowserAction::New));
@@ -141,6 +144,7 @@ pub(crate) fn picker_shell(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut B
 }
 
 /// Shared shell layout for consumers with a specialised browser renderer.
+#[cfg(test)]
 pub(crate) fn picker_shell_custom<R>(
     ui: &mut egui::Ui,
     max_h: f32,
@@ -179,6 +183,7 @@ fn shell_controls(ui: &mut egui::Ui, shell: &mut ShellOptions<'_>) {
     }
 }
 
+#[cfg(test)]
 fn shell_controls_custom(ui: &mut egui::Ui, shell: &mut CustomShellOptions<'_>) {
     if let Some(header) = shell.header.as_deref_mut() {
         ui.horizontal(|ui| header(ui));

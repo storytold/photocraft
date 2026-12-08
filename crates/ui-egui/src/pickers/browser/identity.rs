@@ -33,6 +33,7 @@ pub(crate) enum ProjectionNodeRef {
 /// target. It is never used to allocate IDs; stable identity comes exclusively from the opaque
 /// `PickerIdentityKey` supplied by the adapter.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[allow(dead_code)] // Structural-folder identities are reserved for adapters that project nested folders.
 pub(crate) enum PickerNodeIdentity {
     Item { group: String, key: String },
     Group(String),
@@ -69,7 +70,6 @@ struct ProjectionIdentity {
 pub(crate) struct PickerProjectionKeys {
     nodes: BTreeMap<ProjectionNodeRef, ProjectionIdentity>,
     folder_order: Vec<(usize, Vec<String>)>,
-    folder_anchors: BTreeMap<(usize, Vec<String>), String>,
 }
 
 impl PickerProjectionKeys {
@@ -97,19 +97,6 @@ impl PickerProjectionKeys {
 
     pub(crate) fn folder_paths(&self, group_index: usize) -> Vec<Vec<String>> {
         self.folder_order.iter().filter_map(|(owner, path)| (*owner == group_index).then_some(path.clone())).collect()
-    }
-
-    pub(crate) fn set_folder_anchor(&mut self, group_index: usize, path: Vec<String>, before_item: Option<String>) {
-        let key = (group_index, path);
-        if let Some(before_item) = before_item {
-            self.folder_anchors.insert(key, before_item);
-        } else {
-            self.folder_anchors.remove(&key);
-        }
-    }
-
-    pub(crate) fn folder_anchor(&self, group_index: usize, path: &[String]) -> Option<&str> {
-        self.folder_anchors.get(&(group_index, path.to_vec())).map(String::as_str)
     }
 }
 

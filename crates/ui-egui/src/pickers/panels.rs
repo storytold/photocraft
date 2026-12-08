@@ -193,7 +193,7 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let shift = ui.input(|i| i.modifiers.shift);
     for e in events {
         match &e {
-            BrowserAction::SelectItem { group, group_path, key } | BrowserAction::ActivateItem { group, group_path, key } => {
+            BrowserAction::SelectItem { group, group_path, key } => {
                 app.ui.presets_ui.set_selected_item("styles", group, group_path, key);
                 run(app, "style.presets.apply", json!({"preset": key, "add": shift}));
             }
@@ -281,11 +281,6 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 app.ui.presets_ui.set_selected_item("shapes", group, group_path, key);
                 app.ui.presets_ui.custom_shape = key.clone();
                 app.ui.tool = Tool::CustomShape;
-            }
-            BrowserAction::ActivateItem { group, group_path, key } => {
-                app.ui.presets_ui.set_selected_item("shapes", group, group_path, key);
-                app.ui.presets_ui.custom_shape = key.clone();
-                run(app, "shape.presets.place", json!({"preset": key, "fill": fill}));
             }
             BrowserAction::Drop(k, pos) => {
                 app.ui.presets_ui.custom_shape = k.clone();
@@ -1357,8 +1352,10 @@ mod tests {
         expand_pattern_groups(&mut app);
         let groups = pattern_group_views(&app.session.patterns.items, &app.session.presets.pattern_groups);
         let source_group = groups.iter().find(|group| !group.items.is_empty()).expect("a source pattern group");
-        let target_group =
-            groups.iter().find(|group| group.name != source_group.name && group.items.len() >= 2).expect("a different destination pattern group with two cards");
+        let target_group = groups
+            .iter()
+            .find(|group| group.name != source_group.name && group.items.len() >= 2)
+            .expect("a different destination pattern group with two cards");
         let source_group_name = source_group.name.clone();
         let target_group_name = target_group.name.clone();
         let (pattern_id, pattern_name) = (source_group.items[0].key.clone(), source_group.items[0].name.clone());
@@ -1389,7 +1386,10 @@ mod tests {
         h.run_steps(1);
         h.event(egui::Event::PointerMoved(edge));
         h.run_steps(8);
-        assert!(egui::DragAndDrop::has_payload_of_type::<crate::pickers::browser::browser_interaction::AssetDrag>(&h.ctx), "the source card must retain its drag payload while auto-scrolling");
+        assert!(
+            egui::DragAndDrop::has_payload_of_type::<crate::pickers::browser::browser_interaction::AssetDrag>(&h.ctx),
+            "the source card must retain its drag payload while auto-scrolling"
+        );
 
         let first_target = h.get_by_label(&target_group.items[0].name).rect();
         let second_target = h.get_by_label(&target_group.items[1].name).rect();
@@ -1411,7 +1411,11 @@ mod tests {
         let target_items = &h.state().session.presets.pattern_groups.iter().find(|group| group.name == target_group_name).unwrap().items;
         assert!(!source_items.contains(&pattern_id), "the dragged pattern must leave its original group");
         assert!(target_items.contains(&pattern_id), "the dragged pattern must be added to the destination group");
-        assert_eq!(target_items.iter().position(|id| id == &pattern_id), Some(1), "the pattern should be inserted between the destination group's first two cards");
+        assert_eq!(
+            target_items.iter().position(|id| id == &pattern_id),
+            Some(1),
+            "the pattern should be inserted between the destination group's first two cards"
+        );
     }
 
     #[test]

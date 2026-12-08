@@ -469,6 +469,7 @@ fn show_group_name_editor(ctx: &egui::Context, request_id: egui::Id, title: &str
     });
 }
 
+#[allow(clippy::too_many_arguments)] // The editor's independent UI, validation, and decision state stays explicit.
 fn show_card_name_editor(
     ctx: &egui::Context,
     request_id: egui::Id,
@@ -630,7 +631,7 @@ fn apply_dialog_keyboard(ctx: &egui::Context, decision: &mut Option<bool>, confi
 
 fn next_group_number(groups: &[GroupView]) -> u64 {
     let prefixes = crate::i18n::Lang::all().map(|lang| format!("{} ", crate::i18n::tr(lang, "Group"))).collect::<Vec<_>>();
-    let next = groups
+    groups
         .iter()
         .filter_map(|group| {
             let label = group.display_label();
@@ -642,8 +643,7 @@ fn next_group_number(groups: &[GroupView]) -> u64 {
         })
         .max()
         .unwrap_or(0)
-        .saturating_add(1);
-    next
+        .saturating_add(1)
 }
 
 fn suggested_group_name(lang: crate::i18n::Lang, groups: &[GroupView]) -> String {
@@ -672,7 +672,7 @@ pub(crate) fn confirm_deletions(ui: &mut egui::Ui, panel: &str, groups: &[GroupV
     let (one, other) = delete_confirmation_messages(&kind, single_group);
     let message = crate::i18n::fmt(&crate::i18n::trn(lang, pending.len() as u64, &one, &other), &[("name", &name)]);
 
-    let decision = show_confirmation_dialog(&ctx, id.with("modal"), "PhotoCraft", &message, &tl!("OK"), &tl!("Cancel"));
+    let decision = show_confirmation_dialog(&ctx, id.with("modal"), "PhotoCraft", &message, tl!("OK"), tl!("Cancel"));
     match decision {
         Some(true) => {
             let mut confirmed = ctx.data_mut(|data| data.remove_temp::<Vec<BrowserAction>>(id).unwrap_or_default());
@@ -875,7 +875,7 @@ mod tests {
             let item_actions = vec![BrowserAction::DeleteItem { group: "Basics".into(), group_path: Vec::new(), key: "asset".into() }];
             let (kind, _) = describe(&item_actions, &[], panel);
             let (one, many) = delete_confirmation_messages(&kind, false);
-            assert_eq!(crate::i18n::fmt(&one, &[("name", &"asset".to_owned())]), format!("Delete the {expected_kind} \"asset\"?"));
+            assert_eq!(crate::i18n::fmt(&one, &[("name", "asset")]), format!("Delete the {expected_kind} \"asset\"?"));
             assert_eq!(many, format!("Delete the selected {plural}?"));
         }
     }

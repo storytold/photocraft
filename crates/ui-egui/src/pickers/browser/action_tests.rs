@@ -102,7 +102,7 @@ fn rename_preserves_selected_group_folder_and_card_while_delete_coalesces_them()
     ]);
     let selected = BTreeSet::from([group, folder, card]);
     let groups = [GroupView {
-            label: String::new(),
+        label: String::new(),
         name: "Parent".into(),
         root_only: false,
         items: vec![ItemView { key: "card".into(), name: "Card".into(), group_path: vec!["Nested".into()] }],
@@ -159,7 +159,7 @@ fn folder_selection_is_one_rename_target_but_covers_its_descendant_cards_for_oth
     ]);
     let selected = BTreeSet::from([folder]);
     let groups = [GroupView {
-            label: String::new(),
+        label: String::new(),
         name: "Parent".into(),
         root_only: false,
         items: vec![ItemView { key: "inside".into(), name: "Inside".into(), group_path: vec!["Folder".into()] }],
@@ -182,10 +182,10 @@ fn folder_selection_is_one_rename_target_but_covers_its_descendant_cards_for_oth
 
 #[test]
 fn selected_groups_are_kept_together_in_the_group_rename_batch() {
-    let groups = vec!["First".to_owned(), "Second".to_owned(), "Third".to_owned()];
+    let groups = ["First".to_owned(), "Second".to_owned(), "Third".to_owned()];
     let selection = crate::pickers::state::BrowserSelectionSnapshot {
         contains_group: true,
-        groups: groups.clone(),
+        groups: groups.to_vec(),
         targets: groups.iter().cloned().map(super::selection::SelectionTarget::Group).collect(),
         ..Default::default()
     };
@@ -199,7 +199,7 @@ fn selected_groups_are_kept_together_in_the_group_rename_batch() {
 
 #[test]
 fn group_rename_dialog_receives_every_selected_group_in_sequence() {
-    let groups = vec!["First".to_owned(), "Second".to_owned(), "Third".to_owned()];
+    let groups = ["First".to_owned(), "Second".to_owned(), "Third".to_owned()];
     let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(420.0, 320.0)).build_ui_state(
         |ui, actions: &mut Vec<BrowserAction>| {
             let mut paint = |_: &egui::Ui, _: egui::Rect, _: usize, _: usize, _: crate::pickers::browser::asset_browser::ItemPaintState| {};

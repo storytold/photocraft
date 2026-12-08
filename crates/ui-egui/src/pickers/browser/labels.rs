@@ -294,7 +294,7 @@ fn group_label_for_lang(lang: crate::i18n::Lang, action: GroupAction) -> Cow<'st
 
 fn label_for_lang(lang: crate::i18n::Lang, action: PickerAction, asset: PickerAsset) -> Cow<'static, str> {
     let source = action.english(asset);
-    let full = crate::i18n::tr(lang, &source);
+    let full = crate::i18n::tr(lang, source);
     if full != source {
         return Cow::Owned(full.to_owned());
     }
