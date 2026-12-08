@@ -57,7 +57,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "layer.videoLayers.replaceFootage",
     "path.addToSelection",
     "path.intersectWithSelection",
-    "path.set",
     "path.stroke",
     "path.subtractFromSelection",
     "path.transform",
