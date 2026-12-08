@@ -960,6 +960,8 @@ pub(super) mod filter_preview_ui;
 pub(super) mod filter_preview_worker;
 pub(crate) mod format_prompts;
 pub mod gallery_ui;
+#[cfg(test)]
+mod gaussian_blur_fraction_tests;
 pub(crate) mod guide_edit;
 pub mod guide_layout_ui;
 pub mod history_options_ui;

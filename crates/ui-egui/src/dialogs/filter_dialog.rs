@@ -45,6 +45,9 @@ const LENS_BLUR_DOCUMENT: &str = "lensBlurDocument";
 /// straightening angle reaches the dialog as 33.69 and not 33.7 (#12035).
 const ARBITRARY_ANGLE_DECIMALS: u32 = 2;
 
+/// The decimals of Gaussian Blur's Radius: its smallest radius is 0.1 px.
+const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
+
 /// Parameter keys measured in pixels (scaled for proxy previews).
 fn is_pixel_param(key: &str) -> bool {
     matches!(
@@ -397,6 +400,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             // Global Light's Altitude takes whole degrees, as its Angle does (#14980).
             if command == "layer.layerStyle.globalLight" && p.key == "altitude" {
                 p = p.decimals(0);
+            }
+            // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
+            if command == "filter.blur.gaussianBlur" && p.key == "radius" {
+                p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS);
             }
             if command == "image.rotation.arbitrary" && p.key == "angle" {
                 p = p.decimals(ARBITRARY_ANGLE_DECIMALS);
