@@ -298,15 +298,19 @@ pub(crate) fn fit_canvas(doc: &mut Document) -> (i32, i32) {
 
 /// Keep the Color Sampler points and the painting symmetry on their pixels after an edit shifted
 /// the document by `(dx, dy)` to show a board past the origin ([`fit_canvas`]), as Canvas Size's
-/// sampler map does (#9302). View state: no history step. The canvas only grew, so every point
-/// stays on it.
+/// sampler map does (#9302). The samplers are view state, no history step; the symmetry moves with
+/// the edit's step, so Undo puts it back. The canvas only grew, so every point stays on it. Call
+/// right after the edit that shifted the document.
 pub(crate) fn follow_shift(s: &mut Session, (dx, dy): (i32, i32)) {
     let Some(st) = s.active_mut().filter(|_| (dx, dy) != (0, 0)) else { return };
     for p in &mut st.color_samplers {
         *p = [p[0] + f64::from(dx), p[1] + f64::from(dy)];
     }
     let a = photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy));
+    let before = st.symmetry.clone();
     st.symmetry = st.symmetry.take().and_then(|sym| sym.transform(&a));
+    st.last_symmetry = st.last_symmetry.take().and_then(|sym| sym.transform(&a));
+    crate::symmetry_cmds::edit_moved(st, before);
 }
 
 fn next_artboard_name(doc: &Document) -> String {
@@ -1600,7 +1604,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.artboard.set",
             "Edit Artboard",
             &[],
-            r##"{"layer":id? (default: the active artboard),"x","y","width","height"?|"rect":[x,y,w,h]?,"preset":str?,"background":"white|black|transparent|custom"?,"color":…?,"name":str?,"moveContents":bool=true} → {layer, rect}"##,
+            r##"{"layer":id? (default: the active artboard),"layers":[id,…]? (set only the background on all listed artboards),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
             has_active_artboard,
             set_props
         ),

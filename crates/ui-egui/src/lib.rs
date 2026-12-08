@@ -834,6 +834,8 @@ mod pencil_pressure_toggles_tests;
 mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
 mod smudge_alt_finger_tests;
+#[cfg(test)]
+mod wand_no_pixels_warning_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
@@ -1048,6 +1050,8 @@ mod move_target_default_tests;
 
 #[cfg(test)]
 mod paint_bucket_pasteboard_color_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod selection_mode_per_tool_tests;
 #[cfg(test)]
 mod wand_press_inside_selection_tests;
 
@@ -1184,6 +1188,17 @@ mod patch_reset_tool_tests;
 #[cfg(test)]
 mod patch_tool_history_names_tests;
 #[cfg(test)]
+mod polygon_lasso_close_cursor_tests;
+
+#[cfg(test)]
+mod polygon_lasso_ctrl_click_close_tests;
+#[cfg(test)]
+mod polygon_lasso_first_click_modifier_tests;
+#[cfg(test)]
+mod polygon_lasso_point_on_release_tests;
+#[cfg(test)]
+mod polygon_lasso_shift_axis_snap_tests;
+#[cfg(test)]
 mod polygon_lasso_tests;
 
 #[cfg(test)]
@@ -1207,6 +1222,10 @@ mod export_data_sets_extension_tests;
 mod export_data_sets_missing_image_tests;
 #[cfg(test)]
 mod export_quality_tests;
+#[cfg(test)]
+mod layer_comps_to_files_destination_tests;
+#[cfg(test)]
+mod layer_comps_to_files_index_dialog_tests;
 #[cfg(test)]
 mod layer_comps_to_files_selected_tests;
 #[cfg(test)]
@@ -1250,6 +1269,9 @@ mod lasso_click_tests;
 #[cfg(test)]
 mod mixer_reset_transfer_flow_tests;
 #[cfg(test)]
+#[path = "tools/quick_selection_reset_tests.rs"]
+mod quick_selection_reset_tests;
+#[cfg(test)]
 mod reset_tip_tests;
 #[cfg(test)]
 mod rotate_steps_tests;
@@ -1259,6 +1281,9 @@ mod window_options_toggle_tests;
 mod zoom_keys_floating_active_document_tests;
 #[cfg(test)]
 mod zoom_mode_tests;
+
+#[cfg(test)]
+mod control_ui_pointer_zoom_tests;
 
 #[cfg(test)]
 mod red_eye_context_menu_tests;
