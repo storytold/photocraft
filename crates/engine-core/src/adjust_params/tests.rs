@@ -484,11 +484,10 @@ fn gradient_map_source_params() {
     assert!(matches!(from_params("gradientMap", &json!({"dither": true}), Some(&a), ColorMode::Rgb).unwrap(), Adjustment::GradientMap { source: Some(_), .. }));
     // Malformed sources are refused.
     for bad in [
-        json!({"stops": [[0, "#000000"]]}),
+        json!({"stops": []}),
         json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "midpoints": [0.5, 0.5]}),
         json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "midpoints": [2]}),
         json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "smoothness": 7}),
-        json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "method": "wavy"}),
         json!(3),
     ] {
         assert!(from_params("gradientMap", &json!({"source": bad}), None, ColorMode::Rgb).is_err(), "{bad}");

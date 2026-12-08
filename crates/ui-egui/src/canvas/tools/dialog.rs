@@ -4,6 +4,7 @@
 //! Which pick applies, and what each does, is `dialogs::canvas_input`'s; this file only maps the host's pointer
 //! calls onto those functions in document units.
 
+use craft::behavior::PointerButton;
 use craft::behavior::cursor::{Cursor, PaintedCursor};
 use craft::behavior::value::CancelReason;
 use craft::keymap::Mods;
@@ -14,6 +15,7 @@ use super::{FamilyTool, ToolScope};
 use crate::canvas::document_display::CanvasHost;
 use crate::dialogs::canvas_input::{self, DialogPick};
 use crate::pattern_fill_ui::{self, PhaseDrag};
+use crate::state::Tool;
 
 /// The gesture in progress under an armed pick. Nothing else is kept between passes: the pick itself is read
 /// from `canvas_input::armed` each pass.
@@ -43,7 +45,10 @@ pub(super) fn doc_point(pointer: &ToolPointer, cx: &ToolContext<'_>) -> [f64; 2]
 /// (the dialog edits the active document). `None` leaves the selected tool in charge.
 pub(crate) fn dialog_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut DialogTools, host: CanvasHost) -> Option<FamilyTool<'a>> {
     let pick = scope.with_app(|app| (app.session.active_index() == Some(host.idx)).then(|| canvas_input::armed(app)).flatten())?;
-    Some(Box::new(DialogTool { scope, state, pick }))
+    // The document's own canvas samples its pasteboard, in the main area or a floating window; a New Window for
+    // Document view does not.
+    let sample_pasteboard = pick == DialogPick::Color && scope.with_app(|app| host.is_primary(app));
+    Some(Box::new(DialogTool { scope, state, pick, sample_pasteboard }))
 }
 
 /// Ends the gesture of a dialog's pick when a pass of its press runs without that pick: a dialog opened above the one
@@ -65,11 +70,26 @@ struct DialogTool<'a> {
     scope: &'a ToolScope<'a>,
     state: &'a mut DialogTools,
     pick: DialogPick,
+    sample_pasteboard: bool,
 }
 
 impl CanvasTool for DialogTool<'_> {
+    fn takes(&self, button: PointerButton, _mods: Mods) -> bool {
+        button == PointerButton::Primary || (button == PointerButton::Secondary && self.sample_pasteboard)
+    }
+
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let at = doc_point(pointer, cx);
+        let sampled_pasteboard = self.sample_pasteboard
+            && cx.rect.contains(pointer.pos)
+            && cx.space().is_some_and(|space| self.scope.with_app(|app| canvas_input::pick_pasteboard(app, at, space.pasteboard())));
+        if pointer.button == PointerButton::Secondary {
+            // The secondary press on the image is let through to the canvas menu only under the foreground or
+            // background picker's Eyedropper, whose menu holds the sampling options (#19715). Under any other tool it
+            // would open that tool's menu behind the modal picker; a dialog's picker (Fill) keeps it blocked.
+            let eyedropper = self.scope.with_app(|app| app.ui.tool == Tool::Eyedropper && canvas_input::tool_color_picker(app));
+            return if sampled_pasteboard || !eyedropper { ToolAction::Done } else { ToolAction::Ignored };
+        }
         let (pick, mods) = (self.pick, pointer.mods);
         let state = &mut *self.state;
         // `(took the press, the press is the whole gesture)`
@@ -78,13 +98,14 @@ impl CanvasTool for DialogTool<'_> {
             match pick {
                 DialogPick::TonePicker(_) => (canvas_input::pick_tone(app, at), !follows),
                 DialogPick::CurvesPoint => (canvas_input::add_curve_point(app, at, mods.shift), true),
-                DialogPick::Color => (canvas_input::pick_color(app, at), !follows),
+                DialogPick::Color => (sampled_pasteboard || canvas_input::pick_color(app, at), !follows),
                 DialogPick::ParamDropper => (canvas_input::pick_dropper(app, at, mods), !follows),
                 DialogPick::ColorRange => (canvas_input::pick_color_range(app, at, mods), !follows),
                 // A drag after the locator's press does nothing (#9648).
                 DialogPick::Locator => (canvas_input::locate(app, at), true),
                 DialogPick::ShadowDrag => (canvas_input::drag_shadow(app, at, [0.0, 0.0]), false),
                 DialogPick::GradientDrag => (canvas_input::drag_gradient(app, at, [0.0, 0.0]), false),
+                DialogPick::SatinDrag => (canvas_input::drag_satin(app, true, [0.0, 0.0]), false),
                 DialogPick::PatternPhase => {
                     state.phase = pattern_fill_ui::press(app, at);
                     (state.phase.is_some(), false)
@@ -121,6 +142,9 @@ impl CanvasTool for DialogTool<'_> {
             DialogPick::GradientDrag => {
                 canvas_input::drag_gradient(app, start, total);
             }
+            DialogPick::SatinDrag => {
+                canvas_input::drag_satin(app, false, total);
+            }
             DialogPick::PatternPhase => {
                 // `false`: a pick change, an unlink or an outside phase change ended the gesture.
                 if let Some(mut drag) = state.phase.take()
@@ -137,9 +161,15 @@ impl CanvasTool for DialogTool<'_> {
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let at = doc_point(pointer, cx);
         let pick = self.pick;
+        let press = self.state.press;
         let state = &mut *self.state;
         // The release's own position counts, so a drag ending past the last move still lands there.
         self.scope.with_app(|app| {
+            if pick == DialogPick::SatinDrag
+                && let Some(start) = press
+            {
+                canvas_input::drag_satin(app, false, [at[0] - start[0], at[1] - start[1]]);
+            }
             if let Some(drag) = state.phase.take() {
                 pattern_fill_ui::release(app, drag, at);
             }
@@ -157,10 +187,10 @@ impl CanvasTool for DialogTool<'_> {
         false
     }
 
-    /// The drags that move content (the pattern's phase, a shadow's offset, a gradient's offset) follow every move from
+    /// The drags that move content (the pattern's phase, a shadow's or Satin's offset, a gradient's offset) follow every move from
     /// the press, so a move of a pixel or two moves it, as production's dialog drags; none of them reads a click.
     fn takes_every_move(&self) -> bool {
-        self.state.press.is_some() && matches!(self.pick, DialogPick::PatternPhase | DialogPick::ShadowDrag | DialogPick::GradientDrag)
+        self.state.press.is_some() && matches!(self.pick, DialogPick::PatternPhase | DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag)
     }
 
     fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}

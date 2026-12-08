@@ -63,8 +63,8 @@ fn app() -> Box<PhotocraftApp> {
 }
 
 /// The events that use a preset: Patterns select on a click and fill on a double click or a drop; Styles apply,
-/// Shift adding the effects, and a drop styles the active layer; Gradients select and apply; Shapes pick, place and
-/// place at a drop; Tool Presets apply.
+/// Shift adding the effects, and a drop styles the active layer; Gradients select, rename on a double click (#17724)
+/// and apply on a drop; Shapes pick, place and place at a drop; Tool Presets apply.
 #[test]
 fn each_panel_uses_a_preset_its_own_way() {
     let mut app = app();
@@ -81,7 +81,7 @@ fn each_panel_uses_a_preset_its_own_way() {
         (STYLES, PresetEvent::drop_at(item("s"), at, shift), run("style.presets.apply", json!({"preset": "s"}))),
         (STYLES, PresetEvent::select(group("G"), none), None),
         (GRADIENTS, PresetEvent::select(item("g"), none), run("gradient.presets.select", json!({"preset": "g"}))),
-        (GRADIENTS, PresetEvent::activate(item("g"), none), run("gradient.presets.apply", json!({"preset": "g"}))),
+        (GRADIENTS, PresetEvent::activate(item("g"), none), Some(Act::Rename("g".into()))),
         (GRADIENTS, PresetEvent::drop_at(item("g"), at, none), run("gradient.presets.apply", json!({"preset": "g"}))),
         (SHAPES, PresetEvent::select(item("Star"), none), Some(Act::CustomShapeTool)),
         (
@@ -251,4 +251,21 @@ fn the_patterns_are_held_until_the_library_changes() {
     let grown = held_patterns(&mut app);
     assert!(!Arc::ptr_eq(&first, &grown));
     assert!(grown.iter().any(|pattern| pattern.id == "held-test-extra"));
+}
+
+#[test]
+fn selecting_a_shape_preset_commits_the_displayed_background_bucket_mode() {
+    for behind in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+        app.ui.tool = Tool::PaintBucket;
+        app.ui.tool_options.bucket_clear = !behind;
+        app.ui.tool_options.bucket_behind = behind;
+        let ctx = app.ctx().clone();
+        apply(&mut app, &ctx, SHAPES, &[], &[item("Star")], vec![PresetEvent::select(item("Star"), Mods::NONE)]);
+        assert_eq!(app.ui.tool, Tool::CustomShape);
+        assert_eq!(app.ui.presets_ui.custom_shape, "Star");
+        assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id).map(String::as_str), Some("Star"));
+        assert!(!app.ui.tool_options.bucket_clear && !app.ui.tool_options.bucket_behind);
+    }
 }

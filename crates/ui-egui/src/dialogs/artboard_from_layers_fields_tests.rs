@@ -25,7 +25,9 @@ fn new_artboard_from_layers_focuses_the_name_and_makes_a_white_artboard() {
     let mut app = app_with_selected_layer();
     let spec = photocraft_engine::commands::find(COMMAND).unwrap();
     let params = super::params(&mut app, COMMAND, spec.params);
-    assert_eq!(params.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["name", "width", "height"]);
+    let keys: Vec<_> = params.iter().map(|p| p.key.as_str()).collect();
+    // The separate Preset field (#14575) belongs between Name and Width.
+    assert!(matches!(keys.as_slice(), ["name", "width", "height"] | ["name", "preset", "width", "height"]), "unexpected fields: {keys:?}");
 
     let id = super::open(&mut app, COMMAND).unwrap();
     let mut h = Harness::builder()
