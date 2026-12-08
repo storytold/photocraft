@@ -4678,6 +4678,25 @@ fn file_info_preview_of_an_edited_malformed_packet_is_what_ok_writes() {
     assert_eq!(file_info_preview(Some(stored), &cleared), written);
 }
 
+/// #21942 review: the RDF end tag scan resolves each closing tag in time that does not grow with the
+/// nesting depth, so a deeply nested malformed packet (about 1.1 MB) previews at once.
+#[test]
+fn file_info_preview_of_a_deeply_nested_packet_is_quick() {
+    let deep = "<RDF>".repeat(100_000) + &"</RDF>".repeat(100_000);
+    let start = std::time::Instant::now();
+    assert_eq!(file_info_preview(Some(&deep), &json!({})), deep);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "took {:?}", start.elapsed());
+    // Shadowing still holds at depth: an inner rebinding of the default namespace ends with its element.
+    let ns = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    let nested = format!(
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><RDF xmlns=\"{ns}\">{}{}</RDF></x:xmpmeta>",
+        "<g xmlns=\"urn:other\"><RDF>".repeat(1000),
+        "</RDF></g>".repeat(1000)
+    );
+    let out = write_file_info(Some(&nested), &json!({"authorTitle": "Artist"}));
+    assert!(out.find("AuthorsPosition").unwrap() > out.rfind("</g>").unwrap(), "the edit sits in the outer RDF element: {out}");
+}
+
 #[test]
 fn file_info_preview_keeps_an_unchanged_keyword_with_a_comma() {
     let stored = r#"<x:xmpmeta><rdf:RDF><rdf:Description><dc:subject><rdf:Bag><rdf:li>Washington, D.C.</rdf:li><rdf:li>dusk</rdf:li></rdf:Bag></dc:subject></rdf:Description>"#;

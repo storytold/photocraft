@@ -189,6 +189,10 @@ fn a_malformed_packet_is_shown_as_it_is() {
         "<a><b\u{A0}k=\"v\"/></a>",
         "<a><b></b\u{A0}></a>",
         "<a><b k=\"&bogus;\"/></a>",
+        "<a><b>\u{1}</b></a>",
+        "<a><b k=\"\u{1}\"/></a>",
+        "<a><!--\u{1}--><b/></a>",
+        "<a><b>\u{FFFE}</b></a>",
     ] {
         assert_eq!(raw_data_text(malformed), malformed);
     }
@@ -458,4 +462,6 @@ fn valid_names_and_comments_between_elements_still_format() {
         raw_data_text("<a><b k=\"&quot;&#65;\">&amp;&lt;&gt;&apos;&quot;&#x42;&#67;</b></a>"),
         "<a>\n   <b k=\"&quot;&#65;\">&amp;&lt;&gt;&apos;&quot;&#x42;&#67;</b>\n</a>"
     );
+    // Tab, line feed and characters up to U+10FFFF outside the excluded ranges are text.
+    assert_eq!(raw_data_text("<a><b>x\ty\u{E000}\u{FFFD}\u{10000}</b></a>"), "<a>\n   <b>x\ty\u{E000}\u{FFFD}\u{10000}</b>\n</a>");
 }

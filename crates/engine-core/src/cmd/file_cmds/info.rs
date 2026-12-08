@@ -441,14 +441,16 @@ fn rdf_end_tag(x: &str) -> Option<(usize, usize)> {
 fn rdf_end_scan(x: &str) -> Option<(usize, usize, bool)> {
     let b = x.as_bytes();
     let is_ws = |c: u8| matches!(c, b' ' | b'\t' | b'\r' | b'\n');
-    // One entry per open element: the `(prefix, binds the RDF namespace)` pairs its start tag
-    // declares; the default namespace is the empty prefix.
-    let mut scopes: Vec<Vec<(String, bool)>> = Vec::new();
+    // One entry per open element: the prefixes its start tag declares; the default namespace is
+    // the empty prefix.
+    let mut scopes: Vec<Vec<String>> = Vec::new();
+    // Per prefix, whether each open element declaring it binds the RDF namespace, outermost first.
     // The innermost open element that declares the prefix decides (Namespaces in XML 1.0,
-    // section 6): search the scopes from the innermost outwards, never the flattened list backwards.
-    let resolves_to_rdf = |scopes: &[Vec<(String, bool)>], name: &str| {
+    // section 6), and looking it up does not grow with the nesting depth.
+    let mut bindings: std::collections::HashMap<String, Vec<bool>> = std::collections::HashMap::new();
+    let resolves_to_rdf = |bindings: &std::collections::HashMap<String, Vec<bool>>, name: &str| {
         let (prefix, local) = name.split_once(':').unwrap_or(("", name));
-        local == "RDF" && scopes.iter().rev().flat_map(|scope| scope.iter().rev()).find(|(p, _)| p == prefix).is_some_and(|(_, rdf)| *rdf)
+        local == "RDF" && bindings.get(prefix).and_then(|b| b.last()).is_some_and(|rdf| *rdf)
     };
     let mut found: Option<(usize, usize, bool)> = None;
     let mut i = 0usize;
@@ -483,10 +485,14 @@ fn rdf_end_scan(x: &str) -> Option<(usize, usize, bool)> {
             let tail = x[name_end..].trim_start_matches([' ', '\t', '\r', '\n']);
             if tail.starts_with('>') {
                 let end = x.len() - tail.len() + 1;
-                if resolves_to_rdf(&scopes, &x[name_start..name_end]) {
-                    found = Some((i, end, resolves_to_rdf(&scopes, "rdf:RDF")));
+                if resolves_to_rdf(&bindings, &x[name_start..name_end]) {
+                    found = Some((i, end, resolves_to_rdf(&bindings, "rdf:RDF")));
                 }
-                scopes.pop();
+                for prefix in scopes.pop().unwrap_or_default() {
+                    if let Some(b) = bindings.get_mut(&prefix) {
+                        b.pop();
+                    }
+                }
                 i = end;
             } else {
                 i = name_end.max(i + 2);
@@ -540,7 +546,10 @@ fn rdf_end_scan(x: &str) -> Option<(usize, usize, bool)> {
             break;
         }
         if !self_closed {
-            scopes.push(decls);
+            for (prefix, rdf) in &decls {
+                bindings.entry(prefix.clone()).or_default().push(*rdf);
+            }
+            scopes.push(decls.into_iter().map(|(prefix, _)| prefix).collect());
         }
         i = j;
     }

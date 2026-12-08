@@ -96,9 +96,13 @@ pub(crate) fn raw_data_text(packet: &str) -> String {
     indent_xml(packet).unwrap_or_else(|| packet.to_owned())
 }
 
-/// `xml` one markup item per line, indented, or `None` when its tags do not nest or it has no
-/// document element.
+/// `xml` one markup item per line, indented, or `None` when its tags do not nest, it has no
+/// document element or it holds a character XML does not allow.
 fn indent_xml(xml: &str) -> Option<String> {
+    // A character XML does not allow (`Char` in XML 1.0), such as U+0001, is not well formed anywhere.
+    if !xml.chars().all(|c| matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)) {
+        return None;
+    }
     let mut out = String::with_capacity(xml.len() + xml.len() / 4);
     // The names of the open elements: an end tag must close the innermost one.
     let mut open: Vec<&str> = Vec::new();
