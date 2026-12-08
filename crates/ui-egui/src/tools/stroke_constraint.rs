@@ -225,10 +225,10 @@ pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, p
     }
 }
 
-/// Whether the line preview draws the brush footprint at the pointer. Precise + Caps Lock normally shows the tip ring,
-/// but the cursor falls back to the crosshair when the tip's outline fits inside the crosshair's reach on screen (a
-/// small round tip, #20752); the footprint then follows the cursor the canvas actually shows, so the two cannot
-/// disagree.
+/// Whether the line preview draws the brush footprint at the pointer. Precise + Caps Lock normally shows the tip
+/// ring (or, for a tip too small to read, the small tip with its own rings and arms); the cursor falls back to the
+/// crosshair only when it cannot show the outline. The footprint then follows the cursor the canvas actually shows,
+/// so the two cannot disagree.
 fn line_preview_footprint(app: &crate::PhotocraftApp) -> bool {
     use photocraft_engine::prefs::PaintingCursor;
     let painting = app.session.prefs().cursors.painting;
@@ -271,8 +271,9 @@ mod tests {
         assert!(!preview_shows_footprint(PaintingCursor::NormalTip, true));
     }
 
-    /// Under Precise + Caps Lock a round brush shows the ring unless its outline fits inside the crosshair's reach, and
-    /// the line preview draws the footprint exactly when the cursor shows no ring (#20752).
+    /// Under Precise + Caps Lock a round brush shows its tip (a small one as the small tip with rings and arms, a big
+    /// one as its circle/outline), and the line preview draws the footprint exactly when the cursor shows no tip
+    /// (#20752).
     #[test]
     fn precise_caps_lock_footprint_follows_the_round_tip_cursor() {
         use crate::guide_cursor_tests::{harness, hover};
@@ -288,11 +289,11 @@ mod tests {
             let app = h.state();
             assert!(app.caps_lock, "Caps Lock reaches the app");
             let cursor = app.canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone()).expect("the tool cursor over the canvas");
-            let ring = matches!(cursor, Cursor::Painted(PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. }));
-            assert_eq!(line_preview_footprint(app), !ring, "size {size}: footprint shown iff the cursor shows no ring ({cursor:?})");
-            shown.push(ring);
+            let tip = matches!(cursor, Cursor::Painted(PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. } | PaintedCursor::SmallTip { .. }));
+            assert_eq!(line_preview_footprint(app), !tip, "size {size}: footprint shown iff the cursor shows no tip ({cursor:?})");
+            shown.push(tip);
         }
-        assert_eq!(shown, [false, true], "the small tip falls back to the crosshair, the big one keeps its ring");
+        assert_eq!(shown, [true, true], "both sizes show their tip: the small one as a small tip, the big one as its ring");
     }
 
     #[test]
