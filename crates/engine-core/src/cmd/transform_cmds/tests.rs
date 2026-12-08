@@ -840,7 +840,7 @@ fn a_soft_shapes_frame_follows_its_path() {
 }
 
 /// A stroked soft shape's frame is the hard shape's rendered frame for every stroke alignment:
-/// a centred stroke reaches half its width past the path, not its full width; both stop at
+/// a centred stroke reaches half its width past the path, including beyond
 /// the canvas edge.
 #[test]
 fn a_stroked_soft_shapes_frame_matches_the_hard_shapes() {
@@ -859,7 +859,7 @@ fn a_stroked_soft_shapes_frame_matches_the_hard_shapes() {
         };
         let hard = boxes(&s);
         // Hand-computed: the path is x..x + 60 x 50..90, the stroke reaches `reach` px past it.
-        assert_eq!(hard.0, Rect::new((x - reach).max(0), 50 - reach, x + 60 + reach, 90 + reach), "{align} at {x}: the hard shape's frame");
+        assert_eq!(hard.0, Rect::new(x - reach, 50 - reach, x + 60 + reach, 90 + reach), "{align} at {x}: the hard shape's frame");
         s.execute("layer.vectorMask.edit", json!({"density": 60, "feather": 8})).unwrap();
         assert_eq!(boxes(&s), hard, "{align} at {x}: Density and Feather leave the frame");
         s.execute("layer.vectorMask.edit", json!({"density": 100, "feather": 8})).unwrap();
