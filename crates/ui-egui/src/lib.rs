@@ -1331,6 +1331,9 @@ mod screen_mode_tab_standard_tests;
 mod screen_mode_reveal_overlay_tests;
 
 #[cfg(test)]
+mod screen_mode_shift_tab_edge_reveal_tests;
+
+#[cfg(test)]
 mod screen_mode_shift_tab_full_screen_tests;
 
 #[cfg(test)]
