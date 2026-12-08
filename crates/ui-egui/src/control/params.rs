@@ -54,6 +54,7 @@ pub const UI_SET_FIELDS: [&str; 59] = [
     "frameTarget",
     "camTransformOnDrop",
     "moveShowTransform",
+    "objectShowAllObjects",
     "tileGrid",
     "layerFilter",
     "histogramPanel",

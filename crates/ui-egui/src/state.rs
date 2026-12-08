@@ -29,7 +29,7 @@ pub use color_panel::ColorPanelState;
 pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
 pub use text_edit::{TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
-pub use tool_options::{ObjectFinderMode, SampleAllLayers, SelectionOverlayColor, ToolOptions};
+pub use tool_options::{ObjectFinderMode, OverlayShow, QuickSelectionMode, SampleAllLayers, SelectionOverlayColor, ToolOptions};
 use tool_options::{default_brush_tool, yes};
 pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};
 
@@ -498,9 +498,6 @@ pub struct UiState {
     /// Brushes panel: list or grid, zoom, collapsed groups and the search filter. Starts as a list.
     #[serde(default = "brushes_list", deserialize_with = "brushes_saved")]
     pub(crate) brushes_panel: Tracked<PresetState<BrushKey>>,
-    /// Marquee options-bar mode: 0 new, 1 add, 2 subtract, 3 intersect (modifier keys override).
-    #[serde(default)]
-    pub selection_mode: u8,
     #[serde(default)]
     pub tool_options: Tracked<ToolOptions>,
     /// The shape Fill / Stroke swatches' recently used gradients, newest first (the Gradient
@@ -659,7 +656,6 @@ impl Default for UiState {
             brush_section: 0,
             brush_curves_open: BTreeSet::new(),
             brushes_panel: brushes_list(),
-            selection_mode: 0,
             tool_options: Tracked::new(ToolOptions::default()),
             recent_gradients: Vec::new(),
             next_id: 1,
@@ -676,6 +672,15 @@ impl Default for UiState {
 }
 
 impl UiState {
+    /// The current tool's remembered options-bar operation. Modifier keys override this for a gesture.
+    pub(crate) fn selection_mode(&self) -> u8 {
+        self.tool_options.selection_mode(self.tool)
+    }
+
+    pub(crate) fn set_selection_mode(&mut self, mode: u8) {
+        self.tool_options.set_selection_mode(self.tool, mode);
+    }
+
     /// Records `tool` as the last one used in its shortcut group and toolbar slot.
     pub fn remember_group_tool(&mut self, tool: Tool) {
         if self.group_tools.first() != Some(&tool) {

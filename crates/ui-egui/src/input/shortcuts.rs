@@ -86,6 +86,7 @@ pub fn default_shortcut(id: &str) -> Option<String> {
         .or_else(|| photocraft_engine::commands::find(id).and_then(|c| c.shortcut))
         .or_else(|| crate::menu_catalog::CATALOG.iter().find(|c| c.3 == id).and_then(|c| c.2))
         .or_else(|| photocraft_engine::prefs::TEMPORARY_TOOLS.iter().find(|t| t.0 == id).map(|t| t.2))
+        .or_else(|| (id == crate::tool_shortcuts::PREVIEW_MODE).then_some("N"))
         .map(str::to_string)
         .or_else(|| crate::tool_shortcuts::tool(id).and_then(crate::tool_shortcuts::default))
 }
@@ -317,6 +318,8 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // However the tool was picked (toolbar, flyout, shortcut, automation), its group's key and its
     // toolbar slot bring it back later (#2608). A temporary tool is no choice, so it isn't noted.
     app.ui.remember_group_tool(crate::tool_memory::selected(app));
+    // Show all objects belongs to the Object Selection tool: another tool turns it off (#18430).
+    crate::object_finder::show_all_ends_with_tool(app);
 }
 
 /// Esc and the view keys. The UI pass runs it last (`ui_body`), so the canvas's

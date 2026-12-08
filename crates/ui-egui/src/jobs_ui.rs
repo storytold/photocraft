@@ -791,10 +791,13 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.ui.status_error = false;
             crate::dialogs::batch_result(app, result);
         }
-        JobOutcome::Done(_) => {
+        JobOutcome::Done(result) => {
             app.sync_views();
             app.ui.status = e.label;
             app.ui.status_error = false;
+            if e.command == "layer.smartObjects.replaceContents" {
+                notices::io_result_warnings(app, &result, tl!("Replaced Smart Object contents"));
+            }
         }
         JobOutcome::Failed(err) => {
             if matches!(e.command.as_str(), "file.print" | "file.printOneCopy") {

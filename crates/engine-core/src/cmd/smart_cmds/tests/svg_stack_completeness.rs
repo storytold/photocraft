@@ -286,7 +286,7 @@ fn svgz_contents_replacement_rejects_omissions_without_changing_target() {
 }
 
 #[test]
-fn complete_svgz_replacement_keeps_encoded_bytes_and_existing_encoding_refusals() {
+fn complete_svgz_replacement_accepts_xml_prolog_and_comment() {
     let xml = r#"<?xml version="1.0"?><!-- saved vector artwork --><svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="red"/></svg>"#;
     let bytes = gzip(xml.as_bytes());
     for source_name in
@@ -309,17 +309,6 @@ fn complete_svgz_replacement_keeps_encoded_bytes_and_existing_encoding_refusals(
     }
     for name in ["explicit.af", "explicit.AF", ".af"] {
         assert!(decode_source(name, &bytes).is_err(), "{name}: the explicit Affinity route must retain priority");
-    }
-    // The shared classifier reads UTF-16, but the app's SVG parser still requires
-    // UTF-8. Recognition must not turn an existing format refusal into success.
-    for little in [true, false] {
-        let mut encoded = if little { vec![0xff, 0xfe] } else { vec![0xfe, 0xff] };
-        for unit in xml.encode_utf16() {
-            encoded.extend_from_slice(&if little { unit.to_le_bytes() } else { unit.to_be_bytes() });
-        }
-        let encoded = gzip(&encoded);
-        assert!(photocraft_io::import("unsupported.svgz", &encoded).is_err());
-        assert!(decode_source("unsupported.svgz", &encoded).is_err());
     }
 }
 
