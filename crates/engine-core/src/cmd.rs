@@ -127,6 +127,8 @@ mod remove_background_mask_target_tests;
 pub mod render_cmds;
 #[cfg(test)]
 mod rotate_canvas_bitmap_tests;
+#[cfg(test)]
+mod solid_fill_behind_tests;
 
 #[cfg(test)]
 mod rotate_canvas_guides_tests;
