@@ -210,8 +210,8 @@ pub(crate) struct PcRawSource {
     /// generation): a request with the same settings (a pan or a zoom) develops nothing new.
     asked: Mutex<Option<CameraRaw>>,
     generation: Arc<AtomicU64>,
-    /// The generation a job develops now, so a request with the same settings waits for it.
-    developing: Arc<Mutex<Option<u64>>>,
+    /// The generation whose frame a job makes now, and whether its develop still runs.
+    developing: Arc<Mutex<InFlight>>,
     /// The open-time dialog's re-toned proxy, kept across jobs.
     retoned: Arc<Mutex<Option<Retoned>>>,
     /// Whether the workspace asked for the scope since the last request: the next job then counts it.
@@ -226,6 +226,16 @@ pub(crate) struct PcRawSource {
     block: u32,
     /// Wakes the UI when a refinement lands.
     ctx: egui::Context,
+}
+
+/// The proxy develop in progress: a request with the same settings waits for its frame, and newer settings wait while its
+/// develop runs (one develop at a time).
+#[derive(Default)]
+pub(crate) struct InFlight {
+    /// The generation whose frame a job makes now.
+    pub(crate) frame: Option<u64>,
+    /// Whether that job's develop still runs.
+    pub(crate) develop: bool,
 }
 
 impl PcRawSource {
@@ -350,7 +360,7 @@ impl PcRawSource {
 
 impl PcRawSource {
     /// The work of the develop job for `request`, which the job runs with its cancellation.
-    pub(crate) fn preview(&self, request: &RawPreviewRequest) -> impl FnOnce(&Cancel) -> Result<PreviewDone, String> + Send + 'static {
+    pub(crate) fn preview(&self, request: &RawPreviewRequest) -> impl FnOnce(&Cancel) -> Result<PreviewDone, String> + Send + use<> {
         // The request's revision only counts source changes; the develops of one source are told apart by this order, so
         // an older job that finishes after a newer one does not replace its result, and the refinement follows the
         // settings.
@@ -398,15 +408,17 @@ impl PcRawSource {
                 let label = if developed.backend == "gpu" { "GPU" } else { "CPU" };
                 PreviewDone::new(Duration::from_secs_f64(developed.render_ms.max(0.0) / 1000.0)).backend(label)
             };
-            // The frame of these settings is shown, or a job develops it now: a pan or a zoom develops nothing.
+            // The frame of these settings is shown, or a job develops it now: a pan or a zoom develops nothing. One develop
+            // runs at a time: newer settings wait for the running one, and a waiting job whose settings were replaced
+            // meanwhile gives up, so a slider drag leaves at most one develop waiting, with the newest settings.
             loop {
                 if let Some(shown) = developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().filter(|d| d.generation == generation) {
                     return Ok(done(shown));
                 }
                 let mut now = developing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 // The web runs one job at a time: nothing to wait for there.
-                if *now != Some(generation) || cfg!(target_arch = "wasm32") {
-                    *now = Some(generation);
+                if (now.frame != Some(generation) && !now.develop) || cfg!(target_arch = "wasm32") {
+                    *now = InFlight { frame: Some(generation), develop: true };
                     break;
                 }
                 drop(now);
@@ -415,24 +427,33 @@ impl PcRawSource {
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
-            /// Clears the develop in progress when the job ends, however it ends.
-            struct Developing(Arc<Mutex<Option<u64>>>, u64);
+            /// Marks the develop of generation `.1` ended when dropped, however it ends; with `.2` also its frame (the job ended).
+            struct Developing(Arc<Mutex<InFlight>>, u64, bool);
             impl Drop for Developing {
                 fn drop(&mut self) {
                     let mut now = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if *now == Some(self.1) {
-                        *now = None;
+                    if now.frame == Some(self.1) {
+                        if self.2 {
+                            now.frame = None;
+                        }
+                        now.develop = false;
                     }
                 }
             }
-            let _developing = Developing(developing, generation);
+            let _making_frame = Developing(developing.clone(), generation, true);
+            let running_develop = Developing(developing, generation, false);
             #[cfg(test)]
             proxy_develops.fetch_add(1, Ordering::Relaxed);
-            let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run())).map_err(|_| "RAW Develop preview failed".to_string())?;
-            // A pan or a zoom cancels the job, but its settings are still the ones to show; newer settings replace it.
-            if cancel.is_cancelled() && generations.load(Ordering::Relaxed) != generation {
+            // A pan or a zoom cancels the job, but its settings are still the ones to show; cancelled with newer settings
+            // asked for, the develop stops at its next stage and shows nothing.
+            let stale = || cancel.is_cancelled() && generations.load(Ordering::Relaxed) != generation;
+            let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run_until(&stale))).map_err(|_| "RAW Develop preview failed".to_string());
+            // Newer settings may develop while this frame is published.
+            drop(running_develop);
+            let frame = frame?;
+            let Some(frame) = frame.filter(|_| !stale()) else {
                 return Err("RAW Develop preview cancelled".to_string());
-            }
+            };
             let label = if frame.backend == "gpu" { "GPU" } else { "CPU" };
             let superseded = |slot: &Option<Arc<Developed>>| slot.as_ref().is_some_and(|current| current.revision > order);
             // A newer develop is shown already: this frame is neither counted nor converted.
@@ -807,3 +828,6 @@ mod visible_part_tests;
 
 #[cfg(test)]
 mod retone_cache_tests;
+
+#[cfg(test)]
+mod cancel_tests;
