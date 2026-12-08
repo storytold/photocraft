@@ -6,7 +6,7 @@
 //! changing it never adds a history step. Every structural change below is one history step.
 
 use photocraft_color::PixelFormat;
-use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -24,16 +24,16 @@ use moves::link_groups;
 pub use moves::shift_surface;
 #[cfg(test)]
 pub(crate) use moves::with_links;
-pub use moves::{move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, translate, wrapped_delta};
+pub use moves::{move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, translate, wrapped_delta};
 pub(crate) use moves::{wrap_path, wrap_surface, wraps_linked_masks};
 pub use selection::targets;
 pub use selection::top_level;
 use selection::{doc_state, find_layers, select_all_layers, select_linked};
 pub(crate) use selection::{mask_targets, recorded_step, reselect};
 pub use selection::{select, selected, set_selection};
-pub use structure::deletion_neighbours;
-pub(crate) use structure::{check_group_depth, relink_copies};
-pub use structure::{delete_selected, duplicate_selected, group_layers, set_visible_selected};
+pub(crate) use structure::{can_group_layers, check_group_depth, relink_copies};
+pub use structure::{delete_selected, duplicate_selected, duplicate_selected_with_links, group_layers, set_visible_selected};
+pub use structure::{deletion_neighbours, merges_clipping_mask};
 use structure::{link_layers, lock_layers, merge_layers, rename_layer, reverse};
 
 // ---------- enabled predicates ----------
@@ -168,7 +168,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Lock Layers…",
             &["Layer"],
             Some("Cmd+/"),
-            r##"{"transparency":bool?,"pixels":bool?,"position":bool?,"artboard":bool?,"all":bool?} (none given: toggle lock all)"##,
+            r##"{"transparency":bool?,"pixels":bool?,"position":bool?,"artboard":bool?,"all":bool?} (selected layers; none given: toggle lock all)"##,
             has_layer,
             lock_layers
         ),
@@ -178,6 +178,9 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod group_from_layers_history_tests;
 
 #[cfg(test)]
 mod layers_panel_parity_tests;
@@ -196,3 +199,24 @@ mod merge_layers_history_match_tests;
 
 #[cfg(test)]
 mod group_from_layers_one_layer_expanded_tests;
+
+#[cfg(test)]
+mod move_board_test_util;
+
+#[cfg(test)]
+mod move_artboard_overlap_tests;
+
+#[cfg(test)]
+mod move_join_board_by_area_tests;
+
+#[cfg(test)]
+mod move_leave_board_top_tests;
+
+#[cfg(test)]
+mod move_nest_locked_target_tests;
+
+#[cfg(test)]
+mod move_board_position_lock_tests;
+
+#[cfg(test)]
+mod move_board_takes_layers_tests;
