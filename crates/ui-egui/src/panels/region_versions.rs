@@ -49,8 +49,21 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
 /// selected is already in [`version`]; the hidden path is held as its document's place, since its content can only
 /// change with the document's revision, which `version` holds too.
 pub(crate) fn options_bar(app: &PhotocraftApp) -> u64 {
-    let sessions =
-        (crate::transform_tool::bar_key(app), crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
+    options_bar_of(app, crate::transform_tool::bar_key(app))
+}
+
+/// The layout version of the options bar ([`options_bar`] with the open Free Transform's [`bar_layout_key`] in place of
+/// its live box): a Free Transform drag changes the values of the bar's fields in every frame and not what the bar
+/// shows, so the bar keeps its layout through the drag instead of measuring itself again in every frame (#21698).
+///
+/// [`bar_layout_key`]: crate::transform_tool::bar_layout_key
+pub(crate) fn options_bar_layout(app: &PhotocraftApp) -> u64 {
+    options_bar_of(app, crate::transform_tool::bar_layout_key(app))
+}
+
+/// [`options_bar`] with `transform` as the open Free Transform's key.
+fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
+    let sessions = (transform, crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
     let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key());
     // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry), and ⇧ held
     // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar. The Selection
@@ -350,6 +363,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     );
     let editing = (text_target(app), ui.pen.as_ref().map(|p| p.draft.knots.len()), crate::canvas::tools::in_gesture(app), crop, task_bars);
     let previews = (
+        crate::transform_tool::preview_ready(app),
         adjustment_preview(app),
         crate::adjustment_bottom_row::canvas_key(app),
         crate::canvas::filter_preview::canvas_key(app),
