@@ -18,6 +18,10 @@ const PASTEBOARD: [f64; 2] = [-10.0, 130.0];
 const PARAGRAPH_BLANK: [f64; 2] = [154.0, 185.0];
 
 fn editing_app(paragraph: bool) -> (Box<PhotocraftApp>, LayerId, usize) {
+    editing_from_tool(paragraph, Tool::Move)
+}
+
+fn editing_from_tool(paragraph: bool, previous_tool: Tool) -> (Box<PhotocraftApp>, LayerId, usize) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 400, "height": 280, "background": "white"})).unwrap();
     let params = if paragraph {
@@ -30,6 +34,7 @@ fn editing_app(paragraph: bool) -> (Box<PhotocraftApp>, LayerId, usize) {
         app.run("type.edit", json!({"layer": layer.0, "transform": [1.0, 0.18, -0.24, 1.0, 116.0, 94.0]})).unwrap();
     }
     let history = app.session.active().unwrap().history.past_len();
+    app.ui.tool = previous_tool;
     let ctx = app.ctx().clone();
     crate::type_tool::edit_active(&mut app, &ctx).unwrap();
     testing::shown(&mut app);
@@ -68,20 +73,31 @@ fn assert_committed(app: &PhotocraftApp, layer: LayerId, history: usize) -> &str
 
 #[test]
 fn a_plain_outside_right_click_commits_like_left_click_before_the_normal_menu() {
-    for (paragraph, outside, next_menu) in [(false, ON_IMAGE, MenuKind::Tool), (true, PASTEBOARD, MenuKind::Pasteboard)] {
-        let (mut left, left_layer, left_history) = editing_app(paragraph);
+    // Entering the editor from another tool returns to that tool on commit, so its menu is the next one.
+    for (previous_tool, paragraph, outside) in [(Tool::Type, false, ON_IMAGE), (Tool::Type, true, PASTEBOARD), (Tool::Move, false, ON_IMAGE)] {
+        let (mut left, left_layer, left_history) = editing_from_tool(paragraph, previous_tool);
         type_suffix(&mut left);
         testing::click(&mut left, outside, Modifiers::NONE);
         let left_label = assert_committed(&left, left_layer, left_history);
+        assert_eq!(left.ui.tool, previous_tool);
 
-        let (mut right, right_layer, right_history) = editing_app(paragraph);
+        let (mut right, right_layer, right_history) = editing_from_tool(paragraph, previous_tool);
         type_suffix(&mut right);
         testing::secondary_click(&mut right, outside, Modifiers::NONE);
         assert_eq!(assert_committed(&right, right_layer, right_history), left_label);
+        assert_eq!(right.ui.tool, previous_tool);
         assert!(right.ui.canvas_tool_menu.is_none(), "the commit consumes the click");
 
         testing::secondary_click(&mut right, outside, Modifiers::NONE);
-        assert_eq!(right.ui.canvas_tool_menu.as_ref().map(|menu| &menu.kind), Some(&next_menu));
+        let menu = right.ui.canvas_tool_menu.as_ref().map(|menu| &menu.kind);
+        match previous_tool {
+            Tool::Move => assert!(
+                matches!(menu, Some(MenuKind::Layers { layers, isolate: false, .. }) if layers.iter().any(|(_, name)| name == "Background")),
+                "the restored Move tool opens the layer menu at the background: {menu:?}"
+            ),
+            _ if paragraph => assert_eq!(menu, Some(&MenuKind::Pasteboard)),
+            _ => assert_eq!(menu, Some(&MenuKind::Tool)),
+        }
         assert_eq!(assert_committed(&right, right_layer, right_history), left_label);
         right.run("edit.undo", json!({})).unwrap();
         assert_eq!(text(&right, right_layer), "Hello wrold", "one Undo restores the original text");
