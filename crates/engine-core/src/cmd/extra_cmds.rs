@@ -531,6 +531,7 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The reference names the state "Make Layer" however the command runs (#16760).
     let selection_before = d.selection().to_vec();
+    let solo_before = solo_before_step(s);
     let (old_id, id) = s.edit("Make Layer", |doc, active| {
         let bg = doc.background().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         // An empty Name gets the default name, as in the dialog.
@@ -563,9 +564,7 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
         retarget_layer_refs(doc, old_id, id);
         Ok((old_id, id))
     })?;
-    if let Some(st) = s.active_mut() {
-        retarget_show_only(st, old_id, id);
-    }
+    retarget_show_only_in_step(s, solo_before, old_id, id);
     // The selection and the history state's target move to the new id in the same step.
     let ids = if select { vec![id] } else { selection_before.iter().map(|&l| if l == old_id { id } else { l }).collect() };
     let active = (select || s.active().is_some_and(|st| st.active_layer == Some(id))).then_some(id);
@@ -695,6 +694,47 @@ pub(crate) fn retarget_show_only(st: &mut crate::doc_state::DocState, from: Laye
         }
         rows.iter_mut().filter(|(layer, _)| *layer == from).for_each(|(layer, _)| *layer = to);
     }
+}
+
+/// The history state the next step starts from and the saved solo state then, for [`retarget_show_only_in_step`].
+pub(crate) fn solo_before_step(s: &Session) -> Option<(u64, Option<crate::doc_state::ShowOnly>)> {
+    let st = s.active()?;
+    Some((st.history.row_id(st.history.past_len())?, st.show_only.clone()))
+}
+
+/// [`retarget_show_only`] for a step that has just run, kept with it: undoing the step brings back the solo state
+/// from before (naming the layer's old id, which undo restores), and redoing it brings back the retargeted one. The
+/// state is view state outside history, so without this an undo leaves it naming an id the document no longer has.
+/// The entries of steps history no longer holds are dropped.
+pub(crate) fn retarget_show_only_in_step(s: &mut Session, before: Option<(u64, Option<crate::doc_state::ShowOnly>)>, from: LayerId, to: LayerId) {
+    let Some(st) = s.active_mut() else { return };
+    retarget_show_only(st, from, to);
+    let Some((start, saved)) = before else { return };
+    if saved == st.show_only {
+        return;
+    }
+    let Some(end) = st.history.row_id(st.history.past_len()) else { return };
+    let history = &st.history;
+    st.undo_show_only.retain(|(kept_from, kept_to, ..)| *kept_to != end && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
+    st.undo_show_only.push((start, end, saved, st.show_only.clone()));
+}
+
+/// Undo just left the state `left` for the current one: when that undid a retargeting step, the saved solo state
+/// names the layer's old id again.
+pub(crate) fn restore_show_only_after_undo(st: &mut crate::doc_state::DocState, left: Option<u64>) {
+    let Some(left) = left else { return };
+    let Some(id) = st.history.row_id(st.history.past_len()) else { return };
+    let Some((_, _, before, _)) = st.undo_show_only.iter().find(|(from, to, ..)| *from == id && *to == left) else { return };
+    st.show_only = before.clone();
+}
+
+/// Redo just left the state `left` for the current one: when that redid a retargeting step, the saved solo state
+/// names the new id again.
+pub(crate) fn restore_show_only_after_redo(st: &mut crate::doc_state::DocState, left: Option<u64>) {
+    let Some(left) = left else { return };
+    let Some(id) = st.history.row_id(st.history.past_len()) else { return };
+    let Some((_, _, _, after)) = st.undo_show_only.iter().find(|(from, to, ..)| *from == left && *to == id) else { return };
+    st.show_only = after.clone();
 }
 
 pub(crate) fn unlock_background(l: &mut Layer) {

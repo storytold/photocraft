@@ -1,5 +1,8 @@
 use super::{Arc, Document, History, LayerId, LayerTarget, channel_cmds, float_cmds, history_cmds, symmetry_cmds};
 
+/// The ⌥-click solo state: the layer shown alone and every layer's visibility before.
+pub type ShowOnly = (LayerId, Vec<(LayerId, bool)>);
+
 /// Per-document editing state. Plain data: the session holds each in a `Tracked`, whose revision moves with every
 /// write, view state included.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -57,7 +60,11 @@ pub struct DocState {
     pub fx_collapsed: Vec<LayerId>,
     /// ⌥-click on a layer's eye (`layer.showOnly`): the layer shown alone and every layer's
     /// visibility before, so the next ⌥-click restores it (view state, not history).
-    pub show_only: Option<(LayerId, Vec<(LayerId, bool)>)>,
+    pub show_only: Option<ShowOnly>,
+    /// The saved solo state undo and redo bring back across a conversion that renames the layer it names
+    /// (`extra_cmds::retarget_show_only_in_step`): the ids of the history states the step started from and made, the
+    /// state before it and the one it left. View state, not history.
+    pub(crate) undo_show_only: Vec<(u64, u64, Option<ShowOnly>, Option<ShowOnly>)>,
     /// A floating selection (`select.float`): the cut piece and where it floats, until dropped
     /// (view state: the document is unchanged until `select.drop`).
     pub floating: Option<float_cmds::Floating>,
@@ -187,6 +194,7 @@ impl DocState {
             symmetry_hidden: false,
             fx_collapsed: Vec::new(),
             show_only: None,
+            undo_show_only: Vec::new(),
             floating: None,
             color_samplers: Vec::new(),
             snapshots: vec![first],

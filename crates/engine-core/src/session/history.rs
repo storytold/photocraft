@@ -58,6 +58,7 @@ impl Session {
                 restore_target(st, layers);
                 channel_cmds::restore_view_after_undo(st, left);
                 crate::symmetry_cmds::restore_state_symmetry(st);
+                crate::extra_cmds::restore_show_only_after_undo(st, left);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
@@ -101,6 +102,7 @@ impl Session {
                 restore_target(st, layers);
                 channel_cmds::restore_view_after_redo(st, left);
                 crate::symmetry_cmds::restore_state_symmetry(st);
+                crate::extra_cmds::restore_show_only_after_redo(st, left);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();

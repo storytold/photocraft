@@ -127,6 +127,7 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let former = s.active().and_then(|st| st.former_background).filter(|f| s.active().is_some_and(|st| st.doc.layer(*f).is_none()));
     let new_id = former.unwrap_or(id);
     // The reference names the state "Convert to Background" however the command runs (#17305).
+    let solo_before = crate::extra_cmds::solo_before_step(s);
     s.edit("Convert to Background", |doc, active| {
         if background_id(doc).is_some() {
             return Err(EngineError::Other("the document already has a Background layer".into()));
@@ -189,9 +190,7 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
     {
         st.former_background = None;
     }
-    if let Some(st) = s.active_mut() {
-        crate::extra_cmds::retarget_show_only(st, id, new_id);
-    }
+    crate::extra_cmds::retarget_show_only_in_step(s, solo_before, id, new_id);
     // The Background is the one targeted layer now.
     s.select_layer(new_id)?;
     Ok(json!({"layer": new_id.0}))
