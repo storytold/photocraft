@@ -11,6 +11,7 @@ use std::sync::Arc;
 use craft::host::Host;
 use craft::i18n::Lang;
 use craft::theme::variant::Tone;
+use craft::theme_store::SelectionChange;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 #[cfg(test)]
@@ -25,7 +26,7 @@ use craft::ui::runtime::requests::ColorRequest;
 use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS};
 use serde_json::{Value, json};
 
-use super::custom_rows::{PrefsCustom, RangeNotice};
+use super::custom_rows::{AppearanceDraft, PrefsCustom, RangeNotice};
 use super::fields::{PrefPages, rules};
 use crate::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
@@ -102,7 +103,7 @@ type Edits = (Value, Vec<String>);
 
 /// What OK answers with: the edits the window made that no pass has handed on yet, and the range alert of a value
 /// clamped in the pass that closed it (Enter in a field is also the window's OK).
-pub(crate) struct PrefsAnswer(Vec<Edits>, Option<RangeNotice>);
+pub(crate) struct PrefsAnswer(Vec<Edits>, Option<RangeNotice>, SelectionChange);
 
 /// The open Preferences window, a dialog on the framework's host under the key `preferences`.
 pub(crate) struct PrefsDialog {
@@ -125,6 +126,10 @@ pub(crate) struct PrefsDialog {
     range_alert: Option<RangeNotice>,
     /// The edits Apply or OK made, until `take` writes them.
     edits: Vec<Edits>,
+    /// The Appearance row's draft, which the custom rows of every pass share.
+    appearance: AppearanceDraft,
+    /// What Apply or OK made of PhotoCraft's own theme choice, until `take` writes it to the suite.
+    chosen: SelectionChange,
 }
 
 impl PrefsDialog {
@@ -133,6 +138,7 @@ impl PrefsDialog {
         if let Some(edits) = self.doc.as_mut().and_then(Doc::take_applied_edits) {
             self.edits.push(PrefPages::edits_to_values(edits));
         }
+        self.chosen = std::mem::take(&mut self.chosen).then(self.appearance.take_applied());
     }
 
     /// Applies the draft as the Apply button does. `Err` when a colour picker the window opened is still open or the
@@ -210,7 +216,7 @@ impl StackDialog for PrefsDialog {
         }
         self.file_edits();
         out.closed.map(|closed| match closed {
-            Closed::Ok => DialogResult::Ok(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take())),
+            Closed::Ok => DialogResult::Ok(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take(), std::mem::take(&mut self.chosen))),
             _ => DialogResult::Cancel,
         })
     }
@@ -222,7 +228,7 @@ impl StackDialog for PrefsDialog {
     fn confirm(&mut self, ctx: &egui::Context) -> Option<PrefsAnswer> {
         self.apply().ok()?;
         ctx.request_repaint();
-        Some(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take()))
+        Some(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take(), std::mem::take(&mut self.chosen)))
     }
 
     fn json_fields(&self) -> Option<Value> {
@@ -303,10 +309,23 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     doc.relabel(&host);
     let mut state = PreferencesState::default();
     state.selected = section.to_string();
-    let custom = PrefsCustom::new(app, false);
+    let appearance = AppearanceDraft::default();
+    let custom = PrefsCustom::new(app, false, appearance.clone());
     let saved_rev = app.session.prefs.rev();
     let words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), host.lang()));
-    let dialog = PrefsDialog { doc: Some(doc), state, saved_rev, labels: host.lang(), words, custom, pick: None, range_alert: None, edits: Vec::new() };
+    let dialog = PrefsDialog {
+        doc: Some(doc),
+        state,
+        saved_rev,
+        labels: host.lang(),
+        words,
+        custom,
+        pick: None,
+        range_alert: None,
+        edits: Vec::new(),
+        appearance,
+        chosen: SelectionChange::default(),
+    };
     app.framework.dialogs.open(dialog);
 }
 
@@ -351,8 +370,8 @@ fn write_all(app: &mut PhotocraftApp, batches: Vec<Edits>) -> Result<Value, Stri
 
 /// Hands the open window what it reads of the app, before the host runs it.
 pub(crate) fn feed(app: &mut PhotocraftApp) {
-    let Some(shown_rev) = app.framework.dialogs.get::<PrefsDialog>().map(|d| d.saved_rev) else { return };
-    let custom = PrefsCustom::new(&*app, crate::color_picker_ui::window_picker_open(app, PickWindow::Preferences));
+    let Some((shown_rev, appearance)) = app.framework.dialogs.get::<PrefsDialog>().map(|d| (d.saved_rev, d.appearance.clone())) else { return };
+    let custom = PrefsCustom::new(&*app, crate::color_picker_ui::window_picker_open(app, PickWindow::Preferences), appearance);
     let rev = app.session.prefs.rev();
     let saved = (rev != shown_rev).then(|| (rev, PrefPages::of(app.session.prefs())));
     let host = Arc::clone(app.framework.host());
@@ -367,13 +386,14 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
 /// Carries the window's requests out after a host pass: the answer it ended with, the edits Apply filed, the colour
 /// picker its swatch asked for and the picker's answer. A window that is gone takes its picker with it.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let (mut batches, mut range_alert) = match app.framework.dialogs.take::<PrefsDialog>() {
-        Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => (edits, range_alert),
-        _ => (Vec::new(), None),
+    let (mut batches, mut range_alert, mut chosen) = match app.framework.dialogs.take::<PrefsDialog>() {
+        Some(DialogResult::Ok(PrefsAnswer(edits, range_alert, chosen))) => (edits, range_alert, chosen),
+        _ => (Vec::new(), None, SelectionChange::default()),
     };
     let mut picked = None;
     if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
         batches.append(&mut dialog.edits);
+        chosen = chosen.then(std::mem::take(&mut dialog.chosen));
         picked = dialog.pick.take();
         range_alert = dialog.range_alert.take().or(range_alert);
     } else {
@@ -397,6 +417,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         doc.set_color(&key, color);
         ctx.request_repaint();
     }
+    app.framework.choose(chosen);
     if let Err(error) = write_all(app, batches)
         && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
     {
@@ -414,8 +435,11 @@ pub fn apply_window(app: &mut PhotocraftApp) -> Result<Value, String> {
     // The window judges Apply on what it reads of the app (an open picker among it), as its button does after a feed.
     feed(app);
     let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() else { return Err("Preferences is not open".into()) };
-    let applied = dialog.apply().map(|()| std::mem::take(&mut dialog.edits));
-    let result = applied.and_then(|batches| write_all(app, batches));
+    let applied = dialog.apply().map(|()| (std::mem::take(&mut dialog.edits), std::mem::take(&mut dialog.chosen)));
+    let result = applied.and_then(|(batches, chosen)| {
+        app.framework.choose(chosen);
+        write_all(app, batches)
+    });
     if let Err(error) = &result
         && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
     {

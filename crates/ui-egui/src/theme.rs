@@ -93,25 +93,6 @@ impl Palette {
         }
     }
 
-    fn label(self) -> &'static str {
-        match self {
-            Palette::Pro => "Pro (Dark)",
-            Palette::ProMedium => "Pro (Medium Gray)",
-            Palette::ProLightGray => "Pro (Light Gray)",
-            Palette::ProLight => "Pro (Light)",
-            Palette::Studio => "Studio (Dark)",
-            Palette::StudioLight => "Studio (Light)",
-            Palette::Classic => "Classic",
-            Palette::Adwaita => "Adwaita (Light)",
-            Palette::AdwaitaDark => "Adwaita (Dark)",
-            Palette::SolarizedDark => "Solarized Dark",
-            Palette::BreezeLight => "Breeze Light",
-            Palette::BreezeDark => "Breeze Dark",
-            Palette::SoftDark => "Soft Dark",
-            Palette::SoftLight => "Soft Light",
-        }
-    }
-
     /// The Light Theme row of the Appearance settings, in PhotoCraft's order.
     const LIGHT_ROW: [Palette; 7] =
         [Palette::ProLight, Palette::ProLightGray, Palette::StudioLight, Palette::Classic, Palette::Adwaita, Palette::BreezeLight, Palette::SoftLight];
@@ -214,11 +195,6 @@ impl AppTheme {
     /// Suite theme `def` shown in the dark or light mode with the tokens craft-theme resolved from it.
     pub fn resolved(def: Arc<ThemeDef>, dark: bool, resolved: &craft::theme::Resolved) -> Self {
         AppTheme { id: def.id.clone(), tokens: Tokens::from_resolved(&resolved.tokens, dark), library: Some(def) }
-    }
-
-    /// The name PhotoCraft's Appearance settings give a theme it has a palette for.
-    pub fn palette_label(id: &str, dark: bool) -> Option<&'static str> {
-        Palette::ALL.into_iter().find(|p| p.theme() == (id, dark)).map(Palette::label)
     }
 
     pub fn id(&self) -> &ThemeId {

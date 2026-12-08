@@ -1,27 +1,23 @@
 use super::{PhotocraftApp, theme};
 
 impl PhotocraftApp {
-    /// Shows `theme` and saves it as the theme of its mode, which becomes the appearance mode.
+    /// Shows `theme` and saves it as the theme of its mode in PhotoCraft's own choice, which makes that mode the shown one.
     pub fn set_theme(&mut self, ctx: &egui::Context, theme: theme::AppTheme) {
-        if let Err(e) = self.save_theme(&theme) {
-            self.ui.status = e;
-        } else {
-            self.apply_theme(ctx, theme);
-        }
+        self.save_theme(&theme);
+        self.apply_theme(ctx, theme);
     }
 
     /// Saves `theme` as the theme of its mode's slot, and its mode as the appearance mode.
-    pub(crate) fn save_theme(&mut self, theme: &theme::AppTheme) -> Result<(), String> {
-        self.save_theme_choice(theme.id(), theme.is_dark())
+    pub(crate) fn save_theme(&mut self, theme: &theme::AppTheme) {
+        self.save_theme_choice(theme.id(), theme.is_dark());
     }
 
     /// Saves theme `id` as the theme of the dark or light slot, and that mode as the appearance
-    /// mode: where every pick goes. The suite follows the preferences (`Framework::sync_theme`),
-    /// and loads a library theme picked this way.
-    fn save_theme_choice(&mut self, id: &craft::theme::ThemeId, dark: bool) -> Result<(), String> {
-        let slot = if dark { "interface.darkTheme" } else { "interface.lightTheme" };
-        let mode = if dark { "dark" } else { "light" };
-        self.run("prefs.set", serde_json::json!({"values": {slot: id.as_str(), "interface.appearanceMode": mode}})).map(drop)
+    /// mode, in PhotoCraft's own choice in the suite: where every pick goes. The suite loads a
+    /// library theme picked this way.
+    fn save_theme_choice(&mut self, id: &craft::theme::ThemeId, dark: bool) {
+        let change = craft::menu::ThemeChoice::theme(id.clone(), dark).change(self.framework.selection());
+        self.framework.choose(change);
     }
 
     /// Refuses theme `id` for `ui.set` and Window › Theme when the suite doesn't know it.
@@ -41,12 +37,10 @@ impl PhotocraftApp {
             self.set_theme(ctx, theme);
             return None;
         };
-        if let Err(e) = self.save_theme_choice(id, dark) {
-            self.ui.status = e;
-        }
+        self.save_theme_choice(id, dark);
         // The suite takes the pick now, so the slot reads as loading from this frame on and the
         // current look stays until the suite's read shows the theme.
-        if self.framework.sync_theme(&mut self.session) {
+        if self.framework.sync_theme() {
             crate::prefs_ui::show_selected_theme(self, ctx);
         }
         Some(why.message(id))

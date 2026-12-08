@@ -160,19 +160,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, key, |r| r.hidden());
     }
 
-    // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers, and the
+    // Drawn elsewhere or not at all: the favourite themes follow the Appearance row, View › Rulers sets showRulers, and the
     // Graphics block (the backend's row) draws the adapter on Linux.
-    for path in [
-        "interface.theme",
-        "interface.lightTheme",
-        "interface.darkTheme",
-        "interface.favoriteThemes",
-        "interface.density",
-        "unitsAndRulers.showRulers",
-        "performance.useGpu",
-        "performance.gpuAdapter",
-        "rawDefaults.ignoreXmpSidecars",
-    ] {
+    for path in ["interface.favoriteThemes", "unitsAndRulers.showRulers", "performance.useGpu", "performance.gpuAdapter", "rawDefaults.ignoreXmpSidecars"] {
         tweak(&mut rules, path, |r| r.hidden());
     }
     // The web build has no Agents page (`custom_rows::AGENTS_PAGE`): it shows the settings PhotoCraft had before the
@@ -216,11 +206,12 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
     // themes), Rendering Mode's select, the Graphics block, the Memory Usage block and its labelled percent checkbox.
     // The Graphics block hangs on the backend, which every system has, not on the Linux-only adapter.
-    for path in
-        ["interface.appearanceMode", "performance.renderingMode", "performance.gpuBackend", "performance.memoryUsageMb", "performance.memoryUsagePercent"]
-    {
+    for path in ["performance.renderingMode", "performance.gpuBackend", "performance.memoryUsageMb", "performance.memoryUsagePercent"] {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
+    // The Appearance page's row is no preference: PhotoCraft's theme choice lives in the suite, so the row has a key of
+    // its own, placed after the preferences of its group.
+    tweak(&mut rules, super::custom_rows::APPEARANCE, |r| r.group("Appearance").custom_rows());
     // The web build picks its backends from the page's query string and never reads the backend preference, so it has no
     // Graphics block to show.
     if cfg!(target_arch = "wasm32") {
@@ -252,7 +243,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
 /// `prefs::Interface` lists its fields in this order.
 fn interface_group(key: &str) -> &'static str {
     match key {
-        "appearanceMode" | "darkTheme" | "lightTheme" | "favoriteThemes" | "density" | "canvasColor" | "canvasCustomColor" | "canvasBorder" => "Appearance",
+        "favoriteThemes" | "canvasColor" | "canvasCustomColor" | "canvasBorder" => "Appearance",
         "language" | "uiFontSize" | "uiScale" => "Presentation",
         _ => "Options",
     }
@@ -267,10 +258,7 @@ fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOn
 /// The English label of the keys that have their own wording; the rest the window spells out from the key.
 fn label_override(key: &str) -> Option<&'static str> {
     Some(match key {
-        "appearanceMode" => "Appearance Mode",
         "exrAcesCg" => "Open color-less EXR as ACEScg",
-        "darkTheme" => "Dark Theme",
-        "lightTheme" => "Light Theme",
         "automaticallyCheckUpdates" => "Automatically Check for Updates",
         // Units & Rulers › Column Size (in points), as translated for New Guide Layout.
         "columnWidth" => "Column width",

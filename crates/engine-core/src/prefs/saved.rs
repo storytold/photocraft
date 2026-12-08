@@ -91,17 +91,6 @@ pub fn parse_prefs_json(s: &str) -> std::result::Result<(SavedPrefs, Vec<Invalid
     {
         tools.remove("useShiftKeyForToolSwitch");
     }
-    // Saved preferences before appearance modes had one concrete theme. Preserve its appearance
-    // instead of silently switching established users to Auto.
-    if let Some(interface) = v.get_mut("interface").and_then(Value::as_object_mut)
-        && !interface.contains_key("appearanceMode")
-        && let Some((id, dark)) = interface.get("theme").and_then(Value::as_str).and_then(theme_ids::alias)
-    {
-        let (mode, slot) = if dark { ("dark", "darkTheme") } else { ("light", "lightTheme") };
-        interface.insert("appearanceMode".into(), json!(mode));
-        // A partially migrated file may already contain a newer theme selection (#5139).
-        interface.entry(slot).or_insert_with(|| json!(id));
-    }
     // The Serbian interface catalog was `sr`; since the catalogs moved to craft-i18n it is
     // `sr-latn`, the same Latin text.
     if let Some(language) = v.get_mut("interface").and_then(|interface| interface.get_mut("language"))
@@ -331,10 +320,6 @@ pub(super) fn prefs_view(s: &Session) -> Value {
     if let Value::Object(m) = &mut v {
         m.insert("colorSettings".into(), serde_json::to_value(&s.color().settings).unwrap_or(Value::Null));
     }
-    // Old clients read the single-theme preference: the theme the appearance mode shows.
-    if let Some(interface) = v.get_mut("interface").and_then(Value::as_object_mut) {
-        interface.insert("theme".into(), json!(s.prefs().interface.shown_theme()));
-    }
     v
 }
 
@@ -367,8 +352,6 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
     if path.is_empty() || SECTIONS.iter().any(|(id, _)| *id == path) || matches!(path, "shortcuts" | "alternateShortcuts" | "menus" | "toolbar") {
         // Whole section (or everything): merge the object key by key so each value is checked.
         let obj = value.as_object().ok_or_else(|| format!("`{path}` needs an object"))?;
-        let current = s.prefs().interface.clone();
-        let applies = |p: &str, v: &Value| p != "interface.theme" || current.section_theme_changes(v);
         for (k, v) in obj {
             let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
             if path.is_empty() && k == "colorSettings" {
@@ -383,11 +366,9 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
             {
                 for (k2, v2) in v.as_object().into_iter().flatten() {
                     let p2 = format!("{p}.{k2}");
-                    if applies(&p2, v2) {
-                        next.set_inner(&p2, v2.clone(), true)?;
-                    }
+                    next.set_inner(&p2, v2.clone(), true)?;
                 }
-            } else if applies(&p, v) {
+            } else {
                 next.set_inner(&p, v.clone(), true)?;
             }
         }

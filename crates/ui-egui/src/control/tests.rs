@@ -940,18 +940,15 @@ fn ui_set_theme_picks_a_library_theme_the_suite_has_not_loaded() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
     app.framework.suite().watch().request(Op::Import { bytes: std::sync::Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false });
-    app.framework.sync_theme(&mut app.session);
-    let before = app.ui.theme.clone();
+    app.framework.sync_theme();
 
     let r = call(&mut app, &ctx, "ui.set", json!({"theme": SAMPLE_THEME_ID}));
     assert_eq!(r["ok"], true, "{r}");
     assert!(r.to_string().contains("still loading"), "{r}");
-    assert_eq!(app.session.prefs().interface.dark_theme, SAMPLE_THEME_ID);
     crate::prefs_ui::sync_appearance(&mut app, &ctx);
-    assert_eq!(app.ui.theme, before, "the look stays while the suite loads the theme");
 
     for _ in 0..4 {
-        if app.framework.sync_theme(&mut app.session) {
+        if app.framework.sync_theme() {
             crate::prefs_ui::show_selected_theme(&mut app, &ctx);
         }
     }
@@ -959,39 +956,61 @@ fn ui_set_theme_picks_a_library_theme_the_suite_has_not_loaded() {
     assert!(app.ui.theme.is_dark());
 }
 
-/// #17096: a size another Craft app writes to the suite becomes PhotoCraft's density preference, which the root reads.
+/// #17096: a size another Craft app writes to the suite is the size PhotoCraft shows while it has none of its own, and
+/// the root reads it. A write to the suite is Use in All Apps: it also replaces what PhotoCraft chose for that field.
 #[test]
-fn a_size_another_app_picks_becomes_the_density_preference() {
-    use craft::theme_store::{Op, SelectionChange};
+fn a_size_written_to_the_suite_is_shown_by_photocraft() {
+    use craft::theme_store::{Op, Scope, SelectionChange};
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.framework.sync_theme(&mut app.session);
-    assert_eq!(app.session.prefs().interface.density, photocraft_engine::prefs::UiDensity::Compact);
-    let base = app.framework.suite().accepted().clone();
-    app.framework.suite().watch().request(Op::Update { base, change: SelectionChange::size(craft::theme::Size::Comfortable) });
+    app.framework.sync_theme();
+    assert_eq!(app.framework.selection().size, craft::theme::Size::Compact);
+    let write = |app: &mut PhotocraftApp, size| {
+        let base = app.framework.suite().accepted().clone();
+        app.framework.suite().watch().request(Op::Update { base, scope: Scope::Suite, change: SelectionChange::size(size) });
+        for _ in 0..4 {
+            app.framework.sync_theme();
+        }
+    };
+    write(&mut app, craft::theme::Size::Comfortable);
+    assert_eq!(app.framework.selection().size, craft::theme::Size::Comfortable);
+    app.framework.choose(SelectionChange::size(craft::theme::Size::Compact));
     for _ in 0..4 {
-        app.framework.sync_theme(&mut app.session);
+        app.framework.sync_theme();
     }
-    assert_eq!(app.session.prefs().interface.density, photocraft_engine::prefs::UiDensity::Comfortable);
+    assert_eq!(app.framework.selection().size, craft::theme::Size::Compact, "PhotoCraft's own size wins over the suite's until the suite writes again");
 }
 
-/// A slot naming a theme the suite doesn't know (a deleted library theme) shows the mode's
-/// default, and once settled a frame resolves nothing.
+/// A slot naming a theme the suite doesn't know (a library theme whose file was removed outside the suite) shows the
+/// mode's default, and once settled a frame resolves nothing.
 #[test]
 fn an_unknown_slot_theme_shows_the_mode_default_without_resolving_each_frame() {
+    use craft::theme_store::{StoreOptions, SuiteDir, SuiteWatch};
     use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("selection.json"),
+        json!({"schema_version": 2, "revision": 1, "apps": {"photocraft": {"theme": {"dark": "user.deleted"}, "mode": "dark"}}}).to_string(),
+    )
+    .unwrap();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
+    app.framework.use_suite(craft::theme_store::SuiteClient::new(SuiteWatch::open(&SuiteDir::at(dir.path()), StoreOptions::new("photocraft test"), || {})));
     let frame = |app: &mut PhotocraftApp| {
-        let changed = app.framework.sync_theme(&mut app.session);
+        let changed = app.framework.sync_theme();
         if changed {
             crate::prefs_ui::show_selected_theme(app, &ctx);
         }
         crate::prefs_ui::sync_appearance(app, &ctx);
         changed
     };
-    assert_eq!(call(&mut app, &ctx, "ui.set", json!({"theme": "craft.pro"}))["ok"], true);
-    assert_eq!(app.ui.theme, crate::theme::AppTheme::pro());
-    app.run("prefs.set", json!({"values": {"interface.darkTheme": "user.deleted"}})).unwrap();
+    for _ in 0..200 {
+        frame(&mut app);
+        if app.framework.selection().theme.dark.as_str() == "user.deleted" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(app.framework.selection().theme.dark.as_str(), "user.deleted", "the suite's folder was read");
     for _ in 0..10 {
         if !frame(&mut app) {
             break;

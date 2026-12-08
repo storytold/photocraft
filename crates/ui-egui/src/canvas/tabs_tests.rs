@@ -21,7 +21,7 @@ fn harness(docs: usize) -> Harness<'static, Box<PhotocraftApp>> {
         PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         // The theme is an interface preference, applied on the first frame: set the preference.
-        app.save_theme(&theme).unwrap();
+        app.save_theme(&theme);
         for n in 1..=docs {
             app.run("file.new", json!({"width": 400, "height": 300, "name": format!("ch1-p{n:02}.png")})).unwrap();
         }

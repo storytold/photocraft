@@ -60,10 +60,6 @@ pub fn command_id(id: &str) -> String {
     .to_owned()
 }
 
-pub(super) fn theme<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    String::deserialize(d).map(|s| id_of(&s))
-}
-
 pub(super) fn themes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     Vec::<String>::deserialize(d).map(|v| v.iter().map(|s| id_of(s)).collect())
 }

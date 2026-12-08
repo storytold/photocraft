@@ -1,3 +1,5 @@
+use craft::theme::{ModeChoice, ThemeId};
+use craft::theme_store::SelectionChange;
 use craft::ui::style::{StyleCx, SurroundLook};
 use egui::Modifiers;
 use serde_json::{Value, json};
@@ -11,10 +13,21 @@ const PASTEBOARD: [f64; 2] = [-24.0, 32.0];
 const IMAGE: [f64; 2] = [32.0, 32.0];
 
 fn open_picker(preferences: Value) -> Box<PhotocraftApp> {
+    open_picker_in(ModeChoice::Dark, preferences)
+}
+
+fn open_picker_in(mode: ModeChoice, preferences: Value) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 64, "height": 64, "background": "white"})).expect("create the small image inside the pasteboard");
     app.session.execute("tools.setColors", json!({"foreground": "#123456"})).expect("set the picker's opening foreground color");
-    app.run("prefs.set", json!({"values": preferences})).expect("set the fixture's theme and canvas preferences");
+    if preferences.as_object().is_some_and(|values| !values.is_empty()) {
+        app.run("prefs.set", json!({"values": preferences})).expect("set the fixture's canvas preferences");
+    }
+    app.framework.choose(
+        SelectionChange::mode(mode)
+            .then(SelectionChange::theme_dark(ThemeId::parse("craft.studio").unwrap()))
+            .then(SelectionChange::theme_light(ThemeId::parse("craft.classic").unwrap())),
+    );
     app.ui.tool = Tool::Eyedropper;
     app.sync_views();
     testing::window(&mut app, egui::vec2(1200.0, 800.0));
@@ -35,8 +48,8 @@ fn picker_color(app: &mut PhotocraftApp) -> Value {
 #[test]
 fn primary_click_samples_the_current_theme_surround() {
     let mut actual = Vec::new();
-    for mode in ["dark", "light"] {
-        let mut app = open_picker(json!({"interface.appearanceMode": mode, "interface.darkTheme": "studio", "interface.lightTheme": "classic"}));
+    for mode in [ModeChoice::Dark, ModeChoice::Light] {
+        let mut app = open_picker_in(mode, json!({}));
         let fill = StyleCx::with_root(app.ctx(), |style| SurroundLook::of(style.tokens).fill);
         let expected = format!("#{:02x}{:02x}{:02x}", fill.r(), fill.g(), fill.b());
         testing::clear_of_dialogs(&mut app, PASTEBOARD);

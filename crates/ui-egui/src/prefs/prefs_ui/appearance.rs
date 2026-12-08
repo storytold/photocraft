@@ -1,7 +1,7 @@
-use super::{AppearanceMode, Color32, PhotocraftApp, json, prefs};
+use super::{Color32, PhotocraftApp, prefs};
 use crate::theme::AppTheme;
-use craft::menu::{ThemeChoice, ThemeMenu, ThemeRow};
-use craft::theme::{Mode, ThemeId};
+use craft::menu::{ThemeChoice, ThemeMenu};
+use craft::theme::{Mode, ModeChoice, Selection, ThemeId};
 use craft::ui::runtime::env::system_appearance;
 
 /// The GPU canvas's gamut warning colours from Preferences › Transparency & Gamut.
@@ -26,33 +26,20 @@ pub fn pasteboard_color(app: &PhotocraftApp) -> Option<Color32> {
     })
 }
 
-/// The suite theme and mode the preferences show: the slot of the appearance mode, which `Auto`
-/// takes from the system.
-pub(super) fn selected_theme(interface: &prefs::Interface, system: Option<egui::Theme>) -> (ThemeId, bool) {
-    let (slot, dark) = selected_slot(interface, system);
-    (ThemeId::parse(slot).unwrap_or_else(|_| ThemeId::suite_default()), dark)
-}
-
-/// The theme id the mode shows, as the preferences hold it, and whether that mode is dark.
-fn selected_slot(interface: &prefs::Interface, system: Option<egui::Theme>) -> (&str, bool) {
-    let light = match interface.appearance_mode {
-        AppearanceMode::Light => true,
-        AppearanceMode::Dark => false,
-        AppearanceMode::Auto => system == Some(egui::Theme::Light),
+/// The suite theme and mode PhotoCraft shows: the slot of the chosen mode, which `System` takes from the OS.
+pub(super) fn selected_theme(selection: &Selection, system: Option<egui::Theme>) -> (ThemeId, bool) {
+    let light = match selection.mode {
+        ModeChoice::Light => true,
+        ModeChoice::Dark => false,
+        ModeChoice::System => system == Some(egui::Theme::Light),
     };
-    (if light { &interface.light_theme } else { &interface.dark_theme }, !light)
+    (if light { selection.theme.light.clone() } else { selection.theme.dark.clone() }, !light)
 }
 
+/// Next Mode: the mode after the one shown (System, Light, Dark, System), in PhotoCraft's own choice.
 pub(crate) fn cycle_appearance(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let next = match app.session.prefs().interface.appearance_mode {
-        AppearanceMode::Auto => AppearanceMode::Light,
-        AppearanceMode::Light => AppearanceMode::Dark,
-        AppearanceMode::Dark => AppearanceMode::Auto,
-    };
-    if let Err(e) = app.run("prefs.set", json!({"path": "interface.appearanceMode", "value": next.name()})) {
-        app.ui.status = e;
-        return;
-    }
+    let change = ThemeChoice::NextMode.change(app.framework.selection());
+    app.framework.choose(change);
     sync_appearance(app, ctx);
 }
 
@@ -68,29 +55,16 @@ pub(crate) fn step_brightness(app: &mut PhotocraftApp, ctx: &egui::Context, ligh
     if *theme == app.ui.theme {
         return Ok(());
     }
-    app.save_theme(theme)?;
+    app.save_theme(theme);
     sync_appearance(app, ctx);
     Ok(())
 }
 
-/// The Appearance menu's rows: every theme in both modes, the current choice and the favourites.
+/// The Appearance menu's rows: the built-in themes and the library themes shown in apps, in both modes, the current
+/// choice and the favourites.
 pub fn theme_menu(app: &PhotocraftApp) -> ThemeMenu {
-    let interface = &app.session.prefs().interface;
-    let mut rows = Vec::new();
-    for (row, dark) in [(AppTheme::light_row(), false), (AppTheme::dark_row(), true)] {
-        for theme in &row {
-            rows.push(ThemeRow::new(theme.id().clone(), dark, app.framework.theme_name(theme.id(), dark)));
-        }
-    }
-    let current = match interface.appearance_mode {
-        AppearanceMode::Auto => ThemeChoice::System,
-        _ => {
-            let (id, dark) = selected_theme(interface, None);
-            ThemeChoice::theme(id, dark)
-        }
-    };
-    let favorites: Vec<ThemeId> = interface.favorite_themes.iter().filter_map(|f| ThemeId::parse(f).ok()).collect();
-    ThemeMenu::new(rows, current).favorites(&favorites)
+    let favorites: Vec<ThemeId> = app.session.prefs().interface.favorite_themes.iter().filter_map(|f| ThemeId::parse(f).ok()).collect();
+    ThemeMenu::of(&app.framework.suite().snapshot().app_themes(), app.framework.selection()).favorites(&favorites)
 }
 
 /// The OS's light or dark mode, `None` where it gives no answer.
@@ -144,9 +118,9 @@ pub(crate) fn sync_appearance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // A restored or embedding-supplied pin must not suppress native appearance events.
     ctx.set_theme(egui::ThemePreference::System);
     // The native service also covers Wayland sessions where winit has no system theme.
-    let (slot, dark) = selected_slot(&app.session.prefs().interface, system_theme(app, ctx));
+    let (slot, dark) = selected_theme(app.framework.selection(), system_theme(app, ctx));
     let shown = &app.ui.theme;
-    if dark == shown.is_dark() && (slot == shown.id().as_str() || app.framework.shows_fallback_for(slot, shown)) {
+    if dark == shown.is_dark() && (slot == *shown.id() || app.framework.shows_fallback_for(slot.as_str(), shown)) {
         return;
     }
     show_selected_theme(app, ctx);
@@ -156,7 +130,7 @@ pub(crate) fn sync_appearance(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// from the one on screen: also after the suite moved (`Framework::sync_theme`), when a library
 /// theme's definition may have changed under the same id.
 pub(crate) fn show_selected_theme(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let (id, dark) = selected_theme(&app.session.prefs().interface, system_theme(app, ctx));
+    let (id, dark) = selected_theme(app.framework.selection(), system_theme(app, ctx));
     // A library theme the suite is loading: the current look stays until the suite's read shows it.
     if app.framework.theme_availability(&id) == Err(crate::app::framework::ThemeUnavailable::Loading) {
         return;

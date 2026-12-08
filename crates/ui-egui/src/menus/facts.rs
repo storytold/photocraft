@@ -99,6 +99,8 @@ struct PrefFacts<'a> {
     font_preview: &'static str,
     generator: bool,
     appearance: &'static str,
+    /// The identity of the suite snapshot the theme rows come from (the built-ins and the library themes shown in apps).
+    theme_rows: u64,
     favorite_themes: &'a Vec<String>,
 }
 
@@ -176,7 +178,12 @@ impl<'a> MenuFacts<'a> {
                 quick_export: prefs.export.quick_export_format.name(),
                 font_preview: prefs.type_.font_preview.name(),
                 generator: prefs.plug_ins.generator_enabled,
-                appearance: prefs.interface.appearance_mode.name(),
+                appearance: match app.framework.selection().mode {
+                    craft::theme::ModeChoice::System => "system",
+                    craft::theme::ModeChoice::Light => "light",
+                    craft::theme::ModeChoice::Dark => "dark",
+                },
+                theme_rows: std::sync::Arc::as_ptr(app.framework.suite().snapshot()) as usize as u64,
                 favorite_themes: &prefs.interface.favorite_themes,
             },
             shown: ShownFacts {
