@@ -504,7 +504,7 @@ fn uploaded_thumbnails(app: &mut PhotocraftApp, ctx: &egui::Context, expected: u
     // Read FullOutput directly: the harness renderer takes its texture deltas before output() sees them.
     let mut uploaded = std::collections::HashMap::new();
     for _ in 0..24 {
-        let output = ctx.run_ui(input.clone(), |ui| {
+        let mut output = ctx.run_ui(input.clone(), |ui| {
             ui.scope_builder(egui::UiBuilder::new(), |ui| {
                 egui::Frame::central_panel(ui.style()).outer_margin(8.0).inner_margin(0.0).show(ui, |ui| {
                     app.framework.dialogs.run(ui);
@@ -522,6 +522,7 @@ fn uploaded_thumbnails(app: &mut PhotocraftApp, ctx: &egui::Context, expected: u
         for id in &output.textures_delta.free {
             uploaded.remove(id);
         }
+        output.textures_delta.clear();
         let drawn = drawn_thumbnail_textures(ctx, &output);
         // Each open starts a new upload record. A cached stand-in from a previous open cannot satisfy it.
         if drawn.len() == expected && drawn.iter().all(|(id, _)| uploaded.contains_key(id)) {
