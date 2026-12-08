@@ -28,7 +28,25 @@ fn info_harness() -> Harness<'static, Box<PhotocraftApp>> {
     }
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();
     panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
-    app_harness(app)
+    let mut h = app_harness(app);
+    // The Info group opens at its default height, which scrolls the hint lines out of view; drag the splitter under it
+    // down so the lines are laid out where their positions can be read.
+    let info = h.get_by_role_and_label(Role::TabPanel, "Info").rect();
+    let splitter = h
+        .query_all_by_role_and_label(Role::Splitter, "Resize panels")
+        .map(|node| node.rect())
+        .find(|rect| rect.width() > rect.height() && rect.x_range().contains(info.center().x) && rect.y_range().contains(info.bottom()))
+        .expect("a splitter under the Info group");
+    let (from, to) = (splitter.center(), splitter.center() + vec2(0.0, 200.0));
+    h.event(Event::PointerMoved(from));
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(to));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::TabPanel, "Info").rect().height() > info.height(), "the Info group grew");
+    h
 }
 
 fn count_announcements(h: &mut Harness<'_, Box<PhotocraftApp>>, expected: &str) -> usize {

@@ -27,10 +27,6 @@ const TABLES: &[Table] = &[
     ("rasterize_style_cmds", crate::rasterize_style_cmds::specs),
 ];
 
-/// This crate's commands whose doc does not yet name every key they read (the engine's own tests
-/// pass them more): not checked until their doc is completed. The list may only shrink.
-const INCOMPLETE: &[&str] = &["notes.delete"];
-
 /// This crate's command tables.
 pub fn command_tables() -> &'static [Table] {
     TABLES
@@ -39,7 +35,6 @@ pub fn command_tables() -> &'static [Table] {
 /// This crate's pipeline hooks. Its recorded step is looked up by command id, so the order the
 /// engine crates' `register`s run in doesn't change what it does.
 pub fn register(install: &mut Install) {
-    install.incomplete.push(INCOMPLETE);
     let hooks = &mut install.hooks;
     hooks.recorded_steps.push(("layerComp.apply", |s, _, p, _| Some(crate::comps_cmds::recorded_apply(s, p.clone()))));
 }
@@ -68,18 +63,15 @@ pub fn session() -> Session {
 
 #[cfg(test)]
 mod tests {
-    use photocraft_engine_core::param_schema;
-
-    use super::{INCOMPLETE, install};
+    use super::{command_tables, install};
 
     #[test]
-    fn incomplete_docs_are_registered_closed_docs() {
+    fn vector_commands_have_no_incomplete_doc_exemptions() {
         install().unwrap();
-        for id in INCOMPLETE {
-            let spec = photocraft_engine_core::commands::find(id).unwrap_or_else(|| panic!("{id} is not registered"));
-            assert!(param_schema::of(spec).is_some_and(|p| !p.open()), "{id}: open or unparsed docs are not checked anyway");
-            assert!(photocraft_engine_core::is_incomplete(id), "{id} is on the installed list");
+        for (_, specs) in command_tables() {
+            for spec in specs() {
+                assert!(!photocraft_engine_core::is_incomplete(spec.id), "{} is exempt from unknown-parameter checks", spec.id);
+            }
         }
-        assert!(INCOMPLETE.windows(2).all(|w| w[0] < w[1]), "sorted, no duplicates");
     }
 }
