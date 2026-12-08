@@ -88,7 +88,8 @@ fn check_bare_caret_baseline_shift(baseline: &str) {
     h.state_mut().run("type.setStyle", json!({"layer": id, "baseline": baseline})).unwrap();
     edit_at_caret(&mut h, 4);
 
-    let caret_top = |app: &mut PhotocraftApp, at| super::host::LayerHost::new(app, LayerId(id)).caret(at, CaretAffinity::Downstream).unwrap().top.y;
+    let caret_top =
+        |app: &mut PhotocraftApp, at| crate::tools::type_tool::host::LayerHost::new(app, LayerId(id)).caret(at, CaretAffinity::Downstream).unwrap().top.y;
     let initial = caret_top(h.state_mut(), 4);
     let neighbor = caret_top(h.state_mut(), 3);
     press(&mut h, Modifiers::SHIFT | Modifiers::ALT, Key::ArrowUp);
