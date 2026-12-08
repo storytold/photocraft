@@ -563,8 +563,13 @@ impl LayerTree for PhotoLayers {
                 .filter_map(|c| {
                     let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
                     let entry = Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string());
-                    Some(match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
-                        Some(kind) => entry.icon(IconSpec::svg(kind.icon())),
+                    let icon = if key == "grain" {
+                        Some(GRAIN_GLYPH)
+                    } else {
+                        AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key).map(AdjustmentKind::icon)
+                    };
+                    Some(match icon {
+                        Some(icon) => entry.icon(IconSpec::svg(icon)),
                         None => entry,
                     })
                 })
@@ -927,12 +932,14 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
     row_menu_rows(app, tree, target).into_iter().filter_map(|row| if let MenuRow::Entry(entry) = row { Some(entry) } else { None }).collect()
 }
 
+const GRAIN_GLYPH: IconId = IconId::new("grip");
+
 /// The glyph of `adj`'s Layers panel row: its Adjustments panel kind's ([`adjustment_kind`]). Grain, which that panel
 /// doesn't offer yet, shows the dotted `grip` glyph until the framework has one of its own (#1748); an adjustment kept
 /// as imported has none and keeps the generic glyph.
 fn adjustment_glyph(adj: &Adjustment) -> Option<craft::behavior::IconId> {
     match adj {
-        Adjustment::Grain { .. } => Some(craft::behavior::IconId::new("grip")),
+        Adjustment::Grain { .. } => Some(GRAIN_GLYPH),
         _ => adjustment_kind(adj).map(AdjustmentKind::icon),
     }
 }
