@@ -27,8 +27,8 @@ pub struct CommitReceipt {
 ///
 /// The implementation lives where `photocraft-format` is available (the server's `Headless::save`
 /// path). It must be deterministic about what it serialises: the document it is handed is the
-/// relay's, not a replica's.
-pub trait CommitSink {
+/// relay's, not a replica's. The server owns the sink on its own thread, so it is `Send`.
+pub trait CommitSink: Send {
     /// Called once per commit with the relay's document and its version.
     fn commit(&mut self, doc: &Document, version: u64) -> Result<CommitReceipt, String>;
 }

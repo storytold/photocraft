@@ -158,7 +158,7 @@ pub struct Edit {
 
 impl Edit {
     /// An operation the person made.
-    pub fn edit(label: impl Into<String>, changes: ChangeSet) -> Edit {
+    pub fn new(label: impl Into<String>, changes: ChangeSet) -> Edit {
         Edit { label: label.into(), intent: Intent::Edit, changes }
     }
 

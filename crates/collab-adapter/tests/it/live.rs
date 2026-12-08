@@ -84,7 +84,7 @@ fn a_viewer_is_refused_before_the_edit_leaves_the_process_and_by_the_relay() {
     // The adapter is not the only gate: the relay holds the role too.
     let mut raw = relay.connect("raw");
     raw.join(Role::Viewer, None).expect("the viewer joins");
-    let refused = raw.submit(Edit::edit("paint.stroke", set), 0).expect_err("the relay refuses a viewer");
+    let refused = raw.submit(Edit::new("paint.stroke", set), 0).expect_err("the relay refuses a viewer");
     assert_eq!(refused.code, RefusalCode::ReadOnly);
     assert_eq!(relay.head(), 0);
 }

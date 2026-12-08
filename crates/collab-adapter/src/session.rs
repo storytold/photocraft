@@ -123,7 +123,7 @@ impl DocSession {
         if changes.is_empty() {
             return Ok(self.version);
         }
-        self.transport.submit(Edit::edit(label, changes), self.version)?;
+        self.transport.submit(Edit::new(label, changes), self.version)?;
         if let Err(refusal) = self.sync() {
             return Err(Refusal::new(
                 RefusalCode::Resync,

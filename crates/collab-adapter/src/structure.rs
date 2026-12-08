@@ -547,7 +547,7 @@ impl StructuralStep {
                     Some(current) => {
                         if let LayerContent::Smart(current) = &current.content {
                             force_smart(current, *layer)?;
-                            force_smart(&**expected, *layer)?;
+                            force_smart(expected, *layer)?;
                             current == &**expected
                         } else {
                             false
@@ -561,8 +561,8 @@ impl StructuralStep {
                 match doc.layer(*layer) {
                     Some(current) => {
                         force_content(&current.content, *layer)?;
-                        force_content(&**expected, *layer)?;
-                        &current.content == &**expected
+                        force_content(expected, *layer)?;
+                        current.content == **expected
                     }
                     None => false,
                 }
@@ -577,7 +577,7 @@ impl StructuralStep {
     pub(crate) fn inverse(&self) -> Option<StructuralDelta> {
         Some(match &self.delta {
             StructuralDelta::Create { layer, parent, .. } => StructuralDelta::Delete { layer: layer.id, parent: *parent },
-            StructuralDelta::Delete { layer, parent } => StructuralDelta::Create { layer: Box::new(self.removed.clone()?), parent: *parent, above: self.below },
+            StructuralDelta::Delete { parent, .. } => StructuralDelta::Create { layer: Box::new(self.removed.clone()?), parent: *parent, above: self.below },
             StructuralDelta::Move { layer, from_parent, from_above, to_parent, to_above } => {
                 StructuralDelta::Move { layer: *layer, from_parent: *to_parent, from_above: *to_above, to_parent: *from_parent, to_above: *from_above }
             }

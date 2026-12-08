@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn two_replicas_mint_disjoint_ids_above_every_file_id() {
         let mut a = LayerIdIssuer::for_replica(1);
-        let mut b = LayerIdIssuer::for_replica(2);
+        let b = LayerIdIssuer::for_replica(2);
         let first = a.peek().expect("a fresh slice has ids");
         let second = b.peek().expect("a fresh slice has ids");
         assert!(is_server_id(first));
