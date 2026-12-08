@@ -20,11 +20,14 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     app_harness(app)
 }
 
-/// Holds `key` down for its press and three OS repeats, a frame each, then lets it go.
+/// The OS repeats [`hold`] sends after the press.
+const REPEATS: usize = 3;
+
+/// Holds `key` down for its press and [`REPEATS`] OS repeats, a frame each, then lets it go.
 fn hold(h: &mut Harness<'_, Box<PhotocraftApp>>, key: Key) {
     h.event(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
-    for _ in 0..3 {
+    for _ in 0..REPEATS {
         h.event(Event::Key { key, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE });
         h.run_steps(1);
     }
@@ -32,18 +35,25 @@ fn hold(h: &mut Harness<'_, Box<PhotocraftApp>>, key: Key) {
     h.run_steps(3);
 }
 
+/// The brush size after `taps` separate taps of `key` from the start brush.
+fn size_after_taps(key: Key, taps: usize) -> f32 {
+    let mut h = harness();
+    for _ in 0..taps {
+        tap(&mut h, key, Modifiers::NONE);
+    }
+    h.state().session.tools.brush.size
+}
+
 #[test]
 fn a_held_bracket_key_keeps_stepping_the_brush_size() {
-    let mut tapped = harness();
-    tap(&mut tapped, Key::CloseBracket, Modifiers::NONE);
-    let once = tapped.state().session.tools.brush.size;
-    assert!(once > 20.0, "a tap of ] grows the brush");
-
-    let mut held = harness();
-    hold(&mut held, Key::CloseBracket);
-    assert!(held.state().session.tools.brush.size > once, "the repeats of a held ] grow it further");
-    hold(&mut held, Key::OpenBracket);
-    assert!(held.state().session.tools.brush.size < once, "the repeats of a held [ shrink it below one step");
+    // The press and each repeat step once, as that many taps do, so a lost repeat leaves the brush short of them.
+    for key in [Key::CloseBracket, Key::OpenBracket] {
+        let mut held = harness();
+        hold(&mut held, key);
+        let size = held.state().session.tools.brush.size;
+        assert_ne!(size, size_after_taps(key, 1), "the repeats of a held {key:?} step it past one tap");
+        assert_eq!(size, size_after_taps(key, 1 + REPEATS), "a held {key:?} steps once for its press and once per repeat");
+    }
 }
 
 #[test]
