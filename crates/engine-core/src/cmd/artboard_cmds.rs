@@ -1350,8 +1350,6 @@ fn raster_pdf_masked(pages: &[PdfPage]) -> Vec<u8> {
 pub struct PdfSlideshow {
     /// Seconds each page stays up (`/Dur`), whole seconds; `None` leaves the pages without a timer.
     pub advance: Option<i64>,
-    /// Start over after the last page.
-    pub looped: bool,
 }
 
 /// The longest page duration a viewer takes, in seconds.
@@ -1360,13 +1358,13 @@ const MAX_PAGE_SECONDS: i64 = 32768;
 impl PdfSlideshow {
     /// The settings for `seconds` per page: the fraction is dropped and anything over 32768 becomes 32768; zero and negative
     /// values are written as given. `seconds` must be a finite number.
-    pub fn new(advance: bool, seconds: f64, looped: bool) -> Option<Self> {
-        seconds.is_finite().then(|| Self { advance: advance.then(|| (seconds.trunc() as i64).min(MAX_PAGE_SECONDS)), looped })
+    pub fn new(advance: bool, seconds: f64) -> Option<Self> {
+        seconds.is_finite().then(|| Self { advance: advance.then(|| (seconds.trunc() as i64).min(MAX_PAGE_SECONDS)) })
     }
 
-    /// Does the document open full screen? Either a timer or the loop asks for it.
+    /// Does the document open full screen? A timer asks for it.
     fn full_screen(&self) -> bool {
-        self.advance.is_some() || self.looped
+        self.advance.is_some()
     }
 }
 
@@ -1386,7 +1384,7 @@ pub fn write_slideshow_pdf(docs: &[Document], path: &str, show: PdfSlideshow, cm
 }
 
 /// [`raster_pdf_masked`], and with `show` a slideshow: `/PageMode /FullScreen` when it asks for one, a Replace transition and
-/// the timer on every page, and the timer and loop in a catalog entry of our own for a viewer to read on open.
+/// the timer on every page.
 fn raster_pdf_with(pages: &[PdfPage], show: Option<PdfSlideshow>) -> Vec<u8> {
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut offsets: Vec<usize> = Vec::new();
@@ -1411,8 +1409,7 @@ fn raster_pdf_with(pages: &[PdfPage], show: Option<PdfSlideshow>) -> Vec<u8> {
     match show {
         Some(show) => {
             let mode = if show.full_screen() { " /PageMode /FullScreen" } else { "" };
-            let own = format!(" /PCSlideshow << /Timer {} /Loop {} >>", show.advance.is_some(), show.looped);
-            obj(&mut out, format!("<< /Type /Catalog /Pages 2 0 R{mode}{own} >>").as_bytes());
+            obj(&mut out, format!("<< /Type /Catalog /Pages 2 0 R{mode} >>").as_bytes());
         }
         None => obj(&mut out, b"<< /Type /Catalog /Pages 2 0 R >>"),
     }

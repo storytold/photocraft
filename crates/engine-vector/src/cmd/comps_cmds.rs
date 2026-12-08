@@ -550,7 +550,7 @@ fn comps_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => 5.0,
         Some(v) => v.as_f64().ok_or_else(|| bad(cmd, "\"seconds\" must be a number"))?,
     };
-    let show = PdfSlideshow::new(flag(p, "advance", true), seconds, flag(p, "loop", false)).ok_or_else(|| bad(cmd, "\"seconds\" must be a finite number"))?;
+    let show = PdfSlideshow::new(flag(p, "advance", true), seconds).ok_or_else(|| bad(cmd, "\"seconds\" must be a finite number"))?;
     let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let chosen: Vec<u32> = match p.get("comps") {
         Some(Value::Array(a)) => {
@@ -585,7 +585,10 @@ fn comps_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     for id in &ids {
         apply(s, *id, "Apply Layer Comp")?;
     }
-    Ok(json!({"file": path, "pages": ids.len()}))
+    // Looping is a viewer setting the PDF format has no standard key for, so a request for it is reported, not hidden.
+    let warnings: Vec<&str> =
+        if flag(p, "loop", false) { vec!["loop is not supported in PDF output yet: the PDF stops after the last page"] } else { Vec::new() };
+    Ok(json!({"file": path, "pages": ids.len(), "warnings": warnings}))
 }
 
 /// Where Layer Comps to PDF writes: `path` with `.pdf` appended unless it already ends in it (a name with another extension
@@ -744,7 +747,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.layerCompsToPdf",
             "Layer Comps to PDF…",
             &["File", "Export"],
-            r##"{"path":file (the PDF; \".pdf\" is added unless it ends in it, an existing file is replaced, its folder must exist),"selectedOnly":bool=false (without comps, only the last applied comp),"comps":[id]? (these comps, whatever selectedOnly says),"advance":bool=true (a timer on every page),"seconds":number=5 (whole seconds per page: 2.5 is 2, over 32768 is 32768; zero and negative values are written as given; must be a number),"loop":bool=false (start over after the last page)} → {file,pages} (one page per comp in panel order, the size of the canvas at its resolution, a flattened JPEG on white, a Replace transition; the document is left on the last exported comp, one \"Apply Layer Comp\" history state each, and is not saved)"##,
+            r##"{"path":file (the PDF; \".pdf\" is added unless it ends in it, an existing file is replaced, its folder must exist),"selectedOnly":bool=false (without comps, only the last applied comp),"comps":[id]? (these comps, whatever selectedOnly says),"advance":bool=true (a timer on every page),"seconds":number=5 (whole seconds per page: 2.5 is 2, over 32768 is 32768; zero and negative values are written as given; must be a number),"loop":bool=false (not supported in PDF output yet: true is accepted, the PDF does not loop, and the result says so in warnings)} → {file,pages,warnings} (one page per comp in panel order, the size of the canvas at its resolution, a flattened JPEG on white, a Replace transition; the document is left on the last exported comp, one \"Apply Layer Comp\" history state each, and is not saved)"##,
             export_comps,
             comps_to_pdf
         ),

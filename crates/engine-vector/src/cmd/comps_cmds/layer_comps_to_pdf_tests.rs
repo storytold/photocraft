@@ -82,14 +82,27 @@ fn a_timer_is_a_whole_number_of_seconds_on_every_page_and_the_document_opens_ful
 }
 
 #[test]
-fn without_a_timer_there_is_no_duration_and_full_screen_follows_the_loop() {
+fn without_a_timer_there_is_no_duration_and_no_full_screen() {
     let dir = temp_dir("loop");
     let mut s = session();
-    let (_, looped) = export(&mut s, &dir, "l", json!({"advance": false, "loop": true})).unwrap();
-    assert!(!looped.contains("/Dur") && looped.contains("/PageMode /FullScreen") && looped.contains("/Loop true"));
-    let (_, plain) = export(&mut s, &dir, "p", json!({"advance": false, "loop": false})).unwrap();
+    let (_, plain) = export(&mut s, &dir, "p", json!({"advance": false})).unwrap();
     assert!(!plain.contains("/Dur") && !plain.contains("/PageMode"));
     assert_eq!(count(&plain, "/Trans << /S /R >>"), 3, "the transition is written in every run");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_loop_request_is_reported_as_unsupported_and_nothing_pretends_to_loop() {
+    let dir = temp_dir("loopwarn");
+    let mut s = session();
+    let path = dir.join("l").to_string_lossy().into_owned();
+    let r = s.execute("file.export.layerCompsToPdf", json!({"path": path, "advance": false, "loop": true})).unwrap();
+    let warnings = r["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("loop") && w.contains("not supported"))), "{r}");
+    let text = String::from_utf8_lossy(&std::fs::read(r["file"].as_str().unwrap()).unwrap()).into_owned();
+    assert!(!text.contains("Loop") && !text.contains("PCSlideshow") && !text.contains("/PageMode"));
+    let r = s.execute("file.export.layerCompsToPdf", json!({"path": path})).unwrap();
+    assert!(r["warnings"].as_array().unwrap().is_empty(), "no warning without a loop request");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
