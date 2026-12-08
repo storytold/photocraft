@@ -521,6 +521,10 @@ impl PlaceInput {
             }
         };
         let mut opts = crate::jobs::import_options(prefs);
+        // `page` (#14109): one page of a PDF, over Preferences ▸ File Handling's page range.
+        if let Some(page) = page_param(p, if linked.is_some() { "file.placeLinked" } else { "file.placeEmbedded" })? {
+            opts.pdf_pages = Some((page, page));
+        }
         opts.psd_high_memory_approved = approve;
         opts.psd_approved_estimate = None;
         Ok(Self {
@@ -554,6 +558,19 @@ impl PlaceInput {
     /// The command this place stands for.
     pub(crate) fn command(&self) -> &'static str {
         if self.linked.is_some() { "file.placeLinked" } else { "file.placeEmbedded" }
+    }
+}
+
+/// The `page` param of a place (#14109): the 1-based page of a PDF to place, `None` without it.
+/// Other file types ignore it. A value that is not a whole number from 1 is an error; a page the
+/// PDF does not have is refused by the import.
+fn page_param(p: &Value, cmd: &str) -> Result<Option<u32>> {
+    match p.get("page") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|&n| n >= 1) {
+            Some(n) => Ok(Some(n)),
+            None => Err(EngineError::BadParams { cmd: cmd.into(), msg: "`page` is a PDF page number, a whole number from 1".into() }),
+        },
     }
 }
 
