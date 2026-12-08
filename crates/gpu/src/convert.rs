@@ -1,6 +1,7 @@
 use super::batch::write_tile;
 use super::textures::{Resident, TexKind};
 use super::{Arc, F, HashMap, I, PixelFormat, Rect, SampleType, Surface, TILE_SIZE, Tile, TileCoord, U, fx};
+use photocraft_raster::scratch;
 
 /// Distinct tiles converted per parallel batch: bounds the converted bytes held at once (64 tiles
 /// of a 16-bit page are 32 MiB).
@@ -59,6 +60,71 @@ pub(crate) fn put_tiles(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mu
     bytes.len() as u64
 }
 
+/// Stage one bounded conversion batch, then copy each distinct tile to its coordinates. A single
+/// `Queue::write_texture` per tile made the CPU spend most of a large first composite preparing
+/// thousands of tiny uploads; one buffer write per conversion batch keeps the same texels and
+/// preserves copy order inside the cell encoder. Narrow mask formats get zero-padded rows to meet
+/// the buffer-to-texture copy alignment requirement.
+pub(crate) fn put_tile_batch(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    r: &Resident,
+    groups: &[(&[TileCoord], &[u8])],
+) -> u64 {
+    let tile_size = TILE_SIZE as usize;
+    let bpp = r.kind.bytes_per_pixel();
+    let row = tile_size * bpp;
+    let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+    let bytes_per_row = row.div_ceil(alignment) * alignment;
+    let tile_stride = bytes_per_row * tile_size;
+    let staged = groups.len() * tile_stride;
+    if staged == 0 {
+        return 0;
+    }
+    let mut data = Vec::with_capacity(staged);
+    for (_, bytes) in groups {
+        debug_assert_eq!(bytes.len(), row * tile_size);
+        if bytes_per_row == row {
+            data.extend_from_slice(bytes);
+        } else {
+            for source_row in bytes.chunks_exact(row) {
+                data.extend_from_slice(source_row);
+                data.resize(data.len() + bytes_per_row - row, 0);
+            }
+        }
+    }
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("pc_tile_upload_batch"),
+        size: staged as u64,
+        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&buffer, 0, &data);
+    let extent = wgpu::Extent3d { width: TILE_SIZE as u32, height: TILE_SIZE as u32, depth_or_array_layers: 1 };
+    let mut offset = 0;
+    for (coords, _) in groups {
+        for c in *coords {
+            let tr = c.rect();
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout { offset, bytes_per_row: Some(bytes_per_row as u32), rows_per_image: Some(TILE_SIZE as u32) },
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &r.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: (tr.x0 - r.region.x0) as u32, y: (tr.y0 - r.region.y0) as u32, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                extent,
+            );
+        }
+        offset += tile_stride as u64;
+    }
+    staged as u64
+}
+
 /// Copy the texels `old` holds inside the region of its replacement `new` (same texel kind,
 /// format and default pixel; only the region moved) and carry over the tiles they show, so only
 /// tiles outside the overlap or changed since need uploading. Returns the kept (tile-aligned)
@@ -93,16 +159,16 @@ pub(crate) fn keep_overlap(device: &wgpu::Device, queue: &wgpu::Queue, old: &Res
     k
 }
 
-/// Convert `tiles` of `surface` to `kind` texels and hand each distinct tile, the coordinates
-/// sharing it and its bytes to `put`. Each distinct tile is converted once (a solid fill shares
-/// one `Arc` across every coordinate it covers), in parallel batches. Converting every tile one
+/// Convert `tiles` of `surface` to `kind` texels and hand each distinct conversion batch, with
+/// coordinates sharing each tile and its bytes, to `put`. Each distinct tile is converted once
+/// (a solid fill shares one `Arc` across every coordinate it covers), in parallel batches. Converting every tile one
 /// after another on the UI thread froze a 50 MP 16-bit document for about 1.4 s after a
 /// full-canvas fill (#1774). Returns how many tiles were converted.
 pub(crate) fn convert_tiles(
     surface: &Surface,
     tiles: Vec<(TileCoord, Arc<Tile>)>,
     kind: TexKind,
-    mut put: impl FnMut(&Arc<Tile>, &[TileCoord], &[u8]),
+    mut put: impl FnMut(&[(Arc<Tile>, Vec<TileCoord>)], &[Vec<u8>]),
 ) -> usize {
     let mut groups: Vec<(Arc<Tile>, Vec<TileCoord>)> = Vec::new();
     let mut index: HashMap<*const Tile, usize> = HashMap::new();
@@ -134,13 +200,25 @@ pub(crate) fn convert_tiles(
                 convert_rows(surface, Some(t), kind, Rect::new(r.x0, y0, r.x1, y0 + MANAGED_BAND_ROWS))
             })
         });
-        for ((t, cs), bytes) in batch.iter().zip(parts.chunks(bands as usize)) {
-            // One part (every format but CMYK and Lab) goes through as is: no copy per tile.
-            match bytes {
-                [one] => put(t, cs, one),
-                _ => put(t, cs, &bytes.concat()),
+        // One part (every format but CMYK and Lab) goes through as is: no copy per tile.
+        let converted = if bands == 1 {
+            parts
+        } else {
+            let mut parts = parts.into_iter();
+            let mut converted = Vec::with_capacity(batch.len());
+            for _ in batch {
+                let mut bytes = Vec::new();
+                for part in parts.by_ref().take(bands as usize) {
+                    bytes.extend_from_slice(&part);
+                    scratch::give(part);
+                }
+                converted.push(bytes);
             }
-        }
+            converted
+        };
+        put(batch, &converted);
+        // The texels are on their way to the GPU: the buffers serve the next batch.
+        converted.into_iter().for_each(scratch::give);
     }
     groups.len()
 }
@@ -151,17 +229,19 @@ const MANAGED_BAND_ROWS: i32 = 16;
 /// Whether `fmt` pixels reach `kind` texels through a per-pixel colour transform (CMYK, Lab).
 pub(crate) fn colour_managed(fmt: &PixelFormat, kind: TexKind) -> bool {
     use photocraft_color::ColorMode;
-    matches!(kind, TexKind::Rgba8 | TexKind::Rgba16F) && matches!(fmt.mode, ColorMode::Cmyk | ColorMode::Lab)
+    matches!(kind, TexKind::Rgba8 | TexKind::Rgba16F | TexKind::Rgba32F) && matches!(fmt.mode, ColorMode::Cmyk | ColorMode::Lab)
 }
 
 /// Tile pixels in the texture's format. `tile = None` gives the default pixel everywhere.
 pub(crate) fn convert_tile(surface: &Surface, tile: Option<&Arc<Tile>>, kind: TexKind, c: TileCoord) -> Vec<u8> {
     if let (Some(t), TexKind::Rgba8Direct | TexKind::R8Direct) = (tile, kind) {
-        return t.bytes().to_vec();
+        let mut out = scratch::take_cap(t.len());
+        out.extend_from_slice(&t.bytes());
+        return out;
     }
     let fmt = surface.format();
     if let (Some(t), TexKind::Rgba16F) = (tile, kind)
-        && let Some(out) = rgb_gray16_to_f16(&fmt, t.bytes()).or_else(|| rgb_gray32_to_f16(&fmt, t.bytes()))
+        && let Some(out) = rgb_gray16_to_f16(&fmt, &t.bytes()).or_else(|| rgb_gray32_to_f16(&fmt, &t.bytes()))
     {
         return out;
     }
@@ -179,7 +259,7 @@ fn convert_rows(surface: &Surface, tile: Option<&Arc<Tile>>, kind: TexKind, rect
         Some(_) => surface.read_region(rect),
         None => surface.default_pixel().repeat(n),
     };
-    let mut out = Vec::with_capacity(n * kind.bytes_per_pixel());
+    let mut out = scratch::take_cap(n * kind.bytes_per_pixel());
     // The previous pixel and its colour.
     let mut last: Option<(usize, [f32; 4])> = None;
     for (i, px) in raw.chunks_exact(ch).enumerate() {
@@ -204,11 +284,17 @@ fn convert_rows(surface: &Surface, tile: Option<&Arc<Tile>>, kind: TexKind, rect
                     out.extend(f32_to_f16(x).to_le_bytes());
                 }
             }
+            TexKind::Rgba32F => {
+                for x in rgba() {
+                    out.extend(x.to_le_bytes());
+                }
+            }
             TexKind::R8Direct => out.push((px[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8),
             TexKind::R16F => out.extend(f32_to_f16(px[0]).to_le_bytes()),
             TexKind::R32F => out.extend(px[0].to_le_bytes()),
         }
     }
+    scratch::give(raw);
     out
 }
 
@@ -229,7 +315,7 @@ pub(crate) fn rgb_gray16_to_f16(fmt: &PixelFormat, bytes: &[u8]) -> Option<Vec<u
     let half = HALF.get_or_init(|| (0..=u16::MAX).map(|v| f32_to_f16(v as f32 / 65535.0)).collect());
     let one = f32_to_f16(1.0).to_le_bytes();
     let ch = fmt.channels();
-    let mut out = Vec::with_capacity((TILE_SIZE * TILE_SIZE) as usize * 8);
+    let mut out = scratch::take_cap((TILE_SIZE * TILE_SIZE) as usize * 8);
     for px in bytes.chunks_exact(ch * 2) {
         let h = |i: usize| -> [u8; 2] {
             let v = px.get(i * 2..i * 2 + 2).map_or(0, |b| u16::from_ne_bytes([b[0], b[1]]));
@@ -261,7 +347,7 @@ pub(crate) fn rgb_gray32_to_f16(fmt: &PixelFormat, bytes: &[u8]) -> Option<Vec<u
     };
     let one = f32_to_f16(1.0).to_le_bytes();
     let ch = fmt.channels();
-    let mut out = Vec::with_capacity((TILE_SIZE * TILE_SIZE) as usize * 8);
+    let mut out = scratch::take_cap((TILE_SIZE * TILE_SIZE) as usize * 8);
     for px in bytes.chunks_exact(ch * 4) {
         let h = |i: usize| -> [u8; 2] {
             let v = px.get(i * 4..i * 4 + 4).map_or(0.0, |b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]));

@@ -11,6 +11,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
+pub(crate) use crate::gpu::GpuArgs;
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
 use clap::{ArgAction, ArgGroup, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -55,6 +56,14 @@ pub(crate) struct ExportArgs {
     /// Compress TIFF output: none (the default), lzw or zip
     #[arg(long, value_name = "none|lzw|zip", value_parser = tiff_compression)]
     pub(crate) tiff_compression: Option<TiffCompression>,
+    /// TIFF Save Transparency: on keeps the transparency (ahead of any alpha or spot channels),
+    /// off composites the image over white. Without it: kept unless the document has alpha or
+    /// spot channels
+    #[arg(long, value_name = "on|off", value_parser = on_off)]
+    pub(crate) tiff_transparency: Option<bool>,
+    /// Also write a TIFF image pyramid: half-size copies after the full image
+    #[arg(long)]
+    pub(crate) tiff_pyramid: bool,
     /// A TGA's bits per pixel: 32 writes the alpha channel (or else the transparency) as its
     /// alpha, 24 none. Without it: 32 with an alpha channel or transparency, else 24
     #[arg(long, value_name = "24|32", value_parser = tga_bits)]
@@ -74,6 +83,21 @@ pub(crate) struct ExportArgs {
     /// and CMYK shrink) or progressive
     #[arg(long, value_name = "baseline|optimized|progressive", value_parser = jpeg_format)]
     pub(crate) jpeg_format: Option<JpegFormat>,
+    /// Request the flattened document at its canvas size in .pcraft output as
+    /// composite/full.png; it may be omitted. Check the manifest's full_composite member.
+    #[arg(long)]
+    pub(crate) pcraft_full_composite: bool,
+    /// A layered PSD/PSB stores Photoshop's white placeholder instead of the merged image
+    /// (Maximize Compatibility off): a smaller file and a faster save, but readers that show only
+    /// the merged image see white. Bitmap, Indexed Color and Duotone documents still write the
+    /// real image
+    #[arg(long)]
+    pub(crate) no_maximize_compatibility: bool,
+    /// Flat export metadata: all (default) keeps XMP, text and EXIF; none omits XMP and text;
+    /// scrub also omits EXIF and any resolution stored in EXIF. ICC profiles follow the usual rules.
+    /// Scrub requires a flat raster output; PSD, PSB and .pcraft otherwise keep their XMP.
+    #[arg(long, value_name = "all|none|scrub", value_parser = metadata)]
+    pub(crate) metadata: Option<ExportMetadata>,
 }
 
 /// Convert between formats (.pcraft, .psd, .png, .jpg, .tif, .webp, .exr, …)
@@ -91,6 +115,21 @@ pub(crate) struct ConvertArgs {
     /// Allow an <OUT> that is the <IN> file, replacing the original
     #[arg(long)]
     pub(crate) in_place: bool,
+    /// Explicitly approve high-memory PSD/PSB imports within the hard memory budget
+    #[arg(long)]
+    pub(crate) approve_high_memory: bool,
+    /// PDF import resolution in DPI (default 300)
+    #[arg(long, value_name = "DPI", value_parser = pdf_dpi)]
+    pub(crate) pdf_dpi: Option<f32>,
+    /// PDF pages to import, 1-based: "3" or "2-7" (default all)
+    #[arg(long)]
+    pub(crate) pdf_pages: Option<String>,
+    /// Import PDF paths and embedded-font text as editable layers (experimental; unsupported
+    /// pages fall back to raster, and embedded fonts may change when edited or reopened)
+    #[arg(long)]
+    pub(crate) pdf_editable: bool,
+    #[command(flatten)]
+    pub(crate) gpu: GpuArgs,
     #[command(flatten)]
     pub(crate) export: ExportArgs,
 }
@@ -102,6 +141,12 @@ pub(crate) struct InfoArgs {
     /// One line of JSON instead of pretty-printed
     #[arg(long)]
     pub(crate) compact: bool,
+    /// Explicitly approve high-memory PSD/PSB imports within the hard memory budget
+    #[arg(long)]
+    pub(crate) approve_high_memory: bool,
+    /// Also list every text run and paragraph run, anti-aliasing and full layer-effect settings
+    #[arg(long)]
+    pub(crate) detail: bool,
 }
 
 /// Open a file (or start a new document), run engine commands in order, save the result
@@ -121,7 +166,7 @@ pub(crate) struct RunArgs {
     /// An engine command to run; repeat for several, run in order
     #[arg(long, value_name = "ID", action = ArgAction::Append)]
     pub(crate) cmd: Vec<String>,
-    /// JSON parameters for the --cmd before it (default {})
+    /// JSON parameters for the preceding --cmd, once per command (default {})
     #[arg(long, value_name = "JSON", action = ArgAction::Append, value_parser = json)]
     pub(crate) params: Vec<Value>,
     /// Save the result to this file
@@ -130,6 +175,11 @@ pub(crate) struct RunArgs {
     /// Allow an --out that is the <FILE>, replacing the original
     #[arg(long)]
     pub(crate) in_place: bool,
+    /// Explicitly approve high-memory PSD/PSB imports within the hard memory budget
+    #[arg(long)]
+    pub(crate) approve_high_memory: bool,
+    #[command(flatten)]
+    pub(crate) gpu: GpuArgs,
     #[command(flatten)]
     pub(crate) export: ExportArgs,
     /// `--cmd` and `--params` values in command-line order, set by [`parse`].
@@ -141,6 +191,14 @@ pub(crate) struct RunArgs {
 pub(crate) enum Step {
     Cmd(String),
     Params(Value),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum RunOptionError {
+    #[error("--params must follow a --cmd")]
+    ParamsBeforeCommand,
+    #[error("--params can be used only once per --cmd")]
+    RepeatedParams,
 }
 
 /// Apply an action list to every image in a directory
@@ -169,6 +227,27 @@ pub(crate) struct BatchArgs {
     /// originals; --in-place allows it
     #[arg(long)]
     pub(crate) in_place: bool,
+    /// Include images in subfolders; every result goes straight into --out, so a later file of
+    /// the same name replaces an earlier one
+    #[arg(long)]
+    pub(crate) recursive: bool,
+    /// Name each result with Batch tokens such as {name}, {serial}, {date}, and {ext}
+    #[arg(long, value_name = "TEMPLATE")]
+    pub(crate) naming: Option<String>,
+    /// First serial number used by --naming
+    #[arg(long, value_name = "1-4294967295", value_parser = clap::value_parser!(u32).range(1..))]
+    pub(crate) start_serial: Option<u32>,
+    /// Stop after the first failed input
+    #[arg(long)]
+    pub(crate) stop_on_error: bool,
+    /// Write failed inputs and reasons to this text file
+    #[arg(long, value_name = "FILE")]
+    pub(crate) error_log: Option<PathBuf>,
+    /// Explicitly approve high-memory PSD/PSB imports within the hard memory budget
+    #[arg(long)]
+    pub(crate) approve_high_memory: bool,
+    #[command(flatten)]
+    pub(crate) gpu: GpuArgs,
     #[command(flatten)]
     pub(crate) export: ExportArgs,
 }
@@ -187,10 +266,13 @@ pub(crate) struct DropletArgs {
     pub(crate) out: Option<String>,
 }
 
-/// List the engine command registry
+/// List engine commands or show the parameters for one command ID
 #[derive(Args)]
 pub(crate) struct CommandsArgs {
-    /// Print the entries as JSON
+    /// Exact command ID to describe
+    #[arg(value_name = "ID", conflicts_with = "filter")]
+    pub(crate) id: Option<String>,
+    /// Print the list or the selected command as JSON
     #[arg(long)]
     pub(crate) json: bool,
     /// Only the commands matching this text
@@ -198,13 +280,24 @@ pub(crate) struct CommandsArgs {
     pub(crate) filter: Option<String>,
 }
 
-/// Run the MCP server on stdio (headless engine, or bridge to a running `photocraft --control <port>`)
+/// Run the MCP server on stdio: in the open PhotoCraft window when the person lets agents use it
+/// (ArtCraft Launcher › Settings › AI agents), otherwise headless
 ///
-/// Headless: each automation root grants that direction of file access; an omitted root denies it.
-/// Prefer absolute root paths in MCP client configurations. Bridge: set the roots on the desktop
-/// app; root flags are refused. The token flags require --bridge (or PHOTOCRAFT_CONTROL_PORT).
+/// The open window is found again on every call, with no port or token to configure. Without
+/// the person's consent, or with --headless, it runs headless: each automation root grants that
+/// direction of file access; an omitted root denies it. Prefer absolute root paths in MCP client
+/// configurations. Bridge (--bridge or PHOTOCRAFT_CONTROL_PORT): a running `photocraft --control
+/// <port>`; set the roots on the desktop app, root flags are refused, and the token flags require
+/// it.
 #[derive(Args)]
 pub(crate) struct McpArgs {
+    /// Always work headless, without the open window
+    #[arg(long, conflicts_with = "when_closed")]
+    pub(crate) headless: bool,
+    /// While agents may use PhotoCraft but it is closed: start it, serve a headless session, or
+    /// fail (default: the app's When PhotoCraft Is Closed setting)
+    #[arg(long, value_name = "launch|headless|error", value_parser = when_closed)]
+    pub(crate) when_closed: Option<photocraft_engine::prefs::WhenAppClosed>,
     /// Bridge to the PhotoCraft app listening here instead of a headless engine; a bare port means
     /// 127.0.0.1:<PORT>
     #[arg(long, value_name = "127.0.0.1:PORT", env = "PHOTOCRAFT_CONTROL_PORT", value_parser = bridge)]
@@ -212,6 +305,8 @@ pub(crate) struct McpArgs {
     /// `--bridge` came from PHOTOCRAFT_CONTROL_PORT, set by [`parse`].
     #[arg(skip)]
     pub(crate) bridge_from_env: bool,
+    #[command(flatten)]
+    pub(crate) gpu: GpuArgs,
     #[command(flatten)]
     pub(crate) control: ControlArgs,
     #[command(flatten)]
@@ -223,6 +318,7 @@ pub(crate) struct McpArgs {
 /// Each request is a JSON line {"id", "method", "params"}. Methods: engine.execute,
 /// jobs.list/cancel, engine.commands,
 /// doc.open/new/place/save/exportLayers/exportDataSets/importDataSets/inspect/render/select/close,
+/// doc.replaceSmartObject,
 /// session.list, batch, methods (docs/control-protocol.md#headless-server). The token flags require
 /// --port (or PHOTOCRAFT_CONTROL_PORT); stdio needs no control token.
 #[derive(Args)]
@@ -233,6 +329,8 @@ pub(crate) struct ServeArgs {
     /// `--port` came from PHOTOCRAFT_CONTROL_PORT, set by [`parse`].
     #[arg(skip)]
     pub(crate) port_from_env: bool,
+    #[command(flatten)]
+    pub(crate) gpu: GpuArgs,
     #[command(flatten)]
     pub(crate) control: ControlArgs,
     #[command(flatten)]
@@ -252,9 +350,17 @@ enum ValueError {
     TiffCompression,
     #[error("expected baseline, optimized or progressive")]
     JpegFormat,
+    #[error("expected all, none or scrub")]
+    Metadata,
+    #[error("expected on or off")]
+    OnOff,
+    #[error("expected a positive number")]
+    PdfDpi,
     /// Why a `--bridge` value, or a PHOTOCRAFT_CONTROL_PORT value for `mcp`, is refused.
     #[error("expected a port, 0-65535 (--bridge also takes 127.0.0.1:<PORT>)")]
     Bridge,
+    #[error("expected launch, headless or error")]
+    WhenClosed,
 }
 
 /// Why `parse` refuses `mcp` or `serve` options clap accepted: clap prints it as a usage error
@@ -269,16 +375,28 @@ enum ServerOptionError {
     /// authority the bridge can't give (#8035).
     #[error("configure automation roots on the desktop app; --automation-read-root and --automation-write-root require headless MCP mode")]
     BridgeRoots,
+    /// Invalid value for PHOTOCRAFT_GPU.
+    #[error("invalid value '{0}' for 'PHOTOCRAFT_GPU': expected '1' or '0'")]
+    GpuVar(String),
+    /// Explicit GPU flags require headless MCP mode, not bridge mode.
+    #[error("configure rendering on the desktop app; --gpu and --no-gpu require headless MCP mode")]
+    BridgeGpu,
     /// A token flag without the bridge or port that reads it would be ignored (#8035).
     #[error("{flag} requires {transport}")]
     NeedsTransport { flag: &'static str, transport: &'static str },
+    /// `--headless` never reaches an app.
+    #[error("--headless works without the app; {0} is for --bridge")]
+    HeadlessBridge(&'static str),
+    /// `--when-closed` is about the open app, which a bridge names itself.
+    #[error("--when-closed is for the open window; --bridge names the app itself")]
+    BridgeWhenClosed,
 }
 
 impl ServerOptionError {
     fn into_clap(self, cmd: &mut clap::Command) -> clap::Error {
         let kind = match self {
-            Self::BridgeVar(_) => ErrorKind::ValueValidation,
-            Self::BridgeRoots => ErrorKind::ArgumentConflict,
+            Self::BridgeVar(_) | Self::GpuVar(_) => ErrorKind::ValueValidation,
+            Self::BridgeRoots | Self::BridgeGpu | Self::HeadlessBridge(_) | Self::BridgeWhenClosed => ErrorKind::ArgumentConflict,
             Self::NeedsTransport { .. } => ErrorKind::MissingRequiredArgument,
         };
         cmd.error(kind, self)
@@ -294,7 +412,7 @@ fn dpx_bits(s: &str) -> Result<DpxBits, ValueError> {
 }
 
 fn dds_compression(s: &str) -> Result<DdsCompression, ValueError> {
-    DdsCompression::from_name(s).ok_or(ValueError::DdsCompression)
+    photocraft_io::dds_compression(s).ok_or(ValueError::DdsCompression)
 }
 
 fn tiff_compression(s: &str) -> Result<TiffCompression, ValueError> {
@@ -306,8 +424,42 @@ fn tiff_compression(s: &str) -> Result<TiffCompression, ValueError> {
     }
 }
 
+fn when_closed(s: &str) -> Result<photocraft_engine::prefs::WhenAppClosed, ValueError> {
+    photocraft_engine::prefs::WhenAppClosed::parse(s).ok_or(ValueError::WhenClosed)
+}
+
+fn on_off(s: &str) -> Result<bool, ValueError> {
+    match s {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(ValueError::OnOff),
+    }
+}
+
+/// A PDF import DPI: a finite number greater than zero. The importer's fallback to 300 DPI is
+/// for absent preferences, not for a mistyped flag.
+fn pdf_dpi(s: &str) -> Result<f32, ValueError> {
+    s.parse::<f32>().ok().filter(|dpi| dpi.is_finite() && *dpi > 0.0).ok_or(ValueError::PdfDpi)
+}
+
 fn jpeg_format(s: &str) -> Result<JpegFormat, ValueError> {
     JpegFormat::parse(s).ok_or(ValueError::JpegFormat)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ExportMetadata {
+    All,
+    None,
+    Scrub,
+}
+
+fn metadata(s: &str) -> Result<ExportMetadata, ValueError> {
+    match s {
+        "all" => Ok(ExportMetadata::All),
+        "none" => Ok(ExportMetadata::None),
+        "scrub" => Ok(ExportMetadata::Scrub),
+        _ => Err(ValueError::Metadata),
+    }
 }
 
 /// Where `mcp --bridge` connects. Shown as the address: `127.0.0.1:<PORT>` for a port.
@@ -345,7 +497,7 @@ fn json(s: &str) -> Result<Value, serde_json::Error> {
 
 /// `--cmd` and `--params` values back in command-line order: clap keeps each flag's values apart,
 /// their indices say how they interleave.
-fn steps(m: &ArgMatches) -> Vec<Step> {
+fn steps(m: &ArgMatches, sub: &mut clap::Command) -> Result<Vec<Step>, clap::Error> {
     let mut steps: Vec<(usize, Step)> = Vec::new();
     if let (Some(at), Ok(Some(ids))) = (m.indices_of("cmd"), m.try_get_many::<String>("cmd")) {
         steps.extend(at.zip(ids).map(|(i, id)| (i, Step::Cmd(id.clone()))));
@@ -354,7 +506,13 @@ fn steps(m: &ArgMatches) -> Vec<Step> {
         steps.extend(at.zip(params).map(|(i, p)| (i, Step::Params(p.clone()))));
     }
     steps.sort_by_key(|s| s.0);
-    steps.into_iter().map(|(_, s)| s).collect()
+    if matches!(steps.first(), Some((_, Step::Params(_)))) {
+        return Err(sub.error(ErrorKind::MissingRequiredArgument, RunOptionError::ParamsBeforeCommand));
+    }
+    if steps.windows(2).any(|pair| matches!(pair, [(_, Step::Params(_)), (_, Step::Params(_))])) {
+        return Err(sub.error(ErrorKind::ArgumentConflict, RunOptionError::RepeatedParams));
+    }
+    Ok(steps.into_iter().map(|(_, step)| step).collect())
 }
 
 /// Parse the arguments (without the binary name). clap reads them as `OsString`s: a path need not
@@ -364,6 +522,11 @@ fn steps(m: &ArgMatches) -> Vec<Step> {
 /// stray.psd --help`): clap reports the mistake first.
 pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     let mut cmd = Cli::command().mut_subcommands(|sub| sub.mut_args(blank_env_is_unset));
+    // `mcp --headless` reaches no app: a PHOTOCRAFT_CONTROL_PORT exported for another tool is not
+    // read, so a value it couldn't use anyway doesn't stop it.
+    if args.first().is_some_and(|a| a == "mcp") && args.iter().take_while(|a| *a != "--").any(|a| a == "--headless") {
+        cmd = cmd.mut_subcommand("mcp", |sub| sub.mut_arg("bridge", |arg| arg.env(None::<&str>)));
+    }
     let argv = std::iter::once(OsString::from("photocraft-cli")).chain(args.iter().cloned());
     let matches = match cmd.try_get_matches_from_mut(argv) {
         Err(e) if args.iter().take_while(|a| *a != "--").any(|a| *a == "--help" || *a == "-h") => {
@@ -375,8 +538,26 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     let mut cli = Cli::from_arg_matches(&matches)?;
     let from_env = |m: &ArgMatches, id: &str| m.value_source(id) == Some(ValueSource::EnvVariable);
     match (&mut cli.command, matches.subcommand()) {
-        (Command::Run(r), Some((_, m))) => r.steps = steps(m),
+        (Command::Run(r), Some((name, m))) => {
+            r.steps = if let Some(sub) = cmd.find_subcommand_mut(name) { steps(m, sub)? } else { steps(m, &mut cmd)? };
+            check_gpu_env(&mut cmd, m)?;
+        }
         (Command::Mcp(a), Some((name, m))) => {
+            if a.headless {
+                // `--headless` reaches no app. Given on the command line, the bridge's flags
+                // conflict; exported for another tool, they are left alone.
+                for (id, flag) in [("bridge", "--bridge"), ("control_token", "--control-token"), ("control_token_file", "--control-token-file")] {
+                    if m.value_source(id) == Some(ValueSource::CommandLine) {
+                        if let Some(sub) = cmd.find_subcommand_mut(name) {
+                            return Err(ServerOptionError::HeadlessBridge(flag).into_clap(sub));
+                        }
+                        return Err(ServerOptionError::HeadlessBridge(flag).into_clap(&mut cmd));
+                    }
+                }
+                a.bridge = None;
+                check_gpu_env(&mut cmd, m)?;
+                return Ok(cli);
+            }
             a.bridge_from_env = from_env(m, "bridge");
             if a.bridge_from_env
                 && let Some(Bridge::Addr(v)) = &a.bridge
@@ -395,10 +576,20 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
                     conflict(sub, m, "automation_read_root", "bridge")?;
                     conflict(sub, m, "automation_write_root", "bridge")?;
                 }
-                if a.bridge.is_some() && (a.automation.automation_read_root.is_some() || a.automation.automation_write_root.is_some()) {
+                if a.bridge.is_some() && (!a.automation.automation_read_root.is_empty() || a.automation.automation_write_root.is_some()) {
                     return Err(ServerOptionError::BridgeRoots.into_clap(sub));
                 }
+                if a.bridge.is_some() && (m.value_source("gpu") == Some(ValueSource::CommandLine) || m.value_source("no_gpu") == Some(ValueSource::CommandLine))
+                {
+                    return Err(ServerOptionError::BridgeGpu.into_clap(sub));
+                }
                 check_server(sub, m, a.bridge.is_some(), "--bridge")?;
+                if a.bridge.is_some() && a.when_closed.is_some() {
+                    return Err(ServerOptionError::BridgeWhenClosed.into_clap(sub));
+                }
+            }
+            if a.bridge.is_none() {
+                check_gpu_env(&mut cmd, m)?;
             }
         }
         (Command::Serve(a), Some((name, m))) => {
@@ -410,10 +601,30 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
                 }
                 check_server(sub, m, a.port.is_some(), "--port")?;
             }
+            check_gpu_env(&mut cmd, m)?;
+        }
+        (Command::Convert(_), Some((_, m))) | (Command::Batch(_), Some((_, m))) => {
+            check_gpu_env(&mut cmd, m)?;
         }
         _ => {}
     }
     Ok(cli)
+}
+
+fn check_gpu_env(cmd: &mut clap::Command, m: &ArgMatches) -> Result<(), clap::Error> {
+    if m.value_source("gpu") == Some(ValueSource::CommandLine) || m.value_source("no_gpu") == Some(ValueSource::CommandLine) {
+        return Ok(());
+    }
+    if let Some(v) = std::env::var_os("PHOTOCRAFT_GPU") {
+        // A non-UTF-8 value is still a value other than empty, "0" or "1": reject it rather
+        // than silently treating it as unset and running on the CPU.
+        let v = v.to_string_lossy();
+        let trimmed = v.trim();
+        if !trimmed.is_empty() && trimmed != "1" && trimmed != "0" {
+            return Err(ServerOptionError::GpuVar(trimmed.to_string()).into_clap(cmd));
+        }
+    }
+    Ok(())
 }
 
 /// Refuse a token flag without the bridge or port that reads it (as a flag or its variable). A
@@ -425,4 +636,20 @@ fn check_server(sub: &mut clap::Command, m: &ArgMatches, has_transport: bool, tr
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `--pdf-dpi` only takes a positive finite number: a mistyped value is refused at parse time
+    /// instead of silently becoming the importer's 300 DPI fallback.
+    #[test]
+    fn pdf_dpi_rejects_non_positive_and_non_finite_values() {
+        assert!(pdf_dpi("300").is_ok());
+        assert!(pdf_dpi("0.5").is_ok());
+        for bad in ["0", "-1", "nan", "inf", "-inf", "abc"] {
+            assert!(pdf_dpi(bad).is_err(), "{bad} should be refused");
+        }
+    }
 }

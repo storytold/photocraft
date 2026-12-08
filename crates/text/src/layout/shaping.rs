@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
 
-use parley::{Alignment, AlignmentOptions, FontFeatures, Layout, LayoutContext, StyleProperty};
+use parley::{Alignment, AlignmentOptions, FontFeatures, Layout, LayoutContext, PositionedLayoutItem, StyleProperty};
 use photocraft_doc::text::{CharStyle, ParagraphStyle, TextAlign, TextDirection};
 
 use super::area::{LineMetrics, MAX_AREA_PASSES, area_metrics, break_area};
@@ -85,6 +85,32 @@ struct ParaText {
     synthetic_small_caps: Vec<(Range<usize>, f32)>,
     /// Offsets in `ptext` of the spaces standing in for tabs.
     tabs: Vec<usize>,
+    /// Where a digit style drew a digit with another UTF-8 length.
+    remap: Remap,
+}
+
+/// Where `ptext` and the paragraph content stop lining up byte for byte: after each digit drawn in
+/// a script whose digits have another UTF-8 length, the pair (content offset, `ptext` offset)
+/// just past it, both ascending.
+#[derive(Default)]
+struct Remap(Vec<(usize, usize)>);
+
+impl Remap {
+    /// The `ptext` offset of content offset `c`.
+    fn to_ptext(&self, c: usize, prefix: usize) -> usize {
+        match self.0.partition_point(|&(sc, _)| sc <= c).checked_sub(1) {
+            Some(i) => self.0[i].1 + (c - self.0[i].0),
+            None => prefix + c,
+        }
+    }
+
+    /// The content offset of `ptext` offset `o`, a character boundary.
+    fn to_content(&self, o: usize, prefix: usize) -> usize {
+        match self.0.partition_point(|&(_, po)| po <= o).checked_sub(1) {
+            Some(i) => self.0[i].0 + (o - self.0[i].1),
+            None => o.saturating_sub(prefix),
+        }
+    }
 }
 
 /// The shaped text of the paragraph at `range` (`content_end` excludes its break), led by `prefix`.
@@ -94,6 +120,8 @@ fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end
     ptext.push_str(prefix);
     let mut synthetic_small_caps = Vec::new();
     let mut tabs = Vec::new();
+    let mut remap = Remap::default();
+    let mut ctx = crate::digits::Context::default();
     for (i, ch) in content.char_indices() {
         // A forced line break ends the line but not the paragraph. The line breaker knows
         // it as a newline, which has the same length, so text offsets don't move.
@@ -111,10 +139,25 @@ fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end
             continue;
         }
         let si = env.style_at(range.start + i);
+        let drawn = crate::digits::styled(ch, env.styles[si].digits, ctx);
+        ctx.see(ch);
+        if drawn != ch {
+            ptext.push(drawn);
+            if drawn.len_utf8() != ch.len_utf8() {
+                remap.0.push((i + ch.len_utf8(), ptext.len()));
+            }
+            continue;
+        }
         let synthetic = env.small_caps[si] == SmallCapsMode::Synthetic;
         push_cased(&mut ptext, &mut synthetic_small_caps, ch, &env.styles[si], synthetic, env.k);
     }
-    ParaText { ptext, synthetic_small_caps, tabs }
+    ParaText { ptext, synthetic_small_caps, tabs, remap }
+}
+
+/// Whether a style in text `range` draws digits other than as typed.
+fn restyles_digits(env: &Env<'_>, range: &Range<usize>) -> bool {
+    let (si0, si_end) = (env.style_at(range.start), env.run_starts.partition_point(|&rs| rs < range.end).max(env.style_at(range.start) + 1));
+    env.styles.get(si0..si_end.min(env.styles.len())).is_some_and(|s| s.iter().any(|st| st.digits != photocraft_doc::text::Digits::AsTyped))
 }
 
 /// Appends `ch` as its style sets it: uppercased for all caps and synthetic small caps (when the
@@ -161,7 +204,10 @@ impl VerticalPiece<'_> {
     fn push_all(&self, b: &mut parley::RangedBuilder<'_, RunBrush>, piece: &str) {
         let mut seg: Option<(usize, VClass)> = None;
         for (i, ch) in piece.char_indices() {
-            let cls = vertical_class(ch);
+            let cls = match vertical_class(ch) {
+                VClass::Rotate if !self.style.rotate_roman && upright_roman(ch) => VClass::Upright,
+                cls => cls,
+            };
             match seg {
                 Some((_, c)) if c == cls => {}
                 Some((from, c)) => {
@@ -190,9 +236,11 @@ pub(super) struct Para<'a> {
     synthetic_small_caps: Vec<(Range<usize>, f32)>,
     /// Offsets in the paragraph text of the spaces standing in for tabs.
     pub(super) tabs: Vec<usize>,
+    remap: Remap,
     /// Runs intersecting the paragraph: `si0..si_end`.
     si0: usize,
     si_end: usize,
+    roman: Vec<(Range<usize>, f32, f32, usize)>,
     fallback: Vec<String>,
     pub(super) indent_start: f32,
     indent_end: f32,
@@ -212,11 +260,14 @@ impl<'a> Para<'a> {
         let k = env.k;
         let content_end = strip_break(env.text, &range);
         let prefix = match ps.direction {
+            // Drawn Indic digits would count as the first left-to-right letter: keep the typed
+            // text's direction.
+            TextDirection::Auto if restyles_digits(env, &range) && crate::digits::starts_rtl(&env.text[range.start..content_end]) => RLM,
             TextDirection::Auto => "",
             TextDirection::Ltr => LRM,
             TextDirection::Rtl => RLM,
         };
-        let ParaText { ptext, synthetic_small_caps, tabs } = paragraph_text(env, prefix, &range, content_end);
+        let ParaText { ptext, synthetic_small_caps, tabs, remap } = paragraph_text(env, prefix, &range, content_end);
         // Scripts the loaded fonts may lack (Arabic, Japanese, …): a host serving a font for them
         // fetches it (`served`); it joins the fallback stack once it arrives.
         crate::served::request_for_text(&ptext);
@@ -240,8 +291,10 @@ impl<'a> Para<'a> {
             ptext,
             synthetic_small_caps,
             tabs,
+            remap,
             si0,
             si_end,
+            roman: Vec::new(),
             fallback,
             indent_start,
             indent_end,
@@ -253,7 +306,31 @@ impl<'a> Para<'a> {
             area_budget: Cell::new(MAX_AREA_PASSES),
         };
         para.break_scale = para.horizontal_break_scale();
+        para.roman = para.roman_ranges();
         para
+    }
+
+    fn roman_ranges(&self) -> Vec<(Range<usize>, f32, f32, usize)> {
+        let env = self.env;
+        let mut roman = Vec::new();
+        if env.vertical {
+            for (ri, st) in env.styles.iter().enumerate().take(self.si_end).skip(self.si0) {
+                let rs = env.run_starts[ri];
+                let (a, z) = (rs.max(self.start), (rs + env.runs[ri].len).min(self.content_end));
+                if a >= z || st.rotate_roman {
+                    continue;
+                }
+                let base = self.to_ptext(a);
+                let piece = self.ptext.get(base..self.to_ptext(z)).unwrap_or("");
+                let px = st.size_pt * env.k;
+                for (i, ch) in piece.char_indices() {
+                    if upright_roman(ch) && !ch.is_whitespace() {
+                        roman.push(((base + i)..(base + i + ch.len_utf8()), st.tracking / 1000.0 * px, px, ri));
+                    }
+                }
+            }
+        }
+        roman
     }
 
     pub(super) fn first_style(&self) -> &'a CharStyle {
@@ -262,7 +339,12 @@ impl<'a> Para<'a> {
 
     /// Text offset of the paragraph text's byte `o`, as the layer's text offset.
     pub(super) fn map_offset(&self, o: usize) -> usize {
-        (self.start + o.saturating_sub(self.prefix.len())).min(self.content_end)
+        (self.start + self.remap.to_content(o, self.prefix.len())).min(self.content_end)
+    }
+
+    /// The paragraph text offset of the layer text offset `t` (inside this paragraph).
+    fn to_ptext(&self, t: usize) -> usize {
+        self.remap.to_ptext(t - self.start, self.prefix.len())
     }
 
     /// The paragraph text up to the end of the run piece at text range `range`.
@@ -290,7 +372,7 @@ impl<'a> Para<'a> {
     }
 
     /// Shapes the paragraph, each tab widened by its letter spacing in `tab_spacing` (px).
-    fn shape(&self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext, tab_spacing: &[f32]) -> Layout<RunBrush> {
+    fn shape(&self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext, tab_spacing: &[f32], roman_spacing: &[f32]) -> Layout<RunBrush> {
         let env = self.env;
         let mut b = lcx.ranged_builder(fcx, &self.ptext, 1.0, false);
         // Paragraph-start style as the default (covers the direction mark and empty
@@ -318,6 +400,12 @@ impl<'a> Para<'a> {
         for (&at, &spacing) in self.tabs.iter().zip(tab_spacing) {
             b.push(StyleProperty::LetterSpacing(spacing), at..at + 1);
         }
+        for ((range, _, _, ri), &spacing) in self.roman.iter().zip(roman_spacing) {
+            b.push(StyleProperty::LetterSpacing(spacing), range.clone());
+            let mut feats = feature_list(&env.styles[*ri], env.small_caps[*ri]);
+            feats.extend(["kern", "liga", "clig", "dlig"].map(|f| format!("\"{f}\" 0")));
+            b.push(StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(feats.join(", ")))), range.clone());
+        }
         b.build(&self.ptext)
     }
 
@@ -329,7 +417,7 @@ impl<'a> Para<'a> {
         if a >= z {
             return;
         }
-        let range = (a - self.start + self.prefix.len())..(z - self.start + self.prefix.len());
+        let range = self.to_ptext(a)..self.to_ptext(z);
         for p in style_props(&env.styles[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri]) {
             b.push(p, range.clone());
         }
@@ -383,11 +471,18 @@ impl<'a> Para<'a> {
     /// that layout gives until they agree; if they don't settle, keep the safe layout.
     pub(super) fn break_paragraph(&self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext, flow: &Flow) -> (Layout<RunBrush>, Vec<Slot>, bool) {
         let wide = if self.env.wraps { self.tab_px } else { 0.0 };
-        let mut layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()]);
+        let mut roman_spacing: Vec<f32> = self.roman.iter().map(|r| r.1).collect();
+        let mut layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &roman_spacing);
+        if !self.roman.is_empty() {
+            let _ = self.break_lines(&mut layout, flow);
+            let advances = cluster_advances(&layout, &self.roman);
+            roman_spacing = self.roman.iter().zip(&advances).map(|((_, track, em, _), a)| a.map_or(*track, |a| em + track - (a - track))).collect();
+            layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &roman_spacing);
+        }
         let (mut slots, mut full) = self.break_lines(&mut layout, flow);
         if self.env.wraps
             && !self.tabs.is_empty()
-            && let Some((settled, settled_slots, settled_full)) = self.settle_tabs(lcx, fcx, &layout, flow)
+            && let Some((settled, settled_slots, settled_full)) = self.settle_tabs(lcx, fcx, &layout, flow, &roman_spacing)
         {
             layout = settled;
             slots = settled_slots;
@@ -403,12 +498,13 @@ impl<'a> Para<'a> {
         fcx: &mut parley::FontContext,
         layout: &Layout<RunBrush>,
         flow: &Flow,
+        roman_spacing: &[f32],
     ) -> Option<(Layout<RunBrush>, Vec<Slot>, bool)> {
         let first = self.tab_widths(layout);
         let mut want: Vec<f32> = first.iter().map(|t| t.width).collect();
         for _ in 0..4 {
             let spacing: Vec<f32> = first.iter().zip(&want).map(|(t, w)| w / t.scale - (t.advance - self.tab_px)).collect();
-            let mut next = self.shape(lcx, fcx, &spacing);
+            let mut next = self.shape(lcx, fcx, &spacing, roman_spacing);
             let (next_slots, next_full) = self.break_lines(&mut next, flow);
             let got: Vec<f32> = self.tab_widths(&next).iter().map(|t| t.width).collect();
             if got.iter().zip(&want).all(|(a, b)| (a - b).abs() < 0.01) {
@@ -435,4 +531,29 @@ impl<'a> Para<'a> {
     pub(super) fn align_options(&self) -> AlignmentOptions {
         AlignmentOptions { align_when_overflowing: !self.env.wraps }
     }
+}
+
+/// Whether vertical type sets `c` upright when its style doesn't rotate roman text (#9470): the
+/// rotating class except half-width katakana and Hangul, which keep their rotated setting.
+fn upright_roman(c: char) -> bool {
+    vertical_class(c) == VClass::Rotate && !(0xFF61..=0xFFDC).contains(&(c as u32))
+}
+
+/// The shaped advance (px, letter spacing included) of the cluster starting each of `ranges`
+/// (sorted byte ranges of the shaped text), `None` where no cluster starts there.
+fn cluster_advances(layout: &Layout<RunBrush>, ranges: &[(Range<usize>, f32, f32, usize)]) -> Vec<Option<f32>> {
+    let mut out = vec![None; ranges.len()];
+    for line in layout.lines() {
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(gr) = item else {
+                continue;
+            };
+            for c in gr.run().visual_clusters() {
+                if let Ok(i) = ranges.binary_search_by_key(&c.text_range().start, |r| r.0.start) {
+                    out[i] = Some(c.advance());
+                }
+            }
+        }
+    }
+    out
 }

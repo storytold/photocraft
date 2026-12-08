@@ -1,5 +1,6 @@
 use super::types::Unsupported;
 use super::{Adjustment, BlendMode, Fill, Gradient, Layer, LayerContent, Pattern, StrokePosition, ToneSpace, Transfer, adjust, lut3d_len};
+use photocraft_color::SampleType;
 
 /// Paint source of an effect.
 pub(super) enum Paint<'a> {
@@ -24,9 +25,45 @@ pub(super) fn placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale
     let base = if link { anchor } else { (0.0, 0.0) };
     let origin = (base.0 + f64::from(phase.0), base.1 + f64::from(phase.1));
     let s = f64::from(scale);
-    let inv_scale = if s.is_finite() && s > 1e-3 { 1.0 / s } else { 1.0 };
+    let inv_scale = if s.is_finite() && s > 0.0 { 1.0 / s.max(photocraft_compose::pattern::MIN_PLACEMENT_SCALE) } else { 1.0 };
     let a = f64::from(angle).to_radians();
     Placement { origin, cs: (a.cos(), a.sin()), inv_scale }
+}
+
+/// Whether `layer` blends with the special eight taking its own alpha as Fill: Transparency
+/// Shapes Layer off on a non-adjustment layer in one of those modes (`F_SHAPELESS`).
+pub(super) fn shapeless_blend(layer: &Layer) -> bool {
+    !layer.advanced.transparency_shapes && photocraft_compose::psblend::fill_is_special(layer.blend) && !matches!(layer.content, LayerContent::Adjustment(_))
+}
+
+/// Whether `mode`'s result below full Fill divides by a quantity that reaches 0 at full Fill ×
+/// alpha (Color Burn, Color Dodge, Vivid Light, Hard Mix), so a small error in a near-opaque alpha
+/// moves it far. The other special-eight modes are linear in Fill.
+pub(crate) fn fill_divides(mode: BlendMode) -> bool {
+    matches!(mode, BlendMode::ColorBurn | BlendMode::ColorDodge | BlendMode::VividLight | BlendMode::HardMix)
+}
+
+/// One of those modes (`fill_divides`) with Transparency Shapes Layer off in a 16/32-bit document.
+/// The GPU holds such content as half floats, which can't keep a near-opaque alpha (65534/65535,
+/// 1 − 2^-12), and the Fill formula amplifies the loss. Half-float accumulation refuses these modes
+/// at any depth (`Compositor::check_accumulation`).
+pub(super) fn dividing_shapeless_on_cpu(layer: &Layer, depth: SampleType) -> bool {
+    depth != SampleType::U8 && fill_divides(layer.blend) && shapeless_blend(layer)
+}
+
+/// The Transparency Shapes Layer off case that keeps a layer drawn atop its clipping base (Blend
+/// Clipped Layers as Group on) on the CPU compositor (`composite_atop_any`, whose behaviour for it
+/// is changing separately), if any. Clipped layers blended individually run on the GPU.
+pub(super) fn clipped_on_cpu(layer: &Layer) -> Option<&'static str> {
+    if layer.advanced.transparency_shapes {
+        None
+    } else if photocraft_compose::effects::has_effects(layer) {
+        Some("Transparency Shapes Layer off with layer effects on a clipped layer")
+    } else if shapeless_blend(layer) {
+        Some("Transparency Shapes Layer off with a Color Dodge, Hard Mix or similar blend mode on a clipped layer")
+    } else {
+        None
+    }
 }
 
 /// (inside width, outside width) of a stroke.
@@ -45,6 +82,8 @@ pub(super) fn style_index(s: photocraft_doc::GradientStyle) -> f32 {
         photocraft_doc::GradientStyle::Angle => 2.0,
         photocraft_doc::GradientStyle::Reflected => 3.0,
         photocraft_doc::GradientStyle::Diamond => 4.0,
+        // Only strokes follow the outline (a Shape Burst stroke is left to the CPU, see `check_effect_gradients`).
+        photocraft_doc::GradientStyle::ShapeBurst => 0.0,
     }
 }
 
@@ -82,6 +121,68 @@ fn lut_rows(f: impl Fn(usize, f32) -> f32, rows: usize) -> Vec<[f32; 4096]> {
 
 type Program = (i32, [[f32; 4]; 4], Option<Vec<[f32; 4096]>>);
 
+/// What the LUT rows of `adj` at `depth` are built from, hashed bit for bit (so `-0.0` and `0.0`
+/// stay apart): every field the row builder reads and nothing else, so settings outside the
+/// tables (Hue/Saturation's master sliders) don't add entries. The settings are destructured in
+/// full (Hue/Saturation's builder takes only `ranges`), so a new field fails to compile here until
+/// it is placed. `None`: rows aren't cached.
+pub(super) fn row_key(adj: &Adjustment, depth: photocraft_color::SampleType) -> Option<u64> {
+    use photocraft_doc::adjust::{CurvePoint, HueRange, LevelsChannel};
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let level = |h: &mut std::collections::hash_map::DefaultHasher, c: &LevelsChannel| {
+        let LevelsChannel { in_black, in_white, gamma, out_black, out_white } = c;
+        [in_black, in_white, gamma, out_black, out_white].map(|v| v.to_bits()).hash(h);
+    };
+    let curve = |h: &mut std::collections::hash_map::DefaultHasher, c: &[CurvePoint]| {
+        c.len().hash(h);
+        for CurvePoint { input, output } in c {
+            (input.to_bits(), output.to_bits()).hash(h);
+        }
+    };
+    match adj {
+        // adjust::tone_luts_depth, which rounds to the depth's quantum.
+        Adjustment::Levels { master, per_channel, space, black } => {
+            (0u8, depth, *space as u8).hash(&mut h);
+            for c in [master, &per_channel[0], &per_channel[1], &per_channel[2], black] {
+                level(&mut h, c);
+            }
+        }
+        Adjustment::Curves { master, per_channel, space, black, pencil } => {
+            (1u8, depth, *space as u8, *pencil).hash(&mut h);
+            for c in [master, &per_channel[0], &per_channel[1], &per_channel[2], black] {
+                curve(&mut h, c);
+            }
+        }
+        // adjust::hue_range_tables reads only the ranges, at any depth.
+        Adjustment::HueSaturation { ranges, .. } => {
+            2u8.hash(&mut h);
+            for HueRange { hue, saturation, lightness, bounds } in ranges {
+                [hue, saturation, lightness].map(|v| v.to_bits()).hash(&mut h);
+                bounds.map(f32::to_bits).hash(&mut h);
+            }
+        }
+        // adjust::BalanceCurve::rgb, at any depth.
+        Adjustment::ColorBalance { shadows, midtones, highlights, preserve_luminosity } => {
+            (3u8, *preserve_luminosity).hash(&mut h);
+            for tone in [shadows, midtones, highlights] {
+                tone.map(f32::to_bits).hash(&mut h);
+            }
+        }
+        _ => return None,
+    }
+    Some(h.finish())
+}
+
+/// LUT rows for `adj` at `depth`, built by `build` once per [`row_key`] and reused by later plans
+/// (`compose::lut_rows`): the Levels tables alone took 1–2 ms per layer on every plan (#11498).
+fn cached_rows(adj: &Adjustment, depth: photocraft_color::SampleType, build: impl FnOnce() -> Vec<[f32; 4096]>) -> Vec<[f32; 4096]> {
+    match row_key(adj, depth) {
+        Some(key) => photocraft_compose::lut_rows::cached(key, build),
+        None => build(),
+    }
+}
+
 /// A CPU LUT (4096 entries) as one texture row.
 fn to_row(t: &[f32]) -> [f32; 4096] {
     let mut row = [0.0f32; 4096];
@@ -97,8 +198,10 @@ fn to_row(t: &[f32]) -> [f32; 4096] {
 /// and a CMYK document on its inks (`cmyk_channel_adjustment`), which only the CPU does.
 pub fn adjustment_on_gpu(adj: &Adjustment, mode: photocraft_color::ColorMode) -> bool {
     use photocraft_compose::adjust::{cmyk_channel_adjustment, lab_channel_adjustment};
+    // A CMYK Channel Mixer mixes inks, in any document.
     let tone_in_space =
-        matches!(adj, Adjustment::Levels { space: ToneSpace::Cmyk | ToneSpace::Lab, .. } | Adjustment::Curves { space: ToneSpace::Cmyk | ToneSpace::Lab, .. });
+        matches!(adj, Adjustment::Levels { space: ToneSpace::Cmyk | ToneSpace::Lab, .. } | Adjustment::Curves { space: ToneSpace::Cmyk | ToneSpace::Lab, .. })
+            || photocraft_compose::adjust::cmyk_mixer(adj);
     let own_channels = match mode {
         photocraft_color::ColorMode::Lab => lab_channel_adjustment(adj),
         photocraft_color::ColorMode::Cmyk => cmyk_channel_adjustment(adj),
@@ -173,7 +276,7 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             }
             // p0.w: continue the curve past 0..1 (32-bit RGB Curves, #7157).
             p[0][3] = if adjust::float_tone_extrapolates(adj, Some(depth), mode) { 1.0 } else { 0.0 };
-            (7, p, Some(adjust::tone_luts_depth(adj, Some(depth)).iter().take(3).map(|t| to_row(t)).collect()))
+            (7, p, Some(cached_rows(adj, depth, || adjust::tone_luts_depth(adj, Some(depth)).iter().take(3).map(|t| to_row(t)).collect())))
         }
         Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges } => {
             let sat = adjust::colorize_saturation(saturation / 100.0, lightness / 100.0, *colorize, Some(depth));
@@ -181,21 +284,31 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             if !*colorize && ranges.iter().any(|r| !r.is_neutral()) {
                 // Range edits: hue-indexed rows (shift, saturation, lightness), as on the CPU.
                 p[1][0] = 1.0;
-                (8, p, Some(adjust::hue_range_tables(ranges).iter().map(|t| to_row(t)).collect()))
+                (8, p, Some(cached_rows(adj, depth, || adjust::hue_range_tables(ranges).iter().map(|t| to_row(t)).collect())))
             } else {
                 (8, p, None)
             }
         }
-        Adjustment::Vibrance { vibrance, saturation } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint } => {
             // compose::adjust::vibrance_px; 32-bit samples aren't clipped at 1.
             let hi = if depth == photocraft_color::SampleType::F32 { f32::MAX } else { 1.0 };
             p[0] = [vibrance / 100.0, saturation / 100.0, transfer_exponent(transfer), hi];
             let b = adjust::VIBRANCE_BOOST;
             p[1] = [b[0], b[1], b[2], b[3]];
             p[2] = [b[4], b[5], b[6], 0.0];
-            (9, p, None)
+            // Temperature and Tint (#18836): compose::adjust::temperature_tint's table in the LUT
+            // rows (already kept in compose::lut_rows), flagged by p3.x.
+            let tt = if adjust::temperature_tint::applies(*temperature, *tint, Some(depth), mode) {
+                adjust::temperature_tint::rows(*temperature, *tint)
+            } else {
+                None
+            };
+            if tt.is_some() {
+                p[3][0] = 1.0;
+            }
+            (9, p, tt)
         }
-        Adjustment::ChannelMixer { matrix, monochrome } => {
+        Adjustment::ChannelMixer { matrix, monochrome, .. } => {
             // compose::adjust: 32-bit documents cut each percentage to 1/1024, count 255/512 of
             // the constant and don't clip (the shader checks F_HDR).
             let hdr = depth == photocraft_color::SampleType::F32;
@@ -225,7 +338,7 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             }
             (12, p, None)
         }
-        Adjustment::GradientMap { stops, reverse, dither } => {
+        Adjustment::GradientMap { stops, reverse, dither, .. } => {
             p[0][0] = if *reverse { 1.0 } else { 0.0 };
             p[0][1] = if *dither { 1.0 } else { 0.0 };
             let s4: Vec<(f32, [f32; 4])> = stops.iter().map(|(t, c)| (*t, [c[0], c[1], c[2], 1.0])).collect();
@@ -234,8 +347,11 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
         }
         Adjustment::ColorBalance { shadows, midtones, highlights, preserve_luminosity } => {
             // Per-channel curves (compose::adjust::BalanceCurve), through the Levels kernel.
-            let curves = adjust::BalanceCurve::rgb([*shadows, *midtones, *highlights], *preserve_luminosity);
-            (7, p, Some(lut_rows(|ch, v| curves[ch].eval(v), 3)))
+            let rows = || {
+                let curves = adjust::BalanceCurve::rgb([*shadows, *midtones, *highlights], *preserve_luminosity);
+                lut_rows(|ch, v| curves[ch].eval(v), 3)
+            };
+            (7, p, Some(cached_rows(adj, depth, rows)))
         }
         Adjustment::SelectiveColor { relative, adjustments } => {
             // 9 ranges × CMYK don't fit the 16 params: they go in LUT row 0 (read texel-exact).

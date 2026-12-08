@@ -10,8 +10,8 @@
 //! into text space: a line becomes a column running top to bottom, and successive columns advance
 //! right to left. Within a column, CJK characters stay upright (centred on the column, placed with
 //! the font's vertical metrics: `VORG`, `vhea`/`vmtx`, else the ideographic em box) and use the
-//! font's vertical alternates (`vert`) for punctuation, brackets and the long-vowel mark; other
-//! text (Latin, digits) runs rotated 90° clockwise, Photoshop's default. Lines, clusters, carets
+//! font's vertical alternates (`vert`) for punctuation, brackets and the long-vowel mark. Roman
+//! letters stand upright one per em unless the run sets `rotate_roman`. Lines, clusters, carets
 //! and hit tests stay in line space; [`TextLayout::to_text`] / [`TextLayout::to_line`] convert.
 
 use std::borrow::Cow;
@@ -94,6 +94,8 @@ pub struct PlacedGlyph {
     pub style: u32,
     /// Orientation of the outline (vertical type).
     pub orient: GlyphOrient,
+    /// Optional line-space glyph center before rotation into text space.
+    pub line_center: Option<f32>,
 }
 
 /// Underline/strikethrough rectangle (text space px).
@@ -137,11 +139,15 @@ pub struct ClusterInfo {
 pub struct TextLayout {
     pub faces: Vec<GlyphFace>,
     pub glyphs: Vec<PlacedGlyph>,
+    /// Layer-text byte range represented by each glyph, in the same order as `glyphs`.
+    pub glyph_ranges: Vec<Range<usize>>,
     pub decorations: Vec<DecorationRect>,
     pub lines: Vec<LineInfo>,
     pub clusters: Vec<ClusterInfo>,
     /// Resolved character styles (one per run of the layer).
     pub styles: Vec<CharStyle>,
+    /// Byte offset in the layer text where each run of [`Self::styles`] starts.
+    pub run_starts: Vec<usize>,
     /// Pixels per point used (dpi / 72).
     pub px_per_pt: f32,
     /// Vertical type: line space is turned 90° clockwise into text space.
@@ -175,6 +181,17 @@ impl TextLayout {
                 Some(a) => [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])],
             })
         })
+    }
+
+    /// Whether boxed text doesn't all fit its shape: a box's layout drops the lines that
+    /// overflow (`layout` breaks out of the line loop), so any character the laid-out lines
+    /// don't cover — the last line's range ends short of the whole text — points at dropped
+    /// content. Text that fits completely covers its end: paragraph breaks are inside their
+    /// lines, and a trailing empty paragraph that fits gains its own (empty) line. Empty text
+    /// has nothing to drop. Callers gate this on the shape being a box; point text has no box
+    /// to overflow.
+    pub fn overflows(&self, text: &str) -> bool {
+        !text.is_empty() && self.lines.last().is_none_or(|ln| ln.range.end < text.len())
     }
 
     /// Byte offset of the caret nearest to a text-space point.
@@ -229,14 +246,21 @@ impl TextLayout {
     }
 
     /// Caret geometry for a byte offset: (x, top, bottom) in line space (the same as text space
-    /// for horizontal type; see [`Self::caret_segment`]).
+    /// for horizontal type; see [`Self::caret_segment`]). It is moved by [`Self::caret_shift`].
     pub fn caret(&self, offset: usize) -> (f32, f32, f32) {
+        self.caret_with_shift(offset, self.caret_shift(offset))
+    }
+
+    /// Caret geometry with the typing style's baseline shift in line-space pixels.
+    pub fn caret_with_shift(&self, offset: usize, shift: f32) -> (f32, f32, f32) {
+        let span = |l: &LineInfo| (l.baseline - shift - l.ascent, l.baseline - shift + l.descent);
         for c in &self.clusters {
             if c.range.start == offset
                 && let Some(l) = self.lines.get(c.line)
             {
                 let x = if c.rtl { c.x + c.advance } else { c.x };
-                return (x, l.baseline - l.ascent, l.baseline + l.descent);
+                let (top, bottom) = span(l);
+                return (x, top, bottom);
             }
         }
         // End of a line (or empty line): after the last cluster of the line containing it.
@@ -250,10 +274,50 @@ impl TextLayout {
                     .map(|c| if c.rtl { c.x } else { c.x + c.advance })
                     .next()
                     .unwrap_or(l.x1);
-                (x, l.baseline - l.ascent, l.baseline + l.descent)
+                let (top, bottom) = span(l);
+                (x, top, bottom)
             }
             None => (0.0, 0.0, 0.0),
         }
+    }
+
+    /// How far baseline shift moves the glyphs of run `run` off their line (line space px; up in
+    /// horizontal type and right in vertical type, so it is subtracted from a line's baseline).
+    fn run_shift(&self, run: usize) -> f32 {
+        let px = self.styles.get(run).map_or(0.0, |st| st.baseline_shift_pt * self.px_per_pt);
+        if px.is_finite() { px } else { 0.0 }
+    }
+
+    /// The baseline shift of the caret at byte `offset`: that of the character before it, whose
+    /// style text typed there takes (of the first character at the start).
+    pub fn caret_shift(&self, offset: usize) -> f32 {
+        self.run_shift(run_index_at(&self.run_starts, offset.saturating_sub(1)))
+    }
+
+    /// Shift of the next typed character when the caret has an explicit shift and optionally a new type size.
+    /// Superscript and subscript come from the character the new text inherits from.
+    pub fn typing_shift(&self, offset: usize, shift_pt: f32, size_pt: Option<f32>) -> f32 {
+        let run = run_index_at(&self.run_starts, offset.saturating_sub(1));
+        let script = self.styles.get(run).map_or(0.0, |st| {
+            // Layout styles already have their superscript or subscript size reduction.
+            style::script_shift(st.baseline, size_pt.unwrap_or(st.size_pt / style::SCRIPT_SIZE))
+        });
+        let px = (shift_pt + script) * self.px_per_pt;
+        if px.is_finite() { px } else { 0.0 }
+    }
+
+    /// The baseline shift every character of `range` is drawn with, or 0.0 when they differ: where
+    /// a mark on their line (a highlight, an underline) goes. An empty range takes the caret's.
+    pub fn range_shift(&self, range: Range<usize>) -> f32 {
+        if range.is_empty() {
+            return self.caret_shift(range.start);
+        }
+        let starts = &self.run_starts;
+        let (first, last) = (run_index_at(starts, range.start), run_index_at(starts, range.end - 1));
+        let shift = self.run_shift(first);
+        // An empty run starts where the next one does and styles no character.
+        let same = (first + 1..=last).filter(|&r| starts.get(r) != starts.get(r + 1)).all(|r| self.run_shift(r) == shift);
+        if same { shift } else { 0.0 }
     }
 }
 
@@ -272,6 +336,7 @@ impl Layouter {
         Self { lcx: LayoutContext::new(), optical: crate::optical::Cache::default() }
     }
 
+    /// Lays out text runs into positioned glyphs, shaped lines, and decoration rectangles at target DPI.
     pub fn layout(&mut self, fonts: &mut FontDb, t: &TextLayer, dpi: f32) -> TextLayout {
         let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
         let runs = t.char_runs();
@@ -306,6 +371,7 @@ impl Layouter {
             // Box and area text wrap, align within their lines and hide what doesn't fit.
             wraps: is_box || area.is_some(),
             box_rect,
+            path_range: crate::warp::path_range_length(&t.shape).map(|n| n.min(f32::MAX as f64) as f32),
             area,
         };
         let mut flow = Flow::default();
@@ -313,10 +379,11 @@ impl Layouter {
             if flow.stop {
                 break;
             }
-            let ps = paras[para_starts.iter().rposition(|&s| s <= prange.start).unwrap_or(0)].style.clone();
+            let ps = paras[run_index_at(&para_starts, prange.start)].style.clone();
             self.layout_paragraph(fonts, &mut out, &mut flow, Para::new(&env, fonts, pi, prange, ps));
         }
         out.styles = styles;
+        out.run_starts = run_starts;
         out
     }
 
@@ -364,6 +431,9 @@ struct Env<'a> {
     /// Box and area text wrap, align within their lines and hide what doesn't fit.
     wraps: bool,
     box_rect: (f32, f32, f32, f32),
+    /// Available explicit path span in text-space pixels, capped by the curve's capacity.
+    /// `None` keeps legacy alignment around the start anchor (an alignment span of zero).
+    path_range: Option<f32>,
     area: Option<crate::area::AreaShape>,
 }
 
