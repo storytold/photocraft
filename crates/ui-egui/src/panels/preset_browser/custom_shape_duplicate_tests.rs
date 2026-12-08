@@ -364,3 +364,53 @@ fn both_hearts_rename_and_delete_from_the_panel() {
     assert_eq!(built_in(&app), ["Heart"]);
     assert_eq!(library(&app), [("B".to_string(), 4)]);
 }
+
+/// After Reset Shapes with Append there are two Hearts. Moving the second Heart to another group, or moving a shape
+/// before it out of its group, keeps the Custom Shape tool and the panel's selection on that Heart: its group and
+/// position key follows it, and the tool does not fall back to the first Heart.
+#[test]
+fn moving_shapes_keeps_the_tool_on_its_shape() {
+    let ctx = egui::Context::default();
+    let hearts = |app: &PhotocraftApp| -> Vec<(usize, usize)> {
+        all_groups(&app.session)
+            .iter()
+            .enumerate()
+            .flat_map(|(gi, g)| g.items.iter().enumerate().filter(|(_, s)| s.name == "Heart").map(move |(ii, _)| (gi, ii)))
+            .collect()
+    };
+    let setup = || {
+        let mut app = app();
+        app.run("shape.presets.reset", json!({"append": true})).unwrap();
+        let found = hearts(&app);
+        assert_eq!(found.len(), 2, "two Hearts after Append");
+        let key = shape_keys(&all_groups(&app.session))[found[1].0][found[1].1].clone();
+        app.ui.presets_ui.custom_shape = key.clone();
+        app.ui.presets_ui.selected.insert(SHAPES.id.into(), key.clone());
+        (app, found[1], key)
+    };
+    let chosen = |app: &PhotocraftApp| {
+        let groups = all_groups(&app.session);
+        let selected = app.ui.presets_ui.selected.get(SHAPES.id).and_then(|key| super::shape_at(&groups, key));
+        (super::shape_at(&groups, &app.ui.presets_ui.custom_shape), selected)
+    };
+    // The second Heart moves to the end of the first group.
+    let (mut app, _, key) = setup();
+    let first = all_groups(&app.session)[0].name.clone();
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::move_to(PresetKey::Item(key), PresetKey::Group(first))]);
+    let moved = (0, all_groups(&app.session)[0].items.len() - 1);
+    assert_eq!(hearts(&app)[1], moved, "the second Heart is now the first group's last shape");
+    assert_eq!(chosen(&app), (Some(moved), Some(moved)), "the tool and the selection follow the moved Heart");
+    // The first shape of the appended group moves out: the shape after it, which shares its name with a built-in
+    // shape too, moves up a place and stays chosen.
+    let (mut app, (gi, _), _) = setup();
+    let groups = all_groups(&app.session);
+    let keys = shape_keys(&groups);
+    let (out, kept) = (keys[gi][0].clone(), keys[gi][1].clone());
+    assert_ne!(kept, groups[gi].items[1].name, "keyed by group and position");
+    app.ui.presets_ui.custom_shape = kept.clone();
+    app.ui.presets_ui.selected.insert(SHAPES.id.into(), kept);
+    let first = groups[0].name.clone();
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::move_to(PresetKey::Item(out), PresetKey::Group(first))]);
+    assert_eq!(all_groups(&app.session)[gi].items[0].name, groups[gi].items[1].name, "the shape moved up a place");
+    assert_eq!(chosen(&app), (Some((gi, 0)), Some((gi, 0))), "the tool and the selection stay on that shape");
+}
