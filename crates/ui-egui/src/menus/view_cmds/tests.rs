@@ -1023,3 +1023,30 @@ fn proportional_metrics_row_is_greyed_and_checked() {
     assert_eq!(checked(&app, "type.openType.kana"), Some(false));
     assert_eq!(checked(&app, "type.openType.romanItalics"), Some(false));
 }
+
+/// #18312 review: the Kana and Roman Italics checkmarks read the SAME run the command writes: the
+/// first Japanese run, not the selection start or the layer's first run. A mixed selection that
+/// starts on Latin characters, and a target whose first run is English with a bare caret, both
+/// show the Japanese run's state, so a click turns the feature off where the row shows checked.
+#[test]
+fn japanese_opentype_checkmark_matches_the_toggle_run() {
+    let (mut app, ctx) = app_with(1);
+    let kana = "type.openType.kana";
+    let italics = "type.openType.romanItalics";
+    // "abcdef": characters 2..5 are Japanese, so the selection 1..4 starts in the English run.
+    let r = app.run("type.create", json!({"x": 10, "y": 50, "text": "abcdef", "size": 24, "language": "en-US"})).unwrap();
+    let layer = r["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": layer, "range": [2, 5], "language": "ja"})).unwrap();
+    app.run("type.openType.kana", json!({"layer": layer, "on": true})).unwrap();
+    let edit = |caret: usize, anchor: usize| crate::state::TextEdit { layer, document: None, caret, anchor, session: "s".into(), created: false, mask: false };
+    app.ui.text_edit = Some(edit(4, 1));
+    assert!(crate::menus::is_enabled(&app, kana), "the selection holds a Japanese run");
+    assert_eq!(checked(&app, kana), Some(true), "checked: the selection's first Japanese run has Kana on, even though it starts on Latin characters");
+    assert_eq!(checked(&app, italics), Some(false), "the other row is off in the same run");
+    menu(&mut app, &ctx, kana, json!({})).unwrap();
+    assert_eq!(checked(&app, kana), Some(false), "the click turned the Japanese run off, as the checked row announced");
+    app.ui.text_edit = Some(edit(0, 0));
+    assert!(crate::menus::is_enabled(&app, kana), "a bare caret keeps the engine's layer rule");
+    menu(&mut app, &ctx, kana, json!({})).unwrap();
+    assert_eq!(checked(&app, kana), Some(true), "bare caret on a target whose first run is English: the checkmark reads the first Japanese run");
+}
