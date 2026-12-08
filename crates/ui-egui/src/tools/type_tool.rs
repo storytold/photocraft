@@ -28,7 +28,7 @@ pub mod task_bar;
 mod values;
 mod vertical_cursor;
 
-pub(crate) use controls::canvas_controls;
+pub(crate) use controls::{canvas_controls, mask_tint};
 #[cfg(test)]
 pub(crate) use craft::text::ui::editor::CharToggle;
 #[cfg(test)]
@@ -37,8 +37,9 @@ use defaults::apply;
 use defaults::{default_style_params, default_styles, shown_scale};
 pub use defaults::{foreground_changed, open_color_picker};
 pub(crate) use defaults::{formatting_params, target, target_text};
+pub(crate) use editing::special_mode_mask_layer;
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
-pub(crate) use editing::{commit_before_selecting, focus_editor, step_bare_caret_size};
+pub(crate) use editing::{commit_before_selecting, end_find_match, focus_editor, step_bare_caret_size};
 #[cfg(test)]
 pub(crate) use editing::{step_char_metric, toggle_char_style, toggle_hyphenate};
 pub(crate) use fonts::families_key;
@@ -105,6 +106,9 @@ fn byte_range(text: &str, a: usize, b: usize) -> (usize, usize) {
 }
 
 #[cfg(test)]
+mod baseline_shift_overlay_tests;
+
+#[cfg(test)]
 mod vertical_align_buttons_tests;
 
 #[cfg(test)]
@@ -123,6 +127,9 @@ mod font_picker_tests;
 mod panels_toggle_tests;
 #[cfg(test)]
 mod paragraph_mixed_alignment_tests;
+
+#[cfg(test)]
+mod tab_key_tests;
 
 #[cfg(test)]
 mod tests;
@@ -145,3 +152,39 @@ mod unchanged_edit_history_tests;
 
 #[cfg(test)]
 mod vertical_mask_alt_drag_tests;
+
+#[cfg(test)]
+mod special_modes_overlay_tests;
+
+/// Enter Type mode with the byte range returned by the engine selected. A search is a view
+/// operation, so opening the selection does not re-render an imported type layer or add history.
+pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std::ops::Range<usize>) -> Option<(String, usize, usize)> {
+    let st = app.session.active()?;
+    let document = st.doc.id;
+    let text = text_layer(&st.doc, id)?;
+    text.text.get(range.clone())?;
+    if app.ui.text_edit.as_ref().is_some_and(|edit| {
+        // An edit of another document (the same file opened twice repeats layer ids) does not block this one. A Type
+        // Mask edit on any layer stays open: committing it would write a selection and a history state.
+        edit.document.is_none_or(|doc| doc == document.0)
+            && (edit.mask || edit.layer == id.0 && edit.created && photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, text))
+    }) {
+        return None;
+    }
+    commit(app);
+    let st = app.session.active().filter(|st| st.doc.id == document)?;
+    let text = text_layer(&st.doc, id)?;
+    let selected = text.text.get(range.clone())?;
+    let anchor = text.text.get(..range.start)?.chars().count();
+    let caret = anchor + selected.chars().count();
+    let vertical = text.orientation == photocraft_doc::text::Orientation::Vertical;
+    let previous_tool = app.ui.tool;
+    let session = session_key(app);
+    app.ui.text_edit = Some(TextEdit { layer: id.0, document: Some(document.0), caret, anchor, session: session.clone(), created: false, mask: false });
+    app.ui.text_edit_return_tool = (!previous_tool.is_type()).then_some(previous_tool);
+    app.ui.type_insertion_style = None;
+    app.ui.tool = if vertical { crate::state::Tool::VerticalType } else { crate::state::Tool::Type };
+    app.ui.mask_target = false;
+    app.ui.vector_mask_target = false;
+    Some((session, anchor, caret))
+}

@@ -49,6 +49,7 @@ const DENSITY: &str = "interface.density";
 const RAW_XMP_SIDECARS: &str = "rawDefaults.writeXmpSidecars";
 const RAW_IGNORE_XMP_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
+const RAW_COLOR_SPACE: &str = "rawDefaults.colorSpace";
 const RAW_SHARPEN_FOR: &str = "rawDefaults.sharpenFor";
 const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
 const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
@@ -128,8 +129,10 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             RECENT_FONTS => recent_fonts_row(ui, draft),
+            RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
+            super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
@@ -319,6 +322,38 @@ fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 }
 
 /// None is the saved off state. Show Screen as the disabled choice and start there when turned on.
+fn raw_color_space_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    use prefs::RawColorSpace;
+    let current: String = draft.get(RAW_COLOR_SPACE).unwrap_or_else(|| RawColorSpace::default().name().into_owned());
+    let mut picked = current.clone();
+    let builtin = [
+        (RawColorSpace::AdobeRgb, tl!("Adobe RGB (1998) compatible")),
+        (RawColorSpace::DisplayP3, tl!("Display P3")),
+        (RawColorSpace::ProPhoto, tl!("ProPhoto RGB")),
+        (RawColorSpace::Rec2020, tl!("Rec. 2020")),
+        (RawColorSpace::Srgb, tl!("sRGB IEC61966-2.1")),
+    ];
+    let mut choices: Vec<_> = builtin.into_iter().map(|(space, label)| Entry::new(space.name().into_owned(), label.to_string())).collect();
+    choices.push(Entry::separator());
+    choices.push(Entry::new(RawColorSpace::Lab.name().into_owned(), tl!("Lab Color").to_string()));
+    let installed = RawColorSpace::installed_rgb();
+    let missing = matches!(RawColorSpace::parse(&current), Some(RawColorSpace::Installed(path)) if !installed.iter().any(|p| p.path == path));
+    if !installed.is_empty() || missing {
+        choices.push(Entry::separator());
+    }
+    choices.extend(installed.into_iter().map(|profile| Entry::new(RawColorSpace::Installed(profile.path).name().into_owned(), profile.description)));
+    if missing {
+        choices.push(Entry::new(current.clone(), tl!("Saved RGB profile unavailable").to_string()).enabled(false));
+    }
+    let label = tl!("Color space");
+    Field::new(label.to_string()).show(ui, |ui, _| {
+        Select::new(label.to_string(), Bind::bound(&mut picked), &choices).show(ui);
+    });
+    if picked != current {
+        draft.set(RAW_COLOR_SPACE, &picked);
+    }
+}
+
 fn raw_sharpen_for_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let stored: RawSharpen = draft.get(RAW_SHARPEN_FOR).unwrap_or_default();
     let was_on = stored != RawSharpen::None;
@@ -631,6 +666,17 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
                 PathSetting::new(tl!("Path"), &path_key, draft, craft::host::PickRequest::folder("scratch")).show(ui);
             }
         });
+        // Which folder that names: on Linux a /tmp kept in memory gives way to one on disk. One line, cut in the
+        // middle with the whole path in its tooltip: wrapped, a long path grew past the Disks field and put Add disk
+        // out of reach.
+        #[cfg(not(target_arch = "wasm32"))]
+        if path.trim() == SYSTEM_TEMP {
+            let dir = photocraft_engine::system_temp_dir().display().to_string();
+            Text::new(crate::i18n::fmt(tl!("System temp folder: {path}"), &[("path", &dir)]))
+                .role(TypeRole::Caption)
+                .elide(craft::ui::display::Elide::Middle)
+                .show(ui);
+        }
     }
     if Button::new(tl!("Add disk")).show(ui).clicked() {
         let mut disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
@@ -684,6 +730,8 @@ const CURSOR_ONLY: &str = "cursors.showOnlyCrosshairWhilePainting";
 const CURSOR_HIDE: &str = "cursors.noCursorWhilePainting";
 const CURSOR_OTHER: &str = "cursors.other";
 const CURSOR_COLOR: &str = "cursors.brushPreviewColor";
+const CURSOR_LEASH: &str = "cursors.showBrushLeashWhileSmoothing";
+const CURSOR_LEASH_COLOR: &str = "cursors.brushLeashColor";
 
 /// Draws only settings already implemented by the engine. Disabled/forced checks are presentation,
 /// never writes to the stored crosshair preference when Standard or Precise is selected.
@@ -748,6 +796,29 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             if hide_enabled && checked != hide {
                 draft.set(CURSOR_HIDE, &checked);
             }
+            // The leash and its colour apply under every painting cursor, and the swatch stays enabled while the
+            // leash is off.
+            let stored: bool = draft.get(CURSOR_LEASH).unwrap_or(false);
+            let mut checked = stored;
+            Checkbox::new(Bind::bound(&mut checked))
+                .label(tl!("Show Brush Leash While Smoothing"))
+                .tooltip(tl!("While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer."))
+                .show(ui);
+            if checked != stored {
+                draft.set(CURSOR_LEASH, &checked);
+            }
+            let value: String = draft.get(CURSOR_LEASH_COLOR).unwrap_or_else(|| "#ff4aff".into());
+            let color = craft::theme::Srgba::from_hex(&value).unwrap_or_else(|| craft::theme::Srgba::from(craft::theme::Rgba([255, 74, 255, 255])));
+            Row::new().show(ui, |ui, _| {
+                Text::new(tl!("Brush Leash Color:")).show(ui);
+                let shown = Swatch::new(tl!("Brush Leash Color"), color)
+                    .picker(CURSOR_LEASH_COLOR)
+                    .tooltip(tl!("The color of the line that joins a smoothed stroke to the pointer."))
+                    .show(ui);
+                if let Some(request) = shown.pick_color {
+                    *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Leash Color")));
+                }
+            });
         });
         GroupBox::new(tl!("Other Cursors"), None).fill(false).show(ui, |ui, _| {
             let mut other: String = draft.get(CURSOR_OTHER).unwrap_or_else(|| "standard".into());

@@ -278,6 +278,12 @@ pub struct SelectParams {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListParams {
+    /// Only the command with this exact id. Omit `compact` to include its parameter docs and disabled reason.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Return only id, label and current enabled state for each matching command.
+    #[serde(default)]
+    pub compact: Option<bool>,
     /// Only commands whose id, label or keywords contain this text (case-insensitive).
     #[serde(default)]
     pub filter: Option<String>,
@@ -291,7 +297,7 @@ pub struct ListParams {
 pub struct RunParams {
     /// Command id, e.g. `layer.new.layer`, `filter.blur.gaussianBlur`.
     pub id: String,
-    /// Command parameters as a JSON object (see the `params` doc in `command_list`).
+    /// Command parameters as a JSON object (see `command_list` with this id for the `params` doc).
     #[serde(default)]
     pub params: Option<Value>,
     /// Wait for a long command (filters, Content-Aware Fill, Photomerge, …) to finish (default
@@ -326,12 +332,15 @@ pub struct BatchParams {
 #[derive(JsonSchema)]
 #[allow(dead_code)]
 struct PointerEvent {
-    /// `down`, `move` (default) or `up`.
+    /// `down`, `move` (default), `up` or `wait`.
     kind: Option<PointerKind>,
     /// Document x in pixels.
     x: f64,
     /// Document y in pixels.
     y: f64,
+    /// Seconds (0..10) the pointer rests at this point after the event, button as left, so timed
+    /// tools such as Zoom's press-and-hold advance. With `kind: "wait"` the event only rests.
+    wait: Option<f64>,
     /// Pen pressure 0..1 (default 1).
     pressure: Option<f64>,
     /// A simulated pen's tilt, as a stylus reports it.
@@ -350,13 +359,14 @@ enum PointerKind {
     Down,
     Move,
     Up,
+    Wait,
 }
 
 /// Strict: an argument the tool doesn't forward is an error, not silently dropped.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PointerParams {
-    /// Events in document coordinates: `[{"kind":"down|move|up","x":..,"y":..,"pressure":..}]`.
+    /// Events in document coordinates: `[{"kind":"down|move|up|wait","x":..,"y":..,"wait":..,"pressure":..}]`.
     #[schemars(with = "Vec<PointerEvent>")]
     pub events: Vec<Value>,
     /// Modifier keys, e.g. `{"shift":true}` (also `alt`, `command`, `ctrl`, `space`).
@@ -387,7 +397,8 @@ pub struct UiSetParams {
     /// brushesView, brushPicker ([x, y] opens the Brush Preset picker there, null closes it),
     /// brushPickerName, brushPickerStroke, brushPickerTip (the picker card's parts, at least one
     /// on), brushPickerScale (the picker footer's card-scale slider, 0.15 to 2, 1 the standard),
-    /// brushSize, gradientBlendMode
+    /// brushSize, selectionBrush ({mode: add or subtract, opacity 1..100, size 1..5000, hardness
+    /// 0..100}, the Selection Brush's options bar; subtract needs a selection), gradientBlendMode
     /// (a blend mode name, for the Gradient tool), gradientClassic (bool), eyedropperSampleSize
     /// ("point" or 1, 3, 5, 11, 31, 51, 101), eyedropperSample (current, currentAndBelow, all,
     /// allNoAdjustments, currentAndBelowNoAdjustments), eyedropperRing (bool), cropOverlay (thirds,
@@ -405,7 +416,8 @@ pub struct UiSetParams {
     /// polygon's sides), frameTarget (frame, content or both: what the selected frame's handles
     /// edit). camTransformOnDrop (bool,
     /// the Content-Aware Move tool's Transform On Drop). tileGrid (bool, a developer overlay of the
-    /// active layer's storage tiles). layerFilter (an object patching by ("kind", "name", "effect",
+    /// active layer's storage tiles). objectShowAllObjects (bool, the Object Selection tool's Show all
+    /// objects toggle; a switch to another tool turns it off). layerFilter (an object patching by ("kind", "name", "effect",
     /// "mode", "attribute", "color", "smartObject" or "artboard", which lists the artboards that
     /// hold the selected layers), kinds (a list of layer kinds), name (matches part of the layer
     /// name), effect ("bevelEmboss", "stroke", "innerShadow", "innerGlow", "satin", "overlay",
@@ -1032,10 +1044,11 @@ impl PhotocraftMcp {
         }
     }
 
-    #[tool(description = "List engine commands. Returns a JSON array (no wrapper object) of {id, label, menu: [path], \
-        shortcut: string|null, params: doc string, enabled: bool, disabledReason: string|null, needsDocument: bool}. \
-        `disabledReason` says why a command is off (null when enabled); `needsDocument` is true when it is off because no \
-        document is open: create or open one first (doc_new, doc_open).")]
+    #[tool(description = "Discover engine commands with {\"compact\": true} for rows with id, label and enabled. \
+        Pass {\"id\": \"command.id\"} for one exact command's full row, including its params doc and disabled reason. \
+        All modes return a bare JSON array. Full rows (the default) have id, label, menu, shortcut, params, enabled, \
+        disabledReason and needsDocument. A lookup with no matching command returns an empty array. \
+        When needsDocument is true, open or create one with doc_open or doc_new.")]
     async fn command_list(&self, Parameters(p): Parameters<ListParams>) -> Result<CallToolResult, McpError> {
         let (all, headless) = if let Some(r) = self.headless_op(|h| Ok(h.command_list())).await {
             (r, true)
@@ -1051,21 +1064,23 @@ impl PhotocraftMcp {
         };
         let needle = p.filter.map(|f| f.to_lowercase());
         let enabled_only = p.enabled_only.unwrap_or(false);
+        let compact = p.compact.unwrap_or(false);
         let params = json!({});
         let items: Vec<Value> = into_command_rows(all)
             .into_iter()
             .filter(|c| {
-                let allowed = c.get("id").and_then(Value::as_str).is_some_and(|id| {
-                    if headless {
-                        id == "file.export.renderVideo" || crate::workspace::authorize_engine_command(id, &params).is_ok()
-                    } else {
-                        crate::workspace::authorize_desktop_engine_command(id, &params).is_ok()
-                    }
-                });
+                let Some(id) = c.get("id").and_then(Value::as_str) else { return false };
+                let allowed = if headless {
+                    id == "file.export.renderVideo" || crate::workspace::authorize_engine_command(id, &params).is_ok()
+                } else {
+                    crate::workspace::authorize_desktop_engine_command(id, &params).is_ok()
+                };
                 allowed
+                    && p.id.as_deref().is_none_or(|requested| id == requested)
                     && needle.as_ref().is_none_or(|n| photocraft_engine::commands::list_entry_matches(c, n))
                     && (!enabled_only || c.get("enabled").and_then(Value::as_bool).unwrap_or(true))
             })
+            .map(|c| if compact { json!({"id": c["id"], "label": c["label"], "enabled": c["enabled"]}) } else { c })
             .collect();
         Ok(ok_json(&Value::Array(items)))
     }
@@ -1294,7 +1309,7 @@ impl PhotocraftMcp {
         if let Some(q) = p.quality.filter(|q| !(1..=100).contains(q)) {
             return Ok(fail(format!("`quality` must be a whole number from 1 to 100, got {q}")));
         }
-        let dds_compression = match p.dds_compression.as_deref().map(|c| (c, photocraft_io::DdsCompression::from_name(c))) {
+        let dds_compression = match p.dds_compression.as_deref().map(|c| (c, photocraft_io::dds_compression(c))) {
             None => None,
             Some((_, Some(c))) => Some(c),
             Some((c, None)) => return Ok(fail(format!("`ddsCompression` must be none, bc1, bc2 or bc3, got {c:?}"))),

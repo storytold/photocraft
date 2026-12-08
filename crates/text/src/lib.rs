@@ -345,6 +345,8 @@ mod warm {
 }
 
 #[cfg(test)]
+mod baseline_shift_caret_tests;
+#[cfg(test)]
 mod color_tests;
 #[cfg(test)]
 mod tests;

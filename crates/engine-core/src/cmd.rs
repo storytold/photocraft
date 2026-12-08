@@ -28,6 +28,8 @@ pub mod adjust_cmds;
 mod adjust_params;
 #[cfg(test)]
 mod adjustment_modify_history_tests;
+#[cfg(test)]
+mod adjustment_vibrance_history_merge_tests;
 pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
@@ -143,6 +145,8 @@ pub mod swatch_cmds;
 pub mod symmetry_cmds;
 #[cfg(test)]
 mod symmetry_path_delete_tests;
+#[cfg(test)]
+mod symmetry_paths_tests;
 pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;
@@ -167,6 +171,7 @@ pub mod wia_cmds;
 pub(crate) use adjust_params::inject_kind;
 use adjust_params::{adjust_mode, destructive_adjust, doc_mode, new_adjustment};
 pub use adjust_params::{adjustment_from_params, adjustment_kind};
+pub use enabled::GROUP_LOCKED;
 pub use enabled::always;
 pub(crate) use enabled::check_all_unlocked;
 pub use enabled::check_pixels_unlocked;
