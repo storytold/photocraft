@@ -98,7 +98,11 @@ impl Grid {
     /// `None` for styles without end points (Radial, Angle, Diamond) and for non-finite input.
     /// Shape Burst reads as Linear anywhere but in a stroke, which takes its position from the outline.
     fn new(style: GradientStyle, angle: f32, offset: (f32, f32), frame: Rect) -> Option<Grid> {
-        if !matches!(style, GradientStyle::Linear | GradientStyle::ShapeBurst | GradientStyle::Reflected) || !angle.is_finite() || !offset.0.is_finite() || !offset.1.is_finite() {
+        if !matches!(style, GradientStyle::Linear | GradientStyle::ShapeBurst | GradientStyle::Reflected)
+            || !angle.is_finite()
+            || !offset.0.is_finite()
+            || !offset.1.is_finite()
+        {
             return None;
         }
         let w = f64::from(frame.width().max(1));
