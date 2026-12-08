@@ -3,8 +3,7 @@ use craft::ui::runtime::windows::{ResizeEdge, WindowHit, WindowHost};
 use craft::window::desktop::Desktop;
 use craft::window::policy::{Decision, TitleBarPref, decide};
 use egui::{Modifiers, PointerButton, ViewportCommand, ViewportId, pos2, vec2};
-use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -118,7 +117,7 @@ fn window_edge_rulers_leave_the_resize_grips_reachable() {
         app
     });
     let host = WindowHost::of(&h.ctx);
-    host.set_root_frame(windows_frame());
+    assert!(host.set_root_frame(windows_frame()));
     craft::ui::testing::windows::set_os(&h.ctx, Os::Windows);
     let sink = host.install_hit_sink(ViewportId::ROOT);
     h.run_steps(4);

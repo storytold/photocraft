@@ -253,12 +253,15 @@ fn pasteboard_color(app: &PhotocraftApp) -> PasteboardColor {
 }
 
 /// Keep the drawn rulers inside the resize grips of a restored Windows window with an app-drawn frame.
-fn ruler_canvas_rect(ctx: &egui::Context, rect: Rect) -> Rect {
+fn ruler_canvas_rect(ui: &egui::Ui, rect: Rect) -> Rect {
+    let ctx = ui.ctx();
     let shell = WindowHost::of(ctx).shell();
     if !shell.caps.contains(Caps::OS_RESIZES_UNDECORATED) || shell.window.chrome != WindowChrome::Integrated || shell.window.state != WindowState::Normal {
         return rect;
     }
 
+    let to_viewport = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+    let bounds = to_viewport * rect;
     let window = ctx.viewport_rect();
     let grip = StyleCx::with_root(ctx, |cx| grip_band(cx.tokens));
     // Include one physical pixel so a hit on the very first ruler pixel is outside the resize grip.
@@ -266,12 +269,12 @@ fn ruler_canvas_rect(ctx: &egui::Context, rect: Rect) -> Rect {
     let mut inside = window.shrink(grip + pixel);
     // Corner grips reach twice as far along their horizontal edges.
     let corner = 2.0 * grip + pixel;
-    if rect.top() < window.top() + corner || rect.bottom() > window.bottom() - corner {
+    if bounds.top() < window.top() + corner || bounds.bottom() > window.bottom() - corner {
         inside.min.x += grip;
         inside.max.x -= grip;
     }
-    let inset = rect.intersect(inside);
-    if inset.is_positive() { inset } else { rect }
+    let inset = bounds.intersect(inside);
+    if inset.is_positive() && inset != bounds { to_viewport.inverse() * inset } else { rect }
 }
 
 /// Shows document `pass.host.idx` in a framework `Canvas` over `pass.rect` through `view`: the canvas folds the wheel,
@@ -281,7 +284,7 @@ fn ruler_canvas_rect(ctx: &egui::Context, rect: Rect) -> Rect {
 /// press and moves did. `view` is the view after the canvas's pass.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, pass: &CanvasPass<'_>) -> Shown {
     let (ctx, host, idx, doc, output, rect, ppp) = (pass.ctx, pass.host, pass.host.idx, pass.doc, pass.output, pass.rect, pass.ppp);
-    let rect = if app.ui.extras.rulers { ruler_canvas_rect(ctx, rect) } else { rect };
+    let rect = if app.ui.extras.rulers { ruler_canvas_rect(ui, rect) } else { rect };
     let given = view.canvas_view(rect, ppp, pass.flip, pass.aspect);
     let id = host.canvas_id();
     // A discrete zoom eases from the view it was asked for in. A measuring run starts no ease, so the request waits for
