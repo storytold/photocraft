@@ -72,6 +72,11 @@ fn framed_layers(app: &PhotocraftApp, pressed: bool) -> Vec<&photocraft_doc::Lay
     let selected = st.selected_layers();
     let several = selected.len() > 1;
     let framed_pixels = st.doc.selection.is_some();
+    // With a selection, a lone layer that moves whole (shape, type) shows no box, as in the
+    // reference application: a drag on it moves it, and the selection with it (#21860).
+    if framed_pixels && !several && selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole) {
+        return Vec::new();
+    }
     selected.iter().filter_map(|&id| st.doc.layer(id)).filter(|l| several || framed_pixels || !crate::doc_props_ui::is_background(&st.doc, l)).collect()
 }
 
