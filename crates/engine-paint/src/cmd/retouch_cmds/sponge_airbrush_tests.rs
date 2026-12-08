@@ -77,3 +77,22 @@ fn only_the_sponge_with_its_airbrush_on_wants_time() {
     assert!(!LiveDab::begin(&s, "paint.sponge", &p(false)).unwrap().wants_time(), "Sponge, Airbrush off");
     assert!(!LiveDab::begin(&s, "paint.dodge", &p(true)).unwrap().wants_time(), "another tool ignores the parameter");
 }
+
+/// The live preview of a held Airbrush stroke builds up as the command does: the held points' times reach it, so the
+/// preview shows what the release lays down.
+#[test]
+fn the_live_preview_of_a_held_airbrush_stroke_builds_up_as_the_command_does() {
+    let points: Vec<Vec<f64>> = serde_json::from_value(held(3000)).unwrap();
+    let opts = |pts: &[Vec<f64>]| json!({"points": pts, "size": 40, "hardness": 100, "flow": 10, "mode": "desaturate", "vibrance": true, "airbrush": true});
+    let s = red();
+    let mut live = LiveDab::begin(&s, "paint.sponge", &opts(&points[..1])).unwrap();
+    let rest: Vec<photocraft_paint::StrokePoint> =
+        points[1..].iter().map(|q| photocraft_paint::StrokePoint { time: q[6], ..photocraft_paint::StrokePoint::new(q[0], q[1], 1.0) }).collect();
+    live.push(&rest).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let shown = live.doc.layer(id).unwrap().surface().unwrap().rgba(AT, AT)[0] * 255.0;
+    let (committed, _) = sponge(json!(true), 3000);
+    let (one_dab, _) = sponge(json!(false), 0);
+    assert!(shown < one_dab[0] - 10.0, "the preview built up while held: {shown} vs one dab {}", one_dab[0]);
+    assert!((shown - committed[0]).abs() < 1.0, "the preview shows the committed result: {shown} vs {}", committed[0]);
+}

@@ -169,7 +169,9 @@ fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<Laye
         if p.get("points").and_then(Value::as_array).is_none() {
             return Err(bad(cmd, "missing `points`"));
         }
-        crate::brush_cmds::parse_points(p, cmd)?
+        // Only the times are new: tilt, rotation, the wheel and a missing pressure read as the other reader takes them,
+        // so a pen paints as it does with the Airbrush off.
+        crate::brush_cmds::parse_points(p, cmd)?.into_iter().map(|q| StrokePoint { time: q.time, ..StrokePoint::new(q.x, q.y, q.pressure) }).collect()
     } else {
         p.get("points")
             .and_then(Value::as_array)
