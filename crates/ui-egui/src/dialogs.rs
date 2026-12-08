@@ -56,6 +56,7 @@ pub(crate) mod params {
     use craft::ui::contract::Bind;
     use craft::ui::dialog::{DialogId, DialogResult, StackDialog, dialog_id};
     use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamResult};
+    use craft::ui::runtime::access::{Politeness, announce};
     use craft::ui::runtime::env::Label;
     use craft::ui::runtime::memory::SaveKey;
     use craft::ui::runtime::requests::{PathKind, PathRequest};
@@ -159,7 +160,7 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == contact_sheet_ui::COMMAND, contact_sheet_ui::run)
         },
-        ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(file_forms::owns, file_forms::run) },
+        ParamFamily { footer: Some(file_forms::footer), cancel: Some(filter_dialog::cancel), ..ParamFamily::new(file_forms::owns, file_forms::run) },
         ParamFamily { listing: Some(stack_dialog::listing), ..ParamFamily::new(stack_dialog::owns, stack_dialog::run) },
         ParamFamily {
             check: Some(crate::canvas_tool_menu::pen_dialogs::check),
@@ -422,7 +423,7 @@ pub(crate) mod params {
                 dialog.answer_color(&row, colour);
             }
             if let Some(request) = path {
-                start_pick(app, ctx, id, file_forms::with_pick_defaults(key.as_deref(), request));
+                start_pick(app, ctx, id, request);
             }
             if let Some(request) = dropper {
                 canvas_input::arm_dropper(app, id, request.key);
@@ -501,6 +502,9 @@ pub(crate) mod params {
                 None => still.push((ticket, id, key)),
                 Some(picked) => {
                     if let (Some(path), Some(dialog)) = (picked.first_path(), dialog_mut(app, id)) {
+                        if key == "path" && StackDialog::key(dialog) == Some(file_forms::CREATE_DROPLET) {
+                            announce(ctx, path.to_string_lossy(), Politeness::Polite);
+                        }
                         dialog.answer_path(key, path);
                     }
                 }

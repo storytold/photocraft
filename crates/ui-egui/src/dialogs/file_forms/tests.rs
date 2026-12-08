@@ -159,9 +159,7 @@ fn create_droplet_greys_choose_and_override_until_folder_is_picked() {
     h.run_steps(4);
     let greyed =
         |h: &Harness<'_, Box<PhotocraftApp>>, label: &str| h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).accesskit_node().is_disabled();
-    // The Path row's Browse (#13710) comes first and is always live; the Output row's follows it.
-    let browses =
-        |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_label("Browse…").skip(1).map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>();
+    let browses = |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_label("Browse…").map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>();
     assert!(greyed(&h, "Override Action \"Save As\" Commands"), "the box is greyed with Destination None");
     assert_eq!(browses(&h), vec![true], "the Output row's Choose... is greyed with Destination None");
     let pick = |h: &mut Harness<'_, Box<PhotocraftApp>>, caption: &str| {

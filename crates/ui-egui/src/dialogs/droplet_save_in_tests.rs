@@ -4,17 +4,19 @@
 use craft::automation::actions::{Action, ActionStep};
 use craft::automation::ui::actions::ActionSelection;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
-use craft::ui::runtime::requests::{PathKind, PathRequest};
+
 use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::dialogs::file_forms::{open_create_droplet, with_pick_defaults};
-
-const KEY: &str = "file.automate.createDroplet";
+use crate::dialogs::file_forms::open_create_droplet;
 
 fn app_with_action() -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app_with_action_using(crate::Services::default())
+}
+
+fn app_with_action_using(services: crate::Services) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
     app.session.actions_mut().list.push(Action::new("Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))])).unwrap();
     app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
@@ -27,7 +29,7 @@ fn the_dialog_opens_with_no_droplet_file_chosen() {
     let id = open_create_droplet(&mut app).unwrap();
     crate::dialogs::testing::show(&mut app);
     let hosted = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
-    assert_eq!(hosted.fields().text("path"), Some(""), "no file is chosen until Browse picks one");
+    assert_eq!(hosted.fields().text("path"), Some(""), "no file is chosen until the chooser returns one");
 }
 
 #[test]
@@ -54,39 +56,76 @@ fn a_path_set_directly_still_saves_the_droplet() {
 }
 
 #[test]
-fn the_save_dialog_suggests_an_untitled_droplet_of_the_droplet_type() {
-    let asked = with_pick_defaults(Some(KEY), PathRequest::new("path", PathKind::SaveFile));
-    let name = asked.file_name.expect("a suggested file name");
-    assert!(name.starts_with("Untitled"), "{name}");
-    assert!(name.ends_with(".pcdroplet"), "{name}");
-    assert!(asked.filters.iter().any(|f| f.extensions.iter().any(|e| e == "pcdroplet")), "one file type is the droplet's: {:?}", asked.filters);
-}
-
-#[test]
-fn other_save_requests_keep_their_own_defaults() {
-    let other_dialog = PathRequest::new("path", PathKind::SaveFile);
-    assert_eq!(with_pick_defaults(Some("file.package"), other_dialog.clone()), other_dialog);
-    let other_row = PathRequest::new("output", PathKind::Folder);
-    assert_eq!(with_pick_defaults(Some(KEY), other_row.clone()), other_row, "the Output folder row is not a droplet file");
-    let named = PathRequest::save("path", "Mine.pcdroplet", []);
-    assert_eq!(with_pick_defaults(Some(KEY), named.clone()).file_name, named.file_name, "a name already asked for is kept");
-}
-
-#[test]
-fn the_path_row_has_a_browse_button() {
+fn choosing_a_droplet_file_shows_its_path_and_confirm_saves_it() {
+    use craft::host::{PickKind, Picked, ScriptedFiles};
     use egui::accesskit::Role;
-    use egui::vec2;
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
-    let mut app = app_with_action();
-    open_create_droplet(&mut app).unwrap();
+    use egui_kittest::{Harness, kittest::Queryable};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("My Droplet.pcdroplet");
+    let other = dir.path().join("Other Droplet.pcdroplet");
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app_with_action_using(crate::Services { files: Some(files.clone()), ..Default::default() });
+    let id = open_create_droplet(&mut app).unwrap();
     let mut h = Harness::builder()
-        .with_size(vec2(1440.0, 900.0))
+        .with_size(egui::vec2(1440.0, 900.0))
         .with_max_steps(64)
         .with_context(app.ctx().clone())
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(4);
-    // The Output folder row has one; the Path row adds another.
-    assert!(h.query_all_by_role_and_label(Role::Button, "Browse…").count() >= 2, "the Path row offers a Browse button");
+
+    assert!(h.query_by_role_and_label(Role::TextInput, "Path").is_none(), "the dialog has no editable path");
+    let section = h.get_by_role_and_label(Role::Heading, "Save Droplet In").rect();
+    let choose = h.get_by_role_and_label(Role::Button, "Choose...").rect();
+    let name = h.get_by_role_and_label(Role::TextInput, "Name").rect();
+    assert!(section.bottom() <= choose.top() && choose.bottom() <= name.top());
+    let path_label = path.to_str().unwrap();
+    assert!(h.query_by_label(path_label).is_none());
+
+    h.get_by_role_and_label(Role::Button, "Choose...").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Choose...").is_focused());
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    let requests = files.requests();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.kind, PickKind::Save);
+    assert_eq!(request.file_name.as_deref(), Some("Untitled.pcdroplet"));
+    assert_eq!(request.filters.len(), 1);
+    assert_eq!(request.filters[0].name, "Save droplet in (*.pcdroplet)");
+    assert_eq!(request.filters[0].extensions, ["pcdroplet"]);
+    files.answer(Picked::Cancelled).unwrap();
+    h.run_steps(4);
+    assert!(h.query_by_label(path_label).is_none(), "cancel leaves the path unchosen");
+
+    h.get_by_role_and_label(Role::Button, "Choose...").click();
+    h.run_steps(4);
+    files.answer(Picked::Saved { path: path.clone(), file_type: None }).unwrap();
+    h.run_steps(4);
+    let chosen = h.get_by_role_and_label(Role::Label, path_label);
+    assert!(chosen.rect().top() >= h.get_by_role_and_label(Role::Button, "Choose...").rect().bottom());
+    assert!(!path.exists(), "choosing a file does not yet create the droplet");
+
+    h.get_by_role_and_label(Role::Button, "Choose...").click();
+    h.run_steps(4);
+    files.answer(Picked::Cancelled).unwrap();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Label, path_label);
+
+    h.get_by_role_and_label(Role::Button, "Choose...").click();
+    h.run_steps(4);
+    files.answer(Picked::Saved { path: other.clone(), file_type: None }).unwrap();
+    h.run_steps(4);
+    assert!(h.query_by_label(path_label).is_none());
+    h.get_by_role_and_label(Role::Label, other.to_str().unwrap());
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    assert!(other.is_file() && !path.exists(), "OK saves only to the latest choice");
+
+    open_create_droplet(h.state_mut()).unwrap();
+    h.run_steps(4);
+    assert!(h.query_by_label(other.to_str().unwrap()).is_none(), "a fresh dialog starts unchosen");
 }
