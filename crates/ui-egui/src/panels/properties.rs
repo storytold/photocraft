@@ -112,7 +112,11 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         match shown {
             Body::Mask if layer.frame.is_some() => crate::frame_tool::properties(app, ui, layer),
             Body::Mask => crate::mask_props_ui::properties(app, ui, layer),
-            Body::VectorMask => crate::mask_props_ui::vector_properties(app, ui, layer),
+            Body::VectorMask => {
+                // Components of the targeted vector mask selected with Path Selection: their Transform first (#13296).
+                crate::layer_props_ui::components_transform(app, ui);
+                crate::mask_props_ui::vector_properties(app, ui, layer)
+            }
             Body::Document => document_body(app, ui, selected),
             Body::Layer => layer_body(app, ui, layer),
         }

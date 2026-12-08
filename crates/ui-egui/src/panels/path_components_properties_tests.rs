@@ -110,3 +110,52 @@ fn editing_the_fields_moves_or_scales_only_the_selected_component_in_one_step() 
     assert_eq!(scaled.subpaths[1], before_path.subpaths[1], "the triangle stays");
     assert_eq!((field(&h, "Width"), field(&h, "X position")), (100.0, 150.0), "the fields show the new box");
 }
+
+#[test]
+fn a_typed_width_of_zero_keeps_at_least_one_pixel() {
+    let mut h = harness();
+    click(&mut h, [100.0, 400.0]);
+    h.state_mut().ui.properties_linked = false;
+    type_into(&mut h, "Width", "0");
+    let xs: Vec<f64> = saved(&h).subpaths[0].knots.iter().map(|k| k.anchor.x).collect();
+    let span = xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min);
+    assert!(span >= 1.0, "the square keeps a width: {span}");
+    assert!(field(&h, "Width") >= 1.0, "the field shows the kept width");
+}
+
+/// A pixel layer whose vector mask is the square and the triangle, the mask targeted, with Path Selection.
+fn masked_harness() -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Masked"})).unwrap();
+    let square = json!({"closed": true, "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]});
+    let triangle = json!({"closed": true, "knots": [[400, 300], [600, 300], [500, 500]]});
+    app.run("layer.vectorMask.add", json!({"path": {"subpaths": [square, triangle]}})).unwrap();
+    app.ui.vector_mask_target = true;
+    app.ui.tool = Tool::PathSelection;
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(800.0, 1600.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::properties::panel(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    h
+}
+
+fn mask_path(h: &H) -> Path {
+    let st = h.state().session.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().vector_mask.as_ref().unwrap().path.clone()
+}
+
+#[test]
+fn a_selected_component_of_the_targeted_vector_mask_shows_and_edits_its_box() {
+    let mut h = masked_harness();
+    click(&mut h, [100.0, 400.0]);
+    assert_eq!((field(&h, "X position"), field(&h, "Width")), (100.0, 200.0), "the square's box, above the mask's sections");
+    let before = mask_path(&h);
+    type_into(&mut h, "X position", "150");
+    let moved = mask_path(&h);
+    assert_eq!(moved.subpaths[0].knots[0].anchor.x, 150.0, "the square moved in the mask");
+    assert_eq!(moved.subpaths[1], before.subpaths[1], "the triangle stays");
+}

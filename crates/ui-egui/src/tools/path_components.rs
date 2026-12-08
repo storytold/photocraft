@@ -263,9 +263,10 @@ fn selected_subpaths(path: &Path, heads: &[usize]) -> Vec<usize> {
 }
 
 /// The selected components' box `[x0, y0, x1, y1]` (their anchors and handles, document pixels) and their path: what
-/// Properties shows and edits for them (#13296). `None` with no component selected.
+/// Properties shows and edits for them (#13296). `None` with no component selected, or for a Type Path's, which
+/// `path.transform` does not reach.
 pub(crate) fn selected_bounds(app: &PhotocraftApp) -> Option<(PathRef, [f64; 4])> {
-    let (r, path, heads) = selected(app)?;
+    let (r, path, heads) = selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_)))?;
     let mut picked = path.clone();
     picked.subpaths = selected_subpaths(&path, &heads).into_iter().map(|s| path.subpaths[s].clone()).collect();
     let (x0, y0, x1, y1) = picked.control_bounds()?;
@@ -273,9 +274,10 @@ pub(crate) fn selected_bounds(app: &PhotocraftApp) -> Option<(PathRef, [f64; 4])
 }
 
 /// Maps the selected components through `matrix` (`[a, b, c, d, e, f]`), each anchor with its handles, in one History
-/// step (`path.transform` with `anchors`), keeping them selected (#13296). `None` with no component selected.
+/// step (`path.transform` with `anchors`), keeping them selected (#13296). `None` with no component selected, or for a
+/// Type Path's: `path.transform` would reach the layer's vector mask instead.
 pub(crate) fn transform_selected(app: &mut PhotocraftApp, matrix: [f64; 6]) -> Option<Result<(), String>> {
-    let (r, path, heads) = selected(app)?;
+    let (r, path, heads) = selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_)))?;
     let anchors: Vec<[usize; 2]> = selected_subpaths(&path, &heads).into_iter().flat_map(|s| (0..path.subpaths[s].knots.len()).map(move |k| [s, k])).collect();
     let mut params = r.params(app);
     params["anchors"] = json!(anchors);

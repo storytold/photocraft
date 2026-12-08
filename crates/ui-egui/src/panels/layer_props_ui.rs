@@ -215,9 +215,9 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
 /// sections (Character/Paragraph/Type Options for type, Appearance/Shape for shapes), then Quick
 /// Actions, all with the same collapsible headers (#155).
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
-    if let Some(bb) = component_box(app) {
-        components_transform_section(app, ui, bb);
-    } else if let Some(s) = layer.surface() {
+    if !components_transform(app, ui)
+        && let Some(s) = layer.surface()
+    {
         let bb = frame(layer, app.layer_frame_bounds(layer, s));
         transform_section(app, ui, layer, bb);
     }
@@ -238,6 +238,14 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     // Re-read: a section above may have changed the layer (e.g. point to paragraph type).
     let content = app.session.active().and_then(|s| s.doc.layer(layer.id)).map_or_else(|| layer.content.clone(), |l| l.content.clone());
     quick_actions_section(app, ui, &content);
+}
+
+/// The Transform section of the path components Path Selection has selected, when there are any: for a layer's path
+/// and for its targeted vector mask, whose Properties show the mask's own sections below it (#13296).
+pub(crate) fn components_transform(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
+    let Some(bb) = component_box(app) else { return false };
+    components_transform_section(app, ui, bb);
+    true
 }
 
 /// The box of the path components Path Selection has selected, which the Transform section shows and edits instead of
@@ -286,6 +294,9 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
             continue;
         };
         let ((bw, bh), (aw, ah)) = (box_size(before), box_size(after));
+        // A typed size keeps at least one pixel, as the layer fields do: 0 would flatten the components for good.
+        let at_least_one = |typed: f64, was: f64| if (typed - was).abs() > 1e-9 { typed.max(1.0) } else { typed };
+        let (aw, ah) = (at_least_one(aw, bw), at_least_one(ah, bh));
         let (mut sx, mut sy) = (if bw > 0.0 { aw / bw } else { 1.0 }, if bh > 0.0 { ah / bh } else { 1.0 });
         // Linked, the typed side carries the other one along.
         if linked && (sx - 1.0).abs() > 1e-9 && (sy - 1.0).abs() <= 1e-9 {
