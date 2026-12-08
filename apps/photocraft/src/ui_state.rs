@@ -12,8 +12,8 @@
 //! scale_factor, inner_size_points }`. eframe reads the file before any application code, so an
 //! old value cannot be interpreted lazily: [`sanitize`] rewrites it before eframe loads it and
 //! keeps a one-time `ui.ron.pre-0.37` backup. The old panel keys in the egui memory part are
-//! untouched (`panels::panel_state_id` migrates them additively), but this window rewrite is
-//! one-way: after it, a 0.36 build ignores the window entry and opens at its default geometry.
+//! untouched, but this window rewrite is one-way: after it, a 0.36 build ignores the window entry
+//! and opens at its default geometry.
 //! Restoring the backup is the documented rollback.
 
 use std::{collections::HashMap, path::Path};
@@ -47,6 +47,45 @@ pub fn sanitize(path: Option<&Path>) {
         Ok(None) => {}
         Err(why) => log::warn!("not rewriting the saved window geometry in {}: {why}", path.display()),
     }
+    // A file saved before `save_window` existed can still hold a full-screen window (#19901).
+    if let Some(text) = std::fs::read_to_string(path).ok().and_then(|text| file_without_full_screen(&text))
+        && let Err(e) = std::fs::write(path, text)
+    {
+        log::warn!("could not take full screen out of {}: {e}", path.display());
+    }
+}
+
+/// eframe's key for the window entry in `ui.ron`.
+const WINDOW_KEY: &str = "window";
+
+/// Takes full screen out of the window state eframe has just put in `storage`, with the maximized state the window
+/// had in Standard Screen Mode (`Services::save_window`). PhotoCraft starts in Standard Screen Mode, but eframe makes
+/// a window saved full screen full screen again after creating it (`WindowSettings::initialize_window`), past the
+/// builder `restored_window` corrects: the next launch opened a full-screen window without a title bar that Standard
+/// Screen Mode did not bring back (#19901). Entering full screen restores a maximized window first, so the saved
+/// maximized state no longer says how the window was before.
+pub fn save_window(storage: &mut dyn eframe::Storage, standard_maximized: bool) {
+    if let Some(window) = storage.get_string(WINDOW_KEY).and_then(|window| without_full_screen(&window, Some(standard_maximized))) {
+        storage.set_string(WINDOW_KEY, window);
+    }
+}
+
+/// The whole `ui.ron` text with full screen taken out of its window entry, keeping the saved maximized state; `None`
+/// when there is nothing to take out.
+fn file_without_full_screen(text: &str) -> Option<String> {
+    let mut kv = ron::from_str::<HashMap<String, String>>(text).ok()?;
+    let window = without_full_screen(kv.get(WINDOW_KEY)?, None)?;
+    kv.insert(WINDOW_KEY.into(), window);
+    ron::to_string(&kv).ok()
+}
+
+/// The 0.37 window entry `window` out of full screen, maximized as `maximized` says (as saved when `None`); `None`
+/// when it is not full screen or not a 0.37 entry.
+fn without_full_screen(window: &str, maximized: Option<bool>) -> Option<String> {
+    let mut window = ron::from_str::<WindowV37>(window).ok().filter(|window| window.fullscreen)?;
+    window.fullscreen = false;
+    window.maximized = maximized.unwrap_or(window.maximized);
+    ron::to_string(&window).ok()
 }
 
 /// Write the migrated file, keeping a one-time backup. A failed backup aborts the rewrite: the
@@ -259,6 +298,10 @@ fn field<'a>(v: &'a ron::Value, name: &str) -> Option<&'a ron::Value> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "screen_mode_restart_window_tests.rs"]
+mod screen_mode_restart_window_tests;
 
 #[cfg(test)]
 mod tests {

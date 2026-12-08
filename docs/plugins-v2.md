@@ -22,7 +22,7 @@ field on every event; the only randomness is the `entropy` string in `init`. The
 tree, the event queue, the timers and the image bytes; the plug-in owns only its own state machine.
 
 This page is the contract for panel authors and the reference for the host
-(`crates/plugins`, the `plugin.panel.*` commands in `crates/engine/src/plugin_panel_cmds.rs`).
+(`crates/plugins`, the `plugin.panel.*` commands in `crates/engine-core/src/plugin_panel_cmds.rs`).
 
 ## Exports
 

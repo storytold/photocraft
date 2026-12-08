@@ -29,10 +29,10 @@ const TAIL: &str = " continued";
 /// The whole app, with the example panel installed and optionally a 40 × 28 document open. Tests
 /// hold the registry guard: the registry and open panels are process-wide, so concurrent harnesses
 /// would test each other.
-fn harness(new_document: bool) -> Harness<'static, PhotocraftApp> {
+fn harness(new_document: bool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(vec2(1100.0, 760.0)).with_max_steps(96).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default())
     });
     h.state_mut().run("plugin.install", json!({"path": EXAMPLE})).unwrap();
     if new_document {
@@ -43,29 +43,31 @@ fn harness(new_document: bool) -> Harness<'static, PhotocraftApp> {
 }
 
 /// What the engine holds for the panel, including the view it last sent.
-fn inspected(h: &mut Harness<'static, PhotocraftApp>) -> Value {
+fn inspected(h: &mut Harness<'static, Box<PhotocraftApp>>) -> Value {
     h.state_mut().run("plugin.panel.inspect", json!({"id": PANEL})).expect("the panel is open")
 }
 
 /// One widget of the panel's view, as the plug-in sent it: `column` children, in order.
-fn widget(h: &mut Harness<'static, PhotocraftApp>, index: usize) -> Value {
+fn widget(h: &mut Harness<'static, Box<PhotocraftApp>>, index: usize) -> Value {
     inspected(h)["view"]["children"][index].clone()
 }
 
 /// The text of one of the panel's labels.
-fn text(h: &mut Harness<'static, PhotocraftApp>, index: usize) -> String {
+fn text(h: &mut Harness<'static, Box<PhotocraftApp>>, index: usize) -> String {
     widget(h, index)["text"].as_str().unwrap_or_default().to_string()
 }
 
 /// Is anything drawn with this label?
-fn shown(h: &Harness<'_, PhotocraftApp>, label: &str) -> bool {
+fn shown(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> bool {
     h.query_all_by_label(label).next().is_some()
 }
 
 /// Whether the panel's row carries its checkmark — what the user sees in the menu, rather than the
 /// state behind it.
-fn row_checked(h: &Harness<'_, PhotocraftApp>) -> bool {
-    crate::menus::menu_items(h.state()).into_iter().find(|i| i.id == ITEM).expect("the panel's row").checked == Some(true)
+fn row_checked(h: &mut Harness<'_, Box<PhotocraftApp>>) -> bool {
+    let ctx = h.ctx.clone();
+    let model = crate::menus::model(h.state_mut(), &ctx);
+    crate::menus::row(model.rows(), ITEM).expect("the panel's row").kind == ItemKind::Check(true)
 }
 
 /// Focuses the panel's note field, reporting whether there was one to focus.
@@ -74,25 +76,25 @@ fn row_checked(h: &Harness<'_, PhotocraftApp>) -> bool {
 /// label — so it cannot be found the way the buttons below are. It is found by role instead, in the
 /// window the panel drew: the first (and here only) panel is placed at the canvas' top-left plus its
 /// cascade offset, which is where the UI put it too.
-fn focus_note_field(h: &mut Harness<'static, PhotocraftApp>) -> bool {
+fn focus_note_field(h: &mut Harness<'static, Box<PhotocraftApp>>) -> bool {
     let window = egui::Rect::from_min_size(h.state().last_canvas_rect.left_top() + vec2(40.0, 60.0), vec2(320.0, 240.0));
     h.query_all_by_role(egui::accesskit::Role::TextInput).find(|n| window.contains(n.rect().center())).map(|n| n.click()).is_some()
 }
 
 /// Built-in menu paths stay English while a translated UI shows the plug-in's own title.
-fn assert_translated_panel_row(h: &Harness<'_, PhotocraftApp>) {
+fn assert_translated_panel_row(h: &Harness<'_, Box<PhotocraftApp>>) {
     let Some(ja) = crate::i18n::Lang::from_code("ja") else {
         return;
     };
     let _lang = crate::i18n::language_scope(ja);
-    let items = crate::menus::menu_items(h.state());
-    let row = items.iter().find(|i| i.id == ITEM).expect("still listed in Japanese");
+    let rows = crate::menus::menu_rows(h.state());
+    let row = crate::menus::row(&rows, ITEM).expect("still listed in Japanese");
     assert_eq!(row.path, ["Window", "Plug-ins"]);
     assert_eq!(row.label, "Document Info");
 }
 
 /// Commit the panel note with Enter and a click, returning what the field holds afterward.
-fn type_and_commit_panel_note(h: &mut Harness<'static, PhotocraftApp>) -> String {
+fn type_and_commit_panel_note(h: &mut Harness<'static, Box<PhotocraftApp>>) -> String {
     // Typing stays on this side of the sandbox until the field is committed: Enter is the commit, and
     // only then does the plug-in hear about it — and only then does it store the note. (The buttons
     // above took the focus, so the field is clicked again first.)
@@ -134,14 +136,37 @@ fn a_panel_can_open_without_a_document() {
     let _registry = crate::plugin_ui::registry_guard();
     let mut h = harness(false);
     assert!(h.state().session.active().is_none());
+    assert!(!row_checked(&mut h));
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, ITEM, json!({})).unwrap();
     h.run_steps(3);
-    let checked = row_checked(&h);
+    let checked = row_checked(&mut h);
     let visible = shown(&h, "Read Document");
     h.state_mut().run("plugin.remove", json!({"id": PANEL})).unwrap();
     assert!(checked, "opening the row opens the panel without a document");
     assert!(visible, "Home must not hide an open plug-in panel");
+}
+
+#[test]
+fn a_background_command_leaves_a_refusal_on_screen() {
+    let _registry = crate::plugin_ui::registry_guard();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 28})).unwrap();
+    let refused = "Merge Down is not available for the bottom layer";
+
+    app.ui.status = refused.into();
+    app.ui.status_error = true;
+    app.run_background("plugin.panel.tick", json!({})).unwrap();
+    assert_eq!(app.ui.status, refused, "a background tick preserves the user's message");
+    assert!(app.ui.status_error);
+
+    app.run("plugin.panel.tick", json!({})).unwrap();
+    assert!(app.ui.status.is_empty() && !app.ui.status_error, "a user command clears the old message");
+
+    app.ui.status = refused.into();
+    app.ui.status_error = true;
+    assert!(app.run_background("no.such.command", json!({})).is_err());
+    assert!(app.ui.status_error && app.ui.status != refused, "the failed background command reports its own error");
 }
 
 #[test]
@@ -150,13 +175,13 @@ fn a_panel_gets_a_window_row_that_opens_into_the_view_it_sent() {
     let mut h = harness(true);
     // A row under Window › Plug-ins, named by the title the module declares — not by its package
     // name, and not in Filter › Plug-ins, where filters are run on a layer.
-    let items = crate::menus::menu_items(h.state());
-    let row = items.iter().find(|i| i.id == ITEM).expect("the panel is listed in the menus");
+    let rows = crate::menus::menu_rows(h.state());
+    let row = crate::menus::row(&rows, ITEM).expect("the panel is listed in the menus");
     assert_eq!(row.label, "Document Info");
     assert_eq!(row.path, ["Window", "Plug-ins"]);
     assert!(row.enabled, "opening a panel needs no document and no selection");
     assert!(
-        !items.iter().any(|i| i.id.contains(PANEL) && i.path == ["Filter", "Plug-ins"]),
+        !rows.iter().any(|r| r.command.id.contains(PANEL) && r.path == ["Filter", "Plug-ins"]),
         "a panel is not a filter, so it gets no row where filters are run"
     );
     // The path is the untranslated English menu path, like every other item's, so the row survives a
@@ -168,7 +193,7 @@ fn a_panel_gets_a_window_row_that_opens_into_the_view_it_sent() {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, ITEM, json!({})).unwrap();
     h.run_steps(3);
-    assert!(row_checked(&h), "the row is checked while the panel is open");
+    assert!(row_checked(&mut h), "the row is checked while the panel is open");
     assert!(shown(&h, "Document Info"), "the window is titled with the plug-in's own title");
     assert_eq!(widget(&mut h, 1)["value"], "", "the field the plug-in sent, empty");
     assert_eq!(widget(&mut h, 2)["children"][0]["id"], "read", "and the buttons it sent");
@@ -217,11 +242,11 @@ fn a_panel_gets_a_window_row_that_opens_into_the_view_it_sent() {
     // Picking the row again closes the window; the same row is the way back.
     crate::menus::invoke(h.state_mut(), &ctx, ITEM, json!({})).unwrap();
     h.run_steps(2);
-    assert!(!row_checked(&h));
+    assert!(!row_checked(&mut h));
     assert!(!shown(&h, "Read Document"), "the window went with it");
     crate::menus::invoke(h.state_mut(), &ctx, ITEM, json!({"show": true})).unwrap();
     h.run_steps(2);
-    assert!(row_checked(&h), "`show` opens it whether or not it was open");
+    assert!(row_checked(&mut h), "`show` opens it whether or not it was open");
     // What a field holds is its value, not a label, so it is read from the view rather than found
     // drawn. Hiding a window keeps the panel's instance, so the note is still there.
     assert_eq!(widget(&mut h, 1)["value"].as_str(), Some(typed.as_str()), "and it opens as it was left");

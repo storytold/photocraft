@@ -1,65 +1,30 @@
 # MCP conventions
 
-## Connecting the desktop app (no terminal)
+## Set up
 
-**One switch, in the ArtCraft Launcher.** Settings › AI agents › **Let AI agents use Craft apps**
-is the person's consent for every Craft app, PhotoCraft included; PhotoCraft has no switch of its
-own. **Add** next to an MCP client (Claude Desktop, Claude Code, Cursor, LM Studio) puts one entry
-in it, `ArtCraft`, for every installed Craft app (the `craft-ai-mcp` gateway, which starts
-`photocraft-cli mcp`); **Copy** gives the configuration for any other client. Then restart the
-client. Adding to MCP clients is the launcher's job alone: PhotoCraft writes no client
-configuration. The design is in storytold/craft-ai-integrations#195.
+Agents use PhotoCraft through its own CLI alone: `photocraft-cli mcp` is an MCP server on stdio.
 
-This is behind the Craft suite's `AI-MCP` feature flag (`craft-flags`). Flags are set only in the
-per-user `ArtCraft/flags.toml` (`AI-MCP = true` under `[flags]`; on Windows in
-`%LOCALAPPDATA%\ArtCraft`), which every Craft app and the launcher read, or for one run with
-`CRAFT_FLAGS=AI-MCP`; no app or launcher setting switches them. Without the flag, everything is as
-it was: Preferences › AI Integrations shows Allow Agent Control and Control Port, a Control Port
-already set keeps its connection, and the launcher's switch means nothing to PhotoCraft.
+1. Install `photocraft-cli` onto `PATH` with `cargo install --path apps/photocraft-cli --locked`
+   ([details below](#install-and-register)), or use the one a release ships
+   ([installed releases](../book/src/automation/mcp.md#from-an-installed-release)). A
+   `cargo build --release -p photocraft-cli` leaves the binary in `target/release`, not on `PATH`.
+2. Register it with your agent tool as a stdio MCP server, with absolute folders (replace
+   `/work/project` with an existing folder). You don't run this command in a terminal: the agent
+   tool starts it and talks to it over stdin and stdout. If `photocraft-cli` is not on the
+   tool's `PATH`, put the binary's absolute path in `command`.
 
-While the launcher's switch is on, its app list `ArtCraft/mcp/apps.json` (in the per-user local
-configuration folder; `CRAFT_MCP_DIR` moves it) names `photocraft`, read through
-`craft-ai-agents`, the same crate the launcher writes it with and the gateway reads it with.
-PhotoCraft then serves agents on loopback (any free port by default, or the Control Port) with a
-token it keeps in its settings folder, and publishes both in `agent-connection.json` there. The
-app looks at the launcher's files every 2 s, so switching there applies without a restart. Allow
-Agent Control off still refuses agents. Started with `--control`, the app ignores all this and the
-launch flags manage the connection, as before.
+```json
+{"mcpServers":{"photocraft":{"command":"photocraft-cli","args":["mcp","--headless","--automation-read-root","/work/project","--automation-write-root","/work/project"]}}}
+```
 
-**Edit › Preferences › AI Integrations** says whether agents can connect (and on which port), and
-keeps what is PhotoCraft's own: the port, the folders agents can open from and save to, and what
-happens when an agent needs PhotoCraft while it is closed (open it, work without a window, or ask
-the user to open it).
+3. Restart the agent tool so it starts the server.
 
-### `photocraft-cli mcp`
-
-Plain `photocraft-cli mcp` works in the open PhotoCraft window when the person lets agents use it,
-and otherwise without a window, as it always did. It reads `agent-connection.json` before every
-tool call, so the client configuration holds no port or token and keeps working when PhotoCraft
-restarts or moves to another port.
-
-- **Agents allowed, PhotoCraft open:** tools work in the window.
-- **Agents allowed, PhotoCraft closed:** When PhotoCraft Is Closed decides (`--when-closed
-  <launch|headless|error>` overrides it): start the app and wait for it, serve a headless
-  session, or say to open it. The headless session takes `--automation-read-root` and
-  `--automation-write-root` when given to `mcp`, each on its own: a given read root replaces the
-  app's read folder, a given write root its write folder, and the app's folder is used for any
-  direction without a flag. The app is started only on a tool
-  call, never when the MCP client starts.
-- **Agents not allowed:** a headless session with only the roots given to `mcp`, exactly as
-  before; the app is never started and its folders aren't used.
-- **`--headless`:** always headless, whatever the switch says.
-- **`--bridge` (or `PHOTOCRAFT_CONTROL_PORT`):** a `photocraft --control` app, as before.
-
-A session that went headless stays headless until the MCP client restarts it, so documents don't
-move under the agent. In the Flatpak the connection needs
-`flatpak override --user --share=network ai.storyteller.photocraft`.
-
-When `mcp` starts the app, macOS goes through LaunchServices (`open -a`) and Windows through
-Explorer, as a double-click would: the app is no child of the CLI, so it keeps running when the
-MCP client ends the CLI's process tree (Claude Code does on Windows), and it stays out of a
-Microsoft Store client's container, where new files under `%APPDATA%` would land in the client's
-package instead of PhotoCraft's settings folder. Linux starts it in its own process group.
+With `--headless`, as above, the agent can open files only below the read root and save only
+below the write root; leaving a root out denies that direction of file access. See [Start a session](#start-a-session) for more
+read roots and what a write root allows. `--headless` runs an in-process engine session without
+a window; without it, a build with the suite's experimental `AI-MCP` flag may reach the open
+PhotoCraft window instead. To drive a running PhotoCraft from scripts or tests, start it with
+`photocraft --control <port>` and use `photocraft-cli mcp --bridge` (below).
 
 ## Install and register
 
@@ -82,17 +47,9 @@ Cargo's `install.root`, use that installation root's `bin` directory instead. Ad
 to the `PATH` inherited by the MCP client, not just an interactive shell, and restart
 the client after changing its environment.
 
-Register the installed command explicitly (replace `/work/project` with an existing folder):
-
-```sh
-claude mcp add photocraft -- photocraft-cli mcp --automation-read-root /work/project --automation-write-root /work/project
-```
-
-Other MCP clients can use this bare-name configuration:
-
-```json
-{"mcpServers":{"photocraft":{"command":"photocraft-cli","args":["mcp","--automation-read-root","/work/project","--automation-write-root","/work/project"]}}}
-```
+Register the installed command with the configuration in [Set up](#set-up); agent tools with
+a command line for adding servers take the same command and arguments for the server they start:
+`photocraft-cli mcp --headless --automation-read-root /work/project --automation-write-root /work/project`.
 
 Linux `.deb` and `.rpm` packages already install `/usr/bin/photocraft-cli`; those users
 can skip the source install. Other release locations are listed in the
@@ -108,9 +65,7 @@ not put the CLI on `PATH`.
 
 ## Start a session
 
-PhotoCraft follows the same conventions as FilmCraft #28. Start a headless session (`--headless`:
-without it, `mcp` works in the open PhotoCraft window while the ArtCraft Launcher's agents switch is
-on, and may start the app; scripts, tests and agents pass it):
+PhotoCraft follows the same conventions as FilmCraft #28. Start a headless session:
 
 ```sh
 photocraft-cli mcp --headless \
@@ -171,17 +126,20 @@ flags on `photocraft-cli mcp --bridge` are rejected. Explicit `--control-token` 
 `--control-token-file` flags require `--bridge` (or `PHOTOCRAFT_CONTROL_PORT`) and are mutually
 exclusive. Bridge credentials can also come from `PHOTOCRAFT_CONTROL_TOKEN` or `PHOTOCRAFT_CONTROL_TOKEN_FILE`.
 
-MCP and `serve` launch options (all but `--help`/`-h`) take one non-empty value each and cannot
-be repeated. Missing values, stray positional arguments and options for the wrong mode are
+MCP and `serve` switches such as `--headless`, `--gpu`, `--no-gpu` and `--help`/`-h` take no
+value. Value options take one non-empty value each; `--automation-read-root` may repeat to
+add ordered read directories, while other launch options cannot be repeated. Missing values, stray positional arguments and options for the wrong mode are
 usage errors (exit 2), reported on stderr before the server starts; stdout stays available for
 protocol messages. For `serve`, explicit credential flags require `--port` (or
 `PHOTOCRAFT_CONTROL_PORT`); stdio needs no control token.
 
 ## Tools and resources
 
-- `command_list`: discover engine ids, parameter docs and current enabled state; accepts
-  `filter` and `enabled_only`. Returns a bare JSON array of
-  `{id, label, menu, shortcut, params, enabled, disabledReason, needsDocument}` objects (see
+- `command_list`: start with `{"compact": true}` for `{id, label, enabled}` rows, then
+  request `{"id": "layer.new.layer"}` for one full row with its parameter docs and disabled
+  reason. Every mode returns a bare JSON array. An exact id with no match returns `[]`.
+  The default still returns `{id, label, menu, shortcut, params, enabled, disabledReason,
+  needsDocument}` rows. `filter` and `enabled_only` work with either row format (see
   [Command list replies](control-protocol.md#command-list-replies)).
 - `command_run`: `id`, optional `params` and `wait`. Command parameters remain engine-defined.
 - `command_batch`: ordered `steps`, optional `stop_on_error` (default true); stops at the first

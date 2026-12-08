@@ -12,6 +12,16 @@
 //! Nothing in `theme::Tokens` is reachable from a plug-in — it names widgets and levels, never
 //! colours or sizes — so a panel is on-theme in light and dark, in every theme, for free.
 
+use craft::behavior::IconId;
+use craft::menu::{ItemKind, Row};
+use craft::ui::buttons::{Button, IconButton};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Entry, LeastWidth, Props as _, Show as _, Sizing};
+use craft::ui::display::Divider;
+use craft::ui::pickers::Select;
+use craft::ui::style::Variant;
+use craft::ui::text::NumberField;
+use craft::ui::value_drag::Slider;
 use egui::{FontId, RichText, Sense, Stroke, pos2, vec2};
 use photocraft_engine::plugin_panel_cmds::{PanelDraw, Progress};
 use photocraft_plugins::ops::NoticeLevel;
@@ -19,7 +29,6 @@ use photocraft_plugins::view::{Level, Widget};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
-use crate::menus::MenuItem;
 use crate::theme::Tokens;
 
 /// Menu ids of installed panels: `plugin.panel.item.<plug-in id>`.
@@ -40,44 +49,16 @@ fn plugin_id(item: &str) -> Option<&str> {
     item.strip_prefix(PREFIX)
 }
 
-/// Adds a row per installed panel.
-pub fn insert_menu_items(app: &PhotocraftApp, items: &mut Vec<MenuItem>) {
-    let plugins: Vec<String> = photocraft_plugins::registry::list().iter().filter(|p| p.is_panel()).map(|p| p.id().to_string()).collect();
-    if plugins.is_empty() {
-        return;
-    }
-    // The English path, untranslated like every other item's: the menu renderer groups rows by it and
-    // translates only at display time (#2540).
-    let path: Vec<String> = MENU.iter().map(|s| (*s).to_string()).collect();
-    // After the last Window item, so the submenu is inside Window rather than appended to the bar.
-    let at = items.iter().rposition(|i| i.path.first().is_some_and(|p| p == "Window")).map_or(items.len(), |p| p + 1);
-    let rows: Vec<MenuItem> = plugins
-        .into_iter()
-        .map(|plugin| {
-            let id = item_id(&plugin);
-            MenuItem {
-                label: title_of(&plugin),
-                checked: checked(app, &id),
-                id,
-                path: path.clone(),
-                shortcut: None,
-                // Opening a panel needs no document and no selection: it is installed, or it is not.
-                enabled: true,
-                color: None,
-            }
-        })
-        .collect();
-    for (k, row) in rows.into_iter().enumerate() {
-        items.insert(at + k, row);
-    }
-}
-
-/// The name a user knows a panel by: its `panel.title`, which is what a letterer recognises, falling
-/// back to the plug-in's own name.
-fn title_of(plugin: &str) -> String {
-    photocraft_plugins::registry::get(plugin)
-        .map(|p| p.manifest().panel.as_ref().map(|panel| panel.title.clone()).unwrap_or_else(|| p.manifest().name.clone()))
-        .unwrap_or_else(|| plugin.to_string())
+/// Adds a row per installed panel under Window › Plug-ins.
+pub fn rows(rows: &mut Vec<Row>) {
+    let visible = photocraft_engine::plugin_panel_cmds::visible_ids();
+    let panels = photocraft_plugins::registry::list().into_iter().filter(|p| p.is_panel()).map(|p| {
+        let manifest = p.manifest();
+        let title = manifest.panel.as_ref().map_or(manifest.name.as_str(), |panel| panel.title.as_str());
+        Row::new(&MENU, item_id(p.id()).as_str(), title).kind(ItemKind::Check(visible.iter().any(|id| id == p.id())))
+    });
+    let at = rows.iter().rposition(|r| r.path.first().is_some_and(|p| p == "Window")).map_or(rows.len(), |p| p + 1);
+    rows.splice(at..at, panels);
 }
 
 /// Enabled state of a panel row (`None` for every other id, so the menu falls through to the rest).
@@ -220,7 +201,7 @@ fn window(ctx: &egui::Context, t: &Tokens, panel: &PanelDraw, index: usize, canv
             if header(ui, panel, t) {
                 asked.close = true;
             }
-            crate::widgets::hairline(ui);
+            Divider::horizontal().show(ui);
             ui.add_space(4.0);
             match &panel.error {
                 Some(error) => stopped(ui, t, error, &mut asked),
@@ -344,7 +325,7 @@ fn header(ui: &mut egui::Ui, panel: &PanelDraw, t: &Tokens) -> bool {
     ui.horizontal(|ui| {
         ui.label(RichText::new(&panel.title).color(t.text).size(12.0).strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if crate::icons::button(ui, "x", 20.0, false, tl!("Close")).clicked() {
+            if IconButton::new(IconId::new("x")).label(tl!("Close")).tooltip(tl!("Close")).show(ui).clicked() {
                 close = true;
             }
         });
@@ -358,7 +339,7 @@ fn stopped(ui: &mut egui::Ui, t: &Tokens, error: &str, asked: &mut AskedFor) {
     ui.add_space(2.0);
     ui.label(RichText::new(error).color(t.text_dim).size(11.5));
     ui.add_space(6.0);
-    if crate::widgets::primary_button(ui, tl!("Restart Plug-in"), 130.0).clicked() {
+    if Button::new(tl!("Restart Plug-in")).variant(Variant::PRIMARY).least_width(LeastWidth::DialogButton).show(ui).clicked() {
         asked.restart = true;
     }
 }
@@ -373,7 +354,7 @@ fn footer(ui: &mut egui::Ui, t: &Tokens, panel: &PanelDraw, asked: &mut AskedFor
         return;
     }
     ui.add_space(4.0);
-    crate::widgets::hairline(ui);
+    Divider::horizontal().show(ui);
     // In the order the panel raised them; the host keeps the last few, not every one ever raised.
     for notice in &panel.notices {
         let colour = match notice.level {
@@ -391,28 +372,12 @@ fn progress_row(ui: &mut egui::Ui, t: &Tokens, progress: &Progress, asked: &mut 
         if let Some(text) = &progress.text {
             bar.on_hover_text(text);
         }
-        if progress.cancellable && crate::widgets::compact_button(ui, tl!("Cancel"), 18.0).clicked() {
+        if progress.cancellable && Button::new(tl!("Cancel")).show(ui).clicked() {
             asked.cancel = true;
         }
     });
     if let Some(text) = &progress.text {
         ui.label(RichText::new(text).color(t.text_dim).size(11.0));
-    }
-}
-
-/// A plug-in's button, drawn in the application's own style.
-///
-/// It is a `Widget` rather than a free function so that [`Ui::add_enabled`] can draw it disabled
-/// without opening a child `Ui` — inside a `row` that would put the button at the cursor without the
-/// wrapping layout getting a say in whether it fits (see the `Button` arm of [`body`]).
-struct PanelButton<'a> {
-    label: &'a str,
-    primary: bool,
-}
-
-impl egui::Widget for PanelButton<'_> {
-    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
-        if self.primary { crate::widgets::primary_button(ui, self.label, 0.0) } else { crate::widgets::secondary_button(ui, self.label, 0.0) }
     }
 }
 
@@ -463,7 +428,9 @@ fn body(ui: &mut egui::Ui, t: &Tokens, panel: &PanelDraw, widget: &Widget, pendi
             // Labels wrap: a script line or a refusal can be long, and a panel is narrow.
             ui.add(egui::Label::new(RichText::new(text).color(colour).size(12.0)).wrap());
         }
-        Widget::Separator => crate::widgets::hairline(ui),
+        Widget::Separator => {
+            Divider::horizontal().show(ui);
+        }
         Widget::Text { id, value, placeholder, multiline, max_length } => {
             let shown = panel.values.get(id).and_then(Value::as_str).unwrap_or(value);
             let key = egui::Id::unique(("plugin-panel-text", panel.id.as_str(), id.as_str()));
@@ -473,11 +440,12 @@ fn body(ui: &mut egui::Ui, t: &Tokens, panel: &PanelDraw, widget: &Widget, pendi
             if buf.0 != shown {
                 buf = (shown.to_string(), shown.to_string());
             }
-            let hint = placeholder.clone().unwrap_or_default();
+            let hint = placeholder.as_deref().unwrap_or_default();
             let resp = if *multiline {
-                multiline_field(ui, key, &mut buf.1, &hint, 150.0, *max_length)
+                multiline_field(ui, key, &mut buf.1, hint, 150.0, *max_length)
             } else {
-                crate::widgets::text_field_ex(ui, key, &mut buf.1, &hint, width, false, *max_length)
+                let edit = egui::TextEdit::singleline(&mut buf.1).id(key).hint_text(hint).desired_width(width).char_limit(max_length.unwrap_or(usize::MAX));
+                ui.add(edit)
             };
             if resp.lost_focus() && buf.1 != shown {
                 pending.events.push((panel.id.clone(), id.clone(), Value::String(buf.1.clone())));
@@ -495,16 +463,21 @@ fn body(ui: &mut egui::Ui, t: &Tokens, panel: &PanelDraw, widget: &Widget, pendi
         }
         Widget::Number { id, value, min, max, step, slider } => {
             let shown = panel.values.get(id).and_then(Value::as_f64).unwrap_or(*value);
-            let mut v = shown as f32;
-            let range = (*min as f32)..=(*max as f32);
-            let resp = if *slider { crate::widgets::slider(ui, &mut v, range, None) } else { crate::widgets::value_field(ui, &mut v, range, "", 64.0) };
-            if resp.changed() && v.is_finite() {
-                // `step` is honoured by snapping to its grid: a plug-in asking for whole numbers must
-                // not be handed 2.9999998 because a value field was dragged.
+            let mut v = shown;
+            let range = *min..=*max;
+            let salt = (panel.id.as_str(), id.as_str());
+            if *slider {
+                Slider::new(Bind::bound(&mut v), range).label(id.clone()).id_salt(salt).show(ui);
+            } else {
+                let mut number = Some(shown);
+                NumberField::new(id.clone(), Bind::bound(&mut number)).range(range).id_salt(salt).show(ui);
+                v = number.unwrap_or(shown);
+            }
+            if v != shown && v.is_finite() {
+                // The plug-in's grid starts at its minimum for both keyboard and pointer edits.
                 if let Some(step) = *step {
-                    v = (*min as f32 + ((v - *min as f32) / step as f32).round() * step as f32).clamp(*min as f32, *max as f32);
+                    v = (*min + ((v - *min) / step).round() * step).clamp(*min, *max);
                 }
-                let v = f64::from(v);
                 if v != shown {
                     pending.events.push((panel.id.clone(), id.clone(), json!(v)));
                 }
@@ -513,7 +486,8 @@ fn body(ui: &mut egui::Ui, t: &Tokens, panel: &PanelDraw, widget: &Widget, pendi
         Widget::Toggle { id, value, label } => {
             let shown = panel.values.get(id).and_then(Value::as_bool).unwrap_or(*value);
             let mut on = shown;
-            if crate::widgets::toggle(ui, &mut on, label).changed() && on != shown {
+            Checkbox::new(Bind::bound(&mut on)).label(label.clone()).id_salt((panel.id.as_str(), id.as_str())).show(ui);
+            if on != shown {
                 pending.events.push((panel.id.clone(), id.clone(), json!(on)));
             }
         }
@@ -521,29 +495,19 @@ fn body(ui: &mut egui::Ui, t: &Tokens, panel: &PanelDraw, widget: &Widget, pendi
             let shown = panel.values.get(id).and_then(Value::as_str).unwrap_or(value).to_string();
             let mut current = shown.clone();
             // A plug-in's labels are its own strings, not the application's: they are not translated.
-            let list: Vec<(String, &str)> = options.iter().map(|o| (o.value.clone(), o.label.as_str())).collect();
-            let salt = format!("plugin-panel-choice-{}-{id}", panel.id);
-            let name = options.iter().find(|o| o.value == shown).map_or("", |o| o.label.as_str());
-            if crate::widgets::dropdown_literal(ui, &salt, name, &mut current, &list, width) && current != shown {
+            let entries: Vec<_> = options.iter().map(|o| Entry::new(o.value.clone(), o.label.clone())).collect();
+            Select::new(id.clone(), Bind::bound(&mut current), &entries).id_salt((panel.id.as_str(), id.as_str())).sizing(Sizing::FillWidth).show(ui);
+            if current != shown {
                 pending.events.push((panel.id.clone(), id.clone(), Value::String(current)));
             }
         }
         Widget::Button { id, label, primary, enabled } => {
             let on = enabled.unwrap_or(true);
-            // A widget rather than `add_enabled_ui`: that builds a child `Ui`, and a child is placed
-            // at the cursor and then advanced past by `advance_cursor_after_rect` without the
-            // wrapping layout ever being asked whether the button fits. A `row` of buttons (a style
-            // row's size step and its four arrows on a 250 px panel) therefore never wrapped, and
-            // every button after the first stuck out of the window — and, because the row's rect
-            // then grew, widened the column's `max_rect`, so the labels below it stopped wrapping
-            // too. `Ui::add_enabled` disables the same `Ui` and draws the widget through the row's
-            // own allocation, so a disabled button wraps like an enabled one.
-            let resp = ui.add_enabled(on, PanelButton { label, primary: *primary });
-            if resp.clicked() {
+            let variant = if *primary { Variant::PRIMARY } else { Variant::SECONDARY };
+            let button = Button::new(label.clone()).variant(variant).id_salt((panel.id.as_str(), id.as_str())).enabled(on);
+            let button = if on { button } else { button.tooltip(tl!("The plug-in has disabled this.")) };
+            if button.show(ui).clicked() {
                 pending.events.push((panel.id.clone(), id.clone(), Value::Null));
-            }
-            if !on {
-                resp.on_hover_text(tl!("The plug-in has disabled this."));
             }
         }
         Widget::Progress { fraction } => {
@@ -559,18 +523,14 @@ fn body(ui: &mut egui::Ui, t: &Tokens, panel: &PanelDraw, widget: &Widget, pendi
     }
 }
 
-/// The script box: [`crate::widgets::text_field`]'s box, taller and top-aligned, with its own
-/// scrolling — a lettering panel is mostly made of these.
+/// A fixed-height script field with its own scrolling.
 fn multiline_field(ui: &mut egui::Ui, id: egui::Id, text: &mut String, hint: &str, height: f32, char_limit: Option<usize>) -> egui::Response {
     let t = Tokens::get(ui.ctx());
     // The room left on this line, like [`body`]'s: a script box inside a `row` would otherwise be as
     // wide as the whole row.
     let width = ui.available_rect_before_wrap().width().max(16.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height.max(48.0)), Sense::hover());
-    crate::widgets::surface(ui, rect, t.field, false);
-    if !t.bevel {
-        ui.painter().rect_stroke(rect, t.radius_sm, Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
-    }
+    ui.painter().rect(rect, t.radius_sm, t.field, Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
     let inner = rect.shrink2(vec2(6.0, 2.0));
     let mut edit = egui::TextEdit::multiline(text)
         .id(id)
@@ -583,7 +543,6 @@ fn multiline_field(ui: &mut egui::Ui, id: egui::Id, text: &mut String, hint: &st
         edit = edit.char_limit(limit);
     }
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
-    child.style_mut().visuals.selection.bg_fill = t.field_selection();
     // The box is a fixed height and the script scrolls inside it. A `TextEdit` is as tall as its
     // text, so left alone a chapter-length script was painted past the box and through the widgets
     // below it; the scroll area clips it to the box and gives it a scrollbar.

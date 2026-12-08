@@ -12,7 +12,7 @@ message, `doc.info` for a question the host answers later, `doc.command` for ask
 engine command (`type.create`, gated by the `addLayers` capability this manifest declares),
 `timer.set`/`timer.clear` for time, `storage.set` for state that outlives the instance, and the events
 `init`, `ui.click`, `ui.change`, `doc.changed`, `result` and `tick`. The host's tests install this module and drive it end to end
-(`crates/plugins/tests/abi_v2.rs`, `crates/ui-egui/src/plugin_panel_ui_tests.rs`).
+(`crates/plugins/tests/it/abi_v2.rs`, `crates/ui-egui/src/plugin_panel_ui_tests.rs`).
 
 ## Build
 
