@@ -33,6 +33,11 @@ pub(crate) struct PropertiesAdjust {
     pub tone: Option<ColorBalanceTone>,
     /// The Color Picker a colour well opened, while it is open.
     pub pick: Option<ColorPick>,
+    /// The editor's last proposed value and the preview params it was sent as. While the preview is still those
+    /// params, the editor is given back its own value: read back from the params, a value finer than the layer stores
+    /// (a Levels gamma of 0.89 comes back as 0.8899999856948853) differs from what the editor set, and the editor
+    /// takes that for a change from elsewhere and ends the drag (#21931).
+    proposed: Option<(Value, AdjustValue)>,
 }
 
 /// A colour well's open Color Picker.
@@ -49,7 +54,7 @@ pub(crate) struct ColorPick {
 
 impl PropertiesAdjust {
     fn new(layer: LayerId) -> Self {
-        Self { layer, session: AdjustSession::new(), channel: 0, clipping: None, tone: None, pick: None }
+        Self { layer, session: AdjustSession::new(), channel: 0, clipping: None, tone: None, pick: None, proposed: None }
     }
 }
 
@@ -198,7 +203,10 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     }
     follow_color_pick(app, ui, id, &mut record, &committed, &vcx);
     let mut value = match &app.live_adjust {
-        Some((layer, params)) if *layer == id => values::from_params(kind, params, &vcx).unwrap_or_else(|_| committed.clone()),
+        Some((layer, params)) if *layer == id => match &record.proposed {
+            Some((sent, proposed)) if sent == params => proposed.clone(),
+            _ => values::from_params(kind, params, &vcx).unwrap_or_else(|_| committed.clone()),
+        },
         _ => committed.clone(),
     };
 
@@ -233,7 +241,11 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
 
     for event in out.edit {
         match &event {
-            EditEvent::Update { value: proposed, .. } => app.live_adjust = Some((id, values::to_params(proposed, &vcx, true))),
+            EditEvent::Update { value: proposed, .. } => {
+                let params = values::to_params(proposed, &vcx, true);
+                record.proposed = Some((params.clone(), proposed.clone()));
+                app.live_adjust = Some((id, params));
+            }
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
                 // Choosing a named Black & White preset, or an editor's Auto button (the Levels
                 // panel sends it as a `Set` labelled "Auto"), is a separate History action, just
