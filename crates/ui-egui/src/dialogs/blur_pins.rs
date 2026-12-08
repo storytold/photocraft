@@ -139,12 +139,10 @@ pub(crate) fn initial(app: &mut PhotocraftApp, command: &str) -> Option<(BlurKin
 /// field set); a caller that holds the restored fields passes them here.
 pub(crate) fn start_of(fields: &DialogFields, kind: BlurKind) -> BlurPin {
     let num = |key: &str, d: f64| fields.number(key).filter(|v| v.is_finite()).unwrap_or(d);
-    let mut pin = BlurPin::new(0.5, 0.5, num(amount_key(kind), DEFAULT_AMOUNT).clamp(0.0, kind.max()));
+    let mut pin = BlurPin::new(num("centerX", 0.5), num("centerY", 0.5), num(amount_key(kind), DEFAULT_AMOUNT).clamp(0.0, kind.max()));
     match kind {
         BlurKind::Iris | BlurKind::Spin => pin.iris = Some(shape_from(kind, &num)),
         BlurKind::TiltShift => {
-            pin.x = num("centerX", 0.5);
-            pin.y = num("centerY", 0.5);
             pin.tilt = Some(TiltBand::new(num("angle", 0.0), num("focus", 0.1), num("transition", 0.15)));
         }
         // Field Blur has no shape; the enum is non-exhaustive.
@@ -166,17 +164,11 @@ fn seeded(fields: &DialogFields, kind: BlurKind) -> bool {
     fields.contains(if kind == BlurKind::TiltShift { "centerX" } else { "pins" })
 }
 
-/// The pin objects under `pins`, in either form an untagged read gives: `Json(Array)` or `List([Json, ..])`.
+/// The pins under `pins`, whether kept as JSON or read back as untagged field values.
 fn json_pins(fields: &DialogFields) -> Vec<Value> {
     match fields.get("pins") {
         Some(FieldValue::Json(Value::Array(list))) => list.clone(),
-        Some(FieldValue::List(items)) => items
-            .iter()
-            .filter_map(|item| match item {
-                FieldValue::Json(v) => Some(v.clone()),
-                _ => None,
-            })
-            .collect(),
+        Some(FieldValue::List(items)) => items.iter().filter_map(|item| serde_json::to_value(item).ok()).collect(),
         _ => Vec::new(),
     }
 }
@@ -189,6 +181,11 @@ fn pin_of(kind: BlurKind, v: &Value) -> BlurPin {
         pin.iris = Some(shape_from(kind, &num));
     }
     pin
+}
+
+fn normalize_pin<T: serde::de::DeserializeOwned + serde::Serialize>(v: Value) -> Option<Value> {
+    let parsed = serde_json::from_value::<T>(v.clone()).ok()?;
+    if v.is_array() { serde_json::to_value(parsed).ok() } else { Some(v) }
 }
 
 /// One pin as the command takes it.
@@ -209,10 +206,31 @@ fn pin_json(kind: BlurKind, p: &BlurPin) -> Value {
 /// The pins in `fields`, cleaned, over `bounds`. A missing or hostile value takes its default.
 pub(crate) fn pins_of(fields: &DialogFields, kind: BlurKind, bounds: [f64; 4]) -> BlurPins {
     let mut pins = BlurPins::new(kind, bounds, BlurPin::new(0.5, 0.5, DEFAULT_AMOUNT));
-    pins.pins =
-        if kind == BlurKind::TiltShift { vec![start_of(fields, kind)] } else { json_pins(fields).iter().take(MAX_PINS).map(|v| pin_of(kind, v)).collect() };
+    pins.pins = if kind == BlurKind::TiltShift {
+        vec![start_of(fields, kind)]
+    } else {
+        let saved: Vec<_> = json_pins(fields)
+            .into_iter()
+            .filter_map(|v| match kind {
+                BlurKind::Field => normalize_pin::<photocraft_algo::FieldPin>(v),
+                BlurKind::Iris => normalize_pin::<photocraft_algo::IrisPin>(v),
+                BlurKind::Spin => normalize_pin::<photocraft_algo::SpinPin>(v),
+                _ => None,
+            })
+            .take(MAX_PINS)
+            .map(|v| pin_of(kind, &v))
+            .collect();
+        if saved.is_empty() { vec![start_of(fields, kind)] } else { saved }
+    };
     pins.selected = fields.int("selected").and_then(|i| usize::try_from(i).ok());
+    let positions: Vec<_> = pins.pins.iter().map(|p| (p.x, p.y)).collect();
     pins.clean();
+    // A transformed pin may be outside the axis-aligned object bounds; the renderer keeps it there.
+    for (pin, (x, y)) in pins.pins.iter_mut().zip(positions) {
+        if x.is_finite() && y.is_finite() {
+            (pin.x, pin.y) = (x, y);
+        }
+    }
     pins
 }
 
