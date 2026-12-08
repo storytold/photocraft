@@ -339,6 +339,29 @@ fn shapes_move_and_transform_as_vectors() {
     assert!(!active_bounds(&s).is_empty());
 }
 
+/// #21860: a shape moves whole, so transforming or warping it leaves the selection where it is,
+/// as the reference application's Transform Path does; the selection still follows pixels.
+#[test]
+fn transforming_a_shape_leaves_the_selection() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
+    s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 20], "fill": "#ff0000"})).unwrap();
+    s.execute("select.rect", json!({"x": 100, "y": 100, "width": 50, "height": 50})).unwrap();
+    let selection = |s: &Session| s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    let before = (active_bounds(&s), selection(&s));
+    s.execute("edit.transform", json!({"matrix": [2, 0, 0, 2, 0, 0]})).unwrap();
+    assert_ne!(active_bounds(&s), before.0, "the shape scales");
+    assert_eq!(selection(&s), before.1, "the selection stays");
+    s.execute("edit.transform.warp", json!({"style": "arc", "bend": 50})).unwrap();
+    assert_eq!(selection(&s), before.1, "a warp leaves it too");
+
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    let before = selection(&s);
+    s.execute("edit.transform", json!({"matrix": [2, 0, 0, 2, 0, 0]})).unwrap();
+    assert!(selection(&s).width() > before.width(), "a pixel layer's selection scales with its pixels");
+}
+
 /// A gradient fill layer whose mask (a selection when it was made) frames the gradient over
 /// 10..40, with the cached render a PSD import gives it: exactly the pixels the fill renders.
 fn cached_gradient_fill() -> Session {
