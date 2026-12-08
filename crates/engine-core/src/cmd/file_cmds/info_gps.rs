@@ -148,12 +148,16 @@ impl Source<'_> {
         (chars.next().is_none() && letter.is_ascii_alphabetic()).then_some(letter)
     }
 
-    /// Free text, without the eight-byte character-set prefix of the undefined-type strings.
+    /// Free text; an EXIF row loses the eight-byte character-set prefix of the undefined-type strings, the
+    /// XMP text is kept as it is.
     fn text(&self, tag: u16, name: &str) -> Option<String> {
-        let text = self.row(tag).map(str::to_owned).or_else(|| self.prop(name))?;
-        let text: String = text.chars().filter(|c| *c != '\0').collect();
-        let text = ["ASCII", "UNICODE", "JIS"].into_iter().find_map(|charset| text.strip_prefix(charset)).unwrap_or(&text);
-        Some(text.trim().to_owned())
+        if let Some(row) = self.row(tag) {
+            let text: String = row.chars().filter(|c| *c != '\0').collect();
+            let text = ["ASCII", "UNICODE", "JIS"].into_iter().find_map(|charset| text.strip_prefix(charset)).unwrap_or(&text);
+            return Some(text.trim().to_owned());
+        }
+        let text = self.prop(name)?;
+        Some(text.chars().filter(|c| *c != '\0').collect::<String>().trim().to_owned())
     }
 
     /// A latitude or longitude as signed degrees: EXIF degrees, minutes and seconds with its
@@ -248,16 +252,19 @@ impl Source<'_> {
     fn time_stamp(&self) -> Option<String> {
         let date = self.row(tag::DATE_STAMP).and_then(date_of);
         let time = self.row(tag::TIME_STAMP).and_then(numbers).and_then(|list| match list.as_slice() {
-            &[h, m, s] if (0.0..24.0).contains(&h) && (0.0..60.0).contains(&m) && (0.0..61.0).contains(&s) => {
-                Some(format!("{:02}:{:02}:{}{}", h as u32, m as u32, if s < 10.0 { "0" } else { "" }, short(s, 3)))
-            }
+            &[h, m, s] => clock(h, m, s),
             _ => None,
         });
-        if date.is_none() && time.is_none() {
-            // The XMP form is one ISO date and time, as `2024-05-01T10:30:00Z`.
-            return self.prop("GPSTimeStamp").and_then(|stamp| iso_stamp(&stamp));
+        if date.is_some() && time.is_some() {
+            return Some(format!("{} {}", date?, time?));
         }
-        match (date, time) {
+        // The XMP form is one ISO date and time, as `2024-05-01T10:30:00Z`; it fills what the EXIF lacks.
+        let xmp = self.prop("GPSTimeStamp").and_then(|stamp| iso_stamp(&stamp));
+        let (xmp_date, xmp_time) = match xmp.as_deref().and_then(|stamp| stamp.split_once(' ')) {
+            Some((d, t)) => (Some(d.to_owned()), Some(t.to_owned())),
+            None => (None, None),
+        };
+        match (date.or(xmp_date), time.or(xmp_time)) {
             (Some(date), Some(time)) => Some(format!("{date} {time}")),
             (date, time) => date.or(time),
         }
@@ -282,6 +289,19 @@ impl Source<'_> {
         let valid = text.len() <= 16 && text.split('.').all(|part| !part.is_empty() && part.len() <= 2 && part.bytes().all(|b| b.is_ascii_digit()));
         valid.then_some(text)
     }
+}
+
+/// `10:30:05.5` from the GPS time stamp's hour, minute and second; none unless the hour and minute are
+/// whole numbers in range and the second, rounded to the thousandth as shown, is still below 60 (below 61
+/// when it is written as a leap second), so a malformed stamp is left empty and never shown as another time.
+fn clock(hour: f64, minute: f64, second: f64) -> Option<String> {
+    let whole = |n: f64, below: f64| n.fract() == 0.0 && (0.0..below).contains(&n);
+    let rounded = (second * 1000.0).round() / 1000.0;
+    let limit = if second >= 60.0 { 61.0 } else { 60.0 };
+    if !(whole(hour, 24.0) && whole(minute, 60.0) && (0.0..limit).contains(&second) && rounded < limit) {
+        return None;
+    }
+    Some(format!("{:02}:{:02}:{}{}", hour as u32, minute as u32, if rounded < 10.0 { "0" } else { "" }, short(rounded, 3)))
 }
 
 /// Degrees from `[degrees]`, `[degrees, minutes]` or `[degrees, minutes, seconds]`; none for a negative

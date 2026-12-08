@@ -179,6 +179,17 @@ fn hostile_values_are_bounded_or_left_empty() {
     assert!(past_the_pole.get("position").is_none());
     let no_hemisphere = wrapped(&[(0x0002, V::Rational(&[(45, 1)])), (0x0003, V::Ascii("E")), (0x0004, V::Rational(&[(10, 1)]))]);
     assert!(no_hemisphere.get("position").is_none());
+    // A time stamp with a fractional hour or minute, an hour of 24, or seconds that round up to 60 is left empty.
+    for (hour, minute, second) in [
+        ((109, 10), (30, 1), (5, 1)),
+        ((10, 1), (305, 10), (5, 1)),
+        ((10, 1), (30, 1), (599_996, 10_000)),
+        ((24, 1), (0, 1), (0, 1)),
+        ((10, 1), (30, 1), (61, 1)),
+    ] {
+        let stamp = wrapped(&[(0x0007, V::Rational(&[hour, minute, second]))]);
+        assert!(stamp.get("timeStamp").is_none(), "{hour:?} {minute:?} {second:?}: {stamp}");
+    }
     // Text is cut to a line and loses its control characters.
     let long = "x".repeat(100_000);
     let huge = wrapped(&[(0x0012, V::Ascii(&long))]);
@@ -192,6 +203,28 @@ fn hostile_values_are_bounded_or_left_empty() {
     // Hostile XMP numbers are ignored too.
     let bad_xmp = r#"<r:Description xmlns:exif="x" exif:GPSLatitude="NaN,5N" exif:GPSLongitude="1,1E" exif:GPSAltitude="5/0" exif:GPSImgDirection="inf" exif:GPSTimeStamp="2024-13-45T99:99:99Z"/>"#;
     assert_eq!(gps_data(None, Some(bad_xmp)), json!({}));
+}
+
+#[test]
+fn a_time_stamp_second_that_rounds_up_is_padded_by_its_rounded_value() {
+    let stamp = |second: (u32, u32)| wrapped(&[(0x0007, V::Rational(&[(10, 1), (30, 1), second]))]);
+    assert_eq!(stamp((99_999, 10_000))["timeStamp"], json!("10:30:10"));
+    assert_eq!(stamp((5, 1))["timeStamp"], json!("10:30:05"));
+    assert_eq!(stamp((125, 10))["timeStamp"], json!("10:30:12.5"));
+}
+
+#[test]
+fn the_xmp_fills_a_missing_time_stamp_part_and_keeps_its_own_text() {
+    let xmp = |attrs: &str| format!(r#"<r:Description xmlns:exif="x" {attrs}/>"#);
+    let stamp = r#"exif:GPSTimeStamp="2024-05-01T10:30:05Z""#;
+    // The EXIF date alone takes the time from the XMP; the EXIF time alone takes the date.
+    let date_only = gps_data(Some(&exif_with_gps(&[(0x001d, V::Ascii("2023:01:02"))])), Some(&xmp(stamp)));
+    assert_eq!(date_only["timeStamp"], json!("2023-01-02 10:30:05"));
+    let time_only = gps_data(Some(&exif_with_gps(&[(0x0007, V::Rational(&[(1, 1), (2, 1), (3, 1)]))])), Some(&xmp(stamp)));
+    assert_eq!(time_only["timeStamp"], json!("2024-05-01 01:02:03"));
+    // XMP text is not an EXIF character-set header.
+    let area = gps_data(None, Some(&xmp(r#"exif:GPSAreaInformation="JIS building""#)));
+    assert_eq!(area["areaInformation"], json!("JIS building"));
 }
 
 #[test]
