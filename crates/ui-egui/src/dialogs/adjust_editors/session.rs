@@ -204,7 +204,9 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     follow_color_pick(app, ui, id, &mut record, &committed, &vcx);
     let mut value = match &app.live_adjust {
         Some((layer, params)) if *layer == id => match &record.proposed {
-            Some((sent, proposed)) if sent == params => proposed.clone(),
+            // Only the kind it was proposed for: a layer whose adjustment is replaced during the drag (an automation
+            // `layer.replaceAdjustment`) keeps its id and the preview, and the new kind's editor can't show the old value.
+            Some((sent, proposed)) if sent == params && values::kind_name(proposed) == kind => proposed.clone(),
             _ => values::from_params(kind, params, &vcx).unwrap_or_else(|_| committed.clone()),
         },
         _ => committed.clone(),

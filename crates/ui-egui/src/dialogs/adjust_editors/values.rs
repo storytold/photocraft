@@ -424,7 +424,7 @@ fn read_gradient_map(v: &Value) -> GradientMap {
 // Value -> params
 
 /// The engine's name of the kind `value` edits.
-fn kind_name(value: &AdjustValue) -> &'static str {
+pub(crate) fn kind_name(value: &AdjustValue) -> &'static str {
     match value {
         AdjustValue::BrightnessContrast { .. } => "brightnessContrast",
         AdjustValue::Levels { .. } => "levels",
