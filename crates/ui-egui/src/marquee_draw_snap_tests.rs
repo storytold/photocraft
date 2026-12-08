@@ -91,3 +91,17 @@ fn the_grid_still_pulls_the_corners() {
     let got = marquee(&mut app, [770.0, 600.0], [line - 2.0, 700.0]).unwrap();
     assert_eq!(got[2], line as i32, "the right edge on the grid line at {line}");
 }
+
+/// #22065: at 635 ppi a 1 cm grid in 5 subdivisions puts a line every 50 px, and a drawn corner lands on it, not on
+/// the pixel before.
+#[test]
+fn a_centimetre_grid_pulls_the_corners_onto_whole_pixels() {
+    let mut app = test_document();
+    app.run("image.imageSize", json!({"resolution": 635, "resample": "none"})).unwrap();
+    app.run("prefs.set", json!({"values": {"guidesGridAndSlices.gridUnit": "cm", "guidesGridAndSlices.gridlineEvery": 1.0, "guidesGridAndSlices.subdivisions": 5}}))
+        .unwrap();
+    app.ui.view.snap_to.grid = true;
+    app.ui.extras.grid = true;
+    let got = marquee(&mut app, [849.0, 649.0], [901.0, 701.0]).unwrap();
+    assert_eq!(got, [850, 650, 900, 700]);
+}

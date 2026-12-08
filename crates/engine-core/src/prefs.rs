@@ -151,10 +151,11 @@ impl Unit {
         match self {
             Unit::Pixels => v,
             Unit::Inches => v * dpi,
-            Unit::Centimeters => v / 2.54 * dpi,
-            Unit::Millimeters => v / 25.4 * dpi,
-            Unit::Points => v / ppi.max(1e-6) * dpi,
-            Unit::Picas => v * 12.0 / ppi.max(1e-6) * dpi,
+            // Multiply first: `v / 2.54 * dpi` makes 1 cm at 635 ppi 249.99999999999997 px, a pixel short once floored (#22065).
+            Unit::Centimeters => v * dpi / 2.54,
+            Unit::Millimeters => v * dpi / 25.4,
+            Unit::Points => v * dpi / ppi.max(1e-6),
+            Unit::Picas => v * 12.0 * dpi / ppi.max(1e-6),
             Unit::Percent => v * extent / 100.0,
         }
     }
