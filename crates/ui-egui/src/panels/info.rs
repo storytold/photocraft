@@ -338,10 +338,13 @@ pub(crate) fn sampler_rows(app: &mut PhotocraftApp) -> Vec<(SamplerReadout, [Lab
         .collect()
 }
 
-/// Whether the foreground or background Color Picker is open (#19717).
+/// Whether the foreground or background Color Picker is open and samples the image (#19717). The system colour dialog
+/// that stands in for it (an external picker, #19868) never samples, so it does not count; the app's own picker shown
+/// when the system dialog cannot open does.
 pub(crate) fn tool_color_picker_open(app: &PhotocraftApp) -> bool {
     use crate::color_picker_ui::PickTarget;
-    crate::color_picker_ui::find(app, |target| matches!(target, PickTarget::Foreground | PickTarget::Background)).is_some()
+    crate::color_picker_ui::find(app, |target| matches!(target, PickTarget::Foreground | PickTarget::Background))
+        .is_some_and(|(id, _)| app.framework.dialogs.get_by_id::<craft::color_ui::ui::ColorPickerDialog>(id).is_some_and(|picker| !picker.is_external()))
 }
 
 /// The Info panel's hint line: while the foreground or background Color Picker is open, a click on the image picks
