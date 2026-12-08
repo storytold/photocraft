@@ -116,6 +116,10 @@ mod contact_sheet_subfolders_tests;
 mod droplet_play_options_tests;
 
 #[cfg(test)]
+#[path = "droplet_save_in_tests.rs"]
+mod droplet_save_in_tests;
+
+#[cfg(test)]
 mod web_playback_tests {
     use std::sync::Arc;
 

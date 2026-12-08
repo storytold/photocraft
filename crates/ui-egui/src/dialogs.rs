@@ -422,7 +422,7 @@ pub(crate) mod params {
                 dialog.answer_color(&row, colour);
             }
             if let Some(request) = path {
-                start_pick(app, ctx, id, request);
+                start_pick(app, ctx, id, file_forms::with_pick_defaults(key.as_deref(), request));
             }
             if let Some(request) = dropper {
                 canvas_input::arm_dropper(app, id, request.key);
