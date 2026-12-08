@@ -90,3 +90,30 @@ fn a_zoom_slider_drag_follows_the_pointer_with_animated_zoom() {
     assert!(zooms.windows(2).all(|w| w[1] > w[0]), "each step to the right zooms further in: {zooms:?}");
     assert!(h.state().ui.views[0].zoom >= zooms[zooms.len() - 1], "the drag's zoom stays after the release: {zooms:?}");
 }
+
+/// #22064: with Animated Zoom on, a percentage typed into the Navigator's zoom field zooms the canvas to it.
+#[test]
+fn a_typed_zoom_takes_with_animated_zoom() {
+    use egui::accesskit::Role;
+    let mut h = whole_app(true);
+    // The Navigator's field: the upper of the two zoom fields (the status bar's is at the bottom).
+    let field = h
+        .get_all_by_label("Zoom")
+        .filter(|n| n.accesskit_node().role() == Role::SpinButton)
+        .map(|n| n.rect())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the Navigator's zoom field");
+    h.hover_at(field.center());
+    h.run_steps(1);
+    h.drag_at(field.center());
+    h.run_steps(1);
+    h.drop_at(field.center());
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("300".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(60);
+    assert!((h.state().ui.views[0].zoom - 3.0).abs() < 1e-3, "the canvas zooms to the typed 300 %: {}", h.state().ui.views[0].zoom);
+}
