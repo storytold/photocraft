@@ -96,6 +96,8 @@ impl PhotocraftApp {
         type_tool::end_if_left(self);
         transform_tool::end_if_left(self);
         prefs_ui::tick(self, ctx, std::time::Instant::now());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.tick_doc_watch(ctx);
         updates_ui::tick(self);
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::tick(self, ctx);

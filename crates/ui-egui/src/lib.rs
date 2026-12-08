@@ -30,6 +30,8 @@ mod channel_titles;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;
 pub mod dialogs;
+#[cfg(not(target_arch = "wasm32"))]
+mod doc_watch;
 pub mod dock;
 pub(crate) mod edit_session;
 pub mod file_dialog;
@@ -742,6 +744,9 @@ pub struct PhotocraftApp {
     /// Each document's own file as it was when the document was opened from it or saved to it
     /// (see [`FileStamp`]).
     pub(crate) disk_stamps: HashMap<photocraft_doc::DocId, (String, FileStamp)>,
+    /// Open documents whose own file another app changes ([`doc_watch`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) doc_watch: doc_watch::DocWatch,
     /// Files read but not opened yet: the first waits on its profile prompt, the rest behind it
     /// (see `open_prompt`).
     pub(crate) held_opens: std::collections::VecDeque<open_prompt::Held>,

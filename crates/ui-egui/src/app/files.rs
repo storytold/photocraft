@@ -690,6 +690,8 @@ impl PhotocraftApp {
                         st.saved_revision = revision;
                     }
                     app.remember_stamp(doc, path);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    app.automation_document_saved(doc);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
                 }
@@ -724,6 +726,8 @@ impl PhotocraftApp {
         } else if self.disk_stamps.get(&doc).is_some_and(|(own, _)| own == path) {
             // A copy written over the document's own file is this app's change too.
             self.remember_stamp(doc, path);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.automation_document_saved(doc);
         }
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);
         self.ui.status_error = false;
@@ -753,6 +757,8 @@ impl PhotocraftApp {
             Some(now) => self.disk_stamps.insert(doc, (path.to_string(), now)),
             None => self.disk_stamps.remove(&doc),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        self.doc_watch.known_now(doc, path);
     }
 
     /// Another app changed `doc`'s own file at `path` since the document was opened from it or
