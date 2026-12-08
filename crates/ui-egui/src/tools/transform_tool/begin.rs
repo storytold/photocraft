@@ -6,7 +6,7 @@ use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures, Styl
 use super::commit::{DEGENERATE_BOX, cancel, commit};
 #[cfg(test)]
 use super::draw::texture_quad;
-use super::preview::{Above, AbovePlan, preview_image};
+use super::preview::{Above, AbovePlan, SplitRuns, preview_image};
 use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
     PhotocraftApp, Several, Warp, WarpStyle, default_interpolation, json, settings, swap_mode_texels,
@@ -371,7 +371,9 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         return Err(LOCKED.into());
     }
     let b = tc::transform_frame_of(&doc, &ids);
-    let top = *ids.last().ok_or("no layer")?;
+    if ids.is_empty() {
+        return Err("no layer".into());
+    }
     if b.is_empty() {
         return Err("Could not transform: the layers are empty".into());
     }
@@ -402,16 +404,48 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         }
     }
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
+    // Unselected layers between moving ones keep their place: the moving layers under them are
+    // their own textures, and the layers between are drawn over each (#17842).
+    // Not while selected pixels are lifted: the rest of each layer stays in `under`, at the layers'
+    // own places, and a layer between would be drawn over a remainder it is under.
+    let split = lifted
+        .is_empty()
+        .then(|| super::preview::split_runs(&doc, &ids))
+        .flatten()
+        .filter(|s| s.runs.iter().all(|r| !tc::transform_frame_of(&doc, r).is_empty()));
+    let mut runs = split.map_or_else(
+        || vec![(ids.clone(), None)],
+        |SplitRuns { runs, between }| {
+            let mut between = between.into_iter().map(Some).collect::<Vec<_>>();
+            between.push(None);
+            runs.into_iter().zip(between).collect()
+        },
+    );
+    let (top_ids, _) = runs.pop().ok_or("no layer")?;
+    let top = *top_ids.last().ok_or("no layer")?;
     let above = Above::new(&doc, top, max_side);
     above.hide_in(&mut under.layers);
     // Opacity, fill, masks and styles are in the composite already.
-    let mut several =
-        Several { name: format!("transform-{session}"), max_side, moving: Several::shown(&doc, &ids, &lifted), lifted, ids: ids.clone(), frame: b, rect: b };
-    let textures = several.render(&mut app.texture_serials);
+    let make = |run: Vec<LayerId>, name: String, serials: &mut craft::ui::primitives::Serials| {
+        let own = tc::transform_frame_of(&doc, &run);
+        let lifted: Vec<_> = lifted.iter().filter(|(id, _)| run.contains(id)).cloned().collect();
+        let mut several = Several { name, max_side, moving: Several::shown(&doc, &run, &lifted), lifted, ids: run, frame: b, own, rect: own };
+        let textures = several.render(serials);
+        (several, textures)
+    };
+    let mut lower = Vec::new();
+    for (n, (run, between)) in runs.into_iter().enumerate() {
+        let (several, textures) = make(run, format!("transform-{session}-{n}"), &mut app.texture_serials);
+        let between = Above::of_layers(&doc, between.unwrap_or_default(), max_side);
+        between.hide_in(&mut under.layers);
+        lower.push(super::preview::Lower { several, textures, between });
+    }
+    let (several, textures) = make(top_ids, format!("transform-{session}"), &mut app.texture_serials);
     app.transform_preview = Some(OpenPreview {
         above: Some(above),
         follow: Some(Follow { revision, hidden, selected: selected_now(app) }),
         several: Some(several),
+        lower,
         ..OpenPreview::new(session, Arc::new(under), textures, app.ui.tool)
     });
     let typed = ids.iter().any(|id| doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Text(_))));
