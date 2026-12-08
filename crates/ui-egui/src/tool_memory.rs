@@ -742,6 +742,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wand_and_bucket_crisp_defaults_are_independent_and_persist() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        assert!(app.ui.tool_options.anti_alias, "lasso and ellipse smoothing keep their default");
+        assert!(!app.ui.tool_options.wand_anti_alias && !app.ui.tool_options.bucket_anti_alias);
+
+        app.ui.tool_options.wand_anti_alias = true;
+        let ctx = app.ctx().clone();
+        persist(&mut app, &ctx);
+        let saved = app.session.prefs().tool_options.clone();
+
+        let mut restored = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        restored.session.prefs.edit(|p| p.tool_options = saved);
+        restore(&mut restored);
+        assert!(restored.ui.tool_options.wand_anti_alias);
+        assert!(!restored.ui.tool_options.bucket_anti_alias);
+        assert!(restored.ui.tool_options.anti_alias);
+    }
+
+    #[test]
     fn selected_tool_and_non_default_options_roundtrip() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.ui.tool = Tool::Lasso;

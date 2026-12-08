@@ -525,7 +525,9 @@ fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(next) = number(ui, "tolerance", label("Tolerance"), f64::from(app.ui.tool_options.tolerance), 0.0..=255.0, None, None) {
         app.ui.tool_options.tolerance = next as f32;
     }
-    anti_alias(app, ui, true);
+    if let Some(next) = check(ui, label("Anti-alias"), app.ui.tool_options.wand_anti_alias, true) {
+        app.ui.tool_options.wand_anti_alias = next;
+    }
     if let Some(next) = check(ui, label("Contiguous"), app.ui.tool_options.contiguous, true) {
         app.ui.tool_options.contiguous = next;
     }
