@@ -672,11 +672,7 @@ fn enter_with_a_background_apply_waits_for_the_job() {
     crate::canvas::testing::key(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
     // A frame polls the jobs before the dialogs run, so the job started by Enter has not been reported yet.
     assert!(is_open(&app) && la(&app).applying.is_some(), "the workspace waits for the background job");
-    // No deadline of its own: the test runner's timeout catches a job that never ends.
-    while app.session.has_jobs() {
-        crate::canvas::testing::frame(&mut app);
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    finish_jobs(&mut app);
     crate::canvas::testing::frame(&mut app);
     assert!(!is_open(&app) && app.liquify.is_none(), "the applied job closes the workspace");
     assert_ne!(layer_pixels(&app), before, "Enter warps the layer");
@@ -694,14 +690,22 @@ fn enter_with_a_background_apply_waits_for_the_job() {
         assert_eq!(strokes(&app), 1, "{outcome:?} keeps the stroke");
         assert_eq!(la(&app).applying, None, "{outcome:?} ends the wait");
         // The real job's end no longer answers the workspace.
-        while app.session.has_jobs() {
-            crate::canvas::testing::frame(&mut app);
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        finish_jobs(&mut app);
         assert!(is_open(&app), "{outcome:?}: the workspace stays open");
         crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
         crate::canvas::testing::frame(&mut app);
         assert!(!is_open(&app), "Esc closes it");
+    }
+}
+
+/// Runs frames until the background jobs have ended, polling them before each frame as the app's frame does (the
+/// test frame does not). No deadline of its own: the test runner's timeout catches a job that never ends.
+fn finish_jobs(app: &mut PhotocraftApp) {
+    let ctx = crate::canvas::testing::ctx(app);
+    while app.session.has_jobs() {
+        crate::jobs_ui::tick(app, &ctx);
+        crate::canvas::testing::frame(app);
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
