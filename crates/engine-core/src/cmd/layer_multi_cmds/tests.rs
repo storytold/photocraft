@@ -2455,6 +2455,23 @@ fn translate_wrap_does_not_fold_a_selection_of_shapes() {
     assert_eq!(xy(b), [10.0, 1.0]);
 }
 
+/// #21860: a lone shape dragged with a selection carries it on the raw delta even when a raster
+/// layer linked to it wraps, as the canvas showed the selection during the drag.
+#[test]
+fn translate_wrap_keeps_a_lone_shapes_selection_on_the_raw_delta_past_a_linked_raster() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 4, "background": "transparent"})).unwrap();
+    let raster = rect_layer(&mut s, Rect::new(5, 1, 6, 2));
+    let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [1, 1, 2, 2]})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.select", json!({"layer": raster.0, "mode": "add"})).unwrap();
+    s.execute("layer.linkLayers", json!({})).unwrap();
+    s.execute("layer.select", json!({"layer": shape.0})).unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 2, "height": 1})).unwrap();
+    s.execute("layer.translate", json!({"dx": 8, "dy": 0, "wrap": true, "selection": true})).unwrap();
+    let sel = doc(&s).selection.as_ref().map(|m| m.content_bounds());
+    assert_eq!(sel, Some(Rect::new(9, 1, 11, 2)), "the selection followed the shape a canvas over");
+}
+
 /// A group that also holds a shape keeps its linked mask on the raw delta, so the mask still
 /// covers the shape after a wrap move.
 #[test]

@@ -205,11 +205,13 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         if ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.artboard().is_some())) {
             shift = crate::artboard_cmds::fit_canvas(doc);
         }
-        // The Move tool carries the selection along when it moves several layers whole, as
-        // Photoshop does (#7538): one step, so Undo takes both back. Wrap it only when a
-        // wrapping target moves; a selection of shapes would jump a canvas if it folded.
+        // The Move tool carries the selection along when it moves several layers whole, or a
+        // lone shape, type or smart object, as Photoshop does (#7538, #21860): one step, so Undo
+        // takes both back. Wrap it only when a wrapping layer is dragged; a selection of shapes
+        // would jump a canvas if it folded. A raster that only comes along through a link
+        // doesn't decide: the selection follows what was dragged, as the canvas showed it.
         if carry {
-            let sel_wrap = tile.filter(|_| ids.iter().any(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0))));
+            let sel_wrap = tile.filter(|_| roots.iter().any(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0))));
             doc.selection = doc.selection.as_ref().map(|sel| move_surface(sel, dx, dy, sel_wrap));
         }
         Ok(nested)
