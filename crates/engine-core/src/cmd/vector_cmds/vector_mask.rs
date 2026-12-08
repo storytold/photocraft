@@ -1,7 +1,7 @@
 use photocraft_doc::Document;
 
 use super::params::{layer_id, parse_path, path_json};
-use super::paths::{is_work, resolve_path};
+use super::paths::{is_work, resolve_path_for};
 use super::shape::{refresh_shape, with_shape};
 use super::{EngineError, LayerContent, LayerId, Path, Result, Session, Value, VectorMask, bad, json, vector};
 
@@ -39,7 +39,7 @@ pub(super) fn vector_mask_add(s: &mut Session, p: &Value, from_path: bool) -> Re
             if is_work(name) {
                 s.active().and_then(|d| d.doc.work_path.clone()).ok_or_else(|| EngineError::Other("no work path".into()))?
             } else {
-                resolve_path(s, name)?
+                resolve_path_for(s, p)?
             }
         }
         None => Path::default(),

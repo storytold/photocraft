@@ -70,10 +70,11 @@ fn edit_path(s: &mut Session, cmd: &str, p: &Value, label: &str, f: impl FnOnce(
         None => "work",
     }
     .to_owned();
-    if name == "layer" && p.get("layer").is_some_and(|v| !v.is_u64()) {
+    let on_layer = crate::vector_cmds::names_layer(p);
+    if on_layer && p.get("layer").is_some_and(|v| !v.is_u64()) {
         return Err(bad(cmd, "`layer` must be a layer id"));
     }
-    let layer = if name == "layer" { Some(layer_id(s, p)?) } else { None };
+    let layer = if on_layer { Some(layer_id(s, p)?) } else { None };
     // Type on a path: its own path, the text laid along it again (#9114). A vector mask on the
     // layer stays what `"layer"` edits, as with `path.info`, unless `"typePath": true`.
     let type_path = p.get("typePath").and_then(Value::as_bool).unwrap_or(false);
@@ -210,7 +211,7 @@ fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
     let k = knot(CMD, p)?;
     // A saved path may lose its last anchor and stay listed, empty; the Work Path, a shape's path,
     // a vector mask and a Type Path keep refusing it.
-    let saved = p.get("name").and_then(Value::as_str).is_some_and(|n| n != "layer" && !crate::vector_cmds::is_work(Some(n)));
+    let saved = p.get("name").and_then(Value::as_str).is_some_and(|n| !crate::vector_cmds::names_layer(p) && !crate::vector_cmds::is_work(Some(n)));
     let segments = p.get("segments").and_then(Value::as_bool).unwrap_or(false);
     let mut removed = false;
     let mut r = edit_path(s, CMD, p, "Delete Anchor Point", |path| {
@@ -247,7 +248,8 @@ fn delete_components(s: &mut Session, p: &Value) -> Result<Value> {
     if crate::vector_cmds::is_work(Some(name)) || p.get("typePath").and_then(Value::as_bool) == Some(true) {
         return Err(bad(CMD, "only saved paths, shape paths and vector masks are supported"));
     }
-    if name == "layer" {
+    let on_layer = crate::vector_cmds::names_layer(p);
+    if on_layer {
         let id = layer_id(s, p)?;
         let st = s.active().ok_or_else(|| bad(CMD, "no active document"))?;
         let layer = st.doc.layer(id).ok_or_else(|| bad(CMD, "no such layer"))?;
@@ -267,7 +269,7 @@ fn delete_components(s: &mut Session, p: &Value) -> Result<Value> {
             let range = components.binary_search_by_key(&head, |r| r.start).ok().and_then(|i| components.get(i)).ok_or("no component at that subpath index")?;
             remove.get_mut(range.clone()).ok_or("component is out of bounds")?.fill(true);
         }
-        if name == "layer" && remove.iter().all(|v| *v) {
+        if on_layer && remove.iter().all(|v| *v) {
             return Err("cannot remove the last component of a shape path or vector mask".into());
         }
         let mut keep = remove.into_iter().map(|v| !v);
@@ -292,7 +294,7 @@ fn merge_components(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v.as_f64().filter(|t| t.is_finite()).ok_or_else(|| bad(CMD, "`tolerance` must be a number"))?.clamp(0.05, 10.0),
         None => 0.1,
     };
-    let mask = p.get("name").and_then(Value::as_str) == Some("layer")
+    let mask = crate::vector_cmds::names_layer(p)
         && layer_id(s, p).ok().and_then(|id| s.active()?.doc.layer(id).map(|l| !matches!(l.content, LayerContent::Shape(_)))).unwrap_or(false);
     edit_path(s, CMD, p, "Merge Shape Components", |path| {
         let mut merged = crate::vector_cmds::bake_path(path, tol).map_err(|e| e.to_string())?;
@@ -349,7 +351,7 @@ fn set_operation(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
-    const TARGET: &str = r#""name":str|"work"|"layer"="work","layer":id? (with "layer": a shape layer's path, a vector mask, or else type on a path's Type Path),"typePath":bool=false (with "layer": the Type Path even when the type layer has a vector mask)"#;
+    const TARGET: &str = r#""saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","layer":id? (with "layer": a shape layer's path, a vector mask, or else type on a path's Type Path),"typePath":bool=false (with "layer": the Type Path even when the type layer has a vector mask)"#;
     let spec = |id: &'static str, label: &'static str, params: String, run: fn(&mut Session, &Value) -> Result<Value>| CommandSpec {
         id,
         label,
@@ -409,7 +411,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Selection",
             menu: &[],
             shortcut: None,
-            params: r#"{"name":str|"layer" (a saved path name or a shape path or vector mask),"layer":id? (with "layer"),"subpaths":[i,…] (the first subpath of each component to delete)} → {name,path}"#,
+            params: r#"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"layer" (a saved path name or a shape path or vector mask),"layer":id? (with "layer"),"subpaths":[i,…] (the first subpath of each component to delete)} → {name,path}"#,
             enabled: has_doc,
             run: delete_components,
             journal: true,

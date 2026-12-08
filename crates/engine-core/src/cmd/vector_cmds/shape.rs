@@ -651,7 +651,7 @@ pub(super) fn path_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
             let d = s.active().ok_or(EngineError::NoDocument)?;
             (d.doc.work_path.clone().ok_or_else(|| bad(CMD, "there is no Work Path"))?, true)
         }
-        None => (super::resolve_path(s, name)?, false),
+        None => (super::resolve_path_for(s, p)?, false),
     };
     if !path.subpaths.iter().any(|sp| sp.knots.len() >= 2) {
         return Err(bad(CMD, "the path has no segment to make a shape from"));

@@ -13,6 +13,26 @@ pub fn is_work(name: Option<&str>) -> bool {
     name.is_none_or(|n| n.is_empty() || n.eq_ignore_ascii_case("work") || n == "Work Path")
 }
 
+/// Whether the params' `name` is the active layer's path. `"layer"` is, unless `"saved": true` says the name
+/// belongs to a saved path that happens to be called "layer" (the Paths panel sends that for such a row, #21546).
+pub fn names_layer(p: &Value) -> bool {
+    p.get("name").and_then(Value::as_str) == Some("layer") && p.get("saved").and_then(Value::as_bool) != Some(true)
+}
+
+/// The path the params' `name` and `saved` target; see [`resolve_path`] and [`names_layer`].
+pub(super) fn resolve_path_for(s: &Session, p: &Value) -> Result<Path> {
+    let name = p.get("name").and_then(Value::as_str);
+    if name == Some("layer") && !names_layer(p) {
+        return resolve_saved_path(s, "layer");
+    }
+    resolve_path(s, name)
+}
+
+fn resolve_saved_path(s: &Session, n: &str) -> Result<Path> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    d.doc.paths.iter().find(|p| p.name == n).map(|p| p.path.clone()).ok_or_else(|| EngineError::Other(format!("no path named \"{n}\"")))
+}
+
 /// The path a command targets: `"work"`/absent → the work path (falling back to the active
 /// layer's shape path or vector mask when there is none), `"layer"` → the active layer's,
 /// otherwise a saved path by name.
@@ -31,8 +51,7 @@ pub(super) fn resolve_path(s: &Session, name: Option<&str>) -> Result<Path> {
     if is_work(name) {
         return d.doc.work_path.clone().or_else(layer_path).ok_or_else(|| EngineError::Other("no work path".into()));
     }
-    let n = name.unwrap_or_default();
-    d.doc.paths.iter().find(|p| p.name == n).map(|p| p.path.clone()).ok_or_else(|| EngineError::Other(format!("no path named \"{n}\"")))
+    resolve_saved_path(s, name.unwrap_or_default())
 }
 
 /// The path an edit targets, except a shape layer's (edit those with [`with_shape`], which
@@ -149,7 +168,7 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
     if follows {
         crate::symmetry_cmds::follow_path_edit(s, &source);
     }
-    let path = resolve_path(s, name.as_deref())?;
+    let path = resolve_path_for(s, p)?;
     Ok(json!({ "name": name.unwrap_or_else(|| "work".into()), "path": path_json(&path) }))
 }
 
@@ -209,8 +228,8 @@ pub(super) fn clipping_path_clear(s: &mut Session, _p: &Value) -> Result<Value> 
 
 /// The path `path.transform` edits: `layer`'s shape path or vector mask (its vector mask alone when
 /// `vector_mask` is set), else the work path or a saved path.
-fn transform_target(s: &Session, name: &str, layer: Option<LayerId>, vector_mask: bool) -> Result<Path> {
-    let Some(id) = layer else { return resolve_path(s, Some(name)) };
+fn transform_target(s: &Session, p: &Value, layer: Option<LayerId>, vector_mask: bool) -> Result<Path> {
+    let Some(id) = layer else { return resolve_path_for(s, p) };
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     if vector_mask {
@@ -332,7 +351,7 @@ fn map_selected_points(path: &Path, anchors: &[[usize; 2]], map: &PathMap) -> Re
 pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.transform";
     let name = p.get("name").and_then(Value::as_str).unwrap_or("work").to_owned();
-    let layer_id = if name == "layer" { Some(layer_id(s, p)?) } else { None };
+    let layer_id = if names_layer(p) { Some(layer_id(s, p)?) } else { None };
     let vector_mask = match p.get("vectorMask") {
         None => false,
         Some(Value::Bool(v)) => *v,
@@ -351,13 +370,13 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     // path before anything changes: a stale anchor list must refuse, not move another point.
     let anchors = anchor_list(CMD, p)?;
     if let Some(anchors) = &anchors {
-        acted_on_bounds(CMD, &transform_target(s, &name, layer_id, vector_mask)?, Some(anchors))?;
+        acted_on_bounds(CMD, &transform_target(s, p, layer_id, vector_mask)?, Some(anchors))?;
     }
     // The box Distort, Perspective and Warp frame: `rect`, else the bounds of what is transformed.
     let frame = |s: &Session| -> Result<[f64; 4]> {
         let r = match coords(p, "rect", 4)? {
             Some(r) => [r[0], r[1], r[2], r[3]],
-            None => acted_on_bounds(CMD, &transform_target(s, &name, layer_id, vector_mask)?, anchors.as_deref())?,
+            None => acted_on_bounds(CMD, &transform_target(s, p, layer_id, vector_mask)?, anchors.as_deref())?,
         };
         if r[2] - r[0] <= 0.0 || r[3] - r[1] <= 0.0 {
             return Err(bad(CMD, "`rect` must have a positive width and height (a straight path needs a `rect`)"));
@@ -411,7 +430,7 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         let angle = number("angle", 0.0)?;
         // An explicit `layer` parameter determines both the transformed path and its pivot (#3062);
         // `anchors` pivots on the bounds of the anchors it names.
-        let path = transform_target(s, &name, layer_id, vector_mask)?;
+        let path = transform_target(s, p, layer_id, vector_mask)?;
         let [x0, y0, x1, y1] = acted_on_bounds(CMD, &path, anchors.as_deref())?;
         let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
         PathMap::Affine(
@@ -514,7 +533,7 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = resolve_path(s, p.get("name").and_then(Value::as_str))?;
+    let path = resolve_path_for(s, p)?;
     // Validate before rasterizing or touching selection history. An unchecked feather value
     // could silently become zero (negative/string), or expand into an excessive blur.
     let feather = match p.get("feather") {
@@ -580,7 +599,7 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = resolve_path(s, p.get("name").and_then(Value::as_str))?;
+    let path = resolve_path_for(s, p)?;
     let fg = s.tools.foreground;
     let c = p.get("color").and_then(color).unwrap_or(Color::rgba(fg[0], fg[1], fg[2], fg[3]));
     let rgb = c.to_rgb();
@@ -735,7 +754,7 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
 }
 
 pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = resolve_path(s, p.get("name").and_then(Value::as_str))?;
+    let path = resolve_path_for(s, p)?;
     let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
     let simulate = match p.get("simulatePressure") {
         None | Some(Value::Null) => false,
