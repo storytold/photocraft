@@ -173,6 +173,28 @@ fn the_sources_patterns_come_along_once() {
 }
 
 #[test]
+fn a_pasted_style_brings_its_pattern_to_the_other_document() {
+    let (mut s, paint) = two_docs(40, 30, 8);
+    let mut tile = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    tile.fill_rect(Rect::new(0, 0, 2, 2), &[0.0, 1.0, 0.0, 1.0]);
+    let pat = Pattern::new("dots", tile, 2, 2);
+    s.edit("add pattern", |d, _| {
+        d.patterns.push(pat.clone());
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.patternOverlay", json!({"pattern": pat.id})).unwrap();
+    s.execute("layer.layerStyle.copyLayerStyle", json!({"layer": paint})).unwrap();
+    s.set_active(1);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert!(!doc(&s, 1).patterns.iter().any(|p| p.id == pat.id));
+    for _ in 0..2 {
+        s.execute("layer.layerStyle.pasteLayerStyle", json!({})).unwrap();
+        assert_eq!(doc(&s, 1).patterns.iter().filter(|p| p.id == pat.id).count(), 1, "once, also on a second paste");
+    }
+}
+
+#[test]
 fn bad_params_and_states_fail_without_changing_anything() {
     let (mut s, _) = two_docs(40, 30, 8);
     let cmd = "layer.copyToDocument";

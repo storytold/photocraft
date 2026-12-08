@@ -615,6 +615,9 @@ pub struct CopiedStyle {
     /// The colour mode it was copied in: Blend If's channel ranges and the channel restrictions
     /// only carry over to a document in the same mode.
     pub mode: photocraft_color::ColorMode,
+    /// The patterns its effects use (texture, pattern overlay, pattern stroke): Paste Layer Style
+    /// adds the ones the target document lacks, so the effects there still find them.
+    pub patterns: Vec<photocraft_doc::Pattern>,
 }
 
 /// The commands whose [`Session::precheck`] is complete: it accepts what `execute` does (Free

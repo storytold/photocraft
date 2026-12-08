@@ -1191,6 +1191,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 blend_if: l.blend_if.clone(),
                 excluded_channels: l.excluded_channels,
                 mode: d.doc.mode,
+                patterns: photocraft_io::asl_map::referenced_patterns(&l.effects.items)
+                    .into_iter()
+                    .filter_map(|(name, id)| crate::pattern_cmds::resolve(s, if id.is_empty() { &name } else { &id }))
+                    .collect(),
             };
             *s.style_clipboard = Some(style);
             Ok(Value::Null)
@@ -1249,6 +1253,9 @@ pub fn specs() -> Vec<CommandSpec> {
                         gray.set(0, style.blend_if.get(0));
                         gray
                     };
+                    for pat in &style.patterns {
+                        crate::pattern_cmds::ensure_in_doc(doc, pat);
+                    }
                     for id in ids {
                         background_to_layer(doc, id);
                         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
