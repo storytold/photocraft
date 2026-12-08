@@ -34,8 +34,9 @@ fn each_event_sizes_the_dabs_it_emits() {
     }
 }
 
-/// Columns a soft single tap at `pressure` changes along its centre row, blue onto black.
-fn painted_width(pressure: f32) -> usize {
+/// The columns and rows a soft single tap at `pressure` changes, blue onto black: the mark's
+/// width and its length (a tap is one dab).
+fn painted_extent(pressure: f32) -> (usize, usize) {
     const SIDE: usize = 64;
     let source = [0.0, 0.0, 1.0, 1.0].repeat(SIDE * SIDE);
     let mut dest = [0.0, 0.0, 0.0, 1.0].repeat(SIDE * SIDE);
@@ -61,12 +62,17 @@ fn painted_width(pressure: f32) -> usize {
         alpha: Some(3),
     })
     .unwrap();
-    (0..SIDE).filter(|x| dest[(32 * SIDE + x) * 4 + 2] > 0.0).count()
+    let painted = |x: usize, y: usize| dest[(y * SIDE + x) * 4 + 2] > 0.0;
+    let columns = (0..SIDE).filter(|&x| (0..SIDE).any(|y| painted(x, y))).count();
+    let rows = (0..SIDE).filter(|&y| (0..SIDE).any(|x| painted(x, y))).count();
+    (columns, rows)
 }
 
 #[test]
-fn a_half_press_paints_a_mark_about_half_as_wide() {
-    let (full, half, light) = (painted_width(1.0), painted_width(0.5), painted_width(0.1));
-    assert!(light < half && half < full, "widths {light} < {half} < {full}");
-    assert!(half.abs_diff(full / 2) <= 2, "half press {half} px against full {full} px");
+fn a_half_press_paints_a_mark_about_half_as_wide_and_half_as_long() {
+    let (full, half, light) = (painted_extent(1.0), painted_extent(0.5), painted_extent(0.1));
+    for (what, full, half, light) in [("width", full.0, half.0, light.0), ("length", full.1, half.1, light.1)] {
+        assert!(light < half && half < full, "{what}: {light} < {half} < {full}");
+        assert!(half.abs_diff(full / 2) <= 2, "{what}: half press {half} px against full {full} px");
+    }
 }
