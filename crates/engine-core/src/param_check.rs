@@ -44,7 +44,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "layer.layerStyle.dropShadow",
     "layer.layerStyle.gradientOverlay",
     "layer.layerStyle.innerShadow",
-    "layer.layerStyle.patternOverlay",
     "layer.layerStyle.stroke",
     "layer.mergeVisible",
     "layer.new.artboard",
