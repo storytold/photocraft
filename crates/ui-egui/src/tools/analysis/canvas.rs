@@ -26,6 +26,7 @@ use crate::state::Tool;
 /// The family's state between passes, kept in `CanvasTools::analysis`.
 pub(crate) struct AnalysisTools {
     ruler: RulerTool,
+    scale: ScaleRuler,
     sampler: ColorSamplerTool,
     /// The document's points as the framework's collection, which the sampler pass borrows. It is rebuilt from the
     /// document at every pass (`tool`); it is storage for that borrow, not state.
@@ -38,12 +39,79 @@ impl Default for AnalysisTools {
     fn default() -> Self {
         Self {
             ruler: RulerTool::new(),
+            scale: ScaleRuler::default(),
             sampler: ColorSamplerTool::new(),
             samplers: ColorSamplers::new(),
             count: CountTool::default(),
             note: NoteTool::default(),
         }
     }
+}
+
+/// The scale form's temporary line and the draft value as they stood before a drag. Neither touches the document.
+#[derive(Default)]
+struct ScaleRuler {
+    tool: RulerTool,
+    line: Option<RulerLine>,
+    before: Option<(Option<RulerLine>, f64)>,
+}
+
+impl ScaleRuler {
+    fn restore_drag(&mut self, app: &mut PhotocraftApp) {
+        if let Some((line, length)) = self.before.take() {
+            self.line = line;
+            super::dialogs::set_pixel_length(app, length);
+        }
+    }
+
+    fn set_line(&mut self, app: &mut PhotocraftApp, line: Option<RulerLine>) {
+        self.line = line;
+        if let Some(line) = line {
+            let length = line.start.distance(line.end);
+            if length.is_finite() && length > 0.0 {
+                super::dialogs::set_pixel_length(app, length.round().clamp(1.0, super::dialogs::MAX_PIXEL_LENGTH));
+            }
+        }
+    }
+
+    fn drain(&mut self, app: &mut PhotocraftApp) {
+        if !super::dialogs::measuring(app) {
+            if self.before.is_some() {
+                self.restore_drag(app);
+                self.tool = RulerTool::new();
+            }
+            return;
+        }
+        for event in self.tool.take_events() {
+            match event {
+                EditEvent::Begin { .. } => {
+                    self.before = super::dialogs::pixel_length(app).map(|length| (self.line, length));
+                }
+                EditEvent::Update { value, .. } => self.set_line(app, value),
+                EditEvent::Commit { after, .. } => {
+                    if self.before.is_some_and(|(line, _)| after == line && self.line != after) {
+                        // A click or short release kept the preceding line. Keep the draft length too.
+                        self.restore_drag(app);
+                    } else {
+                        self.set_line(app, after);
+                        self.before = None;
+                    }
+                }
+                EditEvent::Set { after, .. } => self.set_line(app, after),
+                EditEvent::Cancel { .. } => self.restore_drag(app),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Whether this exact canvas may run the temporary scale ruler and paint its line.
+pub(crate) fn scale_ruler_on(app: &PhotocraftApp, host: CanvasHost) -> bool {
+    app.session.active_index() == Some(host.idx) && host.is_primary(app) && super::dialogs::measuring(app)
+}
+
+pub(super) fn clear_scale_ruler(app: &mut PhotocraftApp) {
+    app.canvas_tools.analysis.scale = ScaleRuler::default();
 }
 
 /// The document's Color Sampler points as the framework's collection, with the document's size in pixels. The one
@@ -68,10 +136,11 @@ fn ruler_line(app: &PhotocraftApp) -> Option<RulerLine> {
 }
 
 /// The tool of `Tool::{Ruler, ColorSampler, Count, Note}` for one pass.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, _host: CanvasHost) -> FamilyTool<'a> {
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, host: CanvasHost) -> FamilyTool<'a> {
     let tool = scope.with_app(|app| app.ui.tool);
-    let AnalysisTools { ruler, sampler, samplers, count, note } = state;
+    let AnalysisTools { ruler, scale, sampler, samplers, count, note } = state;
     match tool {
+        Tool::Ruler if scope.with_app(|app| scale_ruler_on(app, host)) => Box::new(scale.tool.pass(scale.line)),
         Tool::Ruler => {
             let line = scope.with_app(|app| ruler_line(app));
             Box::new(ruler.pass(line))
@@ -97,6 +166,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, _
 
 /// Turns the events the tools reported into engine commands, in order.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _response: &ToolHostResponse) {
+    state.scale.drain(app);
     for event in state.ruler.take_events() {
         match event {
             // A drag's updates are not applied: the pass shows the running line from the tool's own proposal, and the
@@ -173,8 +243,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
 #[cfg(test)]
 pub const MAX_SAMPLERS_ALERT: &str = "Could not create a new sampler because the maximum number of samplers is 10.";
 
-/// Open the alert dialog when the Color Sampler limit is reached (#11743).
-fn open_max_samplers_alert(app: &mut PhotocraftApp) {
+/// Open the alert dialog when the Color Sampler limit is reached (#11743); the Eyedropper's ⇧-click opens it too
+/// (#11748).
+pub(crate) fn open_max_samplers_alert(app: &mut PhotocraftApp) {
     app.ui.status.clear();
     app.ui.status_error = false;
     let message = crate::i18n::fmt(
@@ -219,11 +290,12 @@ fn pixel_centre(at: [f64; 2]) -> [f64; 2] {
 /// The ruler line, the sampler marks, the count markers and the note cards over the document, in the canvas body over
 /// `rect`. The marks show with every tool; the line with its handles only with the Ruler. View › Extras off hides the
 /// line (View › Show has no Ruler entry, #11987) and the sampler marks, whose points and Info readouts stay (#11741).
-pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
+pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, host: CanvasHost) {
+    let scale = scale_ruler_on(app, host);
     let view = &app.ui.view;
     let (show_count, show_notes, extras) = (view.shows(view.show.count), view.shows(view.show.notes), view.extras);
     let line = ruler_line(app).filter(|_| extras);
-    let samplers = samplers_of(app).map(|(s, _)| s).filter(|_| extras);
+    let samplers = if extras && !app.ui.analysis.hide_color_samplers { samplers_of(app).map(|(samplers, _)| samplers) } else { None };
     let groups: Vec<CountGroupMarks> = if show_count {
         app.session.active().map_or_else(Vec::new, |d| {
             d.doc
@@ -249,7 +321,10 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
     };
     let selected = app.ui.analysis.note_selected;
     let tools = &mut app.canvas_tools.analysis;
-    if app.ui.tool == Tool::Ruler {
+    if scale {
+        let scale = &mut tools.scale;
+        scale.tool.pass(scale.line.filter(|_| extras)).show_line(ui, rect);
+    } else if app.ui.tool == Tool::Ruler {
         tools.ruler.pass(line).show_line(ui, rect);
     } else if let Some(line) = line {
         // The line and its arm stay drawn under every tool (#11987); only the Ruler tool has handles on them.
@@ -644,3 +719,7 @@ impl Component for NoteCards {
         cx.response.clone()
     }
 }
+
+#[cfg(test)]
+#[path = "scale_ruler_while_open_tests.rs"]
+mod scale_ruler_while_open_tests;

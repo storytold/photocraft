@@ -1,5 +1,6 @@
 //! #13877: the Frame shape buttons use the measured tooltips, and Polygon shows a `#` caption.
 
+use crate::paint_test_support::drawn_text as drawn;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -31,21 +32,6 @@ fn bar() -> Harness<'static, Box<PhotocraftApp>> {
         );
     h.run_steps(4);
     h
-}
-
-fn drawn(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
-    fn collect(shape: &egui::Shape, text: &mut Vec<String>) {
-        match shape {
-            egui::Shape::Text(shape) => text.push(shape.galley.job.text.clone()),
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, text)),
-            _ => {}
-        }
-    }
-    let mut text = Vec::new();
-    for shape in &h.output().shapes {
-        collect(&shape.shape, &mut text);
-    }
-    text
 }
 
 #[test]

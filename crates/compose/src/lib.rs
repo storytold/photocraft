@@ -32,6 +32,7 @@ pub mod native_lab;
 pub mod pattern;
 pub mod proxy;
 pub mod psblend;
+pub mod scripted_pattern;
 pub mod shape_split;
 pub mod smart_mix;
 mod uniform;
@@ -53,7 +54,7 @@ mod fx_cache;
 mod reduced;
 mod render;
 
-pub use composite::{adjustment_quantum, blend_if_active, occludes_below, text_gamma};
+pub use composite::{adjustment_quantum, blend_if_active, occludes_below, split_layer_fill, text_gamma};
 #[cfg(test)]
 use composite::{blend_into_fill, blend_into_g, branchless_floor, composite_layer_plain, composite_pixel_layer, pixel_surface, quantize};
 use composite::{composite_stack_at, dissolve_noise};

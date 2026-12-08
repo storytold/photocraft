@@ -130,7 +130,8 @@ fn escape_puts_back_the_value_the_field_had_when_it_took_the_focus() {
     focus(&mut m, "Feather");
     press(&mut m, Key::ArrowUp);
     press(&mut m, Key::ArrowUp);
-    assert_eq!(feather(&m), 12.0, "two steps apply");
+    // Feather steps by 0.1 (main, #20341 era); two steps move it to 10.2.
+    assert!((feather(&m) - 10.2).abs() < 1e-4, "two steps apply: {}", feather(&m));
     press(&mut m, Key::Escape);
     assert_eq!(feather(&m), 10.0, "Feather 10, Up, Up, Escape");
     assert_eq!(history(&m), states, "tool options add no history state");

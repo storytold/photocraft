@@ -120,6 +120,7 @@ fn gpu() -> Option<Gpu> {
         }
     };
     eprintln!("GPU parity backend: {:?} ({}, {:?})", info.backend, info.name, info.device_type);
+    eprintln!("GPU parity identity: vendor={:04x} device={:04x}", info.vendor, info.device);
     // Exact parity needs 32-bit float targets. Adapters without them (e.g. GL software
     // rasterizers) use the CPU compositor in the app, so there is nothing to compare there.
     if Compositor::preferred_acc_format(&adapter) != wgpu::TextureFormat::Rgba32Float {
@@ -255,6 +256,7 @@ fn diff_rect(g: &mut Gpu, doc: &Document, rect: Rect, what: &str) -> Result<phot
     diff_rect_full(g, doc, rect, what).map(|pass| pass.whole_stats)
 }
 
+/// Require CPU/GPU agreement for the whole canvas and the paged rendering paths in `diff_rect`.
 fn check(g: &mut Gpu, doc: &Document, what: &str) {
     diff_rect(g, doc, doc.bounds(), what).unwrap_or_else(|e| panic!("{e}"));
 }
@@ -858,6 +860,12 @@ fn adjustment_layers() {
         let hs = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults() };
         d.layers.push(Layer::new("hs2", LayerContent::Adjustment(hs)));
         check(&mut g, &d, &format!("hue/saturation {depth:?}"));
+        // A range's saturation multiplies the master's factor (#14741).
+        let hs = Adjustment::HueSaturation { hue: 0.0, saturation: 60.0, lightness: 0.0, colorize: false, ranges: hue_ranges() };
+        d.layers.push(Layer::new("hs3", LayerContent::Adjustment(hs)));
+        check(&mut g, &d, &format!("hue/saturation ranges {depth:?}"));
+        // Off again: stacked under Threshold, it puts a 16-bit sample on the level's edge.
+        d.layers.pop();
         // Threshold: whole 16-bit samples against the level in 16 bits, or the float luminosity.
         d.layers.push(Layer::new("th", LayerContent::Adjustment(Adjustment::Threshold { level: 0.5 })));
         check(&mut g, &d, &format!("threshold {depth:?}"));
@@ -1136,6 +1144,7 @@ fn fills_and_dissolve() {
             offset: (0.15, -0.1),
             dither: true,
             align: false,
+            interpolation: None,
         };
         let mut l = Layer::new("live", LayerContent::Fill(fill));
         l.mask = Some(mask(Rect::new(8, 4, 40, 40), 13, 0.0));
@@ -2775,6 +2784,33 @@ fn float_documents_blend_past_white() {
 }
 
 #[test]
+fn clipped_vector_stroke_and_effects_match_cpu_at_zero_fill() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    use photocraft_doc::{Effect, FxCommon};
+
+    let mut d = Document::with_background("t", Size::new(320, 64), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let path = Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)])]);
+    let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::BLACK), ..ShapeStroke::default() };
+    let mut shape = ShapeLayer { path, fill: Some(Fill::Solid(Color::rgb(1.0, 0.0, 0.0))), stroke: Some(stroke), ..ShapeLayer::default() };
+    shape.cache = Some(photocraft_vector::render_shape(&shape, d.pixel_format(), d.bounds()));
+    let mut layer = Layer::new("shape", LayerContent::Shape(shape));
+    layer.fill_opacity = 0.0;
+    d.layers.push(layer);
+
+    check(&mut g, &d, "small vector stroke on a wider canvas");
+    d.layers[1].fill_opacity = 0.5;
+    check(&mut g, &d, "small vector stroke at partial Fill");
+    d.layers[1].fill_opacity = 0.0;
+    d.layers[1].clipped = true;
+    check(&mut g, &d, "clipped vector stroke");
+    d.layers[1].effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(0.0, 0.0, 1.0) }];
+    check(&mut g, &d, "clipped vector stroke with layer effect");
+    d.layers[1].effects.items = vec![Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 180.0, 6.0, 2.0, 0.0))];
+    check(&mut g, &d, "clipped vector stroke with drop shadow");
+}
+
+#[test]
 fn stroked_shapes_with_clipped_layers() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, Subpath};
@@ -2806,7 +2842,10 @@ fn stroked_shapes_with_clipped_layers() {
             d.layers.extend([l, c]);
             let st = photocraft_gpu::render_to_vec_stats(&mut g.comp, &g.device, &g.queue, &d, d.bounds());
             assert!(st.is_ok(), "planned on the GPU");
-            check(&mut g, &d, &format!("{depth:?} stroked shape + clipped {blend:?} masked {masked}"));
+            for fill in [1.0, 0.5, 0.0] {
+                d.layers[1].fill_opacity = fill;
+                check(&mut g, &d, &format!("{depth:?} stroked shape + clipped {blend:?} masked {masked} Fill {fill}"));
+            }
         }
     }
 }
@@ -2947,7 +2986,7 @@ fn a_pattern_too_large_for_a_gpu_texture_falls_back_to_the_cpu() {
     let mut d = Document::new("big pattern", Size::new(8, 6), ColorMode::Rgb, SampleType::U8);
     // 100 MB as RGBA8, 400 MB as an RGBA32F texture.
     let surface = photocraft_raster::Surface::with_default(PixelFormat::RGBA8, &[1.0, 0.0, 0.0, 1.0]);
-    let pat = Pattern { id: "big".into(), name: "big".into(), width: 5000, height: 5000, source_mode: None, surface };
+    let pat = Pattern { id: "big".into(), name: "big".into(), width: 5000, height: 5000, source_mode: None, source_table: None, surface };
     assert!(pat.is_paintable());
     d.layers.push(Layer::new(
         "pattern",
@@ -3442,6 +3481,33 @@ fn layer_pages_that_just_miss_borrow_the_effect_map_share() {
     assert_eq!(comp.resident_budget(), need, "the next memory budget lends again");
 }
 
+/// No-op and active F32 clips preserve HDR RGB at full and partial group opacity.
+/// Independent literals check the CPU oracle before whole-canvas and paged GPU comparisons.
+#[test]
+fn hdr_pass_through_clips_preserve_hdr_rgb() {
+    let Some(mut g) = gpu() else { return };
+    for group_opacity in [1.0, 0.5] {
+        for (clip_opacity, expected) in [(0.0, [2.0, -0.25, 0.5]), (0.5, [1.125, -0.125, 0.625])] {
+            let mut d = Document::new("HDR pass-through clip", Size::new(2, 2), ColorMode::Rgb, SampleType::F32);
+            let mut child = Layer::raster("HDR", PixelFormat::RGBA32F);
+            child.surface_mut().unwrap().fill_rect(d.bounds(), &[2.0, -0.25, 0.5, 1.0]);
+            let mut group = Layer::group("group", vec![child]);
+            group.blend = BlendMode::PassThrough;
+            group.opacity = group_opacity;
+            let mut clip = Layer::raster("clip", PixelFormat::RGBA32F);
+            clip.clipped = true;
+            clip.opacity = clip_opacity;
+            clip.surface_mut().unwrap().fill_rect(d.bounds(), &[0.25, 0.0, 0.75, 1.0]);
+            d.layers = vec![group, clip].into();
+            let literal = [expected[0], expected[1], expected[2], group_opacity];
+            let cpu = photocraft_compose::render(&d, d.bounds());
+            assert_eq!(cpu.px.len(), 4, "the literal oracle covers the full 2x2 canvas");
+            assert!(cpu.px.iter().all(|p| p.iter().zip(literal).all(|(got, want)| (got - want).abs() < 1e-6)), "{literal:?}: {:?}", cpu.px);
+            check(&mut g, &d, &format!("F32 group opacity {group_opacity}, clip opacity {clip_opacity}"));
+        }
+    }
+}
+
 // A pass-through group holding an adjustment renders isolated when layers clip to it, on the GPU
 // as on the CPU (psd-tools passthrough_clipping_mask_adjustment).
 #[test]
@@ -3668,6 +3734,98 @@ fn sibling_compositors_have_independent_residency_and_configuration() {
     assert!(worst_diff(&photocraft_compose::render(&d, d.bounds()).px, &out).0 <= TOL);
     assert!(g.comp.resident_bytes() > 0);
     assert_ne!(g.comp.resident_budget(), sibling.resident_budget());
+}
+
+// ---------------------------------------------------------------------------------------------
+// #14984: the Satin's Anti-aliased checkbox has to reach the GPU map program too.
+
+/// The Ring contour as the built-in preset carries it - one of the two contours #14984 measures.
+fn ring_contour() -> Contour {
+    let pts: [(f32, f32); 25] = [
+        (0.0, 0.0),
+        (0.031, 0.078),
+        (0.039, 0.117),
+        (0.117, 0.383),
+        (0.172, 0.609),
+        (0.195, 0.734),
+        (0.266, 0.953),
+        (0.305, 1.0),
+        (0.344, 0.992),
+        (0.383, 0.922),
+        (0.43, 0.805),
+        (0.477, 0.641),
+        (0.57, 0.281),
+        (0.617, 0.141),
+        (0.664, 0.055),
+        (0.703, 0.016),
+        (0.742, 0.016),
+        (0.773, 0.062),
+        (0.836, 0.234),
+        (0.859, 0.344),
+        (0.891, 0.445),
+        (0.914, 0.547),
+        (0.945, 0.734),
+        (0.977, 0.875),
+        (1.0, 1.0),
+    ];
+    Contour::Custom {
+        name: "Ring".into(),
+        points: pts.iter().map(|(input, output)| Cp { input: *input, output: *output }).collect(),
+        corners: (0..pts.len()).map(|i| i > 0 && i < pts.len() - 1).collect(),
+    }
+}
+
+/// The #14984 test document: the #14934 canvas and orange rectangle under a black Normal Satin
+/// (Opacity 100 %, Invert off) with the Angle, Distance, Size, contour and Anti-aliased as given.
+fn satin_doc(angle: f32, distance: f32, size: f32, contour: Contour, anti_aliased: bool) -> Document {
+    let mut d = inner_shadow_doc(10.0, 0.0, 0.0, false);
+    if let Some(px) = d.layers.get_mut(1) {
+        px.effects.items = vec![Effect::Satin(Satin {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            color: Color::BLACK,
+            angle,
+            distance,
+            size,
+            contour,
+            anti_alias: anti_aliased,
+            invert: false,
+        })];
+    }
+    d
+}
+
+/// Done when (#14984): CPU and GPU agree on the issue's document with Gaussian and Ring, Anti-aliased
+/// on and off (whole-texture and paged 256 px compositors), and the GPU's column x 200 lands on the
+/// issue's tables within 3 levels at y 91, a row the flag moves: Gaussian 16 on and 13 off, Ring
+/// 112 on and 102 off.
+#[test]
+fn anti_aliased_satin_matches_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    for (name, contour, on, off) in [("Gaussian", gaussian_contour(), 16.0, 13.0), ("Ring", ring_contour(), 112.0, 102.0)] {
+        for (aa, want) in [(true, on), (false, off)] {
+            let px = check_full(&mut g, &satin_doc(90.0, 20.0, 10.0, contour.clone(), aa), &format!("#14984 satin, {name}, Anti-aliased {aa}")).whole;
+            let got = px[91 * 400 + 200][1] * 255.0;
+            assert!((got - want).abs() <= 3.0, "GPU {name} satin, Anti-aliased {aa}, at (200, 91): G {got:.1} vs measured {want}");
+        }
+    }
+}
+
+/// The gate's neighbours (#14984): Linear and Size 1 take no offset, other Sizes, Distances and
+/// Angles take it; both compositors must agree on each, plain and paged.
+#[test]
+fn anti_aliased_satin_neighbours_match_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let shape = Rect::new(96, 71, 304, 229);
+    for (angle, distance, size, contour, what) in [
+        (90.0, 20.0, 10.0, Contour::Linear, "Linear"),
+        (90.0, 20.0, 1.0, gaussian_contour(), "Size 1 Gaussian"),
+        (90.0, 20.0, 3.0, gaussian_contour(), "Size 3 Gaussian"),
+        (45.0, 50.0, 10.0, ring_contour(), "Angle 45 Distance 50 Ring"),
+        (-30.0, 7.0, 25.0, gaussian_contour(), "Angle -30 Distance 7 Size 25 Gaussian"),
+    ] {
+        diff_rect(&mut g, &satin_doc(angle, distance, size, contour, true), shape, &format!("#14984 satin, {what}, Anti-aliased"))
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -107,6 +107,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
         outline(app, ui, canvas, id);
     }
     crate::type_transform::show(app, ui, canvas, false);
+    crate::paint_mouse::note_type_background_release(app, ui);
     editor(app, ui, &view, id);
     // The editor may have ended the session.
     if app.ui.text_edit.is_none() {
@@ -120,7 +121,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
 
 /// The Type Mask tools while typing: Quick Mask's colour over the document with the glyphs clear, as Photoshop shows
 /// the selection-to-be. The glyphs are the hidden working layer's pixels.
-fn mask_tint(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId) {
+pub(crate) fn mask_tint(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId) {
     let Some(st) = app.session.active() else { return };
     let surface = text_layer(&st.doc, id).and_then(|t| t.cache.as_ref());
     let mask = GlyphMask { surface, revision: st.revision, size: [st.doc.size.width, st.doc.size.height] };
@@ -191,6 +192,14 @@ fn editor_rect(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, id: 
     Some(if boxed { bounds } else { bounds.expand(EDITOR_SLOP_PT) })
 }
 
+/// Use the language shown for the edit's caret or selection. Other languages keep the English marks.
+fn smart_quote_style(app: &PhotocraftApp) -> QuoteStyle {
+    let german = super::styles_at(app).is_some_and(|(style, _)| {
+        style.language.as_deref().and_then(|tag| tag.split(['-', '_']).next()).is_some_and(|language| language.eq_ignore_ascii_case("de"))
+    });
+    if german { QuoteStyle { apostrophe: QuoteStyle::GERMAN.single.1, ..QuoteStyle::GERMAN } } else { QuoteStyle::ENGLISH }
+}
+
 /// The text editor over the open edit: typing, the caret and selection, clicks and the input method. Its commit and
 /// cancel end the session; its selection is written back to `TextEdit` in the same pass.
 fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::CanvasView, id: LayerId) {
@@ -201,6 +210,7 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
         let prefs = &app.session.prefs().type_;
         (prefs.smart_quotes, prefs.use_esc_to_commit)
     };
+    let quote_style = smart_quotes.then(|| smart_quote_style(app));
     let mask = app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask);
     let out = {
         let mut host = LayerHost::new(app, id);
@@ -208,8 +218,8 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
             // A Type Mask commits on Escape whatever "Use ESC to commit" says; the options bar's Cancel still throws it away (#12070).
             .esc_commits(mask || esc_commits)
             .doc_key(TYPE_EDITOR);
-        if smart_quotes {
-            editor = editor.smart_quotes(QuoteStyle::ENGLISH);
+        if let Some(style) = quote_style {
+            editor = editor.smart_quotes(style);
         }
         editor.show_at(ui, rect)
     };
@@ -248,6 +258,10 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "smart_quotes_language_tests.rs"]
+mod smart_quotes_language_tests;
 
 /// The box of `state`, as `type.edit`'s `box` takes it: the top-left corner in document units, then the width and
 /// height in text space, through the layer's transform `aff`.
