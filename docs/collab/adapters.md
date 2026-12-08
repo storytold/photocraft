@@ -3,7 +3,8 @@
 - Дата: 2026-11-25 (обновлено 2026-12-08: hook, свойства слоя, structural-конверт,
   кадр тайловых дельт, серверный снапшот, presence, конверт, WebSocket и панель
   участников реализованы)
-- Ветка: `collab/adapter` (от `origin/main` 13520900d)
+- Ветка: `collab/adapter` (PR #16985 стоит на `fork/main` 13520900d0; дрейф
+  `origin/main` меряется гейт-веткой `gate/rfc0020-adapter` и `git merge-tree`)
 - Крейт: `crates/collab-adapter` (`photocraft-collab-adapter`), Class L2 в
   `xtask/src/layers.rs` (doc + raster + geom + color, без движка и UI)
 - Соответствие ADR: `adr-conformance.md`
@@ -321,4 +322,19 @@
 - `cargo xtask layers`
 - для затронутого движка (если понадобится) — `cargo test -p photocraft-engine`
 
-Все запускаются на хосте `agents` через `../scripts/remote-build.sh`.
+- Форк-CI (агентский хост недоступен): ветка `gate/rfc0020-adapter` от
+  `origin/main` `3652a9103a` + merge `951f60a707`, `.github` закреплён на
+  зарегистрированных файлах; прогон `48131994256` — **success**: Linux
+  build/lint/test 1–4/4 + gate, web/wasm, git-sources; Windows build/lint и
+  test 1–6/6. Первый прогон на этой базе (`48119380924`) упал только на
+  производных файлах merge-результата: `Cargo.lock` называл адаптер версией
+  0.23.1 при workspace 0.24.3, scorecard — 28 корней из 28; проверки кода
+  (fmt, clippy, layers, panel-commands, test-binaries, script-hosts) прошли и
+  в нём. Оба файла регенерированы в гейт-ветке (`8b374ae9a2`), в PR они не
+  переносятся.
+- Локальный прогон — вспомогательный, не замена CI: `cc` в системе нет,
+  сборка идёт через подставной линкер и распакованный gcc-root
+  (`/tmp/opencode/fakecc`, `/tmp/opencode/gccroot`). `cargo test -p
+  photocraft-collab-adapter` на merge-результате — 74 it + 8 unit, зелёные.
+
+`../scripts/remote-build.sh` — когда агентский хост снова доступен.

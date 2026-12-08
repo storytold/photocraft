@@ -2,6 +2,32 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.16 — 2026-12-08 — инкремент 7 закрыт: гейт `48131994256` зелёный, оба PR MERGEABLE
+
+- Прогон `48119380924` (origin/main `4682e1600d`) упал не на коде, а на двух
+  сгенерированных файлах merge-результата: `cargo metadata --locked` назвал
+  адаптер версией 0.23.1 при workspace 0.24.3, а `cargo xtask scorecard
+  --check` ждал 28 корней вместо 29. Проверки кода в нём прошли: fmt, clippy,
+  layers, panel-commands, test-binaries, script-hosts; build/test и git-sources
+  остановились на том же lock, gate/lint — на scorecard.
+- Гейт-ветка пересобрана от `origin/main` `3652a9103a` + merge `951f60a707`,
+  `.github` закреплён на зарегистрированных файлах. В merge-результате
+  регенерированы `Cargo.lock` (версия адаптера 0.24.3) и `docs/scorecard.md`
+  (29/29 корней) — коммит `8b374ae9a2`; в PR это не переносится, это
+  производные файлы гейт-ветки.
+- Прогон `48131994256` (head `8b374ae9a2`) — **success**: Linux build/lint/
+  test 1–4/4, gate, web/wasm, git-sources; Windows build/lint и test 1–6/6.
+  `gate/lint` — все 10 шагов (fmt, egui-fork, clippy, layers, panel-commands,
+  test-binaries, script-hosts, scorecard, wasm, i18n).
+- #16985 `951f60a707` и #16984 `9ac429c7fd`: MERGEABLE, unresolved 0/0; головы
+  PR не менялись, `.github` в них нет.
+- Локально на merge-результате (подставной тулчейн, не замена гейту):
+  `cargo test -p photocraft-collab-adapter` — 74 интеграционных + 8 unit,
+  зелёные; `xtask scorecard` перегенерирован.
+- Дальше: документный кодекс на конверте — structural-дельта и join из
+  компактного журнала поверх `craft-crdt`/`craft-libs#160`, затем браузерный
+  автомат над `BrowserSocket` и конформанс «два браузера».
+
 ## 5.15 — 2026-12-08 — инкремент 7: WebSocket-транспорт, панель участников, «два браузера»
 
 - #16985 `951f60a707` (от `b3106a52f4`): `wire` — конверт с корреляцией
@@ -382,9 +408,10 @@
 
 ## Next session
 
-0. Инкремент 7 — `wire`/`ws`/`panel` на `collab/adapter` `951f60a707`, PR #16985.
-   Гейт форк-CI: ветка `gate/rfc0020-adapter` от `origin/main` `4682e1600d`
-   + merge головы, `.github` из `fork/main`; прогон `48119380924`.
+0. Инкремент 7 закрыт: `wire`/`ws`/`panel` на `collab/adapter` `951f60a707`,
+   PR #16985; гейт форк-CI `48131994256` (ветка `gate/rfc0020-adapter` от
+   `origin/main` `3652a9103a`, head `8b374ae9a2`) — success, оба PR MERGEABLE,
+   unresolved 0/0.
 1. Следующий шаг — документный кодекс на конверте: structural-дельта (`Create`
    везёт `Layer`) и join из компактного журнала (`Document`). Сейчас они
    отвергаются `WireError::Unsupported`; нужен общий `craft-crdt`/`craft-libs#160`,
