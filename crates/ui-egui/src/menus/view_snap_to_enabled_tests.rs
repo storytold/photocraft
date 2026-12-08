@@ -73,6 +73,37 @@ fn snap_to_targets_follow_extras_and_visibility_without_changing_stored_checks()
 }
 
 #[test]
+fn snap_to_invoke_refuses_disabled_targets_without_changing_saved_flags() {
+    let mut app = PhotocraftApp::new(Session::new(), Default::default());
+    app.run("file.new", json!({"width": 48, "height": 32})).unwrap();
+    app.ui.extras.grid = true;
+    app.ui.view.show.slices = true;
+    let stored = app.ui.view.snap_to;
+    let ctx = app.ctx().clone();
+    let invoke = |app: &mut PhotocraftApp, target: &str| {
+        let id = format!("view.snapTo.{target}");
+        let (request, _response) = ControlRequest::new("ui.menu.invoke", json!({"id": id, "params": {"on": false}}));
+        let Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("menu invoke replies immediately") };
+        reply
+    };
+
+    for target in ["guides", "grid", "slices"] {
+        app.ui.view.extras = false;
+        assert_eq!(row(&snap_to_rows(&mut app), target)["enabled"], false);
+        let refused = invoke(&mut app, target);
+        assert_eq!(refused["ok"], false, "{target}: {refused}");
+        assert_eq!(app.ui.view.snap_to, stored, "{target} must keep its saved flag");
+
+        app.ui.view.extras = true;
+        assert_eq!(row(&snap_to_rows(&mut app), target)["enabled"], true);
+        let accepted = invoke(&mut app, target);
+        assert_eq!(accepted["ok"], true, "{target}: {accepted}");
+        assert_eq!(row(&snap_to_rows(&mut app), target)["checked"], false);
+        app.ui.view.snap_to = stored;
+    }
+}
+
+#[test]
 fn snap_to_all_counts_every_stored_target_even_when_snap_or_extras_is_off() {
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
     app.run("file.new", json!({"width": 48, "height": 32})).unwrap();

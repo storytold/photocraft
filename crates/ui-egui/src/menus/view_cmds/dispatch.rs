@@ -321,6 +321,9 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
     if crate::shortcut_dispatch::is_screen_mode(id) {
         return Some(screen_mode(app, ctx, id));
     }
+    if id.starts_with("view.snapTo.") && is_enabled(app, id) == Some(false) {
+        return Some(Err(format!("{id} is not available now")));
+    }
     Some(run(app, id, params))
 }
 
