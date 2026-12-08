@@ -385,7 +385,8 @@ fn bool_param(p: &Value, key: &str, default: bool) -> Result<bool> {
 /// tab-separated and anything else comma-separated (#13932). `replace` (default true) swaps the
 /// document's data sets for the file's, false appends them (#13927). `useFirstColumnForNames`
 /// (default false) names each set after its first column, which still feeds its variable; a name
-/// the document already has falls back to "Data Set N" (#13928).
+/// the document already has, or an earlier row of the file used, falls back to the next free
+/// "Data Set N" (#13928).
 pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<Value> {
     let replace = bool_param(p, "replace", true)?;
     let first_column_names = bool_param(p, "useFirstColumnForNames", false)?;
@@ -400,14 +401,18 @@ pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<V
     let header = split_csv(header_line, delim);
     let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
     let mut sets = Vec::new();
-    for (row, record) in records.enumerate() {
+    for record in records {
         let cells = split_csv(record, delim);
-        // "Data Set N" counts places in the list after the import, so appended sets continue it.
-        let numbered = || format!("Data Set {}", kept.len() + row + 1);
+        // A name is free when neither the sets kept from before nor those built from this file use it.
+        let taken = |name: &str, built: &[DataSet]| kept.iter().chain(built).any(|d| d.name == name);
+        // "Data Set N" counts places in the list after the import, so appended sets continue it;
+        // when that number is in use (an explicit name can take it) the next free one is used.
+        let numbered =
+            |built: &[DataSet]| (kept.len() + built.len() + 1..).map(|n| format!("Data Set {n}")).find(|name| !taken(name, built)).unwrap_or_default();
         let name = if first_column_names {
-            cells.first().filter(|c| !c.trim().is_empty() && !kept.iter().any(|d| d.name == **c)).cloned().unwrap_or_else(numbered)
+            cells.first().filter(|c| !c.trim().is_empty() && !taken(c, &sets)).cloned().unwrap_or_else(|| numbered(&sets))
         } else {
-            numbered()
+            numbered(&sets)
         };
         let mut values = Vec::new();
         for (ci, var) in header.iter().enumerate() {

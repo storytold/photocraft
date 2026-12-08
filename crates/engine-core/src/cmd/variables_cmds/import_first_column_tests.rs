@@ -86,3 +86,64 @@ fn wrong_typed_flag_is_an_error_not_a_panic() {
     assert!(import_data_sets_text(&mut s, NAMED, &json!({"useFirstColumnForNames": "yes"})).is_err());
     assert!(s.active().unwrap().doc.variables.data_sets.is_empty());
 }
+
+/// No two sets of one import share a name, whatever the first column holds.
+fn assert_names_distinct(s: &Session) {
+    let names: Vec<_> = sets(s).into_iter().map(|(n, _)| n).collect();
+    for (i, n) in names.iter().enumerate() {
+        assert!(!names[..i].contains(n), "{n:?} repeats in {names:?}");
+    }
+}
+
+#[test]
+fn numbered_fallback_skips_a_position_name_an_earlier_row_took() {
+    let mut s = session_with_variables();
+    import_data_sets_text(
+        &mut s,
+        "Title,Badge
+Data Set 2,x
+,y
+,z
+",
+        &json!({"useFirstColumnForNames": true}),
+    )
+    .unwrap();
+    assert_eq!(sets(&s).len(), 3);
+    assert_names_distinct(&s);
+}
+
+#[test]
+fn repeated_first_column_value_gets_a_distinct_name_and_keeps_its_values() {
+    let mut s = session_with_variables();
+    import_data_sets_text(
+        &mut s,
+        "Title,Badge
+Alpha,x
+Alpha,y
+",
+        &json!({"useFirstColumnForNames": true}),
+    )
+    .unwrap();
+    let all = sets(&s);
+    assert_eq!(all.len(), 2, "nothing is refused");
+    assert_names_distinct(&s);
+    assert_eq!(all[1].1.as_deref(), Some("Alpha"));
+}
+
+#[test]
+fn appended_numbered_fallback_avoids_kept_and_file_names() {
+    let mut s = session_with_variables();
+    import_data_sets_text(&mut s, NAMED, &json!({"useFirstColumnForNames": true})).unwrap();
+    import_data_sets_text(
+        &mut s,
+        "Title,Badge
+Data Set 5,x
+,y
+,z
+",
+        &json!({"useFirstColumnForNames": true, "replace": false}),
+    )
+    .unwrap();
+    assert_eq!(sets(&s).len(), 6);
+    assert_names_distinct(&s);
+}
