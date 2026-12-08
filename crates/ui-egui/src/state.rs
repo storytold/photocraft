@@ -29,7 +29,10 @@ pub use color_panel::ColorPanelState;
 pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
 pub use text_edit::{TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
-pub use tool_options::{ObjectFinderMode, OverlayShow, QuickSelectionMode, SampleAllLayers, SelectionOverlayColor, ToolOptions};
+pub use tool_options::{
+    GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, RemoveGenerative, SampleAllLayers, SelectionOverlayColor,
+    ToolOptions,
+};
 use tool_options::{default_brush_tool, yes};
 pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};
 

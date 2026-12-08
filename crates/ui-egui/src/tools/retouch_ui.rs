@@ -1120,3 +1120,7 @@ mod selection_brush_tool_tests;
 #[cfg(test)]
 #[path = "history_brush_mask_channel_alert_tests.rs"]
 mod history_brush_mask_channel_alert_tests;
+
+#[cfg(test)]
+#[path = "remove_generative_mode_tests.rs"]
+mod remove_generative_mode_tests;
