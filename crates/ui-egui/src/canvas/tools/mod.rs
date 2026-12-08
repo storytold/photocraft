@@ -526,12 +526,16 @@ impl Preflight<'_, '_> {
             let picks = tool == Tool::Move && !crate::move_ui::moves_selected_pixels_with(app, tool) && app.ui.tool_options.move_auto_select != mods.cmd;
             // The Spot Healing Brush's Alt-click heals nothing whatever the target is, so its alert comes before the
             // target-painting refusals (#12563).
-            crate::retouch_ui::spot_healing_alt_click(app, tool, mods)
+            let refused = crate::retouch_ui::spot_healing_alt_click(app, tool, mods)
                 || (!picks && press_refused(app, tool))
                 || crate::rasterize_prompt::intercept(app, tool, at[0], at[1], pressure)
                 || refuse_group(app, tool)
-                || crate::retouch_ui::clone_stamp_without_source(app, tool)
-                || (self.own_tool && crate::symmetry_ui::unsupported_tool_alert(app, tool, mods))
+                || crate::retouch_ui::clone_stamp_without_source(app, tool);
+            // The symmetry alert does not refuse the press: the stroke still paints, without symmetry (#21614).
+            if !refused && self.own_tool {
+                crate::symmetry_ui::unsupported_tool_alert(app, tool, mods);
+            }
+            refused
         })
     }
 }

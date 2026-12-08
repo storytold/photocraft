@@ -1,7 +1,7 @@
 //! #17385: with a painting symmetry active, the first Mixer Brush stroke of the session shows the reference
 //! application's alert "Symmetry and Pattern Preview are not supported with this tool. ..." with OK and "Don't show
-//! again". Later strokes paint without symmetry and without the alert; a ticked box keeps it away for good. No alert
-//! without a symmetry, nor for the Brush, the Pencil or the Eraser.
+//! again", and still paints without symmetry (#21614). Later strokes paint without symmetry and without the alert; a
+//! ticked box keeps it away for good. No alert without a symmetry, nor for the Brush, the Pencil or the Eraser.
 
 use craft::ui::dialog::DialogId;
 use egui::Modifiers;
@@ -70,14 +70,16 @@ fn alpha(app: &PhotocraftApp, x: i32, y: i32) -> f32 {
 }
 
 #[test]
-fn the_first_mixer_stroke_under_a_symmetry_alerts_once_and_paints_nothing() {
+fn the_first_mixer_stroke_under_a_symmetry_alerts_once_and_still_paints() {
     let mut app = app(Tool::MixerBrush, true);
     let before = steps(&app);
     stroke(&mut app);
     assert_eq!(alerts(&app).len(), 1, "one alert");
     assert_eq!(symmetry_alerts(&app), 1, "the one with Don't show again");
-    assert_eq!(steps(&app), before, "no History state");
-    assert_eq!(alpha(&app, 60, 50), 0.0, "the refused press paints nothing");
+    // Whether the reference's first stroke paints was not measured, so it keeps painting as before the alert (#21614).
+    assert_eq!(steps(&app), before + 1, "one History state");
+    assert!(alpha(&app, 60, 50) > 0.5, "paints where dragged");
+    assert_eq!(alpha(&app, 140, 50), 0.0, "no mirrored stroke");
     let id = alerts(&app)[0];
     confirm(&mut app, id);
     assert!(alerts(&app).is_empty(), "OK closes it");
