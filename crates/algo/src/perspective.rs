@@ -856,10 +856,11 @@ impl PerspectiveMap {
         let (Some(da), Some(db)) = (along(&self.planes[i], from), along(&self.planes[j], to)) else {
             return GapKind::Unchecked;
         };
-        // Opposed transported directions have no stable common reference.
+        // Opposed transported directions (a plane turned half a circle against its neighbour)
+        // blend through a point where the surface collapses, whatever the radius.
         let sum = [da[0] + db[0], da[1] + db[1]];
         if sum[0].hypot(sum[1]) <= 1.0e-12 {
-            return GapKind::Unchecked;
+            return GapKind::Overlapping;
         }
         let image = |k: usize, p: [f64; 2]| {
             let (a, b) = self.planes[k].src_inv.apply(p[0], p[1]);
@@ -987,6 +988,9 @@ impl PerspectiveMap {
                             let det = |k: usize, p: [f64; 2]| self.planes[k].jacobian(p[0], p[1]).map(|j| j[0] * j[3] - j[1] * j[2]);
                             let orientation = match (det(a, from), det(b, to)) {
                                 (Some(da), Some(db)) if da * db > 0.0 => da.signum(),
+                                // A mirrored plane beside an unmirrored one: the blended
+                                // determinant must cross zero inside the gap, folding the surface.
+                                (Some(da), Some(db)) if da * db < 0.0 => return None,
                                 _ => 0.0,
                             };
                             gaps.push(Gap { from, to, direction, orientation });
@@ -1719,6 +1723,23 @@ mod tests {
                 let (below, above) = (map.map(x, y + h), map.map(x, y - h));
                 let determinant = (right.0 - left.0) * (below.1 - above.1) - (below.0 - above.0) * (right.1 - left.1);
                 assert!(determinant > 0.0, "the surface folds at ({x}, {y}): {determinant}");
+            }
+        }
+    }
+
+    /// A plane turned half a circle, or mirrored, across a gap from an unmirrored plane cannot be
+    /// blended: the surface collapses mid-gap whatever the radius, so the layout is rejected, in
+    /// either plane order. A mirror or turn shared by both planes stays accepted (next test).
+    #[test]
+    fn a_gap_between_opposed_or_mixed_orientations_is_rejected() {
+        let a = Plane::identity([[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]);
+        let src = [[200.0, 0.0], [300.0, 0.0], [300.0, 100.0], [200.0, 100.0]];
+        let turned = Plane { src, dst: src.map(|p| [500.0 - p[0], 100.0 - p[1]]) };
+        let mirrored = Plane { src, dst: src.map(|p| [500.0 - p[0], p[1]]) };
+        let mirrored_vertically = Plane { src, dst: src.map(|p| [p[0], 100.0 - p[1]]) };
+        for b in [turned, mirrored, mirrored_vertically] {
+            for planes in [[a.clone(), b.clone()], [b.clone(), a.clone()]] {
+                assert!(PerspectiveMap::new(&planes).is_none(), "a folded gap was accepted: {:?}", planes[1].dst);
             }
         }
     }
