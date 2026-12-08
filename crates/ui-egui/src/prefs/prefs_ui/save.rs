@@ -14,7 +14,8 @@ const SAVE_FAILED_TITLE: &str = "Preferences can't be saved";
 /// An older preferences file's UI font size and favourite themes belong to the suite now: copied once, then dropped
 /// from the preferences, whose next save has neither key.
 fn copy_legacy_appearance(app: &mut PhotocraftApp) {
-    if app.session.prefs().interface.has_legacy() {
+    let pending = std::mem::take(&mut app.prefs_rt.legacy_appearance);
+    if pending && app.session.prefs().interface.has_legacy() {
         let (font_size, favorites) = app.session.edit_prefs(|prefs| prefs.interface.take_legacy());
         app.framework.copy_legacy(font_size, favorites);
     }

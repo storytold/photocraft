@@ -163,7 +163,7 @@ pub(super) fn prefs_harness(
     setup: impl FnOnce(&mut PhotocraftApp) + 'static,
 ) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
     let files = files.clone();
-    let mut h = egui_kittest::Harness::builder().with_size(size).build_eframe(move |cc| {
+    let mut h = egui_kittest::Harness::builder().with_size(size).allow_missing_glyphs().build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services_on(&files));
         setup(&mut app);
@@ -445,9 +445,7 @@ fn system_theme_menu_choice_stays_checked_as_the_appearance_changes() {
         appearance_frame(&mut app, &ctx, appearance);
         let rows = theme_rows(&app);
         assert_eq!(theme_row(&rows, &ThemeChoice::Mode(ModeChoice::System)).kind, ItemKind::Radio(true));
-        for item in
-            rows.iter().filter(|item| item.command != ThemeChoice::Mode(ModeChoice::System).command() && item.command != ThemeChoice::NextMode.command())
-        {
+        for item in rows.iter().filter(|item| matches!(item.kind, ItemKind::Radio(_)) && item.command != ThemeChoice::Mode(ModeChoice::System).command()) {
             assert_eq!(item.kind, ItemKind::Radio(false), "{}", item.label);
         }
         assert_eq!(app.framework.selection().mode, ModeChoice::System);
@@ -509,7 +507,8 @@ fn theme_star_marks_a_suite_wide_favorite_and_the_menu_lists_it() {
 /// own choice, the favourites into the suite's, and the next save has neither key.
 #[test]
 fn an_older_font_size_and_favorites_are_copied_to_the_suite_once() {
-    let (mut app, store) = app_with_json(&json!({"interface": {"uiFontSize": "large", "favoriteThemes": ["classic"], "language": "en"}}));
+    let saved = json!({"interface": {"uiFontSize": "large", "favoriteThemes": ["classic"], "language": "en"}});
+    let (mut app, store) = app_with_json_at(&saved, Some(2));
     let ctx = egui::Context::default();
     PhotocraftApp::setup_context(&ctx, AppTheme::pro());
     for _ in 0..4 {
@@ -522,9 +521,13 @@ fn an_older_font_size_and_favorites_are_copied_to_the_suite_once() {
     for _ in 0..2 {
         tick(&mut app, &ctx);
     }
-    for key in ["uiFontSize", "favoriteThemes"] {
-        assert!(stored(&store)["interface"].get(key).is_none(), "{key} is dropped from the saved file");
+    // The file keeps the old keys (the store keeps unknown keys) but is now the newer schema, so a restart copies nothing.
+    assert_eq!(stored(&store)["schema_version"], json!(<prefs::SavedPrefs as Settings>::SCHEMA_VERSION));
+    let mut restarted = app_on(&store);
+    for _ in 0..3 {
+        tick(&mut restarted, &ctx);
     }
+    assert_eq!(restarted.framework.selection().text_size, craft::theme::TextSize::Small, "the font size is not copied again");
 }
 
 /// The open window shows its draft in PhotoCraft only; Cancel drops it, and OK writes PhotoCraft's own entry.

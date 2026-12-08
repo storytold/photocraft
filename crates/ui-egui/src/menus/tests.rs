@@ -46,8 +46,9 @@ fn sync_with_system_menu_keeps_the_chosen_slots_and_its_checkmark() {
 
     let studio = ThemeChoice::theme(ThemeId::parse("craft.studio").unwrap(), true).command();
     invoke(&mut app, &ctx, &studio.id, studio.params.clone()).unwrap();
-    assert_eq!(app.framework.selection().mode, ModeChoice::Dark);
-    assert_eq!(checked_mode(&app), Some(ModeChoice::Dark), "picking a theme leaves Sync with System");
+    assert_eq!(app.framework.selection().mode, ModeChoice::System, "a theme row keeps Sync with System");
+    assert_eq!(app.framework.selection().theme.dark.as_str(), "craft.studio");
+    assert_eq!(checked_mode(&app), Some(ModeChoice::System));
 }
 
 /// What a case expects of one menu row.

@@ -985,11 +985,15 @@ fn a_size_written_to_the_suite_is_shown_by_photocraft() {
 #[test]
 fn an_unknown_slot_theme_shows_the_mode_default_without_resolving_each_frame() {
     use craft::theme::{ModeChoice, ThemeId};
-    use craft::theme_store::SelectionChange;
+    use craft::theme_store::{Op, Scope, SelectionChange};
     use std::sync::atomic::Ordering;
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
-    app.framework.choose(SelectionChange::theme_dark(ThemeId::parse("user.deleted").unwrap()).then(SelectionChange::mode(ModeChoice::Dark)));
+    // A write another app made, naming a library theme whose file is gone.
+    let base = app.framework.suite().accepted().clone();
+    let scope = Scope::App(craft::theme::AppId::parse("photocraft").unwrap());
+    let change = SelectionChange::theme_dark(ThemeId::parse("user.deleted").unwrap()).then(SelectionChange::mode(ModeChoice::Dark));
+    app.framework.suite().watch().request(Op::Update { base, scope, change });
     let frame = |app: &mut PhotocraftApp| {
         let changed = app.framework.sync_theme();
         if changed {
