@@ -117,19 +117,24 @@ fn open_menu(h: &mut AppHarness) {
     click(h, at);
 }
 
-/// The open menu's rows top to bottom, without its separators.
+/// The open menu's rows top to bottom, without its separators. Only the panel menu's popup counts, so the main menu
+/// bar's entries stay out, and its rows come in the popup's own order: a row scrolled out of the popup's view has no
+/// height on the view's edge, so its place on screen says nothing about its order.
 fn shown_rows(h: &AppHarness) -> Vec<Shown> {
-    let mut rows: Vec<(f32, Shown)> = Vec::new();
-    for role in [Role::MenuItem, Role::MenuItemCheckBox, Role::MenuItemRadio] {
-        for node in h.query_all_by_role(role) {
+    let is_row = |role: Role| matches!(role, Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio);
+    let popup = h
+        .query_all_by_role(Role::Menu)
+        .find(|menu| menu.children_recursive().any(|n| n.accesskit_node().label().as_deref() == Some("Change Text Orientation")))
+        .expect("the Character panel menu is open");
+    popup
+        .children_recursive()
+        .filter(|node| is_row(node.accesskit_node().role()))
+        .map(|node| {
             let n = node.accesskit_node();
             let label = n.label().unwrap_or_default().to_string();
-            let shown = Shown::Row { label, greyed: n.is_disabled(), checked: n.toggled() == Some(Toggled::True), submenu: n.has_popup().is_some() };
-            rows.push((node.rect().center().y, shown));
-        }
-    }
-    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
-    rows.into_iter().map(|(_, s)| s).collect()
+            Shown::Row { label, greyed: n.is_disabled(), checked: n.toggled() == Some(Toggled::True), submenu: n.has_popup().is_some() }
+        })
+        .collect()
 }
 
 /// The menu's own rows as [`Shown`] values, its separators included; the marks are left out.
