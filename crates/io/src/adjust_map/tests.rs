@@ -866,6 +866,18 @@ fn gray_curves_reads_first_channel_record_into_master() {
     // Both records bent: both kept, so the rendering does not change.
     let extra = pts(&[(0, 0), (200, 255)]);
     assert_eq!(read(&curves(gray.clone(), extra.clone())), (gray, [extra.clone(), extra.clone(), extra]));
+    // A pencil-drawn map: a straight 256-entry record 0 counts as neutral too.
+    let mut block = vec![1, 0, 1, 0, 0, 0, 0b11];
+    block.extend(0..=255u8);
+    let drawn: Vec<u8> = (0..=255u8).map(|k| k / 2 + 64).collect();
+    block.extend_from_slice(&drawn);
+    match parse(b"curv", &block, None, Channels::Gray) {
+        Adjustment::Curves { master, per_channel, .. } => {
+            assert_eq!(master, curve_map(&drawn.iter().map(|&b| f32::from(b) / 255.0).collect::<Vec<_>>()));
+            assert_eq!(per_channel, [line(), line(), line()]);
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
