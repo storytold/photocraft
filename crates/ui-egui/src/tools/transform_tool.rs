@@ -313,6 +313,28 @@ pub fn mode_for_command(id: &str) -> TransformMode {
     }
 }
 
+/// Sets the mode on an open box, or adds it to the job's box-opening callback.
+pub(crate) fn apply_menu_mode(app: &mut PhotocraftApp, ctx: &egui::Context, mode: TransformMode) {
+    let apply = move |app: &mut PhotocraftApp, ctx: &egui::Context| {
+        if let Some(transform) = app.ui.transform.as_mut() {
+            let now = ctx.input(|input| input.time);
+            let _ = transform.session.apply(craft::draw::ui::transform::TransformEdit::Mode(mode), now);
+        }
+    };
+    if app.ui.transform.is_some() {
+        apply(app, ctx);
+    } else if let Some(preparing) = app.transform_preparing.take() {
+        let ctx = ctx.clone();
+        let open = preparing.finish;
+        let finish = Box::new(move |app: &mut PhotocraftApp, prepared| {
+            open(app, prepared)?;
+            apply(app, &ctx);
+            Ok(())
+        });
+        app.transform_preparing = Some(Preparing { finish, ..preparing });
+    }
+}
+
 /// The Rotate and Flip preset an `edit.transform.*` menu id runs on an open box.
 pub fn preset_for_command(id: &str) -> Option<TransformPreset> {
     Some(match id {
