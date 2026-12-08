@@ -122,7 +122,8 @@ impl StartTaper {
 }
 
 /// `pts` with every segment that reaches into a taper (the first `t.start` or last `t.end`
-/// pixels) cut into pieces of at most [`STEP_PX`]. Other segments, and non-finite points, stay.
+/// pixels) cut into pieces of at most [`STEP_PX`], and at the point where each taper ends. Other
+/// segments, and non-finite points, stay.
 pub fn densify(pts: &[StrokePoint], t: &Taper) -> Vec<StrokePoint> {
     let t = t.sanitized();
     let lens = arc_lengths(pts);
@@ -139,9 +140,17 @@ pub fn densify(pts: &[StrokePoint], t: &Taper) -> Vec<StrokePoint> {
             && (sa < head || s > tail)
         {
             let n = cuts(s - sa);
-            for i in 1..n {
-                out.push(lerp_pt(&a, p, i as f64 / n as f64));
+            let mut at: Vec<f64> = (1..n).map(|i| i as f64 / n as f64).collect();
+            // Where a taper reaches full pressure inside the segment, a point of its own: with both
+            // tapers fitted to one short segment, its ends are 0 and only that point keeps the stroke.
+            for edge in [head, tail] {
+                if sa < edge && edge < s {
+                    at.push((edge - sa) / (s - sa));
+                }
             }
+            at.sort_by(f64::total_cmp);
+            at.dedup_by(|b, a| (*b - *a).abs() < 1e-9);
+            out.extend(at.into_iter().map(|f| lerp_pt(&a, p, f)));
         }
         out.push(*p);
         prev = Some((*p, s));
@@ -349,6 +358,17 @@ mod tests {
         assert_eq!(p.first().map(|q| q.pressure), Some(0.0));
         assert_eq!(p.last().map(|q| q.pressure), Some(0.0));
         assert_eq!(p[25].pressure, 1.0);
+    }
+
+    #[test]
+    fn a_one_pixel_stroke_both_tapers_cover_keeps_a_point_where_they_meet() {
+        let brush = BrushSettings { taper: Taper { start: 10.0, end: 10.0 }, ..Default::default() };
+        let (_, p, changed) = for_commit(brush, line(2, 1.0, 1.0), 1.0);
+        assert!(changed);
+        assert_eq!(p.first().map(|q| q.pressure), Some(0.0));
+        assert_eq!(p.last().map(|q| q.pressure), Some(0.0));
+        let peak = p.iter().map(|q| q.pressure).fold(0.0, f32::max);
+        assert!(peak > 0.5, "the stroke still paints between its pointed ends: {:?}", p.iter().map(|q| q.pressure).collect::<Vec<_>>());
     }
 
     #[test]

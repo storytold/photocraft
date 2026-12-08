@@ -172,10 +172,20 @@ impl LiveMixer {
         let brush = resolve_brush(s, p, CMD)?;
         // The commit's replay has the whole stroke: bake an end taper into its points, as the
         // Brush's commit does (`taper::for_commit`). The live preview can't know where it ends.
-        let (brush, points) = if preview_limits {
+        // Fitted (Smooth Curves) from the same cut-up points the live preview's generator was fed
+        // (`subdivide`), so a segment longer than the cut gives the commit the preview's shape.
+        let (brush, points) = if preview_limits || brush.taper.sanitized().end == 0.0 {
             (brush, points)
         } else {
-            let (brush, points, _) = photocraft_paint::taper::for_commit(brush, points, num(p, "zoom").unwrap_or(1.0));
+            let mut cut = Vec::with_capacity(points.len());
+            let mut last = None;
+            for point in &points {
+                // Resolved as `push` resolves it for the live preview.
+                let point = if point.pressure_present { *point } else { resolve_no_pen(&brush, *point) };
+                cut.extend(subdivide(last, point));
+                last = Some(point);
+            }
+            let (brush, points, _) = photocraft_paint::taper::for_commit(brush, cut, num(p, "zoom").unwrap_or(1.0));
             (brush, points)
         };
         let bm = &brush.mixer;
@@ -283,32 +293,13 @@ impl LiveMixer {
             let old_tail = self.tail;
             let mut damage = Rect::EMPTY;
             for point in points {
-                // Bound each temporary dab batch without rejecting sparse mouse events or
-                // long Shift-click lines. Live and recorded replay use identical interpolation.
+                // Without pen data the point takes the pose's pressure, tilt and rotation first, so
+                // the cut-up points between it and the last interpolate resolved values.
                 let mut point = *point;
                 if !point.pressure_present {
                     point = resolve_no_pen(&self.core.ctx.brush, point);
                 }
-                let start = self.core.last.unwrap_or(point);
-                let steps = ((point.x - start.x).hypot(point.y - start.y) / 2048.0).ceil().max(1.0) as usize;
-                for step in 1..=steps {
-                    let f = step as f64 / steps as f64;
-                    let ff = f as f32;
-                    let q = if step == steps {
-                        point
-                    } else {
-                        StrokePoint {
-                            x: start.x + (point.x - start.x) * f,
-                            y: start.y + (point.y - start.y) * f,
-                            pressure: start.pressure + (point.pressure - start.pressure) * ff,
-                            pressure_present: start.pressure_present || point.pressure_present,
-                            tilt_x: start.tilt_x + (point.tilt_x - start.tilt_x) * ff,
-                            tilt_y: start.tilt_y + (point.tilt_y - start.tilt_y) * ff,
-                            rotation: start.rotation + (point.rotation - start.rotation) * ff,
-                            wheel: start.wheel + (point.wheel - start.wheel) * ff,
-                            time: start.time + (point.time - start.time) * f,
-                        }
-                    };
+                for q in subdivide(self.core.last, point) {
                     let (mut dabs, mut dual) = (Vec::new(), Vec::new());
                     self.core.generator.push(&[q], &mut dabs, &mut dual);
                     damage = damage.union(&self.core.apply(&dabs)?);
@@ -361,6 +352,33 @@ impl LiveMixer {
         });
         Ok(params)
     }
+}
+
+/// The points the generator is fed for the input `point` after `last` (the stroke's previous input point, `None` at its
+/// first): the segment cut into pieces of at most 2048 px, ending exactly at `point`. Bounds each temporary dab batch
+/// without rejecting sparse mouse events or long Shift-click lines. The live preview and the commit's replay (and its
+/// end-taper fit) all cut the same way.
+fn subdivide(last: Option<StrokePoint>, point: StrokePoint) -> impl Iterator<Item = StrokePoint> {
+    let start = last.unwrap_or(point);
+    let steps = ((point.x - start.x).hypot(point.y - start.y) / 2048.0).ceil().max(1.0) as usize;
+    (1..=steps).map(move |step| {
+        if step == steps {
+            return point;
+        }
+        let f = step as f64 / steps as f64;
+        let ff = f as f32;
+        StrokePoint {
+            x: start.x + (point.x - start.x) * f,
+            y: start.y + (point.y - start.y) * f,
+            pressure: start.pressure + (point.pressure - start.pressure) * ff,
+            pressure_present: start.pressure_present || point.pressure_present,
+            tilt_x: start.tilt_x + (point.tilt_x - start.tilt_x) * ff,
+            tilt_y: start.tilt_y + (point.tilt_y - start.tilt_y) * ff,
+            rotation: start.rotation + (point.rotation - start.rotation) * ff,
+            wheel: start.wheel + (point.wheel - start.wheel) * ff,
+            time: start.time + (point.time - start.time) * f,
+        }
+    })
 }
 
 /// The reference's alert for a Mixer Brush press in an Indexed Color document (#11958).
@@ -430,6 +448,8 @@ pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("brush.mixer.sample", "sampling size is limited to 1024 pixels"));
     }
     brush.flow = 1.0;
+    // One point is a whole stroke's start: a start taper would sample it at no pressure.
+    brush.taper = photocraft_paint::taper::Taper::default();
     let dabs = photocraft_paint::dabs(&Stroke { brush: brush.clone(), points });
     let dab = dabs.first().ok_or_else(|| bad("brush.mixer.sample", "brush has no contact"))?;
     let ctx = BrushContext::new(&brush);
