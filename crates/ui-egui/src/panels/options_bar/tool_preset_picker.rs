@@ -41,7 +41,7 @@ impl PickerProps {
         PickerProps {
             open: app.ui.tool_preset_picker,
             only: current_tool_only(app),
-            presets: tool_presets::listed(app),
+            presets: if app.ui.tool_preset_picker { tool_presets::listed(app) } else { Vec::new() },
             selected: app.ui.presets_ui.selected.get("toolPresets").cloned(),
         }
     }
@@ -66,7 +66,10 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
     if clicked(opener) {
         open = !open;
     }
-    if open {
+    if open && !props.open {
+        // The props list no presets while the picker is closed: report the opening and draw it once they are listed.
+        ui.ctx().request_repaint();
+    } else if open {
         let mut only = props.only;
         let source = PresetSource::new(props.presets.as_slice(), PresetFns::new(tool_preset_rows));
         // The list's view state (its open groups, search and zoom) lives with the opener for the session.
@@ -92,12 +95,13 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                         out.events
                     })
                     .inner;
-                let mut applied = Vec::new();
+                // A double click reports Select and then Activate for the same row: only the last pick applies.
+                let mut applied = None;
                 for event in picked.into_iter().flatten() {
                     match event {
-                        PresetEvent::Select { key: PresetKey::Item(name), .. } => applied.push(name),
+                        PresetEvent::Select { key: PresetKey::Item(name), .. } => applied = Some(name),
                         PresetEvent::Activate { key: PresetKey::Item(name), .. } => {
-                            applied.push(name);
+                            applied = Some(name);
                             body.request_close_as(CloseReason::Activated);
                         }
                         _ => {}
@@ -106,7 +110,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                 applied
             });
         ui.ctx().data_mut(|d| d.insert_temp(key, state));
-        events.extend(shown.inner.into_iter().flatten().map(PickerEvent::Apply));
+        events.extend(shown.inner.flatten().map(PickerEvent::Apply));
         if only != props.only {
             events.push(PickerEvent::CurrentToolOnly(only));
         }

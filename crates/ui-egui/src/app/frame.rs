@@ -229,6 +229,11 @@ impl PhotocraftApp {
         let home = self.home_screen_up();
         let panels_on = &self.ui.panels;
         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
+        // The tool preset picker hangs from the options bar's tool icon: with the bar not drawn nothing could show or
+        // close it, so it is closed rather than reopening unasked when the bar returns.
+        if home || !options_bar {
+            self.ui.tool_preset_picker = false;
+        }
         let shell_status = status_bar && !home && panels::status_bar::uses_shell_slot(self);
         let window_title = panels::title_bar::window_title(self);
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
