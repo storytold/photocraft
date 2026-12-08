@@ -11,7 +11,7 @@ use craft::ui::bars::ConstraintFields;
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
-use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::display::{Divider, Elide, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
@@ -429,9 +429,10 @@ fn marquee(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     select_and_mask(app, ui);
 }
 
-/// A faint hint after the members.
+/// A faint hint after the members. It stays one line, cut at the end when the bar runs out of room: a wrapped hint
+/// makes the bar's line taller than the shell's options slot (#21965).
 fn hint(ui: &mut egui::Ui, text: String) {
-    Text::new(text).shade(Shade::Faint).show(ui);
+    Text::new(text).shade(Shade::Faint).elide(Elide::End).show(ui);
 }
 
 /// The lassos: operations, Feather, Anti-alias, the Magnetic Lasso's settings, Select and Mask and
