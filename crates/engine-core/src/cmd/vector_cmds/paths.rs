@@ -104,6 +104,9 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     let append = p.get("op").and_then(Value::as_str).map(|o| op_from(o).ok_or_else(|| bad(CMD, format!("unknown op `{o}`")))).transpose()?;
     let label = pen_history_name(p, CMD, if is_work(name.as_deref()) { "Work Path" } else { "Save Path" })?;
+    // Editing the path the painting symmetry is taken from moves the symmetry with it.
+    let source = if is_work(name.as_deref()) { "work".to_owned() } else { name.clone().unwrap_or_default() };
+    let follows = crate::symmetry_cmds::follows_path(s, &source);
     s.edit(label, |doc, _| {
         let merge = |old: Option<&Path>, new: Path| -> Result<Path> {
             let merged = match (old, append) {
@@ -129,12 +132,23 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
             match doc.paths.iter_mut().find(|q| q.name == n) {
                 Some(q) => {
                     q.path = merge(Some(&q.path), path)?;
+                    // A symmetry path edited into one that gives no symmetry is no longer the active one,
+                    // whether or not its symmetry is in force: it has none to give.
+                    if q.symmetry.as_ref().is_some_and(|sym| sym.active)
+                        && !crate::symmetry_cmds::gives_symmetry(q)
+                        && let Some(sym) = q.symmetry.as_mut()
+                    {
+                        sym.active = false;
+                    }
                 }
-                None => doc.paths.push(NamedPath { name: n, path: merge(None, path)?, psd_raw: None }),
+                None => doc.paths.push(NamedPath { name: n, path: merge(None, path)?, psd_raw: None, symmetry: None }),
             }
         }
         Ok(())
     })?;
+    if follows {
+        crate::symmetry_cmds::follow_path_edit(s, &source);
+    }
     let path = resolve_path(s, name.as_deref())?;
     Ok(json!({ "name": name.unwrap_or_else(|| "work".into()), "path": path_json(&path) }))
 }
@@ -457,6 +471,14 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if is_work(Some(&to)) {
         return Err(bad(CMD, "`to` cannot name the work path"));
     }
+    // The painting symmetry taken from the path keeps it under its new name; a saved work path
+    // becomes the active symmetry path.
+    let source = if is_work(name.as_deref()) { "work".to_owned() } else { name.clone().unwrap_or_default() };
+    let follows = crate::symmetry_cmds::follows_path(s, &source);
+    // A path symmetry names its source path, and "layer" names the active layer's path instead.
+    if follows && to == "layer" && s.active().and_then(|st| st.symmetry.as_ref()).and_then(|sym| sym.path_source()).is_some() {
+        return Err(bad(CMD, "the path the painting symmetry is taken from cannot be named \"layer\""));
+    }
     s.edit(if is_work(name.as_deref()) { "Save Path" } else { "Rename Path" }, |doc, _| {
         if doc.paths.iter().any(|q| q.name == to) {
             return Err(EngineError::Other(format!("a path named \"{to}\" already exists")));
@@ -464,7 +486,11 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
         if is_work(name.as_deref()) {
             // Photoshop: saving the work path turns it into a named path.
             let path = doc.work_path.take().ok_or_else(|| EngineError::Other("no work path".into()))?;
-            doc.paths.push(NamedPath { name: to.clone(), path, psd_raw: None });
+            let symmetry = follows.then(|| {
+                crate::symmetry_cmds::deactivate(doc);
+                photocraft_doc::PathSymmetry { preset: None, active: true }
+            });
+            doc.paths.push(NamedPath { name: to.clone(), path, psd_raw: None, symmetry });
             return Ok(());
         }
         let n = name.clone().unwrap_or_default();
@@ -477,6 +503,13 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
+    if follows {
+        crate::symmetry_cmds::rename_source(s, &source, &to);
+    }
+    // The symmetry remembered for Last Used Symmetry follows the new name too.
+    if let Some(st) = s.active_mut() {
+        crate::symmetry_cmds::rename_last_used(st, &source, &to);
+    }
     Ok(json!({ "name": to }))
 }
 
@@ -560,7 +593,7 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Fill Path", |doc, _| {
         let area = doc.bounds();
         let r = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
-        // The feather reaches 3σ = 3 × radius (σ = radius, as in Photoshop), plus a pixel.
+        // Allow for the feather kernel and a pixel of antialiasing.
         let feather_pad = (feather.ceil() as i32).saturating_mul(3).saturating_add(1);
         let area = r.pixel_bounds().map_or(area, |b| b.inflate(feather_pad).intersect(&area));
         if area.is_empty() {
