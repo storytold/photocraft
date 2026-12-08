@@ -434,6 +434,59 @@ fn split_warp_rejects_a_misspelled_point_before_editing_the_stored_warp() {
 }
 
 #[test]
+fn stored_split_refuses_inline_only_options_without_changing_the_warp_or_history() {
+    const CMD: &str = "edit.transform.splitWarpCrosswise";
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("layer.smartObjects.warp", json!({"style": "wave", "bend": 25})).unwrap();
+    let st = s.active().unwrap();
+    let id = st.active_layer.unwrap();
+    let doc = st.doc.clone();
+    let past = st.history.past_len();
+    let original = smart_warp_doc_space(doc.layer(id).unwrap()).unwrap();
+    let [x0, y0, x1, y1] = original.bounds;
+    let at = [x0 + (x1 - x0) * 0.25, y0 + (y1 - y0) * 0.4];
+
+    for (key, value) in [
+        ("rect", json!(original.bounds)),
+        ("grid", json!([2, 2])),
+        ("bend", json!(50)),
+        ("hDistort", json!(10)),
+        ("vDistort", json!(10)),
+        ("vertical", json!(false)),
+        ("values", json!([0, 0, 0, 0, 0, 0, 0])),
+        ("_pickedAnchor", json!(4)),
+    ] {
+        let mut args = json!({"at": at});
+        args[key] = value;
+        let err = s.execute(CMD, args).unwrap_err();
+        assert!(matches!(&err, EngineError::BadParams { msg, .. } if msg.contains(&format!("`{key}` requires an inline warp"))), "{err}");
+        assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc), "{key} changed the document");
+        assert_eq!(s.active().unwrap().history.past_len(), past, "{key} added a History step");
+    }
+
+    for args in [
+        json!({"warp": original}),
+        json!({"mesh": BezierMesh::identity(original.bounds, 1, 1), "rect": original.bounds}),
+        json!({"style": "custom", "grid": [2, 2], "rect": original.bounds, "at": at}),
+    ] {
+        let reply = s.execute(CMD, args).unwrap();
+        assert!(reply.get("layer").is_none(), "an inline split returns its warp without editing a layer");
+        let cut: Warp = serde_json::from_value(reply["warp"].clone()).unwrap();
+        assert!(cut.mesh.unwrap().is_valid());
+        assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+        assert_eq!(s.active().unwrap().history.past_len(), past);
+    }
+
+    let reply = s.execute(CMD, json!({"at": at})).unwrap();
+    assert_eq!(reply["layer"], json!(id.0));
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1);
+    let layer = s.active().unwrap().doc.layer(id).unwrap();
+    let LayerContent::Smart(smart) = &layer.content else { panic!("expected the same Smart Object") };
+    assert_eq!(json!(smart.warp), reply["warp"]);
+}
+
+#[test]
 fn extreme_rect_is_bad_params_not_a_giant_warp() {
     let mut s = session(8);
     for cmd in ["edit.transform.warp", "layer.smartObjects.warp"] {
