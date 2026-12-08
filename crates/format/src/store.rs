@@ -285,8 +285,8 @@ fn manifest_json(manifest: &Manifest, full_composite: bool) -> Result<Vec<u8>> {
     } else {
         serde_json::to_vec_pretty(manifest)?
     };
-    // The nesting and the items only: a save checks no manifest size.
-    craft_pcraft_format::check_manifest(&json, &manifest_limits(usize::MAX))?;
+    // A successful save must reopen under the default reader's size budget too.
+    craft_pcraft_format::check_manifest(&json, &manifest_limits(LoadOptions::default().max_manifest_bytes))?;
     Ok(json)
 }
 
