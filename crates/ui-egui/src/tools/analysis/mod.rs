@@ -178,11 +178,11 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
     }
     Some(match id {
         "image.analysis.rulerTool" => {
-            app.ui.tool = Tool::Ruler;
+            crate::tool_memory::select(app, Tool::Ruler);
             Ok(json!({"tool": "Ruler"}))
         }
         "image.analysis.countTool" => {
-            app.ui.tool = Tool::Count;
+            crate::tool_memory::select(app, Tool::Count);
             Ok(json!({"tool": "Count"}))
         }
         // PLAN: the dialog names in the reply are assumed; `dialogs::open` is `Result<DialogId, String>` (shared.md) and
