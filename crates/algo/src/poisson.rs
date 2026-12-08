@@ -230,6 +230,8 @@ pub fn seamless_clone(w: usize, h: usize, ch: usize, src: &[f32], dst: &[f32], m
 /// [`TRIM_FACTOR`] times the median boundary mismatch is not trusted by [`seamless_clone_trimmed`].
 const TRIM_FLOOR: f32 = 0.1;
 const TRIM_FACTOR: f32 = 3.0;
+/// The most surroundings colours [`seamless_clone_trimmed`] compares a source pixel with.
+const PALETTE_SIZE: usize = 256;
 
 /// [`seamless_clone`] for a source that may be wrong along part of the boundary, such as a
 /// translated patch whose window runs off the textured area into a different background. A few
@@ -258,6 +260,12 @@ pub fn seamless_clone_trimmed(w: usize, h: usize, ch: usize, src: &[f32], dst: &
     // Where the source disagrees with the surroundings by that much, take the destination
     // instead: the whole connected stretch of disagreeing pixels reaching into the region from
     // those boundary pixels, and one pixel more, so none of the foreign colour is carried in.
+    // Inside the region the destination is what is being removed, not the surroundings: a source
+    // pixel with a colour the surroundings have is not foreign however far it is from the spot, and
+    // a destination pixel with none is taken from the surroundings carried in instead.
+    let step = boundary.len().div_ceil(PALETTE_SIZE).max(1);
+    let palette: Vec<&[f32]> = boundary.iter().step_by(step).map(|&i| &dst[i * ch..(i + 1) * ch]).collect();
+    let off_palette = |px: &[f32]| palette.iter().all(|p| p.iter().zip(px).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max) > limit);
     let mut foreign = vec![false; w * h];
     let mut queue: Vec<usize> = boundary.iter().copied().filter(|&i| mismatch(i) > limit).collect();
     queue.iter().for_each(|&i| foreign[i] = true);
@@ -265,21 +273,30 @@ pub fn seamless_clone_trimmed(w: usize, h: usize, ch: usize, src: &[f32], dst: &
         let (x, y) = (i % w, i / w);
         let near = [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)];
         for j in near.into_iter().flatten() {
-            if !foreign[j] && mask[j] && mismatch(j) > limit {
+            if !foreign[j] && mask[j] && mismatch(j) > limit && off_palette(&src[j * ch..(j + 1) * ch]) {
                 foreign[j] = true;
                 queue.push(j);
             }
         }
     }
-    let mut patched = src.to_vec();
+    let mut taken = vec![false; w * h];
     for i in (0..w * h).filter(|&i| foreign[i]) {
-        let (x, y) = ((i % w) as i64, (i / w) as i64);
-        for j in (y - 1).max(0)..=(y + 1).min(h as i64 - 1) {
-            for k in (x - 1).max(0)..=(x + 1).min(w as i64 - 1) {
-                let p = j as usize * w + k as usize;
-                patched[p * ch..(p + 1) * ch].copy_from_slice(&dst[p * ch..(p + 1) * ch]);
+        let (x, y) = (i % w, i / w);
+        for j in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+            for k in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                taken[j * w + k] = true;
             }
         }
+    }
+    let damaged: Vec<bool> = (0..w * h).map(|p| taken[p] && mask[p] && off_palette(&dst[p * ch..(p + 1) * ch])).collect();
+    let clean = damaged.iter().any(|&d| d).then(|| membrane_fill(w, h, ch, dst, mask));
+    let mut patched = src.to_vec();
+    for p in (0..w * h).filter(|&p| taken[p]) {
+        let from = match &clean {
+            Some(clean) if damaged[p] => clean,
+            _ => dst,
+        };
+        patched[p * ch..(p + 1) * ch].copy_from_slice(&from[p * ch..(p + 1) * ch]);
     }
     seamless_clone(w, h, ch, &patched, dst, mask)
 }
@@ -398,5 +415,25 @@ mod tests {
         assert!(error(&trimmed) < 0.05, "{}", error(&trimmed));
         // With nothing foreign in the source the two solves agree.
         assert_eq!(seamless_clone_trimmed(w, h, ch, &dst, &dst, &mask), seamless_clone(w, h, ch, &dst, &dst, &mask));
+    }
+
+    #[test]
+    fn trimmed_clone_does_not_bring_back_the_spot_a_foreign_strip_reaches() {
+        let (w, h, ch) = (48, 24, 1);
+        let inside = |x: usize, y: usize, x0: usize, x1: usize, y0: usize, y1: usize| (x0..x1).contains(&x) && (y0..y1).contains(&y);
+        let mask: Vec<bool> = (0..w * h).map(|i| inside(i % w, i / w, 6, 42, 4, 20)).collect();
+        let spot = |i: usize| inside(i % w, i / w, 22, 28, 10, 14);
+        // The destination is flat apart from the spot being removed; the source is that flat colour with a faint
+        // texture, except for a foreign strip that runs in from the left edge as far as the spot.
+        let dst: Vec<f32> = (0..w * h).map(|i| if spot(i) { 0.0 } else { 0.6 }).collect();
+        let src: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if inside(x, y, 0, 22, 9, 15) { 0.2 } else { 0.6 + if (x / 4) % 2 == 0 { 0.02 } else { -0.02 } }
+            })
+            .collect();
+        let out = seamless_clone_trimmed(w, h, ch, &src, &dst, &mask);
+        let healed = (0..w * h).filter(|&i| spot(i)).map(|i| out[i]).sum::<f32>() / 24.0;
+        assert!((healed - 0.6).abs() < (healed - 0.0).abs(), "the spot's colour came back: {healed}");
     }
 }
