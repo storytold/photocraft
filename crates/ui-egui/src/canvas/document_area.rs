@@ -429,3 +429,7 @@ mod eyedropper_inactive_right_click_tests;
 #[cfg(test)]
 #[path = "eyedropper_inactive_document_tests.rs"]
 mod eyedropper_inactive_document_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_views_tests.rs"]
+mod eyedropper_views_tests;
