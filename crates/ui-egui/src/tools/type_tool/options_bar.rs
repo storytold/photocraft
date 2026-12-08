@@ -50,7 +50,7 @@ fn automatic_size(zoom: f32, dpi: f32) -> f32 {
 }
 
 /// A display fallback that leaves a selected/existing type layer's properties authoritative.
-pub(super) fn new_type_size(app: &PhotocraftApp) -> Option<f32> {
+pub(crate) fn new_type_size(app: &PhotocraftApp) -> Option<f32> {
     if target(app).is_some() {
         return None;
     }
@@ -60,11 +60,15 @@ pub(super) fn new_type_size(app: &PhotocraftApp) -> Option<f32> {
 /// A new horizontal layer's size, independent of the existing layer whose properties the bar shows.
 /// Point-click inheritance still takes precedence in create_params; a new paragraph box does not inherit.
 pub(super) fn creation_size(app: &PhotocraftApp) -> Option<f32> {
+    creation_size_at_zoom(app, app.current_zoom())
+}
+
+pub(super) fn creation_size_at_zoom(app: &PhotocraftApp, zoom: f32) -> Option<f32> {
     if app.ui.tool != crate::state::Tool::Type || !app.session.prefs().type_.set_default_font_size_automatically {
         return None;
     }
     let document = app.session.active_tracked()?;
-    Some(app.ui.type_size_overrides.get(&document.source()).copied().unwrap_or_else(|| automatic_size(app.current_zoom(), document.doc.resolution_dpi)))
+    Some(app.ui.type_size_overrides.get(&document.source()).copied().unwrap_or_else(|| automatic_size(zoom, document.doc.resolution_dpi)))
 }
 
 /// Record a real size choice from the common controls/defaults path, never from merely showing a computed value.
@@ -77,36 +81,56 @@ pub(crate) fn remember_size_choice(app: &mut PhotocraftApp, size: f32) {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct SizeGesture {
+    document: u64,
+    previous: Option<f32>,
+    stored_size: f32,
+}
+
+fn size_gesture_key(id: &craft::behavior::GestureId) -> egui::Id {
+    egui::Id::unique("photocraft.auto-type-size-before").with(id)
+}
+
+/// A gesture belongs to its original document even if another tab becomes active.
+pub(super) fn gesture_matches_document<T>(app: &PhotocraftApp, event: &EditEvent<T>) -> bool {
+    event
+        .id()
+        .and_then(|id| app.ctx().data(|data| data.get_temp::<SizeGesture>(size_gesture_key(&id))))
+        .is_none_or(|saved| app.session.active_tracked().is_some_and(|document| document.source() == saved.document))
+}
+
 /// Remember automatic-vs-explicit state before either the Character panel or bar applies a gesture.
 /// Keep this separate from its default writeback: Cancel restores the document state after that writeback.
 pub(super) fn begin_size_gestures<T>(app: &mut PhotocraftApp, events: &[EditEvent<T>]) {
     let Some(document) = app.session.active_tracked().map(|st| st.source()) else { return };
     for event in events {
         if let EditEvent::Begin { id, .. } = event {
-            let draft = egui::Id::unique("photocraft.auto-type-size-before").with(document).with(id);
-            let previous = app.ui.type_size_overrides.get(&document).copied();
-            app.ctx().data_mut(|data| data.insert_temp(draft, previous));
+            let saved = SizeGesture { document, previous: app.ui.type_size_overrides.get(&document).copied(), stored_size: app.ui.tool_options.type_size };
+            app.ctx().data_mut(|data| data.insert_temp(size_gesture_key(id), saved));
         }
     }
 }
 
 pub(super) fn finish_size_gestures<T>(app: &mut PhotocraftApp, events: &[EditEvent<T>]) {
-    let Some(document) = app.session.active_tracked().map(|st| st.source()) else { return };
     for event in events {
         let Some(id) = event.id() else { continue };
-        let draft = egui::Id::unique("photocraft.auto-type-size-before").with(document).with(id);
+        let draft = size_gesture_key(&id);
         match event {
             EditEvent::Commit { .. } => {
-                app.ctx().data_mut(|data| data.remove_temp::<Option<f32>>(draft));
+                app.ctx().data_mut(|data| data.remove_temp::<SizeGesture>(draft));
             }
             EditEvent::Cancel { .. } => {
-                if let Some(previous) = app.ctx().data_mut(|data| data.remove_temp::<Option<f32>>(draft)) {
-                    match previous {
+                if let Some(saved) = app.ctx().data_mut(|data| data.remove_temp::<SizeGesture>(draft)) {
+                    if app.session.active_tracked().is_some_and(|document| document.source() == saved.document) {
+                        app.ui.tool_options.type_size = saved.stored_size;
+                    }
+                    match saved.previous {
                         Some(size) => {
-                            app.ui.type_size_overrides.insert(document, size);
+                            app.ui.type_size_overrides.insert(saved.document, size);
                         }
                         None => {
-                            app.ui.type_size_overrides.remove(&document);
+                            app.ui.type_size_overrides.remove(&saved.document);
                         }
                     }
                 }

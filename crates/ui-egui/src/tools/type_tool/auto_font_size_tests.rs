@@ -279,6 +279,7 @@ fn active_layer_inheritance_and_existing_text_edits_keep_their_size() {
 #[test]
 fn cancelling_a_size_gesture_restores_automatic_behavior() {
     let mut app = app(1.0, 72.0);
+    app.ui.tool_options.type_size = 77.0;
     let change = |size| TypeBarChange::Character(CharacterChange::Size(size));
     let id = GestureId::new(1);
     type_tool::values::apply_bar_events(
@@ -287,6 +288,7 @@ fn cancelling_a_size_gesture_restores_automatic_behavior() {
     );
     assert_eq!(super::new_type_size(&app), Some(30.0));
     type_tool::values::apply_bar_events(&mut app, &[EditEvent::cancel(id, CancelReason::Escape, Some(Mixed::Same(change(50.0))))]);
+    assert_eq!(app.ui.tool_options.type_size, 77.0, "the computed Begin value is not the stored default");
     app.ui.views[0].zoom = 0.5;
     assert_eq!(super::new_type_size(&app), Some(100.0));
 }
@@ -385,4 +387,123 @@ fn cancelling_an_off_preference_size_gesture_does_not_turn_automatic_state_into_
     assert!(app.ui.type_size_overrides.is_empty(), "the cancelled choice restores automatic state even while the preference is off");
     app.run("prefs.set", json!({"path": "type.setDefaultFontSizeAutomatically", "value": true})).unwrap();
     assert_eq!(super::new_type_size(&app), Some(24.0));
+}
+
+#[test]
+fn resetting_type_restores_automatic_creation_and_reset_all_clears_other_document_choices() {
+    let mut app = app(0.5, 72.0);
+    type_tool::defaults::apply_defaults(&mut app, &json!({"size": 30.0}));
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "tool.reset", json!({})).unwrap();
+    assert_eq!(super::new_type_size(&app), Some(100.0));
+    assert_eq!(type_tool::TypeSnapshot::live(&app).options.type_size, 100.0);
+    type_tool::defaults::apply_defaults(&mut app, &json!({"size": 30.0}));
+    app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+    type_tool::defaults::apply_defaults(&mut app, &json!({"size": 42.0}));
+    crate::menus::invoke(&mut app, &ctx, "tool.resetAll", json!({"confirmed": true})).unwrap();
+    assert!(app.ui.type_size_overrides.is_empty());
+    assert_eq!(super::new_type_size(&app), Some(50.0));
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    assert_eq!(super::new_type_size(&app), Some(100.0));
+}
+
+#[test]
+fn task_bar_style_changes_establish_a_choice_and_character_defaults_match_the_bar() {
+    let mut app = app(0.5, 72.0);
+    app.ui.tool_options.type_size = 77.0;
+    assert_eq!(type_tool::values::character_values(&app).size, super::new_type_size(&app));
+    let id = app.run("type.create", json!({"text": "Existing", "size": 60, "x": 50, "y": 100})).unwrap()["layer"].as_u64().unwrap();
+    // The floating task bar uses apply with a target, without remember_defaults.
+    type_tool::defaults::apply(&mut app, json!({"size": 42.0, "metricsAsShown": true}), None);
+    assert_eq!(text_layer(&app.session.active().unwrap().doc, LayerId(id)).unwrap().char_runs()[0].style.size_pt, 42.0);
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert_eq!(super::new_type_size(&app), Some(42.0));
+    assert_eq!(type_tool::values::character_values(&app).size, Some(42.0));
+}
+
+#[test]
+fn size_gestures_cannot_apply_their_terminal_value_to_another_document() {
+    for cancel in [false, true] {
+        let mut app = app(0.5, 72.0);
+        app.ui.tool_options.type_size = 77.0;
+        let change = |size| TypeBarChange::Character(CharacterChange::Size(size));
+        let id = GestureId::new(19);
+        type_tool::values::apply_bar_events(
+            &mut app,
+            &[EditEvent::begin(id, Mixed::Same(change(100.0)), "Size".into(), None), EditEvent::update(id, change(30.0))],
+        );
+        app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+        type_tool::defaults::apply_defaults(&mut app, &json!({"size": 42.0}));
+        let terminal = if cancel {
+            EditEvent::cancel(id, CancelReason::Escape, Some(Mixed::Same(change(100.0))))
+        } else {
+            EditEvent::commit(id, Mixed::Same(change(100.0)), change(30.0))
+        };
+        type_tool::values::apply_bar_events(&mut app, std::slice::from_ref(&terminal));
+        assert_eq!(super::new_type_size(&app), Some(42.0));
+        assert_eq!(app.ui.tool_options.type_size, 42.0);
+        assert!(super::gesture_matches_document(&app, &terminal), "the terminal event removed its snapshot");
+        app.run("document.activate", json!({"document": 0})).unwrap();
+        assert_eq!(super::new_type_size(&app), Some(if cancel { 100.0 } else { 30.0 }));
+    }
+}
+
+#[test]
+fn new_window_creation_uses_its_device_pixel_zoom_and_keeps_explicit_choices() {
+    let mut app = app(1.0, 72.0);
+    app.ui.tool_options.type_size = 77.0;
+    let document = app.session.active().unwrap().doc.id;
+    let window = app.ui.document_windows.new_window_for(&document, egui::Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(500.0, 400.0)));
+    let mut view = app.ui.views[0].clone();
+    view.zoom = 2.0;
+    app.ui.window_views.insert(window, view);
+    let zoom = app.ui.window_views[&window].zoom;
+    assert_eq!(super::new_type_size(&app), Some(50.0), "the main view is unchanged");
+    assert_eq!(type_tool::TypeSnapshot::at_zoom(&app, zoom).options.type_size, 25.0);
+    type_tool::defaults::apply_defaults(&mut app, &json!({"size": 30.0}));
+    assert_eq!(type_tool::TypeSnapshot::at_zoom(&app, zoom).options.type_size, 30.0);
+    app.run("prefs.set", json!({"path": "type.setDefaultFontSizeAutomatically", "value": false})).unwrap();
+    app.ui.tool_options.type_size = 77.0;
+    assert_eq!(type_tool::TypeSnapshot::at_zoom(&app, zoom).options.type_size, 77.0);
+}
+
+#[test]
+fn a_real_new_window_canvas_creates_type_at_its_own_zoom() {
+    let mut app = app(1.0, 72.0);
+    app.background_jobs = false;
+    app.ui.panels.context_task_bar = false;
+    let document = app.session.active().unwrap().doc.id;
+    let rect = egui::Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(500.0, 400.0));
+    let window = app.ui.document_windows.new_window_for(&document, rect);
+    let mut view = app.ui.views[0].clone();
+    view.zoom = 2.0;
+    view.center = [400.0, 300.0];
+    view.pending.clear();
+    app.ui.window_views.insert(window, view);
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+        |ui, (app, ready): &mut (Box<PhotocraftApp>, bool)| {
+            if *ready {
+                crate::canvas::document_windows::extra_windows(app, ui);
+            }
+        },
+        (app, false),
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.state_mut().1 = true;
+    h.run_steps(8);
+    let start = rect.center();
+    let end = start + egui::vec2(60.0, 40.0);
+    h.event(egui::Event::PointerMoved(start));
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(end));
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    let state = h.state().0.session.active().unwrap();
+    let edit = h.state().0.ui.text_edit.as_ref().expect("the window gesture created an editable text layer");
+    let text = text_layer(&state.doc, LayerId(edit.layer)).unwrap();
+    assert_eq!(text.char_runs()[0].style.size_pt, 25.0);
+    assert_eq!(h.state().0.ui.views[0].zoom, 1.0, "creation did not borrow or rewrite the main view");
 }

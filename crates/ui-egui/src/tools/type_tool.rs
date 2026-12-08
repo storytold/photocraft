@@ -24,7 +24,7 @@ mod layout;
 mod options_bar;
 #[cfg(test)]
 pub(crate) use defaults::apply_defaults;
-pub(crate) use options_bar::remember_size_choice;
+pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
 mod pointer;
 pub mod task_bar;

@@ -101,6 +101,11 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
         .filter(|k| !NOT_IN_PRESETS.contains(k))
         .filter_map(|k| Some(((*k).to_string(), all.get(*k)?.clone())))
         .collect();
+    if tool == Tool::Type
+        && let Some(size) = crate::type_tool::new_type_size(app)
+    {
+        own.insert("type_size".into(), json!(size));
+    }
     if let Some(transform) = own.get_mut("transform").and_then(Value::as_object_mut) {
         transform.insert("showReferencePoint".into(), json!(app.session.prefs().tools.show_reference_point));
     }
@@ -213,5 +218,28 @@ mod tests {
         select(&mut app, &name);
         assert!(app.ui.tool_options.sample_all.blur);
         assert!(app.ui.tool_options.sample_all.magic_wand, "the Magic Wand's Sample All Layers is not Blur's");
+    }
+}
+
+#[cfg(test)]
+mod automatic_type_size_tests {
+    use super::*;
+
+    #[test]
+    fn saving_the_shown_type_default_keeps_it_when_the_preset_is_selected() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+        app.sync_views();
+        app.ui.tool = Tool::Type;
+        app.ui.views[0].zoom = 0.5;
+        app.ui.tool_options.type_size = 77.0;
+        let params = new_params(&app, Tool::Type);
+        assert_eq!(params["options"]["toolOptions"]["type_size"], 100.0);
+        let made = app.run("tool.presets.new", params).unwrap();
+        let name = made["name"].as_str().unwrap();
+        app.ui.views[0].zoom = 2.0;
+        select(&mut app, name);
+        assert_eq!(crate::type_tool::new_type_size(&app), Some(100.0));
+        assert_eq!(app.ui.tool_options.type_size, 100.0);
     }
 }

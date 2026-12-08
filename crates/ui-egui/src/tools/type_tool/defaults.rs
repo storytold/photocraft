@@ -258,10 +258,13 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or(coalesce) {
         p["coalesce"] = json!(key);
     }
-    if app.run("type.setStyle", p).is_ok()
-        && let Some(kept) = kept
-    {
-        insertion_style::rebase(app, kept, &props);
+    if app.run("type.setStyle", p).is_ok() {
+        if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
+            super::options_bar::remember_size_choice(app, size as f32);
+        }
+        if let Some(kept) = kept {
+            insertion_style::rebase(app, kept, &props);
+        }
     }
 }
 

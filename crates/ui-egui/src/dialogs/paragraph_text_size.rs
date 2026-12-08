@@ -61,23 +61,30 @@ fn build(w: f64, h: f64) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog
 /// Alt+drag and OK, so the box always uses what was active at the drag. A control that changes them
 /// while the dialog happens to be open therefore cannot leak into the new layer (#12044).
 pub fn open(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64) -> DialogId {
-    open_with(app, at, w, h, false)
+    let settings = crate::type_tool::TypeSnapshot::live(app);
+    open_with(app, at, w, h, false, settings)
+}
+
+pub(crate) fn open_at_zoom(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, zoom: f32) -> DialogId {
+    let settings = crate::type_tool::TypeSnapshot::at_zoom(app, zoom);
+    open_with(app, at, w, h, false, settings)
 }
 
 /// Open the dialog centred on `(x, y)` — the Vertical Type Mask tool's Alt+drag start (#12090):
 /// the fields prefill the size to place, `(w, h)` is twice the dragged size there, and OK centres
 /// the box on `(x, y)`, so fields edited in the dialog keep the box centred on the drag start.
 pub fn open_centred(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64) -> DialogId {
-    open_with(app, at, w, h, true)
+    let settings = crate::type_tool::TypeSnapshot::live(app);
+    open_with(app, at, w, h, true, settings)
 }
 
 /// The shared open: `centred` goes into the captured state next to the anchor point.
-fn open_with(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, centred: bool) -> DialogId {
+fn open_with(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, centred: bool, settings: crate::type_tool::TypeSnapshot) -> DialogId {
     let captured = json!({
         "at": [at[0], at[1]],
         "centred": centred,
         "document": app.session.active().map(|st| json!(st.doc.id)).unwrap_or(Value::Null),
-        "settings": crate::type_tool::TypeSnapshot::live(app),
+        "settings": settings,
     });
     let fields = DialogFields::from_pairs([(WIDTH, FieldValue::Number(w)), (HEIGHT, FieldValue::Number(h))]);
     params::open_param_unsaved(app, KEY, fields, captured, build(w, h))
