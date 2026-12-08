@@ -145,13 +145,18 @@ mod tests {
     fn the_first_frame_can_paint_before_a_settled_request_starts_refinement() {
         let mut worker = Worker::default();
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        // This test runs two egui frames without a renderer to consume the texture updates.
+        ctx.run_ui(Default::default(), |ui| {
             worker.first_frame_published(ui.ctx());
             assert!(worker.published_in(ui.ctx()));
-        });
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        })
+        .textures_delta
+        .clear();
+        ctx.run_ui(Default::default(), |ui| {
             assert!(!worker.published_in(ui.ctx()));
-        });
+        })
+        .textures_delta
+        .clear();
     }
 
     #[test]
