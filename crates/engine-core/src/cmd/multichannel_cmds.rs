@@ -296,6 +296,66 @@ pub fn inks_mut(doc: &mut Document) -> impl Iterator<Item = &mut Surface> {
     doc.channels.iter_mut().filter(|c| c.spot.is_some()).map(|c| &mut c.surface)
 }
 
+/// The ink channels (indices into [`Document::channels`]) that a Type commit fills in a
+/// Multichannel document (#17919), or `None` when the commit keeps today's behaviour: the document
+/// must be an 8-bit Multichannel image with no Quick Mask, whose only layers besides the working
+/// type layer `besides` are the empty Background row, and whose targeted channel is the composite
+/// (every ink is active) or one ink. A layer mask, a colour channel or a plain alpha channel as the
+/// target, and 16- or 32-bit documents, are not measured.
+pub fn active_inks(st: &crate::DocState, besides: Option<photocraft_doc::LayerId>) -> Option<Vec<usize>> {
+    let doc = &st.doc;
+    if doc.mode != ColorMode::Multichannel || doc.depth != photocraft_color::SampleType::U8 || doc.quick_mask.is_some() {
+        return None;
+    }
+    let only_background = doc.layers.iter().filter(|l| Some(l.id) != besides).all(|l| {
+        doc.is_background(l.id)
+            && l.surface().is_some_and(|surface| {
+                surface.format() == doc.pixel_format()
+                    && surface.default_pixel().iter().all(|&value| value == 0.0)
+                    && (surface.tile_count() == 0 || surface.content_bounds().is_empty())
+            })
+    });
+    if !only_background {
+        return None;
+    }
+    let inks: Vec<usize> = doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
+    match st.channel_view.target {
+        ChannelTarget::Composite if !inks.is_empty() => Some(inks),
+        ChannelTarget::Alpha(i) if inks.contains(&i) => Some(vec![i]),
+        _ => None,
+    }
+}
+
+/// Prints `coverage` (0..=1 over `area`, row by row) as 100 % ink into the ink channels `inks`:
+/// each pixel's density moves towards solid by its coverage, times the selection's own coverage
+/// when `clip` is given, so an existing selection clips the fill. The part of `area` off the canvas
+/// has no ink to print on and is left out.
+pub fn fill_inks_with_coverage(doc: &mut Document, inks: &[usize], coverage: &[f32], area: photocraft_geom::Rect, clip: Option<&Surface>) {
+    let canvas = area.intersect(&doc.bounds());
+    if canvas.is_empty() || coverage.len() != area.width() as usize * area.height() as usize {
+        return;
+    }
+    let width = area.width() as usize;
+    let (cw, ch) = (canvas.width() as usize, canvas.height() as usize);
+    let mut alpha = Vec::with_capacity(cw * ch);
+    for y in canvas.y0..canvas.y1 {
+        let row = (y - area.y0) as usize * width;
+        for x in canvas.x0..canvas.x1 {
+            let c = coverage[row + (x - area.x0) as usize];
+            alpha.push(c * clip.map_or(1.0, |m| m.sample_channel(x, y, 0)));
+        }
+    }
+    for &i in inks {
+        let Some(channel) = doc.channels.get_mut(i) else { continue };
+        let surface = &mut channel.surface;
+        let mut density = surface.read_region(canvas);
+        for (d, a) in density.iter_mut().zip(&alpha) {
+            *d += (1.0 - *d) * a.clamp(0.0, 1.0);
+        }
+        surface.write_region(canvas, &density);
+    }
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: "image.mode.multichannel",

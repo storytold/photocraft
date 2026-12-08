@@ -509,3 +509,7 @@ mod channels_indexed_rows_tests;
 #[cfg(test)]
 #[path = "channels_multichannel_rows_tests.rs"]
 mod channels_multichannel_rows_tests;
+
+#[cfg(test)]
+#[path = "channels_multichannel_thumbnail_tests.rs"]
+mod channels_multichannel_thumbnail_tests;
