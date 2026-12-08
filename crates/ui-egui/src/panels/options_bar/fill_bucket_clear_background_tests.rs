@@ -223,7 +223,8 @@ fn analysis_tool_commands_commit_the_shown_bucket_mode_only_on_the_background() 
                 if background_active {
                     select(&mut app, background);
                 }
-                app.run(command, json!({})).unwrap();
+                let ctx = app.ctx().clone();
+                crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
                 assert_eq!(app.ui.tool, tool);
                 if background_active {
                     assert!(!app.ui.tool_options.bucket_clear && !app.ui.tool_options.bucket_behind, "{command}");
