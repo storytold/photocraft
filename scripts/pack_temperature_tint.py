@@ -9,7 +9,7 @@ compose crate embeds. Usage:
 
 File layout (zlib stream): for each axis (Temperature, Tint), each sign (+, -), each slider value in
 ANCHORS, one table of n^3 RGB triplets (n = 33 for 25, 50 and 100, else 17) in .cube order (red fastest,
-then green, then blue) over the grid levels min(k * 255 / (n - 1) rounded down to a multiple of 8 or 16, 255).
+then green, then blue) over the grid levels min(k * (256 / (n - 1)), 255): 0, 8, ..., 248, 255 or 0, 16, ..., 240, 255.
 Each byte is the 8-bit output minus the previous triplet's output along red (0 before the first), wrapping
 at 256.
 """
