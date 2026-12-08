@@ -67,6 +67,8 @@ fn a_panorama_pulls_the_exposures_toward_each_other() {
     assert!(r1 > r0, "the darker image gets brighter");
     let (gap0, gap1) = (l0 - r0, l1 - r1);
     assert!(gap1 < gap0, "the gap shrinks: {gap0} -> {gap1}");
+    assert!(l1 > r1, "the images stay in their original order: {l1} vs {r1}");
+    assert!(gap1 > 0.1 * gap0, "the gap shrinks but stays well above zero: {gap0} -> {gap1}");
 }
 
 /// The standard deviation of the first channel over `x0..x1` of a layer's middle rows.

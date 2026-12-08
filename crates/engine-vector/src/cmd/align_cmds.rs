@@ -262,10 +262,19 @@ fn blend_bytes_per_pixel(layers: u64, channels: u64, fuse: bool) -> u64 {
     layers.saturating_mul(channels.saturating_add(3)).saturating_add(channels.saturating_mul(2)).saturating_add(pyramids).saturating_mul(4)
 }
 
-/// (#14210): each colour channel is shifted by the difference between the merged picture's mean
-/// and the layer's mean, over the pixels where the layer is the one shown (mask weight over a
-/// half). That is the exposure and colour correction the merged picture already carries, kept on
-/// the layer itself and applied in full. It is an offset, not a gain: a gain would scale the
+/// The share of the shift toward the merged picture's mean that `pull_toward_blend` applies: each
+/// layer moves half of the way. Two exposures are meant to be pulled toward each other, not made
+/// equal: a layer's own mean is also the true brightness of its part of the scene (a sky is
+/// brighter than a shaded floor), so closing the whole gap would flatten that tonal difference.
+/// Half leaves the seam's correction to the mask blend, narrows the gap visibly, and keeps a gap
+/// that the two layers' different content can justify.
+const BLEND_PULL_SHARE: f64 = 0.5;
+
+/// (#14210): each colour channel is shifted by a share (`BLEND_PULL_SHARE`) of the difference
+/// between the merged picture's mean and the layer's mean, over the pixels where the layer is the
+/// one shown (mask weight over a half). That is the exposure and colour correction the merged
+/// picture already carries, kept on the layer itself and applied in part, so that two layers end
+/// closer to each other and not equal. It is an offset, not a gain: a gain would scale the
 /// layer's noise (its standard deviation) with its mean, while a shift moves the levels and leaves
 /// the spread as it was. Pixels the layer does not cover keep their samples, and so does every
 /// alpha. Returns whether anything changed.
@@ -283,7 +292,8 @@ fn pull_toward_blend(fmt: &photocraft_color::PixelFormat, layer: &mut [f32], alp
         }
     }
     // The shift of each channel's mean, held to half the range so one odd region cannot throw a layer.
-    let shift: [f32; 3] = std::array::from_fn(|c| if shown > 0 { ((merged[c] - own[c]) / shown as f64).clamp(-0.5, 0.5) as f32 } else { 0.0 });
+    let shift: [f32; 3] =
+        std::array::from_fn(|c| if shown > 0 { (BLEND_PULL_SHARE * (merged[c] - own[c]) / shown as f64).clamp(-0.5, 0.5) as f32 } else { 0.0 });
     if shift.iter().all(|d| d.abs() < 1e-4) {
         return false;
     }

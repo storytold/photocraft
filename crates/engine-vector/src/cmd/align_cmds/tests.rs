@@ -238,7 +238,8 @@ fn auto_blend_keeps_the_background() {
     assert!(s.active().unwrap().doc.layer(right).unwrap().mask.is_none(), "undo removes the masks");
 }
 
-/// Seamless Tones and Colors evens out a 10% exposure step between two panorama layers.
+/// Seamless Tones and Colors pulls the two layers of a 10% exposure step toward each other: the gap
+/// shrinks and a gap remains (#14210: the exposures are not made equal).
 #[test]
 fn auto_blend_panorama_seamless_matches_exposure() {
     let mut s = crate::session();
@@ -257,8 +258,10 @@ fn auto_blend_panorama_seamless_matches_exposure() {
     s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
     let doc = &s.active().unwrap().doc;
     let (a, b) = (doc.layer(ids[0]).unwrap().surface().unwrap().pixel(10, 30), doc.layer(ids[1]).unwrap().surface().unwrap().pixel(190, 30));
-    // 0.5 vs 0.55 without gain compensation.
-    assert!((a[2] - b[2]).abs() < 0.015, "{a:?} {b:?}");
+    // 0.5 vs 0.55 before the correction.
+    let (gap0, gap1) = (0.55 - 0.5, b[2] - a[2]);
+    assert!(gap1 < gap0, "the gap shrinks: {a:?} {b:?}");
+    assert!(gap1 > 0.1 * gap0, "the gap shrinks but is not closed: {a:?} {b:?}");
 }
 
 /// #5745: the top layer hangs off the canvas's right edge, so cropped to the canvas it lies
