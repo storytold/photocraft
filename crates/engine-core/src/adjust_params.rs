@@ -148,11 +148,16 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             Adjustment::Exposure { exposure: r.num("exposure", e, -20.0, 20.0)?, offset: r.num("offset", o, -0.5, 0.5)?, gamma: r.num("gamma", g, 0.01, 9.99)? }
         }
         "vibrance" => {
-            let (v, s) = match base {
-                Some(Adjustment::Vibrance { vibrance, saturation }) => (*vibrance, *saturation),
-                _ => (0.0, 0.0),
+            let (v, s, tp, tn) = match base {
+                Some(Adjustment::Vibrance { vibrance, saturation, temperature, tint }) => (*vibrance, *saturation, *temperature, *tint),
+                _ => (0.0, 0.0, 0.0, 0.0),
             };
-            Adjustment::Vibrance { vibrance: r.num("vibrance", v, -100.0, 100.0)?, saturation: r.num("saturation", s, -100.0, 100.0)? }
+            Adjustment::Vibrance {
+                vibrance: r.num("vibrance", v, -100.0, 100.0)?,
+                saturation: r.num("saturation", s, -100.0, 100.0)?,
+                temperature: r.num("temperature", tp, -100.0, 100.0)?,
+                tint: r.num("tint", tn, -100.0, 100.0)?,
+            }
         }
         "hueSaturation" => hue_saturation(&r, base)?,
         "levels" => levels(&r, base, mode)?,
@@ -285,7 +290,9 @@ pub fn to_params(adj: &Adjustment) -> Value {
         Adjustment::Threshold { level } => json!({"level": (level * 255.0).round()}),
         Adjustment::Posterize { levels } => json!({"levels": levels}),
         Adjustment::Exposure { exposure, offset, gamma } => json!({"exposure": exposure, "offset": offset, "gamma": gamma}),
-        Adjustment::Vibrance { vibrance, saturation } => json!({"vibrance": vibrance, "saturation": saturation}),
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint } => {
+            json!({"vibrance": vibrance, "saturation": saturation, "temperature": temperature, "tint": tint})
+        }
         Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges } => {
             let mut v = json!({"hue": hue, "saturation": saturation, "lightness": lightness, "colorize": colorize});
             for (key, r) in HUE_RANGES.iter().zip(ranges.iter()) {

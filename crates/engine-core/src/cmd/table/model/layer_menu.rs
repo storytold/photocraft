@@ -469,7 +469,7 @@ fn placement() -> Vec<CommandSpec> {
             "Reorder Layer",
             [],
             None,
-            r##"{"layer":id|{"index":uint}|{"ordinal":"Trgt|Frwr|Bckw|Frnt|Back"}?| "layers":[id,…]?, "target":id|name|{"index":uint},"targetOccurrence":n? (which of several layers named `target`, in document order),"position":"above|below|into"="above","copy":bool=false} (typed target: pre-move recorded stack boundary, omit position; layers: one undoable move, document order preserved; copy: place duplicates there and leave the layers, as ⌥-dragging a Layers panel row; recorded typed references retain their form)"##,
+            r##"{"layer":id|name|{"name":str}|{"background":true}|{"index":uint}|{"ordinal":"Trgt|Frwr|Bckw|Frnt|Back"}?,"layers":[id,…]?,"target":id|name|{"index":uint},"targetOccurrence":n? (which of several layers named `target`, in document order),"position":"above|below|into"="above","copy":bool=false} (typed target: pre-move recorded stack boundary, omit position; layers: one undoable move, document order preserved; copy: place duplicates there and leave the layers, as ⌥-dragging a Layers panel row; recorded typed references retain their form)"##,
             has_layer,
             crate::layer_multi_cmds::move_to
         ),
@@ -487,6 +487,7 @@ fn placement() -> Vec<CommandSpec> {
 
 /// Applies layer.setProps to its target layers as one history step.
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_locks_in_indexed(s, p)?;
     let ids = prop_targets(s, p)?;
     if ids.len() > 1 && p.get("name").is_some() {
         return Err(bad("layer.setProps", "`name` renames one layer, not several"));
@@ -584,6 +585,17 @@ fn apply_props(l: &mut Layer, p: &Value, opacity: Option<f32>, fill: Option<f32>
     apply_clip_and_locks(l, p)
 }
 
+/// An Indexed Color document takes no layer locks: its Lock row is greyed, and setting a lock by
+/// script fails as "not currently available", as in the reference application (#17606). Dispatch
+/// asks this with the params checks, before a floating selection drops, so a refusal changes nothing.
+pub(crate) fn refuse_locks_in_indexed(s: &Session, p: &Value) -> Result<()> {
+    let indexed = s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed);
+    if indexed && (p.get("locks").is_some() || p.get("locked").is_some()) {
+        return Err(EngineError::Disabled("layer.setProps".into(), "Layer locks are not currently available in Indexed Color mode".into()));
+    }
+    Ok(())
+}
+
 /// Sets the requested clipping, channel and lock flags on one layer.
 fn apply_clip_and_locks(l: &mut Layer, p: &Value) -> Result<()> {
     if let Some(v) = p.get("clipped").and_then(Value::as_bool) {
@@ -626,3 +638,7 @@ fn set_locks(l: &mut Layer, m: &serde_json::Map<String, Value>) -> Result<()> {
 #[cfg(test)]
 #[path = "delete_group_only_clip_tests.rs"]
 mod delete_group_only_clip_tests;
+
+#[cfg(test)]
+#[path = "../../layer_indexed_lock_tests.rs"]
+mod layer_indexed_lock_tests;
