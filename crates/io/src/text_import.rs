@@ -24,6 +24,7 @@ pub(crate) fn cache_bytes(area: photocraft_geom::Rect, bytes_per_pixel: usize) -
 /// document-wide `budget` (bytes of cache still allowed). Returns `false` when the layer went
 /// without pixels because of the budget.
 fn render_bounded(eng: &mut photocraft_text::TextEngine, t: &mut TextLayer, dpi: f32, format: photocraft_color::PixelFormat, budget: &mut u64) -> bool {
+    t.cache_from_file = Some(false);
     let empty = || photocraft_raster::Surface::new(photocraft_color::PixelFormat { alpha: true, ..format });
     let tile_bytes = cache_bytes(photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_color::PixelFormat { alpha: true, ..format }.bytes_per_pixel());
     if *budget < tile_bytes {

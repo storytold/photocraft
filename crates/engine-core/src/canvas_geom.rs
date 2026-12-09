@@ -379,15 +379,15 @@ pub(crate) enum Refresh {
     Shapes,
     /// Type, shapes and smart objects (after a resampling map: Image Size, Image Rotation ›
     /// Arbitrary). Smart objects whose source is unavailable keep their (already mapped) cache;
-    /// so does type set in a font that isn't installed ([`keeps_own_pixels`]), which the caller
-    /// maps with the pixels instead of re-rendering it in a substitute face (#8860).
+    /// so does imported type set in a font that isn't installed ([`keeps_own_pixels`]), which
+    /// the caller maps instead of re-rendering it in a substitute face (#8860).
     All,
 }
 
-/// Type whose rendering [`Refresh::All`] keeps: it has pixels (a PSD's, say) and uses a font
-/// that isn't installed, so a re-render would draw a substitute face.
+/// Keep file pixels when the original font is unavailable. Older native files with no cache
+/// origin retain their pixels too, since a redraw could replace the original glyphs.
 pub(crate) fn keeps_own_pixels(t: &TextLayer) -> bool {
-    t.cache.is_some() && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
+    t.cache.is_some() && t.cache_from_file != Some(false) && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
 }
 
 pub(crate) fn refresh(doc: &mut Document, what: Refresh) {

@@ -122,6 +122,7 @@ fn rotate_arbitrary_keeps_the_pixels_of_type_in_a_missing_font() {
                     let mut cache = Surface::new(fmt);
                     cache.fill_rect(Rect::new(10, 20, 90, 40), &photocraft_raster::from_rgba(&fmt, [0.4, 0.2, 0.6, 1.0]));
                     t.cache = Some(cache.clone());
+                    t.cache_from_file = Some(true);
                     let ty = Layer::new("Hello!", LayerContent::Text(t));
                     doc.insert_above(None, Layer::group("Group", vec![ty]));
                     Ok(cache)

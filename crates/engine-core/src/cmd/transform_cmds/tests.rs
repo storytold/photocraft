@@ -146,6 +146,7 @@ fn a_missing_font_type_layer_past_the_pixel_budget_is_refused_and_changes_nothin
         let mut c = Surface::new(t.cache.as_ref().unwrap().format());
         c.fill_rect(Rect::new(10, 2, 11, 10), &[1.0, 0.0, 0.0, 1.0]);
         t.cache = Some(c);
+        t.cache_from_file = Some(true);
         Ok(())
     })
     .unwrap();
@@ -350,6 +351,7 @@ fn a_missing_font_type_record_keeps_its_descriptors_through_a_transform() {
         let dpi = doc.resolution_dpi;
         let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!() };
         t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, Some([-3.0, -61.0, 517.0, 19.0])).map(std::sync::Arc::new);
+        t.cache_from_file = Some(true);
         Ok(())
     })
     .unwrap();
@@ -376,6 +378,7 @@ fn a_cancelled_transform_stops_the_missing_font_pixel_warp() {
         let mut c = Surface::new(t.cache.as_ref().unwrap().format());
         c.fill_rect(Rect::new(20, 30, 40, 40), &[1.0, 0.0, 0.0, 1.0]);
         t.cache = Some(c);
+        t.cache_from_file = Some(true);
         Ok(())
     })
     .unwrap();
@@ -401,6 +404,7 @@ fn a_type_layer_with_a_missing_font_transforms_its_pixels() {
         let mut c = Surface::new(t.cache.as_ref().unwrap().format());
         c.fill_rect(Rect::new(20, 30, 40, 40), &[1.0, 0.0, 0.0, 1.0]);
         t.cache = Some(c);
+        t.cache_from_file = Some(true);
         Ok(())
     })
     .unwrap();
@@ -413,6 +417,31 @@ fn a_type_layer_with_a_missing_font_transforms_its_pixels() {
     assert!(c.pixel(55, 40)[0] > 0.99);
     let saved = photocraft_text::psd::parse_tysh(t.psd_raw.as_ref().unwrap()).unwrap().transform;
     assert!((saved.m[4] - 35.0).abs() < 1e-9 && (saved.m[5] - 55.0).abs() < 1e-9, "the saved TySh follows: {saved:?}");
+}
+
+/// PhotoCraft's own fallback render is redrawn at the transformed size, including after a
+/// native save and reopen. Resampling the old pixels would keep the old glyph rasterization.
+#[test]
+fn native_fallback_text_redraws_at_its_transformed_size() {
+    let mut s = session();
+    let r = s.execute("type.create", json!({"x": 8, "y": 24, "text": "SALE", "size": 12, "font": "NoSuchFamily22433"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let doc = &s.active().unwrap().doc;
+    let bytes = photocraft_format::save_to_bytes(doc, &photocraft_format::SaveOptions::default()).unwrap();
+    let reopened = photocraft_format::load_from_bytes(&bytes).unwrap();
+    let LayerContent::Text(t) = &reopened.layer(id).unwrap().content else { panic!("still type after reopening") };
+    let old = t.cache.clone().unwrap();
+    assert!(!old.content_bounds().is_empty(), "the original fallback rendered");
+    let h = Homography([2.25, 0.0, 0.5, 0.0, 2.25, 0.25, 0.0, 0.0, 1.0]);
+    let stretched = warp_surface(&old, old.content_bounds(), &h, Interp::Bilinear).unwrap();
+    s.add_document(reopened, None);
+    s.execute("edit.transform", json!({"layer": id.0, "matrix": [2.25, 0, 0, 2.25, 0.5, 0.25]})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let LayerContent::Text(t) = &doc.layer(id).unwrap().content else { panic!("still type after transforming") };
+    let mut rerendered = t.clone();
+    crate::type_cmds::refresh(doc, &mut rerendered);
+    assert_ne!(rerendered.cache.as_ref(), Some(&stretched), "fixture distinguishes a redraw from stretching the old pixels");
+    assert_eq!(t.cache, rerendered.cache);
 }
 
 /// A `Txt2` block whose one text object, `text`, is drawn in a frame anchored at `point` with
@@ -453,6 +482,7 @@ fn a_missing_font_type_layer_with_a_txt2_frame_reopens_on_its_transformed_pixels
         let mut c = Surface::new(t.cache.as_ref().unwrap().format());
         c.fill_rect(Rect::new(20, 30, 40, 40), &[1.0, 0.0, 0.0, 1.0]);
         t.cache = Some(c);
+        t.cache_from_file = Some(true);
         let txt2 = txt2_with_point_frame("Hi", [1000.0, 2100.0], [1.0, 0.0, 0.0, 1.0, 100.0, -50.0]);
         doc.metadata.psd_global_blocks.push((*b"8BIM", *b"Txt2", std::sync::Arc::new(txt2)));
         Ok(())
