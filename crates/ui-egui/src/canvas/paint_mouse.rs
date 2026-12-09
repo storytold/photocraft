@@ -330,6 +330,8 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
         Tool::ArtHistoryBrush => {
             (brush.size, brush.hardness, brush.spacing) = ART_HISTORY_BRUSH_TIP;
             brush.smoothing.amount = 0.0;
+            // Its preset scales size with pen pressure while both bar toggles are off (#18333).
+            crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
         }
         Tool::Remove => brush.size = REMOVE_TOOL_SIZE,
         Tool::AdjustmentBrush => (brush.size, brush.hardness) = ADJUSTMENT_BRUSH_TIP,

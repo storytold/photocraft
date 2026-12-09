@@ -1700,6 +1700,11 @@ impl Session {
         self.jobs.running.iter().find(|r| r.doc == Some(doc)).map(Running::info)
     }
 
+    /// Whether a running job locks document `doc` ([`Self::job_on`] without building its info).
+    pub(crate) fn job_locks(&self, doc: DocId) -> bool {
+        self.jobs.running.iter().any(|r| r.doc == Some(doc))
+    }
+
     /// The running job that locks the active document, if any.
     pub fn active_job(&self) -> Option<JobInfo> {
         self.active().and_then(|st| self.job_on(st.doc.id))
@@ -1757,6 +1762,7 @@ impl Session {
         // authorization, validation, floating-selection and admission failures.
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
+        self.sync_mask_overlays();
         // A refused Exact conversion must also undo its automatic floating-selection drop.
         let checkpoint = if id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact") {
             self.active.and_then(|index| {
@@ -1776,6 +1782,7 @@ impl Session {
             self.docs[index] = state;
             self.action_history = action_history;
         }
+        self.sync_mask_overlays();
         result
     }
 
@@ -2086,6 +2093,8 @@ impl Session {
             },
         };
         self.end_job_with_error(&job, outcome, error);
+        // Its document was left out while it ran.
+        self.sync_mask_overlays();
     }
 
     /// Apply a finished job's `payload` on this thread and do the command's bookkeeping, journaling
