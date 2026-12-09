@@ -532,6 +532,9 @@ mod brush_spacing_elliptic_tip_tests;
 mod brush_pose_no_pen_tests;
 
 #[cfg(test)]
+mod brush_pose_tilt_rotation_fallback_tests;
+
+#[cfg(test)]
 mod brush_flip_jitter_tests;
 
 #[cfg(test)]
@@ -554,3 +557,6 @@ mod pressure_toggle_override_tests;
 
 #[cfg(test)]
 mod symmetry_diagonal_angle_tests;
+
+#[cfg(test)]
+mod pencil_small_tip_square_tests;
