@@ -204,3 +204,43 @@ fn build_up_is_refused_not_ignored() {
     assert_eq!(tones(&s, 20, 20), before);
     s.execute("paint.stroke", erase(json!({"brush": {"buildUp": false}}))).unwrap();
 }
+
+/// An 8-bit document of `mode` converted to Multichannel: one ink per component of the mode.
+fn session_in(mode: &str) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40, "mode": mode, "depth": 8, "background": "white"})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s
+}
+
+#[test]
+fn a_colour_target_is_checked_against_the_ink_count() {
+    for (mode, inks) in [("grayscale", 1usize), ("cmyk", 4)] {
+        let last = inks - 1;
+        let mut everything = session_in(mode);
+        let before = tones(&everything, 20, 20);
+        assert_eq!(before.len(), inks, "{mode}: one ink per component");
+        everything.tools.background = rgb([0, 0, 0]);
+        everything.execute("paint.stroke", erase(json!({}))).unwrap();
+        let all = tones(&everything, 20, 20);
+        assert_ne!(all, before, "{mode}: the all-ink stroke changes something");
+
+        // The last ink alone: an index the RGB stand-in format has no component for in four inks.
+        let mut s = session_in(mode);
+        s.tools.background = rgb([0, 0, 0]);
+        s.execute("paint.stroke", erase(json!({"target": {"color": last}}))).unwrap();
+        let after = tones(&s, 20, 20);
+        for k in 0..inks {
+            let want = if k == last { all[k] } else { before[k] };
+            assert_eq!(after[k], want, "{mode}: ink {k}");
+        }
+
+        // One past the last ink names nothing: refused, with the inks as they were.
+        let mut s = session_in(mode);
+        s.tools.background = rgb([0, 0, 0]);
+        let err = s.execute("paint.stroke", erase(json!({"target": {"color": inks}}))).unwrap_err();
+        assert!(err.to_string().contains("out of range"), "{mode}: {err}");
+        assert_eq!(tones(&s, 20, 20), before, "{mode}: nothing changed");
+    }
+}

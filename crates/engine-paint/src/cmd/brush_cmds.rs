@@ -255,7 +255,7 @@ fn stroke_target(s: &Session, p: &Value, brush: BrushSettings, ink_erase: bool) 
     let target = target_of(p);
     // An Eraser stroke on a Multichannel document's inks has no layer to name: an imported one has none.
     let channel = matches!(target, Target::Alpha(_) | Target::QuickMask);
-    let gray = is_mask_target(p) || channel || crate::color_channels::target(s, p)?.is_some();
+    let gray = is_mask_target(p) || channel || crate::color_channels::stroke_target(s, p)?.is_some();
     let id = if channel || ink_erase { None } else { Some(layer_id(s, p)?) };
     let brush = if gray && brush.erase { target.erase_with_background(s, brush) } else { brush };
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
@@ -293,7 +293,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let symmetry = s.active().and_then(|st| st.symmetry.clone());
     let ink_erase = ink_erase_grey(s, p, &brush, raw_bg)?;
     // A colour-component target (`{"color":i}`, `{"colors":[..]}`, or the Channels panel's selection) names the inks to erase.
-    let ink_colors = if ink_erase.is_some() { crate::color_channels::target(s, p)? } else { None };
+    let ink_colors = if ink_erase.is_some() { crate::color_channels::stroke_target(s, p)? } else { None };
     let (id, brush, zoom) = stroke_target(s, p, brush, ink_erase.is_some())?;
     let cmyk = doc_cmyk_space(s);
     let mut auto_erase_background = None;
@@ -508,7 +508,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     if is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
         return Ok(brush);
     }
-    let colors = crate::color_channels::target(s, p)?;
+    let colors = crate::color_channels::stroke_target(s, p)?;
     if colors.is_none() {
         brush.color = pencil_gray_in_doc(s, brush.color);
     } else if colors.is_some_and(|set| set.len() == 1)
@@ -1020,7 +1020,7 @@ impl LiveStroke {
             mirror_distinct,
             union_live: None,
             pre,
-            colors: crate::color_channels::target(s, p)?,
+            colors: crate::color_channels::stroke_target(s, p)?,
             sel,
             lock,
             layer,
