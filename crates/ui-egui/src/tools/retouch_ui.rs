@@ -208,7 +208,9 @@ pub(crate) fn stroke_seed(points: &[[f64; 3]]) -> u64 {
 }
 
 /// A Clone Stamp press with no source point yet: the reference application's alert, opened at
-/// the press (#12609) and once while it is up. Returns whether it refused the stroke.
+/// the press (#12609) and once while it is up. Returns whether it refused the stroke. After the
+/// desktop took an ⌥-click (`alt_grab`), the alert also says so and how to get ⌥-click back
+/// (#21421): the status bar's line is easy to miss behind the alert.
 pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) -> bool {
     if tool != Tool::CloneStamp || clone_params(app).is_some() {
         return false;
@@ -218,6 +220,9 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
     } else {
         tl!("Could not use the clone stamp tool because the area to clone has not been defined (Alt-click to define a source point).")
     };
+    // macOS doesn't move windows with Option-drag, so the hint can only be a false detection there.
+    let message =
+        if app.ui.alt_click_grabbed && !cfg!(target_os = "macos") { format!("{message}\n\n{}", crate::alt_grab::message()) } else { message.to_string() };
     let _ = crate::dialogs::alerts::alert(app, message);
     true
 }
