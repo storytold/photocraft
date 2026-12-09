@@ -13,7 +13,9 @@
 //! Control channel: `ui.menu.invoke {"id":"filter.cameraRaw","params":{"ui":{"set":{…},
 //! "commit":true | "cancel":true}}}`; the reply describes the dialog ([`describe`]). `{"ui":{"saveSettings":true}}`
 //! and `{"ui":{"loadSettings":true}}` run Save Settings… / Load Settings… (Camera Raw `.xmp` settings files, see
-//! [`photocraft_io::camera_raw_xmp`]) through the file dialog.
+//! [`photocraft_io::camera_raw_xmp`]) through the file dialog. The settings menu's fields (`syncSettings`,
+//! `copySettings`, `pasteSettings`, `resetToOpen`, `resetToDefault`, `applyPrevious`) go in `set`; Open and Done keep
+//! the shown raw's settings for Apply Previous Settings.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -790,7 +792,7 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
             filmstrip::keep(app, settings, raw.demosaic, false);
             // An edit of this request may have changed other selected raws after the last pass reported them.
             filmstrip::take_workspace_items(app);
-            if result.finish == RawFinish::Done {
+            let reply = if result.finish == RawFinish::Done {
                 let reply = filmstrip::done(app, settings);
                 // A failed write keeps the workspace and every raw open, so no edit is lost.
                 if reply.get("done").and_then(Value::as_bool) == Some(false) {
@@ -800,7 +802,10 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
             } else {
                 let tiles = hosted(app).map_or(0, |h| h.workspace().filmstrip().len());
                 filmstrip::open_all(app, settings, &raw, &original, (&result.selected, tiles))?
-            }
+            };
+            // Apply Previous Settings, in this window and the next, gives a raw the shown raw's settings.
+            RawDevelopWorkspace::remember_previous(app.ctx(), settings);
+            reply
         }
         (_, Target::NewFilter) => {
             let mut p = command_params(settings);
@@ -852,3 +857,9 @@ mod cancel_tests;
 
 #[cfg(test)]
 mod selection_tests;
+
+#[cfg(test)]
+mod sync_tests;
+
+#[cfg(test)]
+mod apply_previous_tests;

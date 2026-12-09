@@ -260,7 +260,15 @@ fn open_session(
         subject = start.raw.name.clone();
         demosaic = Some(to_framework(start.raw.demosaic));
         // A raw shown in place of another needs only its place: the workspace keeps the tiles.
-        film = Some(film_items(app, &start.raw, !showing_another));
+        let mut items = film_items(app, &start.raw, !showing_another);
+        // The shown raw's tile holds what it opens with now, which Reset to Open gives back, and its defaults.
+        if !showing_another && let Some(tile) = items.0.get_mut(items.1) {
+            tile.settings = Some(settings.clone());
+            if tile.defaults.is_none() {
+                tile.defaults = Some(super::filmstrip::default_settings(app, &start.raw));
+            }
+        }
+        film = Some(items);
         raw_open = Some(start.raw);
     }
     let raw_target = match target {
