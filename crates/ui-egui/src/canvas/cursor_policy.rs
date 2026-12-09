@@ -26,7 +26,7 @@ pub(crate) fn pencil_tip_is_round(size: f32) -> bool {
 /// in Photoshop; the Background Eraser and the Color Replacement tool (#11934) always show their
 /// sampling hotspot, and the Remove tool its centre + (#12550).
 pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -> bool {
-    if tool == Tool::QuickSelection {
+    if matches!(tool, Tool::QuickSelection | Tool::SelectionBrush) {
         return false;
     }
     if matches!(tool, Tool::CloneStamp | Tool::Healing) {
@@ -38,8 +38,14 @@ pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -
 /// The mark at the centre of Quick Selection's ring with `mods` held: a "−" while ⌥ would subtract
 /// from a selection (#16822). ⇧ alone and no selection keep the plain ring, as in the reference;
 /// ⇧⌥, Control+⌥ (the brush-resize drag) and the options bar's mode were not measured and keep it
-/// too. `None` for any other tool.
+/// too. The Selection Brush's ring always has a mark: "+", or "−" while ⌥ subtracts, with or
+/// without a selection; ⇧ doesn't change it (#20339). On the bar's Subtract the marks swap, as a
+/// stroke does: ⌥ then adds (#16848). `None` for any other tool.
 pub(crate) fn quick_selection_badge(app: &PhotocraftApp, mods: Mods) -> Option<CursorBadge> {
+    if app.ui.tool == Tool::SelectionBrush {
+        let subtract = crate::retouch_ui::selection_brush_subtracts(app) != mods.alt;
+        return Some(if subtract { CursorBadge::Subtract } else { CursorBadge::Add });
+    }
     (app.ui.tool == Tool::QuickSelection && mods.alt && !mods.shift && !mods.ctrl && super::tool_feedback::has_selection(app)).then_some(CursorBadge::Subtract)
 }
 
@@ -86,7 +92,7 @@ pub(crate) fn object_selection_cursor(bar_badge: Option<CursorBadge>, precise: b
     match bar_badge {
         Some(badge) => PaintedCursor::badged(craft::behavior::CursorIcon::Crosshair, badge).into(),
         None if precise => Cursor::Painted(PaintedCursor::Crosshair),
-        None => Cursor::Painted(PaintedCursor::outline(object_selection_rings())),
+        None => Cursor::Painted(PaintedCursor::strokes(object_selection_rings())),
     }
 }
 
@@ -203,6 +209,36 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     }
     if tool == Tool::ArtHistoryBrush {
         return app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap));
+    }
+    if tool == Tool::HistoryBrush {
+        use photocraft_color::{ColorMode, SampleType};
+        use photocraft_engine::channel_cmds::{Target, read_target_surface, target_of};
+        use photocraft_engine::history_source::{checked_source, same_mode_and_depth};
+
+        let Some(state) = app.session.active() else { return false };
+        if (state.doc.mode, state.doc.depth) != (ColorMode::Rgb, SampleType::U8) {
+            return false;
+        }
+        let params = serde_json::json!({"target": super::paint_target(app)});
+        // #19628 measured the masks of these layer kinds and single-channel targets.
+        // A later pixel layer may still use the brush's single-layer source fallback.
+        let measured = match target_of(&params) {
+            Target::Mask => state.active_layer.and_then(|id| state.doc.layer(id)).is_some_and(|layer| {
+                layer.mask.is_some() && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_))
+            }),
+            Target::Alpha(i) => state.doc.channels.get(i).is_some_and(|channel| channel.spot.is_none()),
+            Target::QuickMask => true,
+            _ => false,
+        };
+        if !measured {
+            return false;
+        }
+        // The same source and borrowed surface lookup as the stroke, without reading
+        // any pixels. Overall source or format refusals keep their existing alerts.
+        return matches!(
+            checked_source(state, &params, "paint.historyBrush"),
+            Ok(Ok(source)) if same_mode_and_depth(state, &source) && read_target_surface(&source, state.active_layer, &params).is_err()
+        );
     }
     // The Background Eraser refuses a layer mask (#18097), an adjustment layer's mask, an alpha
     // channel alone and Quick Mask (#19627), and the composite of a 32-bit document (#18097), and
@@ -322,6 +358,10 @@ mod color_replacement_cursor_tests;
 mod healing_alt_cursor_tests;
 
 #[cfg(test)]
+#[path = "../small_tip_cursor_tests.rs"]
+mod small_tip_cursor_tests;
+
+#[cfg(test)]
 #[path = "paint_bucket_cursor_tests.rs"]
 mod paint_bucket_cursor_tests;
 
@@ -336,6 +376,10 @@ mod quick_selection_cursor_tests;
 #[cfg(test)]
 #[path = "object_selection_cursor_tests.rs"]
 mod object_selection_cursor_tests;
+
+#[cfg(test)]
+#[path = "neutral_cursor_tests.rs"]
+mod neutral_cursor_tests;
 
 #[cfg(test)]
 #[path = "smart_fill_cursor_tests.rs"]
@@ -404,3 +448,11 @@ mod selection_badge_no_selection_tests;
 #[cfg(test)]
 #[path = "marquee_mode_badge_no_selection_tests.rs"]
 mod marquee_mode_badge_no_selection_tests;
+
+#[cfg(test)]
+#[path = "history_brush_source_cursor_tests.rs"]
+mod history_brush_source_cursor_tests;
+
+#[cfg(test)]
+#[path = "caps_lock_other_cursors_tests.rs"]
+mod caps_lock_other_cursors_tests;

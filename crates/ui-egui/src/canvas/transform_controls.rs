@@ -48,7 +48,7 @@ pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
 #[cfg(test)]
 /// The layers Move › Show Transform Controls frames: every selected layer, the Background too when
 /// it is among several (a handle drag then refuses, [`begin_controls`]), but not the Background
-/// alone (#11101).
+/// alone (#11101) unless a selection frames its pixels, as Free Transform then takes them.
 /// A corner radius drag hides the box, as in Photoshop. So does View › Extras (⌘H, #6699): the
 /// controls are an Extra, hidden and inert until Extras comes back, while Show Transform Controls
 /// keeps its setting.
@@ -71,7 +71,13 @@ fn framed_layers(app: &PhotocraftApp, pressed: bool) -> Vec<&photocraft_doc::Lay
     let Some(st) = app.session.active() else { return Vec::new() };
     let selected = st.selected_layers();
     let several = selected.len() > 1;
-    selected.iter().filter_map(|&id| st.doc.layer(id)).filter(|l| several || !crate::doc_props_ui::is_background(&st.doc, l)).collect()
+    let framed_pixels = st.doc.selection.is_some();
+    // With a selection, a lone layer that moves whole (shape, type) shows no box, as in the
+    // reference application: a drag on it moves it, and the selection with it (#21860).
+    if framed_pixels && !several && selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole) {
+        return Vec::new();
+    }
+    selected.iter().filter_map(|&id| st.doc.layer(id)).filter(|l| several || framed_pixels || !crate::doc_props_ui::is_background(&st.doc, l)).collect()
 }
 
 /// Move tool › Show Transform Controls: the boxes Free Transform would open on the selected
@@ -167,7 +173,7 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
         crate::dialogs::alerts::alert(app, tl!(CONTROLS_LOCKED));
         return ControlsPress::Refused;
     }
-    match crate::transform_tool::begin(app, ctx) {
+    match crate::transform_tool::begin_from_controls(app, ctx) {
         Ok(()) => ControlsPress::Started,
         Err(e) => {
             app.ui.status = e;

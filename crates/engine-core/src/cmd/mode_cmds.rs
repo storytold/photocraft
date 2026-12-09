@@ -73,6 +73,31 @@ pub fn rotated_size(size: Size, deg: f64) -> Size {
     Size::new(nw as u32, nh as u32)
 }
 
+/// #14471, measured for Image Rotation > Arbitrary: the turned image starts at the top-left of its
+/// UNROUNDED bounding box, so the pixel that rounding the canvas size up adds lands on the right and
+/// bottom instead of half a pixel on every side (359.99 degrees keeps the corner pixel's red square
+/// instead of mixing it with the background). Indexed documents and artboard documents were not
+/// measured and keep the turn about the middle of the rounded canvas, as do the turned Crop and
+/// Straighten.
+fn turn_sits_flush(doc: &Document) -> bool {
+    doc.mode != ColorMode::Indexed && !doc.has_artboards()
+}
+
+/// The map that turns the `old` canvas by `deg` (clockwise on screen, y down: x' = c·x − s·y,
+/// y' = s·x + c·y) about its centre onto the `new` canvas. The centre lands on the middle of the
+/// `new` canvas, or, when `flush`, on the middle of the unrounded turned box (see [`turn_sits_flush`]).
+fn rotation_affine(old: Size, new: Size, deg: f64, flush: bool) -> Affine {
+    let (sn, cs) = deg.to_radians().sin_cos();
+    let (ow, oh) = (f64::from(old.width), f64::from(old.height));
+    let (cx, cy) = (ow / 2.0, oh / 2.0);
+    let (nx, ny) = if flush {
+        ((ow * cs.abs() + oh * sn.abs()) / 2.0, (ow * sn.abs() + oh * cs.abs()) / 2.0)
+    } else {
+        (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0)
+    };
+    Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy), ny - (sn * cx + cs * cy)] }
+}
+
 pub(crate) fn rotate_arbitrary(s: &mut Session, p: &Value) -> Result<Value> {
     // #14465: with no `interpolation` param the resampling comes from Preferences ›
     // General › Image Interpolation; the preference's own names feed `Interp::parse`, so
@@ -141,12 +166,10 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
     // Color Sampler points turn with the canvas (the same map the edit applies to the geometry).
     // They are pixel indices, so map the pixel's centre, as the warp samples the pixels.
     {
-        let old = s.active().ok_or(EngineError::NoDocument)?.doc.size;
-        let new = rotated_size(old, deg);
-        let (sn, cs) = deg.to_radians().sin_cos();
-        let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
-        let (nx, ny) = (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0);
-        let a = Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy), ny - (sn * cx + cs * cy)] };
+        let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let old = d.size;
+        let flush = image_rotation && turn_sits_flush(d);
+        let a = rotation_affine(old, rotated_size(old, deg), deg, flush);
         s.set_canvas_map(a, Affine::translate(0.5, 0.5).then(&a).then(&Affine::translate(-0.5, -0.5)));
     }
     let size = s.edit("Rotate Canvas", |doc, _| {
@@ -154,9 +177,7 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         let new = rotated_size(old, deg);
         let (sn, cs) = deg.to_radians().sin_cos();
         let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
-        let (nx, ny) = (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0);
-        // Clockwise on screen (y down): x' = c·x − s·y, y' = s·x + c·y about the centres.
-        let a = Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy), ny - (sn * cx + cs * cy)] };
+        let a = rotation_affine(old, new, deg, image_rotation && turn_sits_flush(doc));
         let h = Homography([a.m[0], a.m[2], a.m[4], a.m[1], a.m[3], a.m[5], 0.0, 0.0, 1.0]);
         let interp = Interp::parse(str_or(p, "interpolation", "bicubic"));
         doc.size = new;
@@ -224,12 +245,11 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         // while the UNROUNDED turned bounding box sits flush at the new canvas's origin - on a
         // 400x300 canvas turned 30° that lands x=100 at 236.60 and y=50 at 43.30, both within
         // 0.15 px of the reference's 236.49 and 43.19 (the exact rule is not settled, so no
-        // further refinement is guessed). The content itself is centred in the ROUNDED canvas,
-        // so on a non-right angle the guides hug the unrounded geometry, up to a pixel off the
-        // painted edge - as measured. Guide COLOURS for a turned canvas were not measured and
-        // stay cleared as today; guides that end up off the new canvas follow the same rule
-        // continued, they are kept. The turned Crop and Straighten pass keep_guides=false: not
-        // measured there, so they drop guides exactly as they do today.
+        // further refinement is guessed). With flush Image Rotation, the pixels share that
+        // unrounded origin. Indexed and artboard documents still centre the pixels in the
+        // rounded canvas, which can leave a subpixel offset from the guides. Guide colours
+        // stay cleared, and off-canvas guides keep their transformed positions. Turned Crop
+        // and Straighten with cropping enabled centre the content and drop guides (keep_guides=false).
         if !keep_guides {
             doc.guides = Default::default();
         } else if sn.abs() > 1e-9 && cs.abs() > 1e-9 {
@@ -993,6 +1013,9 @@ mod rotate_canvas_right_angle_tests;
 #[cfg(test)]
 #[path = "rotate_canvas_selection_tests.rs"]
 mod rotate_canvas_selection_tests;
+#[cfg(test)]
+#[path = "rotate_canvas_subpixel_tests.rs"]
+mod rotate_canvas_subpixel_tests;
 #[cfg(test)]
 mod tests;
 
