@@ -157,3 +157,24 @@ fn a_commit_refuses_when_the_path_changed_under_the_selected_component() {
     assert_ne!(after_set.0, before, "the edit itself changed the path");
     assert!(after_set.1 > n);
 }
+
+/// Free Transform commits to the path it opened on. Pointing Path Selection at another, unchanged path while the box is
+/// open must not let the commit through when the captured path's component changed.
+#[test]
+fn a_commit_checks_the_captured_path_not_the_one_targeted_now() {
+    let mut app = square_selected();
+    open_box(&mut app);
+    let other = json!({"subpaths": [{"closed": true, "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]}]});
+    app.run("path.set", json!({"name": "Other", "path": other})).unwrap();
+    let joined = json!({"subpaths": [
+        {"closed": true, "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]},
+        {"closed": true, "op": "join", "knots": [[400, 300], [600, 300], [500, 500]]}
+    ]});
+    app.run("path.set", json!({"name": "Path 1", "path": joined})).unwrap();
+    app.ui.selected_path = Some("Other".into());
+    let after_set = (path_1(&app), steps(&app));
+    scale_box(&mut app, 0.5);
+    crate::tools::transform_tool::commit(&mut app);
+    assert!(app.ui.transform.is_some(), "the box stays open");
+    assert_eq!((path_1(&app), steps(&app)), after_set, "nothing was transformed");
+}

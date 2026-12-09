@@ -472,10 +472,28 @@ pub(crate) fn free_transform_selection_unchanged(app: &PhotocraftApp, params: &V
     if params.get("subpaths").is_none() && params.get("anchors").is_none() {
         return true;
     }
-    let Some((_, now)) = target_path(app) else { return false };
+    // The path the commit edits is the one the params name, whichever path Path Selection targets now.
+    let Some(now) = path_named_by(app, params).or_else(|| target_path(app).map(|(_, path)| path)) else { return false };
     let subpaths = |path: &Path| free_transform_point_anchors(params, path).map(|a| a.into_iter().map(|[s, _]| s).collect::<std::collections::BTreeSet<_>>());
     let (Some(then), Some(current)) = (subpaths(captured), subpaths(&now)) else { return false };
     then == current && then.iter().all(|&s| captured.subpaths.get(s) == now.subpaths.get(s))
+}
+
+/// The Work Path, saved path or shape layer's path that engine target params (`name`, `layer`) name, as the document
+/// holds it now. `None` for a target this does not read (a vector mask, a Type Path) or one that is gone.
+fn path_named_by(app: &PhotocraftApp, params: &Value) -> Option<Path> {
+    let st = app.session.active()?;
+    match params.get("name").and_then(Value::as_str).unwrap_or("work") {
+        "work" => st.doc.work_path.clone(),
+        "layer" => {
+            let layer = st.doc.layer(photocraft_doc::LayerId(params.get("layer")?.as_u64()?))?;
+            match &layer.content {
+                LayerContent::Shape(shape) if params.get("typePath").is_none() => Some(shape.path.clone()),
+                _ => None,
+            }
+        }
+        name => st.doc.paths.iter().find(|saved| saved.name == name).map(|saved| saved.path.clone()),
+    }
 }
 
 /// The frame the Free Transform box opens over: the bounds of the anchors and their own handles the
