@@ -234,8 +234,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
 
-    // JPEG and WebP have independent settings; unrelated format controls stay out of view.
+    // JPEG, PNG and WebP have independent settings; unrelated format controls stay out of view.
     tweak(&mut rules, "export.jpegQuality", |r| r.shown_when("export.quickExportFormat", "jpg"));
+    tweak(&mut rules, "export.pngTransparency", |r| r.shown_when("export.quickExportFormat", "png"));
     tweak(&mut rules, "export.webpLossless", |r| r.shown_when("export.quickExportFormat", "webp"));
     tweak(&mut rules, "export.webpQuality", |r| r.shown_when("export.quickExportFormat", "webp").shown_when("export.webpLossless", "false"));
     tweak(&mut rules, "export.convertToSrgb", |r| r.shown_unless("export.quickExportFormat", "exr"));
@@ -277,6 +278,8 @@ fn label_override(key: &str) -> Option<&'static str> {
         // These controls appear only for WebP, so they reuse the translated labels.
         "webpLossless" => "Lossless",
         "webpQuality" => "Quality",
+        // Shown only for PNG, under the format (#13784).
+        "pngTransparency" => "Transparency",
         "notificationAutoHide" => "Auto Hide Notifications",
         "notificationDurationSeconds" => "Notification Duration (seconds)",
         "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
