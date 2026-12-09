@@ -246,6 +246,7 @@ fn liquify_backdrop(_: &Value, v: &Value) -> Vec<(String, Value)> {
 pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     FieldKey { which: Which::Is(is_vector_trash), from: "choice", to: "choice", values: &[("delete", "proceed"), CANCEL], with: None },
     prompt!(crate::dialogs::mask_trash_prompt::MaskTrash, &[("apply", "proceed"), ("delete", "alternate"), CANCEL]),
+    prompt!(crate::dialogs::recovery_failed_prompt::RecoveryFailed, &[("discard", "proceed"), ("keep", "cancel"), CANCEL]),
     prompt!(crate::dialogs::rasterize_prompt::Rasterize, &[("rasterize", "proceed"), ("smartObject", "alternate"), CANCEL]),
     prompt!(crate::dialogs::preset_group_prompt::PresetClash, &[("new", "proceed"), ("replace", "alternate"), CANCEL]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),

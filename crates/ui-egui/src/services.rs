@@ -462,6 +462,10 @@ pub type RecoverFn = Box<dyn FnMut() -> Vec<Recoverable>>;
 /// the newest install's live `Keyboard Shortcuts.psp` on the desktop, `None` without one.
 pub type PhotoshopShortcutsFn = Box<dyn FnMut() -> Option<(String, String)>>;
 
+/// Remove the recovery entry with this key, which failed to load and which no open document owns
+/// (#22358), so the next launch stops listing it.
+pub type DiscardRecoveryEntryFn = Box<dyn FnMut(&str) -> Result<(), String>>;
+
 /// A recovered document (by `DocId` value, once open) takes over its recovery entry (by key):
 /// its autosaves replace the entry, and saving or closing it drops the entry.
 pub type AdoptAutosaveFn = Box<dyn FnMut(u64, &str)>;
@@ -643,6 +647,8 @@ pub struct Services {
     pub discard_autosave: Option<DiscardAutosaveFn>,
     pub recover: Option<RecoverFn>,
     pub adopt_autosave: Option<AdoptAutosaveFn>,
+    /// Removes one recovery entry by key; without it a failed entry is only reported.
+    pub discard_recovery_entry: Option<DiscardRecoveryEntryFn>,
     /// History Log text file output.
     pub append_text: Option<AppendTextFn>,
     /// OS requests (macOS open-documents / quit Apple events), polled every frame.
