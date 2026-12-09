@@ -50,7 +50,7 @@ pub(super) mod layer_reveal;
 pub mod layer_row_ui;
 pub(super) mod layer_transfer;
 mod layers;
-pub(crate) use layers::arrows_to_tool as layers_arrows_to_tool;
+pub(crate) use layers::{HeldArrows as LayersHeldArrows, arrows_to_tool as layers_arrows_to_tool};
 pub(crate) mod layers_events;
 #[cfg(test)]
 mod layers_group_ctrl_click_tests;

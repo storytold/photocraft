@@ -65,17 +65,17 @@ fn an_arrow_after_a_click_on_layer_rows_nudges_the_selected_layers() {
     }
 }
 
-/// A click on another row and an arrow that arrive in one input batch: the arrow does not nudge the layer the click
-/// deselects.
+/// A click on another row and an arrow that arrive in one input batch: the click selects its row first, and the arrow
+/// nudges the layer it selects, not the one it deselects.
 #[test]
-fn an_arrow_in_the_same_batch_as_a_row_click_leaves_the_deselected_layer() {
+fn an_arrow_in_the_same_batch_as_a_row_click_nudges_the_row_it_selects() {
     let mut w = window();
     let a = crate::layers_panel_nodes::name_point(&w, "A");
     crate::layers_panel_nodes::click(&mut w, a, Modifiers::NONE);
     let b = crate::layers_panel_nodes::name_point(&w, "B");
     w.event(Event::PointerMoved(b));
     w.step();
-    let before = [left(&w, "A")];
+    let before: Vec<i32> = ["A", "B"].iter().map(|n| left(&w, n)).collect();
     // `Harness::event` runs a frame per event: put the four in one frame's input, as a busy window gets them.
     for pressed in [true, false] {
         w.input_mut().events.push(Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
@@ -84,8 +84,12 @@ fn an_arrow_in_the_same_batch_as_a_row_click_leaves_the_deselected_layer() {
         w.input_mut().events.push(Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
     }
     w.step();
-    w.run_steps(4);
+    w.run_steps(12);
+    let st = w.state().session.active().unwrap();
+    let picked: Vec<&str> = st.selected_layers().iter().filter_map(|id| st.doc.layer(*id)).map(|l| l.name.as_str()).collect();
+    assert_eq!(picked, ["B"], "the click selects its row, and the arrow keeps it selected");
     assert_eq!(left(&w, "A"), before[0], "the layer selected before the click stays put");
+    assert!(left(&w, "B") > before[1], "the clicked row's layer takes the nudge");
 }
 
 /// With a Free Transform box open, an arrow after a row click leaves the layer's pixels where they are: the nudge
