@@ -273,6 +273,16 @@ what an agent can't finish alone.
   transparency and unselected encoded components are protected. Move/transform on
   partial sets remains open; [scope and benchmarks](multi-channel-editing.md).
 
+- **Progress (2026-10-25):** Brush/Eraser and coverage-based retouch paths reconstruct bounded cubic curves before
+  dab spacing, even at 0% smoothing. Adaptive subdivision removes straight chords from sparse
+  fast curves; one-sample provisional tails keep the live preview consistent with the commit.
+  Dense tail previews retain older coverage in holes between their tiles. Sequential effects
+  (Mixer Brush, Smudge, Dodge/Burn, etc.) retain their existing immediate paths; supporting replaceable
+  segments there requires matching replay and effect-state snapshots. Right-angle/sharper turns and the aliased
+  Pencil keep their geometry. The macOS input monitor
+  disables AppKit mouse coalescing and restores its previous setting after the final monitor drops. Geometry, sensor,
+  batching, 8/16/32-bit preview and real-canvas regressions cover the change. Native position/time
+  capture, heavy-brush responsiveness and real-tablet/Photoshop feel remain open.
 - **Progress (2026-10-23, #8842):** the five hard-round built-in presets use 5% spacing.
   At 150 px, this removes the scalloped outline from the former 25% spacing and reduces
   nested dab boundaries in pressure-opacity tapers. Pixel regressions cover 8/16/32-bit
@@ -505,6 +515,8 @@ what an agent can't finish alone.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-06 | minor | G4: integrated the brush fix onto 0.24.2, retaining native monitor shared ownership and newer painting behavior; no readiness percentage or estimate changed. See [integration notes](brush-path-reconstruction.md). |
+| 2026-11-06 | minor | G4: sparse brush curve fix reapplied on the current base; overlapping macOS monitors share restoration of the original coalescing setting. See [integration notes](brush-path-reconstruction.md); no readiness percentage or estimate changed. |
 | 2026-11-08 | minor | G9: Units & Rulers › Column Size takes effect as the Columns width unit of Image Size and Canvas Size (#6214); preferences that do nothing 10 → 8 of 199 |
 | 2026-10-27 | minor | G5: Warp mode edits Photoshop's Cylinder warp (#4112): the Warp menu lists it after the presets, five handles set its silhouettes, edges, ellipse depths and wrap as in the reference (Bend, H and V stay greyed), and a smart object's stored cylinder opens in Warp mode as a cylinder and commits back as one; no estimate changed |
 | 2026-11-07 | minor | G14: Hasselblad 3FR/FFF, the X2D II 100C's uncompressed CFA, decodes; compressed 3FR still opens as the embedded preview |
@@ -536,6 +548,7 @@ what an agent can't finish alone.
 | 2026-10-23 | minor | G7: Select and Mask workspace (Photoshop's layout, its tools as `select.refineEdge` edits, Real-Time Refinement, High Quality Preview), #7069, #8148; Refine Hair, Object Aware and Presets remain; no estimate changed |
 | 2026-10-22 | minor | G1: flat TIFFs up to 300,000 px a side open (was 2^30 px); the #8456 banner (117,504 × 22,464 px) opens in 3.3 s; 30,000² opens in 1.1 s at 3.86 GB peak (was 6.8 s, 6.43 GB); #8169; no estimate changed |
 | 2026-10-26 | minor | G15: classical Select › Sky can seed substantial high-confidence components beneath an obstructed top band; learned segmentation remains open; percentages and estimates unchanged |
+| 2026-10-25 | minor | G4: sparse freehand curves reconstructed before spacing; macOS intermediate moves preserved while the input monitor is active. Full Photoshop feel and performance gaps remain open; no readiness percentage or estimate changed. |
 | 2026-10-25 | minor | G9: the count of preferences that do nothing is the scorecard's again, 12 of 178 (it still said 24 of 171, from 2026-10-15); no estimate changed |
 | 2026-10-25 | minor | G6: Art History Brush landed as partial (TOOL-213-20, #1610), so no toolbar tool is missing; no percentage or estimate changed |
 | 2026-10-24 | minor | Stale entries corrected against main: G4 image brush tips (TOOL-213-12, #3279) and per-control pressure curves (TOOL-213-11, #3294) are done; G5 tool flyouts on press-and-hold or click-drag (#2324) are done, and Direct Selection nudge of anchors (#4486) is done while segment nudge stays listed; estimates unchanged |

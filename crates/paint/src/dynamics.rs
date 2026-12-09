@@ -1,5 +1,5 @@
-//! From input points to dabs: smoothing, brush pose, path walking (spacing, airbrush build-up) and
-//! the per-dab dynamics (shape, scattering, transfer, colour, texture depth).
+//! From input points to dabs: smoothing, cubic path reconstruction, brush pose, path walking
+//! (spacing, airbrush build-up) and per-dab dynamics (shape, scattering, transfer, colour, texture).
 //!
 //! Everything is incremental (feed points in any chunking, get the same dabs) and deterministic:
 //! jitter comes from [`crate::rng`] keyed by the stroke seed and the step/dab index.
@@ -7,6 +7,7 @@
 use photocraft_geom::Point;
 
 use crate::brush::{BrushSettings, Control, Dynamic, Smoothing};
+use crate::interpolate::StrokeInterpolator;
 use crate::rng::{rand_signed, rand01, stream};
 use crate::{Dab, StrokePoint};
 
@@ -74,7 +75,7 @@ pub(crate) fn grid_cell(v: f64, offset: f64) -> f64 {
 }
 
 #[inline]
-fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
+pub(crate) fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
     let ff = f as f32;
     StrokePoint {
         x: a.x + (b.x - a.x) * f,
@@ -89,7 +90,7 @@ fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
         },
         tilt_x: a.tilt_x + (b.tilt_x - a.tilt_x) * ff,
         tilt_y: a.tilt_y + (b.tilt_y - a.tilt_y) * ff,
-        rotation: a.rotation + (b.rotation - a.rotation) * ff,
+        rotation: (a.rotation + ((b.rotation - a.rotation + 540.0).rem_euclid(360.0) - 180.0) * ff).rem_euclid(360.0),
         wheel: a.wheel + (b.wheel - a.wheel) * ff,
         time: a.time + (b.time - a.time) * f,
     }
@@ -1029,17 +1030,25 @@ pub fn resolve_no_pen(b: &BrushSettings, p: StrokePoint) -> StrokePoint {
 #[derive(Clone, Debug)]
 pub struct DabGenerator {
     smoother: Smoother,
+    interpolator: Option<StrokeInterpolator>,
     walker: PathWalker,
     dual_walker: Option<PathWalker>,
     builder: DabBuilder,
     dual: Option<DualBuilder>,
     scratch: Vec<StrokePoint>,
+    path_scratch: Vec<StrokePoint>,
     /// The brush the step length is read from, apart from the builder so the walker can read it
     /// while its callback has the builder.
     step_brush: std::sync::Arc<BrushSettings>,
 }
 
 impl DabGenerator {
+    /// Sequential effects cannot replace their last segment without also restoring the effect's
+    /// state (e.g. Smudge's reservoir). Keep their existing, immediately committed polyline path.
+    pub fn new_polyline(brush: &BrushSettings, zoom: f32) -> Self {
+        Self { interpolator: None, ..Self::new(brush, zoom) }
+    }
+
     pub(crate) fn for_history_brush(mut self) -> Self {
         self.builder.history_brush = true;
         self
@@ -1076,11 +1085,13 @@ impl DabGenerator {
         }
         Self {
             smoother: Smoother::new(&brush.smoothing, zoom),
+            interpolator: (!brush.aliased).then(|| StrokeInterpolator::with_max_interval(interval.map(|iv| iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64))),
             walker,
             dual_walker: dual_on.then(|| PathWalker::new(None)),
             builder: DabBuilder::new(&brush),
             dual: dual_on.then(|| DualBuilder::new(&brush)),
             scratch: Vec::new(),
+            path_scratch: Vec::new(),
             step_brush: std::sync::Arc::new(brush),
         }
     }
@@ -1100,7 +1111,25 @@ impl DabGenerator {
         }
     }
 
-    /// Feed input points; appends the new primary and dual dabs.
+    fn interpolate(&mut self, pts: &[StrokePoint], finish: bool, dabs: &mut Vec<Dab>, dual: &mut Vec<Dab>) {
+        let Some(interpolator) = &mut self.interpolator else {
+            self.walk(pts, dabs, dual);
+            return;
+        };
+        let mut path = std::mem::take(&mut self.path_scratch);
+        path.clear();
+        for p in pts {
+            interpolator.push(*p, &mut path);
+        }
+        if finish {
+            interpolator.finish(&mut path);
+        }
+        self.walk(&path, dabs, dual);
+        self.path_scratch = path;
+    }
+
+    /// Feed input points; appends the new primary and dual dabs. The newest curve segment stays
+    /// provisional until the following point; finishing a clone supplies the live preview.
     pub fn push(&mut self, pts: &[StrokePoint], dabs: &mut Vec<Dab>, dual: &mut Vec<Dab>) {
         let mut sm = std::mem::take(&mut self.scratch);
         sm.clear();
@@ -1115,7 +1144,7 @@ impl DabGenerator {
             }
             self.smoother.push(p, &mut sm);
         }
-        self.walk(&sm, dabs, dual);
+        self.interpolate(&sm, false, dabs, dual);
         self.scratch = sm;
     }
 
@@ -1123,7 +1152,7 @@ impl DabGenerator {
     pub fn finish(&mut self, dabs: &mut Vec<Dab>, dual: &mut Vec<Dab>) {
         let mut sm = Vec::new();
         self.smoother.finish(&mut sm);
-        self.walk(&sm, dabs, dual);
+        self.interpolate(&sm, true, dabs, dual);
         self.walker.finish(&mut |s| self.builder.build_step(s, dabs));
         if let (Some(w), Some(db)) = (self.dual_walker.as_mut(), self.dual.as_mut()) {
             w.finish(&mut |s| db.build(&s, dual));
@@ -1205,6 +1234,17 @@ mod streaming_tests {
             smoother.push(*p, &mut sm);
         }
         smoother.finish(&mut sm);
+        // Compare buffered and streamed walking over the same reconstructed geometry. The
+        // sparse-arc regressions separately check that this geometry is actually curved.
+        if !brush.aliased {
+            let mut curve = StrokeInterpolator::with_max_interval(walker.interval.map(|iv| iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64));
+            let mut path = Vec::new();
+            for p in sm {
+                curve.push(p, &mut path);
+            }
+            curve.finish(&mut path);
+            sm = path;
+        }
         for p in sm {
             let p = apply_pose(&builder.brush, p);
             let mut steps = Vec::new();

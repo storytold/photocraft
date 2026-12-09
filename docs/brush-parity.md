@@ -14,6 +14,8 @@ response, edge quality, smoothing), a few missing options, and live previews for
 Remaining: 100–180 h (gap G4 in [`gaps.md`](gaps.md)). Human: feel must be checked on real
 tablets against Photoshop side by side.
 
+Architecture, issue links and base-refresh notes: [sparse brush path reconstruction](brush-path-reconstruction.md).
+
 ## Brush Settings sections
 
 | Section | Status | Evidence |
@@ -45,7 +47,7 @@ tablets against Photoshop side by side.
 
 | Behaviour | Status | Evidence |
 |---|---|---|
-| Pressure drives size/opacity/flow per sample (no shared pressure within a frame) | done | #2112 |
+| Pressure drives size/opacity/flow per sample (no shared pressure within a frame) | done | #2112; 2026-10-25: the macOS input monitor disables AppKit mouse coalescing and restores the previous setting after the final monitor drops (`tablet/tests/monitor_macos.rs`, overlapping lifetimes covered 2026-11-06). Position and native timestamp capture remain separate follow-up work. |
 | Global pressure curve in Preferences | done | #2195 |
 | Per-control pressure curves | done | TOOL-213-11: each dynamic's own curve (`paint/src/brush.rs` `Dynamic::curve`, `paint/src/dynamics.rs` `dynamic_value`), behind each Control row's curve button (`brush_sections.rs`, `brush_panel/tests.rs` `a_dynamic_gets_its_own_response_curve`, #3294) |
 | Quick taps keep their pressure | partial | #1967 fixed one case; a tap paints at its own pressure (#1798, #2757); tap sensitivity still open (#1933) |
@@ -59,7 +61,7 @@ tablets against Photoshop side by side.
 |---|---|---|
 | No seams, hard edges stay hard, zero-scatter defaults, ABR tips never black | done | TOOL-213-13 |
 | Smooth line weight along a pressure ramp | partial | stair-steps fixed by per-sample pressure (#1776, #2112); Windows still "jumpy" (#2046); 2026-10-23: the five hard-round built-in presets use 5% spacing (#8842), with rendered 150 px outline and pressure-opacity continuity regressions at 8/16/32-bit and 0/49% smoothing. Other brush-feel gaps remain open. |
-| Interpolation and smoothing match Photoshop | partial | #2138, #2057 |
+| Interpolation and smoothing match Photoshop | partial | #2138, #2057; 2026-10-25: Brush/Eraser and coverage-based retouch strokes reconstruct bounded cubic segments with adaptive subdivision before dab spacing, including at 0% smoothing. One-sample provisional tails preserve live/commit equality; corners at 90 degrees or sharper and the aliased Pencil retain their geometry. Sparse-arc, sensor, frame-batch, dual-brush and 8/16/32-bit preview regressions covered in `paint/src/interpolation_tests.rs`; real canvas regression in `stroke_timing_tests.rs`. Dense tail coverage preserves older tiles between the newest segment's tiles. Stateful sequential effects (Mixer Brush, Smudge, Dodge/Burn, etc.) retain their existing immediate polyline paths until replay and effect-state snapshots support replaceable segments. Photoshop/tablet feel still needs comparison. |
 | Soft-edge falloff matches Photoshop's curve | partial | #2149, #1619 |
 | Brush preview and cursor crisp, not pixelated | partial | #1433 |
 | Cursor outline equals the painted footprint at every zoom | partial | #1761, #2364; shaped tips trace their outline (#3467), turned and flipped with a rotated or flipped view |
@@ -124,8 +126,11 @@ tablets against Photoshop side by side.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-06 | minor | Integrated sparse-curve reconstruction onto 0.24.2, preserving newer smoothing, pressure, sampled-tip anchors, streaming dabs and sequential-effect budgets; no readiness estimate changed. See [integration notes](brush-path-reconstruction.md). |
+| 2026-11-06 | minor | Reapplied sparse curve reconstruction on the updated base; retained packed coverage keys and sequential live/replay paths. Shared macOS coalescing ownership restores the original setting after the final monitor drops in either order. [Integration notes](brush-path-reconstruction.md); no readiness estimate changed. |
 | 2026-11-06 | minor | Eraser end of the pen switches to the Eraser on Windows with Windows Ink on (#2285); row stays partial (X11, web); no estimate changed |
 | 2026-10-30 | minor | Art History Brush Opacity on the options bar, #10263; no estimate changed |
+| 2026-10-25 | minor | Sparse freehand curves gain cubic reconstruction before dab spacing, bounded subdivision and provisional tails; sensor rotation follows the shorter arc. macOS preserves intermediate moves while monitoring input. Added geometry, batching, pixel-depth and canvas regressions; full Photoshop feel remains partial. |
 | 2026-10-25 | minor | Art History Brush row added as partial (8 of 10 styles, TOOL-213-20, #1610). No brush-feel estimate changed. |
 | 2026-10-23 | minor | Hard-round built-in presets use 5% spacing (#8842); rendered large-tip outline and pressure-opacity continuity tests cover 8/16/32-bit and 0/49% smoothing. Other presets and user settings retain their spacing; percentages and estimates unchanged. |
 | 2026-10-14 | minor | Brush Pose tilt overrides are independent end to end (#3825 partial); ABR flags, legacy JSON/commands, presets and three pixel depths covered; no readiness percentage or estimate changed |
