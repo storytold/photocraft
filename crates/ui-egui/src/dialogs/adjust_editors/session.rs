@@ -296,6 +296,11 @@ fn commit(
     if value != committed {
         let rev = app.session.active().map(|s| s.revision);
         let mut params = values::to_params(value, vcx, true);
+        // A point curve's params leave `pencil` out, and the engine then keeps the layer's own mode: say it, so Edit
+        // points from the pencil turns the layer back to point curves.
+        if matches!(value, AdjustValue::Curves { .. }) && params.get("pencil").is_none() {
+            params["pencil"] = json!(false);
+        }
         params["layer"] = json!(id.0);
         if let Some(key) = coalesce {
             params["coalesce"] = json!(key);
