@@ -3,6 +3,7 @@
 //! behaviour: no hint line at all.
 
 use egui::accesskit::Role;
+use egui::{Event, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
@@ -69,6 +70,26 @@ fn start_editing(h: &mut AppHarness) {
     settle(h);
 }
 
+/// Drags the splitter under the Info group down. The group opens at a height that scrolls the hint lines out of
+/// view and lays them out with no height, so a test that reads the lines' positions grows it first.
+fn grow_info_group(h: &mut AppHarness) {
+    let info = h.get_by_role_and_label(Role::TabPanel, "Info").rect();
+    let splitter = h
+        .query_all_by_role_and_label(Role::Splitter, "Resize panels")
+        .map(|node| node.rect())
+        .find(|rect| rect.width() > rect.height() && rect.x_range().contains(info.center().x) && rect.y_range().contains(info.bottom()))
+        .expect("a splitter under the Info group");
+    let (from, to) = (splitter.center(), splitter.center() + vec2(0.0, 200.0));
+    h.event(Event::PointerMoved(from));
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(to));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::TabPanel, "Info").rect().height() > info.height(), "the Info group grew");
+}
+
 #[test]
 fn the_type_tool_shows_the_spacebar_hint_while_it_is_idle() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
@@ -86,6 +107,10 @@ fn editing_a_type_layer_shows_how_the_edit_ends() {
     assert!(h.state().ui.text_edit.is_some(), "the edit session is open");
     assert!(shown(&h, EDITING), "the edit-mode hint");
     assert!(shown(&h, SPACEBAR), "the spacebar line stays while editing");
+    // The Info group opens at a height that scrolls the hint lines out of view and lays them out with no
+    // height, so their positions are read after the group has grown.
+    grow_info_group(&mut h);
+    settle(&mut h);
     let edit_line = h.get_by_role_and_label(Role::Label, EDITING).rect();
     let space_line = h.get_by_role_and_label(Role::Label, SPACEBAR).rect();
     assert!(edit_line.top() < space_line.top(), "how to end the edit reads above the spacebar line");
