@@ -577,12 +577,15 @@ impl BrushContext {
             (pc, ps, 1.0 / d.proj_scale.max(0.05) - 1.0)
         });
         let r = d.radius;
-        let ro = d.roundness.max(0.5 / r).min(1.0);
-        // Keep enlarged dabs at their pressure floor; the measured float-tip path below also
-        // protects that minimum at its boundary. Other dabs keep #17560, including half/full pressure.
-        let float_round =
-            aliased && self.float_target && mips.is_none() && !b.square && ro >= 1.0 && d.angle == 0.0 && !pencil_pressure_floor_applies(b, d.pressure);
-        let rm = float_round.then(|| float_radius_with_pencil_minimum(b, d)).flatten().unwrap_or_else(|| (r * ro).max(0.5));
+        let (ro, axis_rm) = dab_axes(d, aliased, mips.is_some());
+        let float_round = aliased
+            && self.float_target
+            && mips.is_none()
+            && !b.square
+            && d.roundness.max(0.5 / r).min(1.0) >= 1.0
+            && d.angle == 0.0
+            && !pencil_pressure_floor_applies(b, d.pressure);
+        let rm = float_round.then(|| float_radius_with_pencil_minimum(b, d)).flatten().unwrap_or(axis_rm);
         let profile = if b.erase && b.build_up && !dual && self.u8_target {
             TipProfile::eraser_build_up(rm.max(0.5), hardness)
         } else {
@@ -1775,12 +1778,20 @@ pub fn render_stroke_clipped(
     r.composite(&pre, target, selection, lock_transparency, true)
 }
 
+/// Effective roundness and minor semi-axis of `d` (#17758: a 2 or 3 px computed Pencil tip is always the full square).
+fn dab_axes(d: &Dab, aliased: bool, sampled: bool) -> (f32, f32) {
+    let small_pencil = aliased && !sampled && (2.0..=3.0).contains(&(2.0 * d.radius).round());
+    let ro = if small_pencil { 1.0 } else { d.roundness.max(0.5 / d.radius).min(1.0) };
+    let rm = if small_pencil { d.radius.max(0.5) } else { (d.radius * ro).max(0.5) };
+    (ro, rm)
+}
+
 // With zero angle, the transform only changes signs. For circles, any rotation preserves
 // radial distance. Both cases can omit the transform (projection is excluded by the caller).
 #[inline(never)]
 fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32, center: (f32, f32)) {
     let (cx, cy) = center;
-    let ro = d.roundness.max(0.5 / d.radius).min(1.0);
+    let (ro, _) = dab_axes(d, aliased, false);
     let w = rect.width() as usize;
     if w == 0 {
         return;
