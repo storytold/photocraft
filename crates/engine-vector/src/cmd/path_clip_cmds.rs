@@ -58,11 +58,16 @@ fn resolve_target(s: &Session, cmd: &str, p: &Value) -> Result<Target> {
             // Type on a path: its own path. The caller asks for it with "typePath", or it is the
             // layer's only path; a vector mask on the layer stays what "layer" edits otherwise.
             let type_path = p.get("typePath").and_then(Value::as_bool).unwrap_or(false);
-            if let LayerContent::Text(t) = &l.content
-                && let Some(path) = crate::type_extra_cmds::type_path(t)
-                && (type_path || l.vector_mask.is_none())
-            {
-                return Ok(Target { path, kind: TargetKind::Type });
+            if let LayerContent::Text(t) = &l.content {
+                if let Some(path) = crate::type_extra_cmds::type_path(t) {
+                    if type_path || l.vector_mask.is_none() {
+                        return Ok(Target { path, kind: TargetKind::Type });
+                    }
+                } else if type_path {
+                    // A Type Path that is asked for by name and is gone is an error: the vector
+                    // mask is a different path, and the components would land in the wrong one.
+                    return Err(bad(cmd, "the layer has no Type Path"));
+                }
             }
             match &l.content {
                 LayerContent::Shape(sh) => Ok(Target { path: sh.path.clone(), kind: TargetKind::Shape(id) }),
@@ -123,8 +128,10 @@ fn picked(path: &Path, indices: &[usize]) -> Path {
 /// [`resolve_target`] takes them.
 ///
 /// The layer is resolved now and stored by its id: a paste later finds the path the components
-/// came from, not the path of the layer that happens to be active then.
-fn clip_source(s: &Session, p: &Value) -> Option<(photocraft_doc::DocId, Value)> {
+/// came from, not the path of the layer that happens to be active then. The resolved kind
+/// travels with it: a Type Path stays the Type Path, even when the layer carries a vector mask
+/// by the time the components are pasted back.
+fn clip_source(s: &Session, p: &Value, kind: &TargetKind) -> Option<(photocraft_doc::DocId, Value)> {
     let doc = s.active()?.doc.id;
     let mut src = p.as_object().cloned().unwrap_or_default();
     src.remove("subpaths");
@@ -133,6 +140,9 @@ fn clip_source(s: &Session, p: &Value) -> Option<(photocraft_doc::DocId, Value)>
         && let Ok(id) = layer_id(s, p)
     {
         src.insert("layer".into(), json!(id.0));
+    }
+    if matches!(kind, TargetKind::Type) {
+        src.insert("typePath".into(), json!(true));
     }
     Some((doc, Value::Object(src)))
 }
@@ -147,7 +157,7 @@ fn path_copy(s: &mut Session, p: &Value) -> Result<Value> {
     if subpaths.subpaths.is_empty() {
         return Err(bad(CMD, "no subpaths to copy"));
     }
-    let source = clip_source(s, p);
+    let source = clip_source(s, p, &target.kind);
     s.path_clipboard = Some(PathClip { path: subpaths, source });
     *s.clipboard = None;
     Ok(json!({ "copied": indices.len() }))
@@ -165,7 +175,7 @@ fn path_cut(s: &mut Session, p: &Value) -> Result<Value> {
     if subpaths.subpaths.is_empty() {
         return Err(bad(CMD, "no subpaths to cut"));
     }
-    let source = clip_source(s, p);
+    let source = clip_source(s, p, &target.kind);
     crate::path_edit_cmds::edit_path(s, CMD, p, "Cut", |path| {
         let mut rm = indices.clone();
         rm.sort_unstable();
@@ -718,6 +728,50 @@ mod tests {
             "a Type Path cannot lose its only component"
         );
         assert_eq!(mask(&s), mask_before, "the mask is untouched");
+    }
+
+    /// A Type Path that is asked for by name and is gone is refused: the vector mask on the
+    /// same layer is a different path, and the components would land in the wrong one.
+    #[test]
+    fn an_explicit_type_path_that_is_gone_is_refused() {
+        let mut s = session();
+        let id = text_layer_with_a_type_path(&mut s);
+        s.execute("layer.vectorMask.add", json!({"layer": id, "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [30, 10], [30, 30], [10, 30]]}]}}))
+            .unwrap();
+        // The type leaves the path: the Type Path is gone.
+        s.execute("type.detachFromPath", json!({})).unwrap();
+        assert!(
+            s.execute("path.copy", json!({"name": "layer", "layer": id, "typePath": true, "subpaths": [0]})).is_err(),
+            "a Type Path that is gone is not the vector mask"
+        );
+        assert!(s.path_clipboard.is_none(), "the refused copy leaves the clipboard alone");
+    }
+
+    /// The Type Path stays the Type Path: a vector mask that appears after the copy does not
+    /// take the components back.
+    ///
+    /// The copy asks for "layer" while the layer has no vector mask yet — the Type Path is
+    /// then the layer's only path, and the copy takes it. The mask comes afterwards: the
+    /// stored parameters must still name the Type Path.
+    ///
+    /// The paste lands there, and the engine refuses it: a type follows one path, so an
+    /// appended component would be a second one. The refusal is the point — the components
+    /// must not end up in the mask instead.
+    #[test]
+    fn the_copied_type_path_does_not_land_in_a_later_mask() {
+        let mut s = session();
+        let id = text_layer_with_a_type_path(&mut s);
+        // The copy without "typePath": the layer has no vector mask, so "layer" is the Type Path.
+        s.execute("path.copy", json!({"name": "layer", "layer": id, "subpaths": [0]})).unwrap();
+        // The layer gets a vector mask: "layer" would now address the mask.
+        s.execute("layer.vectorMask.add", json!({"layer": id, "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [30, 10], [30, 30], [10, 30]]}]}}))
+            .unwrap();
+        let mask = |s: &Session| s.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().vector_mask.as_ref().unwrap().path.clone();
+        let mask_before = mask(&s);
+        let r = s.execute("path.paste", json!({}));
+        assert!(r.is_err(), "the Type Path refuses the appended component: a type follows one path");
+        assert_eq!(mask(&s), mask_before, "the mask did not take the components");
+        assert_eq!(type_path_of(&s, id).subpaths.len(), 1, "the Type Path kept its one path");
     }
 
     /// The components return to the path they were copied from: the layer is resolved when the
