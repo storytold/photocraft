@@ -780,6 +780,8 @@ layer.quickExportAsPng
 layer.exportAs
 layer.setLabelColor
 layer.copyCSS
+layer.copyShapeAttributes
+layer.pasteShapeAttributes
 layer.xmpMetadata
 image.rotation.arbitrary
 image.mode.indexedColor

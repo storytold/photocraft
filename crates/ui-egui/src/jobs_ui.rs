@@ -222,6 +222,11 @@ pub fn run(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, St
     }
 }
 
+/// The background job a command's reply (from [`run`]) says is still running.
+pub(crate) fn pending_job(reply: &Value) -> Option<JobId> {
+    (reply.get("pending") == Some(&Value::Bool(true))).then(|| reply.get("job").and_then(Value::as_u64).map(JobId)).flatten()
+}
+
 /// Is a place a job? With worker threads (`background_jobs`), or where the session has none and
 /// steps the place itself a slice per frame (`cooperative_jobs`, the web build). Every other
 /// command goes by `background_jobs` alone: threads are what save, print and the rest need.
@@ -437,6 +442,11 @@ pub fn start_save(
     if app.jobs.saves.iter().any(|s| s.path == path) {
         return Err(crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]));
     }
+    // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
+    if let Some(index) = app.session.active_index() {
+        app.session.own_mask_overlay(index);
+    }
+    let st = app.session.active().ok_or("no document")?;
     let (snapshot, doc, revision) = (Arc::clone(&st.doc), st.doc.id, st.revision);
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
@@ -659,6 +669,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     // A Free Transform commit's session ends with its job (then reported like any job).
     crate::transform_tool::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
+    crate::liquify_ui::on_job_event(app, &e);
     if crate::prefs_ui::on_recovery_event(app, &e) {
         return;
     }

@@ -2302,3 +2302,45 @@ fn bucket_close_qualification_follows_actual_action_steps_including_nested_actio
         }
     }
 }
+
+/// A document with one filled layer, and an Artboard from Layers step recorded with a custom background
+/// and its settings dialog on.
+fn app_with_custom_artboard_step() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 5, "width": 20, "height": 30})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let recorded = json!({"name": "Board", "width": 20, "height": 30, "background": "custom", "color": "#00ff00"});
+    let mut action = new_action("Board", vec![("layer.new.artboardFromLayers".into(), recorded)]);
+    action.dialogs.insert(0);
+    add_action(&mut app, action);
+    app
+}
+
+/// The background of the only artboard of the active document.
+fn only_artboard_background(app: &PhotocraftApp) -> Option<[f32; 4]> {
+    let boards = app.session.active().unwrap().doc.artboards();
+    assert_eq!(boards.len(), 1);
+    boards[0].2.background.rgba()
+}
+
+/// New Artboard from Layers hides Background and Color, so a recorded step's values travel with the editor: playing the
+/// step with its dialog on and Record Again both keep a custom background.
+#[test]
+fn a_recorded_artboard_from_layers_step_keeps_its_background_through_its_editor() {
+    let green = Some([0.0, 1.0, 0.0, 1.0]);
+    let mut app = app_with_custom_artboard_step();
+    let paused = play(&mut app, &json!({"action": "Board"})).unwrap();
+    let dialog = paused["paused"]["dialog"].as_u64().unwrap();
+    answer_ok(&mut app, dialog).unwrap();
+    assert_eq!(only_artboard_background(&app), green, "playing the step keeps its custom background");
+
+    let mut app = app_with_custom_artboard_step();
+    let result = record_again::open(&mut app, 0, 0).unwrap();
+    answer_ok(&mut app, result["dialog"].as_u64().unwrap()).unwrap();
+    let stored = &app.session.actions().list.actions()[0].steps[0].params;
+    assert_eq!((stored["background"].as_str(), stored["color"].as_str()), (Some("custom"), Some("#00ff00")), "Record Again keeps the stored step's values");
+    assert_eq!(only_artboard_background(&app), green, "Record Again makes the custom artboard");
+}
