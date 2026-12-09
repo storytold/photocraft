@@ -242,3 +242,27 @@ fn a_pass_through_group_the_compositor_isolates_stays_isolated_in_the_sample() {
     click(&mut t, id2, 1.0);
     assert_eq!(adjustment(&t, id2), plain, "the isolated group's input, not the backdrop outside it");
 }
+
+#[test]
+fn half_transparent_pixels_in_an_isolated_group_are_sampled_without_the_layers_outside() {
+    let (mut s, id) = session();
+    click(&mut s, id, 1.0);
+    let plain = adjustment(&s, id);
+    // A Normal group starts from transparency: half-transparent hazy inside is what the Vibrance layer
+    // receives, while the composite mixes it with the opaque muted layer outside.
+    let mut doc = Document::new("Half", Size::new(8, 4), ColorMode::Rgb, SampleType::U8);
+    let mut outside = Layer::raster("Outside", PixelFormat::RGBA8);
+    outside.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &unit(MUTED));
+    let mut inside = Layer::raster("Inside", PixelFormat::RGBA8);
+    let [r, g, b, _] = unit(HAZY);
+    inside.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &[r, g, b, 0.5]);
+    let vibrance = Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0 }));
+    let id2 = vibrance.id;
+    let mut group = Layer::group("Group", vec![inside, vibrance]);
+    group.blend = photocraft_color::BlendMode::Normal;
+    doc.layers = vec![outside, group].into();
+    let mut t = session_of(doc);
+    t.execute("layer.select", json!({"layer": id2.0})).unwrap();
+    click(&mut t, id2, 1.0);
+    assert_eq!(adjustment(&t, id2), plain, "the group's own half-transparent hazy, not mixed with muted");
+}

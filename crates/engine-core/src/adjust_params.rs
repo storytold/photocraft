@@ -1126,11 +1126,14 @@ fn white_balance(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId,
 /// composites into its backdrop stays pass-through). The compositor applies those after the group's
 /// children, so with them gone the image at `layer` (the layers below it, see
 /// [`crate::sample_cmds::SampleLayers::CurrentAndBelow`]) is the buffer the layer receives rather than
-/// the group's mix of it with what lies outside.
+/// the group's mix of it with what lies outside. The innermost isolated group starts from
+/// transparency, so everything outside it is hidden too: a half-transparent child there is sampled
+/// as the layer receives it, not over the layers outside the group.
 fn layer_input_document(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId) -> photocraft_doc::Document {
     let mut input = doc.clone();
     let walk = doc.walk();
     let Some(path) = walk.iter().find(|(_, _, l)| l.id == layer).map(|(p, _, _)| p.clone()) else { return input };
+    let mut innermost_isolated = None;
     for depth in 1..path.len() {
         let at = path.get(..depth).unwrap_or_default();
         let Some(original) = doc.layer_at(at) else { continue };
@@ -1144,6 +1147,19 @@ fn layer_input_document(doc: &photocraft_doc::Document, layer: photocraft_doc::L
             group.blend_if = Default::default();
             if isolated {
                 group.blend = photocraft_color::BlendMode::Normal;
+                innermost_isolated = Some(depth);
+            }
+        }
+    }
+    if let Some(depth) = innermost_isolated {
+        let scope = path.get(..depth).unwrap_or_default();
+        // Everything that is neither inside the isolated group nor one of the groups holding it.
+        for (p, _, _) in &walk {
+            if !p.starts_with(scope)
+                && !scope.starts_with(p)
+                && let Some(l) = input.layer_at_mut(p)
+            {
+                l.visible = false;
             }
         }
     }
