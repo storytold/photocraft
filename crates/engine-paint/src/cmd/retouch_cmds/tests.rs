@@ -2328,9 +2328,10 @@ fn offer_live(s: &mut Session, cmd: &str, points: &[[f64; 2]], hardness: u32, ex
 /// over semi-transparent pixels and where the stroke doubles back.
 #[test]
 fn live_dab_strokes_commit_their_pixels_and_they_are_the_commands() {
-    let points = [[10.0, 40.0], [100.0, 60.0], [180.0, 40.0], [60.0, 30.0], [150.0, 70.0], [151.0, 70.5], [-15.0, 85.0]];
+    // Keep three pen batches, the close pair, and an off-canvas end on a smaller canvas.
+    let points = [[8.0, 23.0], [44.0, 32.0], [62.0, 23.0], [26.0, 20.0], [60.0, 36.0], [61.0, 36.5], [-15.0, 51.0]];
     for depth in DEPTHS {
-        let mut s = session(200, 90, depth, "rgb");
+        let mut s = session(84, 56, depth, "rgb");
         s.execute("layer.new.layer", json!({})).unwrap();
         paint_layer(&mut s, |x, y| {
             let mut c = texture(x, y);
