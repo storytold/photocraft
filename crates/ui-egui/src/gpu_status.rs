@@ -258,6 +258,9 @@ pub fn system_info_ui(app: &PhotocraftApp) -> Vec<String> {
         let template = "Platform: {os} {arch}";
         crate::i18n::fmt(tl!(template), &[("os", std::env::consts::OS), ("arch", std::env::consts::ARCH)])
     }];
+    let revision = crate::i18n::CRAFT_I18N_REVISION.get(..12).filter(|value| !value.is_empty()).unwrap_or("unavailable");
+    let template = "Translation catalog revision: {revision}";
+    v.push(crate::i18n::fmt(tl!(template), &[("revision", revision)]));
     v.extend(app.perf.gpu_info.lines());
     v.extend(crate::monitor_status::summary_lines(app));
     v
@@ -267,6 +270,7 @@ pub fn system_info_ui(app: &PhotocraftApp) -> Vec<String> {
 pub fn system_info_json(app: &PhotocraftApp) -> serde_json::Value {
     json!({
         "version": photocraft_engine::build_info::long_version(),
+        "translation_catalog_revision": crate::i18n::CRAFT_I18N_REVISION,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "gpu": app.perf.gpu_info,
@@ -412,6 +416,16 @@ mod tests {
             assert!(screen.iter().any(|line| line.starts_with(profile)), "{screen:?}");
             assert!(english.iter().any(|line| line == "GPU backend preference: auto"));
         });
+    }
+
+    #[test]
+    fn system_info_reports_the_embedded_translation_catalog_revision() {
+        let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let revision = crate::i18n::CRAFT_I18N_REVISION;
+        let display_revision = revision.get(..12).filter(|value| !value.is_empty()).unwrap_or("unavailable");
+        let lines = crate::i18n::with_language(crate::i18n::Lang::EN, || system_info_ui(&app));
+        assert!(lines.iter().any(|line| line == &format!("Translation catalog revision: {display_revision}")), "{lines:?}");
+        assert_eq!(system_info_json(&app)["translation_catalog_revision"], json!(revision));
     }
 
     #[test]
