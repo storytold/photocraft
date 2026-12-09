@@ -51,6 +51,66 @@ fn top_dialog(app: &mut PhotocraftApp, ctx: &egui::Context) -> Value {
     dialogs(app, ctx).last().cloned().unwrap_or(Value::Null)
 }
 
+#[test]
+fn control_pointer_samples_the_armed_properties_white_point() {
+    for kind in ["levels", "curves"] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 400, "height": 300, "mode": "rgb", "depth": 8})).unwrap();
+        app.session.execute("select.rect", json!({"x": 200, "y": 0, "width": 200, "height": 300})).unwrap();
+        app.session.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
+        app.session.execute("select.deselect", json!({})).unwrap();
+        app.session.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+        app.sync_views();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let steps = app.session.active().unwrap().history.past_len();
+        let at = json!({"x": 300, "y": 150});
+        let before = app.run("document.pixel", at.clone()).unwrap();
+        let tool = app.ui.tool;
+        crate::layer_picker::arm(&mut app, layer, Some(craft::imaging::ui::adjust::TonePicker::White));
+        let reply = pointer(
+            &mut app,
+            json!({"events": [
+                {"kind": "move", "x": 300, "y": 150},
+                {"kind": "up", "x": 300, "y": 150}
+            ]}),
+        );
+        assert_eq!(reply["ok"], true, "{kind}: {reply}");
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{kind}: hover and release do not sample");
+        let reply = pointer(
+            &mut app,
+            json!({"events": [
+                {"kind": "down", "x": 300, "y": 150},
+                {"kind": "up", "x": 300, "y": 150}
+            ]}),
+        );
+        assert_eq!(reply["ok"], true, "{kind}: {reply}");
+        let pixel: Vec<f32> = serde_json::from_value(app.run("document.pixel", at.clone()).unwrap()).unwrap();
+        assert!(pixel.len() >= 3 && pixel[..3].iter().all(|value| *value > 0.99), "{kind}: {pixel:?}");
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "{kind}: one adjustment history state");
+        assert!(crate::layer_picker::armed(&app).is_some(), "{kind}: the picker remains armed");
+        assert_eq!(app.ui.tool, tool, "{kind}: the tool is unchanged");
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(app.run("document.pixel", at).unwrap(), before, "{kind}: Undo restores the original pixel");
+    }
+}
+
+#[test]
+fn control_pointer_cannot_sample_a_properties_picker_behind_the_save_prompt() {
+    let (mut app, ctx) = app_with_document();
+    app.session.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    app.sync_views();
+    crate::canvas::testing::frame(&mut app);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    crate::layer_picker::arm(&mut app, layer, Some(craft::imaging::ui::adjust::TonePicker::Black));
+    let steps = app.session.active().unwrap().history.past_len();
+    assert_eq!(call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "file.close"}))["ok"], true);
+    crate::canvas::testing::frame(&mut app);
+    assert!(crate::discard_ui::host_id(&app).is_some(), "the save prompt is open");
+    assert!(crate::layer_picker::armed(&app).is_some(), "the Properties picker is still armed beneath the prompt");
+    call(&mut app, &ctx, "ui.pointer", json!({"events": [{"kind": "down", "x": 10, "y": 10}]}));
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+}
+
 /// #3674: a guessed name gets a pointer to the right one, in both directions; and every
 /// method listed for those hints is served.
 #[test]

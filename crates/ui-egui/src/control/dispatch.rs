@@ -1389,8 +1389,8 @@ struct ParsedPointer {
 /// exactly the events between them. An event's `wait` (or a `kind: "wait"` event) rests the pointer at that
 /// document point for that many seconds so timed tools (Zoom press-and-hold) advance while the button stays down.
 ///
-/// The exception: with a Color Picker as the top dialog its press and drag steps sample at the request, here, so the
-/// events never reach the window's input, where the dialog's own controls would take them (#16747).
+/// An armed Properties eyedropper samples document-point presses here. With a Color Picker as the top dialog,
+/// press and drag also sample here so the window's input does not click the dialog's own controls (#16747).
 fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     // Every field and event is validated before the first event is queued, so a rejected call
     // changes nothing (#2449).
@@ -1456,6 +1456,25 @@ fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
         }
         ctx.request_repaint();
         return ok(json!({"status": app.ui.status}));
+    }
+    // The nonmodal Properties picker owns the press as it does for a physical click. Use the
+    // document point directly, and do not interrupt a gesture the canvas has already started.
+    if button == PointerButton::Primary
+        && !ToolHost::in_gesture(ctx, canvas)
+        && !app.dialog_open()
+        && app.discard.is_none()
+        && !crate::prefs_ui::shortcuts_open(app)
+    {
+        let mut presses = parsed.events.iter().filter(|step| matches!(step.kind, PointerKind::Down));
+        if let Some(first) = presses.next()
+            && crate::layer_picker::sample_at(app, first.x, first.y)
+        {
+            for step in presses {
+                crate::layer_picker::sample_at(app, step.x, step.y);
+            }
+            ctx.request_repaint();
+            return ok(json!({"status": app.ui.status}));
+        }
     }
     let mods = tool_mods(modifiers_from(&parsed.modifiers));
     // Space held: the Crop tool moves the frame being drawn, a marquee, lasso or shape being drawn moves
