@@ -127,7 +127,14 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let target = crate::canvas::paint_target(app);
     let st = app.session.active().ok_or("no document")?;
     let doc = st.doc.clone();
-    let lone = photocraft_engine::transform_cmds::lone_target(&doc, st.active_layer, &json!({ "target": target })).map_err(|e| e.to_string())?.cloned();
+    let target_params = json!({ "target": target });
+    // Several selected layers transform together (`begin_several`); a mask target only applies to
+    // a single layer, while a channel or Quick Mask target still transforms on its own.
+    let lone = if st.selected_layers().len() > 1 && !photocraft_engine::channel_cmds::is_channel_target(&target_params) {
+        None
+    } else {
+        photocraft_engine::transform_cmds::lone_target(&doc, st.active_layer, &target_params).map_err(|e| e.to_string())?.cloned()
+    };
     if let Some(surf) = lone {
         return begin_lone(app, ctx, doc, surf, target, entry);
     }

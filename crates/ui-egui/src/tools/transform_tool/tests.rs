@@ -2510,6 +2510,65 @@ fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
     assert!((pivot.x - average).abs() > 1.0, "the placement is in perspective, so the corners' average is elsewhere");
 }
 
+#[test]
+fn free_transform_selection_of_adjustment_layer_mask_previews_and_commits() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
+    app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("paint mask", |doc, _| {
+            let m = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+            assert!(m.linked);
+            m.surface.fill_rect(photocraft_geom::Rect::new(10, 10, 30, 30), &[0.0]);
+            m.surface.fill_rect(photocraft_geom::Rect::new(10, 50, 30, 70), &[0.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert_eq!(open(&app).target, Some(json!("mask")), "selection transform targets the mask");
+    assert_eq!(rect_of(open(&app)), [10.0, 10.0, 30.0, 30.0]);
+    let pv = app.transform_preview.as_ref().unwrap();
+    let preview_layer = pv.doc.layer(id).unwrap();
+    assert!(preview_layer.visible, "unselected parts of the adjustment stay visible during preview");
+    let preview_mask = &preview_layer.mask.as_ref().unwrap().surface;
+    assert!(preview_mask.sample_channel(15, 15, 0) > 0.99, "selected mask region is vacated in preview doc");
+    assert!(preview_mask.sample_channel(15, 55, 0) < 0.01, "unselected mask region stays intact in preview doc");
+    let shown = shown_texels(&app);
+    assert_eq!(texel_alpha(&shown, 5, 5), 255, "lifted mask preview has opaque texels");
+    move_box(&mut app, 30.0, 0.0);
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let st = app.session.active().unwrap();
+    let m = &st.doc.layer(id).unwrap().mask.as_ref().unwrap().surface;
+    assert!(m.sample_channel(15, 15, 0) > 0.99 && m.sample_channel(45, 15, 0) < 0.01, "selected mask moved");
+    assert!(m.sample_channel(15, 55, 0) < 0.01, "unselected mask stayed put");
+}
+
+#[test]
+fn free_transform_selection_of_pixel_layer_targeted_linked_mask_previews_mask() {
+    let mut app = masked_app(true);
+    app.ui.mask_target = true;
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert_eq!(open(&app).target, Some(json!("mask")));
+    let shown = shown_texels(&app);
+    assert_eq!(texel_alpha(&shown, 4, 4), 255, "targeted mask selection previews its own mask texels");
+    move_box(&mut app, 20.0, 0.0);
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let st = app.session.active().unwrap();
+    let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert_eq!(l.surface().unwrap().content_bounds(), photocraft_geom::Rect::new(8, 8, 24, 24), "layer pixels stay untouched");
+    let m = &l.mask.as_ref().unwrap().surface;
+    assert!(m.sample_channel(4, 4, 0) > 0.99 && m.sample_channel(24, 4, 0) < 0.01, "selected mask moved");
+}
+
 #[cfg(test)]
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;

@@ -563,3 +563,50 @@ fn a_command_refused_for_the_colour_mode_leaves_the_piece_floating() {
     assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(5, 5, 15, 15));
     assert_eq!(st.history.past_len(), steps, "no History step");
 }
+
+#[test]
+fn float_with_the_mask_target_works_on_adjustment_layer() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint mask", |doc, _| {
+        let m = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+        m.surface.fill_rect(Rect::new(10, 10, 30, 30), &[0.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    assert!(s.is_enabled_with("select.float", &json!({"target": "mask"})), "mask float is enabled on adjustment layer");
+    assert!(!s.is_enabled("select.float"), "pixel float stays disabled without mask target");
+    let mask_at = |s: &Session, x, y| s.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+    // Copy-float moves a duplicate of the selected mask patch and moves the selection with it.
+    s.execute("select.float", json!({"dx": 25, "dy": 0, "copy": true, "target": "mask"})).unwrap();
+    s.execute("select.drop", json!({})).unwrap();
+    assert_eq!(mask_at(&s, 15, 15), 0.0, "original mask patch stays");
+    assert_eq!(mask_at(&s, 40, 15), 0.0, "copied mask patch landed");
+    assert_eq!(mask_at(&s, 70, 15), 1.0, "untouched mask stays white");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(35, 10, 55, 30));
+    // Cut-float moves the selected mask patch and fills the vacated hole with the background colour.
+    s.tools.background = [0.5, 0.5, 0.5, 1.0];
+    s.execute("select.float", json!({"dx": 0, "dy": 20, "copy": false, "target": "mask"})).unwrap();
+    s.execute("select.drop", json!({})).unwrap();
+    assert!((mask_at(&s, 40, 15) - 0.5).abs() < 0.01, "vacated hole takes background colour");
+    assert_eq!(mask_at(&s, 40, 35), 0.0, "cut mask patch moved");
+    // A locked adjustment layer still refuses mask float.
+    s.edit("lock", |doc, _| {
+        doc.layer_mut(id).unwrap().locks.all = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!s.is_enabled_with("select.float", &json!({"target": "mask"})));
+    // An adjustment layer without a mask refuses mask float.
+    s.edit("drop mask", |doc, _| {
+        let l = doc.layer_mut(id).unwrap();
+        l.locks.all = false;
+        l.mask = None;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!s.is_enabled_with("select.float", &json!({"target": "mask"})));
+}
