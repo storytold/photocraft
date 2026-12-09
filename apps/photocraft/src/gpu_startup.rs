@@ -459,11 +459,18 @@ fn linux_vulkan_has_nvk_gm108_adapter(desc: &wgpu::InstanceDescriptor) -> bool {
 /// choice is the affected NVK/GM108 device. If no safe alternative exists, keep the original.
 fn pick_with_nvk_workaround(
     adapters: &[Candidate],
+    backend: GpuBackend,
+    os: Os,
     enabled: bool,
     power: wgpu::PowerPreference,
 ) -> Option<(usize, bool)> {
+    // All non-workaround selectors retain their established CPU, Windows and explicit-adapter
+    // ranking. The wgpu power preference is reproduced only for the Linux NVK automatic path.
+    if !enabled {
+        return pick(adapters, backend, os).map(|i| (i, false));
+    }
     let first = pick_with_power(adapters, power)?;
-    if !enabled || !adapters[first].nvk_gm108 {
+    if !adapters[first].nvk_gm108 {
         return Some((first, false));
     }
     let affected = &adapters[first];
@@ -583,7 +590,7 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetup, plan: &Plan, os: Os, wanted: 
                         }
                     })
                     .collect();
-                let (i, nvk_avoided) = pick_with_nvk_workaround(&cands, linux_auto_nvk, power)
+                let (i, nvk_avoided) = pick_with_nvk_workaround(&cands, backend, os, linux_auto_nvk, power)
                     .ok_or_else(|| "no graphics adapter found".to_string())?;
                 if nvk_avoided {
                     let selected = adapters[i].get_info();

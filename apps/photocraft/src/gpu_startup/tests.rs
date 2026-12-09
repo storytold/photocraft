@@ -187,7 +187,7 @@ fn linux_auto_nvk_fallback_avoids_the_same_nvidia_gpu_across_backends() {
     let intel_gl = cand(INTEL, T::IntegratedGpu, B::Gl);
     let adapters = [nvk, same_nvidia_gl, intel_gl];
     assert_eq!(
-        pick_with_nvk_workaround(&adapters, true, P::HighPerformance),
+        pick_with_nvk_workaround(&adapters, Auto, Os::Other, true, P::HighPerformance),
         Some((2, true)),
         "do not fall back to Nouveau/OpenGL on the same physical GM108"
     );
@@ -195,7 +195,7 @@ fn linux_auto_nvk_fallback_avoids_the_same_nvidia_gpu_across_backends() {
     let mut other_nvidia = cand(NVIDIA, T::DiscreteGpu, B::Gl);
     other_nvidia.device = 0x1f08;
     assert_eq!(
-        pick_with_nvk_workaround(&[nvk, other_nvidia, intel_gl], true, P::HighPerformance),
+        pick_with_nvk_workaround(&[nvk, other_nvidia, intel_gl], Auto, Os::Other, true, P::HighPerformance),
         Some((1, true)),
         "a distinct NVIDIA device is a valid fallback"
     );
@@ -205,15 +205,30 @@ fn linux_auto_nvk_fallback_avoids_the_same_nvidia_gpu_across_backends() {
     let mut unknown_nvidia_gl = same_nvidia_gl;
     unknown_nvidia_gl.device = 0;
     assert_eq!(
-        pick_with_nvk_workaround(&[unknown_nvk, unknown_nvidia_gl, intel_gl], true, P::HighPerformance),
+        pick_with_nvk_workaround(&[unknown_nvk, unknown_nvidia_gl, intel_gl], Auto, Os::Other, true, P::HighPerformance),
         Some((2, true)),
         "unknown PCI identity must not select another NVIDIA backend"
     );
 
     assert_eq!(
-        pick_with_nvk_workaround(&[nvk, same_nvidia_gl], true, P::HighPerformance),
+        pick_with_nvk_workaround(&[nvk, same_nvidia_gl], Auto, Os::Other, true, P::HighPerformance),
         Some((0, false)),
         "if no different physical adapter can present, keep NVK"
+    );
+}
+
+#[test]
+fn disabled_nvk_workaround_preserves_existing_selector_ranking() {
+    use wgpu::{Backend as B, DeviceType as T, PowerPreference as P};
+    let adapters = [
+        cand(INTEL, T::IntegratedGpu, B::Vulkan),
+        cand(NVIDIA, T::DiscreteGpu, B::Vulkan),
+    ];
+    assert_eq!(pick(&adapters, Auto, Os::Other), Some(1));
+    assert_eq!(
+        pick_with_nvk_workaround(&adapters, Auto, Os::Other, false, P::LowPower),
+        Some((1, false)),
+        "without detected NVK/GM108 hardware, keep the existing selector ranking"
     );
 }
 
@@ -232,16 +247,16 @@ fn linux_auto_honors_power_preference_without_changing_unaffected_selection() {
     affected.nvk_gm108 = true;
     let affected_adapters = [intel, affected];
     assert_eq!(
-        pick_with_nvk_workaround(&affected_adapters, true, P::HighPerformance),
+        pick_with_nvk_workaround(&affected_adapters, Auto, Os::Other, true, P::HighPerformance),
         Some((0, true))
     );
     assert_eq!(
-        pick_with_nvk_workaround(&affected_adapters, true, P::LowPower),
+        pick_with_nvk_workaround(&affected_adapters, Auto, Os::Other, true, P::LowPower),
         Some((0, false)),
         "low-power preference already chooses Intel; no workaround is needed"
     );
     assert_eq!(
-        pick_with_nvk_workaround(&[affected, intel], true, P::None),
+        pick_with_nvk_workaround(&[affected, intel], Auto, Os::Other, true, P::None),
         Some((1, true)),
         "none starts from the first enumerated adapter"
     );
