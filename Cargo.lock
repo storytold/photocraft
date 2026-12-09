@@ -2356,7 +2356,7 @@ dependencies = [
 [[package]]
 name = "craft-tablet"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=f5f2714cc8e821b9dd8f298f61b80e19dc00047d#f5f2714cc8e821b9dd8f298f61b80e19dc00047d"
+source = "git+https://github.com/storytold/craft-libs?rev=16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d#16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d"
 dependencies = [
  "craft-appkit",
  "craft-wayland",
@@ -2684,7 +2684,7 @@ dependencies = [
 [[package]]
 name = "craft-wayland"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=f5f2714cc8e821b9dd8f298f61b80e19dc00047d#f5f2714cc8e821b9dd8f298f61b80e19dc00047d"
+source = "git+https://github.com/storytold/craft-libs?rev=16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d#16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d"
 dependencies = [
  "raw-window-handle",
  "rustix 1.1.6",
