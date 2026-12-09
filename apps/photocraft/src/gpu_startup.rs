@@ -570,7 +570,9 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetup, plan: &Plan, os: Os, wanted: 
         if linux_auto_nvk {
             create.instance_descriptor.backends |= wgpu::Backends::GL;
         }
-        let select = wanted.is_some() || linux_auto_nvk || (plan.env.is_none() && (plan.backend == GpuBackend::Cpu || (plan.backend == GpuBackend::Auto && os == Os::Windows)));
+        let select = wanted.is_some()
+            || linux_auto_nvk
+            || (plan.env.is_none() && (plan.backend == GpuBackend::Cpu || (plan.backend == GpuBackend::Auto && os == Os::Windows)));
         if select {
             let backend = plan.backend;
             let power = create.power_preference;
