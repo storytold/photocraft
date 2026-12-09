@@ -999,6 +999,15 @@ fn deferred_activation_key() -> egui::Id {
     egui::Id::unique("floating document window activation deferred")
 }
 
+fn primary_press_in_canvas(ui: &egui::Ui, rect: Rect) -> bool {
+    let ctx = ui.ctx();
+    let layer = ui.layer_id();
+    let rect = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
+    craft::ui::runtime::pointer::press_state(ctx).press.is_some_and(|press| {
+        press.button == craft::behavior::PointerButton::Primary && rect.contains(press.origin) && ctx.layer_id_at(press.origin).is_none_or(|top| top == layer)
+    })
+}
+
 /// The canvas of the document window `window` showing document `doc`, drawn in its own viewport.
 /// Returns the view after this frame's input and the canvas rect.
 ///
@@ -1034,12 +1043,14 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
                 && craft::ui::runtime::keys::keyed(ui.ctx())
         });
         let mut focused = focused;
-        if ((!scoped && !focus_only) || keyed)
-            && app.session.active_index() != Some(doc)
+        if app.session.active_index() != Some(doc)
             && !app.dialog_open()
-            && deferred.is_some_and(|pending| pending.window == window)
+            && ((!scoped && !focus_only) || keyed)
             && ui.input(|i| i.viewport().focused) != Some(false)
+            && (deferred.is_some_and(|pending| pending.window == window) || primary_press_in_canvas(ui, rect))
         {
+            // A focus gain and the first press can arrive in the same pass. The window reports the focus gain
+            // after drawing its body, so switch the session here before a tool reads the previous document.
             app.session.set_active(doc);
             ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
             focused = true;
