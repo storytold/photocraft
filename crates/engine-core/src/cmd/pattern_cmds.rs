@@ -149,6 +149,20 @@ pub fn resolve_effect(s: &Session, fx: photocraft_doc::Effect) -> Result<(photoc
             let pat = paintable("layer.layerStyle.patternOverlay", pat)?;
             Ok((Effect::PatternOverlay { common, name: pat.name.clone(), id: pat.id.clone(), scale, angle, link, phase }, Some(pat)))
         }
+        // A stroke's pattern named by `layer.layerStyle.stroke {"pattern"}` (its id is cleared
+        // until it resolves); one with an id, as loaded from a file, is kept as it is.
+        Effect::Stroke(mut st) => match &mut st.paint {
+            photocraft_doc::FxPaint::Pattern { name, id, .. } if id.is_empty() => {
+                const CMD: &str = "layer.layerStyle.stroke";
+                let key = name.clone();
+                let pat = resolve(s, &key).ok_or_else(|| bad(CMD, format!("no pattern \"{key}\" (see pattern.list)")))?;
+                let pat = paintable(CMD, pat)?;
+                name.clone_from(&pat.name);
+                id.clone_from(&pat.id);
+                Ok((Effect::Stroke(st), Some(pat)))
+            }
+            _ => Ok((Effect::Stroke(st), None)),
+        },
         other => Ok((other, None)),
     }
 }

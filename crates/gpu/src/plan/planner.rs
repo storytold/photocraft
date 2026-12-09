@@ -1815,10 +1815,12 @@ impl<'a> Planner<'a> {
         match p {
             FxPaint::Color(c) => Paint::Color(c.to_rgb()),
             FxPaint::Gradient(g) => Paint::Gradient(g),
-            FxPaint::Pattern { name, id, scale } => match photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable()) {
-                Some(pat) => Paint::Pattern(pat, placement(anchor, true, (0.0, 0.0), *scale, 0.0)),
-                None => Paint::None,
-            },
+            FxPaint::Pattern { name, id, scale, angle, link, phase } => {
+                match photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable()) {
+                    Some(pat) => Paint::Pattern(pat, placement(anchor, *link, *phase, *scale, *angle)),
+                    None => Paint::None,
+                }
+            }
         }
     }
 

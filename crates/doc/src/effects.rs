@@ -124,12 +124,31 @@ impl Contour {
 pub enum FxPaint {
     Color(Color),
     Gradient(Gradient),
-    /// Pattern by name/id (rendered once pattern data is available).
+    /// Pattern by name/id (rendered once pattern data is available), placed like a Pattern
+    /// Overlay: rotated by `angle`, tiled from the layer's effects reference point when `link` is
+    /// on (else the document origin), shifted by `phase` (#14998).
     Pattern {
         name: String,
         id: String,
         scale: f32,
+        /// Rotation in degrees (counter-clockwise).
+        #[serde(default)]
+        angle: f32,
+        /// "Link with Layer": the pattern origin follows the layer (else the canvas).
+        #[serde(default = "yes")]
+        link: bool,
+        /// Phase (origin offset) in pixels.
+        #[serde(default)]
+        phase: (f32, f32),
     },
+}
+
+impl FxPaint {
+    /// A pattern paint at `scale`, linked with the layer, angle 0 and phase 0 / 0: the placement
+    /// pattern strokes and glows had before they carried their own.
+    pub fn pattern(name: impl Into<String>, id: impl Into<String>, scale: f32) -> FxPaint {
+        FxPaint::Pattern { name: name.into(), id: id.into(), scale, angle: 0.0, link: true, phase: (0.0, 0.0) }
+    }
 }
 
 /// Blend mode + opacity + enabled, shared by every effect.

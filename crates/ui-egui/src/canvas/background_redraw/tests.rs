@@ -270,7 +270,7 @@ fn the_reduced_document_scales_the_pattern_tiles_of_effects() {
     let l = doc.layers.last_mut().expect("layer");
     for e in &mut l.effects.items {
         match e {
-            Effect::OuterGlow(g) => g.paint = FxPaint::Pattern { name: "p".into(), id: String::new(), scale: 2.0 },
+            Effect::OuterGlow(g) => g.paint = FxPaint::pattern("p", "", 2.0),
             Effect::BevelEmboss(b) => {
                 b.texture = Some(BevelTexture { name: "p".into(), id: String::new(), scale: 2.0, depth: 1.0, invert: false, link: true, phase: (8.0, 4.0) })
             }

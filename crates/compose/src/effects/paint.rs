@@ -739,8 +739,8 @@ pub(super) fn paint_fx(
                 opacity,
             )
         }
-        FxPaint::Pattern { name, id, scale } => {
-            paint_pattern(dst, m, patterns, name, id, Placement::anchored(anchor, true, (0.0, 0.0), *scale, 0.0), big, blend, opacity)
+        FxPaint::Pattern { name, id, scale, angle, link, phase } => {
+            paint_pattern(dst, m, patterns, name, id, Placement::anchored(anchor, *link, *phase, *scale, *angle), big, blend, opacity)
         }
     }
 }

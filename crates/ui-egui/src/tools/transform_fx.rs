@@ -251,7 +251,7 @@ mod tests {
     fn work_layer_scales_patterns_past_the_dialog_range() {
         let with_pattern = |scale: f32| {
             let Effect::Stroke(mut st) = stroke(3.0) else { panic!("a stroke") };
-            st.paint = FxPaint::Pattern { name: "Bubbles".into(), id: String::new(), scale };
+            st.paint = FxPaint::pattern("Bubbles", "", scale);
             styled(vec![Effect::Stroke(st)])
         };
         assert_eq!(pattern_stroke_scale(&work_layer(&with_pattern(0.02), 0.25)), Some(0.005));

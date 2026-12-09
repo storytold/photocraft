@@ -846,7 +846,16 @@ fn overlay_stroke(s: &mut StrokeFx, p: &Value) {
     }
     overlay_bool(p, "overprint", &mut s.overprint);
     let style = p.get("style").and_then(Value::as_str).and_then(stroke_gradient_style);
-    if p.get("from").is_some() || p.get("stops").is_some() {
+    if let Some(x) = p.get("pattern").and_then(Value::as_str) {
+        // Fill Type Pattern (#14998): a stroke that already has a pattern keeps its placement.
+        if !matches!(s.paint, FxPaint::Pattern { .. }) {
+            s.paint = FxPaint::pattern("", "", 1.0);
+        }
+        if let FxPaint::Pattern { name, id, .. } = &mut s.paint {
+            *name = x.to_string();
+            id.clear();
+        }
+    } else if p.get("from").is_some() || p.get("stops").is_some() {
         let mut g = gradient(p);
         g.style = style.unwrap_or(g.style);
         s.paint = FxPaint::Gradient(g);
@@ -854,6 +863,54 @@ fn overlay_stroke(s: &mut StrokeFx, p: &Value) {
         s.paint = FxPaint::Color(c);
     } else if let (FxPaint::Gradient(g), Some(style)) = (&mut s.paint, style) {
         g.style = style;
+    }
+    if let FxPaint::Pattern { scale, angle, link, phase, .. } = &mut s.paint {
+        overlay_pattern_placement(p, scale, angle, link, phase);
+    }
+}
+
+/// The range of a pattern stroke's Angle: the reference application clamps a typed 400 to 360.
+const STROKE_PATTERN_ANGLE: (f32, f32) = (-360.0, 360.0);
+
+/// A pattern stroke's `scale` (1..1000 %), `angle` (-360..360), `link` and `phaseX` / `phaseY`.
+fn overlay_pattern_placement(p: &Value, scale: &mut f32, angle: &mut f32, link: &mut bool, phase: &mut (f32, f32)) {
+    if let Some(x) = f_of(p, "scale") {
+        *scale = (x / 100.0).clamp(PATTERN_SCALE_RANGE.0, PATTERN_SCALE_RANGE.1);
+    }
+    if let Some(x) = f_of(p, "angle") {
+        *angle = x.clamp(STROKE_PATTERN_ANGLE.0, STROKE_PATTERN_ANGLE.1);
+    }
+    overlay_bool(p, "link", link);
+    if let Some(x) = f_of(p, "phaseX") {
+        phase.0 = x;
+    }
+    if let Some(x) = f_of(p, "phaseY") {
+        phase.1 = x;
+    }
+}
+
+/// Whether `fx` tiles a pattern from the layer's effects reference point (Link with Layer on).
+fn tiles_from_reference(fx: &Effect) -> bool {
+    let paint = |p: &FxPaint| matches!(p, FxPaint::Pattern { link: true, .. });
+    match fx {
+        Effect::PatternOverlay { link, .. } => *link,
+        Effect::Stroke(s) => paint(&s.paint),
+        Effect::OuterGlow(g) | Effect::InnerGlow(g) => paint(&g.paint),
+        Effect::BevelEmboss(b) => b.texture.as_ref().is_some_and(|t| t.link),
+        _ => false,
+    }
+}
+
+/// A new linked pattern stroke tiles from the document origin, as the reference application's
+/// does (#14998, `pBase`): a layer whose effects have no reference point gets 0 / 0, which then
+/// moves with the layer, so the pattern follows it (`pLinkMv`). Only when none of the layer's
+/// effects tiled from the reference point before and only pattern strokes do now, so no other
+/// effect's pattern moves.
+fn pin_pattern_stroke_origin(effects: &mut photocraft_doc::Effects, before: &[Effect]) {
+    let linked = || effects.items.iter().filter(|e| tiles_from_reference(e));
+    if effects.reference.is_none() && !before.iter().any(tiles_from_reference) && linked().next().is_some() && linked().all(|e| matches!(e, Effect::Stroke(_)))
+    {
+        effects.reference = Some((0.0, 0.0));
     }
 }
 
@@ -1172,7 +1229,8 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         // The list's master switch (`layer.setEffectsVisible`, the Layers panel's "Effects" eye)
         // survives the edit: the dialog models per-effect state, not the switch (#3648). A layer
         // with no effects yet still has the default `enabled: true`, so its style shows.
-        l.effects.items = list.into_iter().map(|e| e.in_mode(mode)).collect();
+        let before = std::mem::replace(&mut l.effects.items, list.into_iter().map(|e| e.in_mode(mode)).collect());
+        pin_pattern_stroke_origin(&mut l.effects, &before);
         Ok(())
     })?;
     Ok(json!({ "layer": id.0, "effects": count }))
@@ -1198,6 +1256,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         let fx = fx.in_mode(doc.mode);
         crate::extra_cmds::background_to_layer(doc, id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        let before = l.effects.items.clone();
         // Adding or replacing one effect leaves the list's master switch alone (#3648); a fresh
         // effects list already has the default `enabled: true`, so a first effect still shows.
         match l.effects.items.iter_mut().find(|e| same_kind(e, &fx)) {
@@ -1211,6 +1270,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
                 l.effects.items.push(fx);
             }
         }
+        pin_pattern_stroke_origin(&mut l.effects, &before);
         Ok(())
     })?;
     Ok(json!({ "layer": id.0 }))
@@ -1294,7 +1354,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "stroke",
             "Stroke…",
-            r##"{"size":px=1,"position":"inside|outside|center","color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","method":"classic|perceptual|linear|smooth"?,"smoothness":0..100=100,"style":str,"angle":deg,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
+            r##"{"size":px=1,"position":"inside|outside|center","color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","method":"classic|perceptual|linear|smooth"?,"smoothness":0..100=100,"style":str,"angle":deg (gradient; a pattern's -360..360=0),"pattern":id|name? (Fill Type Pattern; "" = first library pattern),"scale":1..1000=100 (pattern),"link":bool=true (pattern),"phaseX":px,"phaseY":px (pattern),"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
         ),
         style_cmd!(
             "colorOverlay",
@@ -1421,6 +1481,8 @@ mod tests;
 
 #[cfg(test)]
 mod stroke_max_ten_tests;
+#[cfg(test)]
+mod stroke_pattern_tests;
 
 fn exact_stops(p: &Value) -> Option<Vec<(f32, Color)>> {
     p.get("stops")?
