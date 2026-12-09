@@ -39,12 +39,16 @@ const KEPT_TEXT: [&str; 2] = ["input", "font"];
 /// The rows of the dialog. They open with the values of the last OK (#13695); a fresh dialog has no folder chosen
 /// (#13692): not the working folder, nor that of the document in front.
 pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
-    build(&app.session.prefs().dialogs.get(COMMAND).cloned().unwrap_or_default())
+    let rows = build(&app.session.prefs().dialogs.get(COMMAND).cloned().unwrap_or_default());
+    // The caption size row is the dialog's own, which the form's memory leaves out: it opens with the last OK's.
+    let Some(size) = app.ctx().data(|data| data.get_temp::<f64>(last_font_size_id())) else { return rows };
+    rows.into_iter().map(|row| if row.key == "fontSize" { row.opens_with(FieldValue::Number(size)) } else { row }).collect()
 }
 
 /// The rows over the folder and font `saved` keeps (`Null`: the defaults).
 fn build(saved: &Value) -> Vec<Param> {
     let kept = |key: &str, default: &str| saved.get(key).and_then(Value::as_str).unwrap_or(default).to_owned();
+    let font = kept("font", photocraft_text::fonts::DEFAULT_FAMILY);
     let resolution = vec![
         NumberUnit::new("in", UnitKind::PixelsPerInch, tl!("pixels/inch"), 1.0),
         NumberUnit::new("cm", UnitKind::PixelsPerCentimetre, tl!("pixels/cm"), 2.54),
@@ -75,8 +79,9 @@ fn build(saved: &Value) -> Vec<Param> {
         Param::new("autoSpacing", tl!("Use Auto-Spacing"), ParamKind::bool(true)),
         Param::section(tl!("Use Filename as Caption")),
         Param::new("caption", tl!("Use Filename as Caption"), ParamKind::bool(true)),
-        Param::new("font", tl!("Font"), ParamKind::text(kept("font", photocraft_text::fonts::DEFAULT_FAMILY))).enabled_when("caption", true),
-        Param::new("fontSize", tl!("Font size"), ParamKind::number(Some(1.0), None, 12.0, 1.0, 1)).unit(UnitKind::Points).enabled_when("caption", true),
+        Param::new("font", tl!("Font"), ParamKind::choice(font_options(&font), Some(font.clone()))).searchable().enabled_when("caption", true),
+        Param::new("fontStyle", tl!("Style"), ParamKind::choice(style_options(&font), Some(first_style(&font)))).enabled_when("caption", true),
+        Param::custom("fontSize", tl!("Font size"), font_size_row).opens_with(FieldValue::Number(DEFAULT_FONT_PT)).enabled_when("caption", true),
     ]
 }
 
@@ -96,10 +101,16 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 /// open and the next launch. Cancel never reaches here, and a failed run keeps the values from before.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let kept: Map<String, Value> = KEPT_TEXT.iter().filter_map(|key| result.fields.text(key).map(|v| ((*key).to_owned(), json!(v)))).collect();
+    let size = font_size(&result.fields);
     match crate::filter_dialog::run_command(app, ctx, COMMAND, result) {
-        Ok(_) => app.session.prefs.edit(|p| {
-            p.dialogs.insert(COMMAND.into(), Value::Object(kept));
-        }),
+        Ok(_) => {
+            if let Some(size) = size {
+                ctx.data_mut(|data| data.insert_temp(last_font_size_id(), size));
+            }
+            app.session.prefs.edit(|p| {
+                p.dialogs.insert(COMMAND.into(), Value::Object(kept));
+            })
+        }
         Err(error) => crate::notices::error(app, error),
     }
 }
@@ -130,6 +141,133 @@ pub(crate) fn size_bounds(rows: &mut [Param], fields: &DialogFields) {
             (*min, *max) = (Some(*range.start()), Some(*range.end()));
         }
     }
+}
+
+/// The caption size a fresh dialog shows, in points.
+const DEFAULT_FONT_PT: f64 = 12.0;
+
+/// The caption size's range in points (#13690), the command's.
+const FONT_PT: std::ops::RangeInclusive<f64> = photocraft_engine::automate_cmds::CONTACT_SHEET_FONT_PT;
+
+/// Where the caption size of the last OK is kept for the next open of the session.
+fn last_font_size_id() -> egui::Id {
+    egui::Id::unique("pc-contact-sheet-last-font-size")
+}
+
+/// Where the caption size row leaves an alert for the host to show (#13690).
+fn font_size_alert_id() -> egui::Id {
+    egui::Id::unique("pc-contact-sheet-font-size-alert")
+}
+
+/// The Font list (#13690): the families the Type tool lists, with `current` (the default family or the one the last
+/// OK kept) where they lack it, so the dialog opens on it.
+fn font_options(current: &str) -> Vec<(String, Label)> {
+    let mut families: Vec<String> = crate::type_tool::families().iter().cloned().collect();
+    for family in [photocraft_text::fonts::DEFAULT_FAMILY, current] {
+        if !families.iter().any(|f| f == family) {
+            families.push(family.to_owned());
+        }
+    }
+    families.sort_by_key(|f| f.to_lowercase());
+    families.into_iter().map(|f| (f.clone(), Label::from(f))).collect()
+}
+
+/// The Style list of `family` (#13690): the faces the Type tool lists for it ("Regular" when it has none).
+fn style_options(family: &str) -> Vec<(String, Label)> {
+    crate::type_tool::styles(family).into_iter().map(|style| (style.clone(), Label::from(style))).collect()
+}
+
+/// The style a family opens on: Regular, else its first face.
+fn first_style(family: &str) -> String {
+    let styles = crate::type_tool::styles(family);
+    if styles.iter().any(|s| s == "Regular") { "Regular".to_owned() } else { styles.into_iter().next().unwrap_or_else(|| "Regular".to_owned()) }
+}
+
+/// Follows the Font list (#13690): the Style list holds the faces of the family shown, and a style that family has no
+/// face of becomes its [`first_style`]. The rows are rebuilt each pass, so the list follows each pick.
+pub(crate) fn follow_font(rows: &mut [Param], fields: &mut DialogFields) {
+    let Some(family) = fields.text("font").map(str::to_owned) else { return };
+    let styles = crate::type_tool::styles(&family);
+    if let Some(style) = fields.text("fontStyle")
+        && !styles.iter().any(|s| s == style)
+    {
+        fields.set("fontStyle", first_style(&family));
+    }
+    for row in rows.iter_mut().filter(|row| row.key == "fontStyle") {
+        if let ParamKind::Choice { options, default, .. } = &mut row.kind {
+            *options = style_options(&family);
+            *default = Some(first_style(&family));
+        }
+    }
+}
+
+/// The caption size row (#13690): points from 4 to 72, as the reference's field takes them. A number past the range
+/// takes the closest end and text that is no number puts the previous value back, each with the reference's alert.
+/// A fraction stays as typed (not measured).
+fn font_size_row(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext) -> egui::Response {
+    use craft::ui::contract::{Props as _, Show as _};
+    let (lo, hi) = FONT_PT.into_inner();
+    let stored = font_size(fields).unwrap_or(DEFAULT_FONT_PT);
+    // Whether the text did not parse in the previous pass: leaving the field then puts the value back.
+    let state = ui.scope_id().with("pc-contact-sheet-font-size");
+    let unparsed_before: bool = ui.data(|data| data.get_temp(state)).unwrap_or_default();
+    // Enter in text that is no number puts the value back too, as Tab does, and keeps the dialog open.
+    let mut field = craft::ui::text::NumberField::new(tl!("Font size"), craft::ui::contract::Bind::given(Some(stored)))
+        .range(lo..=hi)
+        .step(1.0)
+        .commit_decimals(1)
+        .unit_kind(UnitKind::Points)
+        .cancel_rejected_submit();
+    if let Some(key) = cx.part_key("fontSize") {
+        field = field.automation_key(key);
+    }
+    let shown = field.show(ui);
+    if let Some(next) = shown.edit.events.landed().copied().flatten() {
+        fields.set("fontSize", FieldValue::Number(next));
+    }
+    // Whether the keyboard is still in the field: the text that is no number then is still being typed.
+    let rect = shown.edit.response.rect;
+    let editing = ui.ctx().memory(|memory| memory.focused()).and_then(|id| ui.ctx().read_response(id)).is_some_and(|r| rect.intersects(r.rect));
+    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let env = craft::ui::runtime::env::Env::of(ui);
+    // The text was no number and the field put the value back: the keyboard left it (Tab, a click elsewhere), or Enter
+    // refused the text. Text corrected while typing keeps the keyboard there without an Enter.
+    let left = !editing || enter || shown.rejected;
+    let message = if shown.out_of_range.is_some() {
+        Some(value_message(&env, &FONT_PT))
+    } else if left && unparsed_before && !shown.edit.unparsed {
+        let end = |n: f64| env.units().number_ungrouped(n, 0..=3);
+        let message = tl!("Invalid numeric entry. A value between {low} and {high} is required. Previous value inserted.");
+        Some(crate::i18n::fmt(message, &[("low", end(lo).as_str()), ("high", end(hi).as_str())]))
+    } else {
+        None
+    };
+    let unparsed = shown.edit.unparsed && message.is_none();
+    cx.unparsed(unparsed);
+    ui.data_mut(|data| {
+        data.insert_temp(state, unparsed);
+        if let Some(message) = message {
+            data.insert_temp(font_size_alert_id(), message);
+        }
+    });
+    shown.edit.response
+}
+
+/// The caption size in `fields`: a number the row wrote, or one automation or Load… set (kept as JSON).
+fn font_size(fields: &DialogFields) -> Option<f64> {
+    fields.get("fontSize").and_then(|v| serde_json::to_value(v).ok()).and_then(|v| v.as_f64()).filter(|v| v.is_finite())
+}
+
+/// The alert the caption size row left in this pass, once (#13690).
+pub(crate) fn take_font_size_alert(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|data| data.remove_temp::<String>(font_size_alert_id()))
+}
+
+/// "A value between {low} and {high} is required. Closest value inserted." for `range`, its ends plain numbers.
+fn value_message(env: &craft::ui::runtime::env::Env, range: &std::ops::RangeInclusive<f64>) -> String {
+    let end = |n: f64| env.units().number_ungrouped(n, 0..=3);
+    let (low, high) = (end(*range.start()), end(*range.end()));
+    env.words::<craft::ui::text::TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]).to_string()
 }
 
 /// The five fields the reference holds to a range (#13691).
@@ -172,12 +310,7 @@ pub(crate) fn range_message(ctx: &egui::Context, fields: &DialogFields, edited: 
     let in_pass: Vec<&str> = candidates.iter().copied().filter(|key| edited.iter().any(|e| e == key)).collect();
     let picked = if in_pass.is_empty() { candidates } else { in_pass };
     let env = craft::ui::runtime::env::Env::of_root(ctx);
-    let mut messages = picked.into_iter().map(|key| {
-        let worded = ranges(fields, key)?.1?;
-        let end = |n: f64| env.units().number_ungrouped(n, 0..=3);
-        let (low, high) = (end(*worded.start()), end(*worded.end()));
-        Some(env.words::<craft::ui::text::TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]).to_string())
-    });
+    let mut messages = picked.into_iter().map(|key| Some(value_message(&env, &ranges(fields, key)?.1?)));
     let first = messages.next()??;
     messages.all(|m| m.as_ref() == Some(&first)).then_some(first)
 }
@@ -201,13 +334,18 @@ pub(crate) fn follow_units(fields: &mut DialogFields) {
     if let Some(shown) = fields.text(UNITS_SHOWN).filter(|shown| *shown != units).map(str::to_owned) {
         let ppi = fields.number("resolution").unwrap_or(300.0);
         let (from, to) = (unit_of(&shown), unit_of(&units));
+        let (smallest, _) = photocraft_engine::automate_cmds::CONTACT_SHEET_SIZE_PX.into_inner();
         for (key, default) in [("width", 8.0), ("height", 10.0)] {
-            // No size, and a size of 0 (which only centimetres still take, #13691), convert as 8 x 10 in the units
-            // shown, as before.
-            let shown = fields.number(key).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(default);
-            let v = to.from_px(from.to_px(shown, ppi, 0.0, 72.0), ppi, 0.0, 72.0);
+            // No size is 8 x 10 in the units shown, and a size of 0 or less (which only centimetres still take) the
+            // command's smallest page, as the command reads them (#13691).
+            let px = match fields.number(key).filter(|v| v.is_finite()) {
+                Some(v) if v > 0.0 => from.to_px(v, ppi, 0.0, 72.0),
+                Some(_) => smallest,
+                None => from.to_px(default, ppi, 0.0, 72.0),
+            };
+            let v = to.from_px(px, ppi, 0.0, 72.0);
             // Kept unrounded (the field shows two decimals): a small pixel size at a high resolution would round to
-            // 0 in, which the command reads as no size. Pixels are whole.
+            // 0 in. Pixels are whole.
             fields.set(key, if to == Unit::Pixels { v.round() } else { v });
         }
     }
@@ -418,3 +556,7 @@ mod contact_sheet_sticky_tests;
 #[cfg(test)]
 #[path = "contact_sheet_ranges_tests.rs"]
 mod contact_sheet_ranges_tests;
+
+#[cfg(test)]
+#[path = "contact_sheet_font_tests.rs"]
+mod contact_sheet_font_tests;

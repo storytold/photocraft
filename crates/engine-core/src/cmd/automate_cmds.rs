@@ -698,6 +698,8 @@ pub const CONTACT_SHEET_SIZE_PX: std::ops::RangeInclusive<f64> = 100.0..=29_000.
 pub const CONTACT_SHEET_PPI: std::ops::RangeInclusive<f64> = 35.0..=1_200.0;
 /// Contact Sheet II's columns and rows (#13691).
 pub const CONTACT_SHEET_GRID: std::ops::RangeInclusive<f64> = 1.0..=100.0;
+/// Contact Sheet II's caption size in points (#13690).
+pub const CONTACT_SHEET_FONT_PT: std::ops::RangeInclusive<f64> = 4.0..=72.0;
 
 fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.automate.contactSheetII";
@@ -705,7 +707,6 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     if groups.iter().all(Vec::is_empty) {
         return Err(bad(cmd, "no images to place"));
     }
-    let f = |k: &str, d: f64| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(d);
     let unit = p.get("units").and_then(Value::as_str).unwrap_or("inches");
     // The reference's ranges (#13691): a number past one, zero and negative ones included, takes the closest end; a
     // missing or non-finite one the default.
@@ -724,7 +725,15 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let rotate = p.get("rotateForBestFit").and_then(Value::as_bool).unwrap_or(false);
     let caption = p.get("caption").and_then(Value::as_bool).unwrap_or(true);
     let font = p.get("font").and_then(Value::as_str).unwrap_or(photocraft_text::fonts::DEFAULT_FAMILY).to_string();
-    let font_pt = f("fontSize", 12.0);
+    // The caption size is held to 4..72 pt as the reference's field holds it (#13690), zero and negative sizes
+    // included; a fraction stays as typed.
+    let (pt_lo, pt_hi) = CONTACT_SHEET_FONT_PT.into_inner();
+    let font_pt = finite("fontSize", 12.0).clamp(pt_lo, pt_hi);
+    let font_style = match p.get("fontStyle") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(style)) => Some(style.clone()),
+        Some(_) => return Err(bad(cmd, "\"fontStyle\" must be a style name")),
+    };
     let flatten = p.get("flatten").and_then(Value::as_bool).unwrap_or(false);
     let mode = p.get("mode").and_then(Value::as_str).unwrap_or("rgb").to_string();
     let depth = crate::commands::int(p, "depth").unwrap_or(8);
@@ -795,7 +804,11 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             if caption {
                 let size_pt = font_pt;
                 let baseline = y0 + box_h + caption_px * 0.72;
-                s.execute("type.create", json!({"x": x0 + cell_w / 2.0, "y": baseline, "text": label, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": label}))?;
+                let mut text = json!({"x": x0 + cell_w / 2.0, "y": baseline, "text": label, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": label});
+                if let Some(style) = &font_style {
+                    text["fontStyle"] = json!(style);
+                }
+                s.execute("type.create", text)?;
             }
         }
         if flatten {
@@ -826,7 +839,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.contactSheetII",
             "Contact Sheet II…",
             &["File", "Automate"],
-            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontSize":pt=12,"flatten":bool=false,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
+            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the family's regular face),"fontSize":4..72 pt=12,"flatten":bool=false,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
             native,
             contact_sheet
         ),
@@ -897,3 +910,7 @@ mod contact_sheet_flatten_tests;
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_ranges_tests.rs"]
 mod contact_sheet_ranges_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_caption_font_tests.rs"]
+mod contact_sheet_caption_font_tests;

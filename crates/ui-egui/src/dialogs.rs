@@ -418,6 +418,10 @@ pub(crate) mod params {
                 {
                     range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
                 }
+                // The caption size row's own alerts (#13690).
+                if let Some(message) = contact_sheet_ui::take_font_size_alert(ctx) {
+                    range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
+                }
             }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);

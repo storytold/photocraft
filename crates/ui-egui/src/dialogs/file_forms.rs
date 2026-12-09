@@ -69,6 +69,7 @@ fn open_form(app: &mut PhotocraftApp, key: &'static str, title: &str, rows: Vec<
         if key == CONTACT_SHEET {
             crate::dialogs::contact_sheet_ui::follow_units(fields);
             crate::dialogs::contact_sheet_ui::size_bounds(&mut rows, fields);
+            crate::dialogs::contact_sheet_ui::follow_font(&mut rows, fields);
         }
         ParamDialog::command(key, title.clone(), rows).values(Bind::bound(fields)).extra_buttons(extra.clone())
     })
