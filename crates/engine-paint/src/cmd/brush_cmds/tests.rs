@@ -1429,7 +1429,8 @@ fn live_and_commit(s: &Session, cmd: &str, base: Value, pts: &[[f64; 3]]) -> (Li
     p["points"] = json!([pts[0]]);
     let mut live = LiveStroke::begin_with(s, cmd, &p).unwrap();
     for c in pts[1..].chunks(2) {
-        let sp: Vec<StrokePoint> = c.iter().map(|q| StrokePoint::new(q[0], q[1], q[2] as f32)).collect();
+        // Match the command's axis-presence semantics, including omitted rotation.
+        let sp = parse_points(&json!({"points": c}), cmd).unwrap();
         live.push(&sp).unwrap();
     }
     p["points"] = json!(pts);
