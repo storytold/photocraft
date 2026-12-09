@@ -473,7 +473,7 @@ impl LiveRetouch {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
         // The commands take no tilt; only the History Brush's Airbrush takes the clock, for its
         // timed dabs (`wants_time`).
-        let timed = self.cmd == "paint.historyBrush";
+        let timed = self.wants_time();
         let pts: Vec<_> = pts
             .iter()
             .map(|q| {

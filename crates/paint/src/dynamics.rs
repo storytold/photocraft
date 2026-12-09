@@ -277,6 +277,11 @@ impl Smoother {
         }
     }
 
+    /// Where smoothing has the brush now, once the stroke has begun.
+    fn brush_position(&self) -> Option<StrokePoint> {
+        self.pos
+    }
+
     /// The string between the brush and the pointer: `(brush, pointer)` document positions while
     /// smoothing holds the brush back from the last input point, `None` when they coincide (or
     /// smoothing is off). The canvas draws it, as Photoshop does for Pulled String Mode.
@@ -1084,7 +1089,18 @@ impl DabGenerator {
                 p.pressure = posed.pressure;
                 p.pressure_present = posed.pressure_present;
             }
+            let before = sm.len();
             self.smoother.push(p, &mut sm);
+            // Smoothing that holds the brush still (a paused pointer without Stroke Catch-Up, a slack
+            // string) gives the walker nothing, so Build-up would see no time pass. The brush stays where
+            // it is, and the time still elapses there.
+            if sm.len() == before
+                && self.walker.interval.is_some()
+                && p.time.is_finite()
+                && let Some(held) = self.smoother.brush_position()
+            {
+                sm.push(StrokePoint { time: p.time, ..held });
+            }
         }
         self.walk(&sm, dabs, dual);
         self.scratch = sm;

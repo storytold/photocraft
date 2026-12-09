@@ -78,3 +78,20 @@ fn a_held_airbrush_stroke_commits_its_live_pixels() {
     let (stroke, _) = parse_brush(&s, &release, "paint.historyBrush").unwrap();
     assert!(commit.matches(&s, "paint.historyBrush", &release, &stroke.points), "the held stroke's points match the command's");
 }
+
+/// Without Build-up the canvas's timestamps must not switch the walker to speed spacing: with the
+/// brush's own spacing off, that would drop the dabs between a fast stroke's ends.
+#[test]
+fn timestamps_without_build_up_leave_distance_spacing_alone() {
+    let s = document();
+    let mut p = press(false);
+    p["points"] = json!([[10, 50]]);
+    p["flow"] = json!(100);
+    p["spacing"] = json!(10);
+    p["brush"]["spacingEnabled"] = json!(false);
+    let mut live = LiveRetouch::begin(&s, "paint.historyBrush", &p).unwrap();
+    let mut end = photocraft_paint::StrokePoint::new(90.0, 50.0, 1.0);
+    end.time = 8.0;
+    live.push(&[end]).unwrap();
+    assert!(restored(&live) > 0.5, "the middle of the stroke is restored: {}", restored(&live));
+}

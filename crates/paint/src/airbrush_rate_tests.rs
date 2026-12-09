@@ -93,3 +93,13 @@ fn timed_airbrush_dabs_advance_fade_after_the_two_initial_dabs() {
     let end = StrokePoint { time: 200.0, ..StrokePoint::new(10.0, 10.0, 1.0) };
     assert_eq!(fade_dabs(true, end), [(10.0, 1.0), (10.0, 1.0), (10.0, 0.5), (10.0, 0.0)]);
 }
+
+/// Smoothing that holds the brush still while the pointer pauses (no Stroke Catch-Up) must not stop
+/// Build-up: the brush stays put and the held time still builds paint there.
+#[test]
+fn a_held_press_builds_up_through_smoothing_without_catch_up() {
+    let smoothed = BrushSettings { smoothing: crate::Smoothing { enabled: true, amount: 0.9, catch_up: false, ..Default::default() }, ..brush(true) };
+    let click = centre_after_hold(&smoothed, 0.0);
+    let held = centre_after_hold(&smoothed, 2000.0);
+    assert!(held < click - 50.0, "a 2 s hold is darker than the click: {held} against {click}");
+}
