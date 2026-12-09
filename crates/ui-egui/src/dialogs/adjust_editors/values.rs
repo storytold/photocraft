@@ -242,6 +242,9 @@ fn object(base: &Value) -> Map<String, Value> {
 // ---------------------------------------------------------------------------------------------
 // Params -> value
 
+/// Grain's slider keys (engine params), in row order.
+pub const GRAIN_KEYS: [&str; 3] = ["amount", "size", "roughness"];
+
 /// Why [`from_params`] refuses a CMYK document's Channel Mixer (cyan, magenta, yellow and black outputs, #8047).
 pub const CMYK_MIXER_UNAVAILABLE: &str =
     "Editing a CMYK Channel Mixer (cyan, magenta, yellow and black outputs) is not available in this editor yet; the mixer is kept as it is";
@@ -293,6 +296,13 @@ pub fn from_params(kind: &str, params: &Value, cx: &ValueCx) -> Result<AdjustVal
             values: vec![number(&v, "temperature", 0.0), number(&v, "tint", 0.0), number(&v, "vibrance", 0.0), number(&v, "saturation", 0.0)],
         },
         "posterize" => AdjustValue::Posterize { values: vec![number(&v, "levels", 4.0)] },
+        "grain" => {
+            let (amount, size, roughness, monochrome) = photocraft_doc::adjust::GRAIN_DEFAULTS;
+            AdjustValue::Grain {
+                values: vec![number(&v, "amount", amount.into()), number(&v, "size", size.into()), number(&v, "roughness", roughness.into())],
+                monochrome: flag(&v, "monochrome", monochrome),
+            }
+        }
         "hueSaturation" => AdjustValue::HueSaturation { value: read_hue_saturation(&v) },
         "colorBalance" => AdjustValue::ColorBalance {
             value: ColorBalance::new(
@@ -434,6 +444,7 @@ fn kind_name(value: &AdjustValue) -> &'static str {
         AdjustValue::Exposure { .. } => "exposure",
         AdjustValue::Vibrance { .. } => "vibrance",
         AdjustValue::Posterize { .. } => "posterize",
+        AdjustValue::Grain { .. } => "grain",
         AdjustValue::HueSaturation { .. } => "hueSaturation",
         AdjustValue::ColorBalance { .. } => "colorBalance",
         AdjustValue::BlackWhite { .. } => "blackWhite",
@@ -497,6 +508,12 @@ fn write_params(value: &AdjustValue, cx: &ValueCx) -> Value {
             if let Some(levels) = values.first() {
                 out.insert("levels".into(), json!(levels.round()));
             }
+        }
+        AdjustValue::Grain { values, monochrome } => {
+            for (key, x) in GRAIN_KEYS.into_iter().zip(values) {
+                out.insert(key.into(), json!(x));
+            }
+            out.insert("monochrome".into(), json!(monochrome));
         }
         AdjustValue::HueSaturation { value } => {
             out.insert("hue".into(), json!(value.hue));

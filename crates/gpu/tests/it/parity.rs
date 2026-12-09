@@ -840,6 +840,9 @@ fn adjustments() -> Vec<Adjustment> {
         lookup(17, false, false),
         lookup(5, true, false),
         lookup(33, false, true),
+        Adjustment::Grain { amount: 70.0, size: 30.0, roughness: 60.0, monochrome: true, seed: Some(0) },
+        Adjustment::Grain { amount: 70.0, size: 30.0, roughness: 60.0, monochrome: true, seed: Some(i32::MAX) },
+        Adjustment::Grain { amount: 100.0, size: 0.0, roughness: 0.0, monochrome: false, seed: Some(-1) },
     ]
 }
 
@@ -920,6 +923,15 @@ fn adjustment_layers() {
         // Threshold: whole 16-bit samples against the level in 16 bits, or the float luminosity.
         d.layers.push(Layer::new("th", LayerContent::Adjustment(Adjustment::Threshold { level: 0.5 })));
         check(&mut g, &d, &format!("threshold {depth:?}"));
+        d.layers.pop();
+        // Grain: on a 2.2-power encoding and unclipped at 32 bits, placed by the document pixel.
+        // The adjacent seeds must stay distinct even after passing through float uniforms.
+        for seed in [i32::MIN, i32::MIN + 1] {
+            let gr = Adjustment::Grain { amount: 80.0, size: 45.0, roughness: 35.0, monochrome: false, seed: Some(seed) };
+            d.layers.push(Layer::new("gr", LayerContent::Adjustment(gr)));
+            check(&mut g, &d, &format!("grain seed {seed} {depth:?}"));
+            d.layers.pop();
+        }
     }
     for adj in adjustments() {
         for (mode, opacity, masked) in [(BlendMode::Normal, 1.0, false), (BlendMode::Multiply, 0.7, true)] {
@@ -935,6 +947,34 @@ fn adjustment_layers() {
             check(&mut g, &d, &format!("{} {mode:?}", adj.label()));
         }
     }
+}
+
+#[test]
+fn grain_on_a_canvas_larger_than_one_gpu_cell_matches_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let size = Size::new(PAGED_LIMIT + 41, PAGED_LIMIT + 23);
+    let mut doc = Document::new("Grain across GPU cells", size, ColorMode::Rgb, SampleType::U16);
+    // The generated stripes straddle a page boundary. The crop's scale differs from the full canvas.
+    let crop = Rect::from_xywh(PAGED_LIMIT as i32 - 14, 19, 45, 28);
+    let mut backdrop = Layer::raster("Colour and neutral stripes", doc.pixel_format());
+    for (row, rgba) in [[0.0, 0.0, 0.0, 1.0], [0.375, 0.5, 0.625, 1.0], [0.5, 0.5, 0.5, 1.0], [1.0, 1.0, 1.0, 1.0]].into_iter().enumerate() {
+        backdrop.surface_mut().unwrap().fill_rect(Rect::from_xywh(crop.x0, crop.y0 + row as i32 * 7, crop.width(), 7), &rgba);
+    }
+    doc.layers.push(backdrop);
+    doc.layers.push(Layer::new(
+        "Grain",
+        LayerContent::Adjustment(Adjustment::Grain { amount: 87.0, size: 61.0, roughness: 31.0, monochrome: false, seed: Some(-61) }),
+    ));
+
+    let sampled = diff_rect_full(&mut g, &doc, crop, "cropped Grain").unwrap_or_else(|e| panic!("{e}"));
+    let whole = check_full(&mut g, &doc, "whole Grain");
+    assert!(whole.paged_stats.cells > 1, "the test did not exercise GPU cells");
+    let width = size.width as usize;
+    let cropped_whole: Vec<_> =
+        (crop.y0 as usize..crop.y1 as usize).flat_map(|y| &whole.whole[y * width + crop.x0 as usize..y * width + crop.x1 as usize]).copied().collect();
+    assert_eq!(sampled.whole.len(), cropped_whole.len());
+    let (diff, pixel) = worst_diff(&sampled.whole, &cropped_whole);
+    assert!(diff <= TOL, "cropping changed the grain at pixel {pixel} by {diff}");
 }
 
 #[test]

@@ -53,6 +53,7 @@ command.list
 document.pixel
 layer.newAdjustmentLayer.brightnessContrast
 image.adjustments.brightnessContrast
+layer.newAdjustmentLayer.grain
 layer.newAdjustmentLayer.levels
 image.adjustments.levels
 layer.newAdjustmentLayer.curves

@@ -558,6 +558,56 @@ fn bayer4(p: vec2<i32>) -> f32 {
     return (m[(p.y & 3) * 4 + (p.x & 3)] + 0.5) / 16.0 - 0.5;
 }
 
+// compose::adjust::grain: seeded monochrome noise fixed to the document pixel grid.
+fn grain_hash(i: i32, j: i32, seed: u32) -> f32 {
+    var v = (bitcast<u32>(i) * 0x8da6b343u) ^ (bitcast<u32>(j) * 0xd8163841u) ^ (seed * 0xcb1ab31fu);
+    v ^= v >> 13u;
+    v *= 0x5bd1e995u;
+    v ^= v >> 15u;
+    return f32(v >> 8u) / 16777216.0;
+}
+
+fn grain_value(x: f32, y: f32, seed: u32) -> f32 {
+    let x0 = floor(x);
+    let y0 = floor(y);
+    let tx = x - x0;
+    let ty = y - y0;
+    let sx = tx * tx * (3.0 - 2.0 * tx);
+    let sy = ty * ty * (3.0 - 2.0 * ty);
+    let i = i32(x0);
+    let j = i32(y0);
+    let top = grain_hash(i, j, seed) + (grain_hash(i + 1, j, seed) - grain_hash(i, j, seed)) * sx;
+    let bottom = grain_hash(i, j + 1, seed) + (grain_hash(i + 1, j + 1, seed) - grain_hash(i, j + 1, seed)) * sx;
+    return top + (bottom - top) * sy;
+}
+
+fn grain_octave(inv_cell: f32, seed: u32) -> f32 {
+    if (inv_cell == 1.0) {
+        return grain_hash(adj_px.x, adj_px.y, seed);
+    }
+    let pos = vec2<f32>(adj_px) * inv_cell;
+    return grain_value(pos.x, pos.y, seed);
+}
+
+// p0 = (amount, inverse coarse cell, roughness, inverse fine cell).
+fn grain_noise(p0: vec4<f32>, seed: u32) -> f32 {
+    let coarse = (grain_octave(p0.y, seed) - 0.5) * 2.0;
+    let fine = grain_octave(p0.w, seed + 7u) - 0.5;
+    return coarse + (fine - coarse) * p0.z;
+}
+
+fn grain(c: vec3<f32>, p0: vec4<f32>, p1: vec4<f32>, hdr: bool) -> vec3<f32> {
+    if (p0.x <= 0.0 || all(c == vec3(0.0)) || all(c == vec3(1.0))) { return c; }
+    var e = c;
+    if (hdr) { e = sign(c) * pow(abs(c), vec3(1.0 / 2.2)); }
+    let l = lum(e);
+    let k = p0.x * clamp(8.0 * min(abs(l), abs(1.0 - l)), 0.0, 1.0);
+    let seed = u32(p1.x) | (u32(p1.y) << 16u);
+    let o = e + vec3(grain_noise(p0, seed) * k);
+    if (hdr) { return sign(o) * pow(abs(o), vec3(2.2)); }
+    return clamp(o, vec3(0.0), vec3(1.0));
+}
+
 // compose::adjust::lut3d_sample
 fn color_lookup(c: vec3<f32>, n: i32, tetra: bool) -> vec3<f32> {
     let m = f32(n - 1);
@@ -809,6 +859,7 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
             return o;
         }
         case 15: { return selective_color(c, p0.x > 0.5); }                       // Selective color
+        case 18: { return grain(c, p0, p1, hdr); }                                   // Grain (compose::adjust::grain)
         case 16: {                                                             // Color lookup (3D LUT)
             var o = color_lookup(c, i32(p0.x), p0.y > 0.5);
             if (p0.z > 0.5) { o = clamp(o + bayer4(adj_px) / 255.0, vec3(0.0), vec3(1.0)); }

@@ -15,10 +15,12 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
+#[path = "grain_controls_tests.rs"]
+mod grain_controls_tests;
 #[path = "history_merge_tests.rs"]
 mod history_merge_tests;
 
-const ALL_KINDS: [&str; 16] = [
+const ALL_KINDS: [&str; 17] = [
     "brightnessContrast",
     "levels",
     "curves",
@@ -35,10 +37,11 @@ const ALL_KINDS: [&str; 16] = [
     "gradientMap",
     "selectiveColor",
     "colorLookup",
+    "grain",
 ];
 
 /// Kinds whose Properties editor has a slider the first drag of `every_adjustment_layer_edits_through_properties` moves.
-const SLIDER_KINDS: [&str; 11] = [
+const SLIDER_KINDS: [&str; 12] = [
     "brightnessContrast",
     "exposure",
     "vibrance",
@@ -50,6 +53,7 @@ const SLIDER_KINDS: [&str; 11] = [
     "posterize",
     "threshold",
     "selectiveColor",
+    "grain",
 ];
 
 fn app_harness(kind: &str, mode: &str, depth: u32) -> Harness<'static, Box<PhotocraftApp>> {

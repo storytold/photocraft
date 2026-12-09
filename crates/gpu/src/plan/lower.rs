@@ -1,5 +1,5 @@
 use super::types::Unsupported;
-use super::{Adjustment, BlendMode, Fill, Gradient, Layer, LayerContent, Pattern, StrokePosition, ToneSpace, Transfer, adjust, lut3d_len};
+use super::{Adjustment, BlendMode, Fill, Gradient, Layer, LayerContent, Pattern, Rect, StrokePosition, ToneSpace, Transfer, adjust, lut3d_len};
 use photocraft_color::SampleType;
 
 /// Paint source of an effect.
@@ -219,7 +219,18 @@ fn transfer_exponent(t: Transfer) -> f32 {
 }
 
 /// Adjustment → (kernel kind, parameters, LUT rows). Kinds are the `switch` in `adjust()`.
+/// With no document canvas, Grain uses pixel-sized cells.
 pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraft_color::SampleType, mode: photocraft_color::ColorMode) -> Program {
+    adjustment_program_in(adj, transfer, depth, mode, Rect::EMPTY)
+}
+
+pub(super) fn adjustment_program_in(
+    adj: &Adjustment,
+    transfer: Transfer,
+    depth: photocraft_color::SampleType,
+    mode: photocraft_color::ColorMode,
+    canvas: Rect,
+) -> Program {
     let mut p = [[0.0f32; 4]; 4];
     match adj {
         Adjustment::Invert => (1, p, None),
@@ -377,6 +388,14 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
                 .collect();
             p[0] = [n as f32, if *tetrahedral { 1.0 } else { 0.0 }, if *dither { 1.0 } else { 0.0 }, 0.0];
             (16, p, Some(rows))
+        }
+        Adjustment::Grain { amount, size, roughness, seed, .. } => {
+            // Resolve wavelengths from the full canvas once in Rust for both compositors.
+            let g = adjust::GrainParams::new(*amount, *size, *roughness, seed.unwrap_or(0) as u32, canvas);
+            p[0] = [g.amount, g.inv_cell, g.roughness, g.inv_fine_cell];
+            // Both halves are exact in float parameters, including seeds with their high bits set.
+            p[1] = [(g.seed & 0xffff) as f32, (g.seed >> 16) as f32, 0.0, 0.0];
+            (18, p, None)
         }
         // Identity on the CPU too (not evaluated there).
         Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => (0, p, None),
