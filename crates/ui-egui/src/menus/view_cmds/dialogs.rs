@@ -1267,7 +1267,13 @@ fn apply_image_mask_rows(app: &PhotocraftApp, calculations: bool) -> Vec<Param> 
     let first = active_index.filter(|_| calculations).or_else(|| names.first().map(|(id, _)| id.clone())).unwrap_or_default();
     let mut rows = vec![Param::new(MASK_ON, tl!("Mask…"), ParamKind::bool(false)), shown(choice(MASK_SOURCE, tl!("Source"), names, &first))];
     for (i, doc) in documents {
-        let (layers, layer) = apply_image_layers(doc);
+        let (mut layers, mut layer) = apply_image_layers(doc);
+        // Calculations' Layer defaults to Merged whatever the document: a single-layer document offers its one layer
+        // beside it there (Apply Image's list is unchanged).
+        if calculations && !layers.iter().any(|(id, _)| id == "merged") {
+            layers.insert(0, ("merged".to_string(), Label::from(tl!("Merged"))));
+            layer = "merged".to_string();
+        }
         rows.push(choice(&mask_layer_key(i), tl!("Layer"), layers, &layer).separated_at(1).visible_when(mask_shown_key(i), true));
         rows.push(apply_image_mask_channel_row(&mask_channel_key(i), doc, calculations).visible_when(mask_shown_key(i), true));
     }

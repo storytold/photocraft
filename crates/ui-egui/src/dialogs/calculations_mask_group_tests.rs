@@ -144,3 +144,42 @@ fn the_mask_is_not_carried_to_the_next_opening() {
     let d = open(&mut app);
     assert_eq!(fields(&app, d)[MASK_ON], false);
 }
+
+#[test]
+fn a_single_layer_document_still_starts_the_mask_at_merged() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    run(&mut app, "file.new", json!({"width": 40, "height": 30, "background": "#c86432", "name": "one layer"}));
+    app.sync_views();
+    let d = open(&mut app);
+    set(&mut app, d, MASK_ON, json!(true));
+    assert_eq!(fields(&app, d)["maskLayer"], "merged", "Merged is the default for any document");
+}
+
+#[test]
+fn the_preview_reads_the_mask_from_the_chosen_document() {
+    let mut app = documents();
+    let target = index_of(&app, "target");
+    let params = json!({
+        "source1": {"channel": "Red"}, "source2": {"channel": "Green"}, "blending": "normal",
+        "maskDocument": target, "maskLayer": "merged", "maskChannel": "Alpha 1"
+    });
+    let docs: Vec<_> = app.session.documents().iter().map(|st| st.doc.clone()).collect();
+    let preview = crate::dialogs::filter_dialog::preview_document_for_target(
+        &docs[target],
+        None,
+        CALC,
+        &params,
+        1,
+        None,
+        photocraft_engine::channel_cmds::ChannelTarget::Composite,
+        &docs,
+        &Default::default(),
+        None,
+    )
+    .expect("the preview runs with the mask's document");
+    run(&mut app, CALC, params);
+    for (x, y) in [(50, 50), (300, 50), (50, 200)] {
+        let shown = (preview.channels.last().expect("a preview channel").surface.pixel(x, y)[0] * 255.0).round() as u8;
+        assert_eq!(shown, result_at(&app, x, y), "the preview matches OK at ({x}, {y})");
+    }
+}
