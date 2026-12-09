@@ -23,7 +23,7 @@ pub(crate) mod thumbs;
 mod view;
 
 pub(crate) use targets::adjustment_layer_active;
-pub(crate) use thumbs::layer_thumb_frame;
+pub(crate) use thumbs::{layer_thumb_area, layer_thumb_frame, thumb_aspect_of};
 
 impl PhotocraftApp {
     /// Creates the application state without a window: it makes the one context it runs on,

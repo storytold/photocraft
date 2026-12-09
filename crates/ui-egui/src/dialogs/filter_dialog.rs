@@ -492,7 +492,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     list
 }
 
-/// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog.
+/// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog. Not a full-width row: one of
+/// those fills its whole line, so Name would wrap under it.
 pub(crate) fn custom_shape_preview_row(app: &PhotocraftApp, spec: Option<&str>) -> Param {
     use craft::ui::contract::Show as _;
     use craft::ui::display::{Picture, PictureSize};
