@@ -212,6 +212,10 @@ pub fn for_commit(mut brush: BrushSettings, pts: Vec<StrokePoint>, zoom: f32) ->
     if t.end == 0.0 || pts.len() < 2 {
         return (brush, pts, false);
     }
+    // A point without pen data takes the pose's pressure, tilt and rotation first, as the dab
+    // generator resolves it for the live stroke: replayed unresolved, the pose would replace the
+    // tapered pressure.
+    let pts: Vec<StrokePoint> = pts.into_iter().map(|p| if p.pressure_present { p } else { crate::dynamics::resolve_no_pen(&brush, p) }).collect();
     let input = if brush.smooth_curves { crate::stroke_curve::fit_points(&pts) } else { pts };
     let smoothed = crate::dynamics::smooth_points(&brush.smoothing, zoom, &input);
     let total = arc_lengths(&smoothed).last().copied().unwrap_or(0.0);
@@ -369,6 +373,19 @@ mod tests {
         assert_eq!(p.last().map(|q| q.pressure), Some(0.0));
         let peak = p.iter().map(|q| q.pressure).fold(0.0, f32::max);
         assert!(peak > 0.5, "the stroke still paints between its pointed ends: {:?}", p.iter().map(|q| q.pressure).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_mouse_stroke_with_a_brush_pose_keeps_its_end_taper() {
+        let mut brush = BrushSettings { taper: Taper { start: 0.0, end: 10.0 }, ..Default::default() };
+        brush.pose.enabled = true;
+        brush.pose.pressure = 0.5;
+        let pts: Vec<StrokePoint> = (0..50).map(|i| StrokePoint::without_pressure(f64::from(i), 0.0)).collect();
+        let (_, p, changed) = for_commit(brush, pts, 1.0);
+        assert!(changed);
+        assert!(p.iter().all(|q| q.pressure_present), "resolved, so the replay's pose leaves the taper alone");
+        assert_eq!(p.first().map(|q| q.pressure), Some(0.5));
+        assert_eq!(p.last().map(|q| q.pressure), Some(0.0));
     }
 
     #[test]
