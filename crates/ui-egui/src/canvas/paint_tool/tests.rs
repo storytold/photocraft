@@ -396,6 +396,99 @@ fn one_pixel_soft_normal_brush_respects_its_unclamped_outline() {
     }
 }
 
+fn soft_boundary_app(tool: Tool) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 200, "height": 100, "background": "transparent"})).unwrap();
+    if tool == Tool::Eraser {
+        app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+    }
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, if tool == Tool::Brush { "tools.select.brush" } else { "tools.select.eraser" }, json!({})).unwrap();
+    app.run(
+        "tools.setBrush",
+        json!({"brush": {
+            "size": 41, "hardness": 0.0, "spacing": 0.25, "pressureSize": false,
+            "shapeDynamics": {"enabled": false}, "smoothing": {"amount": 0.0}
+        }}),
+    )
+    .unwrap();
+    app.run("prefs.set", json!({"values": {"cursors.painting": "normalTip"}})).unwrap();
+    app
+}
+
+fn affected(doc: &Document, tool: Tool, x: i32, y: i32) -> bool {
+    let alpha = doc.layers[0].surface().unwrap().rgba(x, y)[3];
+    if tool == Tool::Eraser { alpha < 1.0 } else { alpha > 0.0 }
+}
+
+#[test]
+fn moving_soft_brush_rebuilds_the_stationary_preview_and_replays_the_same_pixels() {
+    for tool in [Tool::Brush, Tool::Eraser] {
+        let mut app = soft_boundary_app(tool);
+        let ctx = app.ctx().clone();
+        tool_event(&mut app, ToolEvent::Down { x: 30.5, y: 50.5, pressure: 1.0 }, M);
+        assert!(!affected(&display_doc(&mut app, 0).0, tool, 30, 66), "the stationary dab stays inside its 13.94 px ring");
+        let seed = app.live_stroke.as_ref().unwrap().seed;
+        let seen = composite_revision(&mut app, &ctx, 0, None);
+        tool_event(&mut app, ToolEvent::Move { x: 170.5, y: 50.5, pressure: 1.0 }, M);
+        assert_eq!(app.live_stroke.as_ref().unwrap().seed, seed, "one rebuild keeps the original jitter sequence");
+        assert!(redrawn_since(&mut app, &ctx, seen).is_none(), "the old bounded preview cannot supply cached tiles");
+        let moving = display_doc(&mut app, 0).0;
+        assert!(affected(&moving, tool, 30, 66), "the first dab is rebuilt too, not only subsequent dabs");
+        assert!(affected(&moving, tool, 100, 66), "the moving stroke keeps its original soft profile");
+        tool_event(&mut app, ToolEvent::Up { x: 170.5, y: 50.5 }, M);
+        let committed = app.session.active().unwrap().doc.clone();
+        assert!(
+            (0..100).all(|y| (0..200).all(|x| { moving.layers[0].surface().unwrap().rgba(x, y) == committed.layers[0].surface().unwrap().rgba(x, y) })),
+            "the last moving preview matches commit for {tool:?}"
+        );
+        let params = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").unwrap().1.clone();
+        assert!(params.get("tipBoundary").is_none(), "replay records the moving policy");
+        assert_eq!(params["seed"].as_u64(), seed);
+        app.run("edit.undo", json!({})).unwrap();
+        app.run("paint.stroke", params).unwrap();
+        assert_eq!(*app.session.active().unwrap().doc, *committed, "journal replay for {tool:?}");
+    }
+}
+
+#[test]
+fn a_stationary_pressure_change_keeps_the_cursor_boundary_in_preview_commit_and_replay() {
+    for tool in [Tool::Brush, Tool::Eraser] {
+        let mut app = soft_boundary_app(tool);
+        tool_event(&mut app, ToolEvent::Down { x: 30.5, y: 50.5, pressure: 0.5 }, M);
+        tool_event(&mut app, ToolEvent::Move { x: 30.5, y: 50.5, pressure: 1.0 }, M);
+        assert!(!affected(&display_doc(&mut app, 0).0, tool, 30, 66));
+        tool_event(&mut app, ToolEvent::Up { x: 30.5, y: 50.5 }, M);
+        let committed = app.session.active().unwrap().doc.clone();
+        assert!(!affected(&committed, tool, 30, 66));
+        let params = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").unwrap().1.clone();
+        assert!(params.get("tipBoundary").is_some(), "pressure alone never changes the policy");
+        app.run("edit.undo", json!({})).unwrap();
+        app.run("paint.stroke", params).unwrap();
+        assert_eq!(*app.session.active().unwrap().doc, *committed);
+    }
+}
+
+#[test]
+fn release_and_escape_use_the_same_moving_policy_as_the_preview() {
+    for escape in [false, true] {
+        let mut app = soft_boundary_app(Tool::Brush);
+        tool_event(&mut app, ToolEvent::Down { x: 30.5, y: 50.5, pressure: 1.0 }, M);
+        assert!(!affected(&display_doc(&mut app, 0).0, Tool::Brush, 30, 66));
+        if escape {
+            tool_event(&mut app, ToolEvent::Move { x: 170.5, y: 50.5, pressure: 1.0 }, M);
+            testing::key(&mut app, egui::Key::Escape, M);
+        } else {
+            // No intermediate move: the release itself supplies the genuine endpoint.
+            tool_event(&mut app, ToolEvent::Up { x: 170.5, y: 50.5 }, M);
+        }
+        let doc = &app.session.active().unwrap().doc;
+        assert!(affected(doc, Tool::Brush, 30, 66) && affected(doc, Tool::Brush, 100, 66));
+        let params = &app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").unwrap().1;
+        assert!(params.get("tipBoundary").is_none(), "ending via Escape={escape}");
+    }
+}
+
 #[test]
 fn subpixel_soft_brush_uses_the_displayed_outline() {
     // The plain Full Size radius is 0.375 px. A traced Full Size tip shows a 0.25 px radius.

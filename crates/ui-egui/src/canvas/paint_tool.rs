@@ -62,8 +62,10 @@ pub(crate) struct PaintStroke {
     /// A ⇧-click line from the previous stroke's end. Smoothing doesn't apply to it, so it ends
     /// at the click whatever Catch-up on Stroke End is set to, as in Photoshop (#11887).
     pub(crate) line: bool,
-    /// The brush cursor's boundary at the press, shared by preview and commit.
+    /// The stationary dab's cursor boundary at the press; moving strokes retain the measured soft profile.
     pub(crate) tip_boundary: Option<f32>,
+    /// Latched when the path leaves its stationary dab, even if it later returns to the press point.
+    moving: bool,
     /// A confirmed Background Eraser Shift-click begun with a mouse or trackpad.
     pub(crate) background_mouse_line: bool,
     /// The pointer's last constrained position in the drag, also when the move was too small to add
@@ -77,6 +79,7 @@ pub(crate) struct PaintStroke {
 impl PaintStroke {
     /// A stroke of `tool` that began at `start` with `points`, pressed with `modifiers`.
     pub(crate) fn new(tool: Tool, start: [f64; 2], points: Vec<[f64; 3]>, modifiers: Mods, erase: bool) -> Self {
+        let moving = points.iter().any(|p| (p[0] - start[0]).abs() + (p[1] - start[1]).abs() > 0.25);
         Self {
             tool,
             history_params: None,
@@ -91,6 +94,7 @@ impl PaintStroke {
             constrain: None,
             line: false,
             tip_boundary: None,
+            moving,
             background_mouse_line: false,
             pointer_at: None,
             pen: false,
@@ -100,6 +104,17 @@ impl PaintStroke {
     /// Where the Background Eraser was pressed, including when a ⇧-click line has an earlier point.
     fn constraint_start(&self) -> [f64; 2] {
         if self.tool == Tool::BackgroundEraser && self.line { self.points.get(1).map_or(self.start, |p| [p[0], p[1]]) } else { self.start }
+    }
+
+    /// Pressure changes and time-based repeats at the same position are still a stationary dab. Use the same
+    /// quarter-pixel movement threshold as `drag`, including a real endpoint supplied only on release or Escape.
+    pub(super) fn stationary_tip_boundary(&self) -> Option<f32> {
+        self.tip_boundary.filter(|_| !self.moving)
+    }
+
+    fn push_point(&mut self, point: [f64; 3]) {
+        self.moving |= (point[0] - self.start[0]).abs() + (point[1] - self.start[1]).abs() > 0.25;
+        self.points.push(point);
     }
 
     /// Records the modifiers of a pointer of the gesture.
@@ -196,7 +211,7 @@ fn hold_due(app: &PhotocraftApp, now_ms: f64) -> bool {
 
 /// Pushes a point of `stroke` at `at` with the stylus's pressure and records its pose.
 fn push_point(app: &mut PhotocraftApp, stroke: &mut PaintStroke, at: [f64; 2]) {
-    stroke.points.push([at[0], at[1], f64::from(app.stylus.pressure())]);
+    stroke.push_point([at[0], at[1], f64::from(app.stylus.pressure())]);
     app.stylus.record_point();
 }
 
@@ -480,7 +495,7 @@ impl CanvasTool for PaintTool<'_> {
                 let Some(stroke) = state.stroke.as_mut() else { return };
                 let at = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
                 app.stylus.repeat_point(now_ms);
-                stroke.points.push([at[0], at[1], f64::from(app.stylus.pressure())]);
+                stroke.push_point([at[0], at[1], f64::from(app.stylus.pressure())]);
             }
         });
     }
@@ -575,7 +590,7 @@ impl CanvasTool for PaintTool<'_> {
                 let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
                 if stroke.points.last().is_none_or(|p| p[0] != x || p[1] != y) {
                     let pressure = stroke.points.last().map_or(1.0, |p| p[2]);
-                    stroke.points.push([x, y, pressure]);
+                    stroke.push_point([x, y, pressure]);
                     app.stylus.record_point();
                 }
             }
@@ -615,7 +630,7 @@ impl CanvasTool for PaintTool<'_> {
                         let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
                         if stroke.points.last().is_none_or(|p| p[0] != x || p[1] != y) {
                             let pressure = stroke.points.last().map_or(1.0, |p| p[2]);
-                            stroke.points.push([x, y, pressure]);
+                            stroke.push_point([x, y, pressure]);
                             app.stylus.record_point();
                         }
                     }

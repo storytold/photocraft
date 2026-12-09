@@ -84,9 +84,14 @@ tablets against Photoshop side by side.
 | Precise / normal / full-size tip cursors, crosshair in the tip | partial | Caps Lock precise cursor not audited; round Pencil cursor done (#2662, #2694), parity request open (#1057) |
 | Brush choice kept per tool (Brush, Eraser, Blur each their own) | partial | #2542 |
 
-PhotoCraft tapers soft computed Brush and brush-mode Eraser dabs to zero at the displayed tip
+PhotoCraft tapers stationary soft computed Brush and brush-mode Eraser dabs to zero at the displayed tip
 boundary. Plain round tips use the measured Normal and Full Size cursor rings (#16831). Traced
 computed tips use the 50% contour in Normal mode and the nominal radius in Full Size mode.
+Once the pointer genuinely moves, the entire stroke uses the original soft profile, preserving the
+measured pressure-dependent widths (#17626); it can extend outside the unchanged cursor ring.
+The first movement rebuilds the preview from the pre-stroke document with the same random seed.
+Pressure-only changes and repeats at the same position stay bounded. Commit and journal replay
+use the same stationary or moving policy as the preview.
 
 ## Symmetry
 

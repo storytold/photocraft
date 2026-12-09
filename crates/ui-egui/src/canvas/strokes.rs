@@ -332,6 +332,8 @@ pub(crate) struct LiveStroke {
     pub(super) damage: Vec<DRect>,
     /// Drag points rendered so far.
     fed: usize,
+    /// Boundary used to create the incremental renderer. Moving out of a stationary dab needs a fresh renderer.
+    tip_boundary: Option<f32>,
 }
 
 /// The previous Pencil decision belongs to the exact paint target that produced its endpoint.
@@ -448,7 +450,7 @@ pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<
     if crate::eraser_ui::block_mode(app, tool) {
         p["block"] = json!(true);
     }
-    if let Some(boundary) = d.tip_boundary {
+    if let Some(boundary) = d.stationary_tip_boundary() {
         p["tipBoundary"] = json!(boundary);
     }
     p
@@ -504,6 +506,10 @@ pub(crate) fn stroke_command(app: &PhotocraftApp, tool: Tool) -> &'static str {
 /// Starts the live preview of `d`, from the params its tool commits. `None` without an active
 /// document, or when the tool's preview can't begin.
 pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<LiveStroke> {
+    begin_live_stroke_seeded(app, d, None)
+}
+
+fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u64>) -> Option<LiveStroke> {
     static STROKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let st = app.session.active()?;
     let stroke = if d.tool == Tool::MixerBrush {
@@ -551,7 +557,10 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Retouch(Box::new(photocraft_engine::retouch_cmds::LiveRetouch::begin(&app.session, cmd, &p).ok()?))
     } else {
-        let p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
+        let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
+        if let Some(seed) = seed {
+            p["seed"] = json!(seed);
+        }
         EngineStroke::Brush(Box::new(photocraft_engine::brush_cmds::LiveStroke::begin_with(&app.session, stroke_command(app, d.tool), &p).ok()?))
     };
     let n = STROKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xff_ffff;
@@ -566,7 +575,22 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
         damage,
         fed: if d.tool == Tool::MixerBrush { 1 } else { d.points.len() },
         preview_failed: false,
+        tip_boundary: d.stationary_tip_boundary(),
     })
+}
+
+/// The incremental renderer latched its profile at the press. The first real movement must replay all samples from
+/// the original document, not append unbounded samples to already-bounded pixels. A fresh preview key invalidates
+/// the old preview's cached tiles; retaining the jitter seed keeps the rebuilt stroke and journal replay identical.
+fn refresh_live_tip_boundary(app: &mut PhotocraftApp, stroke: &PaintStroke) {
+    if let Some(live) = app.live_stroke.as_ref()
+        && live.tip_boundary != stroke.stationary_tip_boundary()
+        // Keep the live stroke's existing document/revision guard: never restart it on a newly active document.
+        && app.session.active().is_some_and(|state| state.doc.id == live.doc && state.revision == live.revision)
+    {
+        let seed = live.seed;
+        app.live_stroke = begin_live_stroke_seeded(app, stroke, seed);
+    }
 }
 
 /// Render the points of `stroke` the live stroke hasn't seen yet, with the pen pressure, tilt and
@@ -580,6 +604,7 @@ pub(super) fn feed_live_stroke(app: &mut PhotocraftApp, stroke: &PaintStroke) {
 /// [`feed_live_stroke`], waiting at most `wait` for the stroke to paint (tests: not at all, to
 /// hand points to a stroke that is busy).
 pub(super) fn feed_live_stroke_waiting(app: &mut PhotocraftApp, stroke: &PaintStroke, wait: std::time::Duration) {
+    refresh_live_tip_boundary(app, stroke);
     let Some(l) = app.live_stroke.as_mut() else { return };
     if l.preview_failed {
         return;
@@ -816,6 +841,8 @@ fn finish_mixer(app: &mut PhotocraftApp, d: &PaintStroke) {
 /// offered to the commit (`Session::offer_live_stroke`), so release costs no second render, and
 /// the canvas then refreshes only what it hadn't shown yet (`CommittedStroke`).
 pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) -> Option<bool> {
+    // Release and temporary endings may supply the first genuine move without a preceding live feed.
+    refresh_live_tip_boundary(app, d);
     let live = app.live_stroke.take();
     let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
     if let Some(seed) = live.as_ref().and_then(|l| l.seed) {
