@@ -95,7 +95,16 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 mod tests;
 
 #[cfg(test)]
+mod web_slice_name_tests;
+
+#[cfg(test)]
 mod custom_paper_tests;
+
+#[cfg(test)]
+mod print_label_title_tests;
+
+#[cfg(test)]
+mod print_driver_properties_tests;
 
 #[cfg(test)]
 mod print_units_tests;

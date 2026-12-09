@@ -55,9 +55,13 @@ fn saving_the_contents_adds_update_smart_objects_to_the_parent() {
     s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
     s.set_active(parent);
     assert_eq!(history(&s), named(states + 1, "Update Smart Objects"));
-    // Closing a changed contents document saves it the same way, under the same name.
+    // Saving a later edit adds another state with the same name; closing adds none.
     s.set_active(child);
     paint(&mut s, [0.0, 0.0, 1.0, 1.0]);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    s.set_active(parent);
+    assert_eq!(history(&s), named(states + 2, "Update Smart Objects"));
+    s.set_active(child);
     s.execute("file.close", json!({})).unwrap();
     s.set_active(parent);
     assert_eq!(history(&s), named(states + 2, "Update Smart Objects"));
