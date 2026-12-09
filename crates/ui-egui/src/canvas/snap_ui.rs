@@ -10,6 +10,7 @@ use std::sync::Arc;
 use craft::behavior::Axis;
 use craft::behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft::behavior::kurbo::{Point, Rect, Vec2};
+use craft::imaging::ui::select::SelectPhase;
 use craft::ui::canvas::Snap;
 use craft::ui::style::DataColor;
 use egui::Color32;
@@ -121,9 +122,13 @@ fn moving_set_for(app: &PhotocraftApp, moving_pixels: Option<bool>) -> Vec<Layer
 /// The Single Row and Single Column Marquee select the line under the pointer: the selection's edges are no target,
 /// or a click on the last selected line would land on the line beside it (#18173). Their press inside the selection
 /// and the selection drag already leave the selection out. With Command held the press goes to the Move stand-in,
-/// whose layer move snaps to the selection as the Move tool's does.
+/// whose layer move snaps to the selection as the Move tool's does. The press decides for its whole gesture: Command
+/// pressed during a line drag leaves the release with the marquee, so the selection stays out until it ends.
 fn line_marquee(app: &PhotocraftApp) -> bool {
-    matches!(app.ui.tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee) && !moves_as_move_tool(app)
+    if !matches!(app.ui.tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee) || app.canvas_tools.mover.has_active_press() {
+        return false;
+    }
+    app.canvas_tools.selection.marquee.phase() != SelectPhase::Idle || !moves_as_move_tool(app)
 }
 
 /// The box the live Move-tool drag started from, while a whole-layer drag of one single layer runs:

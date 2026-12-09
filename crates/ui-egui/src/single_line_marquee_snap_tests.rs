@@ -131,3 +131,20 @@ fn the_command_move_stand_in_still_snaps_to_the_selection() {
         assert!(super::options(h.state(), None).selection, "{tool:?}: the Command layer move snaps to the selection");
     }
 }
+
+/// Command pressed during a line drag leaves the gesture with the marquee, so the selection stays out of the targets
+/// until the release: the press, not the live modifiers, decides.
+#[test]
+fn command_pressed_during_a_line_drag_keeps_the_selection_out() {
+    let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::NONE };
+    for tool in TOOLS {
+        let mut app = app(tool);
+        let [x, y] = point(tool, 300.5);
+        let [to_x, to_y] = point(tool, 320.5);
+        tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, command);
+        assert!(!super::options(&app, None).selection, "{tool:?}: the marquee's drag still leaves the selection out");
+        tool_event(&mut app, ToolEvent::Up { x: to_x, y: to_y }, command);
+    }
+}
