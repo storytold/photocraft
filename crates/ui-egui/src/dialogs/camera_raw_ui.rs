@@ -802,6 +802,9 @@ pub(crate) fn dismiss(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// OK of the workspace: the command (or the open) its target asks for. A failure leaves the session as it is, so the
 /// workspace stays open with its settings.
 fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, String> {
+    if app.raw.as_ref().is_some_and(|session| session.target == Target::OpenRaw) {
+        filmstrip::sync_marks(app);
+    }
     let session = app.raw.as_ref().ok_or(tl!("RAW Develop isn't open"))?;
     let (layer, target, original) = (session.layer, session.target, session.original.clone());
     let raw = session.raw_open.clone();
