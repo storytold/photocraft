@@ -26,8 +26,8 @@ fn smart_object_nearest_transform_keeps_the_png_edge_sharp() {
     for (label, command, smart, interpolation) in [
         ("raster control", "file.placeEmbedded", false, "nearest"),
         ("embedded", "file.placeEmbedded", true, "nearest"),
-        ("linked", "file.placeLinked", true, "nearest"),
         ("bicubic control", "file.placeEmbedded", true, "bicubic"),
+        ("linked", "file.placeLinked", true, "nearest"),
     ] {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": W, "height": H, "mode": "rgb", "depth": 8})).unwrap();
@@ -52,6 +52,14 @@ fn smart_object_nearest_transform_keeps_the_png_edge_sharp() {
             assert!(refresh(&mut reopened, id).unwrap(), "{label}: source re-render");
             let layer = reopened.layer(id).unwrap().surface().unwrap();
             assert_eq!(xs.map(|x| layer.rgba(x, 24)[0]), hard.map(|v| v as f32), "{label}: reopen and refresh edge");
+        }
+        if command == "file.placeLinked" {
+            std::fs::remove_file(&path).unwrap();
+            // No new interpolation is requested. The missing link forces a warp of the saved
+            // appearance, which must retain the placement's Nearest sampler.
+            s.execute("edit.transform", json!({"scaleX": 200, "scaleY": 200})).unwrap();
+            let result = xs.map(|x| s.execute("document.pixel", json!({"x": x, "y": 24})).unwrap()[0].as_f64().unwrap());
+            assert_eq!(result, hard, "missing linked source keeps the edge sharp");
         }
     }
 }

@@ -725,6 +725,14 @@ impl Ex<'_> {
         };
         let same_source = template.as_ref().filter(|t| t.idnt == src.uuid);
         let unchanged = same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
+        // PSD does not record the sampler. Rebuild an otherwise unchanged filter cache when we
+        // can resample its source; an unavailable link still needs the imported cache and mask.
+        let resample_source = if unchanged && !stack.filters.is_empty() && !sm.interpolation.is_default() && sm.stack_mode.is_none() {
+            self.source_composite(&src.uuid)
+        } else {
+            None
+        };
+        let reuse_cache = unchanged && resample_source.is_none();
         let placed = match same_source {
             Some(t) if t.placed.is_empty() && unchanged && self.smart.unplaced_owners.get(&sm.contents_id) == Some(&l.id) => String::new(),
             Some(t) if self.smart.placed_owners.get(&t.placed) == Some(&l.id) && self.smart.placed_used.insert(t.placed.clone()) => t.placed.clone(),
@@ -742,7 +750,7 @@ impl Ex<'_> {
         };
         if let (Some(t), Some(data)) = (same_source, sm.psd_raw.as_ref())
             && t.placed == placed
-            && unchanged
+            && reuse_cache
         {
             let keys: &[&[u8; 4]] = if raw.iter().any(|(k, _)| k == b"SoLd") { &[b"SoLd"] } else { &[b"SoLE", b"SoLd"] };
             match keys.iter().find_map(|k| raw.iter().position(|(rk, _)| rk == *k)) {
@@ -785,8 +793,7 @@ impl Ex<'_> {
             let bounds = sm.cache.as_ref().map_or(self.canvas, |c| c.content_bounds().union(&self.canvas));
             // Shared placements receive distinct IDs, but an unchanged cache needs no source
             // pixels to be decoded or rendered again (the linked source may be missing).
-            let preserved =
-                same_source.filter(|_| unchanged && sm.interpolation.is_default()).and_then(|t| self.smart.old_fx.iter().find(|i| i.id == t.placed)).cloned();
+            let preserved = same_source.filter(|_| reuse_cache).and_then(|t| self.smart.old_fx.iter().find(|i| i.id == t.placed)).cloned();
             let item = if let Some(mut item) = preserved {
                 item.id = placed.clone();
                 if masked(sm)
@@ -796,7 +803,7 @@ impl Ex<'_> {
                 }
                 Some(item)
             } else {
-                match (sm.stack_mode, self.source_composite(&src.uuid)) {
+                match (sm.stack_mode, resample_source.or_else(|| self.source_composite(&src.uuid))) {
                     (None, Some((img, img_bounds))) => {
                         let unfiltered = match &sm.perspective {
                             Some(p) => photocraft_algo::warp::place_source_projective_sampled(

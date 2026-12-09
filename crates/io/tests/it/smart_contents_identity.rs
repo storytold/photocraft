@@ -166,6 +166,49 @@ fn shared_filter_mask_cache_keeps_each_layers_switches_in_both_orders() {
     }
 }
 
+/// A placed source with a generated black-to-white edge exposes which sampler produced its cache.
+#[test]
+fn psd_smart_filter_cache_rebuilds_for_a_changed_sampler_when_source_exists() {
+    use craft_psd::filter_effects::FilterEffects;
+    use photocraft_geom::{Interpolation, Rect};
+
+    let mut source = Document::new("contents", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut pixels = Surface::new(source.pixel_format());
+    pixels.fill_rect(source.bounds(), &[0.0, 0.0, 0.0, 1.0]);
+    pixels.fill_rect(Rect::new(4, 0, 8, 8), &[1.0, 1.0, 1.0, 1.0]);
+    source.layers.push(Layer::new("edge", LayerContent::Raster(pixels.clone())));
+    let bytes = photocraft_format::save_to_bytes(&source, &Default::default()).unwrap();
+    let placement = Affine { m: [4.0, 0.0, 0.0, 4.0, 0.0, 0.0] };
+    let mut object = SmartObject::new(SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes: Arc::new(bytes) }, placement, Some(pixels));
+    object.smart_filters.push(gaussian(1.0));
+    let mut doc = Document::new("instance", Size::new(32, 32), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("original", LayerContent::Smart(object)));
+
+    let read_item = |file: &PsdFile| {
+        let block = file.global_blocks.iter().find(|block| &block.key == b"FEid").unwrap();
+        FilterEffects::parse(&block.data).unwrap().items.remove(0)
+    };
+    let edge = |item: &craft_psd::filter_effects::FilterEffectsItem| {
+        let pixels = smart_map::unfiltered_from_item(item, photocraft_color::PixelFormat::RGBA8).unwrap();
+        [14, 15, 16, 17].map(|x| pixels.rgba(x, 16)[0])
+    };
+    let (file, mut imported) = round_trip(&doc, "psd");
+    let initial = read_item(&file);
+    let smooth = edge(&initial);
+    assert!(smooth[1] > 0.0 && smooth[2] < 1.0, "{smooth:?}");
+
+    smart_mut(&mut imported.layers[0]).interpolation = Interpolation::Nearest;
+    let (resaved, _) = round_trip(&imported, "psd");
+    assert_eq!(edge(&read_item(&resaved)), [0.0, 0.0, 1.0, 1.0]);
+
+    let mut missing = file;
+    missing.global_blocks.retain(|block| !matches!(&block.key, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE"));
+    let mut imported = import("psd", &missing.to_bytes().unwrap()).unwrap().document;
+    smart_mut(&mut imported.layers[0]).interpolation = Interpolation::Nearest;
+    let (resaved, _) = round_trip(&imported, "psd");
+    assert_eq!(read_item(&resaved), initial, "a missing embedded source retains the stored cache");
+}
+
 /// Depth changes rebuild both the original and re-keyed cache; same-depth missing sources keep their bytes.
 #[test]
 fn shared_filter_caches_follow_export_depth_without_rebuilding_same_depth_items() {
