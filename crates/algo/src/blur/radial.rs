@@ -113,8 +113,9 @@ impl Plan {
         Some(Self { center, extent, method, tables, max_intervals, valid: true })
     }
 
-    /// `None` on cancellation or invalid image storage or allocation failure. Sampling beyond
-    /// `src.rect` is transparent, including the individual taps at its edges.
+    /// `None` on cancellation or invalid image storage or allocation failure. A tap past the
+    /// filter's frame (`ctx.bounds`) reads the frame's nearest edge pixel; one inside the frame but
+    /// past `src.rect` is transparent.
     pub(crate) fn filter(&self, src: &Image, out: Rect, ctx: &Ctx, ctl: &Interrupt<'_>) -> Option<Vec<f32>> {
         if !self.valid || ctl.cancelled() || src.ch == 0 {
             return None;
