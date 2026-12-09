@@ -41,7 +41,7 @@ fn spot_overlay_previews_with_the_spot_dot_gain() {
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
     s.execute("channel.newSpot", json!({"name": "Ink", "color": "#000000", "solidity": 0})).unwrap();
     let st = s.active_mut().unwrap();
-    let doc = std::sync::Arc::make_mut(&mut st.doc);
+    let doc = std::sync::Arc::make_mut(st.doc_mut());
     let ch = doc.channels.last_mut().unwrap();
     ch.surface.write_region(photocraft_geom::Rect::new(0, 0, 1, 1), &[0.5]);
     let i = doc.channels.len() - 1;
@@ -259,6 +259,24 @@ fn solo_alpha_is_grayscale_and_colour_channels_split() {
     let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 2, Look::default(), st.active_layer).unwrap();
     assert_eq!(px.len(), 4 * 2);
     assert_eq!(px[0], Color32::from_rgb(0, 128, 0));
+}
+
+#[test]
+fn selected_areas_alpha_shows_its_gray_and_colours_its_black() {
+    // #17641: a saved channel stores the gray it shows; Selected Areas colours its black (selected) areas.
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 24, "height": 16})).unwrap();
+    s.execute("channel.new", json!({"name": "Alpha 1", "indicates": "selected"})).unwrap();
+    s.execute("paint.stroke", json!({"points": [[6.5, 8.5]], "size": 5, "hardness": 1, "opacity": 1, "flow": 1, "color": "#000000"})).unwrap();
+    let shown = |s: &Session| {
+        let st = s.active().unwrap();
+        let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
+        [px[8 * 24 + 6], px[8 * 24 + 16]]
+    };
+    assert_eq!(shown(&s), [Color32::BLACK, Color32::WHITE], "on its own the channel shows the painted black");
+    s.execute("channel.setVisible", json!({"channel": "composite", "visible": true})).unwrap();
+    let [painted, untouched] = shown(&s);
+    assert!(painted.a() > 0 && untouched == Color32::TRANSPARENT, "over the composite the colour marks the black: {painted:?} {untouched:?}");
 }
 
 #[test]

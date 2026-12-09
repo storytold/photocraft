@@ -1,5 +1,10 @@
 use super::PhotocraftApp;
 
+/// `surface`'s pixels in `b` as straight RGBA8 bytes, row by row (read in parallel bands).
+fn rgba8(surface: &photocraft_raster::Surface, b: photocraft_geom::Rect) -> Vec<u8> {
+    photocraft_algo::selection::rgba8_image(surface, b).into_flattened()
+}
+
 fn clip_signature(w: u32, h: u32, px: &[u8]) -> u64 {
     let mut sig = (w as u64) << 32 | h as u64;
     for b in px.iter().step_by(997) {
@@ -30,6 +35,7 @@ fn svg_clip_signature(clip: &photocraft_engine::edit_cmds::Clip) -> u64 {
 impl PhotocraftApp {
     /// Capture SVG and its raster mirror together; failures leave the previous copy intact.
     pub(super) fn import_os_svg_clipboard(&mut self) -> Result<bool, String> {
+        self.clipboard_not_busy()?;
         let Some(get) = self.services.clipboard_get_svg.as_mut() else { return Ok(false) };
         let source = match get() {
             Ok(source) => source,
@@ -44,7 +50,7 @@ impl PhotocraftApp {
             self.os_clip_svg = None;
             // Bitmap equality cannot prove that an earlier external vector source is current.
             if self.clip_external && self.session.clipboard.as_ref().is_some_and(|clip| clip.svg.is_some()) {
-                self.session.clipboard = None;
+                *self.session.clipboard = None;
                 self.os_clip_sig = None;
                 self.clip_external = false;
                 self.clip_unmirrored = true;
@@ -57,7 +63,7 @@ impl PhotocraftApp {
         if self.os_clip_svg.as_deref().is_some_and(|old| old == &source) && holds_vectors_or_newer {
             return Ok(true);
         }
-        let clip = photocraft_engine::edit_cmds::Clip::from_svg(&source).map_err(|error| {
+        let clip = photocraft_engine::edit_cmds::clip_from_svg(&source).map_err(|error| {
             let error = error.to_string();
             self.ui.status = error.clone();
             self.ui.status_error = true;
@@ -65,10 +71,31 @@ impl PhotocraftApp {
         })?;
         self.os_clip_sig = Some(svg_clip_signature(&clip));
         self.os_clip_svg = clip.svg.clone();
-        self.session.clipboard = Some(clip);
+        *self.session.clipboard = Some(clip);
         self.clip_external = true;
         self.clip_unmirrored = false;
+        self.drop_os_clipboard_export();
         Ok(true)
+    }
+
+    /// Refuses reading the clipboard while a Copy job is still replacing the session clip: the
+    /// one there is older, and the OS clipboard doesn't hold the new one yet.
+    fn clipboard_not_busy(&mut self) -> Result<(), String> {
+        match self.session.clipboard_busy() {
+            Some(why) => {
+                self.ui.status = why.clone();
+                self.ui.status_error = true;
+                Err(why)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// The OS clipboard holds something newer than the copy being converted for it (an image
+    /// copied in another app meanwhile, now imported): the conversion must not overwrite it.
+    fn drop_os_clipboard_export(&mut self) {
+        self.os_clip_export = None;
+        self.os_clip_export_again = false;
     }
 
     /// The SVG bytes on the OS clipboard right now, read on an explicit paste without importing
@@ -79,22 +106,72 @@ impl PhotocraftApp {
     }
 
     /// Mirror the session clipboard onto the OS clipboard (RGBA8).
-    pub(super) fn export_os_clipboard(&mut self) {
+    ///
+    /// Converting the clip to RGBA8 reads every pixel: hundreds of megabytes and seconds of work
+    /// for a large canvas, which on the UI thread froze the window until the Wayland compositor
+    /// dropped it. With background jobs on (the desktop app) the conversion runs on a worker and
+    /// [`Self::poll_os_clipboard_export`] hands the pixels to the OS clipboard when they are ready.
+    pub(crate) fn export_os_clipboard(&mut self) {
         self.clip_unmirrored = true;
-        if !self.session.prefs().general.export_clipboard {
+        // Every copy goes to the OS clipboard while Export Clipboard is on, however large.
+        // One conversion at a time: a newer copy waits for the running one, which is then
+        // dropped (see `poll_os_clipboard_export`), so superseded copies can't pile up workers.
+        let exporting = self.session.prefs().general.export_clipboard && self.services.clipboard_set_image.is_some();
+        if self.os_clip_export.is_some() {
+            self.os_clip_export_again = true;
             return;
         }
-        let (Some(set), Some(clip)) = (self.services.clipboard_set_image.as_mut(), self.session.clipboard.as_ref()) else { return };
+        if !exporting {
+            return;
+        }
+        let Some(clip) = self.session.clipboard.as_ref() else { return };
         let b = clip.bounds;
         if b.is_empty() {
             return;
         }
-        let mut px = vec![[0u8; 4]; b.width() as usize * b.height() as usize];
-        clip.surface.read_rgba8_into(b, &mut px);
-        let bytes: Vec<u8> = px.into_iter().flatten().collect();
-        if set(b.width(), b.height(), &bytes).is_ok() {
+        if self.background_jobs {
+            let surface = clip.surface.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new().name("photocraft-clipboard-export".into()).spawn(move || {
+                let _ = tx.send((b.width(), b.height(), rgba8(&surface, b)));
+            });
+            if spawned.is_ok() {
+                self.os_clip_export = Some(rx);
+                return;
+            }
+        }
+        let bytes = rgba8(&clip.surface, b);
+        self.set_os_clipboard_image(b.width(), b.height(), &bytes);
+    }
+
+    /// Hand a finished background conversion (see [`Self::export_os_clipboard`]) to the OS
+    /// clipboard. Called every frame; keeps frames coming while a conversion runs.
+    pub(crate) fn poll_os_clipboard_export(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.os_clip_export else { return };
+        match rx.try_recv() {
+            Ok((w, h, bytes)) => {
+                self.os_clip_export = None;
+                if std::mem::take(&mut self.os_clip_export_again) {
+                    self.export_os_clipboard();
+                } else {
+                    self.set_os_clipboard_image(w, h, &bytes);
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.os_clip_export = None;
+                if std::mem::take(&mut self.os_clip_export_again) {
+                    self.export_os_clipboard();
+                }
+            }
+        }
+    }
+
+    fn set_os_clipboard_image(&mut self, w: u32, h: u32, bytes: &[u8]) {
+        let Some(set) = self.services.clipboard_set_image.as_mut() else { return };
+        if set(w, h, bytes).is_ok() {
             self.os_clip_svg = None;
-            self.os_clip_sig = Some(clip_signature(b.width(), b.height(), &bytes));
+            self.os_clip_sig = Some(clip_signature(w, h, bytes));
             self.clip_unmirrored = false;
         }
     }
@@ -105,7 +182,12 @@ impl PhotocraftApp {
     /// the image we mirrored or imported (text or a file was copied since), that image is stale:
     /// it is dropped rather than pasted. Unexported internal copies survive unavailable or empty
     /// system clipboards.
+    ///
+    /// While our copy is still being converted for the OS clipboard it counts as unmirrored, as
+    /// with Export Clipboard off: an OS image other than the one we last mirrored or imported was
+    /// copied since, so it is imported, and the conversion is dropped instead of overwriting it.
     pub(crate) fn import_os_clipboard(&mut self) -> Result<bool, String> {
+        self.clipboard_not_busy()?;
         let Some(get) = self.services.clipboard_get_image.as_mut() else { return Ok(false) };
         // A read failure says nothing about the clipboard contents. Keep our editable copy and
         // its signature rather than treating the failure as an empty image.
@@ -129,6 +211,13 @@ impl PhotocraftApp {
         };
         let image = image.filter(|(w, h, bytes)| *w > 0 && *h > 0 && bytes.len() == *w as usize * *h as usize * 4);
         let Some((w, h, bytes)) = image else {
+            // Our copy is still converting, but the image the OS clipboard held when it started
+            // is gone: text or a file was copied since. That is newer, as if our copy had reached
+            // the OS clipboard first; the conversion must not overwrite it.
+            if self.os_clip_export.is_some() && self.os_clip_sig.is_some() {
+                self.drop_os_clipboard_export();
+                self.clip_unmirrored = false;
+            }
             if self.clip_unmirrored && !self.clip_external && self.session.clipboard.is_some() {
                 self.os_clip_sig = None;
                 // Keep remembering an SVG only while it is still there (an SVG-only clipboard),
@@ -142,7 +231,7 @@ impl PhotocraftApp {
             }
             self.os_clip_svg = None;
             if (self.os_clip_sig.take().is_some() || self.clip_external) && !self.clip_unmirrored {
-                self.session.clipboard = None;
+                *self.session.clipboard = None;
                 self.clip_external = false;
                 self.clip_unmirrored = true;
             }
@@ -155,7 +244,7 @@ impl PhotocraftApp {
         let r = photocraft_geom::Rect::new(0, 0, w as i32, h as i32);
         let mut surface = photocraft_raster::Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, r, &bytes);
         surface.prune();
-        self.session.clipboard = Some(photocraft_engine::edit_cmds::Clip {
+        *self.session.clipboard = Some(photocraft_engine::edit_cmds::Clip {
             components: None,
             surface,
             bounds: r,
@@ -171,6 +260,7 @@ impl PhotocraftApp {
         self.os_clip_sig = Some(sig);
         self.clip_external = true;
         self.clip_unmirrored = false;
+        self.drop_os_clipboard_export();
         Ok(true)
     }
 }

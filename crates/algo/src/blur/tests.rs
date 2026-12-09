@@ -111,8 +111,8 @@ fn radial_blur_samples_large_arcs_beyond_64_intervals() {
         }
     };
     let actual = radial(&img, out, &ctx, 100.0, RadialMethod::Spin, RadialQuality::Good, (0.5, 0.5))[0];
-    let expected = average_samples(&img, out, &ctx, |x, y, pts| sample_path(x, y, pts, 8192))[0];
-    let coarse = average_samples(&img, out, &ctx, |x, y, pts| sample_path(x, y, pts, 64))[0];
+    let expected = average_samples(&img, out, &ctx, (Edge::Repeat, ctx.bounds), |x, y, pts| sample_path(x, y, pts, 8192))[0];
+    let coarse = average_samples(&img, out, &ctx, (Edge::Repeat, ctx.bounds), |x, y, pts| sample_path(x, y, pts, 64))[0];
 
     assert!(actual > 0.001, "dense radial samples should resolve the bright patch, got {actual}");
     assert!((actual - expected).abs() < 0.0015, "radial result {actual} differs from dense reference {expected}");
@@ -241,8 +241,9 @@ fn layer_box_blurs_match_direct_convolution_at_any_radius() {
     ];
     let params = [
         FilterParams::GaussianBlur { radius: 4.5 },
+        // 9.3 already reaches past the layer's height with three boxes (edges repeated); a larger radius takes the same
+        // running sums and only made the direct-convolution oracle slow (#15652).
         FilterParams::GaussianBlur { radius: 9.3 },
-        FilterParams::GaussianBlur { radius: 40.0 },
         FilterParams::BoxBlur { radius: 5.0 },
         FilterParams::BoxBlur { radius: 70.0 },
     ];
@@ -254,7 +255,11 @@ fn layer_box_blurs_match_direct_convolution_at_any_radius() {
             SampleType::U16 => 1.0 / 65535.0,
             _ => 0.0,
         } + 2e-5;
-        for p in &params {
+        // Each format sees both blur modes; each radius is covered across formats.
+        for (pi, p) in params.iter().enumerate() {
+            if pi % 2 != i % 2 {
+                continue;
+            }
             let boxes = box_widths(p).expect("a box-pass blur");
             let reach: i32 = boxes.iter().map(|w| (w / 2) as i32).sum();
             let area = crate::output_area(p, s.content_bounds(), canvas, None);
@@ -351,7 +356,7 @@ fn motion_kernel_matches_the_per_pixel_samples() {
         for (angle, distance) in [(0.0, 1.0), (0.0, 9.0), (30.0, 7.0), (90.0, 12.0), (-45.0, 20.0), (137.0, 33.5), (200.0, 40.0)] {
             let fast = motion(&img, out, &ctx, angle, distance);
             let offs = motion_offsets(angle, distance);
-            let slow = average_samples(&img, out, &ctx, |x, y, pts| pts.extend(offs.iter().map(|&(dx, dy)| (x + dx, y + dy))));
+            let slow = average_samples(&img, out, &ctx, (Edge::Transparent, img.rect), |x, y, pts| pts.extend(offs.iter().map(|&(dx, dy)| (x + dx, y + dy))));
             let err = slow.iter().zip(&fast).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
             assert!(err < 1e-5, "alpha {alpha} angle {angle} distance {distance}: max error {err}");
         }

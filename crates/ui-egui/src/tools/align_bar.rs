@@ -7,7 +7,7 @@
 use craft::behavior::IconId;
 use craft::ui::bars::{AlignAction, AlignBar};
 use craft::ui::buttons::IconButton;
-use craft::ui::contract::{Entry, Props as _, Show as _, Trigger};
+use craft::ui::contract::{Entry, MemoProps, MemoView, Props as _, Show as _, Trigger};
 use craft::ui::menu::Menu;
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
@@ -47,6 +47,11 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
     all().map(|action| (CommandRef::new(action.id()), CommandState::new().enabled(command_id(action).is_some_and(|id| app.session.is_enabled(id))))).collect()
 }
 
+/// [`command_states`], derived from what the rules read.
+pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
+    crate::app::framework::derived_states(app, name, &crate::menus::facts::RuleFacts::of(app), || command_states(app))
+}
+
 /// Runs a fired `AlignAction`. False when `command` is not one of them. The context is the
 /// command-source shape's; these commands need none.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
@@ -60,8 +65,28 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
 
 /// The bar, then the gear.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    AlignBar::new().show(ui);
+    bar(app, ui);
     gear(app, ui);
+}
+
+/// The align bar's props: the enabled state of each of its actions, the language and the settings revision, which
+/// are all it shows (an open More menu is an overlay, and input on the bar runs it).
+#[derive(MemoProps)]
+struct BarKey {
+    enabled: Vec<bool>,
+    language: &'static str,
+    settings: u64,
+}
+
+/// The framework's align bar, as a memoized view keyed by what it shows ([`BarKey`]): a command that changes none of
+/// its actions' states (a layer's opacity) replays it while the options bar or the Properties panel around it runs.
+pub(crate) fn bar(app: &PhotocraftApp, ui: &mut egui::Ui) {
+    let enabled = source_states(app, "align").iter().map(|(_, state)| state.is_enabled()).collect();
+    let key = BarKey { enabled, language: crate::i18n::current().code(), settings: app.session.prefs.settings_rev() };
+    let _ = MemoView::new("photocraft.alignBar", key, |_: &mut BarKey, ui: &mut egui::Ui| {
+        AlignBar::new().show(ui);
+    })
+    .show(ui);
 }
 
 /// A row of the gear menu.

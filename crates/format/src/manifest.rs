@@ -54,12 +54,19 @@ pub struct DocM {
     /// Quick Mask was entered with no selection.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quick_mask_unselected: bool,
+    /// Layer Mask Display Options the document holds (absent in older files and in documents that
+    /// leave them to the session).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_overlay: Option<photocraft_doc::MaskOverlay>,
     /// Patterns stored with the document.
     #[serde(default)]
     pub patterns: Vec<PatternM>,
     /// Indexed Color palette.
     #[serde(default)]
     pub color_table: Option<photocraft_doc::ColorTable>,
+    /// Indexed Color pixel indices, where known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_indices: Option<ColorIndicesM>,
     /// Duotone inks.
     #[serde(default)]
     pub duotone: Option<photocraft_doc::Duotone>,
@@ -132,6 +139,14 @@ pub struct PatternM {
     pub name: String,
     pub width: u32,
     pub height: u32,
+    /// The colour mode Edit › Define Pattern took this pattern from
+    /// (`photocraft_doc::Pattern::source_mode`); absent in older files, which recorded no source.
+    #[serde(default)]
+    pub source_mode: Option<ColorMode>,
+    /// The colour table of the Indexed document it was defined from
+    /// (`photocraft_doc::Pattern::source_table`); absent for other sources and in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_table: Option<photocraft_doc::ColorTable>,
     pub surface: SurfaceM,
 }
 
@@ -141,6 +156,17 @@ pub struct NamedPathM {
     pub path: Path,
     #[serde(default)]
     pub psd_raw: Option<Hash>,
+    /// A painting symmetry path's type and whether it is the active symmetry; absent for a plain path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symmetry: Option<photocraft_doc::PathSymmetry>,
+}
+
+/// [`photocraft_doc::ColorIndices`]: the layer (by id) and its pixels' indices. Saved only while
+/// they hold for the layer as saved, so the layer's own pixels are the recorded ones on open.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColorIndicesM {
+    pub layer: u64,
+    pub indices: SurfaceM,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -282,6 +308,10 @@ pub enum ContentM {
         path: Path,
         #[serde(default)]
         stroke: Option<ShapeStroke>,
+        /// Align Edges. Absent in files from before it existed, which keep rendering as they did
+        /// (off); written only when on, so files without it stay readable by older versions.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        use_aligned_rendering: bool,
         #[serde(default)]
         live: Option<LiveShape>,
         /// Arrow parameters stored separately for backward compatibility.
@@ -358,6 +388,10 @@ pub struct ChannelM {
     pub opacity: f32,
     #[serde(default)]
     pub indicates: photocraft_doc::ColorIndicates,
+    /// The plane stores the gray the channel shows (#17641). Files without it stored selection
+    /// strength (white = selected) under Selected Areas too; loading inverts those planes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shown_gray: bool,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
