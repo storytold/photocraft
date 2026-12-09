@@ -81,7 +81,9 @@ fn open(h: &mut H, path: &std::path::Path) -> DialogId {
     let want = reply["dialog"].as_str().unwrap().to_owned();
     let dialog = h.state().framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|d| d.value().to_string() == want).unwrap();
     h.run_steps(4);
-    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "path", json!(path.to_string_lossy())).unwrap();
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "dir", json!(dir.to_string_lossy())).unwrap();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "prefix", json!(path.file_stem().unwrap().to_string_lossy())).unwrap();
     h.run_steps(2);
     dialog
 }
@@ -176,7 +178,7 @@ fn without_an_active_artboard_the_checkbox_is_greyed_and_every_board_is_exported
     // A layer inside a board active, alone and with Blue Board also selected, and no layer at all.
     for active in [vec![b.red_layer], vec![b.blue, b.red_layer], vec![]] {
         if active.is_empty() {
-            h.state_mut().session.active_mut().unwrap().active_layer = None;
+            h.state_mut().session.active_mut().unwrap().set_active_layer(None);
             h.state_mut().sync_views();
         } else {
             select(&mut h, &active);
@@ -214,14 +216,14 @@ fn the_checkbox_follows_the_selection_at_every_open() {
 }
 
 #[test]
-fn the_checkbox_sits_between_the_path_and_the_quality() {
+fn the_checkbox_sits_between_the_prefix_and_the_quality() {
     let (mut h, b) = harness();
     select(&mut h, &[b.red]);
     let dialog = open(&mut h, std::path::Path::new("out.pdf"));
     let top = |h: &H, label: &str| h.query_all_by_label(label).next().unwrap_or_else(|| panic!("{label} is shown")).rect();
-    let file = top(&h, "File");
+    let prefix = top(&h, "File Name Prefix");
     let check = h.get_by_role_and_label(Role::CheckBox, CHECKBOX).rect();
     let quality = top(&h, "Quality");
-    assert!(file.bottom() <= check.top() && check.bottom() <= quality.top(), "File {file:?}, the checkbox {check:?}, Quality {quality:?}");
+    assert!(prefix.bottom() <= check.top() && check.bottom() <= quality.top(), "Prefix {prefix:?}, the checkbox {check:?}, Quality {quality:?}");
     crate::dialogs::testing::cancel(h.state_mut(), dialog).unwrap();
 }

@@ -19,7 +19,8 @@ use craft::imaging::ui::scopes::ScopePanelState;
 use craft::layers::ui::filter::LayerFilter;
 use craft::layers::ui::options::LayersSettings;
 use craft::ui::canvas::{SplitAt, ViewCommands, ViewRequest};
-use craft::ui::patterns::presets::{PresetState, PresetView};
+use craft::ui::contract::Tracked;
+use craft::ui::patterns::presets::{DefaultOpen, PresetRow, PresetState, PresetView};
 use photocraft_doc::DocId;
 
 use crate::panels::brush_panel::brushes::BrushKey;
@@ -28,9 +29,12 @@ pub use color_panel::ColorPanelState;
 pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
 pub use text_edit::{TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
-pub use tool_options::{SampleAllLayers, ToolOptions};
+pub use tool_options::{
+    GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, RemoveGenerative, SampleAllLayers, SelectionOverlayColor,
+    ToolOptions,
+};
 use tool_options::{default_brush_tool, yes};
-pub use transform::{CamTransform, ContentAwareOptions, Extras, FreeTransform, MadeLayer, SessionWarp};
+pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Panels {
@@ -50,6 +54,55 @@ pub struct Panels {
 }
 
 pub use craft::ui::canvas_controls::TaskBarPlace;
+
+/// What the contextual task bar was last shown for (#16758). A bar shown for another context puts an unpinned
+/// place back to automatic placement; a pinned one keeps it. Not saved: it lives for the session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TaskBarContext {
+    /// No bar shown yet.
+    #[default]
+    None,
+    /// Free Transform's bar for one transform session.
+    Transform { doc: u64, session: u64 },
+    /// The Crop tool's bar for one crop frame: `frame` counts the frames applied or discarded so far.
+    Crop { doc: u64, frame: u64 },
+    /// The Frame tool's bar for one frame layer.
+    Frame { doc: u64, layer: u64 },
+    /// A shape layer's bar for that layer.
+    Shape { doc: u64, layer: u64 },
+    /// The Type tool's bar for one text layer being edited.
+    Text { doc: u64, layer: u64 },
+    /// The image layer Quick Actions bar for one pixel layer or smart object.
+    Image { doc: u64, layer: u64 },
+    /// The Adjustment Brush's bar for one document (#17621).
+    AdjustmentBrush { doc: u64 },
+}
+
+/// The contextual task bar's context bookkeeping (#16758), kept out of saved state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TaskBarTrack {
+    /// The context the bar was last shown for.
+    pub context: TaskBarContext,
+    /// The crop frames applied or discarded so far: the next frame is a new context.
+    pub crop_frame: u64,
+    /// A crop was pending when the crop bar last showed.
+    pub crop_pending: bool,
+}
+
+impl UiState {
+    /// The contextual task bar is about to show for `context` (#16758): on a context change an unpinned bar goes back
+    /// to automatic placement (its dragged offset and place are cleared); a pinned bar keeps its place.
+    pub fn enter_task_bar_context(&mut self, context: TaskBarContext) {
+        if self.task_bar_track.context == context {
+            return;
+        }
+        self.task_bar_track.context = context;
+        if !self.panels.task_bar.pinned {
+            self.panels.task_bar.at = None;
+            self.panels.task_bar.offset = None;
+        }
+    }
+}
 
 impl Default for Panels {
     fn default() -> Self {
@@ -89,9 +142,9 @@ pub struct View {
 }
 
 impl View {
-    /// A new view's queue: its first pass places it fitted.
+    /// A new view's queue: its first pass opens it on the greatest zoom stop not above its fit, at most 100 %.
     fn first_fit() -> Vec<ViewRequest> {
-        vec![ViewRequest::Place(ViewCommands::FitOnScreen)]
+        vec![ViewRequest::Open]
     }
 
     /// Asks this view's canvas to run `command`, a command the user gave, on its next pass, after the commands already
@@ -159,9 +212,28 @@ pub struct DocWindow {
     pub position: Option<[f32; 2]>,
 }
 
+/// The Snap master is shared by every window of an open document. The last
+/// actual toggle supplies the initial value when no document is active.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DocumentSnap {
+    pub(crate) active: Option<DocId>,
+    pub(crate) generation: u64,
+    pub(crate) values: HashMap<DocId, bool>,
+    pub(crate) last_toggle: bool,
+}
+
+impl Default for DocumentSnap {
+    fn default() -> Self {
+        Self { active: None, generation: 0, values: HashMap::new(), last_toggle: Extras::default().snap }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiState {
     pub tool: Tool,
+    /// Session-only Import Data Set settings and the current opening.
+    #[serde(skip)]
+    pub import_data_set_dialog: crate::import_data_set_dialog::State,
     /// The tools used so far, most recent first and each one once. The first tool of a shortcut
     /// group (the tools sharing a key, [`Tool::key`]) is the one its key brings back, and the first
     /// tool of a toolbar slot is the one the slot shows, as in Photoshop (#2608, #3569). One list
@@ -175,7 +247,7 @@ pub struct UiState {
     pub spring: Option<crate::spring_tools::Spring>,
     /// Recently opened file paths, most-recent first (File › Open Recent). Capped; de-duplicated.
     #[serde(default)]
-    pub recent_files: Vec<String>,
+    pub recent_files: craft::ui::contract::Tracked<Vec<String>>,
     /// Recently picked type families, most-recent first (the font menu's Recent group). Capped by
     /// Preferences ▸ Type ▸ Recent Fonts; de-duplicated.
     #[serde(default)]
@@ -188,6 +260,14 @@ pub struct UiState {
     /// Read by automation while a session edits that box; never written to settings.
     #[serde(skip)]
     pub type_box_overflow: bool,
+    /// Enter with the Selection Brush and no stroke (#20341): the options bar's Opacity field takes
+    /// the keyboard, its value selected, the next time the bar shows. Never saved.
+    #[serde(skip)]
+    pub focus_selection_brush_opacity: bool,
+    /// Enter with the Brush and no stroke (#17611): the options bar's Opacity field takes the
+    /// keyboard, its value selected, the next time the bar shows. Never saved.
+    #[serde(skip)]
+    pub focus_brush_opacity: bool,
     /// Font for subsequent typing at this caret, separate from existing character runs.
     #[serde(default)]
     pub type_insertion_style: Option<TypeInsertionStyle>,
@@ -200,6 +280,11 @@ pub struct UiState {
     /// Reference point for the current type editing session (document coordinates).
     #[serde(skip)]
     pub type_transform_pivot: Option<[f64; 2]>,
+    /// The coalesce key of the last typed Layers panel Opacity/Fill commit and the document
+    /// revision right after it: the next commit joins that History state only while the revision
+    /// is unchanged (#19891).
+    #[serde(skip)]
+    pub layer_field_commit: Option<(String, u64)>,
     /// Content-Aware Move's Transform On Drop box, waiting for ↩ / Esc.
     #[serde(default, skip_deserializing)]
     pub cam_transform: Option<CamTransform>,
@@ -210,6 +295,9 @@ pub struct UiState {
     /// Temporary symmetry-axis editing, exposed to automation but never restored from settings.
     #[serde(default, skip_deserializing)]
     pub symmetry_transform: Option<crate::symmetry_ui::Transform>,
+    /// The symmetry alert of a tool that paints without it showed this session (#17385); never saved.
+    #[serde(skip)]
+    pub symmetry_unsupported_warned: bool,
     /// The Properties panel's armed Levels/Curves eyedropper on an adjustment layer (`layer_picker`),
     /// exposed to automation but never restored from settings.
     #[serde(default, skip_deserializing)]
@@ -219,6 +307,10 @@ pub struct UiState {
     pub clone_source: Option<[f64; 2]>,
     #[serde(default)]
     pub clone_offset: Option<[f64; 2]>,
+    /// The desktop took an ⌥-click since the last one that reached the canvas (`alt_grab`): the
+    /// Clone Stamp's no-source alert then says how to get ⌥-click back.
+    #[serde(skip)]
+    pub alt_click_grabbed: bool,
     /// Pattern Stamp aligned origin in document pixels, kept across strokes.
     #[serde(default)]
     pub pattern_stamp_phase: Option<[f32; 2]>,
@@ -245,7 +337,10 @@ pub struct UiState {
     pub brush_picker: Option<[f32; 2]>,
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
     #[serde(skip)]
-    pub(crate) brush_picker_state: BrushPickerState<BrushKey>,
+    pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
+    /// The tool preset picker under the options bar's tool icon is open (#16796). Never restored into another session.
+    #[serde(skip)]
+    pub tool_preset_picker: bool,
     /// Photoshop's HUD Color Picker (#6098), open while Shift+Alt+right-click is held on the
     /// canvas with a painting tool (`crate::color_hud`).
     #[serde(default)]
@@ -314,12 +409,17 @@ pub struct UiState {
     /// Layer Comps panel: the selected comp (by comp id).
     #[serde(default)]
     pub layer_comp_selected: Option<u32>,
+    /// The document `layer_comp_selected` was made on: comp ids are numbered per document, so the selection means nothing on another one.
+    #[serde(skip)]
+    pub layer_comp_selected_doc: Option<photocraft_doc::DocId>,
     /// Preset panels (Gradients, Patterns, Styles, Shapes, Tool Presets, Clone Source).
     #[serde(default)]
     pub presets_ui: crate::preset_panels::PresetUi,
     /// Character/Paragraph Styles, Glyphs and Check Spelling (see `type_panels_ui`).
     #[serde(default)]
     pub type_panels: crate::type_panels_ui::TypePanelsUi,
+    #[serde(skip)]
+    pub(crate) find_replace: crate::dialogs::find_replace_ui::FindReplaceUi,
     /// The font menus' filter bar (classes, favourites, variable, similar); kept for the session.
     #[serde(skip)]
     pub(crate) font_filters: craft::font_manager::picker::FontFilters,
@@ -330,13 +430,19 @@ pub struct UiState {
     /// Slice and Slice Select tools (see `slice_ui`).
     #[serde(default)]
     pub slices: crate::slice_ui::SliceUi,
+    /// The open Save for Web dialog's colour table shifts (see `file_ui::web`).
+    #[serde(skip)]
+    pub web_table: crate::dialogs::file_ui::WebTable,
     /// Frame tool (see `frame_tool`).
     #[serde(default)]
     pub frame_tool: crate::frame_tool::FrameToolUi,
-    /// The contextual task bar as drawn in the last frame: its screen rect `[x0, y0, x1, y1]` in
-    /// points, `None` while no bar shows (`ui.inspect` › `taskBar`).
+    /// The contextual crop task bar as the last canvas run drew it: its screen rect `[x0, y0, x1, y1]`
+    /// in points, `None` while no bar shows (`ui.inspect` › `taskBar`).
     #[serde(skip)]
     pub task_bar_shown: Option<[f32; 4]>,
+    /// What the contextual task bar was last shown for (#16758).
+    #[serde(skip)]
+    pub task_bar_track: TaskBarTrack,
     /// Artboard tool (see `artboard_tool`).
     pub artboard_tool: crate::artboard_tool::ArtboardToolUi,
     /// Modifier Keys panel, custom pixel aspect ratios, workspace dialogs (see `workspace_ui`).
@@ -345,6 +451,8 @@ pub struct UiState {
     /// View extras: rulers (⌘R), grid (⌘'), guides (⌘;), snapping (⇧⌘;), locked guides (⌥⌘;).
     #[serde(default)]
     pub extras: Extras,
+    #[serde(skip)]
+    pub(crate) document_snap: DocumentSnap,
     /// View / Window / Type preferences: screen mode, Extras, Show and Snap To, flip, arrangement.
     #[serde(default)]
     pub view: crate::view_cmds::ViewOptions,
@@ -370,8 +478,9 @@ pub struct UiState {
     pub palette: crate::palette::PaletteState,
     /// The panel layout: every panel's place, the docks, the floating panels and where each one
     /// docks back to.
-    #[serde(default = "crate::panels::registry::default_workspace")]
-    pub docking: craft::behavior::dock::Workspace<String>,
+    /// One `Arc` across frames: the dock keys what it derives on the workspace's revision.
+    #[serde(default = "default_docking")]
+    pub docking: std::sync::Arc<craft::behavior::dock::Workspace<String>>,
     /// The panel open in the flyout of a column collapsed to icons (`Layout::opens_in_flyout`); the dock area shows it.
     /// Not saved: a flyout is closed at launch.
     #[serde(skip)]
@@ -398,9 +507,6 @@ pub struct UiState {
     /// The History row to scroll into view on the next pass (`history::reveal`).
     #[serde(skip)]
     pub history_reveal: Option<craft::ui::patterns::panels::HistoryKey>,
-    /// The toolbar's Edit Toolbar drawer is open.
-    #[serde(skip)]
-    pub toolbar_drawer: bool,
     /// The Properties panel's Transform link: W and H change together. On at start; not saved.
     #[serde(skip, default = "yes")]
     pub properties_linked: bool,
@@ -411,13 +517,10 @@ pub struct UiState {
     #[serde(skip)]
     pub brush_curves_open: BTreeSet<&'static str>,
     /// Brushes panel: list or grid, zoom, collapsed groups and the search filter. Starts as a list.
-    #[serde(default = "brushes_list")]
-    pub(crate) brushes_panel: PresetState<BrushKey>,
-    /// Marquee options-bar mode: 0 new, 1 add, 2 subtract, 3 intersect (modifier keys override).
+    #[serde(default = "brushes_list", deserialize_with = "brushes_saved")]
+    pub(crate) brushes_panel: Tracked<PresetState<BrushKey>>,
     #[serde(default)]
-    pub selection_mode: u8,
-    #[serde(default)]
-    pub tool_options: ToolOptions,
+    pub tool_options: Tracked<ToolOptions>,
     /// The shape Fill / Stroke swatches' recently used gradients, newest first (the Gradient
     /// tab's Recent row).
     #[serde(default)]
@@ -446,11 +549,42 @@ pub struct UiState {
     pub chrome: crate::chrome_ui::ChromeState,
 }
 
-/// The Brushes panel's state at start and for a saved state without one: the list view.
-fn brushes_list() -> PresetState<BrushKey> {
+/// The panel layout at start and for a saved state without one.
+fn default_docking() -> std::sync::Arc<craft::behavior::dock::Workspace<String>> {
+    std::sync::Arc::new(crate::panels::registry::default_workspace())
+}
+
+/// The groups the Brushes panel opens when its state names none: the framework's `BrushesPanel` keeps
+/// the browser's default, every group (and the panel's reorder reads `toggled` as the closed groups).
+const BRUSHES_DEFAULT_OPEN: DefaultOpen = DefaultOpen::All;
+
+/// The Brushes panel's state at start and for a saved state without one: the list view, with the
+/// four built-in groups collapsed (#17654). Existing saved settings keep their own toggled set.
+fn brushes_list() -> Tracked<PresetState<BrushKey>> {
     let mut state = PresetState::new();
     state.view = PresetView::List;
-    state
+    // `toggled` holds the groups whose state differs from the panel's default, so close each group
+    // through the library rather than by inserting keys.
+    let rows: Vec<PresetRow<BrushKey>> =
+        photocraft_paint::presets::GROUPS.iter().map(|g| PresetRow::group(BrushKey::Folder { group: (*g).to_string(), folder: Vec::new() }, *g, 0)).collect();
+    for at in 0..rows.len() {
+        state.set_open(&rows, at, BRUSHES_DEFAULT_OPEN, false);
+    }
+    Tracked::new(state)
+}
+
+/// A saved Brushes panel state: groups opened or closed under a built-in group's old name keep
+/// that state under its new name (#17654).
+fn brushes_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tracked<PresetState<BrushKey>>, D::Error> {
+    let mut state = <PresetState<BrushKey> as serde::Deserialize>::deserialize(d)?;
+    state.toggled = std::mem::take(&mut state.toggled)
+        .into_iter()
+        .map(|key| match key {
+            BrushKey::Folder { group, folder } => BrushKey::Folder { group: photocraft_paint::presets::current_group(&group).to_string(), folder },
+            key => key,
+        })
+        .collect();
+    Ok(Tracked::new(state))
 }
 
 impl Default for UiState {
@@ -458,26 +592,32 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             tool: Tool::Move,
+            import_data_set_dialog: Default::default(),
             group_tools: Vec::new(),
             spring: None,
-            recent_files: Vec::new(),
+            recent_files: Default::default(),
             recent_fonts: Vec::new(),
             text_edit: None,
             type_box_overflow: false,
+            focus_selection_brush_opacity: false,
+            focus_brush_opacity: false,
             type_insertion_style: None,
             text_edit_return_tool: None,
             type_transform: None,
             type_transform_pivot: None,
+            layer_field_commit: None,
             cam_transform: None,
             transform: None,
             symmetry_transform: None,
+            symmetry_unsupported_warned: false,
             layer_picker: None,
             mask_target: false,
             vector_mask_target: false,
             filter_mask_target: None,
             properties_layer: None,
             brush_picker: None,
-            brush_picker_state: BrushPickerState::default(),
+            brush_picker_state: Tracked::default(),
+            tool_preset_picker: false,
             color_hud: None,
             canvas_tool_menu: None,
             selected_guide: None,
@@ -485,19 +625,25 @@ impl Default for UiState {
             tool_brushes: Vec::new(),
             clone_source: None,
             clone_offset: None,
+            alt_click_grabbed: false,
             pattern_stamp_phase: None,
             extras: Extras::default(),
+            document_snap: Default::default(),
             view: Default::default(),
             actions: Default::default(),
             layer_comp_selected: None,
+            layer_comp_selected_doc: None,
             presets_ui: Default::default(),
             type_panels: Default::default(),
+            find_replace: Default::default(),
             font_filters: Default::default(),
             analysis: Default::default(),
             timeline: Default::default(),
             slices: Default::default(),
+            web_table: Default::default(),
             frame_tool: Default::default(),
             task_bar_shown: None,
+            task_bar_track: TaskBarTrack::default(),
             artboard_tool: Default::default(),
             shell: Default::default(),
             layer_filter: LayerFilter::default(),
@@ -521,7 +667,7 @@ impl Default for UiState {
             window_views: HashMap::new(),
             theme: crate::theme::AppTheme::default(),
             palette: Default::default(),
-            docking: crate::panels::registry::default_workspace(),
+            docking: default_docking(),
             flyout: None,
             color_panel: Default::default(),
             color_panel_synced: None,
@@ -529,13 +675,11 @@ impl Default for UiState {
             histogram: ScopePanelState::default(),
             history_snapshot: None,
             history_reveal: None,
-            toolbar_drawer: false,
             properties_linked: true,
             brush_section: 0,
             brush_curves_open: BTreeSet::new(),
             brushes_panel: brushes_list(),
-            selection_mode: 0,
-            tool_options: ToolOptions::default(),
+            tool_options: Tracked::new(ToolOptions::default()),
             recent_gradients: Vec::new(),
             next_id: 1,
             status: String::new(),
@@ -550,6 +694,15 @@ impl Default for UiState {
 }
 
 impl UiState {
+    /// The current tool's remembered options-bar operation. Modifier keys override this for a gesture.
+    pub(crate) fn selection_mode(&self) -> u8 {
+        self.tool_options.selection_mode(self.tool)
+    }
+
+    pub(crate) fn set_selection_mode(&mut self, mode: u8) {
+        self.tool_options.set_selection_mode(self.tool, mode);
+    }
+
     /// Records `tool` as the last one used in its shortcut group and toolbar slot.
     pub fn remember_group_tool(&mut self, tool: Tool) {
         if self.group_tools.first() != Some(&tool) {
@@ -575,6 +728,45 @@ impl UiState {
 mod tests {
     use super::*;
 
+    fn default_group_rows() -> Vec<PresetRow<BrushKey>> {
+        photocraft_paint::presets::GROUPS.iter().map(|g| PresetRow::group(BrushKey::Folder { group: (*g).to_string(), folder: Vec::new() }, *g, 0)).collect()
+    }
+
+    #[test]
+    fn fresh_brushes_panel_starts_with_every_default_group_collapsed() {
+        // #17654: the panel opens every group a state does not name; none may start open.
+        let rows = default_group_rows();
+        let state = brushes_list();
+        for (at, row) in rows.iter().enumerate() {
+            assert!(!state.is_open(&rows, at, BRUSHES_DEFAULT_OPEN), "{} starts collapsed", row.label);
+        }
+    }
+
+    #[test]
+    fn saved_brushes_panel_state_keeps_its_own_toggled_groups() {
+        // A saved state round-trips with the group the user closed still closed.
+        let rows = default_group_rows();
+        let mut saved = PresetState::<BrushKey>::new();
+        saved.view = PresetView::List;
+        saved.set_open(&rows, 1, BRUSHES_DEFAULT_OPEN, false);
+        let json = serde_json::json!({ "brushes_panel": serde_json::to_value(&saved).unwrap() });
+        let back: PresetState<BrushKey> = serde_json::from_value(json["brushes_panel"].clone()).unwrap();
+        assert!(!back.is_open(&rows, 1, BRUSHES_DEFAULT_OPEN), "the user's closed group stays closed");
+        assert!(back.is_open(&rows, 0, BRUSHES_DEFAULT_OPEN), "an untouched group keeps the panel's own default");
+    }
+
+    #[test]
+    fn saved_brushes_panel_state_keeps_groups_toggled_under_an_old_name() {
+        // #17654: a group the user closed as "Dry Media" stays closed as "Dry Media Brushes".
+        let rows = default_group_rows();
+        let mut saved = PresetState::<BrushKey>::new();
+        saved.toggled.insert(BrushKey::Folder { group: "Dry Media".into(), folder: Vec::new() });
+        saved.toggled.insert(BrushKey::Folder { group: "Inks".into(), folder: vec!["Wet".into()] });
+        let back = brushes_saved(serde_json::to_value(&saved).unwrap()).unwrap();
+        assert!(!back.is_open(&rows, 1, BRUSHES_DEFAULT_OPEN), "the renamed group keeps the user's closed state");
+        assert!(back.toggled.contains(&BrushKey::Folder { group: "Inks".into(), folder: vec!["Wet".into()] }), "the user's own groups keep theirs");
+    }
+
     #[test]
     fn sample_all_layers_is_per_tool_and_old_prefs_load() {
         // The single shared flag of older preferences is dropped: every tool starts off (#5524).
@@ -588,7 +780,7 @@ mod tests {
         let mut s = SampleAllLayers::default();
         assert!(s.slot(Tool::Brush).is_none());
         for t in [Tool::MagicWand, Tool::PaintBucket, Tool::Blur, Tool::Sharpen, Tool::Smudge, Tool::Remove] {
-            *s.slot(t).unwrap() = true;
+            *s.slot_mut(t).unwrap() = true;
             assert!(s.get(t), "{t:?}");
         }
         assert!(!s.get(Tool::QuickSelection));
@@ -618,7 +810,7 @@ mod tests {
         assert!(!Tool::RedEye.is_brushlike());
         assert_eq!(Tool::from_name("patternStamp"), Some(Tool::PatternStamp));
         assert_eq!(Tool::from_name("Pattern Stamp Tool"), Some(Tool::PatternStamp));
-        assert_eq!(Tool::ALL.len(), 69);
+        assert_eq!(Tool::ALL.len(), 71);
     }
 
     fn vector_tool_names_parse() {
