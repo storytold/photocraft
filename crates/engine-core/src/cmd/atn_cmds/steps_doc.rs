@@ -29,9 +29,10 @@ pub(super) fn place_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(d.with("Lnkd", D::Boolean(id == "file.placeLinked")).with("Antl", D::Boolean(true)))
 }
 
-/// `open`: File › Open of a recorded path.
+/// `open`: File › Open of a recorded path. Photoshop CS6 gives the descriptor the event's class
+/// (`Opn `) and a localised name (#17196); neither carries a setting.
 pub(super) fn open_from(d: &Descriptor) -> Mapped {
-    if d.items.len() != 1 || !d.class_id.is("null") || !d.name.to_string_lossy().is_empty() {
+    if d.items.len() != 1 || !(d.class_id.is("null") || d.class_id.is("Opn ")) {
         return Mapped::Unsupported { harmless: false };
     }
     match d.get("null").and_then(path_text) {

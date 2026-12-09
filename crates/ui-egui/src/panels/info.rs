@@ -338,10 +338,13 @@ pub(crate) fn sampler_rows(app: &mut PhotocraftApp) -> Vec<(SamplerReadout, [Lab
         .collect()
 }
 
-/// Whether the foreground or background Color Picker is open (#19717).
+/// Whether the foreground or background Color Picker is open and samples the image (#19717). The system colour dialog
+/// that stands in for it (an external picker, #19868) never samples, so it does not count; the app's own picker shown
+/// when the system dialog cannot open does.
 pub(crate) fn tool_color_picker_open(app: &PhotocraftApp) -> bool {
     use crate::color_picker_ui::PickTarget;
-    crate::color_picker_ui::find(app, |target| matches!(target, PickTarget::Foreground | PickTarget::Background)).is_some()
+    crate::color_picker_ui::find(app, |target| matches!(target, PickTarget::Foreground | PickTarget::Background))
+        .is_some_and(|(id, _)| app.framework.dialogs.get_by_id::<craft::color_ui::ui::ColorPickerDialog>(id).is_some_and(|picker| !picker.is_external()))
 }
 
 /// The Info panel's hint line: while the foreground or background Color Picker is open, a click on the image picks
@@ -370,6 +373,34 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     tool_hint(app, ui, has_document);
 }
+
+/// The temporary Move tool's hint while Ctrl is held over the Eyedropper (#17729).
+fn temporary_move_hint(mods: craft::keymap::Mods) -> [Option<&'static str>; 2] {
+    let mac = cfg!(target_os = "macos");
+    match (mods.alt, mods.shift) {
+        (true, false) => [Some(tl!("Drag to move the layer or a copy of the selection.")), Some(tl!("Shift constrains it to 45 degree steps."))],
+        (false, true) => [Some(tl!("Drag to move the layer or selection in 45 degree steps.")), None],
+        _ if mac => [Some(tl!("Drag to move the layer or selection.")), Some(tl!("Shift and Option change the move options."))],
+        _ => [Some(tl!("Drag to move the layer or selection.")), Some(tl!("Shift and Alt change the move options."))],
+    }
+}
+
+/// The hint of the Brush tool's Alt eyedropper (#17730): shorter than the Eyedropper's own.
+fn temporary_eyedropper_hint() -> &'static str {
+    tl!("Click to choose a new foreground color")
+}
+
+#[cfg(test)]
+#[path = "../info_eyedropper_tool_hint_tests.rs"]
+mod info_eyedropper_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_temporary_move_hint_tests.rs"]
+mod info_temporary_move_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_temporary_eyedropper_hint_tests.rs"]
+mod info_temporary_eyedropper_hint_tests;
 
 /// A name and its value, or `None` for a dash — same cell shape as craft's Info panel.
 type InfoCell = (Label, Option<Label>);
@@ -537,12 +568,40 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
     hint
 }
 
+/// The Info panel hint for the Type tool (#17908): the spacebar while it is idle, and how an open
+/// text edit ends while a type layer is being edited. The other type tools (vertical, mask) are not
+/// measured and keep today's behaviour of no hint line.
+fn type_hint(app: &PhotocraftApp) -> [Option<&'static str>; 2] {
+    let spacebar = tl!("The spacebar switches to the navigation tools.");
+    if let Some(edit) = app.ui.text_edit.as_ref() {
+        // Escape ends the open edit as a commit only when Preferences > Type > "Use Escape to
+        // Commit" is on (a Type Mask commits on Escape whatever it says, #12070). The editor reads
+        // that preference in type_tool::controls, so the hint promises no more than the editor does.
+        let esc_accepts = edit.mask || app.session.prefs().type_.use_esc_to_commit;
+        let commit = if esc_accepts {
+            if cfg!(target_os = "macos") {
+                tl!("Click outside the text, or press Escape, to accept it; Command and period discard the edit.")
+            } else {
+                tl!("Click outside the text, or press Escape, to accept it; Ctrl and period discard the edit.")
+            }
+        } else if cfg!(target_os = "macos") {
+            tl!("Click outside the text to accept it; Escape, or Command and period, discard the edit.")
+        } else {
+            tl!("Click outside the text to accept it; Escape, or Ctrl and period, discard the edit.")
+        };
+        [Some(commit), Some(spacebar)]
+    } else {
+        [Some(spacebar), None]
+    }
+}
+
 fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     use craft::ui::contract::{Politeness, Show as _, announce};
     use craft::ui::display::{Divider, Text};
     use craft::ui::runtime::pointer;
 
     let zoom_hint_key = ui.scope_id().with("info-zoom-hint");
+    let mods = pointer::mods(ui.ctx());
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
         crate::state::Tool::Brush if pointer::mods(ui.ctx()).is_none() => {
@@ -554,12 +613,29 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             [Some(hint), None]
         }
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
+        crate::state::Tool::Brush if !mods.shift && crate::canvas::cursor_policy::alt_samples(crate::state::Tool::Brush, mods) && !mods.cmd => {
+            [Some(temporary_eyedropper_hint()), None]
+        }
+        crate::state::Tool::Eyedropper => {
+            let on_sampler = app.hover_doc.and_then(|at| crate::analysis::sampler_at(app, at)).is_some();
+            let state = &app.canvas_tools.eyedropper;
+            // A plain Ctrl press on a colour sampler carries it (#11749); any other Ctrl press is the Move stand-in's.
+            let carries = state.carrying_sampler() || (mods == craft::keymap::Mods::CMD && on_sampler);
+            if carries {
+                [Some(crate::eyedropper_ui::sampler_carry_hint()), None]
+            } else if mods.cmd && crate::canvas::tools::takes_command_stand_in(crate::state::Tool::Eyedropper) {
+                temporary_move_hint(mods)
+            } else {
+                [Some(crate::eyedropper_ui::info_hint(mods, on_sampler, state.dragging_sampler())), None]
+            }
+        }
         crate::state::Tool::PolygonLasso => [Some(polygon_lasso_hint()), None],
         crate::state::Tool::MagneticLasso => {
             let outline_open = app.canvas_tools.selection.magnetic.outline().is_some();
             crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx()), outline_open)
         }
         crate::state::Tool::Zoom => [zoom_hint(app, ui, zoom_hint_key), None],
+        crate::state::Tool::Type => type_hint(app),
         _ => [None, None],
     };
 
@@ -624,6 +700,10 @@ mod info_zoom_hint_limits_tests;
 #[cfg(test)]
 #[path = "../info_temporary_hand_hint_tests.rs"]
 mod info_temporary_hand_hint_tests;
+
+#[cfg(test)]
+#[path = "info_type_hint_tests.rs"]
+mod info_type_hint_tests;
 
 /// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK) they were
 /// composited for.

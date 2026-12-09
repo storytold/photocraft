@@ -132,6 +132,12 @@ impl CanvasTool for DialogTool<'_> {
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(start) = self.state.press else { return };
         let at = doc_point(pointer, cx);
+        if self.sample_pasteboard
+            && cx.rect.contains(pointer.pos)
+            && cx.space().is_some_and(|space| self.scope.with_app(|app| canvas_input::pick_pasteboard(app, at, space.pasteboard())))
+        {
+            return;
+        }
         let total = [at[0] - start[0], at[1] - start[1]];
         let (pick, mods) = (self.pick, self.state.mods);
         let state = &mut *self.state;
