@@ -197,6 +197,11 @@ impl HueRange {
     }
 }
 
+/// A Vibrance saved before Use Legacy existed used the older method (#18837).
+fn legacy_vibrance() -> bool {
+    true
+}
+
 fn default_hue_ranges() -> [HueRange; 6] {
     HueRange::defaults()
 }
@@ -266,6 +271,12 @@ pub enum Adjustment {
         /// Color Tint, −100..100 (positive toward magenta) (#18836). Loads as 0 when absent.
         #[serde(default)]
         tint: f32,
+        /// Use Legacy (#18837): Vibrance and Saturation use the older method of the reference
+        /// application (also Image › Adjustments › Vibrance's) instead of its current one. New
+        /// layers start with it off; documents saved before this field load it on, so they keep
+        /// their look.
+        #[serde(default = "legacy_vibrance")]
+        use_legacy: bool,
     },
     /// Master hue / saturation / lightness (or the Colorize colour) plus six hue ranges.
     HueSaturation {

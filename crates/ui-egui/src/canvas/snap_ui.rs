@@ -10,6 +10,7 @@ use std::sync::Arc;
 use craft::behavior::Axis;
 use craft::behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft::behavior::kurbo::{Point, Rect, Vec2};
+use craft::imaging::ui::select::SelectPhase;
 use craft::ui::canvas::Snap;
 use craft::ui::style::DataColor;
 use egui::Color32;
@@ -61,7 +62,8 @@ fn moves_as_move_tool(app: &PhotocraftApp) -> bool {
         let idle = crate::perspective_crop_ui::hands_command_to_move(&app.canvas_tools.perspective);
         return app.canvas_tools.mover.has_active_press() || (idle && mods.cmd && !mods.alt && app.ui.transform.is_none());
     }
-    mods.cmd && crate::canvas::tools::takes_command_stand_in(app.ui.tool)
+    // A stand-in press keeps the drag after Command is let go, so it still decides what the drag moves.
+    (mods.cmd || app.canvas_tools.mover.has_active_press()) && crate::canvas::tools::takes_command_stand_in(app.ui.tool)
 }
 
 fn moving_pixels(app: &PhotocraftApp) -> Option<bool> {
@@ -118,6 +120,18 @@ fn moving_set_for(app: &PhotocraftApp, moving_pixels: Option<bool>) -> Vec<Layer
     set
 }
 
+/// The Single Row and Single Column Marquee select the line under the pointer: the selection's edges are no target,
+/// or a click on the last selected line would land on the line beside it (#18173). Their press inside the selection
+/// and the selection drag already leave the selection out. With Command held the press goes to the Move stand-in,
+/// whose layer move snaps to the selection as the Move tool's does. The press decides for its whole gesture: Command
+/// pressed during a line drag leaves the release with the marquee, so the selection stays out until it ends.
+fn line_marquee(app: &PhotocraftApp) -> bool {
+    if !matches!(app.ui.tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee) || app.canvas_tools.mover.has_active_press() {
+        return false;
+    }
+    app.canvas_tools.selection.marquee.phase() != SelectPhase::Idle || !moves_as_move_tool(app)
+}
+
 /// The box the live Move-tool drag started from, while a whole-layer drag of one single layer runs:
 /// the start position counts as a target like another layer's box (#16855). The gate is one
 /// non-group layer of any content kind, which is what the drag moves; a group, a multi-layer or
@@ -157,7 +171,7 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     o.grid = st.grid && e.grid;
     o.layers = st.layers;
     o.document_bounds = st.document_bounds;
-    o.selection = !selection_moves(app, moving_pixels(app).unwrap_or(false));
+    o.selection = !selection_moves(app, moving_pixels(app).unwrap_or(false)) && !line_marquee(app);
     o.smart_guides = app.ui.view.shows(app.ui.view.show.smart_guides);
     o
 }
@@ -440,3 +454,7 @@ mod tests;
 #[cfg(test)]
 #[path = "snap_type_baseline_tests.rs"]
 mod snap_type_baseline_tests;
+
+#[cfg(test)]
+#[path = "../single_line_marquee_snap_tests.rs"]
+mod single_line_marquee_snap_tests;
