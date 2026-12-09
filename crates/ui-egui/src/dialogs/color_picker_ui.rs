@@ -11,7 +11,7 @@
 use craft::cms::convert::CmykConverter;
 use craft::color_ui::CmykModel;
 use craft::color_ui::ui::{ColorPickerDialog, ColorPickerResult, PickedColor};
-use craft::theme::{ColorModel, ModelValues, Srgba};
+use craft::theme::{ModelValues, Srgba};
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
 use craft::ui::runtime::memory::SaveKey;
@@ -171,6 +171,8 @@ pub(crate) fn same_inks(a: [f32; 4], b: [f32; 4]) -> bool {
 /// Tool colours use the active CMYK document's profile so the picker's fields and the sampled RGB
 /// stand-in describe the same inks. Other targets and modes use the session's working CMYK.
 fn converter(app: &PhotocraftApp, target: &PickTarget) -> CmykConverter {
+    use craft::theme::ColorModel as _;
+
     let working = || CmykConverter::new(app.session.color().working(photocraft_doc::ColorMode::Cmyk)).unwrap_or_else(|_| CmykConverter::coated().clone());
     let (role, [r, g, b, _]) = match target {
         PickTarget::Foreground => (0, app.session.tools.foreground),
