@@ -129,3 +129,25 @@ fn the_form_in_the_background_asks_about_a_missing_image_when_the_job_ends() {
     let (_, step) = app.session.journal.iter().rev().find(|(id, _)| id == EXPORT).expect("the export's step is recorded");
     assert!(step.get("missingImage").is_none() && step.get("start").is_none(), "the question's parameters stay out: {step}");
 }
+
+/// #22217 review: a resumed export in the background removes only its own step. Another export that ended after the
+/// resumed one started journaled its step after the resumed run's mark; that step stays, as does an earlier one's.
+#[test]
+fn a_resumed_export_removes_only_its_own_step() {
+    const EXPORT: &str = "file.export.dataSetsAsFiles";
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.journal.push((EXPORT.into(), json!({"dir": "/before"})));
+    let from = app.session.journal.len();
+    // Another export (the form's run, already cleaned as it ended) and another resumed export still running.
+    app.session.journal.push((EXPORT.into(), json!({"dir": "/other"})));
+    app.session.journal.push((EXPORT.into(), json!({"dir": "/third", "missingImage": "stop", "start": 4})));
+    app.session.journal.push((EXPORT.into(), json!({"dir": "/mine", "missingImage": "stop", "start": 2})));
+    crate::view_cmds::dialogs::keep_prompt_params_out_of_the_journal(&mut app, from, Some(2));
+    let dirs: Vec<&str> = app.session.journal.iter().map(|(_, params)| params["dir"].as_str().unwrap()).collect();
+    assert_eq!(dirs, ["/before", "/other", "/third"], "only the resumed run's own step goes");
+    // The form's run cleans only its own step too: the other resumed export's parameters stay for its own end.
+    app.session.journal.push((EXPORT.into(), json!({"dir": "/form", "missingImage": "stop"})));
+    crate::view_cmds::dialogs::keep_prompt_params_out_of_the_journal(&mut app, from, None);
+    assert_eq!(app.session.journal[2].1["start"], 4, "{:?}", app.session.journal);
+    assert!(app.session.journal[3].1.get("missingImage").is_none(), "{:?}", app.session.journal);
+}
