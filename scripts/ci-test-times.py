@@ -64,6 +64,9 @@ HEADER = """\
 SOURCE = re.compile(r'^# (\S+) rows: run (\d+)$')
 # The single source line of a file written before the rows were kept per runner kind.
 OLD_SOURCE = re.compile(r'^# .*from run (\d+)')
+# xtask's line before the GPU shard's gpu round (`ci tests --shard 1 --gpu`), which a second round
+# for the shard's share of the other tests follows.
+GPU_ROUND = re.compile(r'\bshard \d+: the gpu group of \d+ test binaries')
 
 
 def parse_log(text):
@@ -104,8 +107,10 @@ def complete_timings(text):
     if not profiles:
         raise ValueError('no timed test results')
     # ci-test-shard.sh extracts the archive, then xtask runs test and panic_hunt: once, or on the
-    # Linux GPU shard twice (the gpu group, then the shard's share of the other tests).
-    if profiles not in (['default', 'ci', 'ci'], ['default', 'ci', 'ci', 'ci', 'ci']):
+    # Linux GPU shard twice (the gpu group, then the shard's share of the other tests). A GPU shard
+    # from before the second round names no gpu round and ran once.
+    rounds = 2 if GPU_ROUND.search(clean) else 1
+    if profiles != ['default'] + ['ci', 'ci'] * rounds:
         raise ValueError('missing or unexpected Nextest invocation sequence for the archive shard')
     return times
 

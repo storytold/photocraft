@@ -322,19 +322,19 @@ impl Plan {
 }
 
 /// The binaries a shard's share is too small for, and that share. A split binary's tests are spread
-/// over the shards; every other binary stays whole. `gpu_seconds` (the GPU shard's gpu group) counts
-/// toward the total.
-fn split_binaries(binaries: &[Binary], times: &Times, shards: usize, gpu_seconds: f64) -> (BTreeSet<String>, f64) {
-    let total: f64 = binaries.iter().map(|b| times.binary(&b.id)).sum::<f64>() + gpu_seconds;
+/// over the shards; every other binary stays whole. `weight` is a binary's weight outside the gpu
+/// group, and `gpu_seconds` (the GPU shard's gpu group) counts toward the total once.
+fn split_binaries(binaries: &[Binary], weight: impl Fn(&Binary) -> f64, shards: usize, gpu_seconds: f64) -> (BTreeSet<String>, f64) {
+    let total: f64 = binaries.iter().map(&weight).sum::<f64>() + gpu_seconds;
     let share = total / shards as f64;
-    let split = binaries.iter().filter(|b| times.binary(&b.id) > share / 2.0).map(|b| b.id.clone()).collect();
+    let split = binaries.iter().filter(|b| weight(b) > share / 2.0).map(|b| b.id.clone()).collect();
     (split, share)
 }
 
 /// The binaries nextest has to list for the plan when there is no GPU shard: the split ones.
 pub fn binaries_to_list(ids: &[String], times: &Times, shards: usize) -> BTreeSet<String> {
     let binaries: Vec<Binary> = ids.iter().map(|id| Binary { id: id.clone(), tests: None }).collect();
-    split_binaries(&binaries, times, shards, 0.0).0
+    split_binaries(&binaries, |b| times.binary(&b.id), shards, 0.0).0
 }
 
 #[derive(Default)]
@@ -397,7 +397,9 @@ pub fn plan(binaries: &[Binary], times: &Times, shards: usize, gpu_shard: bool) 
     let gpu_seconds: f64 = binaries.iter().map(gpu_weight).sum();
     // Binaries whose every test is a GPU test run in the gpu group only.
     let cpu: Vec<Binary> = binaries.iter().filter(|b| b.tests.as_ref().is_none_or(|t| t.iter().any(|t| !gpu(t)))).cloned().collect();
-    let (split, share) = split_binaries(&cpu, times, shards, gpu_seconds);
+    // A mixed binary's total holds its GPU tests, which gpu_seconds counts already.
+    let cpu_weight = |b: &Binary| (times.binary(&b.id) - gpu_weight(b)).max(0.0);
+    let (split, share) = split_binaries(&cpu, cpu_weight, shards, gpu_seconds);
     let limit = share / PARTS_PER_SHARD;
 
     let mut items: Vec<(f64, &str, Option<Part>)> = Vec::new();
@@ -409,7 +411,7 @@ pub fn plan(binaries: &[Binary], times: &Times, shards: usize, gpu_shard: bool) 
                 items.push((weight, &binary.id, Some(part)));
             }
         } else {
-            items.push(((times.binary(&binary.id) - gpu_weight(binary)).max(0.0), &binary.id, None));
+            items.push((cpu_weight(binary), &binary.id, None));
         }
     }
     items.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| (a.1, &a.2).cmp(&(b.1, &b.2))));
@@ -621,6 +623,18 @@ bin\twindows\tui\t6\t600
         let plan = plan(&build(), &times, 3, true).unwrap();
         assert!(plan.shards[0].binaries.is_empty(), "{}", plan.summary());
         assert!(plan.shards[1..].iter().all(|s| !s.binaries.is_empty()));
+    }
+
+    #[test]
+    fn a_mixed_binarys_gpu_tests_count_once_toward_the_share() {
+        // 80 s of GPU tests and 20 s of others in `mixed`; 20 s in `plain`: 120 s over 4 shards, a
+        // 30 s share, so `plain` is heavier than half of it and gets split.
+        let times =
+            Times::parse("bin\tlinux\tmixed\t2\t100\ntest\tlinux\tmixed\t80\tgpu_tests::g\ntest\tlinux\tmixed\t20\tm\nbin\tlinux\tplain\t4\t20\n", "linux")
+                .unwrap();
+        let binaries = vec![binary("mixed", &["gpu_tests::g", "m"]), binary("plain", &["p1", "p2", "p3", "p4"])];
+        let plan = plan(&binaries, &times, 4, true).unwrap();
+        assert!(plan.shards.iter().any(|s| s.parts.contains_key("plain")), "{}", plan.summary());
     }
 
     #[test]

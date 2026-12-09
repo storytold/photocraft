@@ -178,10 +178,16 @@ class TestTimes(unittest.TestCase):
 
     def test_the_gpu_shard_runs_test_and_panic_hunt_twice(self):
         lines = COMPLETE_LOG.splitlines()
+        gpu_round = lines[:2] + ['2026-12-02T07:36:13.0Z shard 1: the gpu group of 6 test binaries'] + lines[2:]
         second_round = [line.replace('slow_one', 'other_one') for line in lines[2:]]
-        self.assertEqual(len(times.complete_timings('\n'.join(lines + second_round))), 2)
+        self.assertEqual(len(times.complete_timings('\n'.join(gpu_round + second_round))), 2)
+        # A log cut off after the gpu round would drop the shard's other tests from the rows.
         with self.assertRaisesRegex(ValueError, 'unexpected Nextest invocation sequence'):
-            times.complete_timings('\n'.join(lines + second_round + lines[5:]))
+            times.complete_timings('\n'.join(gpu_round))
+        with self.assertRaisesRegex(ValueError, 'unexpected Nextest invocation sequence'):
+            times.complete_timings('\n'.join(gpu_round + second_round + lines[5:]))
+        # A GPU shard from before the second round ran the group once.
+        self.assertEqual(len(times.complete_timings(COMPLETE_LOG)), 1)
 
     def test_matrix_failure_or_missing_shard_keeps_the_entire_table_even_with_force(self):
         saved = 'bin\tlinux\told\t1\t1.50\nbin\twindows\told\t1\t9.00\n'
