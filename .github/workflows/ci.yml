@@ -164,10 +164,11 @@ jobs:
   # (`cargo xtask ci archive`, `shard-archives`), each with only the test binaries that shard runs,
   # balanced by .config/ci-test-times.tsv (xtask/src/shards.rs); it uploads them and then runs the
   # doctests. Each of the four test shards downloads its own archive and runs it
-  # (scripts/ci-test-shard.sh). Shard 1 runs nextest's `gpu` group alone, on lavapipe, and
-  # fails on a skipped GPU comparison (scripts/ci-gpu-lavapipe.py); shards 2-4 split the other
-  # tests. The `gpu` group is ~840 test-seconds on 4 slots (~3.5 min); the other ~6900
-  # test-seconds over 3 shards are ~8.5-10.5 min each.
+  # (scripts/ci-test-shard.sh). Shard 1 runs nextest's `gpu` group first, on lavapipe, and
+  # fails on a skipped GPU comparison (scripts/ci-gpu-lavapipe.py); then it runs a share of the
+  # other tests made smaller by the group's ~550 test-seconds, and shards 2-4 split the rest. On
+  # the hosted runners a pull request that tests every package runs ~9,800 test-seconds, ~10-11 min
+  # per shard on 4 slots.
   # The build keeps the compiled workspace crates between runs (`cache-workspace-crates`), so a
   # pull request rebuilds only the crates its changes reach. Each main run's build job saves a
   # rolling entry of its own, which `test (without heif)` restores too; `cache-prune` keeps
