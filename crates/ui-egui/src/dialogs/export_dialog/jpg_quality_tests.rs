@@ -1,6 +1,6 @@
 //! #13722: Export As's JPG Quality is the 1..7 scale. Each step writes a fixed encoder quality,
-//! steps 1-4 keep 4:2:0 and steps 5-7 4:4:4, an old 1..100 quality loads as the nearest step, and
-//! WebP keeps its own 1..100 quality.
+//! step 6 writes the measured quantisation tables, steps 1-4 keep 4:2:0 and steps 5-7 4:4:4, an
+//! old 1..100 quality loads as the nearest step, and WebP keeps its own 1..100 quality.
 
 use super::*;
 
@@ -99,8 +99,7 @@ fn sampling_factors(bytes: &[u8]) -> [(u8, u8); 3] {
     }
 }
 
-/// The seven scale steps and the encoder quality each one writes. Step 6 holds the closest match to
-/// the reference application's measured step-6 tables (#13722).
+/// The seven scale steps and the encoder quality each one writes.
 const STEPS: [(u32, u8); 7] = [(1, 20), (2, 35), (3, 50), (4, 65), (5, 75), (6, 93), (7, 100)];
 
 #[test]
@@ -117,22 +116,32 @@ fn each_jpg_quality_step_writes_its_fixed_encoder_quality() {
     }
 }
 
+/// The luma (id 0) and chroma (id 1) tables Export As writes for JPG at `quality`.
+fn written_tables(quality: u32) -> (Vec<u8>, Vec<u8>) {
+    let tables = quantisation_tables(&encode_jpg(&blocks_doc(), quality));
+    let table = |want: u8| tables.iter().find(|(id, _)| *id == want).map(|(_, values)| values.clone()).expect("the table");
+    (table(0), table(1))
+}
+
 #[test]
-fn step_six_writes_the_measured_quantisation_tables_as_close_as_this_encoder_gets() {
-    // The reference application's step-6 tables, first eight entries each (#13722).
+fn step_six_writes_the_measured_quantisation_tables() {
+    // The reference application's step-6 tables, first eight entries each (#13722). No encoder
+    // quality comes within one level of them (93 is three off), so step 6 names its tables.
     let measured_luma = [2u8, 2, 2, 2, 3, 4, 5, 6];
     let measured_chroma = [3u8, 3, 5, 9, 13, 15, 15, 15];
-    let tables = quantisation_tables(&encode_jpg(&blocks_doc(), 6));
-    let luma = tables.iter().find(|(id, _)| *id == 0).expect("a luma table").1[..8].to_vec();
-    let chroma = tables.iter().find(|(id, _)| *id == 1).expect("a chroma table").1[..8].to_vec();
-    // Step 6 is encoder quality 93, whose tables are these; the encoder scales the Annex-K tables,
-    // so the closest it comes to the reference application's own tables is three levels.
-    assert_eq!(luma, [2, 2, 1, 2, 3, 6, 7, 9], "luma at step 6");
-    assert_eq!(chroma, [2, 3, 3, 7, 14, 14, 14, 14], "chroma at step 6");
-    for (name, written, measured) in [("luma", &luma, &measured_luma), ("chroma", &chroma, &measured_chroma)] {
+    let (luma, chroma) = written_tables(6);
+    for (name, written, measured) in [("luma", &luma[..8], &measured_luma), ("chroma", &chroma[..8], &measured_chroma)] {
         for (at, (written, measured)) in written.iter().zip(measured).enumerate() {
-            assert!(written.abs_diff(*measured) <= 3, "{name} entry {at}: {written} against the measured {measured}");
+            assert!(written.abs_diff(*measured) <= 1, "{name} entry {at}: {written} against the measured {measured}");
         }
+    }
+    // The high frequencies stay as flat as the measured rows end, never coarser than their last entry.
+    assert!(luma.iter().all(|&v| (1..=measured_luma[7]).contains(&v)), "luma {luma:?}");
+    assert!(chroma.iter().all(|&v| (1..=measured_chroma[7]).contains(&v)), "chroma {chroma:?}");
+    // The neighbouring steps keep the quality-scaled tables: only step 6 is measured.
+    for step in [5, 7] {
+        assert_eq!(settings(&jpg_fields(step)).jpeg_quantisation_tables, None, "step {step} names no tables");
+        assert_ne!(written_tables(step).0[..8], measured_luma, "step {step} writes its encoder quality's own luma table");
     }
 }
 

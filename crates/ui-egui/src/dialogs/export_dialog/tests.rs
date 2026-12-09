@@ -130,7 +130,8 @@ fn export_as_opens_with_the_settings_used_last() {
     h.run_steps(2);
     let mut chosen = dialog_options(&h);
     chosen.format = "jpg".into();
-    chosen.quality = 88;
+    // A step of JPG's 1..7 Quality scale (#13722).
+    chosen.quality = 3;
     chosen.size = DialogSize::Scale(37.0);
     chosen.transparency = false;
     chosen.metadata = ExportMetadata::All;
@@ -140,7 +141,7 @@ fn export_as_opens_with_the_settings_used_last() {
 
     let again = reopen(&mut h, open);
     assert_eq!(again.format, "jpg");
-    assert_eq!(again.quality, 88);
+    assert_eq!(again.quality, 3);
     assert_eq!(again.size, DialogSize::Scale(37.0));
     assert!(!again.transparency);
     assert_eq!(again.metadata, ExportMetadata::All);

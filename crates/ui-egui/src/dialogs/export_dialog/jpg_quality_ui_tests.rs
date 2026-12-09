@@ -2,15 +2,9 @@
 //! the dialog through egui_kittest and read the accessibility tree, so they pin the row a person
 //! sees and an assistive technology reads: the slider's role, name and value, the whole step of one
 //! from the keyboard, the step 6 a JPG pick brings up every time, a quality set in a cancelled
-//! session, the value the row holds that is outside the seven steps, and the 1 to 100 row WebP keeps.
-//!
-//! The row's own span is the framework's: at the craft-libs pin of this branch `ExportAsDialog`
-//! draws Quality with one 1 to 100 scale for every format
-//! (`crates/ui-patterns/src/patterns/form_dialogs/export/as_dialog.rs`, `QUALITY_RANGE`), so the
-//! tests below pin the seven steps in what the dialog writes and, for WebP, the 1 to 100 span of the
-//! row itself. The per-format scale that lets JPG's row span 1 to 7 with the two ends captioned is
-//! proposed in storytold/craft-libs#3181; `the_row_span_is_the_frameworks_and_a_value_outside_the_scale_writes_the_nearest_step`
-//! fails when that lands, which is where this file then asserts the 1 to 7 span instead.
+//! session, the 1 to 7 span of JPG's row, and the 1 to 100 row WebP keeps. The Low and High captions
+//! under the ends are drawing only (the slider gives assistive technology its value), so the shared
+//! dialog's own tests check them, not the tree here.
 
 use super::*;
 use egui::accesskit::Role;
@@ -133,8 +127,8 @@ fn picking_jpg_puts_quality_on_six_every_time() {
     assert_eq!(shown(&h).quality, 6, "a reopened dialog picks JPG on 6 as well");
 }
 
-/// The row steps by one whole step at a time from the keyboard: a right arrow from 6 is 7 and a
-/// left arrow from there is back to 6, one step per key.
+/// The row steps by one whole step at a time from the keyboard: a right arrow from 6 is 7, the next
+/// one stays on 7, the top of the scale, and a left arrow is back to 6, one step per key.
 #[test]
 fn the_quality_row_steps_by_one_from_the_keyboard() {
     let mut h = quality_harness();
@@ -145,26 +139,26 @@ fn the_quality_row_steps_by_one_from_the_keyboard() {
     h.run_steps(3);
     assert_eq!(shown(&h).quality, 7, "one right arrow is one step");
     assert_eq!(quality_tree(&h).0, Some(7.0), "and the tree announces it");
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!(shown(&h).quality, 7, "7 is the top of the scale");
     h.key_press(egui::Key::ArrowLeft);
     h.run_steps(3);
     assert_eq!(shown(&h).quality, 6, "one left arrow is one step back");
 }
 
-/// A Quality value the row can hold but the scale cannot (its span is the framework's, 1 to 100 at
-/// this pin) still writes the nearest step, so the seven steps decide the file. This is the row
-/// storytold/craft-libs#3181 would replace with a 1 to 7 scale; when the pin moves, the two ends the
-/// tree announces change here first.
+/// JPG's row spans the seven steps: the tree announces its ends as 1 and 7, and a typed 40, past the
+/// top, does not leave the scale.
 #[test]
-fn the_row_span_is_the_frameworks_and_a_value_outside_the_scale_writes_the_nearest_step() {
+fn the_jpg_row_spans_the_seven_steps() {
     let mut h = quality_harness();
     pick_format(&mut h, "JPG");
+    let (_, min, max) = quality_tree(&h);
+    assert_eq!((min, max), (Some(1.0), Some(7.0)), "the tree announces the scale's two ends");
     type_quality(&mut h, "40");
-    assert_eq!(shown(&h).quality, 40, "the row still holds the framework's 1 to 100");
-    assert_eq!(quality_tree(&h), (Some(40.0), Some(1.0), Some(100.0)), "as the tree announces it");
-    assert_eq!(written_quality(&h), Some(35), "and the file writes step 2's encoder quality, the nearest of the seven");
-    assert_eq!(quality_slider(&h).accesskit_node().value().as_deref(), Some("40"), "the announced number carries no percent unit");
-    let captioned = h.root().children_recursive().any(|node| matches!(node.accesskit_node().label().as_deref(), Some("Low") | Some("High")));
-    assert!(!captioned, "the two ends of the scale carry no caption at this pin");
+    let held = shown(&h).quality;
+    assert!((JPG_QUALITY_MIN..=JPG_QUALITY_MAX).contains(&held), "a typed 40 stays on the scale, held {held}");
+    assert_eq!(written_quality(&h), Some(jpg_encoder_quality(held)), "and the file writes the step the row holds");
 }
 
 /// A quality set in a session that ends without an export does not open the next one: JPG on 7,

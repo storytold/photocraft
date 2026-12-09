@@ -92,6 +92,22 @@ pub(crate) const JPG_QUALITY_DEFAULT: u8 = 6;
 /// default 85 is nearest to step 6, which is the default the reference application opens with.
 const JPG_STEP_QUALITY: [u8; 7] = [20, 35, 50, 65, 75, 93, 100];
 
+/// The first row of each quantisation table the reference application writes at JPG Quality step 6,
+/// measured (#13722): luma, then chroma, lowest frequency first.
+const STEP_SIX_FIRST_ROWS: [[u8; 8]; 2] = [[2, 2, 2, 2, 3, 4, 5, 6], [3, 3, 5, 9, 13, 15, 15, 15]];
+
+/// The quantisation tables Quality step 6 writes. The encoder quality scales the Annex-K tables,
+/// whose entries climb towards the high frequencies, and none of its 100 qualities comes within one
+/// level of the measured first rows (93 is the closest, three levels off). So step 6 names its own
+/// tables: the measured first row, and every other entry the row's value at the higher of the
+/// entry's two frequencies (`row[max(x, y)]`), which keeps the first row and column as measured and
+/// the high frequencies as flat as the measured row ends. Only the first rows are measured; the
+/// rest is this rule, not a measurement.
+fn step_six_tables() -> photocraft_codecs::JpegQuantisationTables {
+    let table = |row: [u8; 8]| std::array::from_fn(|at| row[(at / 8).max(at % 8)]);
+    photocraft_codecs::JpegQuantisationTables::new(table(STEP_SIX_FIRST_ROWS[0]), table(STEP_SIX_FIRST_ROWS[1]))
+}
+
 /// The JPG Quality step a quality in the dialog's settings carries: a value inside the scale is the
 /// step itself, and an old 1..100 quality (a preference, a saved preset or a recorded Export As
 /// step) is the step whose encoder quality is nearest, a tie going to the lower step. Nothing here
@@ -272,7 +288,11 @@ struct PreviewWork {
 
 /// The export formats the dialog offers: the framework's list and JPEG XL, which has no quality.
 fn dialog_formats() -> Vec<ExportFormat> {
-    let mut formats = ExportFormat::standard();
+    // JPG's Quality is the seven steps, Low to High (#13722); WebP keeps the framework's 1 to 100.
+    let mut formats: Vec<ExportFormat> = ExportFormat::standard()
+        .into_iter()
+        .map(|format| if format.id == "jpg" { format.quality_scale(JPG_QUALITY_MIN..=JPG_QUALITY_MAX) } else { format })
+        .collect();
     formats.push(ExportFormat::new("jxl", "JPEG XL").transparency(true));
     formats
 }
@@ -729,6 +749,8 @@ fn settings(f: &Map<String, Value>) -> ExportSettings {
         // #7985 measured the reference application's steps 1-4 at 4:2:0 and steps 5-7 at 4:4:4;
         // since #13722 Quality is those steps, so the split follows the step and not the percent.
         jpeg_chroma_subsampling: fmt == "jpg" && jpg_step <= 4,
+        // Step 6 is measured: it writes its own tables, which no encoder quality comes close to.
+        jpeg_quantisation_tables: (fmt == "jpg" && jpg_step == JPG_QUALITY_DEFAULT).then(step_six_tables),
         webp_lossless: fmt != "webp" || lossless(f),
         webp_quality: (fmt == "webp" && !lossless(f)).then_some(quality),
         xmp_all: metadata == "all",
