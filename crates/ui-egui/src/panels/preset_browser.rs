@@ -873,15 +873,7 @@ pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, 
 /// presets.
 pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let only = current_tool_only(app);
-    let current = app.ui.tool;
-    let presets: Vec<(String, String)> = app
-        .session
-        .presets()
-        .tool_presets
-        .iter()
-        .filter(|preset| !only || Tool::from_name(&preset.tool) == Some(current))
-        .map(|preset| (preset.name.clone(), preset.tool.clone()))
-        .collect();
+    let presets = tool_presets::listed(app);
     let source = PresetSource::new(presets.as_slice(), PresetFns::new(tool_preset_rows));
     // The footer's closure is `Fn`, so the check box's value goes through a cell.
     let flag = std::cell::Cell::new(only);
@@ -903,8 +895,9 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     apply(app, ui.ctx(), TOOL_PRESETS, &[], &keys, events);
 }
 
-/// The Tool Presets rows: each preset, as (name, tool name), with its tool's icon.
-fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<PresetRow<PresetKey>> {
+/// The Tool Presets rows: each preset, as (name, tool name), with its tool's icon. The options bar's tool preset picker
+/// shows the same rows.
+pub(super) fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<PresetRow<PresetKey>> {
     presets
         .iter()
         .map(|(name, tool)| {
@@ -1077,7 +1070,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
         }
         match act {
             Act::MoveFolder { from, before } => app.ui.presets_ui.move_group(panel.id, names, &from, before.as_deref()),
-            Act::CustomShapeTool => app.ui.tool = Tool::CustomShape,
+            Act::CustomShapeTool => crate::tool_memory::select(app, Tool::CustomShape),
             Act::ToolPreset(name) => tool_presets::select(app, &name),
             Act::ConfirmToolPresetDelete(name) => ask_to_delete_tool_preset(app, &name),
             Act::Rename(name) => PresetBrowser::request_rename(ctx, browser_id(panel), &PresetKey::Item(name)),

@@ -145,6 +145,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         ctx.request_repaint();
         return;
     }
+    crate::panels::options_bar::fill::commit_bucket_mode(app);
     app.ui.tool = s.previous;
 }
 

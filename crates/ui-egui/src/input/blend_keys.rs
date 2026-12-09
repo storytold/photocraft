@@ -107,6 +107,10 @@ fn set_tool_mode(app: &mut PhotocraftApp, mode: Option<BlendMode>) {
             return;
         }
         Tool::PaintBucket => {
+            // Normal is already shown here; a letter pick preserves Clear/Behind just like the two menus.
+            if mode == Some(BlendMode::Normal) && crate::panels::options_bar::fill::bucket_background_normal(app) {
+                return;
+            }
             // Like the Brush's, any other mode (Clear too) leaves Behind (#12531).
             app.ui.tool_options.bucket_behind = false;
             app.ui.tool_options.bucket_clear = mode.is_none();
