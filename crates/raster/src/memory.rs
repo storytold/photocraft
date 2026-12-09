@@ -96,8 +96,7 @@ pub fn measure() -> Snapshot {
     let pid = Pid::from_u32(std::process::id());
     s.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing().with_memory());
     // The shared detector bounds host memory by the process's cgroup and, on macOS, counts only
-    // reclaimable pages. A constraint it could not read keeps the host figure here: the tile
-    // budget only decides what to spill, and a fail-closed zero would stall every operation.
+    // reclaimable pages. A constraint it could not read leaves sysinfo's host figure here.
     let (available, cgroup_room) = match system::current() {
         system::SystemMemory { available_ram: Some(ram), constraint_unreadable: false, cgroup_room, .. } => (ram, cgroup_room),
         _ => (s.available_memory(), None),
@@ -167,25 +166,49 @@ pub fn try_reserve_operation(bytes: u64) -> Result<Reservation, String> {
     }
     // It fits on its own: wait (bounded) for concurrent operations to return their working
     // sets instead of failing an operation that only overlapped another one.
-    #[cfg(not(target_arch = "wasm32"))]
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let wait = Wait::new();
     loop {
         if RESERVED.try_update(Ordering::AcqRel, Ordering::Relaxed, |n| n.checked_add(bytes).filter(|next| *next <= available)).is_ok() {
             return Ok(Reservation(bytes));
         }
-        #[cfg(target_arch = "wasm32")]
-        return Err(refused());
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let now = std::time::Instant::now();
-            if now >= deadline {
-                return Err(refused());
-            }
-            let guard = RELEASED.0.lock().unwrap_or_else(PoisonError::into_inner);
-            // Re-checked after the wake-up; a missed notification costs at most this slice.
-            let slice = deadline.saturating_duration_since(now).min(std::time::Duration::from_millis(50));
-            drop(RELEASED.1.wait_timeout(guard, slice).unwrap_or_else(PoisonError::into_inner));
+        if !wait.for_release() {
+            return Err(refused());
         }
+    }
+}
+
+/// How long [`try_reserve_operation`] waits for a working set to be returned. WebAssembly has one
+/// thread, so nothing can be returned meanwhile and it tries once.
+struct Wait {
+    #[cfg(not(target_arch = "wasm32"))]
+    deadline: std::time::Instant,
+}
+
+impl Wait {
+    fn new() -> Self {
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
+        }
+    }
+
+    /// Sleeps until a reservation is released or a slice ends; false once the deadline has passed.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn for_release(&self) -> bool {
+        let now = std::time::Instant::now();
+        if now >= self.deadline {
+            return false;
+        }
+        let guard = RELEASED.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // Re-checked after the wake-up; a missed notification costs at most this slice.
+        let slice = self.deadline.saturating_duration_since(now).min(std::time::Duration::from_millis(50));
+        drop(RELEASED.1.wait_timeout(guard, slice).unwrap_or_else(PoisonError::into_inner));
+        true
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn for_release(&self) -> bool {
+        false
     }
 }
 

@@ -15,6 +15,9 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
+#[path = "history_merge_tests.rs"]
+mod history_merge_tests;
+
 const ALL_KINDS: [&str; 16] = [
     "brightnessContrast",
     "levels",
@@ -135,9 +138,32 @@ fn sliders(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<Rect> {
 /// Issue #12: every adjustment kind, on a new document at 8/16/32 bits and in RGB, Grayscale,
 /// CMYK and Lab, opens its Properties editor and takes an edit through real input without
 /// panicking; slider kinds commit exactly one history step per gesture and end the preview with it.
-#[test]
-fn every_adjustment_layer_edits_through_properties() {
-    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("rgb", 32), ("gray", 8), ("cmyk", 8), ("lab", 16)] {
+///
+/// One test per document setting: the 96 cases in one test ran serially for 100 to 240 s on the
+/// loaded Linux gate and hit the 600 s kill when the pod was slower (main runs 46778374176,
+/// 47023295213). Split, the settings run in parallel and each fits; every case still runs.
+mod every_adjustment_layer_edits_through_properties {
+    use super::*;
+
+    macro_rules! settings {
+        ($($name:ident: $mode:literal, $depth:literal;)*) => {$(
+            #[test]
+            fn $name() {
+                every_kind_edits_through_properties($mode, $depth);
+            }
+        )*};
+    }
+
+    settings! {
+        rgb_8: "rgb", 8;
+        rgb_16: "rgb", 16;
+        rgb_32: "rgb", 32;
+        gray_8: "gray", 8;
+        cmyk_8: "cmyk", 8;
+        lab_16: "lab", 16;
+    }
+
+    fn every_kind_edits_through_properties(mode: &str, depth: u32) {
         // One app per document setting, not one per kind: each kind deletes the previous kind's layer and adds its
         // own over the same two-tone background, so its editor opens on the stack a fresh app had (the Properties
         // session is per layer, `PropertiesAdjust::new`). Every kind still runs in every mode and depth: the
@@ -335,6 +361,67 @@ fn color_balance_properties_history_and_reset_like_photoshop() {
     assert_eq!(history_len(&h), before, "the edit and the Resets share one history step");
 }
 
+/// #19660: consecutive Properties edits of a Vibrance layer make one history state, one Undo
+/// returns to the values before them, and Reset is a state of its own, "Reset Vibrance", after
+/// which the next edit starts a new "Modify Vibrance Layer" state.
+#[test]
+fn vibrance_properties_edits_merge_and_reset_is_its_own_state() {
+    let mut h = app_harness("vibrance", "rgb", 8);
+    let vib = |h: &Harness<'_, Box<PhotocraftApp>>| match layer(h).1 {
+        Adjustment::Vibrance { vibrance, saturation, .. } => (vibrance, saturation),
+        other => panic!("{other:?}"),
+    };
+    let start = vib(&h);
+    let track = *sliders(&h).get(2).expect("the Vibrance slider, below Temperature and Tint");
+    let at = |f: f32| Pos2::new(track.left() + track.width() * f, track.center().y);
+    let entries = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().session.active().unwrap().history.entries();
+    let before = history_len(&h);
+    click(&mut h, at(0.25));
+    let first = vib(&h);
+    click(&mut h, at(0.75));
+    assert!(first != start && vib(&h) != first, "both clicks edit the layer");
+    assert_eq!(history_len(&h), before + 1, "two edits in a row: one history state");
+    assert!(h.state_mut().session.undo());
+    h.run_steps(3);
+    assert_eq!(vib(&h), start, "one Undo returns to the values before them");
+
+    click(&mut h, at(0.75));
+    let reset = h.get_by_label("Reset to defaults").rect();
+    let before = history_len(&h);
+    click(&mut h, reset.center());
+    assert_eq!(vib(&h), (0.0, 0.0), "Reset: the defaults");
+    assert_eq!(history_len(&h), before + 1, "Reset is a state of its own");
+    assert_eq!(entries(&h).last().map(String::as_str), Some("Reset Vibrance"));
+    click(&mut h, at(0.25));
+    assert_eq!(history_len(&h), before + 2, "the edit after Reset starts a new state");
+    assert_eq!(entries(&h).last().map(String::as_str), Some("Modify Vibrance Layer"));
+}
+
+/// #19660: a change of the active layer ends a run of Vibrance edits, so an edit after showing
+/// another layer and coming back starts a new state, and one Undo keeps the edit before it.
+#[test]
+fn vibrance_edit_after_another_layer_was_active_starts_a_new_state() {
+    let mut h = app_harness("vibrance", "rgb", 8);
+    let (id, _) = layer(&h);
+    let track = *sliders(&h).first().expect("the Vibrance slider");
+    let at = |f: f32| Pos2::new(track.left() + track.width() * f, track.center().y);
+    let before = history_len(&h);
+    click(&mut h, at(0.25));
+    let first = layer(&h).1;
+    let bg = h.state().session.active().unwrap().doc.layers[0].id;
+    h.state_mut().session.select_layer(bg).unwrap();
+    h.run_steps(4);
+    h.state_mut().session.select_layer(id).unwrap();
+    h.run_steps(4);
+    assert_eq!(history_len(&h), before + 1, "selecting layers records no state");
+    click(&mut h, at(0.75));
+    assert_ne!(layer(&h).1, first, "the second click edits the layer");
+    assert_eq!(history_len(&h), before + 2, "the edit after the layer change is a state of its own");
+    assert!(h.state_mut().session.undo());
+    h.run_steps(3);
+    assert_eq!(layer(&h).1, first, "one Undo keeps the edit before the layer change");
+}
+
 /// UI-217-15 (#3110, #3116): the Properties panel of a Curves or Levels layer has the Set
 /// Black/Neutral Gray/White Point eyedroppers. With Set White Point armed, a click on the image
 /// makes that pixel white as one history step (sampled below the layer), the picker stays armed for
@@ -491,4 +578,155 @@ fn black_white_auto_button_sets_the_weights() {
     assert_eq!(weights.to_vec(), want);
     assert_ne!(after, before, "the red and blue are told apart");
     assert_eq!(history_len(&h), steps + 1);
+}
+
+#[track_caller]
+fn assert_black_white_preset(h: &Harness<'_, Box<PhotocraftApp>>, name: &str) {
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").accesskit_node().value().as_deref(), Some(name));
+}
+
+#[test]
+fn black_white_presets_apply_the_authored_weights_and_keep_tint() {
+    let mut h = app_harness("blackWhite", "rgb", 8);
+    // Leave enough vertical space for the complete dropdown to be visible at once.
+    h.set_size(vec2(1440.0, 1350.0));
+    let (id, _) = layer(&h);
+    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "tint": true, "tintColor": "#336699"})).unwrap();
+    h.run_steps(4);
+    let (_, original) = layer(&h);
+    let Adjustment::BlackWhite { tint: original_tint, .. } = &original else { panic!("{original:?}") };
+
+    for (name, expected) in [
+        ("Darker", [22.0, 38.0, 25.0, 36.0, 10.0, 50.0]),
+        ("Lighter", [60.0, 77.0, 64.0, 78.0, 47.0, 92.0]),
+        ("Deep Shadows", [8.0; 6]),
+        ("Bright Highlights", [92.0; 6]),
+        ("Even Color Weights", [48.0; 6]),
+        ("Red Filter", [86.0, 65.0, 33.0, 23.0, 15.0, 72.0]),
+        ("Yellow Filter", [64.0, 91.0, 64.0, 41.0, 13.0, 53.0]),
+        ("Green Filter", [28.0, 67.0, 91.0, 74.0, 17.0, 45.0]),
+        ("Blue Filter", [24.0, 35.0, 45.0, 77.0, 92.0, 53.0]),
+        ("Strong Red Filter", [100.0, 73.0, 24.0, 7.0, 5.0, 64.0]),
+        ("Strong Blue Filter", [4.0, 12.0, 27.0, 71.0, 100.0, 44.0]),
+        ("Infrared Foliage", [58.0, 89.0, 97.0, 38.0, 8.0, 33.0]),
+        ("Default", [40.0, 60.0, 40.0, 60.0, 20.0, 80.0]),
+    ] {
+        let history = history_len(&h);
+        h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::ListBoxOption, name).click();
+        h.run_steps(4);
+
+        let (_, applied) = layer(&h);
+        let Adjustment::BlackWhite { weights, tint } = applied else { panic!("{applied:?}") };
+        assert_eq!(weights, expected, "{name} applies the authored mix");
+        assert_black_white_preset(&h, name);
+        assert_eq!(&tint, original_tint, "{name} preserves Tint");
+        assert_eq!(history_len(&h), history + 1, "{name} is one history step");
+        assert!(h.state().live_adjust.is_none(), "{name} finishes the preview");
+    }
+    assert_eq!(layer(&h).1, original, "Default restores the original mix");
+}
+
+#[test]
+fn black_white_presets_apply_through_properties_and_undo() {
+    let mut h = app_harness("blackWhite", "rgb", 8);
+    let (id, _) = layer(&h);
+    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "tint": true, "tintColor": "#336699"})).unwrap();
+    h.run_steps(4);
+    let (_, before) = layer(&h);
+    let Adjustment::BlackWhite { weights: original, tint: original_tint } = &before else { panic!("{before:?}") };
+    let history = history_len(&h);
+    let pixel = h.state_mut().run("document.pixel", json!({"x": 10, "y": 10})).unwrap();
+    assert_black_white_preset(&h, "Default");
+
+    h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "Darker").click();
+    h.run_steps(4);
+    assert_black_white_preset(&h, "Darker");
+    let (_, after) = layer(&h);
+    let Adjustment::BlackWhite { weights, tint } = &after else { panic!("{after:?}") };
+    assert!(weights.iter().zip(original).all(|(weight, original)| weight < original));
+    assert_eq!(tint, original_tint);
+    assert_ne!(h.state_mut().run("document.pixel", json!({"x": 10, "y": 10})).unwrap(), pixel);
+    assert_eq!(history_len(&h), history + 1);
+    assert!(h.state().live_adjust.is_none());
+
+    let ctx = h.ctx.clone();
+    let picker = open_picker(&mut h, "Tint Color");
+    show_in_picker(&mut h, picker, "#ad632a");
+    h.state_mut().framework.dialogs.cancel_by_id(&ctx, picker);
+    h.run_steps(4);
+    assert_black_white_preset(&h, "Darker");
+    assert_eq!(layer(&h).1, after);
+    assert_eq!(history_len(&h), history + 1);
+
+    let picker = open_picker(&mut h, "Tint Color");
+    show_in_picker(&mut h, picker, "#ad632a");
+    crate::dialogs::confirm(h.state_mut(), &ctx, picker).expect("OK is enabled");
+    h.run_steps(4);
+    assert_black_white_preset(&h, "Custom");
+    assert_eq!(history_len(&h), history + 2);
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(layer(&h).1, after);
+    assert_black_white_preset(&h, "Darker");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(layer(&h).1, before);
+    assert_black_white_preset(&h, "Default");
+}
+
+#[test]
+fn black_white_presets_distinguish_manual_edits_from_named_choices() {
+    let mut h = app_harness("blackWhite", "rgb", 8);
+    // Opening the dropdown on Custom reveals the last row, so leave room for Default too.
+    h.set_size(vec2(1440.0, 1350.0));
+    let (id, defaults) = layer(&h);
+    let Adjustment::BlackWhite { weights, .. } = &defaults else { panic!("{defaults:?}") };
+    let red = weights[0];
+    let type_default = |h: &mut Harness<'_, Box<PhotocraftApp>>| {
+        h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "reds": red + 7.0})).unwrap();
+        h.run_steps(4);
+        assert_black_white_preset(h, "Custom");
+        h.get_by_role_and_label(Role::SpinButton, "Reds").click();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(red.to_string()));
+        h.run_steps(1);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(4);
+        assert_eq!(layer(h).1, defaults);
+        assert_black_white_preset(h, "Custom");
+    };
+
+    type_default(&mut h);
+
+    h.state_mut().run("layer.newAdjustmentLayer.blackWhite", json!({})).unwrap();
+    h.run_steps(4);
+    assert_black_white_preset(&h, "Default");
+    h.state_mut().run("layer.select", json!({"layer": id.0})).unwrap();
+    // Layer selection can keep the mask targeted. Return to the adjustment's controls.
+    h.state_mut().run("channel.target.composite", json!({})).unwrap();
+    h.run_steps(4);
+    assert_black_white_preset(&h, "Custom");
+
+    let history = history_len(&h);
+    h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "Default").click();
+    h.run_steps(4);
+    assert_black_white_preset(&h, "Default");
+    assert_eq!(layer(&h).1, defaults);
+    assert_eq!(history_len(&h), history);
+
+    type_default(&mut h);
+    h.get_by_role_and_label(Role::Button, "Reset to defaults").scroll_to_me();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Reset to defaults").click();
+    h.run_steps(4);
+    assert_black_white_preset(&h, "Default");
+    assert_eq!(layer(&h).1, defaults);
 }

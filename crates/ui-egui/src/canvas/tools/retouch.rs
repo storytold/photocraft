@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use craft::behavior::PointerButton;
-use craft::behavior::cursor::{Cursor, CursorIcon, PaintedCursor};
+use craft::behavior::cursor::{Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::behavior::geometry::SelectionOperation;
 use craft::behavior::kurbo::Point;
 use craft::behavior::value::CancelReason;
@@ -12,6 +12,7 @@ use craft::imaging::ui::select::{DragKind, LassoTool, PressRule, SelectEvent, Se
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolHostResponse, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
+use craft::ui::runtime::env::Label;
 
 use super::dialog::doc_point;
 use super::selection::{InsideSelectionDrag, PcSelection, drag_delta};
@@ -31,6 +32,9 @@ pub(crate) struct RetouchTools {
     last: [f64; 2],
     /// Shift at the last drag sample.
     shift: bool,
+    /// The whole-pixel offset of the Patch or Content-Aware Move selection drag in progress, once it moved: the
+    /// outline follows it.
+    offset: Option<[i32; 2]>,
     /// The outline a Patch or Content-Aware Move press outside the selection draws.
     lasso: LassoTool,
     /// The outline drag of an Object Selection press inside the selection (see `RetouchTool::drags_outline`).
@@ -44,7 +48,7 @@ impl RetouchTools {
         self.lasso.replaces_selection()
     }
 
-    /// The press of the selection drag in progress, for `cam_preview::wanted` and
+    /// The press of the selection drag in progress, for `cam_preview::drag_offset` and
     /// `patch_preview::drag_offset`.
     pub(crate) fn press(&self) -> Option<&PatchPress> {
         self.press.as_ref()
@@ -60,9 +64,10 @@ impl RetouchTools {
         self.shift
     }
 
-    /// The whole-pixel offset of Object Selection's outline drag in progress, for `selection::shown_offset`.
+    /// The whole-pixel offset of Object Selection's outline drag, or of a Patch or Content-Aware Move selection drag, in
+    /// progress, for `selection::shown_offset`.
     pub(crate) fn drag_offset(&self) -> Option<(i32, i32)> {
-        drag_delta(self.drag.phase())
+        drag_delta(self.drag.phase()).or_else(|| self.press.as_ref().and(self.offset).map(|o| (o[0], o[1])))
     }
 }
 
@@ -70,7 +75,7 @@ impl RetouchTools {
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut RetouchTools, _host: CanvasHost) -> FamilyTool<'a> {
     let (tool, probe, bar, finder) = scope.with_app(|app| {
         let tool = app.ui.tool;
-        let bar = tool_feedback::selection_op(tool, app.ui.selection_mode, Mods::NONE, true);
+        let bar = tool_feedback::selection_op(tool, app.ui.tool_options.selection_mode(tool), Mods::NONE, true);
         // Indexed Color and Bitmap refuse Object Selection: the press must reach `finish_object_selection` for the
         // tool's alert (#12867), never deselect or move the outline.
         let refused = app.session.active().is_some_and(|st| photocraft_engine::smartselect_cmds::object_mode_refusal(st.doc.mode).is_some());
@@ -116,9 +121,16 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut RetouchTools, _response
         // deselect events do not arise here.
         let tool = app.ui.tool;
         // A click, or an outline of fewer than three points, reaches the app as the lasso's deselect: it selects no
-        // pixel, which the Content-Aware Move tool answers with its alert.
-        if matches!(event, SelectEvent::Deselect) && tool == Tool::ContentAwareMove {
-            retouch_ui::content_aware_move_no_pixels(app, &[]);
+        // pixel, which the Content-Aware Move tool answers with its alert. The Patch tool deselects, as the Lasso
+        // does (#21822).
+        if matches!(event, SelectEvent::Deselect) {
+            match tool {
+                Tool::ContentAwareMove => {
+                    retouch_ui::content_aware_move_no_pixels(app, &[]);
+                }
+                Tool::Patch => super::selection::deselect(app),
+                _ => {}
+            }
             continue;
         }
         let SelectEvent::Commit { shape, operation, .. } = event else { continue };
@@ -165,6 +177,15 @@ impl RetouchTool<'_> {
             && !self.probe.floating()
             && drag_kind(&self.probe, Point::new(at[0], at[1]), mods, self.bar, PressRule::Drags) == Some(DragKind::Outline)
     }
+
+    /// The offset readout beside the pointer while Content-Aware Move drags the selection (#12195).
+    fn offset_readout(&self, state: &RetouchTools, cx: &mut ToolContext<'_>) {
+        if self.tool != Tool::ContentAwareMove || state.press.is_none() {
+            return;
+        }
+        let Some(offset) = state.offset else { return };
+        cx.readout(crate::cam_preview::drag_readout(offset).into_iter().map(|(label, value)| (Label::from(label), value)).collect());
+    }
 }
 
 impl CanvasTool for RetouchTool<'_> {
@@ -191,6 +212,7 @@ impl CanvasTool for RetouchTool<'_> {
             state.press = Some(PatchPress::new(tool, at, mods));
             state.last = at;
             state.shift = mods.shift;
+            state.offset = None;
             return ToolAction::Claimed;
         }
         if self.lassos() {
@@ -200,16 +222,24 @@ impl CanvasTool for RetouchTool<'_> {
     }
 
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
-        self.state.borrow_mut().drag.each_pass(&self.probe, cx);
+        let mut state = self.state.borrow_mut();
+        state.drag.each_pass(&self.probe, cx);
+        // The readout request lasts one pass: a pass without pointer input repeats it.
+        self.offset_readout(&state, cx);
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let mut state = self.state.borrow_mut();
         if state.drag.active() {
             state.drag.drag(&self.probe, pointer, cx);
-        } else if state.press.is_some() {
-            state.last = doc_point(pointer, cx);
-            state.shift = pointer.mods.shift;
+        } else if let Some(press) = state.press.as_ref() {
+            let (start, at, shift) = (press.start, doc_point(pointer, cx), pointer.mods.shift);
+            let end = retouch_ui::patch_end(press, at, shift);
+            let offset = (self.tool != Tool::ObjectSelection).then(|| self.scope.with_app(|app| retouch_ui::patch_offset(app, start, end)));
+            state.last = at;
+            state.shift = shift;
+            state.offset = offset;
+            self.offset_readout(&state, cx);
         } else if self.lassos() {
             state.lasso.pass(&self.probe).drag(pointer, cx);
         }
@@ -221,6 +251,7 @@ impl CanvasTool for RetouchTool<'_> {
             state.drag.release(&self.probe, pointer, cx);
             return;
         }
+        state.offset = None;
         let Some(press) = state.press.take() else {
             if self.lassos() {
                 state.lasso.pass(&self.probe).release(pointer, cx);
@@ -256,6 +287,7 @@ impl CanvasTool for RetouchTool<'_> {
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
         let mut state = self.state.borrow_mut();
         state.press = None;
+        state.offset = None;
         state.drag.cancel(&self.probe, reason, cx);
         if self.lassos() {
             state.lasso.pass(&self.probe).cancel(reason, cx);
@@ -270,8 +302,11 @@ impl CanvasTool for RetouchTool<'_> {
 
     /// Object Selection's own pointer (`cursor_policy::object_selection_cursor`: no badge for the keys, #12865), and
     /// for Patch and Content-Aware Move the crosshair with the badge of the patch drag or the outline's operation
-    /// (`tool_feedback::patch_badge`). A gesture keeps what its press decided. Where an Object Selection press would
-    /// drag the outline, and while it does, the marquee's move cursor.
+    /// (`tool_feedback::patch_badge`). With no badge they show their own pointer, the arrow with the tool's icon below
+    /// right of it and the hotspot on the arrow's tip (#16823), except Content-Aware Move over the selection it would
+    /// drag, which keeps the plain crosshair; Precise Other Cursors (or Caps Lock) give the crosshair. A gesture keeps
+    /// what its press decided. Where an Object Selection press would drag the outline, and while it does, the
+    /// marquee's move cursor.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         {
             let mut state = self.state.borrow_mut();
@@ -285,16 +320,29 @@ impl CanvasTool for RetouchTool<'_> {
         let at = cx.pointer.as_ref().map(|pointer| doc_point(pointer, cx));
         if self.tool == Tool::ObjectSelection {
             // No + / − / × for ⇧, ⌥ or ⇧⌥ (#12865): only the options bar's own mode shows.
-            let bar = self.scope.with_app(|app| tool_feedback::selection_op(Tool::ObjectSelection, app.ui.selection_mode, Mods::NONE, true).badge());
+            let bar = self.scope.with_app(|app| {
+                tool_feedback::selection_op(Tool::ObjectSelection, app.ui.tool_options.selection_mode(Tool::ObjectSelection), Mods::NONE, true).badge()
+            });
             return crate::canvas::cursor_policy::object_selection_cursor(bar, cx.precise());
         }
-        let badge = self.scope.with_app(|app| match self.tool {
-            Tool::Patch | Tool::ContentAwareMove => {
-                state.lasso.outline_operation().map_or_else(|| at.and_then(|at| tool_feedback::patch_badge(app, at, press, cx.mods)), |op| op.badge())
-            }
-            _ => None,
+        let (badge, own) = self.scope.with_app(|app| match self.tool {
+            Tool::Patch | Tool::ContentAwareMove => match state.lasso.outline_operation() {
+                Some(op) => (op.badge(), true),
+                None => {
+                    let drags = at.is_some_and(|at| {
+                        let (at, mods) = press.unwrap_or((at, cx.mods));
+                        crate::retouch_ui::patch_drags_selection(app, at, mods)
+                    });
+                    (at.and_then(|at| tool_feedback::patch_badge(app, at, press, cx.mods)), !drags)
+                }
+            },
+            _ => (None, false),
         });
-        badge.map_or(Cursor::Painted(PaintedCursor::Crosshair), |badge| PaintedCursor::badged(CursorIcon::Crosshair, badge).into())
+        match badge {
+            Some(badge) => PaintedCursor::badged(CursorIcon::Crosshair, badge).into(),
+            None if own && !cx.precise() => Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(self.tool))),
+            None => Cursor::Painted(PaintedCursor::Crosshair),
+        }
     }
 
     /// Object Selection's outline drag takes every move from the press, as the marquee's own does; the Patch and
@@ -336,10 +384,14 @@ impl CanvasTool for SourceTool<'_> {
     /// The painting tool's brush cursor with ⌥ held: the tip with its centre mark, or the Healing
     /// Brush's sample target (`cursor_policy::source_target`).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        self.scope.with_app(|app| crate::brush_cursor::cursor(app, cx))
+        self.scope.with_app(|app| crate::brush_cursor::cursor(app, cx, false))
     }
 
     fn command_form(&self) -> ToolPath {
         ToolPath::Freehand("the source is picked with the pointer")
     }
 }
+
+#[cfg(test)]
+#[path = "../tool_icon_cursor_tests.rs"]
+mod tool_icon_cursor_tests;

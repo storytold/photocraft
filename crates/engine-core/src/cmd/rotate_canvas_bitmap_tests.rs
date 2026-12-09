@@ -7,9 +7,9 @@
 //! Counter Clockwise and the two Flip Canvas items — stay available there, and every other colour
 //! mode keeps what it has today.
 //!
-//! The Crop tool's straighten turn shares `rotate_arbitrary_with` with this command and is *not
-//! measured* in Bitmap mode, so it keeps today's behaviour; the last test pins that the new check
-//! does not reach it.
+//! The Crop tool's turned crop shares `rotate_arbitrary_with` with this command; measured later
+//! (#17678), it is refused in Bitmap mode with the same alert (`crop_bitmap_turn_tests.rs`). The last
+//! test pins that Crop itself stays available there.
 
 use std::sync::Arc;
 
@@ -188,16 +188,11 @@ fn only_a_bitmap_document_greys_the_arbitrary_turn_out() {
 }
 
 #[test]
-fn the_crop_straighten_turn_still_turns_a_bitmap_document() {
-    // Not measured in the reference, so it keeps today's behaviour: `image.crop` with an `angle`
-    // turns through the same `rotate_arbitrary_with` the menu item runs, and stays ungated.
+fn crop_stays_available_in_a_bitmap_document_and_refuses_only_a_turn() {
+    // #17678: only a turned crop answers the Arbitrary alert; Crop itself stays available.
     let mut s = bitmap(32, 24);
     assert!(s.is_enabled("image.crop"), "Crop stays available in a Bitmap document");
-    let history = steps(&s);
-    let r = s
-        .execute("image.crop", json!({"x": 4, "y": 4, "width": 24, "height": 16, "angle": 10}))
-        .unwrap_or_else(|e| panic!("the Crop straighten turn keeps today's behaviour, got {e}"));
-    assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(24), Some(16)), "{r}");
-    assert_eq!(size_of(&s), (24, 16), "turned and cropped, as today");
-    assert_eq!(steps(&s), history + 1, "one History step");
+    let e = s.execute("image.crop", json!({"x": 4, "y": 4, "width": 24, "height": 16, "angle": 10})).unwrap_err();
+    assert!(matches!(&e, EngineError::Disabled(_, why) if why == REFUSAL), "a turned crop is refused with the alert, got {e}");
+    assert_eq!(size_of(&s), (32, 24), "and nothing changes");
 }

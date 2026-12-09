@@ -11,6 +11,8 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 const EYE: &str = "Toggle visibility of count group";
+const HIDE: &str = "Hide count group";
+const SHOW: &str = "Show count group";
 const FOLDER: &str = "Create a new count group";
 const TRASH: &str = "Delete the currently selected count group";
 
@@ -88,8 +90,28 @@ fn count_bar_greys_what_cannot_act() {
         assert_eq!(combo_disabled(&h), row.combo_disabled, "{}", at("group dropdown"));
         assert_eq!(disabled(&h, TRASH), row.trash_disabled, "{}", at("trash"));
         assert_eq!(disabled(&h, "Clear"), row.clear_disabled, "{}", at("Clear"));
-        assert!(!disabled(&h, EYE) && !disabled(&h, FOLDER), "{}", at("eye and folder"));
+        let eye = match (row.groups, row.hide_current) {
+            (0, _) => EYE,
+            (_, true) => SHOW,
+            _ => HIDE,
+        };
+        assert!(!disabled(&h, eye) && !disabled(&h, FOLDER), "{}", at("eye and folder"));
     }
+}
+
+#[test]
+fn count_group_visibility_button_names_its_next_action() -> Result<(), String> {
+    let mut h = harness(app(1));
+    for (label, visible) in [(HIDE, false), (SHOW, true)] {
+        h.get_by_label(label).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let doc = &h.state().session.active().ok_or("missing count document")?.doc;
+        assert_eq!(doc.measurement.count_groups[0].visible, visible, "{label}");
+    }
+    assert!(!disabled(&h, HIDE));
+    Ok(())
 }
 
 /// Drags the visible "Marker Size" caption `dx` points right in four moves.
