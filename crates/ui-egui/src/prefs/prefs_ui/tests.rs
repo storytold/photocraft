@@ -565,6 +565,19 @@ fn oversized_settings_warn_at_startup_and_preserve_the_file() {
     assert_eq!(alert.accesskit_node().live(), egui::accesskit::Live::Assertive);
     assert!(alert.accesskit_node().label().unwrap().contains("Changes to preferences and presets stored in config.toml will not be saved"));
 
+    // The announcement is transient, but the warning card must outlast the normal toast timeout.
+    let timeout = harness.state().session.prefs().interface.notification_duration_seconds;
+    let after_timeout = harness.ctx.input(|input| input.time) + f64::from(timeout) + 1.0;
+    harness.input_mut().time = Some(after_timeout);
+    harness.run_steps(2);
+    let cards = craft::ui::runtime::toast::cards(&harness.ctx, &craft::ui::runtime::env::WindowKey::main());
+    assert!(
+        cards.iter().any(|card| {
+            card.toast.title.as_ref().is_some_and(|title| title.as_str() == "Preferences file is too large") && card.toast.timeout.is_none()
+        }),
+        "the read-only settings warning stays visible until dismissed"
+    );
+
     let mut file = std::fs::File::open(path).unwrap();
     assert_eq!(file.metadata().unwrap().len(), length);
     let mut prefix = [0; 8];
