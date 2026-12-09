@@ -25,6 +25,7 @@ pub(crate) mod fill;
 mod navigate;
 mod paint;
 pub(crate) mod selection;
+mod tool_preset_picker;
 
 /// The right-click menu of the tool icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -289,6 +290,8 @@ struct LeadProps<'a> {
     tool: Tool,
     /// The tool picker is greyed while warping, as in the reference.
     warping: bool,
+    /// The tool preset picker the tool icon opens.
+    picker: tool_preset_picker::PickerProps,
     out: Outbox<'a, LeadEvent>,
 }
 
@@ -298,9 +301,11 @@ enum LeadEvent {
     Home,
     /// A row of the tool icon's menu was picked.
     Reset(Reset),
+    /// The tool preset picker reported something.
+    Picker(tool_preset_picker::PickerEvent),
 }
 
-/// The Home button and the tool's icon with its Reset Tool and Reset All Tools menu.
+/// The Home button and the tool's icon with its Reset Tool and Reset All Tools menu and its tool preset picker.
 fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let documents = app.session.documents().len();
     let auto = app.session.prefs().general.auto_show_home_screen;
@@ -312,6 +317,7 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         home_enabled: documents > 0 || !on,
         tool: app.ui.tool,
         warping: app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()),
+        picker: tool_preset_picker::PickerProps::of(app),
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("bar-lead", props, lead_view).show(ui);
@@ -323,6 +329,7 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     app.ui.status = e;
                 }
             }
+            LeadEvent::Picker(event) => tool_preset_picker::apply(app, event),
         }
     }
 }
@@ -340,6 +347,9 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
         let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
         if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
             props.out.send(LeadEvent::Reset(reset));
+        }
+        for event in tool_preset_picker::show(ui, &tool.response, &props.picker) {
+            props.out.send(LeadEvent::Picker(event));
         }
     });
 }
