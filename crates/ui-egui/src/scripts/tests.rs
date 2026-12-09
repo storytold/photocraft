@@ -1072,6 +1072,31 @@ fn the_keyboard_reaches_every_row_of_a_long_list() {
     assert_eq!(answered[0]["values"], json!([{"id": 1, "value": 999}]));
 }
 
+/// Enter on a list's row chooses it, as Space does: the script gets the list's change, not a
+/// click of the window's default button in its place.
+#[test]
+fn enter_on_a_list_row_is_the_lists_change() {
+    let window = dialog(
+        ScriptDialog::Window,
+        json!({"id": 0, "window": {"id": 0, "type": "window", "style": "dialog", "text": "Pick", "children": [
+            {"id": 1, "type": "listbox", "text": "Items", "items": ["first", "second"]},
+            {"id": 2, "type": "button", "text": "OK", "default": true}
+        ]}}),
+    );
+    let log = Log::default();
+    let mut h = harness(vec![vec![window]], &log, vec![]);
+    start_named(h.state_mut(), "pick.jsx");
+    h.run_steps(4);
+    shown(&h, "second").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let answered = log.answers.borrow().clone();
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    assert_eq!(answered[0]["event"], "change");
+    assert_eq!(answered[0]["values"], json!([{"id": 1, "value": 1}]));
+}
+
 /// Automation's synthetic input on a ScriptUI dialog is judged as running a script, as its
 /// `ui.dialog.*` requests are: refused, the run gets no event and the same window waits again.
 #[test]

@@ -531,6 +531,13 @@ fn node(ui: &mut Ui, n: &Value, st: &mut Draw, depth: usize, radios: &[u32], lab
                                         .inner;
                                     if label.clicked() {
                                         chosen = Some(i);
+                                        // Enter that chose a row is the list's: not the default
+                                        // button's click as well, which would replace the change.
+                                        if current != Some(i) {
+                                            ui.input_mut(|input| {
+                                                input.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. }));
+                                            });
+                                        }
                                     }
                                     let filter = egui::EventFilter { vertical_arrows: true, ..Default::default() };
                                     if pending == Some(i) {
