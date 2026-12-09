@@ -63,11 +63,6 @@ fn kept(h: &Harness<'static, Box<PhotocraftApp>>, field: &str) -> CropLength {
     length.expect("the field keeps a length")
 }
 
-/// `length` in inches.
-fn inches(length: CropLength) -> f64 {
-    length.value / length.unit.per_inch(72.0).expect("a physical unit")
-}
-
 #[test]
 fn an_out_of_range_length_alerts_once_and_keeps_a_value_in_range() {
     // Below 0.003 in and above 1000 in, each typed in the field's own unit.
@@ -87,15 +82,17 @@ fn an_out_of_range_length_alerts_once_and_keeps_a_value_in_range() {
         h.run_steps(5);
         let length = kept(&h, field);
         assert_eq!(length.unit, unit, "{field} {typed} {unit:?}: the field keeps its unit");
-        // The kept value may be rounded to the field's decimals, so allow a hair past the ends.
-        let held = inches(length);
-        assert!(held > INCHES.start() * 0.9 && held < INCHES.end() * 1.001, "{field} {typed} {unit:?}: kept {held} in is inside the range");
-        let typed_inches = typed.parse::<f64>().unwrap() / unit.per_inch(72.0).unwrap();
-        assert!((held - typed_inches).abs() > 1e-9, "{field} {typed} {unit:?}: the typed value is not kept");
+        // The closest end, in the field's unit; the kept value may be rounded to the field's decimals.
+        let per_inch = unit.per_inch(72.0).expect("a physical unit");
+        let typed_inches = typed.parse::<f64>().unwrap() / per_inch;
+        let closest = (if typed_inches < *INCHES.start() { *INCHES.start() } else { *INCHES.end() }) * per_inch;
+        let step = 10f64.powi(-((*unit.decimals().end()).max(2) as i32));
+        assert!((length.value - closest).abs() <= step, "{field} {typed} {unit:?}: kept {} {unit:?}, the closest end is {closest}", length.value);
         let open = crate::dialogs::alerts::alerts(h.state());
         assert_eq!(open.len(), 1, "{field} {typed} {unit:?}: one alert for one typed commit");
         crate::dialogs::testing::confirm(h.state_mut(), open[0]).unwrap();
-        assert!(crate::dialogs::alerts::alerts(h.state()).is_empty(), "{field} {typed} {unit:?}: OK closes the alert");
+        h.run_steps(5);
+        assert!(crate::dialogs::alerts::alerts(h.state()).is_empty(), "{field} {typed} {unit:?}: OK closes the alert and later passes don't reopen it");
         assert_eq!(kept(&h, field), length, "{field} {typed} {unit:?}: the closest value stays after OK");
     }
 }
