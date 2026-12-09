@@ -572,3 +572,31 @@ fn remap_surface_of_distant_tiles_does_not_densify_the_gap() {
     assert_eq!(out.pixel(499_999, 3), from_rgba(&fmt, a));
     assert_eq!(out.pixel(-500_001, 9), from_rgba(&fmt, b));
 }
+
+/// A layer whose untouched pixels read as an opaque colour (an Affinity Background, a KRA layer)
+/// is adjusted everywhere: the default pixel changes too, and an adjustment through a selection
+/// reaches the selected default pixels outside the stored ones.
+#[test]
+fn an_opaque_default_is_adjusted_too() {
+    let white = Surface::with_default(PixelFormat::RGBA8, &[1.0, 1.0, 1.0, 1.0]);
+    let mut s = white.clone();
+    adjust_surface(&mut s, &Adjustment::Invert, None, ColorMode::Rgb).unwrap();
+    assert_eq!(s.rgba(5, 5), [0.0, 0.0, 0.0, 1.0], "no stored pixels");
+    assert_eq!(s.rgba(-9000, 70_000), [0.0, 0.0, 0.0, 1.0], "far away");
+
+    // A stroke: the pixels around it are inverted too, not only its bounds.
+    let mut s = white.clone();
+    s.fill_rect(Rect::new(300, 300, 310, 310), &[1.0, 0.0, 0.0, 1.0]);
+    adjust_surface(&mut s, &Adjustment::Invert, None, ColorMode::Rgb).unwrap();
+    assert_eq!(s.rgba(305, 305), [0.0, 1.0, 1.0, 1.0]);
+    assert_eq!(s.rgba(311, 305), [0.0, 0.0, 0.0, 1.0], "beside the stroke, in its tile");
+    assert_eq!(s.rgba(5, 5), [0.0, 0.0, 0.0, 1.0], "outside its tile");
+
+    // Through a selection: only the selected pixels change.
+    let mut s = white.clone();
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(1000, 1000, 1010, 1010), &[1.0]);
+    adjust_surface(&mut s, &Adjustment::Invert, Some(&sel), ColorMode::Rgb).unwrap();
+    assert_eq!(s.rgba(1005, 1005), [0.0, 0.0, 0.0, 1.0], "selected");
+    assert_eq!(s.rgba(5, 5), [1.0, 1.0, 1.0, 1.0], "not selected");
+}
