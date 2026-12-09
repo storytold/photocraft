@@ -66,6 +66,12 @@ use open::{Target, non_defaults};
 use proxy::{ProxyBase, ProxyJob, Retoned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
+
+/// The end of one of RAW Develop's jobs (an open-time re-develop or its final step, a Save Images): handled. `false`
+/// for any other job.
+pub fn on_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) -> bool {
+    on_redevelop_event(app, e) || on_save_event(app, e)
+}
 pub use sidecar::sidecar_path;
 
 const PROXY_SIDE: usize = 900;
