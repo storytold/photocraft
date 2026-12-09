@@ -17,6 +17,16 @@ fn a_hidden_target_layer() {
     assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
 }
 
+/// Some colour channels targeted still edit the layer's pixels, so a hidden layer gets the alert, as the Burn tool's does.
+#[test]
+fn a_hidden_layer_with_one_colour_channel_targeted() {
+    let mut app = app(Tool::Dodge);
+    app.run("channel.target", json!({"channel": "Red"})).unwrap();
+    let id = active(&app);
+    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    refused(&mut app, "Could not use the dodge tool because the target layer is hidden.");
+}
+
 /// A targeted layer mask on a hidden layer keeps the status-bar refusal: only a pixel target gets the alert (CodeRabbit
 /// on #16284).
 #[test]
