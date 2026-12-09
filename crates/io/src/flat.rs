@@ -1457,6 +1457,10 @@ fn alloc_error(e: AllocationError, w: u32, h: u32) -> IoError {
 /// normal, fully opaque raster layer: its pixels can be written natively
 /// (keeping CMYK / depth exactly) instead of going through the compositor.
 pub(crate) fn single_layer(doc: &Document) -> Option<&Surface> {
+    // An empty Multichannel Background is a panel row, not the ink-channel composite.
+    if doc.is_multichannel_inks_only() {
+        return None;
+    }
     let [l] = &doc.layers[..] else { return None };
     match &l.content {
         LayerContent::Raster(s) if plain_layer(l, doc.mode) && s.format() == doc.pixel_format() => Some(s),
@@ -1960,6 +1964,7 @@ pub fn export_flat_with_renderer(
                 if format == Format::Tiff {
                     warnings.extend(crate::tiff_layers::flat_transparency_and_channels(doc, &mut img, opts.tiff_transparency, opts.preserve_alpha)?);
                 }
+                strip_exif(&mut img, format, opts, &mut warnings);
                 // Drain only once encoding succeeded: if it fails, the queued diagnostics stay
                 // with the renderer for the caller to report alongside the error.
                 let mut res = encode_image(&img, format, opts, warnings)?;
@@ -2013,6 +2018,7 @@ pub fn export_flat_with_renderer(
     if format == Format::Tiff {
         warnings.extend(crate::tiff_layers::flat_transparency_and_channels(doc, &mut img, opts.tiff_transparency, opts.preserve_alpha)?);
     }
+    strip_exif(&mut img, format, opts, &mut warnings);
     encode_image(&img, format, opts, warnings)
 }
 
@@ -2213,6 +2219,9 @@ fn stream_png_with_renderer(
     // metadata (and their warnings) before anything is rendered.
     let mut meta = src.meta();
     strip_xmp(&mut meta, opts);
+    if opts.strip_exif {
+        meta.exif = None;
+    }
     let row = try_buffer(w as usize, src.layout(alpha).channels() * src.sample.bytes()).map(|mut v| {
         v.resize(v.capacity(), 0);
         v
@@ -2311,6 +2320,17 @@ fn tga_image(doc: &Document, img: Image, bits: Option<TgaBits>, preserve_alpha: 
     }
 }
 
+/// The compressions DDS Options, `ddsCompression` and `--dds-compression` take: uncompressed and
+/// BC1 to BC3. The texture codec also writes BC4 and BC5, which saves don't offer.
+pub const DDS_COMPRESSIONS: [codecs::DdsCompression; 4] =
+    [codecs::DdsCompression::None, codecs::DdsCompression::Bc1, codecs::DdsCompression::Bc2, codecs::DdsCompression::Bc3];
+
+/// The compression `name` stands for (as [`codecs::DdsCompression::from_name`] reads it) when it
+/// is one of [`DDS_COMPRESSIONS`], else `None`.
+pub fn dds_compression(name: &str) -> Option<codecs::DdsCompression> {
+    codecs::DdsCompression::from_name(name).filter(|c| DDS_COMPRESSIONS.contains(c))
+}
+
 /// The image an RGB BMP of `bits` per pixel holds: 24 composites a transparent image over white,
 /// 32 gives an opaque image an opaque alpha; `None` keeps the image (32 with transparency, else
 /// 24). Grayscale images are written as they are. 16 bits is refused: the encoder has no 16-bit
@@ -2389,6 +2409,21 @@ fn with_alpha_channel(doc: &Document, img: Image, channel: &AlphaChannel, what: 
         y0 = y1;
     }
     Ok(Image::from_raw(w, h, ChannelLayout::Rgba, sample, data)?.with_icc(img.icc.clone()).with_meta(img.meta.clone()))
+}
+
+/// Strip EXIF after the image has the channel layout the codec will actually encode.
+fn strip_exif(img: &mut Image, format: Format, opts: &ExportOptions, warnings: &mut Vec<String>) {
+    if !opts.strip_exif {
+        return;
+    }
+    img.meta.exif = None;
+    // These codec routes use EXIF for resolution and can create a new EXIF block from DPI.
+    if format == Format::WebP || (format == Format::Jpeg && img.layout() == ChannelLayout::Cmyk) {
+        let dpi = img.meta.dpi.take();
+        if opts.encode.embed_metadata && dpi.is_some_and(|dpi| dpi != (72.0, 72.0)) {
+            warnings.push("resolution (DPI) omitted because this format stores it in EXIF".into());
+        }
+    }
 }
 
 /// Encodes a flat codec image as `format`: the fidelity warnings, then the codec. The end of
@@ -2553,7 +2588,7 @@ fn gif_dropped_metadata(doc: &Document, opts: &ExportOptions) -> Vec<String> {
     if doc.icc_profile.is_some() && opts.encode.embed_icc {
         w.push("ICC profile not supported; it will be dropped".into());
     }
-    if doc.metadata.exif.is_some() {
+    if !opts.strip_exif && doc.metadata.exif.is_some() {
         w.push("EXIF not supported; it will be dropped".into());
     }
     // Export As ▸ Metadata: None already dropped these before the generic encoder got to say so.
@@ -2805,6 +2840,21 @@ mod assumed_profile_tests {
 
     fn embedded(r: &ExportResult) -> Option<String> {
         codecs::decode(&r.bytes).unwrap().icc.map(|b| Profile::parse(&b).unwrap().description)
+    }
+
+    #[test]
+    fn exif_removal_does_not_generate_cmyk_jpeg_resolution_tags() {
+        let mut doc = doc(ColorMode::Cmyk);
+        doc.resolution_dpi = 300.0;
+        let ordinary = export_flat(&doc, Format::Jpeg, &ExportOptions::default()).unwrap();
+        let scrubbed = export_flat(&doc, Format::Jpeg, &ExportOptions { strip_exif: true, ..Default::default() }).unwrap();
+        let ordinary = codecs::decode(&ordinary.bytes).unwrap();
+        let scrubbed = codecs::decode(&scrubbed.bytes).unwrap();
+        assert_eq!(ordinary.layout(), ChannelLayout::Cmyk);
+        assert!(ordinary.meta.exif.is_some());
+        assert!(scrubbed.meta.exif.is_none());
+        assert_eq!(scrubbed.data(), ordinary.data());
+        assert_eq!(scrubbed.icc, ordinary.icc);
     }
 
     #[test]

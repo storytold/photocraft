@@ -32,6 +32,31 @@ fn preview_matches_real_move_and_never_edits_document_or_history() {
     assert_eq!(candidate, *s.active().unwrap().doc, "visual preview must match committed layer order");
 }
 
+#[test]
+fn move_to_rejects_an_unknown_copy_option_before_editing() {
+    let (mut s, ids) = new_session();
+    let source = ids[0];
+    let target = ids[2];
+    let active = s.active().unwrap();
+    let before = active.doc.clone();
+    let active_layer = active.active_layer;
+    let history = active.history.past_len();
+    let error = s.execute("layer.moveTo", json!({"layer": source.0, "target": target.0, "copi": true})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `copi`"), "{error}");
+    let active = s.active().unwrap();
+    assert_eq!(active.doc, before);
+    assert_eq!(active.active_layer, active_layer);
+    assert_eq!(active.history.past_len(), history);
+
+    let result = s.execute("layer.moveTo", json!({"layer": {"name": "Test 0"}, "target": target.0, "copy": true})).unwrap();
+    let duplicate = LayerId(result["layer"].as_u64().unwrap());
+    let active = s.active().unwrap();
+    assert_ne!(duplicate, source);
+    assert_eq!(active.doc.path_of(source), before.path_of(source));
+    assert!(active.doc.layer(duplicate).is_some());
+    assert_eq!(active.history.past_len(), history + 1);
+}
+
 /// A previewed ⌥-drag copy names its layers like the committed copy, with and without the "copy" suffix option.
 #[test]
 fn preview_copy_and_no_copy_suffix_option_match_committed_layers() {

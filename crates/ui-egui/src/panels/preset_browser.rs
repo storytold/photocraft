@@ -9,6 +9,7 @@ use craft::theme::Srgba;
 use craft::ui::buttons::IconButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, DropZone, Entry, MemoProps, PlainData, Props as _, Revision, Show as _, Tracked, Trigger};
+use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, PanelRow};
 use craft::ui::patterns::presets::{
@@ -26,6 +27,7 @@ use photocraft_engine::pattern_cmds::PatternLibrary;
 use photocraft_engine::presets::PresetsExt;
 use photocraft_engine::presets::shapes::ShapePreset;
 use photocraft_engine::presets::styles::StylePreset;
+use photocraft_engine::presets::tools::ToolPreset;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
@@ -419,8 +421,8 @@ fn paint_gradient(cx: &ContentPainterCx, rect: Rect, stops: &[(f32, [f32; 4])]) 
     cx.with_draw(|draw| draw.stroke(&PaintShape::Rect(rect, radius), StrokeWidth::Thin, edge));
 }
 
-/// Window › Gradients: a click selects the gradient for the Gradient tool, a double click or a drop on the canvas
-/// applies it.
+/// Window › Gradients: a click selects the gradient for the Gradient tool, a double click opens its inline rename,
+/// and a drop on the canvas applies it.
 pub fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // PLAN: the current-gradient strip above the browser needs a painter component; the browser's selected row shows it.
     let (names, inputs) = gradient_inputs(app);
@@ -919,8 +921,39 @@ fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<PresetRow<Pre
                 Some(tool) => row.accessible_name(crate::i18n::fmt(tl!("{preset}, {tool}"), &[("preset", name), ("tool", tl!(tool.label()))])),
                 None => row,
             }
+            .tooltip(name.clone())
         })
         .collect()
+}
+
+struct PendingToolPresetDelete(ToolPreset);
+
+fn ask_to_delete_tool_preset(app: &mut PhotocraftApp, name: &str) {
+    let Some(preset) = app.session.presets().tool_presets.iter().find(|preset| preset.name == name).cloned() else { return };
+    let question = crate::i18n::fmt(tl!("Delete the tool preset \"{name}\"?"), &[("name", name)]);
+    let prompt = StandardPrompt::custom(question)
+        .title(tl!("Delete Tool Preset").to_owned())
+        .icon(craft::behavior::IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(PendingToolPresetDelete(preset));
+    // One question at a time: with another one open, say why nothing happened rather than drop the request.
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then delete the tool preset again."));
+    }
+}
+
+/// Handles the hosted prompt even if the Tool Presets panel is no longer being drawn.
+pub(crate) fn answer_tool_preset_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(PendingToolPresetDelete(preset)) = answer.take_tag::<PendingToolPresetDelete>() else { return false };
+    if answer.choice == PromptChoice::Proceed {
+        if !app.session.presets().tool_presets.contains(&preset) {
+            crate::dialogs::alerts::report_error(app, tl!("The tool preset changed. Select it again to delete it."));
+        } else if run(app, "tool.presets.edit", json!({"action": "delete", "preset": preset.name})).is_some() {
+            app.ui.presets_ui.selected.remove(TOOL_PRESETS.id);
+        }
+    }
+    true
 }
 
 // ------------------------------------------------------------------ events
@@ -938,6 +971,9 @@ pub(crate) enum Act {
     CustomShapeTool,
     /// Apply the tool preset of this name.
     ToolPreset(String),
+    ConfirmToolPresetDelete(String),
+    /// Open the rename of the preset of this name.
+    Rename(String),
 }
 
 /// The command `panel` runs for `event`, `None` for the events the browser keeps (open state) or that change nothing.
@@ -946,15 +982,18 @@ pub(crate) enum Act {
 pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[PresetKey], selected: Option<&str>) -> Option<Act> {
     let edit = format!("{}.edit", panel.prefix);
     let run = |params: Value| Some(Act::Run(edit.clone(), params));
+    let delete = |key: &str| {
+        if panel.id == TOOL_PRESETS.id { Some(Act::ConfirmToolPresetDelete(key.to_owned())) } else { run(json!({"action": "delete", "preset": key})) }
+    };
     match event {
         PresetEvent::Rename { key: PresetKey::Item(key), text, .. } => run(json!({"action": "rename", "preset": key, "name": text})),
         PresetEvent::Rename { key: PresetKey::Group(group), text, .. } => run(json!({"action": "renameGroup", "group": group, "name": text})),
-        PresetEvent::Delete(PresetKey::Item(key)) => run(json!({"action": "delete", "preset": key})),
+        PresetEvent::Delete(PresetKey::Item(key)) => delete(key),
         PresetEvent::Delete(PresetKey::Group(group)) => run(json!({"action": "deleteGroup", "group": group})),
         PresetEvent::MoveTo { key: PresetKey::Item(key), group: PresetKey::Group(group), .. } => run(json!({"action": "move", "preset": key, "to": group})),
         PresetEvent::Footer(PresetFooterEvent::NewGroup) => run(json!({"action": "newGroup", "name": "Group"})),
         PresetEvent::Footer(PresetFooterEvent::New) => Some(Act::Run(format!("{}.new", panel.prefix), (panel.new_params)())),
-        PresetEvent::Footer(PresetFooterEvent::Delete) => selected.and_then(|key| run(json!({"action": "delete", "preset": key}))),
+        PresetEvent::Footer(PresetFooterEvent::Delete) => selected.and_then(delete),
         PresetEvent::Reorder(edit) if matches!(edit.phase(), Some(craft::behavior::GesturePhase::Commit) | None) => {
             let mv = edit.value()?;
             // `to` counts the rows left once the moved ones, with a moved folder's presets, are taken out.
@@ -991,7 +1030,8 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
 }
 
 /// `panel`'s own handling of the events that use a preset (and, for Tool Presets, of New): Patterns select and fill,
-/// Styles apply, Gradients select and apply, Shapes pick and place, Tool Presets apply.
+/// Styles apply, Gradients select, rename on a double click and apply on a drop, Shapes pick and place, Tool Presets
+/// apply.
 fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<PresetKey>) -> Option<Act> {
     if panel.id == TOOL_PRESETS.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New)) {
         return Some(Act::Run(format!("{}.new", panel.prefix), tool_presets::new_params(app, app.ui.tool)));
@@ -1006,6 +1046,8 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
         "patterns" if select => Act::Run("pattern.presets.select".into(), json!({"pattern": key})),
         "patterns" => Act::Run("pattern.presets.apply".into(), json!({"pattern": key})),
         "gradients" if select => Act::Run("gradient.presets.select".into(), json!({"preset": key})),
+        // A double click's first click has selected the gradient; the second opens its rename (#17724).
+        "gradients" if at.is_none() => Act::Rename(key.clone()),
         "gradients" => Act::Run("gradient.presets.apply".into(), json!({"preset": key})),
         "shapes" if select => Act::CustomShapeTool,
         "shapes" => Act::Run("shape.presets.place".into(), shape_place(app, key, at)),
@@ -1035,8 +1077,10 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
         }
         match act {
             Act::MoveFolder { from, before } => app.ui.presets_ui.move_group(panel.id, names, &from, before.as_deref()),
-            Act::CustomShapeTool => app.ui.tool = Tool::CustomShape,
+            Act::CustomShapeTool => crate::tool_memory::select(app, Tool::CustomShape),
             Act::ToolPreset(name) => tool_presets::select(app, &name),
+            Act::ConfirmToolPresetDelete(name) => ask_to_delete_tool_preset(app, &name),
+            Act::Rename(name) => PresetBrowser::request_rename(ctx, browser_id(panel), &PresetKey::Item(name)),
             Act::Run(command, params) => {
                 let Some(reply) = run(app, &command, params) else { continue };
                 after(app, ctx, panel, &event, &reply);
@@ -1226,9 +1270,25 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
 mod tests;
 
 #[cfg(test)]
+#[path = "tool_presets_delete_confirm_tests.rs"]
+mod tool_presets_delete_confirm_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_row_tooltip_tests.rs"]
+mod tool_presets_row_tooltip_tests;
+
+#[cfg(test)]
 #[path = "tool_presets_row_icon_tests.rs"]
 mod tool_presets_row_icon_tests;
 
 #[cfg(test)]
+#[path = "preset_panels/tool_presets_highlight_tests.rs"]
+mod tool_presets_highlight_tests;
+
+#[cfg(test)]
 #[path = "gradients_panel_thumbnail_tests.rs"]
 mod gradients_panel_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "gradients_panel_double_click_tests.rs"]
+mod gradients_panel_double_click_tests;
