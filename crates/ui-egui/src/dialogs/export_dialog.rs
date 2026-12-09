@@ -334,10 +334,22 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     open_sized(app, stem, None, PixelSize::new(size.width, size.height), Vec::new())
 }
 
+/// Settings remembered before JPG's Quality became the 1..7 scale (#13722) still carry a 1..100
+/// quality, and the dialog would fit 8..100 onto its top step. Put such a value on its nearest step
+/// first, as `options_of` does for presets; a remembered step stays as it is.
+fn migrate_remembered_jpg_quality(ctx: &egui::Context) {
+    let remembered = craft::ui::runtime::memory::saved_value::<Option<ExportOptions>>(ctx, &REMEMBER);
+    if let Some(mut last) = remembered.filter(|last| last.format == "jpg" && last.quality > JPG_QUALITY_MAX) {
+        last.quality = jpg_quality_step(last.quality);
+        craft::ui::runtime::memory::set_saved_value(ctx, &REMEMBER, Some(last));
+    }
+}
+
 /// The dialog fitted to a `source`-sized document or layer. Fitting the document first would
 /// replace a remembered pixel size the document can't take with the percent, even when the layer
 /// can take it.
 fn open_sized(app: &mut PhotocraftApp, stem: String, title: Option<String>, source: PixelSize, layers: Vec<LayerId>) -> Result<DialogId, String> {
+    migrate_remembered_jpg_quality(app.ctx());
     let prefs = app.session.prefs().export.clone();
     let mut options = ExportOptions::default();
     // JPG's Quality is the 1..7 scale (#13722); the Export preference still carries the old 1..100

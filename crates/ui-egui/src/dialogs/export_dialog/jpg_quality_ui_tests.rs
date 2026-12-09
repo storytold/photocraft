@@ -29,7 +29,11 @@ fn quality_app() -> Box<PhotocraftApp> {
 
 /// The Export As dialog open, driven through its own frames.
 fn quality_harness() -> QualityHarness {
-    let app = quality_app();
+    harness_for(quality_app())
+}
+
+/// The Export As dialog of `app` open, driven through its own frames.
+fn harness_for(app: Box<PhotocraftApp>) -> QualityHarness {
     let mut h = Harness::builder()
         .with_size(egui::vec2(1100.0, 900.0))
         .with_step_dt(1.0 / 60.0)
@@ -159,6 +163,23 @@ fn the_jpg_row_spans_the_seven_steps() {
     let held = shown(&h).quality;
     assert!((JPG_QUALITY_MIN..=JPG_QUALITY_MAX).contains(&held), "a typed 40 stays on the scale, held {held}");
     assert_eq!(written_quality(&h), Some(jpg_encoder_quality(held)), "and the file writes the step the row holds");
+}
+
+/// Settings remembered from an export before the 1..7 scale carry a percent: a JPG remembered at 43
+/// opens on step 3, its nearest step, not on the top step the dialog's own clamp would give it. A
+/// remembered step opens as itself.
+#[test]
+fn a_remembered_percent_quality_opens_on_its_nearest_step() {
+    for (remembered, want) in [(43, 3), (85, 6), (2, 2)] {
+        let app = quality_app();
+        let mut last = ExportOptions::default();
+        last.format = "jpg".into();
+        last.quality = remembered;
+        craft::ui::runtime::memory::set_saved_value(app.ctx(), &REMEMBER, Some(last));
+        let h = harness_for(app);
+        assert_eq!(shown(&h).format, "jpg", "the remembered format opens");
+        assert_eq!(shown(&h).quality, want, "a remembered {remembered} opens on step {want}");
+    }
 }
 
 /// A quality set in a session that ends without an export does not open the next one: JPG on 7,
