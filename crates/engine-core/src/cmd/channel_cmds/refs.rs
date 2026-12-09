@@ -156,6 +156,25 @@ fn source_layer(doc: &Document, p: &Value, cmd: &str) -> Result<Option<LayerId>>
         .ok_or_else(|| bad(cmd, format!("no source layer named \"{name}\"")))
 }
 
+/// Whether source spec `p` names a layer (a name or `{"name":..}`) its document does not have.
+/// Apply Image then records its step and changes nothing, as the reference does (#14506).
+pub(super) fn names_missing_layer(s: &Session, p: &Value) -> Result<bool> {
+    let doc = &s.documents().get(doc_index(s, p, "document")?).ok_or(EngineError::NoDocument)?.doc;
+    let named = match p.get("layer") {
+        Some(Value::String(_)) => true,
+        Some(Value::Object(o)) => o.len() == 1 && o.get("name").is_some_and(Value::is_string),
+        _ => false,
+    };
+    Ok(named && source_layer(doc, p, "").is_err())
+}
+
+/// Apply Image reads "RGB" or an RGB colour channel of a Grayscale source as its Gray (#14506).
+fn gray_for_rgb_name(cmd: &str, doc: &Document, v: &Value) -> Option<ChanRef> {
+    let name = v.as_str().or_else(|| v.get("color").and_then(Value::as_str))?;
+    let rgb = ["rgb", "red", "green", "blue"].iter().any(|n| n.eq_ignore_ascii_case(name));
+    (cmd == "image.applyImage" && doc.mode == ColorMode::Grayscale && rgb).then_some(ChanRef::Composite)
+}
+
 /// Planes of channel `r` from document `doc` (`layer` = None: merged). A composite gives one
 /// plane per colour channel; everything else gives one plane.
 fn ref_planes(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r: ChanRef) -> Result<Vec<Vec<f32>>> {
@@ -329,17 +348,24 @@ pub(super) fn resolve_source(s: &Session, p: &Value, cmd: &str, gray: bool) -> R
             _ => return Err(bad(cmd, "the source must target one colour or alpha channel")),
         }
     } else {
-        p.get("channel").map_or(Some(ChanRef::Composite), |v| parse_ref(v, &st.doc)).ok_or_else(|| bad(cmd, "unknown `channel`"))?
+        p.get("channel")
+            .map_or(Some(ChanRef::Composite), |v| parse_ref(v, &st.doc).or_else(|| gray_for_rgb_name(cmd, &st.doc, v)))
+            .ok_or_else(|| bad(cmd, "unknown `channel`"))?
     };
     let layer = source_layer(&st.doc, p, cmd)?;
+    // An explicit merged transparency source reads all visible layers. An omitted layer
+    // retains the existing active-layer transparency behavior.
+    let merged_transparency = r == ChanRef::Transparency && p.get("layer").is_some_and(|v| v == "merged");
+    // Apply Image refuses it on a document with a Background, whose merged alpha is solid (#14506).
+    if cmd == "image.applyImage" && merged_transparency && st.doc.background().is_some() {
+        return Err(bad(cmd, "Could not complete the command because a required channel reference was not provided."));
+    }
     Ok(ResolvedSource {
         doc: st.doc.clone(),
         r,
         layer,
         active: st.active_layer,
-        // An explicit merged transparency source reads all visible layers. An omitted layer
-        // retains the existing active-layer transparency behavior.
-        merged_transparency: r == ChanRef::Transparency && p.get("layer").is_some_and(|v| v == "merged"),
+        merged_transparency,
         gray,
         invert: p.get("invert").and_then(Value::as_bool).unwrap_or(false),
     })
@@ -504,7 +530,14 @@ pub(super) fn mask_plane(s: &Session, p: &Value, cmd: &str) -> Result<Option<Vec
     match source_spec(p, "mask", "mask") {
         None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(None),
         Some(m) if m.get("channel").is_none_or(|c| c == "none") => Ok(None),
-        Some(m) => Ok(Some(source(s, &m, cmd, true)?.remove(0))),
+        Some(m) => {
+            // Apply Image ignores a mask from a document of another size (#14506).
+            let size = s.documents().get(doc_index(s, &m, "document")?).map(|d| d.doc.size);
+            if cmd == "image.applyImage" && size != s.active().map(|d| d.doc.size) {
+                return Ok(None);
+            }
+            Ok(Some(source(s, &m, cmd, true)?.remove(0)))
+        }
     }
 }
 

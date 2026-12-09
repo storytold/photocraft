@@ -2028,14 +2028,16 @@ fn remaining_events_import_in_their_photoshop_shapes() {
     assert_eq!(path_text(&D::Text(UnicodeString::new("x"))), None);
     assert_eq!(path_text(&path_value("")), None);
 
-    // Apply Image by layer name runs on a document; a missing name is a clear error.
+    // Apply Image by layer name runs on a document; a missing name is one step that changes
+    // nothing (#14506).
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     s.execute("layer.new.layer", json!({"name": "High-Frequency"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
     s.execute("image.applyImage", steps[8].params.clone()).unwrap();
-    let e = s.execute("image.applyImage", json!({"source": {"layer": "Nope"}})).unwrap_err().to_string();
-    assert!(e.contains("Nope"), "{e}");
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("image.applyImage", json!({"source": {"layer": "Nope"}})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
 }
 
 fn channel_ord(value: &str) -> D {
