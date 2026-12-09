@@ -94,3 +94,20 @@ fn bad_input_is_refused_and_changes_nothing() {
     }
     assert_eq!((steps(&s), names(&s)), (before, layers));
 }
+
+#[test]
+fn a_clipped_anchor_gets_the_fill_below_its_clipping_base_unclipped() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Base"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Cutout"})).unwrap();
+    s.execute("layer.createClippingMask", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.layers.iter().any(|l| l.name == "Cutout" && l.clipped), "the cutout is clipped to Base");
+    let id = s.execute(FILL, json!({"color": "#336699"})).unwrap()["layer"].as_u64().unwrap();
+    let names = names(&s);
+    let at = names.iter().position(|n| n == "Background 1").expect("the fill");
+    assert_eq!(&names[at + 1..], ["Base", "Cutout"], "below the clipping base, not inside the clip group: {names:?}");
+    let doc = &s.active().unwrap().doc;
+    assert!(!doc.layer(photocraft_doc::LayerId(id)).unwrap().clipped, "a background fill is not clipped");
+    assert!(doc.layers.iter().any(|l| l.name == "Cutout" && l.clipped), "the cutout stays clipped to Base");
+}

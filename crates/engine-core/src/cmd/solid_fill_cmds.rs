@@ -105,7 +105,10 @@ fn fill_behind(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::NoLayer(anchor));
         }
         let layer = Layer::new(doc.next_layer_name("Background"), LayerContent::Fill(fill));
-        let id = crate::layer_place::insert_new(doc, Some(anchor), layer, crate::layer_place::Place::Below);
+        // Under a clipped anchor the fill would join the clipping mask and show only inside its base: it goes below the
+        // base instead, so it stays the background of the whole clip group.
+        let below = if doc.layer(anchor).is_some_and(|l| l.clipped) { crate::clip_group::base_of(doc, anchor).unwrap_or(anchor) } else { anchor };
+        let id = crate::layer_place::insert_new(doc, Some(below), layer, crate::layer_place::Place::Below);
         *active = Some(id);
         Ok(id)
     })?;
