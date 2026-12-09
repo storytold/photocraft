@@ -77,6 +77,11 @@ pub fn dismissed(app: &PhotocraftApp, pref: &str) -> bool {
     app.session.prefs().dialogs.get(pref).and_then(|v| v.get("skip")).and_then(Value::as_bool) == Some(true)
 }
 
+/// Whether Reset All Warning Dialogs brought back the question remembered as `pref` and it has not shown since.
+pub(crate) fn restored(app: &PhotocraftApp, pref: &str) -> bool {
+    app.session.prefs().dialogs.get(pref).and_then(|value| value.get(WARNING_DIALOG_RESTORED)).and_then(Value::as_bool) == Some(true)
+}
+
 /// Confirms the immediate reset independently of the Preferences window's draft.
 pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp) {
     let prompt = StandardPrompt::custom(tl!("Show previously dismissed warning dialogs again?"))
@@ -106,6 +111,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(DELETE_NOTE_PREF)
     } else if prompt.tag_as::<replace_layer_mask_prompt::ReplaceMask>().is_some() {
         Some(replace_layer_mask_prompt::PREF)
+    } else if let Some(replace) = prompt.tag_as::<super::replace_vector_mask_prompt::ReplaceVectorMask>() {
+        replace.pref()
     } else if let Some(trash) = prompt.tag_as::<mask_trash_prompt::MaskTrash>() {
         trash.pref()
     } else {
@@ -136,6 +143,16 @@ pub fn info_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'st
         .dont_show_again()
         .tag(AlertOnce { pref });
     open_prompt(app, prompt).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
+}
+
+/// Whether the warning reset restored the question remembered as `pref`: its box then starts ticked, once. For the
+/// questions drawn outside the dialog host, which [`feed_restored_warning`] does not reach.
+pub(crate) fn take_restored(app: &mut PhotocraftApp, pref: &str) -> bool {
+    let restored = app.session.prefs().dialogs.get(pref).and_then(|value| value.get(WARNING_DIALOG_RESTORED)).and_then(Value::as_bool) == Some(true);
+    if restored {
+        app.session.edit_prefs(|prefs| prefs.dialogs.remove(pref));
+    }
+    restored
 }
 
 /// Keeps "Don't show again" for the question remembered as `pref`, with the other dialog preferences.

@@ -1,7 +1,7 @@
 //! #16827: the stroke cursor is hidden only while painting. The Cursors page enforces the two
 //! options' exclusivity and can recover from a preferences file with both set.
 
-use craft::behavior::{Cursor, PaintedCursor};
+use craft::behavior::{Cursor, OutlineWeight, PaintedCursor};
 use craft::ui::runtime::windows::WindowHost;
 use egui::accesskit::{Role, Toggled};
 use egui::{Key, Modifiers, PointerButton};
@@ -50,13 +50,20 @@ fn hides_during_a_real_stroke_and_restores_the_tip_on_release() {
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
     h.state_mut().session.tools.brush.size = 40.0;
     WindowHost::of(&h.ctx).set_caps_lock(Some(false));
+    h.state_mut().run("prefs.set", json!({"path": "cursors.brushTipOutline", "value": "thin"})).unwrap();
     let hidden = Cursor::Painted(PaintedCursor::Hidden);
     let crosshair = Cursor::Painted(PaintedCursor::PreciseCrosshair);
     for (hide, only_crosshair) in [(false, false), (true, false), (true, true)] {
         paint_prefs(&mut h, hide, only_crosshair);
         hover(&mut h, 100.0, 150.0, Modifiers::NONE);
         let tip = canvas_cursor(&h);
-        assert!(matches!(tip, Cursor::Painted(PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. })), "{tip:?}");
+        assert!(
+            matches!(
+                tip,
+                Cursor::Painted(PaintedCursor::Circle { weight: OutlineWeight::Thin, .. } | PaintedCursor::Outline { weight: OutlineWeight::Thin, .. })
+            ),
+            "{tip:?}"
+        );
         primary(&mut h, 100.0, true, Modifiers::NONE);
         assert!(stroking(h.state()).is_some(), "the press starts a paint stroke");
         let expected = if only_crosshair {

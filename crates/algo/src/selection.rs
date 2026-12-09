@@ -137,7 +137,7 @@ pub fn mask_to_surface(m: &[f32], area: Rect) -> Surface {
 }
 
 mod combine_mask;
-pub use combine_mask::combine_band;
+pub use combine_mask::{combine_band, combine_band_scaled};
 
 /// Combines `new` with `old` by `mode`. Returns `None` when nothing is selected.
 pub fn combine(old: Option<&Surface>, new: &[f32], area: Rect, mode: SelectionMode) -> Option<Surface> {
@@ -511,6 +511,12 @@ pub enum ColorDistance {
     /// changes add up. Only opaque colours were measured, so a partly transparent seed or pixel
     /// uses [`Self::LargestChannel`].
     Spread,
+    /// The largest channel difference, or twice the largest change in a halved channel pair
+    /// `⌊(R − G) / 2⌋`, `⌊(G − B) / 2⌋`, `⌊(B − R) / 2⌋`, whichever is larger. Against a
+    /// whole-number Tolerance `T` this is the reference's rule, every channel within `T` and every
+    /// halved pair within `⌊T / 2⌋` (#17739). Only opaque colours were measured, so a partly
+    /// transparent seed or pixel uses [`Self::LargestChannel`].
+    HalvedPairs,
 }
 
 impl ColorDistance {
@@ -520,9 +526,16 @@ impl ColorDistance {
 
     fn rgb_levels(self, p: [i32; 4], seed: [i32; 4]) -> i32 {
         let d = [0, 1, 2].map(|c| p[c].saturating_sub(seed[c]));
+        let largest = d.iter().fold(0, |m, v| m.max(v.saturating_abs()));
         match self {
             Self::Spread if p[3] == 255 && seed[3] == 255 => d.iter().fold(0, |m, v| m.max(*v)).saturating_sub(d.iter().fold(0, |m, v| m.min(*v))),
-            Self::LargestChannel | Self::Spread => d.iter().fold(0, |m, v| m.max(v.saturating_abs())),
+            Self::HalvedPairs if p[3] == 255 && seed[3] == 255 => {
+                // Halves round towards minus infinity, as in the reference.
+                let half = |c: [i32; 4], i: usize, j: usize| c[i].saturating_sub(c[j]).div_euclid(2);
+                let pairs = [(0, 1), (1, 2), (2, 0)].map(|(i, j)| (half(p, i, j) - half(seed, i, j)).abs());
+                largest.max(2 * pairs.into_iter().max().unwrap_or(0))
+            }
+            Self::LargestChannel | Self::Spread | Self::HalvedPairs => largest,
         }
     }
 }
@@ -612,8 +625,12 @@ pub(crate) enum BucketAlpha<'a> {
     Visible,
     /// RGB/16: apply the measured rule only to alpha values on the 8-bit step lattice.
     Stepped16(&'a Surface),
-    /// Unmeasured modes, depths and transparency-locked fills retain their previous alpha band.
+    /// Unmeasured modes and depths retain their previous alpha band.
     Band,
+    /// Transparency-locked fills of the RGB/8 and RGB/16 samples: the previous alpha band, since
+    /// #17733 did not measure a locked fill with a semi-transparent seed, and the measured rule
+    /// for two opaque colours (#17739), which the lock does not change.
+    Locked,
 }
 
 /// Whether a stored 16-bit alpha is an exact 8-bit step. Intermediate values were not measured
@@ -638,6 +655,10 @@ enum MatchRule<'a> {
 /// For measured RGB/8 and RGB/16 samples, a visible seed matches every nonzero-alpha pixel
 /// whose straight colour is within Tolerance. Alpha otherwise plays no part. The caller's
 /// `alpha` rule preserves the previous alpha band for inputs that were not measured.
+///
+/// Two opaque colours are measured by channel and by halved channel pair (#17739,
+/// [`ColorDistance::HalvedPairs`]) in the same RGB/8 and RGB/16 samples, locked or not; the other
+/// modes and depths keep the largest channel difference.
 pub(crate) fn wand_region_bucket(
     img: &[[u8; 4]],
     area: Rect,
@@ -647,7 +668,11 @@ pub(crate) fn wand_region_bucket(
     anti_alias: bool,
     alpha: BucketAlpha<'_>,
 ) -> Option<Region> {
-    region_by_rule(img, area, seed, None, tolerance, contiguous, anti_alias, None, ColorDistance::LargestChannel, MatchRule::Bucket(alpha))
+    let distance = match alpha {
+        BucketAlpha::Visible | BucketAlpha::Stepped16(_) | BucketAlpha::Locked => ColorDistance::HalvedPairs,
+        BucketAlpha::Band => ColorDistance::LargestChannel,
+    };
+    region_by_rule(img, area, seed, None, tolerance, contiguous, anti_alias, None, distance, MatchRule::Bucket(alpha))
 }
 
 /// [`wand_region_by`] over unclamped integer RGB levels and 8-bit alpha, as read by
@@ -1762,3 +1787,7 @@ mod tests;
 #[cfg(test)]
 #[path = "selection_bucket_alpha_band_tests.rs"]
 mod bucket_alpha_band_tests;
+
+#[cfg(test)]
+#[path = "paint_bucket_colour_distance_tests.rs"]
+mod paint_bucket_colour_distance_tests;

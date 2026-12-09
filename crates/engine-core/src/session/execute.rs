@@ -40,6 +40,9 @@ impl Session {
         if id == "layer.frame.setContent" {
             crate::frame_cmds::precheck_set_content(self, params)?;
         }
+        if id == "layer.setProps" {
+            crate::cmd::table::model::layer_menu::refuse_locks_in_indexed(self, params)?;
+        }
         Ok(())
     }
 
@@ -99,6 +102,7 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         for admit in &crate::registry::hooks().admit {
             admit(self, id, params)?;
         }
@@ -188,6 +192,24 @@ impl Session {
         // with several layers selected (#17306).
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
+        }
+        // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves
+        // the named layer itself, so an enablement query (no temporary activation) sees the same
+        // target as the call; the menu (no params) checks every selected layer (#18487).
+        if spec.id == "layer.pasteShapeAttributes" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            let target = commands::explicit_layer(self, params).map_err(|e| e.to_string())?;
+            return crate::vector_cmds::shape_attributes_paste_refusal(self, target.as_slice());
+        }
+        // Copy Shape Attributes naming its layer likewise copies that shape layer whatever is active
+        // or selected.
+        if spec.id == "layer.copyShapeAttributes" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            let target = commands::explicit_layer(self, params).map_err(|e| e.to_string())?;
+            let d = self.active().ok_or("no document open")?;
+            return match target.and_then(|id| d.doc.layer(id)) {
+                Some(l) if matches!(l.content, photocraft_doc::LayerContent::Shape(_)) => Ok(()),
+                Some(_) => Err("the named layer is not a shape layer".into()),
+                None => Err("no such layer".into()),
+            };
         }
         channel_cmds::mask_target_enabled(self, spec.id, params).unwrap_or_else(|| (spec.enabled)(self))
     }
@@ -330,8 +352,11 @@ impl Session {
             samplers_removed = n - st.color_samplers.len();
         }
         // The painting symmetry stays on its pixels too (Photoshop keeps it as a path).
+        let symmetry_before = st.symmetry.clone();
         if let Some(a) = symmetry_map {
             st.symmetry = st.symmetry.take().and_then(|sym| sym.transform(&a));
+            st.last_symmetry = st.last_symmetry.take().and_then(|sym| sym.transform(&a));
+            crate::symmetry_cmds::redraw_bound_path(st);
         }
         // The pixels the edit can have changed, as its undo would report them: nothing for a
         // selection, guides or a layer's name (a new lasso selection used to recomposite a large
@@ -345,6 +370,8 @@ impl Session {
         let key = self.coalesce_request.clone();
         let st = self.active_mut().ok_or(EngineError::NoDocument)?;
         let layers = st.layer_target();
+        let from = st.history.row_id(st.history.past_len());
+        st.edit_from = from;
         if !record {
             // Nothing to coalesce with: the next recorded step starts a state of its own.
             st.coalesce = None;
@@ -360,6 +387,11 @@ impl Session {
             let changes = visibility_changes(&before, &st.doc);
             st.history.add_current_visibility(&changes);
             st.coalesce = key;
+        }
+        // The state the edit made keeps the symmetry in force, so Undo puts back one it moved and
+        // Redo moves it again. An unrecorded edit that moved it leaves it on the current state.
+        if record || symmetry_before != st.symmetry {
+            crate::symmetry_cmds::state_made(st, from, symmetry_before);
         }
         st.bump_revision(keep_clean);
         st.last_damage = damage;
@@ -468,6 +500,8 @@ mod bitmap_mode_tests {
             }
         }
         let e = s.execute("image.adjustments.hdrToning", json!({"list": true, "exposure": 1})).unwrap_err().to_string();
+        assert!(e.contains("unknown parameter `list`"), "{e}");
+        let e = s.execute("image.adjustments.hdrToning", json!({"exposure": 1})).unwrap_err().to_string();
         assert!(e.contains("Bitmap mode"), "{e}");
         assert_eq!(s.active().unwrap().history.past_len(), steps, "no edit");
         assert!(s.execute("filter.filterGallery", list).unwrap()["filters"].is_array(), "the gallery catalogue still answers");

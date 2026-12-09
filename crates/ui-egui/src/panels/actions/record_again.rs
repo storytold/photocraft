@@ -16,6 +16,8 @@ pub(crate) struct Held {
     dialog: DialogId,
     selection: Value,
     command: String,
+    /// The recorded values the editor hides; its answer keeps them ([`crate::filter_dialog::hidden_values`]).
+    hidden: serde_json::Map<String, Value>,
     document: Option<(DocId, u64, Option<LayerId>)>,
     gate: Option<super::Gate>,
     automated: bool,
@@ -59,6 +61,7 @@ pub(super) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Resul
     let mut held = Held {
         dialog: DialogId::NULL,
         selection,
+        hidden: crate::filter_dialog::hidden_values(&target.command, &target.params),
         command: target.command,
         document: app.session.active().map(|s| (s.doc.id, s.revision, s.active_layer)),
         gate,
@@ -94,6 +97,9 @@ fn judge(app: &PhotocraftApp, held: &Held, command: &str, params: &Value) -> Res
     if command != held.command {
         return Err(tl!("The Record Again command changed.").into());
     }
+    let mut params = params.clone();
+    crate::filter_dialog::add_hidden_values(&mut params, &held.hidden);
+    let params = &params;
     let mut request = held.selection.clone();
     request["params"] = params.clone();
     authorize(app, held, COMMAND, &request)?;

@@ -3,9 +3,9 @@
 //! every change runs as an undoable engine command (`view.newGuide` / `view.moveGuide` / `view.deleteGuide`).
 
 use craft::behavior::kurbo::{Point, Rect as DocRect, Vec2};
-use craft::behavior::{Axis, EditEvent};
+use craft::behavior::{Axis, EditEvent, RulerUnits, Ticks};
 use craft::theme::Rgba;
-use craft::ui::canvas::{Guide, GuideDrag, GuideKey, GuideLine, Rulers};
+use craft::ui::canvas::{Guide, GuideDrag, GuideKey, GuideLine, RulerText, Rulers};
 use craft::ui::canvas_controls::{CanvasGrid, GridLine, Guides, GuidesOutput};
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::runtime::env::UnitKind;
@@ -91,6 +91,17 @@ fn moves_with_command(app: &PhotocraftApp, tool: Tool) -> bool {
     takes && idle
 }
 
+/// The units document `idx`'s canvas measures in along X and Y: the Units & Rulers unit at the document's resolution,
+/// Percent against its width and height. The rulers count, label and snap in them; without them the canvas measures in
+/// pixels whatever the unit (#22160).
+pub(crate) fn texts(app: &PhotocraftApp, idx: usize) -> Option<(RulerText, RulerText)> {
+    let doc = &app.session.documents().get(idx)?.doc;
+    let ur = &app.session.prefs().units_and_rulers;
+    let (unit, dpi, ppi) = (ur.rulers, f64::from(doc.resolution_dpi), ur.point_size.per_inch());
+    let text = |extent: f64| RulerText::new(RulerUnits::new(unit.from_px(1.0, dpi, extent, ppi), Ticks::decimal(unit == Unit::Pixels)), unit_kind(unit));
+    Some((text(f64::from(doc.size.width)), text(f64::from(doc.size.height))))
+}
+
 /// The rulers of document `host.idx`'s canvas, which the canvas shows along its top and left edges while View >
 /// Rulers is on: the view lies inside them. `zero` holds the zero point they edit; the document's own is set here.
 /// Only the active document's canvas takes the pointer. [`run_rulers`] runs what they reported.
@@ -163,8 +174,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
         .interactive(takes && tool == Tool::Move)
         // PLAN: the sheet makes the selection tools `interactive`; they take guides only with ⌘ held, as
         // `command_guide_at` had it, so a plain marquee drag over a guide still draws a marquee.
-        .moves_with_command(takes && tool != Tool::Move && moves_with_command(app, tool))
-        .bounds(page);
+        // No bounds: a guide released on the pasteboard stays there (#19582); only a release off the canvas body,
+        // over a ruler, removes it.
+        .moves_with_command(takes && tool != Tool::Move && moves_with_command(app, tool));
     if let Some(key) = &selected {
         guides = guides.selected_guides(std::slice::from_ref(key));
     }
@@ -253,11 +265,11 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
         None => {}
     }
     // ⌥-click turns the guide at its own number (a vertical guide at x 800 becomes a horizontal one at y 800, wherever
-    // along it the click lands), as one "Edit Guide" step; the turned guide stays selected.
+    // along it the click lands), with the same History operation as a drag; the turned guide stays selected.
     if let Some((key, position)) = output.clicked.filter(|(_, mods, _)| mods.alt).and_then(|(key, _, _)| Some((key, passed(key)?.position))) {
         let (vertical, index) = guide_select::unkey(key);
-        let params = json!({"orientation": orientation(vertical), "index": index, "newOrientation": orientation(!vertical), "position": position});
-        match app.run("view.editGuide", params) {
+        let params = json!({"orientation": orientation(vertical), "index": index, "toOrientation": orientation(!vertical), "position": position});
+        match app.run("view.moveGuide", params) {
             Ok(_) => select_position(app, !vertical, position),
             Err(e) => app.ui.status = e,
         }

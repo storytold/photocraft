@@ -15,6 +15,7 @@
 //! The channel a dialog edits (an alpha/spot channel index, `"quickMask"` or `"mask"`) is captured
 //! at open, not a row.
 
+use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use photocraft_doc::ColorIndicates;
@@ -74,11 +75,12 @@ fn open_fields(name: Option<String>, indicates: Option<&str>, color: [f32; 3], p
 /// The open values for `channel` (an alpha/spot channel index, `"quickMask"`, or `"mask"` for
 /// Layer Mask Display Options), or `None` when there's no document or no such channel.
 pub fn fields(app: &PhotocraftApp, channel: &Value) -> Option<DialogFields> {
-    let doc = &app.session.active()?.doc;
+    let st = app.session.active()?;
+    let doc = &st.doc;
     let kind = |i: ColorIndicates| if i == ColorIndicates::SelectedAreas { "selected" } else { "masked" };
     if channel.as_str() == Some("mask") {
-        let o = &app.session.prefs().layer_mask_overlay;
-        return Some(open_fields(None, None, o.rgb(), f64::from((o.alpha() * 100.0).round()), "opacity"));
+        let o = st.mask_overlay;
+        return Some(open_fields(None, None, o.color.to_rgb(), f64::from((o.opacity.clamp(0.0, 1.0) * 100.0).round()), "opacity"));
     }
     let (name, indicates, color, percent) = if channel.as_str() == Some("quickMask") {
         let o = app.session.quick_mask_options;
@@ -156,13 +158,18 @@ fn rows(kind: Kind, spot: bool) -> Vec<Param> {
 fn build(key: &'static str, channel: Value) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |f: &mut DialogFields| {
         let kind = kind_of(key, &channel);
-        ParamDialog::new(key, title(kind), rows(kind, f.text("indicates") == Some("spot")))
+        let dialog = ParamDialog::new(key, title(kind), rows(kind, f.text("indicates") == Some("spot")));
+        if kind == Kind::LayerMask { dialog.values(Bind::bound(f)) } else { dialog }
     }
 }
 
 fn open_with(app: &mut PhotocraftApp, key: &'static str, fields: DialogFields, channel: Value) -> DialogId {
+    if kind_of(key, &channel) == Kind::LayerMask {
+        let opening = params(&fields, &channel);
+        let captured = json!({ "channel": channel, "opening": opening });
+        return params::open_param_unsaved(app, key, fields, captured, build(key, channel));
+    }
     let captured = json!({ "channel": channel });
-
     params::open_param(app, key, fields, captured, build(key, channel))
 }
 
@@ -226,7 +233,8 @@ pub fn new_spot_params(f: &DialogFields) -> Value {
 
 /// OK: runs the dialog's command; New Spot Channel remembers its ink once the channel is made.
 pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
-    let channel = params::captured(app, &result.key).get("channel").cloned().unwrap_or(Value::Null);
+    let captured = params::captured(app, &result.key);
+    let channel = captured.get("channel").cloned().unwrap_or(Value::Null);
     let outcome = if result.key == NEW_SPOT {
         let made = app.run(NEW_SPOT, new_spot_params(&result.fields));
         if made.is_ok() {
@@ -234,7 +242,17 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
         }
         made
     } else {
-        app.run(&result.key, params(&result.fields, &channel))
+        let mut command = params(&result.fields, &channel);
+        if let Some(opening) = captured.get("opening").and_then(Value::as_object)
+            && let Some(values) = command.as_object_mut()
+        {
+            // Only send edited overlay values so accepting the rounded display preserves the preference.
+            values.retain(|key, value| key == "channel" || opening.get(key) != Some(value));
+            if values.len() == 1 {
+                return;
+            }
+        }
+        app.run(&result.key, command)
     };
     if let Err(e) = outcome {
         crate::dialogs::alerts::report_error(app, e);
@@ -243,3 +261,7 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "layer_mask_display_options_open_values_tests.rs"]
+mod layer_mask_display_options_open_values_tests;

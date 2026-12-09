@@ -27,8 +27,8 @@ photocraft-io = { workspace = true }
 photocraft-format = { workspace = true }
 photocraft-automation = { workspace = true }
 photocraft-ui-egui = { workspace = true }
-# Pen tablet pressure/tilt on macOS and X11 (the workspace's one isolated unsafe helper crate).
-photocraft-tablet = { workspace = true }
+# Pen tablet input on macOS, Windows (Ink and WinTab), X11 and Wayland.
+craft-tablet = { workspace = true }
 # The framework facade: `craft::host` (Wake, window services), `craft::menu` (the macOS menu bar)
 # and `craft::automation` (the control server, the agent link and the launcher's agents switch).
 craft = { workspace = true, features = ["ui", "menu", "automation-agents", "control-agents"] }
@@ -58,6 +58,8 @@ ron = "0.12"
 # The process allocator on Windows (main.rs): the system heap's alloc and free were about 14 % of the UI
 # thread in a frame (#15493). MIT.
 mimalloc = { version = "0.1", default-features = false }
+# The displays and the ICC profile Windows uses for each (monitor_profile.rs), without a script host.
+craft-win32 = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Safe CoreGraphics bindings, compatible with the existing macOS 11 deployment target.
@@ -70,7 +72,7 @@ fmv-macos-events = "=0.1.0"
 # Safe AppKit calls only: turn off AppKit's title bar dragging (mac_window.rs) and find where the
 # pointer is when files are dropped (cursor.rs; winit 0.30 drops carry no position), and play the
 # system alert sound for Beep When Done (services.rs, NSBeep). Already in
-# Cargo.lock (winit, photocraft-tablet); pinned exactly to the same versions.
+# Cargo.lock (winit, craft-tablet); pinned exactly to the same versions.
 objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSGeometry"] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSApplicationScripting", "NSEvent", "NSGraphics", "NSResponder", "NSView", "NSWindow"] }
@@ -87,6 +89,10 @@ plist = { version = "=1.10.3", features = ["enable_unstable_features_that_may_br
 # Drop position on X11 (`cursor.rs`): pure-Rust X client, already in Cargo.lock; pinned exactly.
 [target.'cfg(target_os = "linux")'.dependencies]
 craft-cms = { workspace = true }
+# craft-tablet's Wayland reader (craft-wayland) uses libwayland-client; `dlopen` loads it at run time, so the app
+# still starts (and builds) without it, as it did with PhotoCraft's own tablet crate. winit's own `wayland-dlopen`
+# feature is off in the app's build. The version winit 0.30 already uses (Cargo.lock), pinned exactly.
+wayland-backend = { version = "=0.3.17", default-features = false, features = ["client_system", "dlopen"] }
 # The print portal's PDF: a private (0600) temporary file, removed when the dialog is done.
 tempfile = "3"
 x11rb = { version = "=0.13.2", default-features = false, features = ["image", "randr", "xkb"] }
@@ -101,7 +107,10 @@ craft-svg = { workspace = true }
 # Already used by the portal stack; bounded waits let cancelling close the OS request.
 futures-lite = "=2.6.1"
 async-io = "=2.6.0"
-# Open the window through Xwayland for a pen on Wayland (`tablet.rs`, #639): eframe doesn't
+# SIGTERM, SIGINT and SIGHUP while the GPU startup marker is held (gpu_startup.rs, #12401): a
+# safe signal stream. Already in Cargo.lock (async-process, under zbus); pinned exactly.
+async-signal = "=0.2.14"
+# Open the window through Xwayland by preference (Linux display server = X11): eframe doesn't
 # re-export winit's `EventLoopBuilderExtX11`. Already in Cargo.lock (eframe); pinned exactly.
 winit = { version = "=0.30.13", default-features = false, features = ["wayland-csd-adwaita-notitle", "x11"] }
 
@@ -112,12 +121,12 @@ winit = { version = "=0.30.13", default-features = false, features = ["wayland-c
 winit = { version = "=0.30.13", default-features = false, features = ["wayland-csd-adwaita-notitle"] }
 
 # Safe Win32 wrappers on Windows: the pointer position for file drops (`cursor.rs`,
-# GetCursorPos) and the window frame for the custom title bar (`window_frame.rs`, window styles),
-# no dependencies of its own. Pinned exactly: review the diff before bumping.
+# GetCursorPos), the custom title bar (`window_frame.rs`, window styles), and the GPU vendor
+# preflight (`gpu_startup.rs`, DXGI). No dependencies of its own; review the diff before bumping.
 [target.'cfg(target_os = "windows")'.dependencies]
 # Safe Windows screen-capture bindings; Linux uses the pure-Rust X11 client/portal.
 xcap = "=0.9.8"
-winsafe = { version = "=0.0.29", default-features = false, features = ["user", "shell"] }
+winsafe = { version = "=0.0.29", default-features = false, features = ["user", "shell", "dxgi"] }
 
 
 [build-dependencies]

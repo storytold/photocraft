@@ -5,6 +5,8 @@ use crate::cmd::{
 };
 use photocraft_color::BlendMode;
 
+mod replace_adjustment;
+
 /// Layer menu, first run: new layers and groups to the solid color fill layer.
 pub fn specs_before_gradient() -> Vec<CommandSpec> {
     [creation(), duplication(), deletion_and_selection(), order_and_clipping(), masks(), merging(), solid_color_fill()].into_iter().flatten().collect()
@@ -12,7 +14,7 @@ pub fn specs_before_gradient() -> Vec<CommandSpec> {
 
 /// Layer menu, last run: adjustment layers, move and translate.
 pub fn specs_after_gradient() -> Vec<CommandSpec> {
-    [adjustments(), placement()].into_iter().flatten().collect()
+    [adjustments(), vec![replace_adjustment::spec()], placement()].into_iter().flatten().collect()
 }
 
 /// New layers and groups, and grouping the selected layers.
@@ -56,7 +58,7 @@ fn creation() -> Vec<CommandSpec> {
             "Group Layers",
             ["Layer"],
             Some("Cmd+G"),
-            r##"{"layer":id?,"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent)} (no layer: every selected layer; the new group starts collapsed)"##,
+            r##"{"layer":id?,"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent)} (no layer: every selected layer; the new group starts open for one layer or group, closed for two or more)"##,
             crate::layer_multi_cmds::can_group_layers,
             crate::layer_multi_cmds::group_layers
         ),
@@ -413,13 +415,25 @@ fn adjustments() -> Vec<CommandSpec> {
         "Adjustment Properties",
         [],
         None,
-        r##"{"layer":id?, …params of that adjustment kind} (Levels, Curves: "eyedropper":{"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1} = the Properties panel's Set Black/Neutral Gray/White Point, sampling the image below the layer, RGB and Grayscale (no gray) only)"##,
+        r##"{"layer":id?, …params of that adjustment kind, "historyName":"Reset"? (History state "Reset <kind>" instead of "Modify <kind> Layer")} (Levels, Curves: "eyedropper":{"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1} = the Properties panel's Set Black/Neutral Gray/White Point, sampling the image below the layer, RGB and Grayscale (no gray) only; Vibrance: "eyedropper":{"point":"whiteBalance","at"|"color",…} = the White balance button, sets Temperature and Tint so the sample turns neutral and keeps Vibrance and Saturation, 8- and 16-bit RGB only)"##,
         has_layer,
         |s, p| {
+            // The Properties panel's Reset of a Vibrance layer is a state of its own, "Reset <kind>" (#19660).
+            let reset = match p.get("historyName") {
+                None | Some(Value::Null) => false,
+                Some(v) if v.as_str() == Some("Reset") => true,
+                Some(_) => return Err(bad("layer.setAdjustment", "`historyName` must be \"Reset\" or null")),
+            };
+            let mut rest = p.clone();
+            if let Some(o) = rest.as_object_mut() {
+                o.remove("historyName");
+            }
+            let p = &rest;
             let id = layer_param(s, p)?;
             let eyedropped = crate::adjust_params::layer_eyedropper(s, id, p)?;
             // Named after the layer's kind, with the label of its "New … Layer" state (#17623).
             let label = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
+                Some(LayerContent::Adjustment(adj)) if reset => format!("Reset {}", adj.label()),
                 Some(LayerContent::Adjustment(adj)) => format!("Modify {} Layer", adj.label()),
                 // Any other layer is refused below, so this name is never recorded.
                 _ => "Modify Adjustment".to_string(),
@@ -455,7 +469,7 @@ fn placement() -> Vec<CommandSpec> {
             "Reorder Layer",
             [],
             None,
-            r##"{"layer":id|{"index":uint}|{"ordinal":"Trgt|Frwr|Bckw|Frnt|Back"}?| "layers":[id,…]?, "target":id|name|{"index":uint},"targetOccurrence":n? (which of several layers named `target`, in document order),"position":"above|below|into"="above","copy":bool=false} (typed target: pre-move recorded stack boundary, omit position; layers: one undoable move, document order preserved; copy: place duplicates there and leave the layers, as ⌥-dragging a Layers panel row; recorded typed references retain their form)"##,
+            r##"{"layer":id|name|{"name":str}|{"background":true}|{"index":uint}|{"ordinal":"Trgt|Frwr|Bckw|Frnt|Back"}?,"layers":[id,…]?,"target":id|name|{"index":uint},"targetOccurrence":n? (which of several layers named `target`, in document order),"position":"above|below|into"="above","copy":bool=false} (typed target: pre-move recorded stack boundary, omit position; layers: one undoable move, document order preserved; copy: place duplicates there and leave the layers, as ⌥-dragging a Layers panel row; recorded typed references retain their form)"##,
             has_layer,
             crate::layer_multi_cmds::move_to
         ),
@@ -473,6 +487,7 @@ fn placement() -> Vec<CommandSpec> {
 
 /// Applies layer.setProps to its target layers as one history step.
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_locks_in_indexed(s, p)?;
     let ids = prop_targets(s, p)?;
     if ids.len() > 1 && p.get("name").is_some() {
         return Err(bad("layer.setProps", "`name` renames one layer, not several"));
@@ -570,6 +585,17 @@ fn apply_props(l: &mut Layer, p: &Value, opacity: Option<f32>, fill: Option<f32>
     apply_clip_and_locks(l, p)
 }
 
+/// An Indexed Color document takes no layer locks: its Lock row is greyed, and setting a lock by
+/// script fails as "not currently available", as in the reference application (#17606). Dispatch
+/// asks this with the params checks, before a floating selection drops, so a refusal changes nothing.
+pub(crate) fn refuse_locks_in_indexed(s: &Session, p: &Value) -> Result<()> {
+    let indexed = s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed);
+    if indexed && (p.get("locks").is_some() || p.get("locked").is_some()) {
+        return Err(EngineError::Disabled("layer.setProps".into(), "Layer locks are not currently available in Indexed Color mode".into()));
+    }
+    Ok(())
+}
+
 /// Sets the requested clipping, channel and lock flags on one layer.
 fn apply_clip_and_locks(l: &mut Layer, p: &Value) -> Result<()> {
     if let Some(v) = p.get("clipped").and_then(Value::as_bool) {
@@ -612,3 +638,7 @@ fn set_locks(l: &mut Layer, m: &serde_json::Map<String, Value>) -> Result<()> {
 #[cfg(test)]
 #[path = "delete_group_only_clip_tests.rs"]
 mod delete_group_only_clip_tests;
+
+#[cfg(test)]
+#[path = "../../layer_indexed_lock_tests.rs"]
+mod layer_indexed_lock_tests;
