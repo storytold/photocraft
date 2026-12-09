@@ -96,6 +96,8 @@ out="$(PHOTOCRAFT_CONFIG_DIR='' "$app_dir/AppRun" --cli --settings)"
 [[ "$out" = '<>' ]] || fail "empty settings override lost: $out"
 out="$(PHOTOCRAFT_CONFIG_DIR="$test_dir/custom" "$app_dir/AppRun" --cli --settings)"
 [[ "$out" = "<$test_dir/custom>" ]] || fail "explicit settings override lost: $out"
+out="$(env -u HOME -u XDG_DATA_HOME PHOTOCRAFT_CONFIG_DIR="$test_dir/custom" "$app_dir/AppRun" --cli --settings)"
+[[ "$out" = "<$test_dir/custom>" ]] || fail "explicit settings override required a default profile: $out"
 out="$(printf '%s\n' "$request" | "$app_dir/AppRun" --cli mcp 2>"$test_dir/stderr")"
 [[ "$out" = "$request" ]] || fail "nightly MCP stdin/stdout changed: $out"
 [[ "$(cat "$test_dir/stderr")" = 'cli stderr' ]] || fail "nightly CLI stderr lost"
@@ -114,16 +116,28 @@ expected="<$XDG_DATA_HOME/photocraft-nightly>"$'\ngui\n<--launch-profile>\n<nigh
 [[ "$out" = "$expected" ]] || fail "nightly CLI and relaunched GUI use different profiles: $out"
 out="$(ARGV0=./photocraft-cli "$app_dir/AppRun" --launch-desktop)" || fail "nightly CLI alias could not relaunch the GUI"
 [[ "$out" = "$expected" ]] || fail "nightly CLI alias and relaunched GUI use different profiles: $out"
+# An explicit default is the same profile for both stages.
+out="$(PHOTOCRAFT_CONFIG_DIR="$XDG_DATA_HOME/photocraft-nightly" "$app_dir/AppRun" --cli --launch-desktop)" ||
+  fail "nightly CLI could not relaunch with the explicit default profile"
+[[ "$out" = "$expected" ]] || fail "the explicit default was not used by both launches: $out"
 # Without a mount the CLI starts its sibling. A CLI alias belongs to the first invocation only.
 out="$(env -u APPIMAGE -u APPDIR "$app_dir/AppRun" --cli --launch-desktop)" || fail "extracted nightly CLI could not relaunch the GUI"
 [[ "$out" = "$expected" ]] || fail "extracted nightly CLI and desktop use different profiles: $out"
 out="$(env -u APPIMAGE -u APPDIR ARGV0=./photocraft-cli "$app_dir/AppRun" --launch-desktop)" || fail "extracted nightly alias could not relaunch the GUI"
 [[ "$out" = "$expected" ]] || fail "extracted nightly alias and desktop use different profiles: $out"
+out="$(env -u APPIMAGE -u APPDIR PHOTOCRAFT_CONFIG_DIR="$XDG_DATA_HOME/photocraft-nightly" "$app_dir/AppRun" --cli --launch-desktop)" ||
+  fail "extracted nightly CLI could not relaunch with the explicit default profile"
+[[ "$out" = "$expected" ]] || fail "the extracted explicit default was not used by both launches: $out"
 out="$(APPIMAGE="$test_dir/other.AppImage" APPDIR="$test_dir/other.AppDir" "$app_dir/AppRun" --cli --launch-desktop)"
 [[ "$out" = "$expected" ]] || fail "unrelated AppImage runtime affected extracted relaunch: $out"
 status=0
 PHOTOCRAFT_CONFIG_DIR='' "$app_dir/AppRun" >/dev/null 2>"$test_dir/stderr" || status=$?
 [[ "$status" = 38 ]] || fail "an explicit GUI settings override bypassed nightly validation"
+status=0
+PHOTOCRAFT_CONFIG_DIR="$XDG_DATA_HOME/photocraft-nightly" \
+PHOTOCRAFT_NIGHTLY_APPIMAGE_CLI_DEFAULT="$XDG_DATA_HOME/photocraft-nightly" \
+  "$app_dir/AppRun" --launch-profile nightly-v1 --profile-root "$test_dir/custom" -- >/dev/null 2>"$test_dir/stderr" || status=$?
+[[ "$status" = 38 ]] || fail "the CLI marker bypassed validation of a Launcher-supplied profile"
 status=0
 PHOTOCRAFT_CONFIG_DIR="$test_dir/custom" "$app_dir/AppRun" --cli --launch-desktop >"$test_dir/custom-out" 2>"$test_dir/stderr" || status=$?
 [[ "$status" = 38 ]] || fail "a custom CLI profile silently launched the default desktop profile"

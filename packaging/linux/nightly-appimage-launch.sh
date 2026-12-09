@@ -12,8 +12,11 @@ run_cli() {
   # Match the nightly distro wrappers and pass explicit overrides through to the CLI.
   if [ "${PHOTOCRAFT_CONFIG_DIR+x}" != x ]; then
     PHOTOCRAFT_CONFIG_DIR="$(nightly_dir)"
+    export PHOTOCRAFT_CONFIG_DIR
+  fi
+  if [ -n "${XDG_DATA_HOME:-${HOME-}}" ] && [ "$PHOTOCRAFT_CONFIG_DIR" = "$(nightly_dir)" ]; then
     PHOTOCRAFT_NIGHTLY_APPIMAGE_CLI_DEFAULT="$PHOTOCRAFT_CONFIG_DIR"
-    export PHOTOCRAFT_CONFIG_DIR PHOTOCRAFT_NIGHTLY_APPIMAGE_CLI_DEFAULT
+    export PHOTOCRAFT_NIGHTLY_APPIMAGE_CLI_DEFAULT
   fi
   exec "$app_dir/usr/bin/photocraft-cli" "$@"
 }
@@ -26,19 +29,21 @@ case "${ARGV0:-}" in
   photocraft-cli | */photocraft-cli) run_cli "$@" ;;
 esac
 
-# The bundled CLI can start the AppImage or its extracted launcher with this environment.
-# Drop only the default we supplied when the desktop will use that same profile.
-if [ -n "${PHOTOCRAFT_NIGHTLY_APPIMAGE_CLI_DEFAULT-}" ] &&
-   [ "${PHOTOCRAFT_CONFIG_DIR-}" = "$PHOTOCRAFT_NIGHTLY_APPIMAGE_CLI_DEFAULT" ] &&
-   [ "$PHOTOCRAFT_CONFIG_DIR" = "$(nightly_dir)" ]; then
+case "${1-}" in
+  # The Launcher already named the profile. A plain version query uses no profile.
+  --launch-profile | --version | -V)
+    unset PHOTOCRAFT_NIGHTLY_APPIMAGE_CLI_DEFAULT
+    exec "$app_dir/usr/bin/photocraft-nightly-bin" "$@"
+    ;;
+esac
+
+# The CLI relaunch inherits its settings. Clear the override only when both stages
+# select the same default root. The desktop still validates the profile argument.
+profile_root="$(nightly_dir)"
+if [ "${PHOTOCRAFT_NIGHTLY_APPIMAGE_CLI_DEFAULT-}" = "$profile_root" ] &&
+   [ "${PHOTOCRAFT_CONFIG_DIR-}" = "$profile_root" ]; then
   unset PHOTOCRAFT_CONFIG_DIR
 fi
 unset PHOTOCRAFT_NIGHTLY_APPIMAGE_CLI_DEFAULT
-
-case "${1-}" in
-  # The Launcher already named the profile. A plain version query uses no profile.
-  --launch-profile | --version | -V) exec "$app_dir/usr/bin/photocraft-nightly-bin" "$@" ;;
-esac
-profile_root="$(nightly_dir)"
 exec "$app_dir/usr/bin/photocraft-nightly-bin" \
   --launch-profile nightly-v1 --profile-root "$profile_root" -- "$@"
