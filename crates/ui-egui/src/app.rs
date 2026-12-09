@@ -27,8 +27,11 @@ mod view;
 /// accompanying bitmap. Unknown never equals a real bitmap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum OsClipSignature {
+    /// The OS clipboard holds the image with this signature.
     Bitmap(u64),
-    Unknown,
+    /// The OS clipboard was observed and holds no image. An image copied after this is newer
+    /// than what the app has, so it may replace it.
+    Empty,
 }
 
 pub(crate) use clipboard::SvgImport;

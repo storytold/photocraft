@@ -3,6 +3,35 @@ use super::{
     smart_svg_ui, state, transform_tool, type_transform, vector_ui,
 };
 
+/// What an explicit Paste asks for: the pixels of the clipboard or its vectors.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PasteAs {
+    /// The clipboard's pixels.
+    Pixels,
+    /// The clipboard's vector source.
+    Path,
+    /// The clipboard's vector source, as a shape.
+    Shape,
+}
+
+/// The explicit Paste request's mode, checked before anything is read: the engine's own check
+/// of the placement and the destination, the same one its dispatch runs. It does not read the
+/// clipboard, so a request that would fail does not replace the clip on its way to its refusal.
+fn explicit_paste_as(app: &PhotocraftApp, params: &Value) -> Result<Option<PasteAs>, String> {
+    let Some(value) = params.get("as") else { return Ok(None) };
+    let mode = match value.as_str() {
+        Some("pixels") => PasteAs::Pixels,
+        Some("path") => PasteAs::Path,
+        Some("shape") => PasteAs::Shape,
+        _ => return Err("`as` must be pixels, path or shape".into()),
+    };
+    // The engine's own check: a `center` that is not a point, a placement option an explicit
+    // mode does not know and a destination that cannot receive it are refused here, not after
+    // the clipboard was read.
+    photocraft_engine::edit_cmds::validate_explicit_paste(&app.session, params).map_err(|error| error.to_string())?;
+    Ok(Some(mode))
+}
+
 impl PhotocraftApp {
     /// Run an engine command, reporting errors in the status bar.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
@@ -101,6 +130,9 @@ impl PhotocraftApp {
         }
         // One-shot state must not survive an early intercept/authorization return either.
         self.clip_read_for_paste = false;
+        // The staged read of the paste in flight is released with the command: the raw RGBA
+        // buffer would stay beside the imported surface until the next command starts.
+        self.paste_bitmap_read = None;
         // A command that took the selection away puts the Selection Brush's bar back on Add at once, so a later
         // step of the same action that selects again doesn't find Subtract left on (#16848).
         if selected && !crate::tool_feedback::has_selection(self) {
@@ -177,6 +209,10 @@ impl PhotocraftApp {
         }
         // Path Selection's component clipboard: Edit › Copy/Cut take the selected components,
         // Edit › Paste lays the path clipboard down (before the OS-clipboard import below).
+        //
+        // An explicit Paste request is checked before the intercept reads the OS clipboard: a
+        // request the engine refuses must not replace the path clip on the way to its refusal.
+        let paste_as = if id == "edit.paste" { explicit_paste_as(self, &params)? } else { None };
         if let Some(r) = vector_ui::path_clip_intercept(self, id, &params) {
             return r;
         }
@@ -189,26 +225,7 @@ impl PhotocraftApp {
         }
         // The OS clipboard is read only on an explicit paste, never in the background (privacy, CPU).
         if matches!(id, "edit.paste" | "edit.pasteSpecial.pasteInPlace" | "file.newFromClipboard") {
-            let paste_as = if id == "edit.paste" {
-                match params.get("as") {
-                    None => None,
-                    Some(value) => match value.as_str() {
-                        Some(mode @ ("pixels" | "path" | "shape")) => Some(mode),
-                        _ => return Err("`as` must be pixels, path or shape".into()),
-                    },
-                }
-            } else {
-                None
-            };
             if let Some(mode) = paste_as {
-                // Reject options the engine's explicit-mode validation rejects before an OS
-                // import can replace the current clip and then have the command fail.
-                if ["inPlace", "clampToCanvas", "document", "layer", "layers", "path"].iter().any(|key| params.get(key).is_some()) {
-                    return Err("explicit Paste modes do not support these placement or target options".into());
-                }
-                if params.get("target").is_some_and(|target| target.as_str() != Some("pixels")) {
-                    return Err("explicit Paste requires the layer composite target".into());
-                }
                 // Pixels can come from the bitmap when the SVG can't be read; vectors can't.
                 // A refresh above (the path clipboard's intercept or the menu) already read the
                 // OS clipboard: for pixels its import stands, and an unchanged older SVG must
@@ -219,17 +236,22 @@ impl PhotocraftApp {
                 // The SVG import reads the OS bitmap before the SVG (the freshness guard needs
                 // that order) and keeps that read for the paste in flight: the pixel import
                 // below reuses it, so one paste reads and hashes the clipboard image once,
-                // not twice.
-                let import = if clip_read && mode == "pixels" { SvgImport { imported: true, error: None, read: None } } else { self.import_os_svg_clipboard() };
+                // not twice. The SVG it verified goes with it: the clipboard is not read a
+                // second time to find out whether the vectors are still there.
+                let import = if clip_read && mode == PasteAs::Pixels {
+                    SvgImport { imported: true, error: None, read: None, svg: None }
+                } else {
+                    self.import_os_svg_clipboard(mode == PasteAs::Pixels)
+                };
                 let (imported, svg_error) = match import.error {
-                    Some(error) if mode == "pixels" => (false, Some(error)),
+                    Some(error) if mode == PasteAs::Pixels => (false, Some(error)),
                     Some(error) => return Err(error),
                     None => (import.imported, None),
                 };
-                if mode == "pixels"
+                if mode == PasteAs::Pixels
                     && !imported
                     && !clip_read
-                    && let Err(error) = self.import_os_clipboard(import.read)
+                    && let Err(error) = self.import_os_clipboard(import.read, import.svg)
                 {
                     return Err(svg_error.unwrap_or(error));
                 }
@@ -241,7 +263,10 @@ impl PhotocraftApp {
                     self.ui.status_error = false;
                 }
             } else if !clip_read {
-                self.import_os_clipboard(None)?;
+                // The staged read of the refresh above (the path clipboard's intercept) is
+                // taken, not repeated: one paste reads the clipboard image once.
+                let read = self.take_paste_bitmap_read();
+                self.import_os_clipboard(read, None)?;
             }
             if paste_as.is_none() && self.session.clipboard.is_none() && self.services.clipboard_get_image.is_some() {
                 if self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {

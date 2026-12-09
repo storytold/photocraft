@@ -648,9 +648,15 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         // the pixel rule below applies (the view centre) instead of the in-place rule of a path
         // clip. The clip that survives decides.
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
+            // A stale Pen draft that failed to commit refuses the paste. The check comes
+            // before the OS clipboard is read: a paste that is refused afterwards must not
+            // have replaced the path clip on its way out.
+            if !crate::tools::vector_ui::cancel_stale(app) {
+                return Err(app.ui.status.clone());
+            }
             // A read that fails does not stop a paste the path clip can serve: the components
             // are our own data, the OS clipboard is only the rival that may replace them.
-            if let Err(error) = app.import_os_clipboard(None)
+            if let Err(error) = app.import_os_clipboard(None, None)
                 && app.session.path_clipboard.is_none()
             {
                 return Err(error);

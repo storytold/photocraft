@@ -22,10 +22,10 @@ fn os_clipboard_bridge() {
     let (w, h, px) = os.lock().unwrap().clone().unwrap();
     assert_eq!((w, h, px.len()), (8, 4, 8 * 4 * 4));
     // Our own image comes back unchanged (no re-import, keeps the original position).
-    assert!(!app.import_os_clipboard(None).unwrap());
+    assert!(!app.import_os_clipboard(None, None).unwrap());
     // Text copied elsewhere replaces our image: nothing to paste, not the stale image.
     let ours = os.lock().unwrap().take();
-    assert!(!app.import_os_clipboard(None).unwrap());
+    assert!(!app.import_os_clipboard(None, None).unwrap());
     assert!(app.session.clipboard.is_none());
     *os.lock().unwrap() = ours;
     app.run("edit.copy", serde_json::json!({})).unwrap();
@@ -165,7 +165,7 @@ fn svg_import_reads_each_os_representation_once() {
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(Session::new(), services);
-    assert!(app.import_os_svg_clipboard().imported);
+    assert!(app.import_os_svg_clipboard(false).imported);
     assert_eq!(bitmap_reads.load(Ordering::SeqCst), 1, "one bitmap read, hence one full-byte hash");
     assert_eq!(svg_reads.load(Ordering::SeqCst), 1, "one SVG read");
 }
@@ -262,7 +262,7 @@ fn newer_internal_copies_survive_an_unchanged_external_svg() {
         mirror.surface.read_rgba8_into(b, &mut pixels);
         let bytes: Vec<_> = pixels.into_iter().flatten().collect();
         *image.lock().unwrap() = Some((b.width(), b.height(), bytes.clone()));
-        app.import_os_svg_clipboard();
+        app.import_os_svg_clipboard(false);
         let signature = clipboard::clip_signature(b.width(), b.height(), &bytes);
         assert_eq!(app.os_clip_sig, Some(OsClipSignature::Bitmap(signature)), "stable reads record the actual OS bitmap signature");
         app.session.edit_prefs(|prefs| prefs.general.export_clipboard = false);
@@ -425,7 +425,7 @@ fn newer_unexported_copies_do_not_track_an_older_os_signature() {
                 app.run("file.new", serde_json::json!({"width": 8, "height": 8})).unwrap();
                 if imported {
                     *os.lock().unwrap() = Some((2, 2, [255u8, 0, 0, 255].repeat(4)));
-                    assert!(app.import_os_clipboard(None).unwrap());
+                    assert!(app.import_os_clipboard(None, None).unwrap());
                 } else {
                     app.run("edit.fill", serde_json::json!({"color": "#ff0000"})).unwrap();
                     app.run("edit.copy", serde_json::json!({})).unwrap();
@@ -447,15 +447,15 @@ fn newer_unexported_copies_do_not_track_an_older_os_signature() {
                 assert_eq!(app.os_clip_sig, old_signature);
                 assert!(app.clip_unmirrored && !app.clip_external);
                 read_fails.store(false, Ordering::SeqCst);
-                assert!(!app.import_os_clipboard(None).unwrap(), "unchanged old OS image must not overwrite the newer copy");
+                assert!(!app.import_os_clipboard(None, None).unwrap(), "unchanged old OS image must not overwrite the newer copy");
                 assert_eq!(app.session.clipboard.as_ref().unwrap().surface.rgba(0, 0), copied.surface.rgba(0, 0));
                 *os.lock().unwrap() = None;
-                assert!(!app.import_os_clipboard(None).unwrap(), "empty OS clipboard must not discard an unexported copy");
+                assert!(!app.import_os_clipboard(None, None).unwrap(), "empty OS clipboard must not discard an unexported copy");
                 assert!(app.os_clip_sig.is_none() && app.clip_unmirrored);
                 assert_eq!(app.session.clipboard.as_ref().unwrap().surface.rgba(0, 0), copied.surface.rgba(0, 0));
                 // A different external image supersedes the internal copy and disables fallback.
                 *os.lock().unwrap() = Some((3, 2, [0u8, 255, 0, 255].repeat(6)));
-                assert!(app.import_os_clipboard(None).unwrap());
+                assert!(app.import_os_clipboard(None, None).unwrap());
                 assert!(app.clip_external && !app.clip_unmirrored);
                 let clip = app.session.clipboard.as_ref().unwrap();
                 assert_eq!((clip.bounds.width(), clip.bounds.height()), (3, 2));
@@ -481,7 +481,7 @@ fn failed_clipboard_reads_do_not_paste_an_external_or_missing_copy() {
         let mut app = PhotocraftApp::new(Session::new(), services);
         app.run("file.new", serde_json::json!({"width": 80, "height": 60})).unwrap();
         if external {
-            assert!(app.import_os_clipboard(None).unwrap());
+            assert!(app.import_os_clipboard(None, None).unwrap());
         }
         let signature = app.os_clip_sig;
         let before = app.session.active().unwrap().doc.walk().len();
@@ -732,12 +732,12 @@ fn os_clipboard_import_replaces_the_path_clipboard() {
     app.run("path.set", serde_json::json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [30, 10], [30, 30], [10, 30]]}]}}))
         .unwrap();
     // The first import establishes the baseline (no internal clip competes yet).
-    assert!(app.import_os_clipboard(None).unwrap());
+    assert!(app.import_os_clipboard(None, None).unwrap());
     app.run("path.copy", serde_json::json!({"name": "work", "subpaths": [0]})).unwrap();
     assert!(app.session.path_clipboard.is_some());
     // Another app copies a new image: with the baseline, the import replaces the path clip.
     *os.lock().unwrap() = Some((2, 2, [255u8, 0, 0, 255].repeat(4)));
-    assert!(app.import_os_clipboard(None).unwrap());
+    assert!(app.import_os_clipboard(None, None).unwrap());
     assert!(app.session.clipboard.is_some(), "the OS image is the pixel clipboard");
     assert!(app.session.path_clipboard.is_none(), "one clipboard: the import replaced the path clip");
     drop(a);
@@ -755,7 +755,7 @@ fn os_clipboard_import_respects_a_newer_path_clip() {
     // Mirror pixels to the OS clipboard…
     app.run("select.rect", serde_json::json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
     app.run("edit.copy", serde_json::json!({})).unwrap();
-    assert!(app.import_os_clipboard(None).unwrap());
+    assert!(app.import_os_clipboard(None, None).unwrap());
     assert!(app.session.clipboard.is_some() && app.session.path_clipboard.is_none());
     // …then a path component takes the clipboard's place.
     app.run("path.set", serde_json::json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [30, 10], [30, 30], [10, 30]]}]}}))
@@ -763,12 +763,12 @@ fn os_clipboard_import_respects_a_newer_path_clip() {
     app.run("path.copy", serde_json::json!({"name": "work", "subpaths": [0]})).unwrap();
     assert!(app.session.path_clipboard.is_some() && app.session.clipboard.is_none());
     // The OS clipboard still holds the old image: importing it must keep the newer path clip.
-    assert!(!app.import_os_clipboard(None).unwrap(), "the unchanged OS image is stale");
+    assert!(!app.import_os_clipboard(None, None).unwrap(), "the unchanged OS image is stale");
     assert!(app.session.path_clipboard.is_some(), "the path clip survives the stale import");
     assert!(app.session.clipboard.is_none());
     // Genuinely new OS pixels win, as any newer clip does.
     *os.lock().unwrap() = Some((2, 2, [0u8, 255u8, 0, 255].repeat(4)));
-    assert!(app.import_os_clipboard(None).unwrap());
+    assert!(app.import_os_clipboard(None, None).unwrap());
     assert!(app.session.clipboard.is_some() && app.session.path_clipboard.is_none(), "newer OS pixels replace the path clip");
     drop(a);
 }
@@ -795,7 +795,7 @@ fn clipboard_rejects_overflowing_dimensions_without_panicking() {
     let services = Services { clipboard_get_image: Some(Box::new(|| Ok(Some((u32::MAX, u32::MAX, vec![0u8; 4]))))), ..Default::default() };
     let mut app = PhotocraftApp::new(Session::new(), services);
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
-    assert!(!app.import_os_clipboard(None).unwrap(), "the malformed image is rejected");
+    assert!(!app.import_os_clipboard(None, None).unwrap(), "the malformed image is rejected");
     assert!(app.session.clipboard.is_none());
 }
 
@@ -946,4 +946,225 @@ fn an_os_image_that_replaces_the_path_clip_pastes_in_the_view() {
     let r = crate::menus::invoke(&mut app, &ctx, "edit.paste", serde_json::json!({})).unwrap();
     assert!(app.session.path_clipboard.is_none(), "the newer OS image replaced the path clip");
     assert_eq!(r["offset"], serde_json::json!([38, 18]), "the image landed in the view, not in the canvas centre: {r}");
+}
+
+// --- The second review round of 08.12.2026: the findings of the new CodeRabbit pass. ---
+
+/// An app with a path component on the path clipboard: the fresh copy the findings talk about.
+fn app_with_path_clip(os: &OsClip, reads: &Arc<std::sync::atomic::AtomicUsize>) -> Box<PhotocraftApp> {
+    let mut app = app_with_os_clipboard(os, reads);
+    app.session
+        .execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [30, 10], [30, 30], [10, 30]]}]}}))
+        .unwrap();
+    app.session.execute("path.copy", json!({"name": "work", "subpaths": [0]})).unwrap();
+    assert!(app.session.path_clipboard.is_some(), "the component is on the path clipboard");
+    app
+}
+
+/// The bitmap of a 4×4 image, as the OS clipboard holds it.
+fn bitmap4(r: u8, g: u8, b: u8) -> (u32, u32, Vec<u8>) {
+    (4, 4, [r, g, b, 255].repeat(16))
+}
+
+/// A paste that installs the vector source, then the newer bitmap, must keep the bitmap: the
+/// unchanged SVG is older than the raster that won the freshness check, and its own raster
+/// mirror would paste the older picture.
+#[test]
+fn a_second_paste_as_pixels_keeps_the_bitmap_that_won_the_freshness_check() {
+    let os: OsClip = Arc::new(Mutex::new(Some(bitmap4(255, 0, 0))));
+    let (a, b) = (os.clone(), os.clone());
+    let services = Services {
+        clipboard_get_image: Some(Box::new(move || Ok(b.lock().unwrap().clone()))),
+        clipboard_get_svg: Some(Box::new(|| Ok(Some(CLIP_SVG.as_bytes().to_vec())))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 24, "height": 20})).unwrap();
+    // The first paste imports the vector source.
+    app.run("edit.paste", json!({"as": "pixels"})).unwrap();
+    assert!(app.session.clipboard.as_ref().unwrap().svg.is_some(), "the vector source is the clip");
+    // The OS bitmap changes: this paste installs it.
+    *os.lock().unwrap() = Some(bitmap4(0, 255, 0));
+    app.run("edit.paste", json!({"as": "pixels"})).unwrap();
+    assert!(app.session.clipboard.as_ref().unwrap().svg.is_none(), "the newer bitmap is the clip");
+    // Nothing changed on the OS clipboard since: the bitmap that won stays.
+    app.run("edit.paste", json!({"as": "pixels"})).unwrap();
+    assert!(app.session.clipboard.as_ref().unwrap().svg.is_none(), "the unchanged raster clip was not replaced by the older vector source");
+    drop(a);
+}
+
+/// A read that fails says nothing about the clipboard: the vectors this paste verified stay
+/// usable, and the paste does not fail with the reader's error.
+#[test]
+fn the_verified_svg_survives_a_failed_bitmap_read() {
+    let services = Services {
+        clipboard_get_svg: Some(Box::new(|| Ok(Some(CLIP_SVG.as_bytes().to_vec())))),
+        clipboard_get_image: Some(Box::new(|| Err("the clipboard is busy".to_string()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 24, "height": 20})).unwrap();
+    app.run("edit.paste", json!({"as": "pixels"})).unwrap();
+    let source = app.session.clipboard.as_ref().unwrap().svg.clone().unwrap();
+    // The second paste: the bitmap read fails, the SVG is still valid and still there.
+    app.run("edit.paste", json!({"as": "pixels"})).unwrap();
+    let clip = app.session.clipboard.as_ref().expect("the clip stands");
+    assert!(Arc::ptr_eq(&source, clip.svg.as_ref().expect("the verified vectors")), "the verified vectors stay usable");
+}
+
+/// A read that failed observed nothing: the baseline of the previous observation stands, and the
+/// unchanged OS image does not import over the path clip.
+#[test]
+fn a_failed_read_keeps_the_previous_baseline() {
+    let os: OsClip = Arc::new(Mutex::new(Some(bitmap4(255, 0, 0))));
+    let (a, b) = (os.clone(), os.clone());
+    let fails = Arc::new(Mutex::new(false));
+    let f = fails.clone();
+    let svg: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(CLIP_SVG.as_bytes().to_vec()));
+    let s = svg.clone();
+    let services = Services {
+        clipboard_get_image: Some(Box::new(move || if *f.lock().unwrap() { Err("the clipboard is busy".to_string()) } else { Ok(b.lock().unwrap().clone()) })),
+        clipboard_get_svg: Some(Box::new(move || Ok(Some(s.lock().unwrap().clone())))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 24, "height": 20})).unwrap();
+    // The first observation: the vector source is imported, the bitmap signature is the baseline.
+    app.import_os_svg_clipboard(false);
+    let signature = clipboard::clip_signature(4, 4, &[255u8, 0, 0, 255].repeat(16));
+    assert_eq!(app.os_clip_sig, Some(OsClipSignature::Bitmap(signature)), "the baseline is the observed bitmap");
+    // A failed read observes nothing: the baseline stays where it was.
+    *fails.lock().unwrap() = true;
+    *svg.lock().unwrap() = CLIP_SVG.replace("<path", "<!-- a new copy --><path").into_bytes();
+    app.import_os_svg_clipboard(false);
+    assert_eq!(app.os_clip_sig, Some(OsClipSignature::Bitmap(signature)), "the failed read did not move the baseline");
+    // The unchanged OS image is still the one of the baseline: it does not replace the path clip.
+    *fails.lock().unwrap() = false;
+    app.session
+        .execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [30, 10], [30, 30], [10, 30]]}]}}))
+        .unwrap();
+    app.session.execute("path.copy", json!({"name": "work", "subpaths": [0]})).unwrap();
+    assert!(!app.import_os_clipboard(None, None).unwrap(), "the unchanged OS image is stale");
+    assert!(app.session.path_clipboard.is_some(), "the unchanged OS image did not replace the path clip");
+    drop(a);
+}
+
+/// An empty clipboard is an observation, not a failure: the image copied after it is newer than
+/// what the app has, and it may replace the path clip.
+#[test]
+fn an_observed_empty_clipboard_is_a_baseline() {
+    let os: OsClip = Arc::new(Mutex::new(None));
+    let (a, b) = (os.clone(), os.clone());
+    let services = Services { clipboard_get_image: Some(Box::new(move || Ok(b.lock().unwrap().clone()))), ..Default::default() };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 24, "height": 20})).unwrap();
+    app.session
+        .execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [30, 10], [30, 30], [10, 30]]}]}}))
+        .unwrap();
+    app.session.execute("path.copy", json!({"name": "work", "subpaths": [0]})).unwrap();
+    // The clipboard holds text: the empty read is an observation.
+    assert!(!app.import_os_clipboard(None, None).unwrap());
+    assert!(app.session.path_clipboard.is_some(), "the empty read did not touch the path clip");
+    // Another app copies an image: it is newer than the observed absence.
+    *os.lock().unwrap() = Some(bitmap4(0, 255, 0));
+    assert!(app.import_os_clipboard(None, None).unwrap(), "the image copied after the observed absence imports");
+    assert!(app.session.path_clipboard.is_none(), "the newer image replaced the path clip");
+    drop(a);
+}
+
+/// The raw pixels of the staged read would sit beside the imported surface until the next
+/// command starts: the command releases them when it ends.
+///
+/// The case: the path clipboard's refresh installs a changed bitmap, and Paste As pixels
+/// skips the SVG import — the staged read is then nobody's business, and nobody takes it.
+#[test]
+fn the_staged_bitmap_is_released_with_the_command() {
+    let (os, reads) = (OsClip::default(), Arc::default());
+    let mut app = app_with_path_clip(&os, &reads);
+    *os.lock().unwrap() = Some(bitmap4(255, 0, 0));
+    assert!(!app.import_os_clipboard(None, None).unwrap(), "the first observation only learns the baseline");
+    // A newer OS image: the refresh installs it, and Paste As pixels skips the SVG import.
+    *os.lock().unwrap() = Some(bitmap4(0, 255, 0));
+    let _ = app.run("edit.paste", json!({"as": "pixels"}));
+    assert!(app.paste_bitmap_read.is_none(), "the staged read of the paste is released with the command");
+}
+
+/// A request the engine refuses must not replace the path clip on its way to that refusal: the
+/// placement is checked before the clipboard is read.
+#[test]
+fn a_refused_placement_does_not_replace_the_path_clip() {
+    let (os, reads) = (OsClip::default(), Arc::default());
+    let mut app = app_with_path_clip(&os, &reads);
+    *os.lock().unwrap() = Some(bitmap4(255, 0, 0));
+    assert!(!app.import_os_clipboard(None, None).unwrap(), "the first observation only learns the baseline");
+    // Another app copies a newer image: it would replace the path clip.
+    *os.lock().unwrap() = Some(bitmap4(0, 255, 0));
+    // The center is not a point: the engine refuses the request.
+    let r = app.run("edit.paste", json!({"as": "pixels", "center": [0]}));
+    assert!(r.is_err(), "the invalid center is refused");
+    assert!(app.session.path_clipboard.is_some(), "the refused request did not replace the path clip");
+}
+
+/// One paste reads the clipboard image once: the read the path clipboard's refresh took is
+/// handed on to the paste, not repeated.
+#[test]
+fn the_target_pixels_paste_reads_the_clipboard_image_once() {
+    let (os, reads) = (OsClip::default(), Arc::default());
+    let mut app = app_with_path_clip(&os, &reads);
+    *os.lock().unwrap() = Some(bitmap4(255, 0, 0));
+    let _ = app.run("edit.paste", json!({"target": "pixels"}));
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1, "one read of the clipboard image");
+}
+
+/// The dialog that offers a new document in the clipboard's size asks: the answer must not
+/// replace the path clip or move Paste's freshness baseline.
+#[test]
+fn the_new_document_preset_does_not_replace_the_path_clip() {
+    let (os, reads) = (OsClip::default(), Arc::default());
+    let mut app = app_with_path_clip(&os, &reads);
+    *os.lock().unwrap() = Some(bitmap4(255, 0, 0));
+    assert_eq!(app.new_document_clipboard(), Some(craft::behavior::PixelSize::new(4, 4)), "the clipboard image's size is offered");
+    assert!(app.session.path_clipboard.is_some(), "the question did not replace the path clip");
+    assert!(app.session.clipboard.is_none(), "the question did not install the image");
+    assert!(app.os_clip_sig.is_none(), "the question did not move the freshness baseline");
+}
+
+/// A pixel-only placement option belongs to the ordinary paste: the path command does not know
+/// it, and the newer OS image is imported on that route.
+#[test]
+fn a_pixel_placement_request_takes_the_normal_paste_route() {
+    let (os, reads) = (OsClip::default(), Arc::default());
+    let mut app = app_with_path_clip(&os, &reads);
+    *os.lock().unwrap() = Some(bitmap4(255, 0, 0));
+    assert!(!app.import_os_clipboard(None, None).unwrap(), "the first observation only learns the baseline");
+    // Another app copies a newer image.
+    *os.lock().unwrap() = Some(bitmap4(0, 255, 0));
+    let r = app.run("edit.paste", json!({"clampToCanvas": false}));
+    assert!(r.is_ok(), "the pixel option belongs to the ordinary paste: {r:?}");
+    assert!(app.session.path_clipboard.is_none(), "the newer OS image replaced the path clip");
+}
+
+/// A paste that the stale Pen draft refuses must not have replaced the path clip on its way to
+/// that refusal: the gesture check comes before the clipboard is read.
+#[test]
+fn a_paste_refused_by_a_stale_draft_keeps_the_path_clip() {
+    let (os, reads) = (OsClip::default(), Arc::default());
+    let mut app = app_with_path_clip(&os, &reads);
+    *os.lock().unwrap() = Some(bitmap4(255, 0, 0));
+    assert!(!app.import_os_clipboard(None, None).unwrap(), "the first observation only learns the baseline");
+    // Another app copies a newer image: it would replace the path clip.
+    *os.lock().unwrap() = Some(bitmap4(0, 255, 0));
+    // A Pen draft whose commit failed: the paste is refused while the draft is stale.
+    app.ui.tool = crate::state::Tool::Pen;
+    app.ui.tool_options.vector_mode = craft::draw::ui::VectorMode::Path;
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Down { x: 40.0, y: 60.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Up { x: 40.0, y: 60.0 }, egui::Modifiers::NONE);
+    let draft = app.ui.pen.as_mut().expect("the press left a draft");
+    draft.commit_failed = true;
+    // Another document becomes the active one: the draft's source is stale.
+    app.session.execute("file.new", json!({"width": 24, "height": 20})).unwrap();
+    let ctx = app.ctx().clone();
+    let r = crate::menus::invoke(&mut app, &ctx, "edit.paste", json!({}));
+    assert!(r.is_err(), "the stale draft refuses the paste");
+    assert!(app.session.path_clipboard.is_some(), "the refused paste did not replace the path clip");
 }

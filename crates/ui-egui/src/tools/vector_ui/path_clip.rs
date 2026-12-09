@@ -78,7 +78,7 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
         // The refresh reads the OS bitmap once for this paste: the explicit paste modes take
         // that read, so the clipboard image is not read and hashed a second time.
         let read = app.read_os_bitmap_now();
-        if app.import_os_clipboard(Some(read.clone())).unwrap_or(false) {
+        if app.import_os_clipboard(Some(read.clone()), None).unwrap_or(false) {
             app.clip_read_for_paste = true;
         }
         app.paste_bitmap_read = Some(read);
@@ -101,8 +101,16 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
         // A path clip pastes into the active document only; with none open the OS clipboard
         // (a new document from its image) is the only route, as usual. `as` (Paste As: pixels,
         // path, shape) and an explicit `target` address the paste elsewhere and pass through.
+        // The pixel-only placement and target options belong to the ordinary paste as well:
+        // the path command does not know them, so such a request takes the normal route and
+        // imports the newer image. The path's own options — `center`, an explicit `name`,
+        // `layer` — stay with the path paste.
         "edit.paste"
-            if app.session.path_clipboard.is_some() && app.session.active().is_some() && params.get("target").is_none() && params.get("as").is_none() =>
+            if app.session.path_clipboard.is_some()
+                && app.session.active().is_some()
+                && params.get("target").is_none()
+                && params.get("as").is_none()
+                && ["inPlace", "clampToCanvas", "document", "layers"].iter().all(|key| params.get(key).is_none()) =>
         {
             // Photoshop pastes path components in place; an explicit centre still wins (the
             // engine defaults to in place, so the params pass through unchanged).

@@ -12,6 +12,13 @@ pub(crate) struct OsBitmap {
     signature: u64,
 }
 
+impl OsBitmap {
+    /// The size of the image the read found.
+    pub(crate) fn size(&self) -> craft::behavior::PixelSize {
+        craft::behavior::PixelSize::new(self.width, self.height)
+    }
+}
+
 /// The OS clipboard bitmap one paste read: the pixels, the absence of them, or the failure of
 /// the read. The steps of a paste that share the read hand it on, so one paste reads the
 /// clipboard image once — a 36 MP clipboard is one read and one hash, not two.
@@ -28,8 +35,9 @@ pub(crate) enum BitmapRead {
     Failed(String),
 }
 
-/// What an SVG import read: whether it installed a clip, the error that stopped it, and the
-/// OS bitmap read of the paste in flight — the pixel import that may follow reuses it.
+/// What an SVG import read: whether it installed a clip, the error that stopped it, the
+/// OS bitmap read of the paste in flight — the pixel import that may follow reuses it — and
+/// the SVG bytes this paste verified.
 pub(crate) struct SvgImport {
     /// Whether the SVG bytes replaced the session clipboard.
     pub(crate) imported: bool,
@@ -37,6 +45,9 @@ pub(crate) struct SvgImport {
     pub(crate) error: Option<String>,
     /// The OS bitmap the import read before the SVG.
     pub(crate) read: Option<BitmapRead>,
+    /// The SVG bytes this paste read and validated, whether or not they replaced the clip: the
+    /// pixel fallback reuses them, so the clipboard is not read a second time.
+    pub(crate) svg: Option<std::sync::Arc<Vec<u8>>>,
 }
 
 pub(crate) fn clip_signature(w: u32, h: u32, px: &[u8]) -> u64 {
@@ -86,7 +97,11 @@ impl PhotocraftApp {
     /// Capture SVG and its raster mirror together; failures leave the previous copy intact.
     /// The OS bitmap read before the SVG belongs to the paste in flight: a paste that continues
     /// with the pixels reuses that read instead of reading the clipboard a second time.
-    pub(super) fn import_os_svg_clipboard(&mut self) -> SvgImport {
+    ///
+    /// `pixels` says what the paste asks for. The pixels decide in that mode: the raster clip
+    /// the bitmap installed is the freshest content, and the SVG would bring its own, older
+    /// mirror with it. The vector modes need the SVG itself — it is their source.
+    pub(super) fn import_os_svg_clipboard(&mut self, pixels: bool) -> SvgImport {
         // One bitmap read and hash before the SVG: a bitmap changed afterwards keeps a different
         // signature for the next paste, without a second pair of OS reads. The path clipboard's
         // refresh may have read it already for this paste: that read is taken, not repeated.
@@ -94,22 +109,18 @@ impl PhotocraftApp {
             Some(read) => read,
             None => self.read_os_bitmap_now(),
         };
-        let signature = match &read {
-            BitmapRead::Found(bitmap) => Some(bitmap.signature),
-            _ => None,
-        };
         let Some(get) = self.services.clipboard_get_svg.as_mut() else {
-            return SvgImport { imported: false, error: None, read: Some(read) };
+            return SvgImport { imported: false, error: None, read: Some(read), svg: None };
         };
         let source = match get() {
             Ok(source) => source,
             Err(_) if self.clip_unmirrored && !self.clip_external && self.session.clipboard.is_some() => {
-                return SvgImport { imported: false, error: None, read: Some(read) };
+                return SvgImport { imported: false, error: None, read: Some(read), svg: None };
             }
             Err(error) => {
                 self.ui.status = error.clone();
                 self.ui.status_error = true;
-                return SvgImport { imported: false, error: Some(error), read: Some(read) };
+                return SvgImport { imported: false, error: Some(error), read: Some(read), svg: None };
             }
         };
         let Some(source) = source else {
@@ -121,8 +132,11 @@ impl PhotocraftApp {
                 self.clip_external = false;
                 self.clip_unmirrored = true;
             }
-            return SvgImport { imported: false, error: None, read: Some(read) };
+            return SvgImport { imported: false, error: None, read: Some(read), svg: None };
         };
+        // The raster clip the bitmap installed is the freshest content in the pixels mode: the
+        // SVG would bring its own, older mirror with it.
+        let holds_raster = pixels && self.clip_external && self.session.clipboard.as_ref().is_some_and(|clip| clip.svg.is_none());
         // Already imported, or a newer internal copy (pixels or a path component): either
         // stays until the external bytes change. A raster mirror an ordinary paste took of
         // these bytes is not their vectors. `false` (nothing imported) lets Paste As pixels
@@ -130,8 +144,9 @@ impl PhotocraftApp {
         // may have changed even while these bytes did not.
         let holds_vectors_or_newer =
             self.session.clipboard.as_ref().is_some_and(|clip| clip.svg.is_some() || !self.clip_external) || self.session.path_clipboard.is_some();
-        if self.os_clip_svg.as_deref().is_some_and(|old| old == &source) && holds_vectors_or_newer {
-            return SvgImport { imported: false, error: None, read: Some(read) };
+        let unchanged = self.os_clip_svg.as_deref().is_some_and(|old| old == &source);
+        if holds_raster || (unchanged && holds_vectors_or_newer) {
+            return SvgImport { imported: false, error: None, read: Some(read), svg: Some(std::sync::Arc::new(source)) };
         }
         let clip = match photocraft_engine::edit_cmds::clip_from_svg(&source) {
             Ok(clip) => clip,
@@ -139,21 +154,29 @@ impl PhotocraftApp {
                 let error = error.to_string();
                 self.ui.status = error.clone();
                 self.ui.status_error = true;
-                return SvgImport { imported: false, error: Some(error), read: Some(read) };
+                // The bytes are not valid vectors: there is nothing verified to hand on.
+                return SvgImport { imported: false, error: Some(error), read: Some(read), svg: None };
             }
         };
+        // The verified vectors: the clip carries the original bytes, no second copy of them.
+        let verified = clip.svg.clone();
         // The freshness guard orders OS bitmaps by `os_clip_sig`: record the bitmap read before
         // the SVG so a later Paste As pixels recognizes an unchanged clipboard bitmap instead of
-        // importing it over a newer path clip. Unknown cannot collide with a valid OS bitmap and
-        // still counts as a baseline beside a path clip.
-        self.os_clip_sig = Some(signature.map_or(OsClipSignature::Unknown, OsClipSignature::Bitmap));
-        self.os_clip_svg = clip.svg.clone();
+        // importing it over a newer path clip. A read that failed observed nothing — the
+        // previous baseline stays. An observed absence is a baseline of its own: an image
+        // copied after it is newer than what the app has.
+        match &read {
+            BitmapRead::Found(bitmap) => self.os_clip_sig = Some(OsClipSignature::Bitmap(bitmap.signature)),
+            BitmapRead::Empty => self.os_clip_sig = Some(OsClipSignature::Empty),
+            BitmapRead::Failed(_) => {}
+        }
+        self.os_clip_svg = verified.clone();
         // One clipboard: an imported SVG replaces a path clip, like any installed clip.
         self.session.path_clipboard = None;
         *self.session.clipboard = Some(clip);
         self.clip_external = true;
         self.clip_unmirrored = false;
-        SvgImport { imported: true, error: None, read: Some(read) }
+        SvgImport { imported: true, error: None, read: Some(read), svg: verified }
     }
 
     /// The SVG bytes on the OS clipboard right now, read on an explicit paste without importing
@@ -204,7 +227,11 @@ impl PhotocraftApp {
     /// import reads it before the SVG, because the freshness guard needs that order, and this
     /// import reuses it. Without one the clipboard is read now: a call on its own always sees
     /// the clipboard as it is then.
-    pub(crate) fn import_os_clipboard(&mut self, read: Option<BitmapRead>) -> Result<bool, String> {
+    ///
+    /// `svg` are the SVG bytes the paste verified. They are what the clipboard holds in the
+    /// vector directions: a read that failed or found no pixels says nothing about them, so
+    /// they stay usable — a changed bitmap may still replace them.
+    pub(crate) fn import_os_clipboard(&mut self, read: Option<BitmapRead>, svg: Option<std::sync::Arc<Vec<u8>>>) -> Result<bool, String> {
         // Without a clipboard image service there is nothing to import: the internal copy stands.
         if read.is_none() && self.services.clipboard_get_image.is_none() {
             return Ok(false);
@@ -220,6 +247,11 @@ impl PhotocraftApp {
             BitmapRead::Found(bitmap) => Some(bitmap),
             BitmapRead::Empty => None,
             BitmapRead::Failed(error) => {
+                // The vectors this paste verified stand: a failed read says nothing about the
+                // contents of the clipboard.
+                if svg.is_some() {
+                    return Ok(false);
+                }
                 // An unexported copy remains usable without an OS clipboard (for example, in
                 // a Wayland sandbox). Mirrored/imported copies still require a successful read
                 // before pasting, because their system contents may have changed.
@@ -237,7 +269,8 @@ impl PhotocraftApp {
         };
         let Some(bitmap) = bitmap else {
             // Our own copy, never exported: it stands, and the OS image it replaced is
-            // forgotten — a later OS image is new again.
+            // forgotten — a later OS image is new again. The signature goes with it: the copy
+            // in the app is the truth, not the OS clipboard's older observation of it.
             if self.clip_unmirrored && !self.clip_external && self.session.clipboard.is_some() {
                 self.os_clip_sig = None;
                 // Keep remembering an SVG only while it is still there (an SVG-only clipboard),
@@ -249,18 +282,27 @@ impl PhotocraftApp {
                 }
                 return Ok(false);
             }
-            // No pixels: the OS clipboard may still hold the SVG that is on it. An unchanged SVG
-            // stays usable — the vector clip is not dropped because no pixels came with it. A
-            // bitmap that is present still replaces it (the branch below).
-            let expected_svg = self.os_clip_svg.clone();
-            if let Some(expected) = expected_svg
-                && let Some(Some(now)) = self.os_svg_now()
-                && now == expected
+            // No pixels: the OS clipboard may still hold the SVG that is on it. The SVG this
+            // paste verified — or the one the OS clipboard holds now — stays usable: the vector
+            // clip is not dropped because no pixels came with it. A bitmap that is present
+            // still replaces it (the branch below).
+            //
+            // An observed absence is a baseline: an image copied after it is newer than what the
+            // app has, so it may replace the path clip.
+            let os_svg = match svg {
+                Some(verified) => Some(Some(verified)),
+                None => self.os_svg_now(),
+            };
+            if let Some(Some(current)) = os_svg
+                && self.os_clip_svg.as_deref() == Some(current.as_ref())
             {
+                self.os_clip_sig = Some(OsClipSignature::Empty);
                 return Ok(false);
             }
             self.os_clip_svg = None;
-            if (self.os_clip_sig.take().is_some() || self.clip_external) && !self.clip_unmirrored {
+            let had_baseline = self.os_clip_sig.take().is_some();
+            self.os_clip_sig = Some(OsClipSignature::Empty);
+            if (had_baseline || self.clip_external) && !self.clip_unmirrored {
                 *self.session.clipboard = None;
                 self.clip_external = false;
                 self.clip_unmirrored = true;
@@ -303,5 +345,25 @@ impl PhotocraftApp {
         self.clip_external = true;
         self.clip_unmirrored = false;
         Ok(true)
+    }
+
+    /// The size of the image on the clipboard, read without changing what the app holds.
+    ///
+    /// The dialog that offers a new document in the clipboard's size asks for it, and asking
+    /// must not have side effects: the image on the OS clipboard is read, not installed, so a
+    /// path clip survives the question and Paste's freshness baseline stays where it was. The
+    /// app's own copy answers when the OS clipboard holds no image.
+    pub(crate) fn clipboard_image_size(&mut self) -> Option<craft::behavior::PixelSize> {
+        // The OS clipboard first: it is what the user sees in the other app. The read is a
+        // plain look — no import, no signature, no change to the session clipboard.
+        if let BitmapRead::Found(bitmap) = self.read_os_bitmap_now() {
+            return Some(bitmap.size());
+        }
+        // Otherwise the app's own copy: its bounds are the image's size.
+        self.session
+            .clipboard
+            .as_ref()
+            .filter(|clip| !clip.bounds.is_empty())
+            .map(|clip| craft::behavior::PixelSize::new(clip.bounds.width(), clip.bounds.height()))
     }
 }
