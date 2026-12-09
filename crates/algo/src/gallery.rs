@@ -11,7 +11,7 @@ use photocraft_geom::Rect;
 mod field_bands;
 mod spin_plan;
 
-pub(crate) use field_bands::{BAND_BUDGET, Bands, apply as apply_field_bands};
+pub(crate) use field_bands::{BAND_BUDGET, Bands, Layer, apply as apply_field_bands};
 
 use crate::fxutil::{MAXC, add_sample_premul, gauss_blur_n, gauss_box_radii, premul_window, smoothstep, unpremul_px, xy};
 use crate::image::{Image, premultiply};

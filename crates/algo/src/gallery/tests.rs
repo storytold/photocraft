@@ -206,8 +206,9 @@ fn field_bands_match_the_tiled_kernel_across_band_seams() {
         let whole = Bands::plan(area, radius, n, u64::MAX).expect("one band").bytes;
         let plan = Bands::plan(area, radius, n, whole / 2).expect("bands");
         assert!(plan.rows < area.height(), "{fmt:?}: {plan:?} is one band");
-        let got =
-            apply_field_bands(&surface, &params, area, bounds, Some(&selection), extent, &Interrupt::NONE, whole / 2).expect("banded").expect("not cancelled");
+        let got = apply_field_bands(Layer { surface: &surface, selection: Some(&selection), extent }, &params, area, bounds, &Interrupt::NONE, whole / 2)
+            .expect("banded")
+            .expect("not cancelled");
         let mut want = surface.clone();
         let tile = 64;
         for y in (area.y0..area.y1).step_by(tile) {

@@ -1383,7 +1383,7 @@ fn apply_tiled_with_impl(
     if let Some(result) = blur::motion_apply::apply(surface, params, area, bounds, selection, extent, tile, ctl) {
         return result;
     }
-    if let Some(result) = gallery::apply_field_bands(surface, params, area, bounds, selection, extent, ctl, gallery::BAND_BUDGET) {
+    if let Some(result) = gallery::apply_field_bands(gallery::Layer { surface, selection, extent }, params, area, bounds, ctl, gallery::BAND_BUDGET) {
         return result;
     }
     // The public tile override must not create a zero-step loop or an
