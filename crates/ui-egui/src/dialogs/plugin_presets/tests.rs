@@ -137,7 +137,9 @@ fn merged_menu_new_cancel_save_reset_and_delete() {
 #[test]
 fn preset_and_switches_survive_cancel_and_reload_without_saving_drafts() {
     let mut h = harness(egui::vec2(1280.0, 1000.0), crate::theme::AppTheme::pro());
-    choose(&mut h, "Clean");
+    h.state_mut().run("plugin.preset.save", json!({"id": ID, "name": "Portrait", "params": {"fine": 13}})).unwrap();
+    h.run_steps(3);
+    choose(&mut h, "Portrait");
     h.get_by_label("Skin Only").click();
     h.run_steps(3);
     h.get_by_label("Preview").click();
@@ -148,12 +150,42 @@ fn preset_and_switches_survive_cancel_and_reload_without_saving_drafts() {
     h.run_steps(3);
     let mut restored = app();
     restored.session.load_prefs_json(&h.state().session.prefs_to_json()).unwrap();
+    restored.framework.move_memories(&mut restored.session);
     crate::menus::invoke(&mut restored, &h.ctx, MENU, json!({})).unwrap();
     let fields = plugin_fields(&restored);
-    assert_eq!(fields["__pluginPreset"], "builtin:clean");
-    assert_eq!(fields["fine"], 40.0, "the preset is restored, not the unsaved draft");
+    assert_eq!(fields["__pluginPreset"], "saved:Portrait");
+    assert_eq!(fields["fine"], 13.0, "the preset is restored, not the unsaved draft");
     assert_eq!(fields["skinOnly"], false);
     assert_eq!(fields["__preview"], true);
+}
+
+#[test]
+fn startup_recovers_migrated_plugin_preferences_without_replacing_newer_choices() {
+    let preset_key = format!("plugin.presets.{ID}");
+    let choices_key = format!("plugin.choices.{ID}");
+    let preset_scope = format!("photocraft.{preset_key}");
+    let choices_scope = format!("photocraft.{choices_key}");
+    for newer_choices in [false, true] {
+        let mut app = app();
+        app.session.prefs.edit(|prefs| {
+            prefs.sections.insert(
+                "remembered".into(),
+                json!({(preset_scope.clone()): {"Portrait": {"fine": 13}},
+                    (choices_scope.clone()): {"__pluginPreset": "saved:Portrait", "__preview": false},
+                    "photocraft.filter.gaussianBlur": {"radius": 5}}),
+            );
+            if newer_choices {
+                prefs.dialogs.insert(choices_key.clone(), json!({"__pluginPreset": "saved:Portrait", "__preview": true}));
+            }
+        });
+        app.framework.move_memories(&mut app.session);
+        crate::menus::invoke(&mut app, &egui::Context::default(), MENU, json!({})).unwrap();
+        let fields = plugin_fields(&app);
+        assert_eq!(fields["__pluginPreset"], "saved:Portrait");
+        assert_eq!(fields["fine"], 13.0);
+        assert_eq!(fields["__preview"], newer_choices);
+        assert_eq!(app.session.prefs().sections["remembered"], json!({"photocraft.filter.gaussianBlur": {"radius": 5}}));
+    }
 }
 
 /// Exercises name validation and a vanished parent so the UI cannot silently overwrite a preset.

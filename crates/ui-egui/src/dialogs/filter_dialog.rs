@@ -1666,14 +1666,6 @@ pub(crate) fn preview_document_for_target(
             }
         }
     } else {
-        if command == photocraft_engine::plugin_cmds::RUN
-            && run_k > 1
-            && let Some(layer) = active.or_else(|| proxy.top_layer())
-            && let Some(layer) = proxy.layer_mut(layer)
-            && let photocraft_doc::LayerContent::Smart(sm) = &mut layer.content
-        {
-            scale_smart_stack(sm, run_k);
-        }
         scale_preview_params(command, &mut p, run_k);
     }
     let mut s = photocraft_engine::Session::new();
@@ -1698,6 +1690,15 @@ pub(crate) fn preview_document_for_target(
         s.select_layer(id).ok()?;
     }
     s.active_mut()?.channel_view.target = target;
+    if command == photocraft_engine::plugin_cmds::RUN && run_k > 1 {
+        let layer = photocraft_engine::commands::layer_param(&s, &p).ok()?;
+        let st = s.active_mut()?;
+        if matches!(st.doc.layer(layer)?.content, photocraft_doc::LayerContent::Smart(_))
+            && let photocraft_doc::LayerContent::Smart(sm) = &mut Arc::make_mut(st.doc_mut()).layer_mut(layer)?.content
+        {
+            scale_smart_stack(sm, run_k);
+        }
+    }
     if command == photocraft_engine::plugin_cmds::RUN
         && target == photocraft_engine::channel_cmds::ChannelTarget::Composite
         && let Some(rect) = p.get("__previewRegion")
@@ -1732,13 +1733,23 @@ fn is_smart_edit(command: &str) -> bool {
 }
 
 /// Each stage constrains the proxy factor; an unscalable filter keeps full-resolution preview.
-pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value, k: u32) -> u32 {
-    if !is_smart_edit(command) {
+pub(crate) fn smart_preview_factor(session: &photocraft_engine::Session, command: &str, params: &Value, k: u32) -> u32 {
+    let smart_edit = is_smart_edit(command);
+    let layer = if smart_edit {
+        params.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId)
+    } else if command == photocraft_engine::plugin_cmds::RUN {
+        photocraft_engine::commands::layer_param(session, params).ok()
+    } else {
         return preview_factor(command, params, k);
-    }
-    let Some(layer) = params.get("layer").and_then(Value::as_u64).and_then(|id| doc.layer(photocraft_doc::LayerId(id))) else { return 1 };
-    let photocraft_doc::LayerContent::Smart(sm) = &layer.content else { return 1 };
+    };
+    let layer = layer.and_then(|id| session.active()?.doc.layer(id));
+    let Some(photocraft_doc::LayerContent::Smart(sm)) = layer.map(|layer| &layer.content) else {
+        return if smart_edit { 1 } else { preview_factor(command, params, k) };
+    };
     let mut factor = sm.smart_filters.iter().fold(k, |k, f| preview_factor(&f.command, &f.params, k));
+    if !smart_edit {
+        return preview_factor(command, params, factor);
+    }
     if command == "layer.smartFilter.setParams"
         && let Some(index) = params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok())
         && let Some(f) = sm.smart_filters.get(index)

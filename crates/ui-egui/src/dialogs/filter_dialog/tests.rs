@@ -1300,6 +1300,27 @@ fn median_in_a_smart_filter_stack_keeps_the_existing_proxy_plan() {
     assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, &st.doc, "filter.noise.median", &direct), 4);
 }
 
+#[test]
+fn plugin_preview_respects_the_target_smart_filters_at_reduced_resolution() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.run("plugin.install", json!({"path": concat!(env!("CARGO_MANIFEST_DIR"), "/../plugins/tests/fixtures/invert.wasm")})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.other.minimum", json!({"radius": 1, "preserve": "roundness"})).unwrap();
+    app.preview_test_area_multiplier = 12_000;
+    app.ui.views[0].zoom = 0.25;
+    let smart_layer = app.session.active().unwrap().active_layer.unwrap();
+    let factor = |app: &PhotocraftApp, params: &Value| {
+        crate::canvas::filter_preview::direct_filter_preview_factor(app, &app.session.active().unwrap().doc, "plugin.run", params)
+    };
+    let params = json!({"id": "org.photocraft.example.invert"});
+    assert_eq!(factor(&app, &params), 1, "the active Smart Object's Minimum must still affect pixels");
+
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    assert_eq!(factor(&app, &params), 4, "the raster layer can use the reduced proxy");
+    assert_eq!(factor(&app, &json!({"id": params["id"], "layer": smart_layer.0})), 1, "the addressed Smart Object still constrains the preview");
+}
+
 /// #218: Warp Text renders the type again from the layer model, which a reduced proxy doesn't
 /// scale: the preview showed the text k times too large. It is the full-size result, reduced.
 #[test]
@@ -2141,10 +2162,12 @@ fn review_smart_plugin_region_keeps_existing_mask_and_other_pixels() {
         Ok(())
     })
     .unwrap();
-    let doc = &s.active().unwrap().doc;
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let doc = &st.doc;
     for k in [1, 4] {
-        let full = preview_document(doc, Some(layer), "plugin.run", &json!({"id":id}), k).unwrap();
-        let local = preview_document(doc, Some(layer), "plugin.run", &json!({"id":id,"__previewRegion":[32,16,96,48]}), k).unwrap();
+        let full = preview_document(doc, st.active_layer, "plugin.run", &json!({"id":id,"layer":layer.0}), k).unwrap();
+        let local = preview_document(doc, st.active_layer, "plugin.run", &json!({"id":id,"layer":layer.0,"__previewRegion":[32,16,96,48]}), k).unwrap();
         let mut proxy = crate::proxy::proxy_document(doc, k);
         let photocraft_doc::LayerContent::Smart(proxy_sm) = &mut proxy.layer_mut(layer).unwrap().content else { panic!("smart") };
         proxy_sm.smart_filters[0].params["radius"] = json!(8 / k);

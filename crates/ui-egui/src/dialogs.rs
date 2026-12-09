@@ -5,7 +5,7 @@
 //! ([`move_memories`]). Each dialog family owns its module below; this file only routes to it.
 
 use craft::host::Host;
-use craft::settings::Remembered;
+use craft::settings::{Remembered, RememberedSection};
 use craft::ui::dialog::{DialogId, DialogResult, HeldOk, PromptAnswer, StandardPrompt};
 use photocraft_doc::DocId;
 use photocraft_engine::prefs::{Preferences, WARNING_DIALOG_KEYS};
@@ -808,10 +808,14 @@ const ENGINE_READ: &[&str] =
 /// copied there only while it holds none. An empty recorded Content-Aware Fill step plays with the engine's copy (#14254).
 const ENGINE_READ_SHARED: &[&str] = &[photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS];
 
+fn is_plugin_preference(key: &str) -> bool {
+    key.starts_with("plugin.presets.") || key.starts_with("plugin.choices.")
+}
+
 /// Where the remembered value of the preference entry `key` goes: `None` keeps it in `Preferences.dialogs`, else the
 /// scope it moves to. Order: keep, then route, then the generic `photocraft.<key>`.
 fn memory_destination(key: &str) -> Option<String> {
-    if ENGINE_READ.contains(&key) || WARNING_DIALOG_KEYS.contains(&key) {
+    if ENGINE_READ.contains(&key) || WARNING_DIALOG_KEYS.contains(&key) || is_plugin_preference(key) {
         return None;
     }
     // The keys the app passes to a workspace or dialog (`select.refineEdge.workspace`, `edit.contentAwareFill.workspace`,
@@ -848,7 +852,7 @@ fn convert_blend_mode(key: &str, value: &mut Value) {
 }
 
 /// Moves the dialogs' last-used values out of `Preferences.dialogs` into the remembered section of `host`, once, before
-/// the first frame. Entries the engine reads and the don't-show-again entries stay; a second run finds nothing to move
+/// the first frame. Engine entries, don't-show-again entries and plug-in preferences stay; a second run finds nothing to move
 /// because every moved entry left `Preferences.dialogs`. An entry that has no table form stays too, and a shared entry
 /// ([`ENGINE_READ_SHARED`]) never replaces what the framework already remembers; a profile without one gets it from
 /// what the framework remembers ([`carry_forward_shared`]).
@@ -874,7 +878,24 @@ pub(crate) fn move_memories(prefs: &mut Preferences, host: &Host) {
         remembered.store(host, &table);
         prefs.dialogs.remove(&key);
     }
+    restore_plugin_memories(prefs, host);
     carry_forward_shared(prefs, host);
+}
+
+/// Move plug-in preferences back if an earlier launch migrated them, preserving any newer preference value.
+fn restore_plugin_memories(prefs: &mut Preferences, host: &Host) {
+    let mut remembered = host.setting::<RememberedSection>();
+    let before = remembered.scopes.len();
+    remembered.scopes.retain(|scope, value| {
+        let Some(key) = scope.strip_prefix("photocraft.").filter(|key| is_plugin_preference(key)) else { return true };
+        let Some(table) = value.as_table() else { return true };
+        let Ok(value) = serde_json::to_value(table) else { return true };
+        prefs.dialogs.entry(key.to_owned()).or_insert(value);
+        false
+    });
+    if remembered.scopes.len() != before {
+        host.set_setting(&remembered);
+    }
 }
 
 /// Gives a profile without the engine's copy of a shared entry one, once (#14254). An earlier version moved the
