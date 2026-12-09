@@ -852,6 +852,10 @@ by ID or label, and `onto` is accepted for `anchor`.
   400, 140 and 300x400 by default) or its group.
 - `window.panel.dock {panel, anchor?, zone?, before?, group?, side?}` returns a floating panel to
   the dock place it floated from when possible, or to the supplied destination.
+- `window.optionsBar.float {x?, y?}` floats the options bar with its top-left corner at `x`, `y` from the
+  top-left of the document area, or where it floated last; refused for a docked bar under Lock Workspace.
+  `window.optionsBar.dock` docks it under the menu bar. Both reply with the bar's state, which `ui.inspect`
+  reports as `optionsBar` (`floating`, `at`, `gripEnabled`, `enabled`); the place is kept per workspace.
 - `window.panel.activate {panel}` reveals and selects a panel, restoring its saved
   position when possible. `window.panel.close {panel}` hides it; `window.panel.closeGroup` and
   `window.panel.closeOthers` close its group or the group's other panels.

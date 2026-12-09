@@ -239,6 +239,10 @@ impl PhotocraftApp {
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
         // to the view after the pass.
         let mut mode = self.ui.view.screen_mode;
+        // The options bar's place in the current workspace: the shell writes a grip drag's drop into the copy, which goes
+        // back to the workspace after the pass. Only the top edge docks it; a floating bar stays over the Home screen.
+        let held_place = crate::workspace_ui::options_place(self);
+        let mut options_place = held_place;
         // Read before the shell can leave Standard this pass: a maximized window is restored before it goes full screen.
         if mode == craft::ui::shell::ScreenMode::Standard {
             let (full_screen, maximized) = ctx.input(|i| (i.viewport().fullscreen, i.viewport().maximized));
@@ -255,7 +259,9 @@ impl PhotocraftApp {
             .edge_reveal(auto_show_hidden_panels)
             .delay_side_reveal(true)
             .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
-            .options_bar(options_bar && !home, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
+            .options_place(Bind::bound(&mut options_place))
+            .options_bottom_dock(false)
+            .options_bar(options_bar && (!home || held_place.floating), |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
             .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
             .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
@@ -273,6 +279,7 @@ impl PhotocraftApp {
             })
             .show(ui, self);
         self.ui.view.screen_mode = mode;
+        crate::workspace_ui::drop_options_place(self, held_place, options_place);
         // The Properties Reset session starts anew once the panel was not shown (`properties_hidden`).
         // Home shows no dock, so no Properties panel either.
         if home || !crate::panel_docking::is_front(self, "properties") {

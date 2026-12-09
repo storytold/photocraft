@@ -14,6 +14,7 @@ use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
 use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
+use craft::ui::shell::BarGrip;
 use craft::ui::text::{NumberField, RangeAlert};
 use photocraft_paint::BrushSettings;
 
@@ -283,6 +284,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// Every input of the bar's lead: the Home button's state and the active tool.
 #[derive(MemoProps)]
 struct LeadProps<'a> {
+    /// Whether the grip can pull the bar out or move it: not for a docked bar under Lock Workspace.
+    grip: bool,
     home_on: bool,
     home_enabled: bool,
     tool: Tool,
@@ -299,13 +302,14 @@ enum LeadEvent {
     Reset(Reset),
 }
 
-/// The Home button and the tool's icon with its Reset Tool and Reset All Tools menu.
+/// The grip that moves the bar, the Home button and the tool's icon with its Reset Tool and Reset All Tools menu.
 fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let documents = app.session.documents().len();
     let auto = app.session.prefs().general.auto_show_home_screen;
     let on = app.ui.chrome.shows_home(documents, auto);
     let mut sent = Vec::new();
     let props = LeadProps {
+        grip: crate::workspace_ui::grip_enabled(app),
         home_on: on,
         // Escape can reveal an empty workspace even while auto-show remains on.
         home_enabled: documents > 0 || !on,
@@ -330,6 +334,8 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// line, so without the row they would stand at the top of the view, the small arrow above the icon's middle (#17946).
 fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
     let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
+        // A drag on the grip floats or docks the bar; the shell writes the place on the release (`app/frame.rs`).
+        let _ = BarGrip::new().enabled(props.grip).show(ui);
         let home = BarHome::new(tl!("Home").to_owned(), Bind::given(props.home_on)).enabled(props.home_enabled).show(ui);
         if home.events.value().is_some() {
             props.out.send(LeadEvent::Home);
