@@ -19,5 +19,5 @@ craft-tracked = { workspace = true }
 craft-ui-macros = { workspace = true }
 
 [features]
-default = ["wingman"]
+default = []
 wingman = []

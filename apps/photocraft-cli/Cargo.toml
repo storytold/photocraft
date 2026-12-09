@@ -7,7 +7,7 @@ license.workspace = true
 build = "build.rs"
 
 [features]
-wingman = []
+wingman = ["photocraft-automation/wingman", "photocraft-doc/wingman", "photocraft-engine/wingman", "photocraft-format/wingman", "photocraft-io/wingman"]
 default = ["gpu", "wingman"]
 # Open HEIC/HEIF photos (the optional craft-heif crate). Not default so distributors choose
 # it; official builds (CI, packaging/, release) build with `--features heif`.

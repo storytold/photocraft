@@ -843,11 +843,15 @@ mod patch_shift_constrain_tests;
 #[cfg(test)]
 mod paths_scroll_tests;
 #[cfg(test)]
+mod pattern_stamp_bar_controls_tests;
+#[cfg(test)]
 mod pencil_pressure_toggles_tests;
 #[cfg(test)]
 mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
 mod smudge_alt_finger_tests;
+#[cfg(test)]
+mod sponge_bar_angle_pressure_tests;
 #[cfg(test)]
 mod wand_no_pixels_warning_tests;
 
@@ -1157,6 +1161,9 @@ mod options_bar_lead_centred_tests;
 mod options_bar_mode_wheel_tests;
 
 #[cfg(test)]
+mod options_bar_preset_picker_tests;
+
+#[cfg(test)]
 mod gradient_behind_mode_bar_tests;
 
 #[cfg(test)]
@@ -1332,6 +1339,9 @@ mod screen_mode_tab_standard_tests;
 mod screen_mode_reveal_overlay_tests;
 
 #[cfg(test)]
+mod screen_mode_shift_tab_edge_reveal_tests;
+
+#[cfg(test)]
 mod screen_mode_shift_tab_full_screen_tests;
 
 #[cfg(test)]
@@ -1350,4 +1360,7 @@ mod brush_transfer_control_entries_tests;
 mod background_eraser_shift_line_spacing_tests;
 #[cfg(test)]
 mod shape_stroke_width_alert_title_tests;
+
+#[cfg(test)]
+mod view_menu_no_document_tests;
 }} // wingman:host

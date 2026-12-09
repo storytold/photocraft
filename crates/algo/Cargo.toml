@@ -37,5 +37,5 @@ name = "blur"
 harness = false
 
 [features]
-default = ["wingman"]
+default = []
 wingman = []

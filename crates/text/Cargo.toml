@@ -40,3 +40,6 @@ rayon = { workspace = true }
 [build-dependencies]
 # Deflates the bundled fonts (build.rs); `flate2` above inflates them.
 flate2 = { workspace = true }
+
+[features]
+wingman = ["photocraft-doc/wingman"]

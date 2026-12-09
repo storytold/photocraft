@@ -283,6 +283,9 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                 "tolerance": o.art_history_tolerance,
                 "opacity": app.session.tools.brush.opacity * 100.0,
                 "pressureOpacity": app.session.tools.brush.pressure_opacity,
+                // The bar's override, or the preset's Size control on Pen Pressure (#18333).
+                "pressureSize": app.session.tools.brush.pressure_size
+                    || crate::bg_eraser_popup::size_control(&app.session.tools.brush) == crate::bg_eraser_popup::PEN_PRESSURE,
             }),
         ),
         Tool::Blur | Tool::Sharpen | Tool::Smudge | Tool::Dodge | Tool::Burn | Tool::Sponge => match dab_params(app, tool) {
@@ -1120,3 +1123,7 @@ mod selection_brush_tool_tests;
 #[cfg(test)]
 #[path = "history_brush_mask_channel_alert_tests.rs"]
 mod history_brush_mask_channel_alert_tests;
+
+#[cfg(test)]
+#[path = "remove_generative_mode_tests.rs"]
+mod remove_generative_mode_tests;

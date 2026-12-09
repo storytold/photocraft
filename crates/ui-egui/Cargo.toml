@@ -8,8 +8,8 @@ license.workspace = true
 workspace = true
 
 [features]
-default = ["wingman"]
-wingman = []
+default = []
+wingman = ["photocraft-algo/wingman", "photocraft-compose/wingman", "photocraft-doc/wingman", "photocraft-engine/wingman", "photocraft-format/wingman", "photocraft-gpu/wingman", "photocraft-io/wingman", "photocraft-text/wingman", "photocraft-vector/wingman"]
 # craft's component derives gate their story-suite registrations on a crate's own `suite` feature
 # (storytold/craft-libs#2363); without one they need craft's test kit in every build. PhotoCraft runs
 # no craft story suite, so this stays off.

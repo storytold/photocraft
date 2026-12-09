@@ -8,7 +8,7 @@ publish = false
 
 [features]
 default = ["wingman"]
-wingman = []
+wingman = ["photocraft-doc/wingman", "photocraft-engine/wingman", "photocraft-io/wingman", "photocraft-ui-egui/wingman"]
 # Open HEIC/HEIF photos (the optional craft-heif crate). Not default so distributors choose
 # it; official builds (CI, packaging/, release) build with `--features heif`.
 heif = ["photocraft-codecs/heif"]

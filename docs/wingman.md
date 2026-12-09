@@ -1,6 +1,6 @@
 # Wingman in PhotoCraft
 
-Save as .pcraft projects to retain chats, drafts, earlier threads and context summaries. **Threads** reopens or deletes them; save afterward. Sharing a project also shares its chat text and tool receipts. Credentials, provider configuration, approvals and preview pixels are not automatically embedded, and reopening never runs an action. Rendered or lossy exports do not retain conversations.
+Save as .pcraft projects to retain chats, drafts, earlier threads and context summaries. **Threads** reopens or deletes them; save afterward. Sharing a project also shares its chat text and tool receipts. Credentials, provider configuration, approvals and Wingman-approved preview pixels are not automatically embedded, and reopening never runs an action. Rendered or lossy exports do not retain conversations.
 
 Initially added in [PR#226](https://github.com/storytold/craft-ai-integrations/pull/226), so long as `../craft-ai-integrations/integrations/wingman/.cargo/editor.toml` exists, the build includes the wingman bridge, similar to how `craft-fonts` works when the adjacent folder is present for craft-related fonts' inclusion in the build, the ai-integrations layer must be cloned adjacently, the build will automatically include this layer thereafter.
 
@@ -12,4 +12,6 @@ Enable **Preferences → Interface → Show Wingman pane**, then select **Wingma
 
 [PhotoCraft tool guide](https://github.com/CommanderTurtle/craft-ai-integrations/blob/feat/wingman/integrations/wingman/editors/photocraft/docs/wingman.md)
 
-`cargo build --release --features wingman` explicitly selects the default-enabled integration; `--all-features` includes it too. The adjacent checkout is still required: no Wingman code is downloaded or bundled when it is absent, and Cargo reports that the feature was skipped. Plain `cargo build --release` continues to include it automatically when present.
+Plain `cargo build --release` automatically includes Wingman when the adjacent checkout is present. The application’s default-enabled `wingman` feature forwards through its internal dependencies; `--features wingman` selects it explicitly and `--all-features` includes it. `--no-default-features` disables it for the selected application package. Without the adjacent checkout, Cargo reports that Wingman was skipped and builds the stock application. No Wingman implementation is fetched as a substitute; the declared official `craft-ai-agents` permissions dependency and ordinary native dependencies can still require Cargo’s normal Git/registry fetches.
+
+The native thumbnail and full/composite image previews still follow PhotoCraft’s save options. A `.pcraft` containing opaque extension data declares a private capability version: stock builds refuse it rather than silently discard its conversations on save. Reopen it with the adjacent integration and Wingman enabled; ordinary image exports and projects without extensions keep the native format version.

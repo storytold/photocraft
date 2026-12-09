@@ -51,5 +51,5 @@ flate2 = { workspace = true }
 crc32fast = "1.5"
 
 [features]
-default = ["wingman"]
-wingman = []
+default = []
+wingman = ["photocraft-doc/wingman"]
