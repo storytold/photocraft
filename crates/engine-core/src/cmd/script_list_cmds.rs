@@ -82,14 +82,20 @@ fn entry_over_limits(e: &LoadedScript) -> Option<String> {
 pub(crate) fn within_limits(mut entries: Vec<LoadedScript>) -> Vec<LoadedScript> {
     let mut kept = 0;
     entries.retain(|e| entry_over_limits(e).is_none());
-    // The first text of a name is kept, as a load would replace it ([`over_limits`]).
+    // The first text of a name that fits is kept, as a load would replace it ([`over_limits`]);
+    // a later one of that name is dropped without counting toward the total.
     let mut names = std::collections::HashSet::new();
-    entries.retain(|e| e.path.is_some() || names.insert(e.name.clone()));
     entries.retain(|e| {
+        if e.path.is_none() && names.contains(&e.name) {
+            return false;
+        }
         let text = e.source.as_deref().map_or(0, str::len);
         let fits = text <= MAX_STORED_SOURCE && kept + text <= MAX_STORED_TOTAL;
         if fits {
             kept += text;
+            if e.path.is_none() {
+                names.insert(e.name.clone());
+            }
         }
         fits
     });
@@ -361,6 +367,10 @@ mod tests {
         let kept = within_limits(serde_json::from_value(two).unwrap());
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].source.as_deref(), Some("1"));
+        // A text too long to keep doesn't take its name from a later one that fits.
+        let long = "x".repeat(MAX_STORED_SOURCE + 1);
+        let kept = within_limits(serde_json::from_value(json!([{"name": "a.jsx", "source": long}, {"name": "a.jsx", "source": "2"}])).unwrap());
+        assert_eq!(kept.iter().map(|e| e.source.as_deref()).collect::<Vec<_>>(), [Some("2")]);
     }
 
     /// A script listed some other way than Load (a preferences file) runs only if Load would have
