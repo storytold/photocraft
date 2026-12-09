@@ -54,6 +54,7 @@ mod layers_group_ctrl_click_tests;
 #[cfg(test)]
 mod layers_mask_view_greyed_tests;
 pub mod layers_panel_ui;
+pub mod luminosity_panel;
 pub(crate) mod layers_tree;
 pub(super) mod mask_props_ui;
 pub mod mask_thumbs_ui;
