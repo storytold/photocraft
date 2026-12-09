@@ -1486,9 +1486,9 @@ pub fn merged_composite(file: &PsdFile) -> Result<Vec<[f32; 4]>, IoError> {
     // CMYK goes through the colour-managed model conversion (the PSD crate's RGBA preview is a
     // naive, profile-free conversion).
     if let (Some(img), false) = (img, matches!(h.color_mode, craft_psd::ColorMode::Lab | craft_psd::ColorMode::Cmyk)) {
-        // The shared 8-bit grayscale decoder already removes the white matte.
+        // The shared decoder already removes the white matte from 8- and 16-bit grayscale.
         // RGB with alpha returned through the native-precision path above.
-        let unmatte = file.merged_has_alpha() && !(h.color_mode == craft_psd::ColorMode::Grayscale && h.depth == 8);
+        let unmatte = file.merged_has_alpha() && !(h.color_mode == craft_psd::ColorMode::Grayscale && matches!(h.depth, 8 | 16));
         return Ok(img
             .data
             .as_chunks::<4>()
