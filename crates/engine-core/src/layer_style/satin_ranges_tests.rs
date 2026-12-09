@@ -34,6 +34,29 @@ fn satin_clamps_command_values_and_keeps_in_range_angles() {
 }
 
 #[test]
+fn satin_rejects_unknown_keys_and_preserves_explicit_layer_and_enabled() {
+    let mut s = session();
+    s.execute("layer.new.layer", json!({"name": "Satin Target"})).unwrap();
+    let target = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let state = s.active().unwrap();
+    let (doc, history, active) = (state.doc.clone(), state.history.past_len(), state.active_layer.unwrap());
+
+    let err = s.execute("layer.layerStyle.satin", json!({"layer": target.0, "enabeld": false})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `enabeld`"), "{err}");
+    let state = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &doc));
+    assert_eq!(state.history.past_len(), history);
+
+    let result = s.execute("layer.layerStyle.satin", json!({"layer": {"name": "Satin Target"}, "enabled": false})).unwrap();
+    assert_eq!(result["layer"], json!(target.0));
+    let state = s.active().unwrap();
+    let [Effect::Satin(effect)] = state.doc.layer(target).unwrap().effects.items.as_slice() else { panic!("expected Satin on the target layer") };
+    assert!(!effect.common.enabled);
+    assert!(state.doc.layer(active).unwrap().effects.items.is_empty());
+}
+
+#[test]
 fn satin_keeps_the_values_reopened_from_psd_when_they_are_unchanged() {
     let mut s = session();
     s.execute("layer.layerStyle.satin", json!({})).unwrap();
