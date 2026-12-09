@@ -107,6 +107,8 @@ struct Shared {
     batch_decision: Condvar,
     batch_preview: Mutex<Option<BatchPreview>>,
     batch_preview_generation: std::sync::atomic::AtomicU64,
+    /// The work checks its pixels per item ([`JobCtx::checks_items`]): a failure fails that item, not the job.
+    item_checks: std::sync::atomic::AtomicBool,
 }
 
 /// The current folder Batch input, published as an immutable snapshot for the desktop canvas.
@@ -164,6 +166,12 @@ impl JobCtx {
                 message.clone_into(&mut m);
             }
         }
+    }
+
+    /// Says that the work checks the scratch pixels of each item it writes and reports a failed one with the others
+    /// (Save Images): the job then keeps its report instead of failing as a whole on an unreadable scratch read.
+    pub fn checks_items(&self) {
+        self.shared.item_checks.store(true, Ordering::Relaxed);
     }
 
     /// Has the job been cancelled? Long loops check this and stop early.
@@ -759,7 +767,9 @@ pub fn run<T: Send + 'static>(
         health()?;
         let generation = photocraft_raster::spill::read_error_generation();
         let value = work(ctx)?;
-        photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
+        if !ctx.shared.item_checks.load(Ordering::Relaxed) {
+            photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
+        }
         health()?;
         Ok(value)
     };

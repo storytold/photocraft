@@ -180,3 +180,14 @@ fn same_location_reads_the_folder_by_the_hosts_path_rules() {
     assert_eq!(super::folder_of("/photos/weird\name.dng"), ("/photos".to_owned(), "photos".to_owned()), "a backslash is part of a Unix file name");
     assert_eq!(super::folder_of("/a.dng").0, "/", "a file at the root saves at the root");
 }
+
+#[cfg(unix)]
+#[test]
+fn same_location_writes_into_a_folder_whose_name_ends_in_a_backslash() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("set\\");
+    std::fs::create_dir(&folder).unwrap();
+    let [a] = raws(&folder, &["a.dng"]).try_into().unwrap();
+    let report = save(json!([{"path": a}]), json!({"format": "png"})).unwrap();
+    assert!(folder.join("a.png").is_file(), "the file is beside its original: {report}");
+}

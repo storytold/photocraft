@@ -14,7 +14,7 @@ use craft::imaging::save_images::{NameInput, SaveDepth, SaveDestination, SaveFor
 use photocraft_algo::camera_raw::CameraRaw;
 use photocraft_io::raw::{Demosaic, RawTuning};
 
-use super::{EngineError, Result, Session, Value, join, json};
+use super::{EngineError, Result, Session, Value, json};
 use crate::jobs::JobCtx;
 use crate::prefs::{Preferences, RawDefaults, RawSharpen, RawSharpenAmount};
 
@@ -286,13 +286,17 @@ fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &S
         (None, None) => return Err(EngineError::Other(format!("{}: nothing to read", input.name))),
     };
     ctx.check()?;
+    // Each file's scratch pixels are checked on their own: an unreadable read fails this file, not the save.
+    let generation = photocraft_raster::spill::read_error_generation();
     let scratch = develop(prefs, input, &bytes, options, ctx)?;
     let mut naming = NameInput::new(input.name.clone());
     naming.folder = folder_name;
     naming.date = scratch.active().map(|state| capture_date(&state.doc)).unwrap_or_default();
     let name = options.name_at(&naming, index);
-    let out = join(&folder, &name);
+    // The host's join: a folder whose name ends in a backslash on Unix stays that folder.
+    let out = if folder.is_empty() { name } else { std::path::Path::new(&folder).join(&name).to_string_lossy().into_owned() };
     let (bytes, note) = encode(&scratch, options)?;
+    photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
     // Past this point the file is written whole, or not at all.
     ctx.check()?;
     let unconfirmed = publish(&out, &bytes)?;
@@ -308,6 +312,7 @@ fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &S
 /// written; a cancel stops before the next file.
 pub fn save_raw_images(prefs: &Preferences, inputs: &[RawSaveInput], options: &SaveImagesOptions, ctx: &JobCtx) -> Value {
     let count = inputs.len();
+    ctx.checks_items();
     let (mut files, mut errors, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
     let mut stopped = false;
     for (index, input) in inputs.iter().enumerate() {

@@ -88,6 +88,8 @@ fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
         .filter_map(|index| {
             let mut raw = order.get(*index)?.clone();
             let shown = raw.document == session_raw.document;
+            // The shown raw and a raw shown before (its settings kept) have their crop resolved already.
+            let retained = shown || app.raw_shelf.iter().any(|held| held.raw.document == raw.document && held.kept.is_some());
             let settings = match workspace.item_settings(*index) {
                 Some(settings) => settings.clone(),
                 None => app
@@ -102,10 +104,13 @@ fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
             } else {
                 workspace.filmstrip().get(*index).and_then(|tile| tile.demosaic).map_or(raw.demosaic, from_framework)
             };
-            // The sidecar's crop as Open applies it: none with Ignore XMP Sidecars on; read now when the raw was held
-            // before the sidecar could be read.
+            // The sidecar's crop as Open applies it: none with Ignore XMP Sidecars on. A raw whose settings the dialog
+            // already holds keeps the crop it was read with, as Open does; one never read yet is read now, with its
+            // crop, as `first_settings` reads it for Open.
             let crop = if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
                 None
+            } else if retained {
+                raw.crop
             } else {
                 raw.crop.or_else(|| raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)).and_then(|(_, report, _)| report.crop))
             };
