@@ -685,13 +685,33 @@ fn start_costly_drag(app: &mut PhotocraftApp) {
     let _ = super::display_doc(app, 0);
 }
 
+/// A setup step of a costly-drag case.
+type Setup = fn(&mut PhotocraftApp);
+
+/// A new layer above the band, grey over the canvas's lower half (over the bottom band, away from
+/// where the drag starts), set up by `f`, the band selected again.
+fn layer_above_band(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
+    let band = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("above", |doc, a| {
+            let l = doc.layer_mut(a.unwrap()).unwrap();
+            l.surface_mut().unwrap().fill_rect(Rect::new(0, 2048, 4096, 4096), &[0.5, 0.5, 0.5, 1.0]);
+            f(l);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": band.0})).unwrap();
+}
+
 /// A snapshot is the layers rendered alone and drawn over the canvas with plain alpha, so it can't
-/// show a Multiply layer darkening what lies under it, a clipped layer cut by its base, or an
-/// adjustment above it applying to it (#16770): such costly drags keep their outline and arrow
-/// rather than show the layers as they won't look once dropped.
+/// show a Multiply layer darkening what lies under it, a clipped layer cut by its base, an
+/// adjustment or a Multiply layer above it applying to it, or layers clipped to it (#16770): such
+/// costly drags keep their outline and arrow rather than show the layers as they won't look once
+/// dropped.
 #[test]
 fn a_costly_drag_of_a_layer_blending_with_the_layers_around_it_keeps_its_outline() {
-    let cases: [(&str, fn(&mut PhotocraftApp)); 3] = [
+    let cases: [(&str, Setup); 6] = [
         ("in Multiply", |app| {
             app.session
                 .edit("blend", |doc, a| {
@@ -711,6 +731,20 @@ fn a_costly_drag_of_a_layer_blending_with_the_layers_around_it_keeps_its_outline
         ("under an adjustment layer", |app| {
             let band = app.session.active().unwrap().active_layer.unwrap();
             app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+            app.session.execute("layer.select", json!({"layer": band.0})).unwrap();
+        }),
+        ("under a Multiply layer", |app| layer_above_band(app, |l| l.blend = photocraft_doc::BlendMode::Multiply)),
+        ("the base of a layer clipped to it", |app| layer_above_band(app, |l| l.clipped = true)),
+        ("in a group clipped to the layer below", |app| {
+            let band = app.session.active().unwrap().active_layer.unwrap();
+            app.session.execute("layer.groupLayers", json!({})).unwrap();
+            app.session
+                .edit("clip", |doc, _| {
+                    let group = doc.walk().iter().find(|(_, _, l)| l.children().is_some_and(|c| c.iter().any(|c| c.id == band))).map(|(_, _, l)| l.id);
+                    doc.layer_mut(group.unwrap()).unwrap().clipped = true;
+                    Ok(())
+                })
+                .unwrap();
             app.session.execute("layer.select", json!({"layer": band.0})).unwrap();
         }),
     ];

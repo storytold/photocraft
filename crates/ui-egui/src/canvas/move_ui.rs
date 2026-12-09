@@ -586,8 +586,9 @@ fn costly_to_redraw(doc: &Document, bounds: Option<Rect>) -> bool {
 /// rendered alone and drawn over the canvas with plain alpha, looks as they will after the drop
 /// (#16770). Not when a target, a group holding it or a layer blending through a pass-through
 /// target blends other than Normal (Multiply over grey darkens the grey; the snapshot can't); when
-/// a target is clipped to a base that stays put; or when a visible adjustment layer that stays put
-/// applies to a target from above.
+/// a target or a group holding it is clipped to a base that stays put, or is the base of visible
+/// clipped layers that stay put; or when a visible adjustment layer, or a layer blending other
+/// than Normal, that stays put applies to a target from above.
 fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]) -> bool {
     use photocraft_doc::BlendMode;
     fn blends_normally(l: &photocraft_doc::Layer) -> bool {
@@ -608,25 +609,37 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
         if (1..path.len()).filter_map(|n| at(&path[..n])).any(|g| !matches!(g.blend, BlendMode::Normal | BlendMode::PassThrough)) {
             return false;
         }
-        if l.clipped
-            && let Some((index, parent)) = path.split_last()
-        {
-            let base = (0..*index).rev().filter_map(|j| at(&[parent, &[j]].concat())).find(|s| !s.clipped);
-            if base.is_some_and(|b| !moving.contains(&b.id)) {
+        // It and the groups holding it: clipped to a base that stays put (the snapshot hides the
+        // base, so the compositor skips its clipping group), or the base of clipped layers that
+        // stay put (the snapshot leaves them out, and hiding the base hides them on the canvas).
+        for n in 1..=path.len() {
+            let (Some(g), Some((index, parent))) = (at(&path[..n]), path[..n].split_last()) else { continue };
+            let sibling = |j: usize| at(&[parent, &[j]].concat());
+            if g.clipped {
+                let base = (0..*index).rev().filter_map(sibling).find(|s| !s.clipped);
+                if base.is_some_and(|b| !moving.contains(&b.id)) {
+                    return false;
+                }
+            } else if (*index + 1..).map_while(sibling).take_while(|s| s.clipped).any(|s| s.visible && !moving.contains(&s.id)) {
                 return false;
             }
         }
-        // Above it in the stack (later in the walk) and outside it, an adjustment applies to it
-        // when it sits beside it or beside a group holding it, or inside pass-through groups there.
+        // Above it in the stack (later in the walk) and outside it, an adjustment or a layer
+        // blending other than Normal applies to it when it sits beside it or beside a group
+        // holding it, or inside pass-through groups there.
         let applies = |a_path: &[usize]| {
             let parent = &a_path[..a_path.len().saturating_sub(1)];
             let common = parent.iter().zip(path.iter()).take_while(|(x, y)| x == y).count();
             (common + 1..=parent.len()).filter_map(|n| at(&parent[..n])).all(|g| g.blend == BlendMode::PassThrough)
         };
-        let adjusted = walk[i + 1..].iter().any(|(p, _, a)| {
-            a.visible && matches!(a.content, photocraft_doc::LayerContent::Adjustment(_)) && !moving.contains(&a.id) && !p.starts_with(path) && applies(p)
+        let affected = walk[i + 1..].iter().any(|(p, _, a)| {
+            a.visible
+                && (matches!(a.content, photocraft_doc::LayerContent::Adjustment(_)) || !blends_normally(a))
+                && !moving.contains(&a.id)
+                && !p.starts_with(path)
+                && applies(p)
         });
-        if adjusted {
+        if affected {
             return false;
         }
     }
