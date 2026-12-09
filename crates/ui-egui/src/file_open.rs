@@ -28,8 +28,7 @@ pub enum OsEvent {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum DropTo {
     /// The active document's canvas: placed as layers (Place Embedded), each in Free Transform.
-    /// `at` is the document point under the drop, which picks a Frame layer to fill; `None` when
-    /// it is not known.
+    /// `at` is the document point under the drop, used to target a frame or artboard.
     Canvas {
         /// The document point under the drop.
         at: Option<[f64; 2]>,
@@ -100,12 +99,33 @@ pub(crate) fn log_drag_over(ctx: &egui::Context, hovering: usize) {
     }
 }
 
+/// Where a queued canvas drop goes in its document.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CanvasDropTarget {
+    /// Use ordinary canvas placement without filling the selected frame.
+    Canvas,
+    /// Fill the frame under the pointer.
+    Frame(photocraft_doc::LayerId),
+    /// Place inside this artboard, centred at the document coordinates of the drop.
+    Artboard { id: photocraft_doc::LayerId, at: [f64; 2] },
+}
+
+impl CanvasDropTarget {
+    fn place_params(self) -> serde_json::Value {
+        match self {
+            Self::Canvas => serde_json::json!({"frame": false}),
+            Self::Frame(id) => serde_json::json!({"frame": id.0}),
+            Self::Artboard { id, at } => serde_json::json!({"frame": false, "artboard": id.0, "center": at}),
+        }
+    }
+}
+
 /// A file dropped on the canvas, waiting its turn to be placed in the document it was dropped on
 /// (queued with its [`DocId`] in `drop_places`), or one of several files chosen at once in File ›
 /// Place Embedded's dialog, waiting its turn in the document the command was given in.
 pub(crate) enum DropPlace {
     /// Destination captured when the file is dropped, before a later pointer move.
-    At { source: Box<DropPlace>, frame: Option<photocraft_doc::LayerId> },
+    At { source: Box<DropPlace>, target: CanvasDropTarget },
     /// Dropped onto the window (desktop): read from its path, or from the bytes the OS gave.
     File(OsFile),
     /// Read by the shell itself (the browser reads dropped files asynchronously): its name and
@@ -479,10 +499,7 @@ impl PhotocraftApp {
         // The log tells a drop that never reached the app (the operating system, or an elevated
         // process, refused it) from one the app routed (#10492). File names stay out of it.
         log::info!("{} file(s) dropped on the window: {to:?}", files.len());
-        let frame = match to {
-            DropTo::Canvas { at } => at.and_then(|p| crate::frame_tool::frame_at(self, p)),
-            DropTo::Slot(_) | DropTo::Window => None,
-        };
+        let target = self.canvas_drop_target(to);
         let mut slot = match to {
             DropTo::Slot(slot) => Some(slot),
             DropTo::Canvas { .. } | DropTo::Window => None,
@@ -507,7 +524,7 @@ impl PhotocraftApp {
             }
             if route == DropRoute::Place {
                 if let Some(doc) = self.session.active().map(|st| st.doc.id) {
-                    self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), frame });
+                    self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), target });
                 }
                 continue;
             }
@@ -533,15 +550,30 @@ impl PhotocraftApp {
     /// [`Services::inbox`](crate::Services::inbox). The pointer comes from
     /// [`cursor_pos`](Self::cursor_pos). As with a desktop canvas drop, a Free
     /// Transform still open is applied first (#4833).
-    pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String]) -> Vec<bool> {
+    pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String]) -> (Vec<bool>, Option<CanvasDropTarget>) {
         let at = self.cursor_pos(ctx);
         let to = self.drop_to(ctx, at);
-        let canvas = matches!(to, DropTo::Canvas { .. });
-        let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
+        let target = self.canvas_drop_target(to);
+        let artboard = matches!(target, CanvasDropTarget::Artboard { .. }).then_some(target);
+        let places: Vec<bool> = names.iter().map(|n| to.route(n) == DropRoute::Place).collect();
         if places.contains(&true) && self.ui.transform.is_some() {
             crate::transform_tool::commit(self);
         }
-        places
+        (places, artboard)
+    }
+
+    fn canvas_drop_target(&self, to: DropTo) -> CanvasDropTarget {
+        let DropTo::Canvas { at: Some([x, y]) } = to else { return CanvasDropTarget::Canvas };
+        if let Some(id) = crate::frame_tool::frame_at(self, [x, y]) {
+            return CanvasDropTarget::Frame(id);
+        }
+        let id = self.session.active().and_then(|st| {
+            st.doc.layers.iter().rev().find_map(|layer| {
+                let board = layer.artboard()?;
+                (layer.visible && board.rect.contains(x.floor() as i32, y.floor() as i32)).then_some(layer.id)
+            })
+        });
+        id.map_or(CanvasDropTarget::Canvas, |id| CanvasDropTarget::Artboard { id, at: [x, y] })
     }
 
     /// Where a web-build or window-wide drop at `at` lands (`canvas::window_drop`). Over a
@@ -612,14 +644,10 @@ impl PhotocraftApp {
             let Some((_, next)) = self.drop_places.iter().position(|(doc, _)| *doc == active).and_then(|i| self.drop_places.remove(i)) else {
                 return;
             };
-            let (next, frame) = match next {
-                DropPlace::At { source, frame } => (*source, Some(frame)),
-                next => (next, None),
+            let (next, params) = match next {
+                DropPlace::At { source, target } => (*source, target.place_params()),
+                next => (next, serde_json::json!({})),
             };
-            let params = frame.map_or_else(
-                || serde_json::json!({}),
-                |frame| serde_json::json!({"frame": frame.map_or(serde_json::Value::Bool(false), |id| serde_json::json!(id.0))}),
-            );
             let (name, placed) = match next {
                 DropPlace::At { .. } => {
                     self.failed(tl!("Invalid nested file drop").into());
@@ -689,7 +717,7 @@ impl PhotocraftApp {
                 crate::file_dialog::PickedFile::Path(path) => DropPlace::Path(path),
                 crate::file_dialog::PickedFile::Contents(name, bytes) => DropPlace::Bytes(name, bytes),
             };
-            self.drop_places.push_back((doc, DropPlace::At { source: Box::new(place), frame: None }));
+            self.drop_places.push_back((doc, DropPlace::At { source: Box::new(place), target: CanvasDropTarget::Canvas }));
         }
         self.place_next_dropped(ctx);
     }
@@ -698,10 +726,13 @@ impl PhotocraftApp {
     /// ([`Services::place_inbox`](crate::Services::place_inbox)), for the document they were
     /// dropped on.
     pub(crate) fn queue_web_places(&mut self) {
-        let arrived: Vec<(DocId, String, Vec<u8>)> =
-            self.services.place_inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
-        for (doc, name, bytes) in arrived {
-            self.queue_drop(doc, DropPlace::Bytes(name, bytes));
+        let arrived = self.services.place_inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
+        for (doc, name, bytes, target) in arrived {
+            let mut place = DropPlace::Bytes(name, bytes);
+            if let Some(target) = target {
+                place = DropPlace::At { source: Box::new(place), target };
+            }
+            self.queue_drop(doc, place);
         }
     }
 

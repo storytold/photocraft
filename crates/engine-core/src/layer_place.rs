@@ -55,6 +55,9 @@ pub enum Place {
     /// Never on an artboard its content is centred off, even beside a layer on that board: it goes
     /// above the board.
     AutoEditable,
+    /// Like AutoEditable, with the artboard explicitly targeted by a file drop even if
+    /// transparent padding puts the visible pixels' centre off the board.
+    OnArtboard,
     /// Directly above the anchor, never inside it: a layer made from another layer, or the second
     /// and later of several new layers.
     Above,
@@ -102,15 +105,15 @@ pub fn insertion_point(doc: &Document, anchor: Option<LayerId>, layer: &Layer, p
     // itself as the anchor ([`takes_new_layers`]): inside, the board would clip it away (a layer
     // copied off every board, pasted with a layer on a board selected). The other new layers
     // ([`Place::Auto`]) are empty or cover the canvas (a neutral fill), and stay on the board.
-    let editable_new = place == Place::AutoEditable;
+    let editable_new = matches!(place, Place::AutoEditable | Place::OnArtboard);
     if editable_new && let Some(board) = off_board(doc, &path, layer) {
         return (Vec::new(), board + 1);
     }
     let locks = &target.locks;
     let editable = !(locks.all || locks.pixels || locks.transparency || locks.position);
     match place {
-        Place::Auto | Place::AutoEditable | Place::NewPlain
-            if takes_new_layers(target, path.len(), layer, place == Place::NewPlain) && (place != Place::AutoEditable || editable) =>
+        Place::Auto | Place::AutoEditable | Place::NewPlain | Place::OnArtboard
+            if takes_new_layers(target, path.len(), layer, matches!(place, Place::NewPlain | Place::OnArtboard)) && (!editable_new || editable) =>
         {
             (path.clone(), target.children().map_or(0, <[Layer]>::len))
         }
@@ -135,7 +138,7 @@ pub fn insert_new(doc: &mut Document, anchor: Option<LayerId>, mut layer: Layer,
                 index += 1;
             }
             layer.clipped = false;
-        } else if place == Place::AutoEditable && index > 0 && sib.get(index - 1).is_some_and(|below| below.artboard().is_some()) {
+        } else if matches!(place, Place::AutoEditable | Place::OnArtboard) && index > 0 && sib.get(index - 1).is_some_and(|below| below.artboard().is_some()) {
             // New content placed directly above an artboard (pasted off its board, or beside a
             // board that doesn't take it): never clipped to it, where the board would clip it
             // away, and past the clipped layers above the slot so their clipping mask stays
@@ -190,11 +193,12 @@ pub(crate) fn centre(bounds: photocraft_geom::Rect) -> (i32, i32) {
 /// group locked with Lock All), unless nesting would pass [`MAX_GROUP_DEPTH`]. An artboard
 /// takes a layer with content only when that content is centred on the board, as callers place
 /// it for the canvas (Place, Paste, a Type or Shape click): elsewhere the board would clip it.
-/// Only canonical New Layer opts out of that centre test for its full-canvas neutral fill.
-fn takes_new_layers(target: &Layer, depth: usize, layer: &Layer, new_plain: bool) -> bool {
+/// Canonical New Layer with a neutral fill and a file explicitly dropped on a board bypass
+/// that pixel-bounds check.
+fn takes_new_layers(target: &Layer, depth: usize, layer: &Layer, on_artboard: bool) -> bool {
     let LayerContent::Group(g) = &target.content else { return false };
     let open = match &g.artboard {
-        Some(board) => new_plain || on_board(layer, board.rect),
+        Some(board) => on_artboard || on_board(layer, board.rect),
         None => g.expanded,
     };
     // A frame holds its image only (`layer.frame.set`/`setContent`), never new layers.

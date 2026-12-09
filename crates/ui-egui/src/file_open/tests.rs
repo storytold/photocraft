@@ -222,13 +222,13 @@ fn web_drops_onto_the_canvas_are_placed_from_their_bytes() {
     let ctx = app.ctx().clone();
     let names = vec!["photo.png".to_string(), "brushes.abr".to_string()];
     // No pointer known: nothing is placed.
-    assert_eq!(app.dropped_on_canvas(&ctx, &names), [false, false]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &names).0, [false, false]);
     let at = Rc::new(std::cell::Cell::new(egui::pos2(400.0, 300.0)));
     let reported = at.clone();
     app.services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(reported.get())));
-    assert_eq!(app.dropped_on_canvas(&ctx, &names), [true, false]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &names).0, [true, false]);
     at.set(egui::pos2(20.0, 20.0));
-    assert_eq!(app.dropped_on_canvas(&ctx, &names), [false, false], "off the canvas: opened");
+    assert_eq!(app.dropped_on_canvas(&ctx, &names).0, [false, false], "off the canvas: opened");
     let layers = layer_count(&app);
     let doc = app.session.active().unwrap().doc.id;
     app.drop_places.push_back((doc, crate::file_open::DropPlace::Bytes("photo.png".into(), png_bytes(4, 3))));
@@ -1171,11 +1171,11 @@ fn web_drops_go_to_the_document_they_were_dropped_on() {
     let inbox: crate::PlaceInbox = Default::default();
     app.services.place_inbox = Some(inbox.clone());
     app.services.cursor_pos = Some(Box::new(|_: &egui::Context| Some(egui::pos2(400.0, 300.0))));
-    assert_eq!(app.dropped_on_canvas(&ctx, &["photo.png".to_string()]), [true]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &["photo.png".to_string()]).0, [true]);
     let target = app.session.active().map(|st| st.doc.id).unwrap();
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     let (b_layers, b_steps) = (layer_count(&app), history_steps(&app));
-    inbox.lock().unwrap().push((target, "photo.png".into(), png_bytes(4, 3)));
+    inbox.lock().unwrap().push((target, "photo.png".into(), png_bytes(4, 3), None));
     app.queue_web_places();
     app.place_next_dropped(&ctx);
     assert_eq!((layer_count(&app), history_steps(&app)), (b_layers, b_steps), "nothing placed in B");
@@ -1198,7 +1198,7 @@ fn overlapping_web_drop_deliveries_keep_each_target() {
     let inbox: crate::PlaceInbox = Default::default();
     app.services.place_inbox = Some(inbox.clone());
     // B's read finishes before A's, although A was dropped first.
-    inbox.lock().unwrap().extend([(b, "b.png".into(), png_bytes(3, 2)), (a, "a.png".into(), png_bytes(4, 3))]);
+    inbox.lock().unwrap().extend([(b, "b.png".into(), png_bytes(3, 2), None), (a, "a.png".into(), png_bytes(4, 3), None)]);
     app.queue_web_places();
     app.place_next_dropped(&ctx);
     assert_eq!(layer_count(&app), b_layers + 1);
