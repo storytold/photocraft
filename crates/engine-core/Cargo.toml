@@ -19,7 +19,7 @@ photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 craft-cms = { workspace = true }
 # PCTIP codec from craft-libs#1564; kept at the same shared revision as the workspace.
-craft-pcraft-tip = { package = "craft-pcraft-format", git = "https://github.com/storytold/craft-libs", rev = "97b79a0944a327c9f49f0b22fe6f1e5eff8bc0d6" }
+craft-pcraft-tip = { package = "craft-pcraft-format", git = "https://github.com/storytold/craft-libs", rev = "16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d" }
 photocraft-raster = { workspace = true }
 photocraft-doc = { workspace = true }
 photocraft-ops = { workspace = true }
@@ -50,7 +50,7 @@ craft-print = { workspace = true }
 # (`craft::keymap`), the palette (`craft::color_ui`), preferences storage and autosave
 # (`craft::settings`, `craft::platform`), and `craft::theme::ThemeId`, the theme ids the
 # appearance preferences hold.
-craft = { workspace = true, features = ["automation", "color-ui", "keymap", "palette", "platform", "settings", "webp"] }
+craft = { workspace = true, features = ["automation", "color-ui", "imaging", "keymap", "palette", "platform", "settings", "webp"] }
 
 # Release tags use the same semantic versions as Cargo.
 semver = "1"

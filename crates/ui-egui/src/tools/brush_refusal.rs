@@ -53,6 +53,8 @@ pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         Tool::MagicEraser => Some(tl!("magic eraser")),
         Tool::Sharpen => Some(tl!("sharpen tool")),
         Tool::Sponge => Some(tl!("sponge tool")),
+        // The Dodge tool (#12685).
+        Tool::Dodge => Some(tl!("dodge tool")),
         Tool::Smudge => Some(tl!("smudge tool")),
         // The Spot Healing Brush (#12581).
         Tool::SpotHealing => Some(tl!("spot healing brush")),
@@ -124,9 +126,9 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
         };
     }
     let name = tool_name(app, tool)?;
-    // The Art History Brush's (#12638) and the Color Replacement tool's (#11924) hidden alerts were measured on a
-    // layer's pixels only: a hidden mask or channel target keeps the status bar.
-    if hidden && matches!(tool, Tool::ArtHistoryBrush | Tool::ColorReplacement) && !pixels_target(&crate::canvas::paint_target(app)) {
+    // The Art History Brush's (#12638), the Color Replacement tool's (#11924) and the Dodge tool's (#12685) hidden alerts
+    // were measured on a layer's pixels only: a hidden mask or channel target keeps the status bar.
+    if hidden && matches!(tool, Tool::ArtHistoryBrush | Tool::ColorReplacement | Tool::Dodge) && !pixels_target(&crate::canvas::paint_target(app)) {
         return None;
     }
     // In the cases measured for #18505 the Art History Brush's 16-bit alert outranks the hidden, Lock All and group
@@ -209,14 +211,22 @@ fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     }
 }
 
-/// Whether `locks` refuse `tool`: Lock All, and for the Sharpen, Sponge, Smudge and Burn tools, the
+/// Whether `locks` refuse `tool`: Lock All, and for the Sharpen, Sponge, Smudge, Dodge (#12685) and Burn tools, the
 /// Art History Brush, the Magic Eraser, the Paint Bucket (#12537) and the Color Replacement tool (#17787)
 /// Lock Image Pixels as well (measured for them; the Brush keeps today's behaviour there).
 fn locked(locks: photocraft_doc::Locks, tool: Tool) -> bool {
     locks.all
         || (matches!(
             tool,
-            Tool::Sharpen | Tool::Sponge | Tool::Smudge | Tool::Burn | Tool::ArtHistoryBrush | Tool::MagicEraser | Tool::PaintBucket | Tool::ColorReplacement
+            Tool::Sharpen
+                | Tool::Sponge
+                | Tool::Smudge
+                | Tool::Dodge
+                | Tool::Burn
+                | Tool::ArtHistoryBrush
+                | Tool::MagicEraser
+                | Tool::PaintBucket
+                | Tool::ColorReplacement
         ) && locks.pixels)
 }
 
@@ -320,6 +330,10 @@ mod spot_healing_refusal_alert_tests;
 #[cfg(test)]
 #[path = "../retouch_mode_refusal_alert_tests.rs"]
 mod retouch_mode_refusal_alert_tests;
+
+#[cfg(test)]
+#[path = "../dodge_refusal_alert_tests.rs"]
+mod dodge_refusal_alert_tests;
 
 #[cfg(test)]
 #[path = "../smudge_refusal_alert_tests.rs"]

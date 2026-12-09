@@ -174,6 +174,9 @@ impl PhotocraftApp {
             commands_run: 0,
             hover_layer: None,
             layers_rename: None,
+            layers_rows_clicked: false,
+            layers_rows_focus: None,
+            layers_held_arrows: Default::default(),
             smart_filter_picks: HashMap::new(),
             find_layers_focus: false,
             canvas_hover_layer: None,
@@ -205,6 +208,7 @@ impl PhotocraftApp {
             raw_reply: None,
             raw_shelf: Vec::new(),
             raw_redevelop: Vec::new(),
+            raw_save: None,
             wide_angle: None,
             color_picker_live: Vec::new(),
             after_transform_commit: None,
@@ -330,6 +334,8 @@ impl eframe::App for PhotocraftApp {
         }
         // Native menu clicks become the commands they fire (see `native_menu`).
         native_menu::poll(self, ctx);
+        // Arrows on Layers panel rows a click focused move the layers, as on the canvas.
+        crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
         shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);

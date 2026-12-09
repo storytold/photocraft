@@ -34,6 +34,8 @@ pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
 pub mod artboard_cmds;
+#[cfg(test)]
+mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
 pub mod automate_cmds;
 pub mod background_cmds;
@@ -129,6 +131,8 @@ mod remove_background_mask_target_tests;
 pub mod render_cmds;
 #[cfg(test)]
 mod rotate_canvas_bitmap_tests;
+#[cfg(test)]
+mod vibrance_use_legacy_tests;
 
 #[cfg(test)]
 mod rotate_canvas_guides_tests;

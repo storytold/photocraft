@@ -466,6 +466,9 @@ mod clone_source_layer_tests;
 mod untagged_working_space_tests;
 
 #[cfg(test)]
+mod pattern_stamp_impressionist_tests;
+
+#[cfg(test)]
 mod patch_history_names_tests;
 
 #[cfg(test)]
