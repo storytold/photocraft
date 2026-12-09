@@ -258,6 +258,8 @@ fn processor_format(s: &Session, key: &str, extension: &'static str, options: &V
 struct ProcessorAction {
     steps: Vec<(String, Value)>,
     library: crate::actions_cmds::ActionState,
+    /// The gate an action automation wrote keeps when the user plays it ([`crate::actions_cmds::kept_gate`]).
+    gate: Option<fn(&str, &Value) -> Result<()>>,
 }
 
 /// `"action"` (a name or an index) and `"set"`, resolved as Batch resolves them. Without `"action"` nothing runs.
@@ -282,7 +284,8 @@ fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
         return Err(image_processor_param(format!("unknown command `{id}` in the action")));
     }
     let library = crate::actions_cmds::ActionState { list: s.actions().list.clone(), called: s.actions().called.clone(), ..Default::default() };
-    Ok(Some(ProcessorAction { steps, library }))
+    let gate = crate::actions_cmds::kept_gate(s, &action);
+    Ok(Some(ProcessorAction { steps, library, gate }))
 }
 
 /// Formats that hold one layer: the action sees the flattened image, as the saved file will be.
@@ -294,22 +297,41 @@ fn flattens_for(extension: &str) -> bool {
 /// fails that image, not the run.
 fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>, flatten: bool) -> Result<()> {
     let Some(action) = action else { return Ok(()) };
-    if flatten && scratch.active().is_some_and(|state| state.doc.layers.len() > 1) {
+    // One root layer is not a flattened image unless it is the Background: an action may select `Background` by name.
+    let flat = scratch.active().is_some_and(|state| state.doc.layers.len() == 1 && state.doc.background().is_some_and(|b| b.id == state.doc.layers[0].id));
+    if flatten && !flat {
         scratch.execute("layer.flattenImage", json!({}))?;
     }
     *scratch.actions_mut() =
         crate::actions_cmds::ActionState { list: action.library.list.clone(), called: action.library.called.clone(), ..Default::default() };
-    for (id, params) in &action.steps {
-        let params = crate::actions_cmds::playback_params(scratch, id, params)?;
-        let result = scratch.execute(id, params)?;
-        if let Some(limit) = crate::actions_cmds::limit_stop(&result) {
-            return Err(EngineError::BatchLimit(limit));
+    // The steps, and the actions they call, run under the gate of the caller or, with none, the one the action keeps.
+    let caller_gate = scratch.authorize;
+    scratch.authorize = caller_gate.or(action.gate);
+    // The Image Processor writes the files itself: a Save step of a called action is left out as well.
+    scratch.recording.skip_saves = true;
+    let played = (|| {
+        for (id, params) in &action.steps {
+            let params = crate::actions_cmds::playback_params(scratch, id, params)?;
+            if let Some(gate) = scratch.authorize {
+                gate(id, &params)?;
+            }
+            // A step Photoshop plays as a silent no-op (Deselect with nothing selected) is one here too.
+            if crate::actions_cmds::noop_step(scratch, id, &params) {
+                continue;
+            }
+            let result = scratch.execute(id, params)?;
+            if let Some(limit) = crate::actions_cmds::limit_stop(&result) {
+                return Err(EngineError::BatchLimit(limit));
+            }
+            if let Some(error) = crate::actions_cmds::nested_failure(id, &result) {
+                return Err(EngineError::Other(error));
+            }
         }
-        if let Some(error) = crate::actions_cmds::nested_failure(id, &result) {
-            return Err(EngineError::Other(error));
-        }
-    }
-    Ok(())
+        Ok(())
+    })();
+    scratch.recording.skip_saves = false;
+    scratch.authorize = caller_gate;
+    played
 }
 
 enum ProcessorInputs<'a> {

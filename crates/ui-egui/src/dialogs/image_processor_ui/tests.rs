@@ -113,3 +113,30 @@ fn run_plays_the_ticked_action_and_only_then() {
     }
     assert!(reds[0] > 0.8 && reds[1] < 0.2, "only the ticked run inverts the red image: {reds:?}");
 }
+
+#[test]
+fn an_action_outside_any_set_runs_beside_actions_in_a_set() {
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 40, "height": 20, "background": "#ff0000"})).unwrap();
+    let invert = || vec![ActionStep::new("image.adjustments.invert", json!({}))];
+    app.session.actions_mut().list.push(Action::new("Invert", invert())).unwrap();
+    app.session.actions_mut().list.push(Action { set: Some("Mine".into()), ..Action::new("Other", invert()) }).unwrap();
+    let ctx = app.ctx().clone();
+    let reply = crate::menus::invoke(&mut app, &ctx, super::COMMAND, json!({})).unwrap();
+    let want = reply["dialog"].as_str().unwrap().to_owned();
+    let id = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|id| id.value().to_string() == want).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    set(&mut app, &ctx, id, "output", json!(directory.path()));
+    set(&mut app, &ctx, id, "runAction", json!(true));
+    // The dialog starts on the first action, Invert, which is in no set.
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert!(written_red(directory.path()) < 0.2, "the ungrouped action ran");
+}
+
+#[test]
+fn the_no_set_choice_sends_no_set() {
+    let mut map = json!({"output": "o", "runAction": true, "set": "", "action": "Invert"}).as_object().unwrap().clone();
+    super::nest(&mut map);
+    assert_eq!(Value::Object(map), json!({"output": "o", "action": "Invert"}));
+}

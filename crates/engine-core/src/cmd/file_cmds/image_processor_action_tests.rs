@@ -120,3 +120,71 @@ fn a_failing_step_is_reported_for_the_file() {
     assert_eq!(result["files"], json!([]), "{result}");
     assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
 }
+
+/// An action that starts with Deselect, as many do, plays on an image with nothing selected: that step is a silent
+/// no-op, as in a played action, not a failure of the image.
+#[test]
+fn deselect_with_nothing_selected_is_skipped_not_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    layered_red(&mut s, "Source").unwrap();
+    assert!(s.active().unwrap().doc.selection.is_none());
+    let steps = vec![ActionStep::new("select.deselect", json!({})), ActionStep::new("image.adjustments.invert", json!({}))];
+    s.actions_mut().list.push(Action::new("Clear then invert", steps)).unwrap();
+    let result = s.execute(COMMAND, json!({"source": "current", "output": dir.path().join("o"), "format": "jpg", "action": "Clear then invert"})).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert!(red(&reopen(&result, 0).unwrap()) < 0.2, "the step after Deselect ran: {result}");
+}
+
+/// One root layer is not a flattened image: a JPEG copy of a single transparent layer is flattened before the action,
+/// so the action sees the picture the file shows.
+#[test]
+fn a_single_layer_jpeg_copy_is_flattened_before_the_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name": "Source", "width": 40, "height": 20, "depth": 8, "background": "transparent"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.layers.len(), 1);
+    invert_action(&mut s, "Invert", None).unwrap();
+    let result = s.execute(COMMAND, json!({"source": "current", "output": dir.path().join("o"), "format": "jpg", "action": "Invert"})).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert!(red(&reopen(&result, 0).unwrap()) < 0.2, "the white page was inverted, not the transparent pixels: {result}");
+}
+
+/// The Image Processor writes the files itself: a Save step of an action called by the chosen one is left out too.
+#[test]
+fn a_save_step_of_a_called_action_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let leak = dir.path().join("leak.png");
+    let mut s = crate::session();
+    layered_red(&mut s, "Source").unwrap();
+    let inner = vec![ActionStep::new("image.adjustments.invert", json!({})), ActionStep::new("file.saveACopy", json!({"path": leak}))];
+    s.actions_mut().list.push(Action::new("Inner", inner)).unwrap();
+    s.actions_mut().list.push(Action::new("Outer", vec![ActionStep::new("actions.play", json!({"action": "Inner"}))])).unwrap();
+    let result = s.execute(COMMAND, json!({"source": "current", "output": dir.path().join("o"), "format": "jpg", "action": "Outer"})).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert!(red(&reopen(&result, 0).unwrap()) < 0.2, "the called action's editing step still ran: {result}");
+    assert!(!leak.exists(), "the called action's Save wrote a file of its own");
+}
+
+fn deny_invert(id: &str, _: &Value) -> crate::Result<()> {
+    if id == "image.adjustments.invert" { Err(crate::EngineError::Other(format!("automation command `{id}` is disabled"))) } else { Ok(()) }
+}
+
+/// An action automation wrote keeps automation's gate when a local user plays it, here through the Image Processor.
+#[test]
+fn an_action_automation_wrote_keeps_its_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    layered_red(&mut s, "Source").unwrap();
+    s.automation_gate = Some(deny_invert);
+    let steps = vec![ActionStep::new("image.adjustments.invert", json!({}))];
+    s.actions_mut().list.push(Action { automation: true, ..Action::new("Planted", steps.clone()) }).unwrap();
+    s.actions_mut().list.push(Action::new("Mine", steps)).unwrap();
+    for (name, refused) in [("Planted", true), ("Mine", false)] {
+        let output = dir.path().join(name);
+        let result = s.execute(COMMAND, json!({"source": "current", "output": output, "format": "jpg", "action": name})).unwrap();
+        assert_eq!(result["files"].as_array().map(Vec::len), Some(usize::from(!refused)), "{name}: {result}");
+        assert_eq!(result["errors"].as_array().map(Vec::len), Some(usize::from(refused)), "{name}: {result}");
+    }
+    assert!(s.authorize.is_none(), "the caller's session keeps no gate");
+}

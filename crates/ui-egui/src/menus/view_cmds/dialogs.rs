@@ -562,11 +562,18 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
 fn image_processor_action_rows(app: &PhotocraftApp) -> Vec<Param> {
     use photocraft_engine::actions_cmds::ActionsExt;
     let (names, sets) = crate::actions::action_form_choices(app);
-    let first = app.session.actions().list.actions().first();
+    let actions = app.session.actions().list.actions();
+    let first = actions.first();
     let mut rows = vec![Param::section(tl!("Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
     if !sets.is_empty() {
-        let default = first.and_then(|action| action.set.clone()).or_else(|| sets.first().cloned());
-        rows.push(Param::new("set", tl!("Set"), ParamKind::choice(named(&sets), default)).enabled_when("runAction", true));
+        // An action outside any set has no set to name: the empty choice sends none (`nest` drops it).
+        let mut choices = named(&sets);
+        let ungrouped = actions.iter().any(|action| action.set.is_none());
+        if ungrouped {
+            choices.insert(0, (String::new(), Label::from(tl!("No Set"))));
+        }
+        let default = first.map(|action| action.set.clone().unwrap_or_default()).or_else(|| sets.first().cloned());
+        rows.push(Param::new("set", tl!("Set"), ParamKind::choice(choices, default)).enabled_when("runAction", true));
     }
     rows.push(Param::new("action", tl!("Action"), ParamKind::choice(named(&names), names.first().cloned())).enabled_when("runAction", true));
     rows

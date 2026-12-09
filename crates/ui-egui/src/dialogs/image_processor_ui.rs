@@ -38,6 +38,9 @@ pub(crate) fn nest(map: &mut Map<String, Value>) {
     if map.remove("runAction") != Some(Value::Bool(true)) {
         map.remove("action");
         map.remove("set");
+    } else if map.get("set").and_then(Value::as_str) == Some("") {
+        // The "No Set" choice: an action outside any set is named by its name alone.
+        map.remove("set");
     }
 }
 

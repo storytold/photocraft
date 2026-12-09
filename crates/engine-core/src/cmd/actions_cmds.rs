@@ -674,6 +674,10 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
             failed = Some(json!({"step": i, "id": id, "error": format!("action playback exceeded the {}-step limit", MAX_PLAYBACK_STEPS), "limit": true}));
             break;
         }
+        if s.recording.skip_saves && crate::file_cmds::batch_save_point(id) {
+            ran += 1;
+            continue;
+        }
         let effective = crate::file_cmds::batch_open_params(s, id, params);
         let params = effective.as_ref().unwrap_or(params);
         if let Some(auth) = s.authorize
