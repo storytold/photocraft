@@ -95,6 +95,17 @@ pub(crate) fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
     }
 }
 
+/// The airbrush's time between dabs in ms (`None` without Build-up).
+fn airbrush_interval_ms(brush: &BrushSettings) -> Option<f64> {
+    brush.build_up.then(|| 1000.0 / f64::from(brush.build_up_rate.clamp(0.1, 1000.0)))
+}
+
+/// The longest wait between two input points whose airbrush dabs the walker still replays, in
+/// ms; past it the walker drops the backlog (a stalled timestamp). `None` without Build-up.
+pub fn airbrush_backlog_ms(brush: &BrushSettings) -> Option<f64> {
+    airbrush_interval_ms(brush).map(|iv| iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64)
+}
+
 /// Barrel rotation `from` turned toward `to` by the fraction `f`: linearly when they are at most half a
 /// turn apart, else the shorter way round, in `0..360` (359.6° to 0.4° passes 0°, not 180°).
 #[inline]
@@ -1079,7 +1090,7 @@ impl DabGenerator {
 
     pub fn new(brush: &BrushSettings, zoom: f32) -> Self {
         let brush = brush.bounded_for_render();
-        let interval = brush.build_up.then(|| 1000.0 / f64::from(brush.build_up_rate.clamp(0.1, 1000.0)));
+        let interval = airbrush_interval_ms(&brush);
         let dual_on = brush.dual_brush.enabled;
         let mut walker = if brush.spacing_enabled { PathWalker::new(interval) } else { PathWalker::new(interval).speed_spacing(SPEED_SPACING_MS) };
         // A small aliased tip whose dabs are at most a pixel apart steps pixel by pixel (#2139).
@@ -1092,7 +1103,7 @@ impl DabGenerator {
         }
         Self {
             smoother: Smoother::new(&brush.smoothing, zoom),
-            curve: brush.smooth_curves.then(crate::stroke_curve::CurveFit::new),
+            curve: brush.smooth_curves.then(|| crate::stroke_curve::CurveFit::new().with_backlog_limit(airbrush_backlog_ms(&brush))),
             walker,
             dual_walker: dual_on.then(|| PathWalker::new(None)),
             builder: DabBuilder::new(&brush),

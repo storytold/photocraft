@@ -25,6 +25,11 @@ const MAX_SAMPLES: usize = 256;
 pub struct CurveFit {
     /// The last (up to) three points: the segment `hist[1] → hist[2]` waits for the next point.
     hist: Vec<StrokePoint>,
+    /// The airbrush's backlog limit in ms (see [`crate::dynamics::airbrush_backlog_ms`]): a
+    /// segment whose points are further apart in time keeps its samples at the first point's
+    /// time, so the whole wait falls on the last sample and the walker drops the backlog as it
+    /// does for a straight segment.
+    backlog_ms: Option<f64>,
 }
 
 fn finite(p: &StrokePoint) -> bool {
@@ -52,7 +57,8 @@ fn knot(a: &StrokePoint, b: &StrokePoint) -> f64 {
 }
 
 /// Samples of the segment `p1 → p2` (without `p1`, ending exactly at `p2`), with neighbours `p0`, `p3`.
-fn segment(p0: &StrokePoint, p1: &StrokePoint, p2: &StrokePoint, p3: &StrokePoint, out: &mut Vec<StrokePoint>) {
+/// With `hold_time` the samples before `p2` keep `p1`'s time.
+fn segment(p0: &StrokePoint, p1: &StrokePoint, p2: &StrokePoint, p3: &StrokePoint, hold_time: bool, out: &mut Vec<StrokePoint>) {
     let len = (p2.x - p1.x).hypot(p2.y - p1.y);
     let n = ((len / SAMPLE_PX).ceil() as usize).clamp(1, MAX_SAMPLES);
     let t0 = 0.0;
@@ -68,6 +74,9 @@ fn segment(p0: &StrokePoint, p1: &StrokePoint, p2: &StrokePoint, p3: &StrokePoin
         let u = i as f64 / n as f64;
         let mut q = if i == n { *p2 } else { lerp_pt(p1, p2, u) };
         if i < n {
+            if hold_time {
+                q.time = p1.time;
+            }
             // Barry–Goldman pyramid.
             let t = t1 + (t2 - t1) * u;
             let a1 = mix(q0, q1, t0, t1, t);
@@ -89,6 +98,12 @@ impl CurveFit {
         Self::default()
     }
 
+    /// With the airbrush's backlog limit in ms (`None`: no airbrush).
+    pub fn with_backlog_limit(mut self, backlog_ms: Option<f64>) -> Self {
+        self.backlog_ms = backlog_ms;
+        self
+    }
+
     /// The waiting segment `hist[n-2] → hist[n-1]`, drawn with `next` as the point after it.
     fn draw_pending(&self, next: StrokePoint, out: &mut Vec<StrokePoint>) {
         let n = self.hist.len();
@@ -97,7 +112,8 @@ impl CurveFit {
         }
         let (p1, p2) = (self.hist[n - 2], self.hist[n - 1]);
         let p0 = if n >= 3 { self.hist[n - 3] } else { extrapolate(&p1, &p2, &next) };
-        segment(&p0, &p1, &p2, &next, out);
+        let hold_time = self.backlog_ms.is_some_and(|limit| p2.time - p1.time > limit);
+        segment(&p0, &p1, &p2, &next, hold_time, out);
     }
 
     /// Feed one point; appends the curve samples that are ready.
@@ -140,9 +156,10 @@ impl CurveFit {
     }
 }
 
-/// Fit a whole point list (what the live stroke draws, pushed at once).
-pub fn fit_points(pts: &[StrokePoint]) -> Vec<StrokePoint> {
-    let mut c = CurveFit::new();
+/// Fit a whole point list (what the live stroke draws, pushed at once), with the airbrush's
+/// backlog limit in ms (`None`: no airbrush; see [`CurveFit::with_backlog_limit`]).
+pub fn fit_points(pts: &[StrokePoint], backlog_ms: Option<f64>) -> Vec<StrokePoint> {
+    let mut c = CurveFit::new().with_backlog_limit(backlog_ms);
     let mut out = Vec::with_capacity(pts.len() * 8);
     for p in pts {
         c.push(*p, &mut out);
@@ -172,7 +189,7 @@ mod tests {
     #[test]
     fn passes_through_every_input_point() {
         let input = arc(300.0, 6);
-        let out = fit_points(&input);
+        let out = fit_points(&input, None);
         for p in &input {
             assert!(out.iter().any(|q| q.x == p.x && q.y == p.y), "{p:?} missing");
         }
@@ -184,7 +201,7 @@ mod tests {
     fn a_sparse_arc_comes_out_round() {
         // Six segments of ~78 px: joined straight, their midpoints sit ~2.6 px inside the circle.
         let r = 300.0;
-        let out = fit_points(&arc(r, 6));
+        let out = fit_points(&arc(r, 6), None);
         let worst = out.iter().map(|q| (q.x.hypot(q.y) - r).abs()).fold(0.0, f64::max);
         assert!(worst < 0.5, "max deviation from the circle {worst}");
         // Densely sampled.
@@ -194,7 +211,7 @@ mod tests {
     #[test]
     fn whole_and_incremental_fits_agree() {
         let input = arc(200.0, 9);
-        let whole = fit_points(&input);
+        let whole = fit_points(&input, None);
         let mut c = CurveFit::new();
         let mut inc = Vec::new();
         for chunk in input.chunks(2) {
@@ -209,7 +226,7 @@ mod tests {
     #[test]
     fn a_straight_line_stays_straight_and_pressure_is_interpolated() {
         let input = vec![StrokePoint::new(0.0, 0.0, 0.0), StrokePoint::new(30.0, 0.0, 1.0), StrokePoint::new(60.0, 0.0, 1.0)];
-        let out = fit_points(&input);
+        let out = fit_points(&input, None);
         assert!(out.iter().all(|q| q.y.abs() < 1e-9 && q.x >= 0.0 && q.x <= 60.0));
         let mid = out.iter().find(|q| (q.x - 15.0).abs() < 0.8).map(|q| q.pressure).unwrap_or(-1.0);
         assert!(mid > 0.0 && mid < 1.0, "between the pressures of its two points: {mid}");
@@ -220,7 +237,7 @@ mod tests {
         let mut a = pt(0.0, 0.0);
         let mut b = pt(40.0, 0.0);
         (a.rotation, b.rotation) = (350.0, 10.0);
-        let out = fit_points(&[a, b]);
+        let out = fit_points(&[a, b], None);
         // Every sample stays within the 20° between them, across 0°, never near 180°.
         assert!(out.iter().all(|q| q.rotation >= 350.0 || q.rotation <= 10.0), "{:?}", out.iter().map(|q| q.rotation).collect::<Vec<_>>());
     }
@@ -230,12 +247,12 @@ mod tests {
         let mut held = vec![pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 0.0), pt(10.0, 0.0)];
         held[2].time = 5.0;
         held[3].time = 9.0;
-        let out = fit_points(&held);
+        let out = fit_points(&held, None);
         let rests: Vec<f64> = out.iter().filter(|q| q.x == 10.0).map(|q| q.time).collect();
         assert!(rests.contains(&5.0) && rests.contains(&9.0), "{rests:?}");
-        assert_eq!(fit_points(&[pt(3.0, 4.0)]).len(), 1);
-        assert!(fit_points(&[]).is_empty());
-        assert_eq!(fit_points(&[pt(f64::NAN, 0.0), pt(1.0, 1.0)]).len(), 1);
+        assert_eq!(fit_points(&[pt(3.0, 4.0)], None).len(), 1);
+        assert!(fit_points(&[], None).is_empty());
+        assert_eq!(fit_points(&[pt(f64::NAN, 0.0), pt(1.0, 1.0)], None).len(), 1);
     }
 
     #[test]
@@ -260,5 +277,29 @@ mod tests {
         generator.push(&[StrokePoint { time: 16.0, ..to }], &mut dabs, &mut dual);
         assert!(reached(&dabs) > to.x / 2.0, "the repeat draws the segment: {}", reached(&dabs));
         assert!(!generator.wants_time(), "and nothing waits any more");
+    }
+
+    #[test]
+    fn a_wait_past_the_airbrush_backlog_limit_falls_on_the_segments_last_sample() {
+        let (a, b) = (StrokePoint { time: 0.0, ..pt(0.0, 0.0) }, StrokePoint { time: 10_000_000.0, ..pt(384.0, 0.0) });
+        let held = fit_points(&[a, b], Some(51_200.0));
+        assert!(held.len() > 2);
+        let (last, inner) = held.split_last().expect("samples");
+        assert!(inner.iter().all(|q| q.time == a.time), "the samples before the end keep the first point's time");
+        assert_eq!(last.time, b.time);
+        let spread = fit_points(&[a, b], None);
+        assert!(spread[spread.len() / 2].time > a.time, "without the limit time is interpolated as before");
+    }
+
+    #[test]
+    fn smooth_curves_keep_the_airbrush_from_replaying_a_stalled_timestamps_backlog() {
+        let brush = crate::BrushSettings { smooth_curves: true, build_up: true, build_up_rate: 10.0, ..crate::BrushSettings::default() };
+        let mut generator = crate::dynamics::DabGenerator::new(&brush, 1.0);
+        let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+        let (a, b) = (StrokePoint { time: 0.0, ..pt(0.0, 0.0) }, StrokePoint { time: 10_000_000.0, ..pt(384.0, 0.0) });
+        generator.push(&[a, b], &mut dabs, &mut dual);
+        generator.finish(&mut dabs, &mut dual);
+        // Spacing dabs along 384 px; a replayed backlog would be 256 pieces of 390 dabs each.
+        assert!(dabs.len() < 2_000, "{} dabs", dabs.len());
     }
 }
