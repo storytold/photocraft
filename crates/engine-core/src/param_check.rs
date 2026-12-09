@@ -36,7 +36,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "image.adjustments.curves",
     "image.adjustments.levels",
     "layer.groupLayers",
-    "layer.layerStyle.gradientOverlay",
     "layer.layerStyle.innerShadow",
     "layer.layerStyle.stroke",
     "layer.new.artboard",
