@@ -86,8 +86,7 @@ fn an_indexed_hidden_target_still_reports_the_hidden_layer() {
 #[test]
 fn lock_all() {
     let mut app = app();
-    let id = active(&app);
-    app.run("layer.lockLayers", json!({"layer": id, "all": true})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
     refused(&mut app, "Could not use the pattern stamp because the layer is locked.");
 }
 
@@ -104,8 +103,7 @@ fn an_active_group() {
 #[test]
 fn lock_transparent_pixels_still_paints() {
     let mut app = app();
-    let id = active(&app);
-    app.run("layer.lockLayers", json!({"layer": id, "transparency": true})).unwrap();
+    app.run("layer.lockLayers", json!({"transparency": true})).unwrap();
     let before = steps(&app);
     let pixels = {
         let st = app.session.active().unwrap();
