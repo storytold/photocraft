@@ -1065,14 +1065,18 @@ pub fn layer_eyedropper(s: &crate::Session, layer: photocraft_doc::LayerId, p: &
     let Some(e) = p.get("eyedropper") else { return Ok(None) };
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let l = d.doc.layer(layer).ok_or(EngineError::NoLayer(layer))?;
-    let (kind, adj) = match &l.content {
-        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Curves { .. }) => ("curves", adj),
-        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Levels { .. }) => ("levels", adj),
-        _ => return Err(bad(EYEDROPPER, "`eyedropper` applies to Levels and Curves adjustment layers only")),
-    };
     let mut rest = p.clone();
     if let Some(o) = rest.as_object_mut() {
         o.remove("eyedropper");
+    }
+    let (kind, adj) = match &l.content {
+        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Curves { .. }) => ("curves", adj),
+        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Levels { .. }) => ("levels", adj),
+        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Vibrance { .. }) => return white_balance(&d.doc, layer, adj, &rest, e).map(Some),
+        _ => return Err(bad(EYEDROPPER, "`eyedropper` applies to Levels, Curves and Vibrance adjustment layers only")),
+    };
+    if e.get("point").and_then(Value::as_str) == Some(WHITE_BALANCE) {
+        return Err(bad(EYEDROPPER, "`eyedropper.point` \"whiteBalance\" applies to Vibrance layers only"));
     }
     let current = if user_keys(&rest).is_empty() { adj.clone() } else { from_params(kind, &rest, Some(adj), d.doc.mode)? };
     let (picker, sample) = eyedropper_sample(&d.doc, Some(layer), e, None)?;
@@ -1080,6 +1084,39 @@ pub fn layer_eyedropper(s: &crate::Session, layer: photocraft_doc::LayerId, p: &
 }
 
 const EYEDROPPER: &str = "eyedropper";
+
+/// The `eyedropper.point` of the Vibrance Properties' White balance button (#18838).
+pub const WHITE_BALANCE: &str = "whiteBalance";
+
+/// Whether `doc` takes the Vibrance White balance eyedropper (#18838): Temperature and Tint change its
+/// pixels (8- and 16-bit RGB).
+pub fn white_balance_applies(doc: &photocraft_doc::Document) -> bool {
+    photocraft_compose::adjust::temperature_tint::applies(1.0, 0.0, Some(doc.depth), doc.mode)
+}
+
+/// The White balance eyedropper of Vibrance layer `layer` (#18838): the Temperature and Tint that turn
+/// the sample (the image below the layer, as for Levels) neutral through the layer, with `rest` merged
+/// over the layer's Vibrance first; Vibrance and Saturation stay. Refused where Temperature and Tint do
+/// nothing: outside 8- and 16-bit RGB.
+fn white_balance(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId, adj: &Adjustment, rest: &Value, e: &Value) -> Result<Adjustment> {
+    if e.get("point").and_then(Value::as_str) != Some(WHITE_BALANCE) {
+        return Err(bad(EYEDROPPER, "`eyedropper.point` must be \"whiteBalance\" on a Vibrance layer"));
+    }
+    if !white_balance_applies(doc) {
+        return Err(bad(EYEDROPPER, "White balance needs an 8- or 16-bit RGB document"));
+    }
+    let current = if user_keys(rest).is_empty() { adj.clone() } else { from_params("vibrance", rest, Some(adj), doc.mode)? };
+    let Adjustment::Vibrance { vibrance, saturation, .. } = current else {
+        return Err(bad(EYEDROPPER, "expected a Vibrance adjustment"));
+    };
+    let sample = eyedropper_color(doc, Some(layer), e, None)?;
+    if sample.iter().any(|v| !v.is_finite()) {
+        return Err(bad(EYEDROPPER, "sample components must be finite"));
+    }
+    let (temperature, tint) = photocraft_compose::adjust::temperature_tint::white_balance(sample, vibrance, saturation)
+        .ok_or_else(|| EngineError::Other("the Temperature and Tint responses are unavailable".into()))?;
+    Ok(Adjustment::Vibrance { vibrance, saturation, temperature: temperature as f32, tint: tint as f32 })
+}
 
 /// The picker and sample of an `eyedropper` param; `at` samples `doc` with layer `hide` hidden.
 fn eyedropper_sample(
@@ -1095,6 +1132,18 @@ fn eyedropper_sample(
         Some("white") => CurvesEyedropper::White,
         _ => return Err(bad(CMD, "`eyedropper.point` must be \"black\", \"gray\" or \"white\"")),
     };
+    Ok((picker, eyedropper_color(doc, hide, e, gray)?))
+}
+
+/// The sample of an `eyedropper` param (its `color`, or the image at `at`), whatever its `point`; `at`
+/// samples `doc` with layer `hide` hidden.
+fn eyedropper_color(
+    doc: &photocraft_doc::Document,
+    hide: Option<photocraft_doc::LayerId>,
+    e: &Value,
+    gray: Option<&photocraft_raster::Surface>,
+) -> Result<[f32; 3]> {
+    const CMD: &str = EYEDROPPER;
     let triple = |v: &Value| -> Option<[f64; 3]> {
         let a = v.as_array().filter(|a| a.len() == 3)?;
         Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?])
@@ -1131,7 +1180,7 @@ fn eyedropper_sample(
             let mut encoded = [0u8; 4];
             photocraft_color::write_sample(&mut encoded, depth, 0, mean);
             let mean = photocraft_color::read_sample(&encoded, depth, 0);
-            return Ok((picker, [mean; 3]));
+            return Ok([mean; 3]);
         }
         let all = crate::sample_cmds::SampleLayers::All;
         let [r, g, b, a] = match hide {
@@ -1151,7 +1200,7 @@ fn eyedropper_sample(
     } else {
         return Err(bad(CMD, "`eyedropper` needs `at` [x, y] or `color` [r, g, b]"));
     };
-    Ok((picker, sample))
+    Ok(sample)
 }
 
 /// `[[in, out], …]` in 0..255: sorted by input, duplicates collapsed, 2..=19 points.

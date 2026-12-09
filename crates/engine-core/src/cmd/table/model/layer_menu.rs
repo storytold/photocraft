@@ -415,7 +415,7 @@ fn adjustments() -> Vec<CommandSpec> {
         "Adjustment Properties",
         [],
         None,
-        r##"{"layer":id?, …params of that adjustment kind, "historyName":"Reset"? (History state "Reset <kind>" instead of "Modify <kind> Layer")} (Levels, Curves: "eyedropper":{"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1} = the Properties panel's Set Black/Neutral Gray/White Point, sampling the image below the layer, RGB and Grayscale (no gray) only)"##,
+        r##"{"layer":id?, …params of that adjustment kind, "historyName":"Reset"? (History state "Reset <kind>" instead of "Modify <kind> Layer")} (Levels, Curves: "eyedropper":{"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1} = the Properties panel's Set Black/Neutral Gray/White Point, sampling the image below the layer, RGB and Grayscale (no gray) only; Vibrance: "eyedropper":{"point":"whiteBalance","at"|"color",…} = the White balance button, sets Temperature and Tint so the sample turns neutral and keeps Vibrance and Saturation, 8- and 16-bit RGB only)"##,
         has_layer,
         |s, p| {
             // The Properties panel's Reset of a Vibrance layer is a state of its own, "Reset <kind>" (#19660).

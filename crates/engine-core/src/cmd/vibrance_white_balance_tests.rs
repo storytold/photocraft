@@ -1,0 +1,154 @@
+//! #18838: the White balance eyedropper of a Vibrance layer, through `layer.setAdjustment`'s
+//! `eyedropper` param with `"point": "whiteBalance"` (what the Properties panel's button sends).
+//!
+//! The reference application, Vibrance +100 at Temperature 0 / Tint 0: a click on "hazy"
+//! (160,170,185) gives Temperature +14 and Tint 0, and the point then composites to grey.
+
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
+use photocraft_doc::{Adjustment, Document, Layer, LayerContent, LayerId};
+use photocraft_geom::Size;
+use serde_json::{Value, json};
+
+use crate::Session;
+
+const HAZY: [f32; 3] = [160.0, 170.0, 185.0];
+const MUTED: [f32; 3] = [140.0, 120.0, 100.0];
+
+fn unit(c: [f32; 3]) -> [f32; 4] {
+    [c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, 1.0]
+}
+
+/// A document of `mode` and `depth`: hazy on the left half, muted on the right, a Vibrance +100 layer
+/// above. Returns the session and the Vibrance layer.
+fn session_in(mode: ColorMode, depth: SampleType) -> (Session, LayerId) {
+    let mut doc = Document::new("White balance", Size::new(8, 4), mode, depth);
+    let mut base = Layer::raster("Base", PixelFormat::RGBA8);
+    let surface = base.surface_mut().unwrap();
+    surface.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &unit(HAZY));
+    surface.fill_rect(photocraft_geom::Rect::new(4, 0, 8, 4), &unit(MUTED));
+    let vibrance = Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0 }));
+    let id = vibrance.id;
+    doc.layers = vec![base, vibrance].into();
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    (s, id)
+}
+
+fn session() -> (Session, LayerId) {
+    session_in(ColorMode::Rgb, SampleType::U8)
+}
+
+fn adjustment(s: &Session, id: LayerId) -> Adjustment {
+    match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Adjustment(adj) => adj.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn pick(s: &mut Session, id: LayerId, eyedropper: Value) -> crate::Result<Value> {
+    s.execute("layer.setAdjustment", json!({"layer": id.0, "eyedropper": eyedropper}))
+}
+
+fn click(s: &mut Session, id: LayerId, x: f64) {
+    pick(s, id, json!({"point": "whiteBalance", "at": [x, 1.0]})).unwrap();
+}
+
+fn entries(s: &Session) -> Vec<String> {
+    s.active().unwrap().history.entries()
+}
+
+/// How far from grey `c` (0..255) comes out of `adj`, in levels.
+fn chroma_after(adj: &Adjustment, c: [f32; 3]) -> f32 {
+    let o = photocraft_compose::adjust::adjust_color(adj, unit(c)).map(|v| v * 255.0);
+    o[0].max(o[1]).max(o[2]) - o[0].min(o[1]).min(o[2])
+}
+
+#[test]
+fn a_click_on_hazy_warms_like_the_reference_and_turns_it_grey() {
+    let (mut s, id) = session();
+    let before = adjustment(&s, id);
+    click(&mut s, id, 1.0);
+    let after = adjustment(&s, id);
+    let Adjustment::Vibrance { vibrance, saturation, temperature, tint } = after else { panic!("{after:?}") };
+    assert!((temperature - 14.0).abs() <= 2.0, "Temperature {temperature}, measured +14");
+    assert!(tint.abs() <= 2.0, "Tint {tint}, measured 0");
+    assert_eq!((vibrance, saturation), (100.0, 0.0), "Vibrance and Saturation stay");
+    assert!(chroma_after(&after, HAZY) < 2.0, "the clicked colour composites to grey: {after:?}");
+    assert!(chroma_after(&after, HAZY) < chroma_after(&before, HAZY), "greyer than before the click");
+}
+
+#[test]
+fn a_warm_click_cools_and_a_second_click_on_the_first_point_comes_back() {
+    let (mut s, id) = session();
+    click(&mut s, id, 1.0);
+    let hazy = adjustment(&s, id);
+    click(&mut s, id, 6.0);
+    let muted = adjustment(&s, id);
+    let Adjustment::Vibrance { temperature, tint, .. } = muted else { panic!("{muted:?}") };
+    // Measured from +14 / 0: Temperature -21, Tint -8.
+    assert!(temperature < 0.0 && tint < 0.0, "a warm, slightly green click cools and tints toward green: {muted:?}");
+    assert!(chroma_after(&muted, MUTED) < 2.0, "the muted colour composites to grey: {muted:?}");
+    // The sample is the image below the layer, so the layer's own values don't change what it sees.
+    click(&mut s, id, 1.0);
+    assert_eq!(adjustment(&s, id), hazy, "the same pixel again gives the same values");
+}
+
+#[test]
+fn every_click_is_one_modify_state_and_undo_takes_it_back() {
+    let (mut s, id) = session();
+    let start = entries(&s).len();
+    let before = adjustment(&s, id);
+    click(&mut s, id, 1.0);
+    let first = adjustment(&s, id);
+    click(&mut s, id, 6.0);
+    let names = entries(&s);
+    assert_eq!(names.len(), start + 2, "two clicks, two states: {names:?}");
+    assert_eq!(names.last().map(String::as_str), Some("Modify Vibrance Layer"));
+    assert!(s.undo());
+    assert_eq!(adjustment(&s, id), first);
+    assert!(s.undo());
+    assert_eq!(adjustment(&s, id), before);
+}
+
+#[test]
+fn a_given_colour_works_as_a_sampled_one() {
+    let (mut s, id) = session();
+    click(&mut s, id, 1.0);
+    let sampled = adjustment(&s, id);
+    let (mut t, id2) = session();
+    pick(&mut t, id2, json!({"point": "whiteBalance", "color": unit(HAZY)[..3]})).unwrap();
+    assert_eq!(adjustment(&t, id2), sampled);
+}
+
+#[test]
+fn white_balance_refusals_leave_the_document_alone() {
+    let (mut s, id) = session();
+    let start = entries(&s).len();
+    let before = adjustment(&s, id);
+    for bad in [
+        json!({"point": "black", "at": [1.0, 1.0]}),
+        json!({"point": "whiteBalance"}),
+        json!({"point": "whiteBalance", "at": [99.0, 1.0]}),
+        json!({"point": "whiteBalance", "color": [0.5, 0.5]}),
+    ] {
+        assert!(pick(&mut s, id, bad.clone()).is_err(), "{bad} is refused");
+    }
+    assert_eq!(adjustment(&s, id), before);
+    assert_eq!(entries(&s).len(), start, "no state for a refusal");
+
+    // Levels and Curves have no White balance point.
+    let levels = s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap()["layer"].as_u64().unwrap();
+    assert!(pick(&mut s, LayerId(levels), json!({"point": "whiteBalance", "at": [1.0, 1.0]})).is_err());
+
+    // Temperature and Tint do nothing outside 8- and 16-bit RGB, so the button refuses there.
+    for (mode, depth) in [(ColorMode::Rgb, SampleType::F32), (ColorMode::Grayscale, SampleType::U8)] {
+        let (mut s, id) = session_in(mode, depth);
+        let before = adjustment(&s, id);
+        assert!(pick(&mut s, id, json!({"point": "whiteBalance", "at": [1.0, 1.0]})).is_err(), "{mode:?} {depth:?}");
+        assert_eq!(adjustment(&s, id), before);
+    }
+    // 16-bit RGB is measured territory: it works.
+    let (mut s, id) = session_in(ColorMode::Rgb, SampleType::U16);
+    click(&mut s, id, 1.0);
+    assert!(matches!(adjustment(&s, id), Adjustment::Vibrance { temperature, .. } if temperature > 0.0));
+}

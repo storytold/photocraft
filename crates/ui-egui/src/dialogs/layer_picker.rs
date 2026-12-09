@@ -7,6 +7,9 @@
 //! the layer adjusts. Unlike the modal Image › Adjustments › Levels and Curves dialogs (`adjust_dialog`), the
 //! panel is not modal, so the picker stays armed until Esc, another tool, another layer, or a
 //! second click on its button.
+//!
+//! A Vibrance layer's White balance button (#18838) arms the same way, with the point
+//! "whiteBalance"; as in the reference application, Esc does not disarm it.
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -16,6 +19,7 @@ use crate::adjust_editors::is_gray;
 use crate::state::Tool;
 use craft::imaging::ui::adjust::TonePicker;
 use photocraft_doc::{Adjustment, ColorMode, LayerContent, LayerId};
+use photocraft_engine::adjust_params::{WHITE_BALANCE, white_balance_applies};
 
 /// An armed Properties eyedropper: on `layer`, for `point` ("black", "gray" or "white"), armed
 /// while `tool` was the current tool.
@@ -60,9 +64,29 @@ pub fn armed(app: &PhotocraftApp) -> Option<(LayerId, TonePicker)> {
     (picker.tool == app.ui.tool && st.active_layer == Some(layer) && tonal).then_some((layer, point))
 }
 
+/// Arms (`on`) the White balance eyedropper on Vibrance layer `layer` for the current tool, or disarms it
+/// when it is `layer`'s.
+pub fn arm_white_balance(app: &mut PhotocraftApp, layer: LayerId, on: bool) {
+    if on {
+        app.ui.layer_picker = Some(LayerPicker { layer: layer.0, point: WHITE_BALANCE.into(), tool: app.ui.tool });
+    } else if app.ui.layer_picker.as_ref().is_some_and(|armed| armed.layer == layer.0 && armed.point == WHITE_BALANCE) {
+        app.ui.layer_picker = None;
+    }
+}
+
+/// The Vibrance layer whose White balance eyedropper is armed, if it still applies: same tool, the layer
+/// still the active Vibrance layer, in a document where Temperature and Tint work.
+pub fn white_balance_armed(app: &PhotocraftApp) -> Option<LayerId> {
+    let picker = app.ui.layer_picker.as_ref().filter(|p| p.point == WHITE_BALANCE)?;
+    let st = app.session.active()?;
+    let layer = LayerId(picker.layer);
+    let vibrance = st.doc.layer(layer).is_some_and(|l| matches!(l.content, LayerContent::Adjustment(Adjustment::Vibrance { .. })));
+    (picker.tool == app.ui.tool && st.active_layer == Some(layer) && vibrance && white_balance_applies(&st.doc)).then_some(layer)
+}
+
 /// Drops a picker that no longer applies, so returning to its tool or layer doesn't re-arm it.
 pub fn prune(app: &mut PhotocraftApp) {
-    if app.ui.layer_picker.is_some() && armed(app).is_none() {
+    if app.ui.layer_picker.is_some() && armed(app).is_none() && white_balance_armed(app).is_none() {
         app.ui.layer_picker = None;
     }
 }
@@ -76,9 +100,13 @@ pub fn cancel(app: &mut PhotocraftApp) -> bool {
 /// Returns whether a picker was armed (and so owns the click), even if the sample failed (off
 /// the image, transparent): that is reported in the status bar and the picker stays armed.
 pub fn sample_at(app: &mut PhotocraftApp, x: f64, y: f64) -> bool {
-    let Some((layer, point)) = armed(app) else { return false };
+    let (layer, point) = match (armed(app), white_balance_armed(app)) {
+        (Some((layer, point)), _) => (layer, point_name(point)),
+        (None, Some(layer)) => (layer, WHITE_BALANCE),
+        (None, None) => return false,
+    };
     let size = app.ui.tool_options.eyedropper.size.pixels();
-    let p = json!({"layer": layer.0, "eyedropper": {"point": point_name(point), "at": [x, y], "size": size}});
+    let p = json!({"layer": layer.0, "eyedropper": {"point": point, "at": [x, y], "size": size}});
     if let Err(err) = app.run("layer.setAdjustment", p) {
         app.ui.status = err;
         app.ui.status_error = true;
