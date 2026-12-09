@@ -438,3 +438,22 @@ fn injected_fill_result_reservation_failure_keeps_pixels_and_history() {
     assert_eq!(st.revision, revision);
     assert_eq!(st.history.past_len(), history_len);
 }
+
+/// With no selection a pattern fill covers the layer's pixels off the canvas too, rendered in one
+/// buffer: a layer reaching far past the canvas is refused with a reason instead of aborting the
+/// app on the allocation, and the layer is left as it was.
+#[test]
+fn a_pattern_fill_too_large_to_render_is_refused() {
+    let mut s = session();
+    let far = 1_000_000_000;
+    s.edit("seed", |doc, _| {
+        let surf = doc.layers[0].surface_mut().unwrap();
+        surf.write_pixel(-far, -far, &[1.0, 0.0, 0.0, 1.0]);
+        surf.write_pixel(far, far, &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let e = s.execute(CMD, json!({"contents": "pattern", "pattern": "Diagonal Lines"})).unwrap_err();
+    assert!(e.to_string().contains("working memory"), "{e}");
+    assert_eq!(px(&s, 0, 0), [0.0; 4]);
+}

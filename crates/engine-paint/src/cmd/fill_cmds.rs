@@ -222,6 +222,9 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             let space = photocraft_compose::pattern::PatternSpace::of_pixels(&st.doc);
             let tile = photocraft_compose::pattern::Tile::new_in(&pat, space).ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
             out["pattern"] = json!(pat.id);
+            // The pattern is rendered over the whole area at once (straight RGBA f32): with no
+            // selection that includes the layer's pixels off the canvas, which can be far away.
+            crate::allocation::check_dense(area, 16, "filling with a pattern")?;
             // With a script the pattern is laid out tile by tile instead of repeated.
             if let Some(script) = script(p)? {
                 out["script"] = json!(script);
