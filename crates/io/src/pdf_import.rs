@@ -340,6 +340,7 @@ fn render_error(page: usize, dpi: f64, error: raster::Error) -> IoError {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use std::fmt::Write as _;
     use std::sync::atomic::AtomicUsize;
 
     use lopdf::{Document as PdfDocument, Object, Stream, dictionary};
@@ -351,12 +352,25 @@ mod tests {
     fn dense_operator_pdf(operators: usize) -> Result<Vec<u8>, lopdf::Error> {
         let mut pdf = PdfDocument::with_version("1.5");
         let pages_id = pdf.new_object_id();
+        // Both coordinates repeat at the end of the grid. Reuse its exact PDF commands
+        // so the cancellation case still renders the same number and order of strokes.
+        const COLUMNS: usize = 200;
+        const ROWS: usize = 100;
+        const STROKES_PER_GRID: usize = COLUMNS * ROWS;
+        let distinct_strokes = operators.min(STROKES_PER_GRID);
+        let mut grid = String::with_capacity(distinct_strokes * 24);
+        for i in 0..distinct_strokes {
+            let x = (i % COLUMNS) as f32 * 0.5;
+            let y = (i / COLUMNS) as f32 * 0.5;
+            writeln!(grid, "{x:.1} {y:.1} m {:.1} {y:.1} l S", x + 0.4).expect("writing the stroke");
+        }
         let mut content = String::with_capacity(operators.saturating_mul(24));
         content.push_str("0 0 1 RG 0.5 w\n");
-        for i in 0..operators {
-            let x = (i % 200) as f32 * 0.5;
-            let y = ((i / 200) % 100) as f32 * 0.5;
-            content.push_str(&format!("{x:.1} {y:.1} m {:.1} {y:.1} l S\n", x + 0.4));
+        for _ in 0..operators / STROKES_PER_GRID {
+            content.push_str(&grid);
+        }
+        for stroke in grid.split_inclusive('\n').take(operators % STROKES_PER_GRID) {
+            content.push_str(stroke);
         }
         let content_id = pdf.add_object(Stream::new(dictionary! {}, content.into_bytes()));
         let page_id = pdf.add_object(dictionary! {
