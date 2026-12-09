@@ -317,8 +317,11 @@ mod tests {
     fn group_puts_the_new_layer_inside_that_group_or_changes_nothing() {
         let mut s = busy("rgb", 8);
         let a = s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].as_u64().unwrap();
-        let g = s.execute("layer.groupLayers", json!({"layer": a})).unwrap()["layer"].as_u64().unwrap();
         let top = s.execute("layer.new.layer", json!({"name": "Top"})).unwrap()["layer"].as_u64().unwrap();
+        let g = s.execute("layer.groupLayers", json!({"layer": a})).unwrap()["layer"].as_u64().unwrap();
+        // A layer outside the group is the active one (a new layer made with the group selected
+        // goes inside it, `group` or not).
+        s.execute("layer.select", json!({"layer": top})).unwrap();
         let children = |s: &Session| {
             let doc = &s.active().unwrap().doc;
             doc.layer(photocraft_doc::LayerId(g)).unwrap().children().unwrap().iter().map(|l| l.name.clone()).collect::<Vec<_>>()
