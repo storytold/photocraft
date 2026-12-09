@@ -371,6 +371,27 @@ fn a_background_shrunk_and_grown_back_to_the_largest_canvas_is_blended_tile_by_t
     }
 }
 
+/// A Background whose empty tiles show an opaque default (white, as some imports make it) keeps
+/// that white where it holds no tile when the canvas grows back, beside tiles it does hold.
+#[test]
+fn a_background_with_an_opaque_default_keeps_it_where_it_holds_no_tile() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1024, "height": 1024, "resolution": 72})).unwrap();
+    let st = s.active_mut().unwrap();
+    let target = std::sync::Arc::make_mut(st.doc_mut());
+    let mut bg = Surface::with_default(target.pixel_format(), &[1.0, 1.0, 1.0, 1.0]);
+    let red = [1.0, 0.0, 0.0, 1.0];
+    bg.write_region(Rect::new(0, 0, 1, 1), &red);
+    bg.write_region(Rect::new(1000, 1000, 1001, 1001), &red);
+    *crate::pixels_mut(&mut target.layers[0]).unwrap() = bg;
+    s.execute("image.canvasSize", json!({"width": 10, "height": 10, "anchor": "topLeft"})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 1024, "height": 1024, "anchor": "topLeft", "extensionColor": "#00ff00"})).unwrap();
+    let d = doc(&s);
+    let bg = d.layers[0].surface().unwrap();
+    assert_eq!(bg.pixel(300, 300), vec![1.0, 1.0, 1.0, 1.0], "an empty tile still shows the default");
+    assert_eq!(bg.pixel(1000, 1000), red.to_vec(), "a held tile shows its own pixels");
+}
+
 #[test]
 fn canvas_size_anchors_and_extends_background() {
     let mut s = session();

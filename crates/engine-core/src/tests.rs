@@ -819,6 +819,9 @@ fn move_to_refuses_to_nest_past_the_group_depth_cap() {
     for _ in 0..photocraft_doc::MAX_GROUP_DEPTH - 1 {
         s.execute("layer.groupLayers", json!({"layer": deep})).unwrap();
     }
+    // Group Layers starts open with one layer; close the top group so `Leaf` lands at the root.
+    let top = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setExpanded", json!({"layer": top.0, "expanded": false})).unwrap();
     // `Deep` sits inside MAX - 1 groups. Moving a two-level group (G2 > G1 > Leaf) beside it
     // would put `Leaf` at MAX + 1.
     let path = s.active().unwrap().doc.path_of(photocraft_doc::LayerId(deep)).unwrap();
@@ -1261,6 +1264,11 @@ fn document_activate_by_offset_walks_opening_order() {
         assert_eq!(active(&s), name, "{offset}");
     }
     s.execute("document.activate", json!({"document":1})).unwrap();
+    for (params, typo) in [(json!({"document": 0, "ofset": 1}), "ofset"), (json!({"offset": 1, "documnt": 0}), "documnt")] {
+        let err = s.execute("document.activate", params).unwrap_err().to_string();
+        assert!(err.contains(&format!("unknown parameter `{typo}`")), "{err}");
+        assert_eq!(active(&s), "b", "the rejected command must not switch documents");
+    }
     for bad in [
         json!({}),
         json!({"offset": null}),

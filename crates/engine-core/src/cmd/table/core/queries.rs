@@ -50,7 +50,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Activate Document",
             menu: &[],
             shortcut: None,
-            params: r##"{"document":index|{"index":uint}} or {"offset":int} or {"serial":n} (numeric document: zero-based tab index; typed index: one-based opening order; offset: places after the active document in opening order, before it when negative; serial: the document's never-reused serial from session.inspect) → {document}"##,
+            params: r##"{"document":index|{"index":uint}?,"offset":int?,"serial":n?} (give exactly one non-null selector; numeric document: zero-based tab index; typed index: one-based opening order; offset: places after the active document in opening order, before it when negative; serial: the document's never-reused serial from session.inspect) → {document}"##,
             enabled: has_doc,
             run: |s, p| {
                 // A null key counts as omitted.
