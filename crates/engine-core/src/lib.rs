@@ -49,6 +49,8 @@ pub mod preset_store;
 pub mod presets;
 pub mod proof_sim;
 mod scratch;
+#[cfg(not(target_arch = "wasm32"))]
+pub use scratch::system_temp_dir;
 pub mod select_mask_edits;
 pub mod shell_commands;
 pub mod shortcut_sets;
@@ -161,7 +163,7 @@ pub use cmd::vp_cmds;
 pub use cmd::warp_cmds;
 pub use cmd::web_cmds;
 pub use cmd::wia_cmds;
-pub use doc_state::{CopiedStyle, DocState, DocStateInputs, PRECHECKED, ToolState, selected_in};
+pub use doc_state::{CopiedStyle, DocState, DocStateInputs, PRECHECKED, RoleModel, ToolState, selected_in};
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;
@@ -256,7 +258,7 @@ pub struct Session {
     /// Pixels copied with Edit › Copy / Cut (shared by all documents, like Photoshop).
     pub clipboard: craft_tracked::Tracked<Option<state::Clip>>,
     /// Layer › Layer Style › Copy Layer Style: the effects and the Blending Options
-    /// ([`CopiedStyle`]: blend mode, fill opacity, Advanced Blending, Blend If, channels).
+    /// ([`CopiedStyle`]: layer opacity, blend mode, fill opacity, Advanced Blending, Blend If, channels).
     pub style_clipboard: craft_tracked::Tracked<Option<CopiedStyle>>,
     /// Shape path context menu: copied vector fill and stroke styles.
     pub path_fill_clipboard: Option<photocraft_doc::Fill>,
@@ -330,9 +332,6 @@ pub struct Session {
     next_pending_preflight: u64,
     /// Shared native memory supervision, owned and stopped by the last session using it.
     scratch_runtime: Option<scratch::Runtime>,
-    /// The scratch disk and memory settings [`Session::apply_prefs`] last configured: an edit of
-    /// other preferences configures nothing again.
-    scratch_applied: Option<scratch::Settings>,
     /// [`photocraft_raster::spill::epoch`] when History's byte limits were last applied: a
     /// scratch disk that pauses or resumes changes the limit ([`Session::sync_scratch_state`]).
     scratch_epoch: u64,
@@ -353,9 +352,13 @@ pub struct Session {
 #[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
+mod bitmap_quick_mask_tests;
+#[cfg(test)]
 mod embed_all_linked_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;
+#[cfg(test)]
+mod locked_group_child_message_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;
 #[cfg(test)]

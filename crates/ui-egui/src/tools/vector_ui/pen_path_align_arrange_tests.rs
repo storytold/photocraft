@@ -59,9 +59,14 @@ fn the_two_buttons_follow_path_operations_on_every_pen() {
 
 #[test]
 fn the_alignment_menu_lists_the_entries_in_order_all_greyed() {
-    for components in [0, 1, 2] {
-        for tool in PENS {
-            let mut h = harness(tool);
+    for tool in PENS {
+        let mut h = harness(tool);
+        for components in [0, 1, 2] {
+            if components != 0 {
+                h.key_press(egui::Key::Escape);
+                h.run_steps(4);
+                assert!(h.query_by_label("Align Left Edges").is_none(), "{tool:?}: the previous menu closed");
+            }
             work_path(&mut h, components);
             h.get_by_label("Path alignment").click();
             h.run_steps(4);
@@ -88,9 +93,14 @@ fn the_alignment_menu_lists_the_entries_in_order_all_greyed() {
 
 #[test]
 fn the_arrangement_menu_lists_the_four_entries_in_order_all_greyed() {
-    for components in [0, 1, 2] {
-        for tool in PENS {
-            let mut h = harness(tool);
+    for tool in PENS {
+        let mut h = harness(tool);
+        for components in [0, 1, 2] {
+            if components != 0 {
+                h.key_press(egui::Key::Escape);
+                h.run_steps(4);
+                assert!(h.query_by_label("Bring Shape To Front").is_none(), "{tool:?}: the previous menu closed");
+            }
             work_path(&mut h, components);
             h.get_by_label("Path arrangement").click();
             h.run_steps(4);

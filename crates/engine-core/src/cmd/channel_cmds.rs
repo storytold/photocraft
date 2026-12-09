@@ -26,6 +26,8 @@ use crate::{DocState, EngineError, Result, Session};
 #[cfg(test)]
 mod quick_mask_invert_history_tests;
 #[cfg(test)]
+mod quick_mask_multichannel_target_tests;
+#[cfg(test)]
 mod tests;
 
 // ---------------------------------------------------------------------------------------------
@@ -141,6 +143,8 @@ pub use planes::{
 };
 pub(crate) use refs::source_spec;
 pub use refs::{Blending, ChanRef, parse_ref};
+pub use selection::BITMAP_QUICK_MASK_REFUSAL;
+pub(crate) use selection::admit_quick_mask;
 use selection::{load_selection, quick_mask, save_selection};
 use spot::{is_flat, merge, merge_spot, mergeable, split};
 pub use targeting::Target;
@@ -160,7 +164,7 @@ pub(crate) use targeting::{
 };
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode};
-pub(crate) use view::{fix_view, keep_view_for_undo, restore_view_after_undo, view_before_step};
+pub(crate) use view::{fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, restore_view_after_redo, restore_view_after_undo, view_before_step};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -206,7 +210,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Channel…",
             [],
             None,
-            r##"{"name":str?,"fill":"black|white|selection"="black","color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"}"##,
+            r##"{"name":str?,"fill":"black|white|selection"?,"color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"} (a channel stores the gray it shows: no fill is nothing selected, black under masked and white under selected; selection stores the selection the same way)"##,
             can_new_channel,
             new_channel
         ),
@@ -254,7 +258,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Channel Options…",
             [],
             None,
-            r##"{"channel":index|name|"quickMask"|"mask","name":str?,"indicates":"masked|selected|spot"?,"color":"#rrggbb"?,"opacity":0..100?,"solidity":0..100?} ("mask": Layer Mask Display Options, the rubylith's color and opacity for every layer mask, kept in the preferences as layerMaskOverlay; not an undo step; returns them as layerMaskOverlay)"##,
+            r##"{"channel":index|name|"quickMask"|"mask","name":str?,"indicates":"masked|selected|spot"?,"color":"#rrggbb"?,"opacity":0..100?,"solidity":0..100?} (switching an alpha channel between masked and selected inverts its gray, so it keeps the selection it loads; "mask": Layer Mask Display Options, the rubylith's color and opacity for every layer mask, kept in the preferences as layerMaskOverlay; not an undo step; returns them as layerMaskOverlay)"##,
             has_doc,
             options
         ),
@@ -310,7 +314,9 @@ fn has_layer_mask(s: &Session) -> std::result::Result<(), String> {
 fn slot_ok<const N: usize>(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     let shown = targeting::shortcut_color_count(&d.doc);
-    if N - 3 < shown + d.doc.channels.len() { Ok(()) } else { Err(format!("no channel for {SLOT_KEY}{N}")) }
+    // With Use Legacy Channel Shortcuts on, an RGB document reaches slot N with ⌘(N−2) (#14325).
+    let key = if s.prefs().use_legacy_channel_shortcuts && d.doc.mode == ColorMode::Rgb { N - 2 } else { N };
+    if N - 3 < shown + d.doc.channels.len() { Ok(()) } else { Err(format!("no channel for {SLOT_KEY}{key}")) }
 }
 
 fn has_apply_target(s: &Session) -> std::result::Result<(), String> {

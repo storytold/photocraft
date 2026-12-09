@@ -2,6 +2,7 @@
 
 use photocraft_algo::art_history::{self, Dab, MAX_COVERAGE, MAX_DABS, RNG_SEED, StampError, StampParams, Style};
 use photocraft_color::BlendMode;
+use photocraft_engine_core::hidden_target::art_history_bits16_first;
 use photocraft_geom::Rect;
 use photocraft_paint::MAX_BRUSH_SIZE;
 use photocraft_paint::retouch::{Region, alpha_index};
@@ -39,7 +40,7 @@ fn ranged(p: &Value, key: &str, default: f32, lo: f32, hi: f32) -> Result<f32> {
     if (lo..=hi).contains(&v) { Ok(v) } else { Err(err(format!("`{key}` must be a number {lo}..{hi}"))) }
 }
 
-fn points(p: &Value) -> Result<Vec<[f32; 2]>> {
+fn points(p: &Value) -> Result<Vec<[f32; 3]>> {
     let Some(arr) = p.get("points").and_then(Value::as_array) else {
         return Err(err("no stroke points"));
     };
@@ -59,12 +60,11 @@ fn points(p: &Value) -> Result<Vec<[f32; 2]>> {
         };
         let x = x.as_f64().filter(|v| v.is_finite()).ok_or_else(|| err("invalid number"))?;
         let y = y.as_f64().filter(|v| v.is_finite()).ok_or_else(|| err("invalid number"))?;
-        if let Some(pr) = a.get(2)
-            && pr.as_f64().filter(|v| v.is_finite()).is_none()
-        {
-            return Err(err("invalid number"));
-        }
-        out.push([x as f32, y as f32]);
+        let pressure = match a.get(2) {
+            Some(value) => value.as_f64().filter(|v| v.is_finite()).ok_or_else(|| err("invalid number"))?,
+            None => 1.0,
+        };
+        out.push([x as f32, y as f32, pressure.clamp(0.0, 1.0) as f32]);
     }
     if out.is_empty() {
         return Err(err("no stroke points"));
@@ -170,28 +170,56 @@ pub const GROUP: &str = "Could not use the art history brush because the pixels 
 pub const LACKS_LAYER: &str = "Could not use the art history brush because the history state lacks a corresponding layer.";
 pub const CANVAS_SIZE: &str = "Could not use the art history brush because the current canvas size does not match that of the history state.";
 pub const NO_SOURCE: &str = "Could not use the art history brush because no history state has been designated as the source for painting.";
+pub const MULTICHANNEL: &str = "Could not use the art history brush because it paints only when either all default channels or any single channel is selected.";
+
+/// The 16-bit text, shared with the hidden-target refusal. In the measured cases
+/// ([`art_history_bits16_first`]) it replaces the Lock All and group alerts (#18505).
+pub use photocraft_engine_core::hidden_target::ART_HISTORY_BITS16 as BITS16;
 
 /// The command's precondition: a pixel layer, as the other retouching tools, with the alert text
-/// when a group is active.
+/// when a group is active (the 16-bit text in the measured 16-bit case, #18505). An 8-bit
+/// Multichannel document with every channel targeted passes, so the stroke can answer with
+/// [`MULTICHANNEL`] (#18510).
 pub(super) fn enabled(s: &Session) -> std::result::Result<(), String> {
-    super::has_pixel_layer(s).map_err(|why| if crate::active_layer_of(s).is_ok_and(|l| l.is_group()) { GROUP.into() } else { why })
+    if inks_only_8_bit(s) && !crate::channel_cmds::edits_channel(s) {
+        return Ok(());
+    }
+    super::has_pixel_layer(s).map_err(|why| match crate::active_layer_of(s) {
+        Ok(l) if l.is_group() => if s.active().is_some_and(|st| art_history_bits16_first(&st.doc, l.id)) { BITS16 } else { GROUP }.into(),
+        _ => why,
+    })
 }
 
 /// The targeted layer's pixels can't be painted: a group's (also one with a mask, which the
 /// precondition lets through for its mask), or Lock All or Lock Image Pixels, refused with the
-/// alert texts. A mask or channel target keeps the shared checks (not measured).
+/// alert texts. In the measured 16-bit cases (`art_history_bits16_first`), Lock All and a group take
+/// the 16-bit text (#18505); everything else, such as Lock Image Pixels, keeps today's texts (not
+/// measured). A mask or channel target keeps the shared checks (not measured).
 fn refuse_layer(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -> Result<()> {
     let (Some(id), Some(st)) = (id, s.active()) else { return Ok(()) };
     let Some(layer) = st.doc.layer(id).filter(|_| pixel_target(p)) else { return Ok(()) };
+    let bits16 = art_history_bits16_first(&st.doc, id);
     if layer.is_group() {
-        return Err(EngineError::Other(GROUP.into()));
+        return Err(EngineError::Other(if bits16 { BITS16 } else { GROUP }.into()));
     }
     let locks = st.doc.effective_locks(id);
-    if locks.all || locks.pixels { Err(EngineError::Other(LOCKED.into())) } else { Ok(()) }
+    if locks.all {
+        return Err(EngineError::Other(if bits16 { BITS16 } else { LOCKED }.into()));
+    }
+    if locks.pixels {
+        return Err(EngineError::Other(LOCKED.into()));
+    }
+    Ok(())
 }
 
 fn pixel_target(p: &Value) -> bool {
     crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+}
+
+/// An 8-bit Multichannel image whose pixels live in its ink channels (other depths were not
+/// measured and keep the earlier precondition).
+fn inks_only_8_bit(s: &Session) -> bool {
+    s.active().is_some_and(|st| st.doc.depth == photocraft_color::SampleType::U8 && st.doc.is_multichannel_inks_only())
 }
 
 /// True when the document is RGB, 16-bit and its only layer is a Background: the Art History
@@ -266,7 +294,7 @@ fn refuse_format(doc: &photocraft_doc::Document, source: &photocraft_doc::Docume
         match doc.depth {
             SampleType::U8 => return Ok(()),
             SampleType::F32 => "it does not work with 32 bit per channel images (convert image to 8 or 16 bit per channel to edit).",
-            SampleType::U16 if sixteen_bit_text(doc, source) => "it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).",
+            SampleType::U16 if sixteen_bit_text(doc, source) => return Err(EngineError::Other(BITS16.into())),
             SampleType::U16 => "the pixel data for this layer is not directly editable.",
         }
     };
@@ -276,10 +304,8 @@ fn refuse_format(doc: &photocraft_doc::Document, source: &photocraft_doc::Docume
 /// Run `paint.artHistoryBrush`.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let _ = object(p)?;
-    if s.active().is_none() {
-        return Err(EngineError::NoDocument);
-    }
-    let pts = points(p)?;
+    let active = s.active().ok_or(EngineError::NoDocument)?;
+    let mut pts = points(p)?;
     if pts.len() > MAX_DABS {
         return Err(err("too many points"));
     }
@@ -291,6 +317,18 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(err("stroke too large"));
     }
     let hardness = ranged(p, "hardness", s.tools.brush.hardness * 100.0, 0.0, 100.0)? / 100.0;
+    // Apply the opt-in to hard RGB/8 pixel strokes. An older action without the option
+    // keeps its original results even when the current brush has the toggle on.
+    let pressure_opacity = p.get("pressureOpacity").and_then(Value::as_bool).unwrap_or(false)
+        && hardness == 1.0
+        && active.doc.mode == photocraft_color::ColorMode::Rgb
+        && active.doc.depth == photocraft_color::SampleType::U8
+        && pixel_target(p);
+    if !pressure_opacity {
+        for point in &mut pts {
+            point[2] = 1.0;
+        }
+    }
     let opacity = ranged(p, "opacity", 100.0, 0.0, 100.0)? / 100.0;
     let flow = ranged(p, "flow", 100.0, 0.0, 100.0)? / 100.0;
     // Area takes 0..500 px, as the reference's field does (#12630).
@@ -305,12 +343,16 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (stroke, id) = parse_brush(s, p, CMD)?;
     let _ = stroke;
+    // The params carry the Channels panel's target by now: none means every ink channel.
+    if pixel_target(p) && inks_only_8_bit(s) {
+        return Err(EngineError::Other(MULTICHANNEL.into()));
+    }
     refuse_layer(s, id, p)?;
     // Compare document modes: the pixel format reads Indexed and Multichannel as RGB (#12826).
     let src_surface = source_surface(s, id, p)?;
     // Truncating a huge row index only changes the seed.
     let seed = RNG_SEED ^ p.get("state").and_then(Value::as_u64).map_or(0, |i| i as u32);
-    let dabs = art_history::place_dabs(&pts, size, area, style, seed).map_err(|e| match e {
+    let dabs = art_history::place_dabs_with_pressure(&pts, size, area, style, seed).map_err(|e| match e {
         StampError::TooLarge => err("stroke too large"),
         _ => err("no stroke points"),
     })?;
@@ -656,8 +698,13 @@ mod art_history_mode_mismatch_tests;
 mod art_history_depth_tests;
 
 #[cfg(test)]
+#[cfg(test)]
 #[path = "art_history_16bit_background_tests.rs"]
 mod art_history_16bit_background_tests;
+
+#[cfg(test)]
+#[path = "art_history_16bit_layer_refusal_tests.rs"]
+mod art_history_16bit_layer_refusal_tests;
 
 #[cfg(test)]
 #[path = "art_history_indexed_bitmap_tests.rs"]
@@ -666,3 +713,7 @@ mod art_history_indexed_bitmap_tests;
 #[cfg(test)]
 #[path = "art_history_refusal_tests.rs"]
 mod refusal_tests;
+
+#[cfg(test)]
+#[path = "art_history_multichannel_tests.rs"]
+mod art_history_multichannel_tests;
