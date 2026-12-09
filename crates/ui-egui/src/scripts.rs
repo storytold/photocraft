@@ -301,6 +301,9 @@ const STOP_AFTER_MS: f64 = 500.0;
 #[derive(Default)]
 pub(crate) struct Runtime {
     run: Option<Active>,
+    /// Runs ended by the app before they finished (a new Play over a waiting script step): their
+    /// dialogs and windows close at the next frame, and a new run may start meanwhile.
+    retiring: Vec<Active>,
     /// Output of recent runs, oldest first.
     pub(crate) log: std::collections::VecDeque<String>,
     /// The run is taken out to pump its commands through the app: it is still running.
@@ -355,6 +358,17 @@ impl Runtime {
     /// The paused action playback the run resumes when it ends: it waits at a script step.
     pub(crate) fn resume_token(&self) -> Option<u64> {
         self.run.as_ref().and_then(|a| a.resume)
+    }
+
+    /// End the run now, for one that must start in its place: it is cancelled (its host is
+    /// stopped) and its dialogs close at the next frame. Its playback, if it is a script step,
+    /// is the caller's to end.
+    pub(crate) fn retire(&mut self) {
+        if let Some(mut active) = self.run.take() {
+            active.resume = None;
+            active.run.cancel();
+            self.retiring.push(active);
+        }
     }
 
     /// Whether the app is running the script's own commands now.
@@ -611,6 +625,9 @@ fn in_last_dir(app: &PhotocraftApp, request: PickRequest) -> PickRequest {
 
 /// Pump the run once a frame: commands and output, until it waits or ends.
 pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    for retired in std::mem::take(&mut app.scripts.retiring) {
+        close_dialogs(app, ctx, &retired);
+    }
     if app.scripts.run.is_none() {
         return;
     }
