@@ -290,13 +290,22 @@ fn styles_apply_to_selected_layers_and_new_from_layer() {
     let b = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().map(LayerId).unwrap_or_else(|| active(&s));
     s.execute("layer.select", json!({"layer": a.0})).unwrap();
     s.execute("layer.select", json!({"layer": b.0, "mode": "add"})).unwrap();
+    let before = s.active().unwrap();
+    let (doc, history) = (before.doc.clone(), before.history.past_len());
+    let err = s.execute("style.presets.apply", json!({"preset": "Gold", "layres": [a.0]})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `layres`"), "{err}");
+    let after = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&after.doc, &doc));
+    assert_eq!(after.history.past_len(), history);
+
     let r = s.execute("style.presets.apply", json!({"preset": "Gold"})).unwrap();
     assert_eq!(r["layers"].as_array().unwrap().len(), 2);
     let fx = |s: &Session, id: LayerId| s.active().unwrap().doc.layer(id).unwrap().effects.items.len();
     assert_eq!((fx(&s, a), fx(&s, b)), (3, 3));
     // ⇧-click adds; plain apply replaces; Default Style clears.
-    s.execute("style.presets.apply", json!({"preset": "Black Stroke", "add": true, "layer": a.0})).unwrap();
-    assert_eq!(fx(&s, a), 4);
+    let r = s.execute("style.presets.apply", json!({"preset": "Black Stroke", "group": "Basics", "add": true, "layers": [a.0], "layer": b.0})).unwrap();
+    assert_eq!(r["layers"], json!([a.0]));
+    assert_eq!((fx(&s, a), fx(&s, b)), (4, 3));
     s.execute("style.presets.apply", json!({"preset": "Hollow", "layer": b.0})).unwrap();
     let lb = s.active().unwrap().doc.layer(b).unwrap().clone();
     assert_eq!((lb.effects.items.len(), lb.fill_opacity), (1, 0.0));
@@ -411,8 +420,7 @@ fn custom_shapes_join_the_shapes_panel() {
     s.execute("shape.create", json!({"kind": "star", "rect": [0, 0, 30, 30]})).unwrap();
     s.execute("edit.defineCustomShape", json!({"name": "My Star"})).unwrap();
     let v = s.execute("shape.presets.list", json!({})).unwrap();
-    let last = v["groups"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!(last["name"], super::shapes::CUSTOM_GROUP);
+    assert_eq!(v["shapes"][0]["name"], "My Star", "a defined shape sits at the top level (#14296)");
     s.execute("shape.presets.place", json!({"preset": "My Star"})).unwrap();
     s.execute("shape.presets.edit", json!({"action": "rename", "preset": "My Star", "name": "Star 2"})).unwrap();
     s.execute("shape.presets.edit", json!({"action": "delete", "preset": "Star 2"})).unwrap();

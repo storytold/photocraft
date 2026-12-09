@@ -13,8 +13,8 @@
 //! Shown when Window → Contextual Task Bar is on, a Type-family tool is active, there is an
 //! active document, no dialog is open, and a text-edit session is live.
 
-use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
+use craft::behavior::{EditEvent, IconId};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
@@ -110,6 +110,19 @@ fn label(text: &str) -> Label {
     Label::from(text.to_string())
 }
 
+/// The alignment toggles as (align value, icon id, tooltip), top to bottom for vertical text.
+fn align_buttons(vertical: bool) -> [(&'static str, &'static str, &'static str); 3] {
+    if vertical {
+        [
+            ("left", "text_align_top", tl!("Top align text")),
+            ("center", "text_align_middle", tl!("Center text")),
+            ("right", "text_align_bottom", tl!("Bottom align text")),
+        ]
+    } else {
+        [("left", "align_left", tl!("Left align text")), ("center", "align_center", tl!("Center text")), ("right", "align_right", tl!("Right align text"))]
+    }
+}
+
 fn type_unit(app: &PhotocraftApp) -> (f32, &'static str) {
     match app.session.prefs().units_and_rulers.type_units {
         photocraft_engine::prefs::TypeUnit::Points => (1.0, "pt"),
@@ -153,11 +166,33 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
         }
     }
 
-    // 2. Font size field
+    // 2. Font size field. A typed size applies when it commits; until then the field shows its own draft, kept here
+    // between passes: bound to the layer's size, the next pass would read as the host changing the value under the
+    // edit and drop it (#22348). The draft belongs to the text-edit session: a session that ends while the field is not
+    // drawn leaves its draft behind, and the next edit of the layer reads the layer's size again.
     let (unit, unit_label) = type_unit(app);
-    let mut display = Some(f64::from(size * unit));
+    let draft_id = egui::Id::unique("photocraft.type-task-bar.size-draft").with(app.ui.text_edit.as_ref().map(|ed| (ed.layer, ed.session.as_str())));
+    let draft = ui.ctx().data(|d| d.get_temp::<Option<f64>>(draft_id));
+    let mut display = draft.unwrap_or(Some(f64::from(size * unit)));
     let size_field =
         NumberField::new(label(tl!("Size")), Bind::bound(&mut display)).range(f64::from(unit)..=1296.0 * f64::from(unit)).unit(unit_label).show(ui);
+    let mut next = draft;
+    for event in size_field.edit.events.iter() {
+        match event {
+            EditEvent::Update { value, .. } => next = Some(*value),
+            EditEvent::Begin { .. } => {}
+            _ => next = None,
+        }
+    }
+    if next != draft {
+        ui.ctx().data_mut(|d| {
+            if let Some(value) = next {
+                d.insert_temp(draft_id, value);
+            } else {
+                d.remove::<Option<f64>>(draft_id);
+            }
+        });
+    }
     if size_field.edit.events.committed().is_some()
         && let Some(d) = display
     {
@@ -195,16 +230,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
             Some(t) => t.orientation == photocraft_doc::text::Orientation::Vertical,
             None => app.ui.tool.is_vertical_type(),
         };
-    let buttons = if vertical {
-        [
-            ("left", "vertical-align-top", tl!("Top align text")),
-            ("center", "vertical-align-middle", tl!("Center text")),
-            ("right", "vertical-align-bottom", tl!("Bottom align text")),
-        ]
-    } else {
-        [("left", "align-left", tl!("Left align text")), ("center", "align-center", tl!("Center text")), ("right", "align-right", tl!("Right align text"))]
-    };
-    for (align, icon, tip) in buttons {
+    for (align, icon, tip) in align_buttons(vertical) {
         let btn = ToggleButton::new(label(tip), Bind::given(shown_align == align)).icon(IconId::new(icon)).icon_only().show(ui);
         if btn.response.clicked() {
             app.ui.tool_options.type_align = align.into();
@@ -270,6 +296,17 @@ mod tests {
         // 5. Window -> Contextual Task Bar toggle off: not eligible.
         app.ui.panels.context_task_bar = false;
         assert!(!eligible(&app));
+    }
+
+    /// An unknown icon id paints an empty button, so every alignment icon must be in the set.
+    #[test]
+    fn align_button_icons_resolve() {
+        crate::icons::register();
+        for vertical in [false, true] {
+            for (_, icon, _) in align_buttons(vertical) {
+                assert!(craft::ui::primitives::has_icon(&IconId::new(icon)), "{icon} is not in the icon set");
+            }
+        }
     }
 
     /// `text_anchor` produces four corners for the active text layer.
@@ -362,3 +399,7 @@ mod tests {
         assert!((pt_for_25_4mm - 72.0).abs() < 1e-4);
     }
 }
+
+#[cfg(test)]
+#[path = "task_bar_size_field_tests.rs"]
+mod size_field_tests;

@@ -375,7 +375,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Apply Style",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name,"group":name?,"layers":[ids]?|"layer":id? (default: the selected layers),"add":bool=false (⇧-click: add to the existing effects)} → {layers,style}"##,
+            params: r##"{"preset":name,"group":name?,"layers":[ids]? (takes precedence over layer),"layer":id? (default: the selected layers),"add":bool=false (⇧-click: add to the existing effects)} → {layers,style}"##,
             enabled: has_layer,
             run: apply,
             journal: true,

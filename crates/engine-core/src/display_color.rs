@@ -195,8 +195,8 @@ pub struct Display {
     pub id: u32,
     /// E.g. "Built-in Retina Display".
     pub name: String,
-    /// `[x, y, width, height]` in OS points; origin at the top-left of the primary display,
-    /// y down (the coordinates window positions use).
+    /// `[x, y, width, height]` in OS points (physical pixels on Windows); origin at the top-left
+    /// of the primary display, y down (the coordinates window positions use).
     pub frame: [f64; 4],
     /// The OS's name for the display's profile (System Settings), when known.
     pub profile_name: Option<String>,
