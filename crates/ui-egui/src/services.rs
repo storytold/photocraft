@@ -290,6 +290,10 @@ pub type ExportFn = Box<dyn Fn(&Document, &str, &ExportSettings) -> Result<(Vec<
 
 pub type WriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
 
+/// Move the file at a path to the system's trash, where the user can put it back; an error leaves
+/// it where it is. Never deletes a file for good.
+pub type TrashFn = Box<dyn FnMut(&str) -> Result<(), String>>;
+
 /// What a file on disk looked like when a document last read or wrote it: File › Save asks
 /// before replacing a file another app changed since (#6596).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -553,6 +557,9 @@ pub struct Services {
     pub write: Option<WriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
     pub write_new: Option<WriteFn>,
+    /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion);
+    /// `None` on the web and in tests that install none, where no file moves.
+    pub trash: Option<TrashFn>,
     /// Size and modification time of a file (native); `None` on the web, where Save never
     /// writes back to a file.
     pub file_stamp: Option<FileStampFn>,
