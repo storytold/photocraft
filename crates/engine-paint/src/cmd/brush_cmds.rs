@@ -1457,7 +1457,16 @@ fn define_from_selection_with_renderer(
     }
     let mut v = crate::allocation::filled(len, 0.0, "defining a brush from the selection")?;
     let plane = match source_tip {
-        TipSource::Plane(ch) => Some((ch.surface.try_read_region(area)?, ch.surface.channels())),
+        // A tile that cannot be read back from the scratch disk is not a lack of memory: say what failed.
+        TipSource::Plane(ch) => match ch.surface.try_read_region(area) {
+            Ok(read) => Some((read, ch.surface.channels())),
+            Err(photocraft_raster::AllocationError::ScratchRead(why)) => {
+                return Err(EngineError::Other(format!(
+                    "the channel's pixels could not be read back from the scratch disk ({why}); the brush preset was not changed"
+                )));
+            }
+            Err(error) => return Err(error.into()),
+        },
         _ => None,
     };
     let sc = sel.map_or(1, |sel| sel.channels());
