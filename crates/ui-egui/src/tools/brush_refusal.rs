@@ -94,6 +94,7 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     // channel target is not measured and keeps today's behaviour.
     if tool == Tool::Gradient
         && app.ui.tool_options.gradient_classic
+        && !crate::tools::gradient_ui::live_mode(app)
         && pixels_target(&crate::canvas::paint_target(app))
         && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap)
     {
