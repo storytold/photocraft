@@ -217,3 +217,28 @@ fn a_given_colour_outside_0_to_1_is_refused() {
     pick(&mut s, id, json!({"point": "whiteBalance", "color": [0.0, 0.5, 1.0]})).unwrap();
     assert_eq!(entries(&s).len(), start + 1);
 }
+
+#[test]
+fn a_pass_through_group_the_compositor_isolates_stays_isolated_in_the_sample() {
+    let (mut s, id) = session();
+    click(&mut s, id, 1.0);
+    let plain = adjustment(&s, id);
+    // Pass Through at 50% fill renders isolated: the Multiply child sits on transparency there, so the
+    // Vibrance layer receives hazy, not hazy multiplied into the muted layer outside the group.
+    let mut doc = Document::new("Isolated", Size::new(8, 4), ColorMode::Rgb, SampleType::U8);
+    let mut outside = Layer::raster("Outside", PixelFormat::RGBA8);
+    outside.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &unit(MUTED));
+    let mut inside = Layer::raster("Inside", PixelFormat::RGBA8);
+    inside.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &unit(HAZY));
+    inside.blend = photocraft_color::BlendMode::Multiply;
+    let vibrance = Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0 }));
+    let id2 = vibrance.id;
+    let mut group = Layer::group("Group", vec![inside, vibrance]);
+    group.blend = photocraft_color::BlendMode::PassThrough;
+    group.fill_opacity = 0.5;
+    doc.layers = vec![outside, group].into();
+    let mut t = session_of(doc);
+    t.execute("layer.select", json!({"layer": id2.0})).unwrap();
+    click(&mut t, id2, 1.0);
+    assert_eq!(adjustment(&t, id2), plain, "the isolated group's input, not the backdrop outside it");
+}

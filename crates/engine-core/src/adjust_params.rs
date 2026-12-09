@@ -1122,27 +1122,61 @@ fn white_balance(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId,
 }
 
 /// `doc` with the groups around `layer` made neutral: full opacity and fill, no masks, effects or
-/// Blend If, and an isolated group blending Normal. The compositor applies those after the group's
+/// Blend If, and a group the compositor renders isolated blending Normal (a pass-through group that
+/// composites into its backdrop stays pass-through). The compositor applies those after the group's
 /// children, so with them gone the image at `layer` (the layers below it, see
 /// [`crate::sample_cmds::SampleLayers::CurrentAndBelow`]) is the buffer the layer receives rather than
 /// the group's mix of it with what lies outside.
 fn layer_input_document(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId) -> photocraft_doc::Document {
     let mut input = doc.clone();
-    let Some(path) = doc.walk().into_iter().find(|(_, _, l)| l.id == layer).map(|(p, _, _)| p) else { return input };
+    let walk = doc.walk();
+    let Some(path) = walk.iter().find(|(_, _, l)| l.id == layer).map(|(p, _, _)| p.clone()) else { return input };
     for depth in 1..path.len() {
-        if let Some(group) = input.layer_at_mut(path.get(..depth).unwrap_or_default()) {
+        let at = path.get(..depth).unwrap_or_default();
+        let Some(original) = doc.layer_at(at) else { continue };
+        let isolated = !passes_through(doc, &walk, at, original);
+        if let Some(group) = input.layer_at_mut(at) {
             group.opacity = 1.0;
             group.fill_opacity = 1.0;
             group.mask = None;
             group.vector_mask = None;
             group.effects = Default::default();
             group.blend_if = Default::default();
-            if group.blend != photocraft_color::BlendMode::PassThrough {
+            if isolated {
                 group.blend = photocraft_color::BlendMode::Normal;
             }
         }
     }
     input
+}
+
+/// Whether the compositor draws group `group` (at `path`) straight into its backdrop rather than
+/// isolated: the conditions of its pass-through path (`photocraft_compose`'s `composite_layer`):
+/// Pass Through, no frame, full fill, no effects, no Blend If, and not the base of a visible
+/// clipping group while it holds an adjustment layer.
+fn passes_through(
+    doc: &photocraft_doc::Document,
+    walk: &[(photocraft_doc::LayerPath, usize, &photocraft_doc::Layer)],
+    path: &[usize],
+    group: &photocraft_doc::Layer,
+) -> bool {
+    let photocraft_doc::LayerContent::Group(g) = &group.content else { return false };
+    let Some((&index, parent)) = path.split_last() else { return false };
+    // The layers clipped to the group: the siblings right after it with the clipping flag.
+    let mut siblings: Vec<(usize, &photocraft_doc::Layer)> = walk
+        .iter()
+        .filter(|(p, _, _)| p.len() == path.len() && p.starts_with(parent) && p.last().is_some_and(|&i| i > index))
+        .filter_map(|(p, _, l)| p.last().map(|&i| (i, *l)))
+        .collect();
+    siblings.sort_by_key(|(i, _)| *i);
+    let clipped_visible = siblings.iter().map(|(_, l)| l).take_while(|l| l.clipped).any(|l| l.visible);
+    let holds_adjustment = g.children.iter().any(|c| c.visible && matches!(c.content, photocraft_doc::LayerContent::Adjustment(_)));
+    group.frame.is_none()
+        && group.blend == photocraft_color::BlendMode::PassThrough
+        && group.fill_opacity >= 1.0
+        && !photocraft_compose::effects::has_effects(group)
+        && !(clipped_visible && holds_adjustment)
+        && !photocraft_compose::blend_if_active(group, doc.mode)
 }
 
 /// The picker and sample of an `eyedropper` param; `at` samples `doc` with layer `hide` hidden.
