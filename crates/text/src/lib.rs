@@ -141,6 +141,15 @@ impl TextEngine {
         (l, r)
     }
 
+    /// Lays out and rasterizes a text layer, returning its ink bounds on a render refusal.
+    /// A successful render may be empty, for instance for whitespace-only text.
+    pub fn render_checked(&mut self, layer: &TextLayer, dpi: f32, format: PixelFormat) -> Result<(TextLayout, Rendered), photocraft_geom::Rect> {
+        let layout = self.layout(layer, dpi);
+        let warp = render::layout_deform(&layout, layer);
+        let rendered = render::rasterize_checked(&layout, &layer.transform, format, layer.antialias, warp.as_ref())?;
+        Ok((layout, rendered))
+    }
+
     /// Checks the text redraw at a proposed placement without allocating its raster.
     /// An error carries the ink rectangle that exceeded the renderer's limits.
     pub fn check_render_limits(

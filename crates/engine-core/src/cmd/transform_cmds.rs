@@ -469,12 +469,7 @@ fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redr
                         && let Err(ink) =
                             photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).check_render_limits(t, dpi, format, &affine.mul(&t.transform))
                     {
-                        return Err(EngineError::Other(format!(
-                            "too large to transform: the transformed layer \"{}\" would be {} x {} px, beyond the text rendering limit; the document was not changed",
-                            l.name,
-                            ink.width(),
-                            ink.height()
-                        )));
+                        return Err(text_redraw_error(&l.name, ink));
                     }
                 }
             }
@@ -747,25 +742,47 @@ pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, 
     apply_transform(None, group, l, h, affine, LayerInterpolation::uniform(interp), &Interrupt::NONE)?;
     let snapshot = doc.clone();
     if let Some(l) = doc.layer_mut(id) {
-        refresh_text(&snapshot, l);
+        refresh_transformed_content(&snapshot, l, !h.is_identity())?;
     }
     crate::smart_cmds::restore_unrendered(doc, taken, |c| warp_surface(c, c.content_bounds(), h, interp))?;
     Ok(())
 }
 
+fn text_redraw_error(name: &str, ink: Rect) -> EngineError {
+    EngineError::Other(format!(
+        "too large to transform: the transformed layer \"{name}\" would be {} x {} px, beyond the text rendering limit; the document was not changed",
+        ink.width(),
+        ink.height()
+    ))
+}
+
 pub(crate) fn refresh_text(doc: &Document, l: &mut Layer) {
+    let _ = refresh_transformed_content(doc, l, false);
+}
+
+fn refresh_transformed_content(doc: &Document, l: &mut Layer, check_fallback: bool) -> Result<()> {
     match &mut l.content {
         // Its pixels were transformed with it: only the saved type record follows.
         LayerContent::Text(t) if crate::canvas_geom::keeps_own_pixels(t) => crate::type_cmds::refresh_record(doc, t),
+        // The layout preflight cannot see all the work done by the colour glyph painter.
+        // Propagate a failed redraw so the enclosing edit discards its working document.
+        LayerContent::Text(t) if check_fallback && t.cache_from_file == Some(false) && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty() => {
+            crate::type_cmds::refresh_checked(doc, t).map_err(|ink| text_redraw_error(&l.name, ink))?;
+        }
         LayerContent::Text(t) => crate::type_cmds::refresh(doc, t),
         LayerContent::Shape(sh) => crate::vector_cmds::refresh_shape(doc, sh),
         LayerContent::Smart(_) => {
             // Unavailable sources keep the warped cache.
             let _ = crate::smart_cmds::refresh_layer(doc, l);
         }
-        LayerContent::Group(g) => g.children.iter_mut().for_each(|c| refresh_text(doc, c)),
+        LayerContent::Group(g) => {
+            for child in &mut g.children {
+                refresh_transformed_content(doc, child, check_fallback)?;
+            }
+        }
         _ => {}
     }
+    Ok(())
 }
 
 /// Normal-blend `top` over `dst` (both straight alpha, same format).
@@ -1130,7 +1147,7 @@ fn transform_doc(
         let snapshot = doc.clone();
         for &id in ids {
             if let Some(l) = doc.layer_mut(id) {
-                refresh_text(&snapshot, l);
+                refresh_transformed_content(&snapshot, l, true)?;
             }
         }
         crate::smart_cmds::restore_unrendered(doc, taken, |c| warp_surface(c, c.content_bounds(), h, interp))?;

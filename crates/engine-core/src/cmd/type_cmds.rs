@@ -14,6 +14,7 @@ use photocraft_doc::text::{
     TextRun, TextShape,
 };
 use photocraft_doc::{Affine, Document, Layer, LayerContent, LayerId, TextLayer};
+use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -685,8 +686,21 @@ pub fn refresh(doc: &Document, t: &mut TextLayer) {
 /// document to pass it, once per keystroke and pointer move while typing (#7092).
 pub fn refresh_at(dpi: f32, format: PixelFormat, t: &mut TextLayer) {
     let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    let (layout, r) = eng.render(t, dpi, format);
-    t.cache = Some(r.surface);
+    let (layout, rendered) = eng.render(t, dpi, format);
+    store_render(t, dpi, layout, rendered);
+}
+
+/// Refreshes a transform's fallback text without replacing its cache on a rendering error.
+pub(crate) fn refresh_checked(doc: &Document, t: &mut TextLayer) -> std::result::Result<(), Rect> {
+    let dpi = doc.resolution_dpi;
+    let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let (layout, rendered) = eng.render_checked(t, dpi, doc.pixel_format())?;
+    store_render(t, dpi, layout, rendered);
+    Ok(())
+}
+
+fn store_render(t: &mut TextLayer, dpi: f32, layout: photocraft_text::TextLayout, rendered: photocraft_text::Rendered) {
+    t.cache = Some(rendered.surface);
     t.cache_from_file = Some(false);
     t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, layout.bounds()).map(Arc::new);
 }

@@ -30,7 +30,7 @@ pub fn faux_bold_radius(size_px: f32) -> f32 {
 /// Largest raster we produce (pixels), as a guard against absurd sizes.
 const MAX_PIXELS: u64 = 256 * 1024 * 1024;
 /// Cumulative coverage-pixel work budget across the colour passes of one render.
-const MAX_PASS_PIXELS: u64 = MAX_PIXELS * 4;
+pub(crate) const MAX_PASS_PIXELS: u64 = MAX_PIXELS * 4;
 /// Peak working bytes one rasterization may keep live. [`MAX_PIXELS`] does not bound them: the
 /// accumulator and the output surface are both `stride` deep, so a CMYK render reserves several
 /// times what a plain grey one does for the same pixels.
@@ -651,7 +651,17 @@ pub fn rasterize(layout: &TextLayout, transform: &Affine, format: PixelFormat, a
 
 /// [`rasterize`] with the glyph outlines bent by `warp` (Type › Warp Text).
 pub fn rasterize_warped(layout: &TextLayout, transform: &Affine, format: PixelFormat, antialias: AntiAlias, warp: Option<&Warp>) -> Rendered {
-    rasterize_passes(layout, transform, format, antialias, warp, true)
+    rasterize_checked(layout, transform, format, antialias, warp).unwrap_or_else(|_| nothing(PixelFormat { alpha: true, ..format }))
+}
+
+pub(crate) fn rasterize_checked(
+    layout: &TextLayout,
+    transform: &Affine,
+    format: PixelFormat,
+    antialias: AntiAlias,
+    warp: Option<&Warp>,
+) -> Result<Rendered, Rect> {
+    rasterize_passes(layout, transform, format, antialias, warp, true, MAX_PASS_PIXELS)
 }
 
 /// [`rasterize_warped`] with every colour's coverage either confined to that colour's own ink
@@ -663,35 +673,28 @@ pub(crate) fn rasterize_passes(
     antialias: AntiAlias,
     warp: Option<&Warp>,
     per_colour: bool,
-) -> Rendered {
+    max_pass_pixels: u64,
+) -> Result<Rendered, Rect> {
     let format = PixelFormat { alpha: true, ..format };
     let rect = ink_rect_warped(layout, transform, warp);
     let (w, h) = (rect.width() as usize, rect.height() as usize);
-    let mut surface = Surface::new(format);
-    if rect.is_empty() || !fits_pixel_budget(rect) {
-        return Rendered { surface, rect: Rect::new(0, 0, 0, 0) };
+    if !fits_pixel_budget(rect) {
+        return Err(rect);
     }
     let colors = visible_color_passes(layout, warp);
-    if colors.is_empty() {
-        return Rendered { surface, rect: Rect::new(0, 0, 0, 0) };
+    if rect.is_empty() || colors.is_empty() {
+        return Ok(nothing(format));
     }
     let n = format.mode.color_channels();
     let stride = n + 1;
     let any_bold = colors.iter().any(|(_, b, _)| *b);
-    let Some(budget) = raster_budget(rect, format, any_bold) else {
-        return nothing(format);
-    };
-    let Some((xf, pass_rects, pass_pixels)) = plan_color_passes(layout, transform, warp, rect, &colors, per_colour) else {
-        return nothing(format);
-    };
+    let budget = raster_budget(rect, format, any_bold).ok_or(rect)?;
+    let (xf, pass_rects, pass_pixels) = plan_color_passes(layout, transform, warp, rect, &colors, per_colour).ok_or(rect)?;
+    let work = max_pass_pixels.checked_sub(pass_pixels).ok_or(rect)?;
     // Premultiplied accumulation.
-    let Some(mut acc) = zeroed(w * h * stride) else {
-        return nothing(format);
-    };
+    let mut acc = zeroed(w * h * stride).ok_or(rect)?;
     let mut dirty_rows = Vec::new();
-    if dirty_rows.try_reserve_exact(h).is_err() {
-        return nothing(format);
-    }
+    dirty_rows.try_reserve_exact(h).map_err(|_| rect)?;
     dirty_rows.resize(h, false);
     for ((c, _, pass), sub) in colors.iter().zip(pass_rects) {
         if sub.is_empty() {
@@ -699,13 +702,9 @@ pub(crate) fn rasterize_passes(
         }
         let (sw, sh) = (sub.width() as usize, sub.height() as usize);
         let xf = Xform([1.0, 0.0, 0.0, 1.0, -sub.x0 as f64, -sub.y0 as f64]).mul(&xf);
-        let Some(mut cov) = Coverage::try_new(sw, sh) else {
-            return nothing(format);
-        };
+        let mut cov = Coverage::try_new(sw, sh).ok_or(rect)?;
         draw(layout, &xf, &mut cov, Some(pass), warp);
-        let Some(cov) = cov.finish() else {
-            return nothing(format);
-        };
+        let cov = cov.finish().ok_or(rect)?;
         let comps = color_in(&format, c);
         let a = c.alpha.clamp(0.0, 1.0);
         for (y, row) in cov.chunks(sw).enumerate() {
@@ -720,15 +719,14 @@ pub(crate) fn rasterize_passes(
     // Colour glyphs get what the plain passes left of both budgets: the bytes beside the
     // accumulator and the output surface ([`fits_raster_budget`]), and the pixel work.
     let deep = (w as u64).saturating_mul(h as u64).saturating_mul(stride as u64).saturating_mul(size_of::<f32>() as u64 + format.sample.bytes() as u64);
-    let limits = Limits { bytes: budget.saturating_sub(deep), work: MAX_PASS_PIXELS.saturating_sub(pass_pixels) };
-    if paint_color_glyphs(layout, &xf, warp, &format, antialias, &mut acc, (w, h), limits, &mut dirty_rows).is_none() {
-        return nothing(format);
-    }
+    let limits = Limits { bytes: budget.saturating_sub(deep), work };
+    paint_color_glyphs(layout, &xf, warp, &format, antialias, &mut acc, (w, h), limits, &mut dirty_rows).ok_or(rect)?;
     // Unpremultiply.
     unpremultiply(&mut acc, w, n, stride, format.sample, &dirty_rows);
+    let mut surface = Surface::new(format);
     surface.write_region_par(rect, &acc);
     surface.prune();
-    Rendered { surface, rect }
+    Ok(Rendered { surface, rect })
 }
 
 /// Composites one colour's coverage, covering `sub` of a `width`-pixel-wide premultiplied
