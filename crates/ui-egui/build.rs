@@ -42,16 +42,23 @@ fn craft_i18n() -> String {
     println!("cargo::rerun-if-env-changed=CRAFT_I18N_DIR");
     println!("cargo::rerun-if-env-changed=CRAFT_I18N_REQUIRED");
     let required = std::env::var("CRAFT_I18N_REQUIRED").is_ok_and(|v| v.trim() == "1");
+    let mut revision = String::new();
     let entries = match std::env::var_os("CRAFT_I18N_DIR").filter(|d| !d.is_empty()) {
-        // Not canonicalized: on Windows that gives `\\?\C:\…`, which `include_str!` can't read.
-        Some(dir) => match locales(&std::path::PathBuf::from(dir).join("locales")) {
-            Ok(entries) => entries,
-            Err(e) => {
-                let level = if required { "error" } else { "warning" };
-                println!("cargo::{level}=CRAFT_I18N_DIR: {e}; the interface is English only");
-                Vec::new()
+        // Not canonicalized: on Windows that gives `\\?\\C:\\…`, which `include_str!` can't read.
+        Some(dir) => {
+            let dir = std::path::PathBuf::from(dir);
+            match locales(&dir.join("locales")) {
+                Ok(entries) => {
+                    revision = catalog_revision(&dir, required);
+                    entries
+                }
+                Err(e) => {
+                    let level = if required { "error" } else { "warning" };
+                    println!("cargo::{level}=CRAFT_I18N_DIR: {e}; the interface is English only");
+                    Vec::new()
+                }
             }
-        },
+        }
         None => {
             if required {
                 println!("cargo::error=CRAFT_I18N_REQUIRED=1 but CRAFT_I18N_DIR is unset: a release must embed the translations");
@@ -67,7 +74,48 @@ fn craft_i18n() -> String {
         let _ = writeln!(o, "    ({code:?}, {shared}, include_str!({app:?})),");
     }
     o.push_str("];\n");
+    let _ = writeln!(o, "pub const CRAFT_I18N_REVISION: &str = {revision:?};");
     o
+}
+
+/// The exact Git revision of the catalog checkout embedded in this build. A required build
+/// fails closed when the checkout cannot be identified or does not match the repository pin.
+fn catalog_revision(dir: &std::path::Path, required: bool) -> String {
+    let pin_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../craft-i18n.rev");
+    println!("cargo::rerun-if-changed={}", pin_path.display());
+    let pinned = std::fs::read_to_string(&pin_path)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| value.len() >= 12 && value.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    if pinned.is_none() {
+        let level = if required { "error" } else { "warning" };
+        println!("cargo::{level}=could not read a valid catalog revision from {}", pin_path.display());
+    }
+
+    let actual = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|value| value.trim().to_owned())
+        .filter(|value| value.len() >= 12 && value.bytes().all(|byte| byte.is_ascii_hexdigit()));
+
+    let Some(actual) = actual else {
+        let level = if required { "error" } else { "warning" };
+        println!("cargo::{level}=could not determine the Git revision of CRAFT_I18N_DIR");
+        return String::new();
+    };
+
+    if let Some(pinned) = pinned {
+        if actual != pinned {
+            let level = if required { "error" } else { "warning" };
+            println!("cargo::{level}=CRAFT_I18N_DIR is at {actual}, but craft-i18n.rev pins {pinned}");
+        }
+    }
+    actual
 }
 
 /// One embedded locale: its code, its `common.tsv` if it has one, and its PhotoCraft catalog.
