@@ -78,7 +78,7 @@ jobs:
   git-sources:
     if: github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
-    uses: storytold/craft-common-actions/.github/workflows/git-sources.yml@main
+    uses: davidmann4/craft-common-actions/.github/workflows/git-sources.yml@test/527-e2e
 
   # Whether the Windows legs and the web build run. main, manual runs and PRs labelled `full-ci`
   # get both. Other PRs get Windows when they touch code whose behaviour differs by platform: the
@@ -180,7 +180,7 @@ jobs:
     needs: platforms
     if: ${{ !cancelled() && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') }}
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    uses: davidmann4/craft-common-actions/.github/workflows/gate.yml@test/527-e2e
     with:
       os: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && '["artcraft-k8s-main"]' || '["ubuntu-24.04"]' }}
       # On the cluster runners sccache uses the shared cluster cache, which main runs fill for
@@ -245,7 +245,7 @@ jobs:
     needs: platforms
     if: needs.platforms.outputs.windows == 'true'
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    uses: davidmann4/craft-common-actions/.github/workflows/gate.yml@test/527-e2e
     with:
       os: '["windows-latest"]'
       # Clippy restores a dependency entry of its own (`lint`), so it checks only the workspace
@@ -308,7 +308,7 @@ jobs:
         with:
           egress-policy: audit
       - name: Prune replaced cache entries
-        uses: storytold/craft-common-actions/actions/cache-prune@main
+        uses: davidmann4/craft-common-actions/actions/cache-prune@test/527-e2e
         continue-on-error: true
         with:
           watch: true
@@ -347,7 +347,7 @@ jobs:
   # push to main they wait for the turn and skip when a newer commit supersedes the run. Other
   # events skip the turn, so those jobs run as before.
   turn:
-    uses: storytold/craft-common-actions/.github/workflows/main-ci-turn.yml@main
+    uses: davidmann4/craft-common-actions/.github/workflows/main-ci-turn.yml@test/527-e2e
 
   # The same codecs without the optional decoder: HEIC must stay a clear "not in this build" error
   # for distributors who leave it out. Runs beside the gate and restores the gate's newest rolling
@@ -380,17 +380,17 @@ jobs:
       # The translations at the commit in craft-i18n.rev, as the gate and release.yml embed them
       # (sets CRAFT_I18N_DIR and CRAFT_I18N_REQUIRED=1).
       - name: Check out craft-i18n
-        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+        uses: davidmann4/craft-common-actions/actions/checkout-craft-i18n@test/527-e2e
 
       - name: Install Linux build dependencies
-        uses: storytold/craft-common-actions/actions/install-apt-packages@main
+        uses: davidmann4/craft-common-actions/actions/install-apt-packages@test/527-e2e
         with:
           packages: >-
             libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
             libgtk-3-dev
 
       - id: rust
-        uses: storytold/craft-common-actions/actions/rust-channel@main
+        uses: davidmann4/craft-common-actions/actions/rust-channel@test/527-e2e
       - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: ${{ steps.rust.outputs.toolchain }}
@@ -400,7 +400,7 @@ jobs:
       # The gate's own key (the shared action computes it), restore only. The toolchain action
       # exports CARGO_HOME, which the gate's legs do not have; align-environment leaves it out of
       # the cache paths.
-      - uses: storytold/craft-common-actions/actions/rust-cache@main
+      - uses: davidmann4/craft-common-actions/actions/rust-cache@test/527-e2e
         with:
           cache-version: v2
           job: gate
@@ -435,23 +435,23 @@ jobs:
       # The translations at the commit in craft-i18n.rev, as the gate and release.yml embed them
       # (sets CRAFT_I18N_DIR and CRAFT_I18N_REQUIRED=1).
       - name: Check out craft-i18n
-        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+        uses: davidmann4/craft-common-actions/actions/checkout-craft-i18n@test/527-e2e
 
       - id: rust
-        uses: storytold/craft-common-actions/actions/rust-channel@main
+        uses: davidmann4/craft-common-actions/actions/rust-channel@test/527-e2e
       - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: ${{ steps.rust.outputs.toolchain }}
           targets: ${{ steps.rust.outputs.targets }}
           components: ${{ steps.rust.outputs.components }}
-      - uses: storytold/craft-common-actions/actions/rust-cache@main
+      - uses: davidmann4/craft-common-actions/actions/rust-cache@test/527-e2e
         with:
           cache-version: v2
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
           align-environment: "true"
       # Checksum-verified, as in release.yml's web build.
       - name: Install trunk
-        uses: storytold/craft-common-actions/actions/install-trunk@main
+        uses: davidmann4/craft-common-actions/actions/install-trunk@test/527-e2e
         with:
           trunk-version: ${{ env.TRUNK_VERSION }}
       # package.sh runs Trunk's release builds, validates relative URLs, cuts the wasm into
@@ -556,13 +556,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Linux build dependencies
-        uses: storytold/craft-common-actions/actions/install-apt-packages@main
+        uses: davidmann4/craft-common-actions/actions/install-apt-packages@test/527-e2e
         with:
           packages: >-
             libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
             libgtk-3-dev
       - id: rust
-        uses: storytold/craft-common-actions/actions/rust-channel@main
+        uses: davidmann4/craft-common-actions/actions/rust-channel@test/527-e2e
       - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: ${{ steps.rust.outputs.toolchain }}
@@ -593,13 +593,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Linux build dependencies
-        uses: storytold/craft-common-actions/actions/install-apt-packages@main
+        uses: davidmann4/craft-common-actions/actions/install-apt-packages@test/527-e2e
         with:
           packages: >-
             libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
             libgtk-3-dev
       - id: rust
-        uses: storytold/craft-common-actions/actions/rust-channel@main
+        uses: davidmann4/craft-common-actions/actions/rust-channel@test/527-e2e
       - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: ${{ steps.rust.outputs.toolchain }}
@@ -635,7 +635,7 @@ jobs:
         with:
           persist-credentials: false
       - id: rust
-        uses: storytold/craft-common-actions/actions/rust-channel@main
+        uses: davidmann4/craft-common-actions/actions/rust-channel@test/527-e2e
       - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: ${{ steps.rust.outputs.toolchain }}
@@ -672,7 +672,7 @@ jobs:
         with:
           persist-credentials: false
       - id: rust
-        uses: storytold/craft-common-actions/actions/rust-channel@main
+        uses: davidmann4/craft-common-actions/actions/rust-channel@test/527-e2e
       - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: ${{ steps.rust.outputs.toolchain }}
@@ -709,7 +709,7 @@ jobs:
           ref: ${{ inputs.brush_tip_base }}
           path: before
       - id: rust
-        uses: storytold/craft-common-actions/actions/rust-channel@main
+        uses: davidmann4/craft-common-actions/actions/rust-channel@test/527-e2e
       - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: ${{ steps.rust.outputs.toolchain }}
@@ -764,14 +764,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/photocraft-baseline/crates/engine/examples"
           cp crates/engine/examples/bench_dry_mixer.rs "$RUNNER_TEMP/photocraft-baseline/crates/engine/examples/bench_dry_mixer.rs"
       - id: rust
-        uses: storytold/craft-common-actions/actions/rust-channel@main
+        uses: davidmann4/craft-common-actions/actions/rust-channel@test/527-e2e
       - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: ${{ steps.rust.outputs.toolchain }}
           targets: ${{ steps.rust.outputs.targets }}
           components: ${{ steps.rust.outputs.components }}
       - name: Install Linux build dependencies
-        uses: storytold/craft-common-actions/actions/install-apt-packages@main
+        uses: davidmann4/craft-common-actions/actions/install-apt-packages@test/527-e2e
         with:
           packages: >-
             libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
