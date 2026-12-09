@@ -169,8 +169,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     });
     let takes = primary && !previewing && guide_select::interactive(app);
     let tool = app.ui.tool;
-    let mut bound = shown.clone();
-    let mut guides = Guides::new("Guides", host.canvas_id(), Bind::bound(&mut bound))
+    // The engine applies the guide edit on commit. The widget keeps the live proposal across frames.
+    let mut guides = Guides::new("Guides", host.canvas_id(), Bind::given(shown.clone()))
         .interactive(takes && tool == Tool::Move)
         // PLAN: the sheet makes the selection tools `interactive`; they take guides only with ⌘ held, as
         // `command_guide_at` had it, so a plain marquee drag over a guide still draws a marquee.
