@@ -12,6 +12,8 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn app(auto: Option<bool>) -> H {
     let mut session = photocraft_engine::Session::new();
+    // No update check: a release found on the network opens a prompt, and its dialog takes the Escape these tests send.
+    session.edit_prefs(|prefs| prefs.general.automatically_check_updates = false);
     if let Some(auto) = auto {
         session.edit_prefs(|prefs| prefs.general.auto_show_home_screen = auto);
     }
