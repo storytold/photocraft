@@ -1312,7 +1312,9 @@ fn apply_image_preserve_row(app: &PhotocraftApp) -> Param {
     let background = st.active_layer.is_some_and(|id| st.doc.background().is_some_and(|bg| bg.id == id));
     let one_channel =
         photocraft_engine::color_channels::selected(&app.session).is_some_and(|c| c.len() == 1) || matches!(st.channel_view.target, ChannelTarget::Alpha(_));
-    if background || one_channel { row.disabled() } else { row }
+    // A greyed row neither brings back the tick of the last OK nor sends one: with it on, a single colour channel
+    // would still skip transparent pixels (#22205).
+    if background || one_channel { row.disabled().not_remembered().disabled_value(false) } else { row }
 }
 
 #[cfg(test)]
