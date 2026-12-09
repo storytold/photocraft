@@ -29,6 +29,7 @@ pub static ICONS: &[(&str, &[u8])] = &[
     ("history-brush", include_bytes!("../../../assets/icons/history-brush.svg")),
     ("house", include_bytes!("../../../assets/icons/house.svg")),
     ("image-plus", include_bytes!("../../../assets/icons/image-plus.svg")),
+    ("lasso-polygon", include_bytes!("../../../assets/icons/lasso-polygon.svg")),
     ("link-2", include_bytes!("../../../assets/icons/link-2.svg")),
     ("message-square", include_bytes!("../../../assets/icons/message-square.svg")),
     ("panel-left", include_bytes!("../../../assets/icons/panel-left.svg")),

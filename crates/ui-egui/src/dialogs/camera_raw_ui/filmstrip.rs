@@ -182,8 +182,8 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
 /// thumbnail shows them when `thumbnail` says so.
 pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraRaw, demosaic: Option<FrameworkDemosaic>, thumbnail: bool) {
     let Some(held) = app.raw_shelf.get(index) else { return };
-    // The first edit of a raw reads its sidecar here, and Open and Done read it no more: the
-    // sidecar's crop goes on the held raw with it (`first_settings` keeps the Ignore preference).
+    // A raw no edit reached yet starts from its sidecar: the crop that comes with it stays the raw's, as Open and
+    // Done read the raw's kept settings from now on and no longer load the sidecar.
     let (original, crop) = match &held.kept {
         Some((_, original)) => (original.clone(), held.raw.crop),
         None => {

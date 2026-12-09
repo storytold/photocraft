@@ -252,6 +252,7 @@ fn open_session(
     let mut subject = name.clone();
     let mut demosaic = None;
     let mut film = None;
+    let mut save = None;
     if let Some(start) = raw {
         if start.auto_tone {
             photocraft_algo::camera_raw::auto_tone(&source.proxy, &mut settings);
@@ -269,6 +270,7 @@ fn open_session(
             }
         }
         film = Some(items);
+        save = Some((super::save_images::formats(), super::save_images::name_inputs(app, &start.raw)));
         raw_open = Some(start.raw);
     }
     let raw_target = match target {
@@ -293,6 +295,9 @@ fn open_session(
         }
         if let Some((items, current)) = film {
             open = open.filmstrip(items, current);
+        }
+        if let Some((formats, inputs)) = save {
+            open = open.save_images(formats, inputs);
         }
         // OK is held: a failed filter command keeps the workspace open with its settings.
         app.framework.dialogs.open(HostedWorkspace::new(RawDevelopWorkspace::new(open), dyn_source).held_ok());
