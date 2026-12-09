@@ -335,7 +335,8 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
     let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
         // A drag on the grip floats or docks the bar; the shell writes the place on the release (`app/frame.rs`).
-        let _ = BarGrip::new().enabled(props.grip).show(ui);
+        // Its own name, apart from the task bars' "Move bar" grips shown with it.
+        let _ = BarGrip::new().label(tl!("Move options bar").to_owned()).enabled(props.grip).show(ui);
         let home = BarHome::new(tl!("Home").to_owned(), Bind::given(props.home_on)).enabled(props.home_enabled).show(ui);
         if home.events.value().is_some() {
             props.out.send(LeadEvent::Home);

@@ -70,8 +70,7 @@ const EXTRAS_OPTIONS: &str = "view.show.showExtrasOptions";
 pub(crate) const FLOAT_OPTIONS_BAR: &str = "window.optionsBar.float";
 pub(crate) const DOCK_OPTIONS_BAR: &str = "window.optionsBar.dock";
 
-const IDS: [&str; 7] =
-    ["window.panel.modifierKeys", "window.workspace.select", CUSTOM_PAR, EXTRAS_OPTIONS, PREVIEW32, FLOAT_OPTIONS_BAR, DOCK_OPTIONS_BAR];
+const IDS: [&str; 7] = ["window.panel.modifierKeys", "window.workspace.select", CUSTOM_PAR, EXTRAS_OPTIONS, PREVIEW32, FLOAT_OPTIONS_BAR, DOCK_OPTIONS_BAR];
 
 /// Menu ids handled here (live menu items).
 pub fn handles(id: &str) -> bool {
@@ -420,7 +419,8 @@ pub(crate) fn options_bar_state(app: &PhotocraftApp) -> Value {
 fn float_options_bar(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
     let coordinate = |key: &str| match params.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(value) => value.as_f64().filter(|v| v.is_finite()).map(|v| Some(v as f32)).ok_or_else(|| format!("{key} must be a number")),
+        // A finite f64 past f32's range turns infinite in the cast, so the check is on the f32.
+        Some(value) => value.as_f64().map(|v| v as f32).filter(|v| v.is_finite()).map(Some).ok_or_else(|| format!("{key} must be a number")),
     };
     let (x, y) = (coordinate("x")?, coordinate("y")?);
     if !grip_enabled(app) {

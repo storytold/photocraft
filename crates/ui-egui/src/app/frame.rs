@@ -261,7 +261,11 @@ impl PhotocraftApp {
             .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
             .options_place(Bind::bound(&mut options_place))
             .options_bottom_dock(false)
-            .options_bar(options_bar && (!home || held_place.floating), |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
+            .options_bar(
+                options_bar && (!home || held_place.floating),
+                |app| Some(panels::region_versions::options_bar(app)),
+                |ui, _cx, app| panels::options_bar(app, ui),
+            )
             .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
             .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {

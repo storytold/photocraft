@@ -36,7 +36,7 @@ fn floating(app: &PhotocraftApp) -> bool {
 }
 
 fn grip(h: &H) -> Option<Rect> {
-    h.query_by_role_and_label(Role::Button, "Move bar").map(|node| node.rect())
+    h.query_by_role_and_label(Role::Button, "Move options bar").map(|node| node.rect())
 }
 
 /// The docked options bar's region.
