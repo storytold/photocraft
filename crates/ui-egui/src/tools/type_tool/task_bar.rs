@@ -13,8 +13,8 @@
 //! Shown when Window → Contextual Task Bar is on, a Type-family tool is active, there is an
 //! active document, no dialog is open, and a text-edit session is live.
 
-use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
+use craft::behavior::{EditEvent, IconId};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
@@ -166,11 +166,32 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
         }
     }
 
-    // 2. Font size field
+    // 2. Font size field. A typed size applies when it commits; until then the field shows its own draft, kept here
+    // between passes: bound to the layer's size, the next pass would read as the host changing the value under the
+    // edit and drop it (#22348).
     let (unit, unit_label) = type_unit(app);
-    let mut display = Some(f64::from(size * unit));
+    let draft_id = egui::Id::unique("photocraft.type-task-bar.size-draft").with(app.ui.text_edit.as_ref().map(|ed| ed.layer));
+    let draft = ui.ctx().data(|d| d.get_temp::<Option<f64>>(draft_id));
+    let mut display = draft.unwrap_or(Some(f64::from(size * unit)));
     let size_field =
         NumberField::new(label(tl!("Size")), Bind::bound(&mut display)).range(f64::from(unit)..=1296.0 * f64::from(unit)).unit(unit_label).show(ui);
+    let mut next = draft;
+    for event in size_field.edit.events.iter() {
+        match event {
+            EditEvent::Update { value, .. } => next = Some(*value),
+            EditEvent::Begin { .. } => {}
+            _ => next = None,
+        }
+    }
+    if next != draft {
+        ui.ctx().data_mut(|d| {
+            if let Some(value) = next {
+                d.insert_temp(draft_id, value);
+            } else {
+                d.remove::<Option<f64>>(draft_id);
+            }
+        });
+    }
     if size_field.edit.events.committed().is_some()
         && let Some(d) = display
     {
@@ -382,3 +403,7 @@ mod tests {
         assert!((pt_for_25_4mm - 72.0).abs() < 1e-4);
     }
 }
+
+#[cfg(test)]
+#[path = "task_bar_size_field_tests.rs"]
+mod size_field_tests;
