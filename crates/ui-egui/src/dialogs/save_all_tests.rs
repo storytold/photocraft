@@ -6,6 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft::host::{Picked, ScriptedFiles};
+use craft::ui::dialog::StackDialog as _;
+use craft::ui::patterns::form_dialogs::HostedFormatOptions;
 use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::json;
 
@@ -302,4 +304,37 @@ fn stopping_the_recording_right_after_the_save_dialog_answers_leaves_the_save_ou
     let action = h.state().session.actions().list.actions().iter().find(|a| a.name == "Saves").expect("recorded");
     let steps: Vec<&str> = action.steps.iter().map(|s| s.command.as_str()).collect();
     assert!(!steps.iter().any(|id| is_save(id)), "no save is recorded: {steps:?}");
+}
+
+/// A format prompt's answer writes after the run's own turn: answered by automation, its next
+/// request can save another document before any pass. That save is the user's and stays in the
+/// recording, while the run's TIFF save leaves it.
+#[test]
+fn a_save_of_its_own_right_after_a_format_prompt_answers_stays_in_the_recording() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files, &[(Some("/pics/a.tif"), false), (Some("/pics/c.psd"), false)], &written);
+    // Unsaved with its one layer, so File › Save writes the TIFF in place behind TIFF Options.
+    let (tiff, other) = (h.state().session.documents()[0].doc.id, h.state().session.documents()[1].doc.id);
+    h.state_mut().session.document_mut(tiff).expect("open").saved_revision = u64::MAX;
+    h.state_mut().run("actions.record", json!({"name": "Saves"})).unwrap();
+    save_all(&mut h);
+    assert!(h.state().parked_save.is_some(), "the TIFF asks TIFF Options");
+    let ctx = h.ctx.clone();
+    let prompt = h.state().framework.dialogs.get::<HostedFormatOptions>().expect("TIFF Options is open").id();
+    crate::dialogs::confirm(h.state_mut(), &ctx, prompt).unwrap();
+    assert_eq!(*written.borrow(), ["/pics/a.tif"], "the answer wrote the TIFF");
+    assert!(h.state().save_all.as_ref().is_some_and(|run| run.current.is_some()), "the run has not judged its save yet");
+    h.state_mut()
+        .with_document(other, |app| {
+            app.run("layer.new.layer", json!({}))?;
+            crate::menus::invoke_unguarded(app, &ctx, "file.save", json!({}))
+        })
+        .unwrap();
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    h.state_mut().run("actions.stop", json!({})).unwrap();
+    let action = h.state().session.actions().list.actions().iter().find(|a| a.name == "Saves").expect("recorded");
+    let saves: Vec<_> = action.steps.iter().filter(|s| is_save(&s.command)).collect();
+    assert_eq!(saves.len(), 1, "{:?}", action.steps);
+    assert!(saves[0].params.get("tiffCompression").is_none(), "the user's plain save is kept, not the run's TIFF save: {saves:?}");
 }

@@ -10,7 +10,7 @@
 //! Save All is not recorded into an action: each save would record as File › Save without the tab
 //! switch before it, so playback would save one document again and again. While an action is
 //! recorded, the run takes each of its saves back out of the journal as soon as the save journals
-//! it (right after `file.save` returns, a format prompt's answer or the Save dialog's), and says so.
+//! it (right after `file.save` returns, the Save dialog's answer or a format prompt's), and says so.
 
 use photocraft_doc::DocId;
 use serde_json::{Value, json};
@@ -134,9 +134,9 @@ fn is_save(id: &str) -> bool {
     matches!(id, "file.save" | "file.saveAs")
 }
 
-/// [`note_saves`] while a save of the run is under way: each pass, and once the Save dialog's
-/// answer has run, which comes after the pass's own turn, so the next pass can't stop the
-/// recording first.
+/// [`note_saves`] while a save of the run is under way: each pass, and once the Save dialog's or
+/// a format prompt's answer has run, which come after the run's own turn in the pass, so nothing
+/// can save or stop the recording first.
 pub(crate) fn note_current_save(app: &mut PhotocraftApp) {
     if app.save_all.as_ref().is_some_and(|run| run.current.is_some()) {
         note_saves(app);
