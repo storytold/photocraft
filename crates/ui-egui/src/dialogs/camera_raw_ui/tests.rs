@@ -471,8 +471,9 @@ pub(super) fn raw_app() -> (Box<PhotocraftApp>, Vec<u8>) {
     raw_app_with_files(None)
 }
 
-fn raw_app_with_files(files: Option<Arc<dyn craft::host::Files>>) -> (Box<PhotocraftApp>, Vec<u8>) {
-    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+/// Takes the raw-open turn for the rest of this test's thread: raw opens of tests running side by side share the
+/// decode cache, so each test that opens raws holds the one turn every such fixture takes.
+pub(super) fn hold_raw_open_turn() {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     RAW_OPEN_TURN.with(|held| {
         let mut held = held.borrow_mut();
@@ -480,6 +481,11 @@ fn raw_app_with_files(files: Option<Arc<dyn craft::host::Files>>) -> (Box<Photoc
             *held = Some(TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         }
     });
+}
+
+fn raw_app_with_files(files: Option<Arc<dyn craft::host::Files>>) -> (Box<PhotocraftApp>, Vec<u8>) {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    hold_raw_open_turn();
     let services = crate::Services {
         import: Some(Box::new(|name: &str, b: &[u8], opts: &photocraft_io::ImportOptions| {
             photocraft_io::import_with_options(name, b, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
@@ -887,8 +893,18 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         }
     }
     let method = photocraft_io::raw::Demosaic::Ahd;
-    let mut raw =
-        RawOpen { document, name: "pattern.dng".into(), path: None, bytes: None, decoded: None, developed_with: method, demosaic: method, crop: None };
+    let mut raw = RawOpen {
+        document,
+        name: "pattern.dng".into(),
+        path: None,
+        bytes: None,
+        decoded: None,
+        developed_with: method,
+        demosaic: method,
+        crop: None,
+        marks: Default::default(),
+        trash: false,
+    };
     let (unshown, _) = filmstrip::first_settings(&app, &mut raw);
     open_raw(&mut app, &ctx, raw).unwrap();
     let current = shown(&app);
@@ -930,7 +946,9 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 developed_with: Default::default(),
                 demosaic: Default::default(),
                 decoded: None,
-                crop: None
+                crop: None,
+                marks: Default::default(),
+                trash: false,
             }
         )
         .is_err()
@@ -1738,3 +1756,6 @@ fn a_pathless_png_keeps_no_bytes() {
 
 #[path = "sidecar_choice_tests.rs"]
 mod sidecar_choice_tests;
+
+#[path = "raw_ratings_tests.rs"]
+mod raw_ratings_tests;
