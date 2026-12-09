@@ -29,6 +29,7 @@ struct KernSlot {
     size: f32,
     rtl: bool,
     blank: bool,
+    word_space: bool,
     /// Advance along the line (px, horizontal scale included).
     advance: f32,
     /// What horizontal scale adds to the shaped advance (px; negative below 100%).
@@ -137,6 +138,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
             let mut gl = c.glyphs();
             let first = gl.next().map(|g| g.id);
             let last = gl.last().map(|g| g.id).or(first);
+            let word_space = c.is_space_or_nbsp();
             slots.push(KernSlot {
                 run: run.index(),
                 start: c.text_range().start,
@@ -147,7 +149,8 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
                 coords: run.normalized_coords().to_vec(),
                 size: run.font_size(),
                 rtl: c.is_rtl(),
-                blank: first.is_none() || c.is_space_or_nbsp() || c.text_range().end <= para.prefix.len(),
+                blank: first.is_none() || word_space || c.text_range().end <= para.prefix.len(),
+                word_space,
                 upright: env.vertical && c.first_style().brush.1 != VClass::Rotate as u8,
                 advance: c.advance() * hs,
                 growth: c.advance() * (hs - 1.0),
@@ -218,23 +221,30 @@ fn glyph_mapping(run: &Run<'_, RunBrush>, base: usize, slots: &[KernSlot]) -> (V
     (g2s, ranges)
 }
 
-/// Distributes `slack` between the clusters of the line from `c0` (and their glyphs from `g0`);
-/// returns what was added to the line's length.
-fn justify_line(out: &mut TextLayout, c0: usize, g0: usize, slack: f32) -> f32 {
-    let n = out.clusters.len() - c0;
-    if n <= 1 || slack <= 0.0 {
-        return 0.0;
+/// Adds the final line's spare width to spaces between words. Adding it to the
+/// cluster advances moves glyphs, carets and decorations together. Returns
+/// whether the line had a word space to expand.
+fn expand_word_spaces(slots: &[KernSlot], kern_px: &mut [f32], slack: f32) -> bool {
+    if slack <= 0.0 || !slack.is_finite() {
+        return false;
     }
-    let step = slack / (n - 1) as f32;
-    let starts: Vec<f32> = out.clusters[c0..].iter().map(|c| c.x).collect();
-    for (i, c) in out.clusters[c0..].iter_mut().enumerate() {
-        c.x += step * i as f32;
+    let first = slots.iter().position(|s| !s.blank);
+    let last = slots.iter().rposition(|s| !s.blank);
+    let (Some(first), Some(last)) = (first, last) else {
+        return false;
+    };
+    let spaces = |s: &KernSlot| s.word_space && !s.tab;
+    let count = slots[first..last].iter().filter(|s| spaces(s)).count();
+    if count == 0 {
+        return false;
     }
-    for g in &mut out.glyphs[g0..] {
-        let i = starts.iter().rposition(|&s| s <= g.x + 1e-3).unwrap_or(0);
-        g.x += step * i as f32;
+    let per_space = slack / count as f32;
+    for (slot, advance) in slots[first..last].iter().zip(&mut kern_px[first..last]) {
+        if spaces(slot) {
+            *advance += per_space;
+        }
     }
-    slack
+    true
 }
 
 /// Line space → text space (90° clockwise); upright glyphs centred on the column.
@@ -408,7 +418,7 @@ impl Para<'_> {
     }
 
     /// Appends one line's clusters, glyphs, decorations and `LineInfo` to `out`.
-    pub(super) fn place_line(&self, optical: &mut crate::optical::Cache, out: &mut TextLayout, line: &Line<'_>, f: &LineFrame) {
+    pub(super) fn place_line(&self, optical: &mut crate::optical::Cache, out: &mut TextLayout, line: &Line<'_>, f: &LineFrame, rtl: bool) {
         let env = self.env;
         let m = *line.metrics();
         let adv = m.advance - m.trailing_whitespace;
@@ -416,8 +426,18 @@ impl Para<'_> {
         let mut kern_px = self.kerning(optical, &slots);
         let (trailing_tabs, trailing_growth) = self.apply_tab_stops(&slots, &mut kern_px, f.index);
         let line_kern: f32 = kern_px.iter().sum::<f32>() - trailing_tabs;
-        let growth = if self.env.path_range.is_some() { slots.iter().map(|s| s.growth).sum::<f32>() - trailing_growth } else { 0.0 };
-        let dx = self.line_start(f, m.offset, adv, line_kern + growth);
+        let justify_last = env.wraps && f.last && self.ps.align == TextAlign::JustifyAll;
+        let growth = if env.path_range.is_some() || justify_last { slots.iter().map(|s| s.growth).sum::<f32>() - trailing_growth } else { 0.0 };
+        let mut dx = self.line_start(f, m.offset, adv, line_kern + growth);
+        if justify_last {
+            let first_indent = if f.index == 0 { self.first_indent } else { 0.0 };
+            let slack = self.line_avail(f).unwrap_or(0.0) - first_indent - (adv + line_kern + growth);
+            if expand_word_spaces(&slots, &mut kern_px, slack) && rtl {
+                // Parley starts an unjustified RTL final line at the right.
+                // Remove its alignment offset while keeping trailing space hanging.
+                dx -= (m.offset + m.trailing_whitespace).max(0.0) * self.break_scale;
+            }
+        }
         let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
         let (g0, c0) = (out.glyphs.len(), out.clusters.len());
         let mut state = LineState { cursors: kern_cursors(line, &slots), seen_runs: Vec::new(), vinfo: Vec::new(), extra: 0.0 };
@@ -428,10 +448,6 @@ impl Para<'_> {
         }
         if env.vertical {
             state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..]);
-        }
-        if env.wraps && f.last && self.ps.align == TextAlign::JustifyAll {
-            let slack = self.line_avail(f).unwrap_or(0.0) - (adv + state.extra);
-            state.extra += justify_line(out, c0, g0, slack);
         }
         if env.vertical {
             rotate_to_text_space(&mut out.glyphs[g0..], &state.vinfo, f.baseline);
