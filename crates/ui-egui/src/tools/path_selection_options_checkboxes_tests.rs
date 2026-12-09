@@ -2,7 +2,7 @@
 //! Path Dragging, in that order. Align Edges is greyed with nothing selected and with a saved
 //! path targeted, enabled with a shape layer selected, and with it on a Path Selection move leaves
 //! the shape's edges on whole pixels. Constrain Path Dragging is off by default, Reset Tool clears
-//! it and `ui.inspect` lists it. The gear edits the Path Options the path overlay draws with.
+//! it, `ui.inspect` lists it and a tool preset neither stores nor applies it. The gear edits the Path Options the path overlay draws with.
 
 use egui::Modifiers;
 use egui::accesskit::Toggled;
@@ -167,4 +167,21 @@ fn the_drag_preview_lands_where_the_release_does() {
     let anchors = || path.subpaths.iter().flat_map(|s| s.knots.iter()).map(|k| k.anchor);
     let (x0, y0) = (anchors().map(|p| p.x).fold(f64::MAX, f64::min), anchors().map(|p| p.y).fold(f64::MAX, f64::min));
     assert!((x0 - 13.0).abs() < 1e-9 && (y0 - 13.0).abs() < 1e-9, "the preview starts at ({x0}, {y0})");
+}
+
+/// Constrain Path Dragging is not part of a Path Selection tool preset, as in the reference
+/// application: + doesn't store it, and choosing a preset that holds it leaves the checkbox alone.
+#[test]
+fn a_tool_preset_neither_stores_nor_applies_constrain_path_dragging() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    app.ui.tool_options.path_constrain_dragging = true;
+    let params = crate::preset_panels::tool_presets::new_params(&app, Tool::PathSelection);
+    assert!(params["options"]["toolOptions"].get("path_constrain_dragging").is_none(), "+ doesn't store it: {params}");
+    let preset = json!({"name": "Constrained", "tool": Tool::PathSelection.id(), "options": {"toolOptions": {"path_constrain_dragging": true}}});
+    app.run("tool.presets.new", preset).unwrap();
+    app.ui.tool_options.path_constrain_dragging = false;
+    crate::preset_panels::tool_presets::select(&mut app, "Constrained");
+    assert!(!app.ui.tool_options.path_constrain_dragging, "choosing a preset that holds it leaves it off");
 }
