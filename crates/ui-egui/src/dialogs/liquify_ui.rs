@@ -22,6 +22,7 @@ use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use egui::{Color32, ColorImage};
 use photocraft_algo::liquify::{LiquifyField, LiquifyStroke, LiquifyTool, ProxyImage, auto_cell};
 use photocraft_doc::{DocId, Document, LayerId};
+use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -683,6 +684,8 @@ pub struct LiquifyApp {
     engine: Arc<Mutex<Engine>>,
     backdrop: Arc<Mutex<Backdrop>>,
     layers: Vec<(u64, String)>,
+    /// The background job applying the strokes of a held OK: OK is answered when it ends.
+    applying: Option<JobId>,
 }
 
 impl LiquifyApp {
@@ -813,6 +816,7 @@ fn open_on(
         engine: Arc::new(Mutex::new(engine)),
         backdrop: Arc::new(Mutex::new(Backdrop { image: None, canvas, revision: 0 })),
         layers,
+        applying: None,
     };
     let source: Arc<dyn LiquifySource> = Arc::new(state.source());
     // OK is held: a failed apply keeps the workspace open with the reason (`take`).
@@ -869,19 +873,44 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
     }
     if let Some(done) = done {
-        let answer = commit(app, &done);
-        if let Some(hosted) = app.framework.dialogs.get_mut_by_id::<Hosted>(id) {
-            hosted.answer_ok(answer.map_err(Into::into));
+        match commit(app, &done) {
+            // A background apply can still fail or be cancelled: OK waits for the job's end (`on_job_event`).
+            Ok(Some(job)) => {
+                if let Some(l) = app.liquify.as_mut() {
+                    l.applying = Some(job);
+                }
+            }
+            answer => answer_ok(app, id, answer.map(|_| ())),
         }
         ctx.request_repaint();
+    }
+}
+
+/// A background apply of a held OK ended: applied closes the workspace, failed or cancelled keeps it open with its
+/// strokes and the reason.
+pub(crate) fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
+    let Some(l) = app.liquify.as_mut().filter(|l| l.applying == Some(e.id)) else { return };
+    l.applying = None;
+    let id = l.id;
+    let answer = match &e.outcome {
+        JobOutcome::Done(_) => Ok(()),
+        JobOutcome::Failed(err) => Err(err.clone()),
+        JobOutcome::Cancelled => Err(tl!("Liquify was canceled before it was applied.").into()),
+    };
+    answer_ok(app, id, answer);
+}
+
+fn answer_ok(app: &mut PhotocraftApp, id: DialogId, answer: Result<(), String>) {
+    if let Some(hosted) = app.framework.dialogs.get_mut_by_id::<Hosted>(id) {
+        hosted.answer_ok(answer.map_err(Into::into));
     }
 }
 
 /// OK: runs `filter.liquify` with the recorded strokes (one history step). When the workspace
 /// edits a smart filter, OK updates that filter instead (also when Restore All left no strokes).
 /// `app.run` shows a failed command's error in the status bar, and `take` hands it to the
-/// workspace.
-fn commit(app: &mut PhotocraftApp, done: &LiquifyDone) -> Result<(), String> {
+/// workspace. `Some` is the background job still applying it.
+fn commit(app: &mut PhotocraftApp, done: &LiquifyDone) -> Result<Option<JobId>, String> {
     let l = app.liquify.as_ref().ok_or("Liquify is not open")?;
     let (layer, smart_filter) = (l.layer, l.smart_filter);
     let (cell, target) = {
@@ -891,13 +920,13 @@ fn commit(app: &mut PhotocraftApp, done: &LiquifyDone) -> Result<(), String> {
     let strokes = strokes_of(&done.steps);
     if let Some(index) = smart_filter {
         let params = json!({"strokes": strokes, "meshSize": cell});
-        return app.run("layer.smartFilter.setParams", json!({"layer": layer.0, "index": index, "params": params})).map(|_| ());
+        return app.run("layer.smartFilter.setParams", json!({"layer": layer.0, "index": index, "params": params})).map(|r| crate::jobs_ui::pending_job(&r));
     }
     if strokes.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let p = crate::distort_ui::with_filter_target(json!({"strokes": strokes, "meshSize": cell, "layer": layer.0}), &target);
-    app.run("filter.liquify", p).map(|_| ())
+    app.run("filter.liquify", p).map(|r| crate::jobs_ui::pending_job(&r))
 }
 
 /// Records a Forward Warp stroke through `points` (x, y, pressure) in the open workspace, as a drag with the

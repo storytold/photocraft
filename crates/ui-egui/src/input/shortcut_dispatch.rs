@@ -648,7 +648,7 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     if id == crate::cas_transform::COMMAND
         && let Some(reason) = crate::cas_transform::disabled_reason(app)
     {
-        return reason.into();
+        return reason;
     }
     photocraft_engine::commands::find(id).and_then(|_| app.session.disabled_reason_with(id, &app.with_mask_target(id, serde_json::Value::Null))).unwrap_or_else(
         || match id {
@@ -877,6 +877,9 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
     }
     let before = app.ui.tool;
     let Some(picked) = tool_pick(&refs, slot, &before, &last, step, |_| true).map(|t| t.id) else { return };
+    if before != picked {
+        crate::panels::options_bar::fill::commit_bucket_mode(app);
+    }
     app.ui.tool = picked;
     crate::tool_memory::ended_by_tool(app);
     crate::spring_tools::pressed(app, letter, before, plain, at);
@@ -904,7 +907,7 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             !transform.selection
                 && transform.content_aware.is_none()
                 && transform.session.warp().is_none()
-                && transform.session.current_mode() == craft::behavior::geometry::TransformMode::Free
+                && matches!(transform.session.current_mode(), craft::behavior::geometry::TransformMode::Free | craft::behavior::geometry::TransformMode::Scale)
         })
     {
         return;
