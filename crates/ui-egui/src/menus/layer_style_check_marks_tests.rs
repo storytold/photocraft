@@ -115,7 +115,10 @@ fn several_instances_of_a_kind_share_one_mark() {
 #[test]
 fn an_effect_switched_off_keeps_its_mark() {
     let (mut app, _) = doc_with_layer();
+    let paint = app.session.active().unwrap().active_layer.unwrap();
     app.run("layer.layerStyle.stroke", json!({"size": 3, "enabled": false})).unwrap();
+    let layer = app.session.active().unwrap().doc.layer(paint).unwrap();
+    assert!(layer.effects.items.iter().all(|e| !e.enabled()), "the stroke really is switched off");
     assert_eq!(marked(&app), vec!["layer.layerStyle.stroke"], "the mark follows the effect existing, not it being on");
 }
 
