@@ -4,7 +4,6 @@
 use craft::imaging::raw::RawDevelopSettings as CameraRaw;
 use serde_json::{Value, json};
 
-use super::tests::raw_app;
 use super::{PhotocraftApp, filmstrip, menu};
 
 /// Three raws in the filmstrip, the first shown.
