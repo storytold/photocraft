@@ -1400,9 +1400,10 @@ fn finish(
     // Convert to Profile with a smart object asks whether to rasterize it before anything runs (#14265). A step of a
     // playing action keeps its recorded parameters and never asks.
     if cmd == CONVERT_PROFILE && token.is_none() && crate::dialogs::convert_profile_smart_alert::asks(app, &params) {
+        // Refused while another question is open: nothing is remembered, and the reply says so.
+        crate::dialogs::convert_profile_smart_alert::open(app, params)?;
         app.filter_preview = None;
         result.remember(ctx);
-        crate::dialogs::convert_profile_smart_alert::open(app, params);
         return Ok(json!({"asked": "rasterizeSmartObjects"}));
     }
     // Calculations keeps its values for the document it ran on, which a New Document result is not (#14531).

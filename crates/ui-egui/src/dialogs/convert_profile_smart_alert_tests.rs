@@ -160,3 +160,23 @@ fn the_command_with_params_keeps_rasterize_placed_and_never_asks() {
     assert!(question(&app).is_none());
     assert!(!placed_is_smart(&app));
 }
+
+/// A second confirmation while a question is open is an error, not a success that drops its parameters; the first
+/// question keeps its own and runs unchanged.
+#[test]
+fn a_second_confirmation_while_a_question_is_open_is_refused_and_the_first_runs_unchanged() {
+    let mut app = app();
+    let first = dialog(&mut app);
+    set(&mut app, first, "profile", json!("adobe-rgb-compat"));
+    ok(&mut app, first);
+    let q = question(&app).expect("the first question is open");
+    let second = dialog(&mut app);
+    set(&mut app, second, "profile", json!("display-p3"));
+    ok(&mut app, second);
+    assert!(app.ui.status_error, "the refusal is reported: {}", app.ui.status);
+    assert_eq!(question(&app), Some(q), "the first question is still the one open");
+    answer(&mut app, q, "alternate");
+    let mut reference = self::app();
+    reference.run(COMMAND, json!({"profile": "adobe-rgb-compat", "rasterizePlaced": false})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.icc_profile, reference.session.active().unwrap().doc.icc_profile);
+}

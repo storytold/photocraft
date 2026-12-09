@@ -53,9 +53,10 @@ pub(crate) fn question(app: &PhotocraftApp, params: &Value) -> &'static str {
     if changes_mode(app, params) { MODE_QUESTION } else { PROFILE_QUESTION }
 }
 
-/// Opens the question for the conversion `params`; the id of the question already open when there is one.
-pub(crate) fn open(app: &mut PhotocraftApp, params: Value) -> Option<DialogId> {
-    let st = app.session.active()?;
+/// Opens the question for the conversion `params`. A question already open keeps its own parameters: this one is
+/// refused with a message instead of being taken for asked.
+pub(crate) fn open(app: &mut PhotocraftApp, params: Value) -> Result<DialogId, String> {
+    let st = app.session.active().ok_or_else(|| tl!("There is no open document.").to_owned())?;
     let (document, revision) = (st.doc.id, st.revision);
     let prompt = StandardPrompt::custom(tl!(question(app, &params)))
         .title(tl!("Convert to Profile"))
@@ -64,7 +65,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, params: Value) -> Option<DialogId> {
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .button(PromptChoice::Alternate, tl!("Don't Rasterize"))
         .tag(ConvertSmartAsk { document, revision, params });
-    Some(alerts::open_prompt(app, prompt).unwrap_or_else(|open| open))
+    alerts::open_prompt(app, prompt).map_err(|_| tl!("Another question is open. Answer it first, then choose Convert to Profile again.").to_owned())
 }
 
 /// The `PROMPTS` entry: Rasterize and Don't Rasterize run the conversion with `rasterizePlaced` on and off; Cancel runs
