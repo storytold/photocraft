@@ -258,10 +258,7 @@ fn from_layers_source(s: &Session, p: &Value) -> Result<(Option<(LayerId, bool)>
         && frame_of(&st.doc, *id).is_none()
     {
         let background = st.doc.is_background(*id);
-        let empty = matches!(&layer.content, LayerContent::Raster(surface) if surface.format().alpha
-            && surface.content_bounds().is_empty() && surface.default_pixel().last() == Some(&0.0))
-            && !(layer.effects.enabled && !layer.effects.items.is_empty());
-        if background || empty {
+        if background || is_empty_pixel_layer(layer) {
             let (width, height) = if background { (st.doc.size.width, st.doc.size.height) } else { (1920, 1080) };
             let width = i32::try_from(width).map_err(|_| bad("frame width exceeds the coordinate range"))?;
             let height = i32::try_from(height).map_err(|_| bad("frame height exceeds the coordinate range"))?;
@@ -297,6 +294,31 @@ fn from_layers_geometry(bounds: photocraft_geom::Rect, p: &Value) -> Result<Fram
         return Err(bad("invalid frame size or position"));
     }
     Ok(frame)
+}
+
+/// A pixel layer that shows nothing (no pixels, a clear default and no effects): Frame from Layers
+/// frames it as an empty image, where Smart Object conversion refuses it.
+fn is_empty_pixel_layer(layer: &Layer) -> bool {
+    matches!(&layer.content, LayerContent::Raster(surface) if surface.format().alpha
+        && surface.content_bounds().is_empty() && surface.default_pixel().last() == Some(&0.0))
+        && !(layer.effects.enabled && !layer.effects.items.is_empty())
+}
+
+/// `layer` as a frame's image, keeping its id: a smart object, as every frame command stores it
+/// (an empty one for an empty pixel layer).
+///
+/// # Errors
+/// What Smart Object conversion refuses, such as a layer that renders nothing.
+pub(crate) fn as_frame_image(doc: &Document, layer: &Layer) -> Result<Layer> {
+    let mut image = if matches!(layer.content, LayerContent::Smart(_)) {
+        layer.clone()
+    } else if is_empty_pixel_layer(layer) {
+        crate::smart_cmds::empty_layer_to_smart(doc, layer)?
+    } else {
+        crate::smart_cmds::layer_to_smart(doc, layer)?
+    };
+    image.id = layer.id;
+    Ok(image)
 }
 
 fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
