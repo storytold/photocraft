@@ -29,11 +29,11 @@ fn truncated_merged_image_keeps_layer_pixels_at_every_depth_and_compression() {
         for (mode, depth) in
             [(Rgb, U8), (Rgb, U16), (Rgb, F32), (Grayscale, U8), (Grayscale, U16), (Grayscale, F32), (Cmyk, U8), (Cmyk, U16), (Lab, U8), (Lab, U16)]
         {
+            let mut file = layered_in_mode(mode, depth, extension);
+            let intact = import(extension, &file.to_bytes().unwrap()).unwrap();
+            let expected = photocraft_compose::flatten(&intact.document).into_px();
+            let pixels = file.decode_merged().unwrap();
             for compression in Compression::ALL {
-                let mut file = layered_in_mode(mode, depth, extension);
-                let intact = import(extension, &file.to_bytes().unwrap()).unwrap();
-                let expected = photocraft_compose::flatten(&intact.document).into_px();
-                let pixels = file.decode_merged().unwrap();
                 file.image_data = craft_psd::ImageData::encode(compression, &pixels, &file.header).unwrap();
                 file.image_data.data.truncate(file.image_data.data.len() / 2);
                 let bytes = file.to_bytes().unwrap();
