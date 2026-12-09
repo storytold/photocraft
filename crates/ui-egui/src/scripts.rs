@@ -884,12 +884,14 @@ fn window_shown(app: &mut PhotocraftApp, ctx: &egui::Context, window: u32, tree:
 fn filter_extensions(filter: Option<&str>) -> Option<Vec<String>> {
     let filter = filter?;
     let mut out: Vec<String> = Vec::new();
+    // Each extension once, in the filter's order; the set keeps a long filter's check linear.
+    let mut seen = std::collections::HashSet::new();
     for part in filter.split([',', ';', ':', ' ']) {
         let Some(ext) = part.trim().strip_prefix("*.") else { continue };
         if ext.is_empty() || ext == "*" {
             return None;
         }
-        if ext.chars().all(|c| c.is_ascii_alphanumeric()) && !out.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
+        if ext.chars().all(|c| c.is_ascii_alphanumeric()) && seen.insert(ext.to_ascii_lowercase()) {
             out.push(ext.to_ascii_lowercase());
         }
     }
