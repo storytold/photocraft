@@ -1061,6 +1061,14 @@ fn merge_visible_keeps_hidden_layers() {
     s.execute("layer.new.layer", json!({})).unwrap();
     let hidden = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.setProps", json!({"layer": hidden.0, "visible": false})).unwrap();
+    let state = |s: &Session| {
+        let active = s.active().unwrap();
+        (active.doc.clone(), active.active_layer, active.revision, active.history.past_len())
+    };
+    let before = state(&s);
+    let error = s.execute("layer.mergeVisible", json!({"duplicate": true})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `duplicate`"), "{error}");
+    assert_eq!(state(&s), before, "a rejected merge leaves the stack and History intact");
     s.execute("layer.mergeVisible", json!({})).unwrap();
     let d = &s.active().unwrap().doc;
     assert_eq!(d.layers.len(), 2);
@@ -1557,6 +1565,42 @@ fn tiled_lift_matches_the_whole_area_lift() {
                 let what = format!("{sample:?} alpha {alpha} {name}");
                 let new = lift(&src, sel, canvas).unwrap();
                 assert_same_clip(&new, &lift_reference(&src, sel, canvas), &what);
+            }
+        }
+    }
+}
+
+/// `lift` skips the tiles a layer doesn't store when its default pixel is all zero bytes, and
+/// still gives the old result: for a sparse layer with and without alpha, and for a float layer
+/// whose default is `-0.0` (equal to zero, but not stored as the clip's default).
+#[test]
+fn lift_over_untiled_areas_matches_the_whole_area_lift() {
+    use photocraft_color::{ColorMode, SampleType};
+    let canvas = Rect::new(0, 0, 700, 600);
+    let mut all = Surface::new(PixelFormat::GRAY8);
+    all.fill_rect(canvas, &[1.0]);
+    // Feathered at the top, so no tile is taken whole and every tile in the gap is looked at.
+    let mut partial = Surface::new(PixelFormat::GRAY8);
+    partial.fill_rect(Rect::new(10, 20, 690, 590), &[1.0]);
+    partial.write_region(Rect::new(10, 10, 690, 20), &vec![0.5; 680 * 10]);
+    for sample in [SampleType::U8, SampleType::F32] {
+        for alpha in [true, false] {
+            for negative_zero in [false, true] {
+                if negative_zero && sample != SampleType::F32 {
+                    continue;
+                }
+                let fmt = PixelFormat::new(ColorMode::Rgb, sample, alpha);
+                let mut src = if negative_zero { Surface::with_default(fmt, &vec![-0.0; fmt.channels()]) } else { Surface::new(fmt) };
+                // Content in two tiles far apart: the tiles between them are not stored.
+                for (r, seed) in [(Rect::new(5, 5, 60, 70), 3), (Rect::new(600, 500, 680, 590), 4)] {
+                    src.write_region(r, &noise(fmt, r, seed).read_region(r));
+                }
+                assert!(!src.has_tiles_in(Rect::new(300, 0, 500, 600)), "the gap is untiled");
+                for (name, sel) in [("no selection", None), ("select all", Some(&all)), ("partial", Some(&partial))] {
+                    let what = format!("{sample:?} alpha {alpha} -0.0 default {negative_zero} {name}");
+                    let new = lift(&src, sel, canvas).unwrap();
+                    assert_same_clip(&new, &lift_reference(&src, sel, canvas), &what);
+                }
             }
         }
     }

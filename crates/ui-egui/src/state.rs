@@ -29,7 +29,10 @@ pub use color_panel::ColorPanelState;
 pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
 pub use text_edit::{TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
-pub use tool_options::{ObjectFinderMode, OverlayShow, QuickSelectionMode, SampleAllLayers, SelectionOverlayColor, ToolOptions};
+pub use tool_options::{
+    GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, RemoveGenerative, SampleAllLayers, SelectionOverlayColor,
+    ToolOptions,
+};
 use tool_options::{default_brush_tool, yes};
 pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};
 
@@ -139,9 +142,9 @@ pub struct View {
 }
 
 impl View {
-    /// A new view's queue: its first pass places it fitted.
+    /// A new view's queue: its first pass opens it on the greatest zoom stop not above its fit, at most 100 %.
     fn first_fit() -> Vec<ViewRequest> {
-        vec![ViewRequest::Place(ViewCommands::FitOnScreen)]
+        vec![ViewRequest::Open]
     }
 
     /// Asks this view's canvas to run `command`, a command the user gave, on its next pass, after the commands already
@@ -261,6 +264,10 @@ pub struct UiState {
     /// the keyboard, its value selected, the next time the bar shows. Never saved.
     #[serde(skip)]
     pub focus_selection_brush_opacity: bool,
+    /// Enter with the Brush and no stroke (#17611): the options bar's Opacity field takes the
+    /// keyboard, its value selected, the next time the bar shows. Never saved.
+    #[serde(skip)]
+    pub focus_brush_opacity: bool,
     /// Font for subsequent typing at this caret, separate from existing character runs.
     #[serde(default)]
     pub type_insertion_style: Option<TypeInsertionStyle>,
@@ -295,6 +302,10 @@ pub struct UiState {
     pub clone_source: Option<[f64; 2]>,
     #[serde(default)]
     pub clone_offset: Option<[f64; 2]>,
+    /// The desktop took an ⌥-click since the last one that reached the canvas (`alt_grab`): the
+    /// Clone Stamp's no-source alert then says how to get ⌥-click back.
+    #[serde(skip)]
+    pub alt_click_grabbed: bool,
     /// Pattern Stamp aligned origin in document pixels, kept across strokes.
     #[serde(default)]
     pub pattern_stamp_phase: Option<[f32; 2]>,
@@ -322,6 +333,9 @@ pub struct UiState {
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
     #[serde(skip)]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
+    /// The tool preset picker under the options bar's tool icon is open (#16796). Never restored into another session.
+    #[serde(skip)]
+    pub tool_preset_picker: bool,
     /// Photoshop's HUD Color Picker (#6098), open while Shift+Alt+right-click is held on the
     /// canvas with a painting tool (`crate::color_hud`).
     #[serde(default)]
@@ -581,6 +595,7 @@ impl Default for UiState {
             text_edit: None,
             type_box_overflow: false,
             focus_selection_brush_opacity: false,
+            focus_brush_opacity: false,
             type_insertion_style: None,
             text_edit_return_tool: None,
             type_transform: None,
@@ -596,6 +611,7 @@ impl Default for UiState {
             properties_layer: None,
             brush_picker: None,
             brush_picker_state: Tracked::default(),
+            tool_preset_picker: false,
             color_hud: None,
             canvas_tool_menu: None,
             selected_guide: None,
@@ -603,6 +619,7 @@ impl Default for UiState {
             tool_brushes: Vec::new(),
             clone_source: None,
             clone_offset: None,
+            alt_click_grabbed: false,
             pattern_stamp_phase: None,
             extras: Extras::default(),
             document_snap: Default::default(),
