@@ -528,6 +528,25 @@ fn gradient_overlay_method_matches_photoshop() {
 }
 
 #[test]
+fn drop_shadow_rejects_an_unknown_key_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap();
+    let layer = active.active_layer.unwrap();
+    let before = active.doc.clone();
+    let history = active.history.past_len();
+    let error = s.execute("layer.layerStyle.dropShadow", json!({"layer": layer.0, "distnace": 14})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `distnace`"), "{error}");
+    let active = s.active().unwrap();
+    assert_eq!(active.doc, before);
+    assert_eq!(active.history.past_len(), history);
+
+    s.execute("layer.layerStyle.dropShadow", json!({"layer": layer.0, "distance": 14, "enabled": false})).unwrap();
+    let Effect::DropShadow(shadow) = &effects(&s)[0] else { panic!("expected a Drop Shadow") };
+    assert_eq!(shadow.distance, 14.0);
+    assert!(!shadow.common.enabled);
+}
+
+#[test]
 fn contour_presets_and_custom_curves_apply_in_one_undo_step() {
     let mut s = session();
     // Picking Cone: the preset's own curve, its points corners, in one undo step.
