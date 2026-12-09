@@ -1,6 +1,7 @@
 //! Properties panel for pixel (and other bounded) layers, Photoshop 2026 style: a Transform section
-//! (W/H/X/Y of the layer content, editable), Align and Distribute, the kind's sections and Quick Actions. Edits dispatch
-//! `edit.transform`, `layer.translate`, `layer.align.*` and selection commands.
+//! (W/H/X/Y of the layer content, or with Path Selection of the selected path components' box, editable), Align and
+//! Distribute, the kind's sections and Quick Actions. Edits dispatch `edit.transform`, `layer.translate`,
+//! `path.transform` (the selected components), `layer.align.*` and selection commands.
 
 use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::{Point, Rect, Size};
@@ -213,11 +214,10 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
 
 /// Properties body for a non-adjustment layer: Transform, Align and Distribute, the kind's own
 /// sections (Character/Paragraph/Type Options for type, Appearance/Shape for shapes), then Quick
-/// Actions, all with the same collapsible headers (#155).
-pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
-    if !components_transform(app, ui)
-        && let Some(s) = layer.surface()
-    {
+/// Actions, all with the same collapsible headers (#155). `components`: the Transform of selected path components is
+/// already shown, in place of the layer's.
+pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool) {
+    if !components && let Some(s) = layer.surface() {
         let bb = frame(layer, app.layer_frame_bounds(layer, s));
         transform_section(app, ui, layer, bb);
     }
@@ -279,12 +279,16 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
     let rect = Rect::new(bb[0], bb[1], bb[2], bb[3]);
     let corners = [Point::new(bb[0], bb[1]), Point::new(bb[2], bb[1]), Point::new(bb[2], bb[3]), Point::new(bb[0], bb[3])];
     let row = TransformRow::new(BoxState::new(corners, corners[0]), 0.0);
+    // The fields stay put while other components are selected: the selection is their edit target, so a value typed
+    // and not committed is dropped when it changes, not applied to the new components.
+    let target = (app.session.active().map(|s| s.doc.id), crate::path_components::selected(app).map(|(r, _, heads)| (r, heads)));
     let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
         TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
             .groups(groups)
             .document(Size::new(dw, dh))
             .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
             .size_unit(SizeUnit::length(x_text, y_text))
+            .edit_target(target.clone())
             .show(ui)
     });
     let Some(out) = shown.inner else { return };
@@ -295,17 +299,24 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
         };
         // Each edit maps the components as they are now: an earlier edit of the same pass has already moved them.
         let Some((_, bb)) = crate::path_components::selected_bounds(app) else { break };
+        let (cw, ch) = (bb[2] - bb[0], bb[3] - bb[1]);
         let ((bw, bh), (aw, ah)) = (box_size(before), box_size(after));
-        // A typed size keeps at least one pixel, as the layer fields do: 0 would flatten the components for good.
-        let at_least_one = |typed: f64, was: f64| if (typed - was).abs() > 1e-9 { typed.max(1.0) } else { typed };
-        let (aw, ah) = (at_least_one(aw, bw), at_least_one(ah, bh));
-        let (mut sx, mut sy) = (if bw > 0.0 { aw / bw } else { 1.0 }, if bh > 0.0 { ah / bh } else { 1.0 });
-        // Linked, the typed side carries the other one along.
-        if linked && (sx - 1.0).abs() > 1e-9 && (sy - 1.0).abs() <= 1e-9 {
-            sy = sx;
-        } else if linked && (sy - 1.0).abs() > 1e-9 && (sx - 1.0).abs() <= 1e-9 {
-            sx = sy;
+        let (w_typed, h_typed) = ((aw - bw).abs() > 1e-9, (ah - bh).abs() > 1e-9);
+        // A box with no width or height has nothing to scale: say so instead of dropping the typed size.
+        if (w_typed && cw <= 0.0) || (h_typed && ch <= 0.0) {
+            app.ui.status = tl!("The selected components have no width or height to resize").to_string();
+            app.ui.status_error = true;
         }
+        // A typed size keeps at least one pixel, as the layer fields do: 0 would flatten the components for good. The
+        // ratio is to the box as it is now, not as the pass began with.
+        let sx = if w_typed && cw > 0.0 { aw.max(1.0) / cw } else { 1.0 };
+        let sy = if h_typed && ch > 0.0 { ah.max(1.0) / ch } else { 1.0 };
+        // Linked, the typed side carries the other one along.
+        let (sx, sy) = match (linked, w_typed, h_typed) {
+            (true, true, false) if ch > 0.0 => (sx, sx),
+            (true, false, true) if cw > 0.0 => (sy, sy),
+            _ => (sx, sy),
+        };
         // The edit's move applies to where the box is now, so an earlier edit of the pass is not undone.
         let x0 = bb[0] + (after.state.pivot.x - before.state.pivot.x);
         let y0 = bb[1] + (after.state.pivot.y - before.state.pivot.y);
