@@ -108,7 +108,7 @@ fn desc_bool(d: &Descriptor, key: &str) -> Option<bool> {
 pub enum Channels {
     /// Records 1..=3 are R, G, B.
     Rgb,
-    /// Record 1 is the gray channel (applied to all three display channels).
+    /// Record 1 is the gray channel (read into `master` when record 0 is neutral, else applied to all three display channels).
     Gray,
     /// Records 1..=4 are cyan, magenta, yellow, black ([`ToneSpace::Cmyk`]).
     Cmyk,
@@ -200,13 +200,30 @@ pub fn parse(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>, channels: Channels
     }
     match (&mut a, channels) {
         (_, Channels::Rgb | Channels::Cmyk | Channels::Lab) => {}
-        (Adjustment::Levels { per_channel, .. }, Channels::Gray) => {
-            let g = per_channel[0].clone();
-            *per_channel = [g.clone(), g.clone(), g];
+        (Adjustment::Levels { master, per_channel, .. }, Channels::Gray) => {
+            // Photoshop stores Grayscale Levels in record 1 with a neutral record 0, while
+            // PhotoCraft keeps Grayscale tone settings in `master` so the Properties panel,
+            // eyedroppers and commands read and edit the same record (#21294).
+            if *master == LevelsChannel::default() {
+                *master = per_channel[0].clone();
+                *per_channel = Default::default();
+            } else {
+                let g = per_channel[0].clone();
+                *per_channel = [g.clone(), g.clone(), g];
+            }
         }
-        (Adjustment::Curves { per_channel, .. }, Channels::Gray) => {
-            let g = per_channel[0].clone();
-            *per_channel = [g.clone(), g.clone(), g];
+        (Adjustment::Curves { master, per_channel, pencil, .. }, Channels::Gray) => {
+            // The same record-1 layout as Levels above, behind a straight record 0 (#21294). A pencil
+            // map always has 256 points from 0 to 1, so a straight one lies on the diagonal.
+            let straight = photocraft_doc::adjust::is_identity_curve(master) || (*pencil && master.iter().all(|p| p.output == p.input));
+            if straight {
+                let line = || vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 1.0, output: 1.0 }];
+                *master = per_channel[0].clone();
+                *per_channel = [line(), line(), line()];
+            } else {
+                let g = per_channel[0].clone();
+                *per_channel = [g.clone(), g.clone(), g];
+            }
         }
         (Adjustment::Levels { per_channel, .. }, Channels::Other) => *per_channel = Default::default(),
         (Adjustment::Curves { per_channel, .. }, Channels::Other) => {
@@ -553,12 +570,21 @@ fn versioned(d: &[u8]) -> Option<Descriptor> {
     VersionedDescriptor::parse_prefix(d).ok().map(|(v, _)| v.descriptor)
 }
 
-/// `vibA` (Adobe spec, "Vibrance"): a versioned descriptor with `vibrance` and `Strt`
-/// (saturation), both integers in -100..=100. Photoshop omits a key whose value is 0.
+/// `vibA` (Adobe spec, "Vibrance"): a versioned descriptor with `vibrance`, `Strt`
+/// (saturation), `temperature` and `tint` (#18836), all integers in −100..=100. Photoshop
+/// omits a key whose value is 0; a descriptor without the temperature keys loads them as 0.
+/// `useLegacy` (#18837) is written only as `false`, by layers on the current method: a missing
+/// key (every file from before the key existed, and legacy layers since) means Use Legacy on.
 fn parse_vibrance(d: &[u8]) -> Option<Adjustment> {
     let desc = versioned(d)?;
     let get = |k: &str| desc_num(&desc, k).unwrap_or(0.0).clamp(-100.0, 100.0);
-    Some(Adjustment::Vibrance { vibrance: get("vibrance"), saturation: get("Strt") })
+    Some(Adjustment::Vibrance {
+        vibrance: get("vibrance"),
+        saturation: get("Strt"),
+        temperature: get("temperature"),
+        tint: get("tint"),
+        use_legacy: desc_bool(&desc, "useLegacy").unwrap_or(true),
+    })
 }
 
 /// `blnc` (Adobe spec, "Color Balance"): shadows, midtones and highlights as three i16 each
@@ -804,7 +830,9 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
         Adjustment::GradientMap { stops, reverse, dither, .. } => {
             return block(b"grdm", write_gradient_map(&encode::gradient_stops(stops), *reverse, *dither));
         }
-        Adjustment::Vibrance { vibrance, saturation } => return block(b"vibA", encode::vibrance(*vibrance, *saturation)),
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy } => {
+            return block(b"vibA", encode::vibrance(*vibrance, *saturation, *temperature, *tint, *use_legacy));
+        }
         Adjustment::ColorBalance { shadows, midtones, highlights, preserve_luminosity } => {
             return block(b"blnc", encode::color_balance([shadows, midtones, highlights], *preserve_luminosity));
         }

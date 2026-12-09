@@ -20,6 +20,41 @@ pub enum ObjectFinderMode {
     Manual,
 }
 
+/// Remove tool › the options bar's Generative AI mode (#12558). Off, the default and what Reset Tool
+/// restores, is today's fill. Auto and On would reach a generative fill through craft-ai-integrations;
+/// none is wired yet, so the bar offers them disabled and they fill as Off does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+pub enum GenerativeMode {
+    /// Auto: may use generative AI, depending on the scene.
+    Auto,
+    /// Generative AI on.
+    On,
+    /// Generative AI off: the Remove tool's own fill.
+    #[default]
+    Off,
+}
+
+/// Remove tool › Generative AI mode › Generative AI processing (#12558): where a generative fill
+/// would run. Greyed while the mode is Off; not measured, so it changes nothing yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+pub enum GenerativeProcessing {
+    /// Cloud.
+    #[default]
+    Cloud,
+    /// Device.
+    Device,
+}
+
+/// Remove tool › the Generative AI mode button and its popup (#12558).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+#[serde(default)]
+pub struct RemoveGenerative {
+    /// The Mode radios: Auto, Generative AI on, Generative AI off (the default).
+    pub mode: GenerativeMode,
+    /// The Generative AI processing radios: Cloud or Device.
+    pub processing: GenerativeProcessing,
+}
+
 /// Object Selection › gear › Overlay Options › the Show Overlay radios (#12860). Only Never is
 /// measured (no tint at all); Auto and Always keep today's hover preview.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
@@ -202,6 +237,9 @@ pub struct ToolOptions {
     /// footprint to the pending area; on, or with Alt held during the drag, it takes its footprint out.
     #[serde(default)]
     pub remove_subtract: bool,
+    /// Remove tool (#12558): the options bar's Generative AI mode, Off by default. Settings written
+    /// before #12558 load as Off.
+    pub remove_generative: RemoveGenerative,
     /// Selection Brush (#16848): the options bar's Subtract is chosen instead of Add. It only
     /// counts while the document has a selection, and the bar goes back to Add once the selection
     /// is gone (`retouch_ui::selection_brush_subtracts`). Its Size, Hardness and Opacity are the
@@ -772,6 +810,7 @@ impl Default for ToolOptions {
             remove_new_layer: false,
             remove_after_each_stroke: true,
             remove_subtract: false,
+            remove_generative: RemoveGenerative::default(),
             selection_brush_subtract: false,
             selection_brush_overlay: SelectionOverlayColor::Magenta,
             adjustment_brush_kind: photocraft_engine::adjustment_brush_cmds::DEFAULT_KIND.into(),
@@ -910,6 +949,15 @@ impl Default for ToolOptions {
             art_history_area: 50.0,
             art_history_tolerance: 0.0,
         }
+    }
+}
+
+impl ToolOptions {
+    /// Commit Paint Bucket's displayed Normal after a measured Background tool/document close.
+    pub(crate) fn set_bucket_normal(&mut self) {
+        self.bucket_clear = false;
+        self.bucket_behind = false;
+        self.bucket_blend_mode = photocraft_color::BlendMode::Normal;
     }
 }
 

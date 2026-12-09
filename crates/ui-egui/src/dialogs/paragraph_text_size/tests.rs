@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::canvas::testing::{ToolEvent, frame, tool_event};
 use crate::state::Tool;
-use crate::type_tool::PLACEHOLDER;
+use crate::type_tool::PARAGRAPH_PLACEHOLDER;
 
 /// A 400 × 200 document with the Type tool ready.
 fn app() -> Box<PhotocraftApp> {
@@ -114,8 +114,8 @@ fn confirming_creates_the_paragraph_box_at_the_drag_start() {
     assert_eq!(history_len(&app), steps + 1, "OK adds one History state, as the drag's create does");
     let ed = app.ui.text_edit.as_ref().expect("OK starts the edit session, as the drag does");
     assert_eq!(box_rect(&app, ed.layer), [10.0, 10.0, 250.0, 120.0], "the dialog's box at the drag's start");
-    assert_eq!((ed.anchor, ed.caret), (0, PLACEHOLDER.chars().count()), "placeholder text, all of it selected");
-    assert_eq!(text(&app, ed.layer).text, PLACEHOLDER);
+    assert_eq!((ed.anchor, ed.caret), (0, PARAGRAPH_PLACEHOLDER.chars().count()), "placeholder text, all of it selected");
+    assert_eq!(text(&app, ed.layer).text, PARAGRAPH_PLACEHOLDER, "a box gets the paragraph placeholder, as a dragged one does");
 }
 
 /// Cancel closes the dialog and creates nothing: no layer, no edit session. Cancel goes through
@@ -276,8 +276,8 @@ fn the_layer_keeps_the_placeholder_preference_active_at_the_drag() {
     let ctx = app.ctx().clone();
     crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
     let ed = app.ui.text_edit.as_ref().expect("OK starts the edit session, as the drag does");
-    assert_eq!(text(&app, ed.layer).text, PLACEHOLDER, "the preference held at the drag, not the one at OK");
-    assert_eq!((ed.anchor, ed.caret), (0, PLACEHOLDER.chars().count()), "and its placeholder stays selected");
+    assert_eq!(text(&app, ed.layer).text, PARAGRAPH_PLACEHOLDER, "the preference held at the drag, not the one at OK");
+    assert_eq!((ed.anchor, ed.caret), (0, PARAGRAPH_PLACEHOLDER.chars().count()), "and its placeholder stays selected");
 }
 
 /// Not changed by the snapshot: a plain drag reads the tool and its options at the moment it ends.
