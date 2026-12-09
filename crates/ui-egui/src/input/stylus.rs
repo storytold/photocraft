@@ -196,6 +196,13 @@ impl Stylus {
 }
 
 impl Stylus {
+    /// Records the press that starts a drag. Tilt reported by an earlier stroke does not carry over: a mouse
+    /// pressed after a leaning pen has no tilt data, and Pen Tilt must keep its full value for it (#16714).
+    pub fn record_press(&mut self, time_ms: f64, sample: Option<PointerSample>) {
+        self.tilt_seen = false;
+        self.record_pointer(time_ms, sample);
+    }
+
     /// Records the pointer the paint tool is handling: its time in milliseconds and its pen
     /// reading (the runtime's pen source gives each move its own, interpolated). `None` is a
     /// pointer with no reading. The pose is state of one pointer, so a second pass of a frame

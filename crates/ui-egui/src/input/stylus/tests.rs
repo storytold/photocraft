@@ -346,3 +346,19 @@ fn a_mixer_sample_carries_the_same_provenance_as_the_stroke_it_stands_for() {
     assert_eq!(parse(&s).tilt_present, s.stroke_point(0, &[10.0, 20.0, 0.7]).tilt_present);
     assert!(parse(&s).tilt_present);
 }
+
+#[test]
+fn a_press_after_a_leaning_pen_reports_no_tilt() {
+    // Tilt a pen reported earlier is not the next stroke's: a mouse press (no lean) must not count as a tilt
+    // reading of zero, which Pen Tilt controls would turn into their minimum (#16714).
+    let mut s = Stylus::default();
+    s.record_press(0.0, Some(reading(PenSample { tilt_x: 40.0, ..pen(0.9) })));
+    s.begin_stroke();
+    assert!(s.stroke_point(0, &[0.0, 0.0, 0.9]).tilt_present, "the pen reported its lean");
+    s.record_press(100.0, Some(reading(pen(1.0))));
+    s.begin_stroke();
+    s.record_point();
+    assert!(!s.stroke_point(0, &[0.0, 0.0, 1.0]).tilt_present, "the next press has no tilt data");
+    assert!(!s.stroke_point(1, &[1.0, 0.0, 1.0]).tilt_present);
+    assert_eq!(s.sample_point([0.0, 0.0])[9], 0.0, "an Alt-click sample says so too");
+}

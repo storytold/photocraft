@@ -321,7 +321,7 @@ pub(crate) fn bucket_pasteboard_click(app: &mut PhotocraftApp, at: [f64; 2], mod
 fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer, at: [f64; 2], cx: &mut ToolContext<'_>) -> ToolAction {
     let tool = app.ui.tool;
     let (mods, button) = (pointer.mods, pointer.button);
-    app.stylus.record_pointer(pointer.time * 1000.0, Some(pointer.sample));
+    app.stylus.record_press(pointer.time * 1000.0, Some(pointer.sample));
     if with_resize(app, |r, app| r.press(app, pointer, cx)) {
         return ToolAction::Claimed;
     }

@@ -964,7 +964,8 @@ impl LiveDab {
 
     /// Render more points; returns the rectangle that changed.
     /// Invalid coordinates reject the whole batch without changing the preview.
-    /// Only the position and pressure (with whether it was supplied) of `pts` are used: the commands take no tilt or times.
+    /// Only the position and pressure (with whether it was supplied) of `pts` are used, plus the tilt for Color Replacement, whose
+    /// commit reads it: the other commands take no tilt or times.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -976,8 +977,19 @@ impl LiveDab {
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
-        let pts: Vec<_> =
-            pts.iter().map(|q| StrokePoint { pressure_present: q.pressure_present, tilt_present: false, ..StrokePoint::new(q.x, q.y, q.pressure) }).collect();
+        // Color Replacement's commit parses its points with their tilt, so its preview keeps them too; the retouch tools'
+        // commits (`parse_brush`) have none.
+        let keeps_tilt = self.cmd == "paint.colorReplacement";
+        let pts: Vec<_> = pts
+            .iter()
+            .map(|q| {
+                let mut p = StrokePoint { pressure_present: q.pressure_present, tilt_present: false, ..StrokePoint::new(q.x, q.y, q.pressure) };
+                if keeps_tilt {
+                    (p.tilt_present, p.tilt_x, p.tilt_y) = (q.tilt_present, q.tilt_x, q.tilt_y);
+                }
+                p
+            })
+            .collect();
         self.points.extend_from_slice(&pts);
         self.generator.push(&pts, &mut self.pending, &mut self.dual_pending);
         let dmg = self.run_new_dabs();
