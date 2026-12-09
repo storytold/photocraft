@@ -456,11 +456,14 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
     let first_column_names = bool_param(p, "useFirstColumnForNames", false)?;
     // Excel's "CSV UTF-8" starts with a byte order mark that is not part of the first header cell.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut records = csv_records(text).filter(|r| !r.trim().is_empty());
-    let Some(header_line) = records.next() else {
+    let mut records = csv_records(text);
+    let Some(header_line) = records.by_ref().find(|r| !r.trim().is_empty()) else {
         return Err(ImportProblem::EmptyFile.into());
     };
     let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(if header_line.contains('\t') { b'\t' } else { b',' });
+    // A line of only whitespace is blank, but one that holds a delimiter is a row of empty values (a
+    // tab is whitespace too), which the row checks refuse.
+    let records = records.filter(|r| !r.trim().is_empty() || r.as_bytes().contains(&delim));
     let header = split_csv(header_line, delim);
     // A first column that is no variable only holds the sets' names when its header labels it as
     // such (`DataSet`, or nothing), as before; one that is a variable feeds it. Every other name
@@ -481,7 +484,14 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
             return Err(ImportProblem::UnknownName(name.clone()).into());
         }
     }
+    // Each variable has exactly one column: a name written twice leaves another variable without one.
+    let mut seen = std::collections::HashSet::new();
+    if let Some(name) = named.iter().find(|name| !seen.insert(name.as_str())) {
+        return Err(ImportProblem::DuplicateName(name.clone()).into());
+    }
     let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
+    // The names an appended set cannot reuse are the document's own; a repeat within the file stays as it is.
+    let taken: std::collections::HashSet<&str> = kept.iter().map(|d| d.name.as_str()).collect();
     let mut sets = Vec::new();
     for (row, record) in records.enumerate() {
         let cells = split_csv(record, delim);
@@ -495,7 +505,7 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
         // "Data Set N" counts places in the list after the import, so appended sets continue it.
         let numbered = || format!("Data Set {}", kept.len() + row + 1);
         let name = if first_column_names {
-            cells.first().filter(|c| !c.trim().is_empty() && !kept.iter().any(|d| d.name == **c)).cloned().unwrap_or_else(numbered)
+            cells.first().filter(|c| !c.trim().is_empty() && !taken.contains(c.as_str())).cloned().unwrap_or_else(numbered)
         } else {
             numbered()
         };
@@ -529,6 +539,8 @@ pub enum ImportProblem {
     TooFewNames,
     /// A name in the first line is not a variable of the document.
     UnknownName(String),
+    /// A variable's name appears more than once in the first line, so another variable has no column.
+    DuplicateName(String),
     /// A data set (a data row, counted from 1, the first line not counted) lacks a value or has an empty one.
     MissingValue(usize),
     /// A data set (data row) has more values than the first line has names.
@@ -544,6 +556,7 @@ impl ImportProblem {
             Self::TooManyNames => ("The first line lists more names than the document has variables.", vec![]),
             Self::TooFewNames => ("The first line lists fewer names than the document has variables.", vec![]),
             Self::UnknownName(name) => ("'{name}' in the first line is not a variable in this document.", vec![("name", name.clone())]),
+            Self::DuplicateName(name) => ("'{name}' appears more than once in the first line.", vec![("name", name.clone())]),
             Self::MissingValue(set) => ("Data set {set} lacks a value for at least one variable.", vec![("set", set.to_string())]),
             Self::ExtraValues(set) => ("Data set {set} has more values than the first line has names.", vec![("set", set.to_string())]),
         }

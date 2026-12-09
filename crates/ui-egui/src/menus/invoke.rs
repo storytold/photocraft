@@ -701,6 +701,7 @@ fn problem_text(problem: &photocraft_engine::ImportProblem) -> String {
         P::TooManyNames => tl!("The first line lists more names than the document has variables.").to_owned(),
         P::TooFewNames => tl!("The first line lists fewer names than the document has variables.").to_owned(),
         P::UnknownName(name) => crate::i18n::fmt(tl!("'{name}' in the first line is not a variable in this document."), &[("name", name)]),
+        P::DuplicateName(name) => crate::i18n::fmt(tl!("'{name}' appears more than once in the first line."), &[("name", name)]),
         P::MissingValue(set) => crate::i18n::fmt(tl!("Data set {set} lacks a value for at least one variable."), &[("set", &set.to_string())]),
         P::ExtraValues(set) => crate::i18n::fmt(tl!("Data set {set} has more values than the first line has names."), &[("set", &set.to_string())]),
     }

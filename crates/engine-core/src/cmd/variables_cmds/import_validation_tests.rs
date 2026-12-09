@@ -47,6 +47,57 @@ fn header_with_too_many_or_too_few_names_is_refused() {
 }
 
 #[test]
+fn a_variable_named_twice_in_the_first_line_is_refused() {
+    // Three names for three variables, but Photo has no column and Title has two.
+    refused(
+        "Title,Title,Badge
+x,y,true
+",
+        json!({}),
+        ImportProblem::DuplicateName("Title".into()),
+    );
+    refused(
+        "Title,Badge,Badge
+x,true,false
+",
+        json!({"replace": false}),
+        ImportProblem::DuplicateName("Badge".into()),
+    );
+}
+
+#[test]
+fn a_row_of_only_delimiters_is_refused_not_skipped() {
+    // A tab is whitespace, so a row of tabs reads blank unless the delimiter keeps it.
+    refused(
+        "Title	Badge	Photo
+		
+",
+        json!({}),
+        ImportProblem::MissingValue(1),
+    );
+    refused(
+        "Title,Badge,Photo
+,,
+",
+        json!({}),
+        ImportProblem::MissingValue(1),
+    );
+    // A line with no delimiter and only blanks is still a blank line.
+    let mut s = session_with_sets();
+    assert_eq!(
+        import_data_sets_text(
+            &mut s,
+            "Title	Badge	Photo
+  
+",
+            &json!({})
+        )
+        .unwrap(),
+        json!({"imported": 0})
+    );
+}
+
+#[test]
 fn header_name_is_matched_case_sensitively() {
     refused("title,badge,photo\nx,true,a.png\n", json!({}), ImportProblem::UnknownName("title".into()));
 }
