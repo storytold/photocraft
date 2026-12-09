@@ -1387,6 +1387,22 @@ fn fs_fxpaint(in: VOut) -> @location(0) vec4<f32> {
     return fx_composite(d, dst, vec4(c.rgb, c.a * k));
 }
 
+// effects.rs `edge_coverage`: the shape's alpha at `p` over the largest alpha around it, so a
+// see-through shape's own transparency is not read as a partly covered edge.
+fn edge_coverage(p: vec2<i32>, a: f32) -> f32 {
+    let dims = vec2<i32>(textureDimensions(tex_b));
+    var f = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let q = p + vec2(dx, dy);
+            if (all(q >= vec2(0)) && all(q < dims)) {
+                f = max(f, textureLoad(tex_b, q, 0).a);
+            }
+        }
+    }
+    return select(0.0, min(a / f, 1.0), f > 0.0);
+}
+
 // Outside strokes (A = the exterior result before them, B = the layer, C = coverage so far in
 // `.r` and, along a filled shape's outline (F_OUTLINE), the layer's alpha in `.g`, D
 // (`layer_tex`) = accumulated premultiplied colour). Each stroke takes its band × opacity not yet
@@ -1414,8 +1430,9 @@ fn fs_fxstroke(in: VOut) -> @location(0) vec4<f32> {
         // Pixel layers: the stroke shows beneath only through the part the shape leaves
         // (`effects.rs`): (1 - a) / (1 - layer alpha), none beneath a fully covered pixel.
         if (vector) {
-            // effects.rs: an unfilled shape's edge pixel lets the stroke through its uncovered part.
-            k = k * outline_share(a, a);
+            // effects.rs: an unfilled shape's edge pixel lets the stroke through its uncovered
+            // part, its alpha over the largest around it (`edge_coverage`).
+            k = k * outline_share(edge_coverage(p, a), a);
         } else {
             k = k * outline_share(a, lay_a);
         }
