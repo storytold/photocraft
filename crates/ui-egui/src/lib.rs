@@ -424,6 +424,8 @@ pub struct PhotocraftApp {
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
     /// Control+Alt-drag brush resize in progress (`brush_resize`, #231).
     pub(crate) brush_resize: brush_resize::PaintResize,
+    /// On-canvas brush tip outline shown while resizing from a UI slider/field (`brush_size_preview`).
+    pub(crate) brush_size_preview: tools::brush_size_preview::BrushSizePreview,
     /// The layer a canvas click picked the Move tool way (its Auto-Select, or a ⌘-click from another
     /// tool) and the engine's active-layer change count right after that pick
     /// (`Session::active_layer_changes`). The Layers panel's reveal reads it when it next draws, and

@@ -205,6 +205,13 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     for event in sent {
         match event {
             BrushesEvent::Size(events) => {
+                app.brush_size_preview.note_events(
+                    ui.ctx(),
+                    app.ui.tool,
+                    crate::tools::brush_size_preview::PreviewSource::BrushesPanel,
+                    crate::tools::brush_size_preview::PreviewAnchor::Center,
+                    &events,
+                );
                 for event in &events {
                     set_size(app, event);
                 }

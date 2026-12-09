@@ -56,7 +56,7 @@ fn is_plain(b: &BrushSettings) -> bool {
 
 /// The size and kind of the aliased cursor tip the `tool` has: the Pencil's, the Eraser's in Pencil mode, and the
 /// Eraser's square Block (`true`), which takes the block size.
-fn aliased(app: &PhotocraftApp, tool: Tool) -> Option<(f32, bool)> {
+pub(crate) fn aliased(app: &PhotocraftApp, tool: Tool) -> Option<(f32, bool)> {
     if crate::eraser_ui::block_mode(app, tool) {
         return Some((crate::eraser_ui::block_size(app), true));
     }
@@ -305,7 +305,7 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
 }
 
 /// Preferences › Cursors › Brush Tip Outline as the framework names it.
-fn outline_weight(pref: BrushTipOutlineWeight) -> OutlineWeight {
+pub(crate) fn outline_weight(pref: BrushTipOutlineWeight) -> OutlineWeight {
     match pref {
         BrushTipOutlineWeight::Thin => OutlineWeight::Thin,
         BrushTipOutlineWeight::Normal => OutlineWeight::Normal,

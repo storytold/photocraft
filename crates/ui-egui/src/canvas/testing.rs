@@ -276,6 +276,7 @@ pub(crate) fn modifiers(app: &mut PhotocraftApp, mods: Modifiers) {
 pub(crate) fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     super::document_area::each_pass(app, ui.ctx());
     super::document_area(app, ui);
+    crate::tools::brush_size_preview::paint(app, ui);
 }
 
 /// Gives every open document a view that opens exactly fitted, as a document opened before #17927 did (it now opens on

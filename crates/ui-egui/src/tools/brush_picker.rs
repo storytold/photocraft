@@ -5,6 +5,7 @@
 //! it at a point ([`show_at`], opened by [`open`]), and the options bar, where the closed field opens it
 //! ([`show_field`]). Every brush edit is a journaled `tools.setBrush` command, one per gesture.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use craft::behavior::EditEvents;
@@ -26,6 +27,7 @@ use crate::PhotocraftApp;
 use crate::brush_panel::brushes::{BrushKey, brush_source, current_key, run_picks, tip_paint};
 use crate::brush_panel::commit_keyed;
 use crate::state::{Tool, ToolOptions};
+use crate::tools::brush_size_preview::{PreviewAnchor, PreviewSource};
 
 /// Everything one pass of the picker reads from the app, built once so the canvas popup and the bar field show the same
 /// thing.
@@ -116,26 +118,22 @@ struct CompactRows {
     tolerance: Option<String>,
     key: Option<String>,
     out_of_range: Option<RangeAlert>,
+    tip_preview: EditEvents<()>,
 }
 
 impl CompactRows {
     fn new(tool: Tool, brush: &BrushSettings, tolerance: Option<&String>) -> Self {
-        Self { tool, before: brush.clone(), brush: brush.clone(), tolerance: tolerance.cloned(), key: None, out_of_range: None }
+        Self { tool, before: brush.clone(), brush: brush.clone(), tolerance: tolerance.cloned(), key: None, out_of_range: None, tip_preview: EditEvents::new() }
     }
 
     /// Draws the tool's rows.
     fn show(&mut self, ui: &mut egui::Ui) {
-        match (self.tool, &mut self.tolerance) {
-            (Tool::ColorReplacement, Some(tolerance)) => {
-                let out = crate::bg_eraser_popup::color_replacement_rows(ui, &mut self.brush, tolerance);
-                (self.key, self.out_of_range) = (out.key, out.out_of_range);
-            }
-            (_, Some(tolerance)) => self.key = crate::bg_eraser_popup::rows(ui, &mut self.brush, tolerance),
-            (_, None) => {
-                let out = crate::bg_eraser_popup::quick_selection_rows(ui, &mut self.brush);
-                (self.key, self.out_of_range) = (out.key, out.out_of_range);
-            }
-        }
+        let out = match (self.tool, &mut self.tolerance) {
+            (Tool::ColorReplacement, Some(tolerance)) => crate::bg_eraser_popup::color_replacement_rows(ui, &mut self.brush, tolerance),
+            (_, Some(tolerance)) => crate::bg_eraser_popup::background_eraser_rows(ui, &mut self.brush, tolerance),
+            (_, None) => crate::bg_eraser_popup::quick_selection_rows(ui, &mut self.brush),
+        };
+        (self.key, self.out_of_range, self.tip_preview) = (out.key, out.out_of_range, out.tip_preview);
     }
 
     /// Commits what the rows edited: the brush as one `tools.setBrush` per gesture, the tool's "Tolerance:" control,
@@ -251,7 +249,11 @@ pub(crate) fn show_at(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("brush-preset-canvas", props, canvas_view).show(ui);
-    for CanvasEvent { out, keys, compact, closed } in sent {
+    for CanvasEvent { out, keys, compact, popover, closed } in sent {
+        let anchor = popover
+            .or_else(|| out.response.rect.is_positive().then_some(out.response.rect))
+            .map_or_else(|| PreviewAnchor::Popover(egui::Rect::from_min_size(egui::pos2(at[0], at[1]), egui::Vec2::ZERO)), PreviewAnchor::Popover);
+        note_picker_preview(app, ui.ctx(), PreviewSource::CanvasPicker, anchor, &out, compact.as_ref());
         apply(app, ui, &keys, out);
         if let Some(rows) = compact {
             rows.apply(app, ui);
@@ -277,11 +279,12 @@ struct CanvasProps<'a> {
 }
 
 /// What a run of the canvas picker reports: the picker's output with every row's key when it holds picks, the
-/// compact rows as the run left them, and whether the picker closed.
+/// compact rows as the run left them, the open popover's screen rect, and whether the picker closed.
 struct CanvasEvent {
     out: BrushPresetPickerOutput<BrushKey>,
     keys: Vec<BrushKey>,
     compact: Option<CompactRows>,
+    popover: Option<egui::Rect>,
     closed: bool,
 }
 
@@ -289,21 +292,59 @@ struct CanvasEvent {
 fn canvas_view(props: &mut CanvasProps<'_>, ui: &mut egui::Ui) {
     let mut open = true;
     let mut compact = props.compact.map(|(tool, brush, tolerance)| CompactRows::new(tool, brush, tolerance));
+    let popover = Cell::new(None);
     let mut input = PickerInput::new(props.presets, props.tip, props.face, props.current.clone(), props.state.parts);
     let picker = input.picker(bind_tracked!(props.state)).open_at(egui::pos2(props.at[0], props.at[1]), Bind::bound(&mut open));
-    let out = with_rows(picker, compact.as_mut()).show(ui);
+    let out = with_rows(picker, compact.as_mut(), &popover).show(ui);
     let keys = if out.picks.is_empty() { Vec::new() } else { input.keys(ui) };
     // The popover writes its binding when it closes. Its output reports it closed in a run that shows no layer (the
     // view's measuring run) too, so that is no close.
     let closed = !open;
-    props.out.send(CanvasEvent { out, keys, compact, closed });
+    props.out.send(CanvasEvent { out, keys, compact, popover: popover.get(), closed });
 }
 
-/// `picker` in its compact form with `rows` under the head, or as it is without them.
-fn with_rows<'p>(picker: BrushPresetPicker<'p, BrushKey>, rows: Option<&'p mut CompactRows>) -> BrushPresetPicker<'p, BrushKey> {
+/// The open popover's outer screen rect, read from inside its head.
+fn popover_screen_rect(ui: &egui::Ui) -> Option<egui::Rect> {
+    ui.ctx().memory(|m| m.area_rect(ui.layer_id().id)).filter(egui::Rect::is_positive).or_else(|| {
+        let r = ui.max_rect();
+        r.is_positive().then_some(r)
+    })
+}
+
+/// Feeds the picker's Size, Hardness, TipEllipse and compact Angle/Roundness edit events into the
+/// live on-canvas brush size preview.
+fn note_picker_preview(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    source: PreviewSource,
+    anchor: PreviewAnchor,
+    out: &BrushPresetPickerOutput<BrushKey>,
+    compact: Option<&CompactRows>,
+) {
+    let tool = app.ui.tool;
+    app.brush_size_preview.update_anchor(source, anchor);
+    app.brush_size_preview.note_events(ctx, tool, source, anchor, &out.diameter);
+    app.brush_size_preview.note_events(ctx, tool, source, anchor, &out.hardness);
+    app.brush_size_preview.note_events(ctx, tool, source, anchor, &out.tip);
+    if let Some(rows) = compact {
+        app.brush_size_preview.note_events(ctx, tool, source, anchor, &rows.tip_preview);
+    }
+    if out.reverted.is_some() {
+        app.brush_size_preview.clear_source(source);
+    }
+}
+
+/// `picker` in its compact form with `rows` under the head, or with a zero-size head probe that
+/// records the open popover's screen rect for the on-canvas brush size preview.
+fn with_rows<'p>(picker: BrushPresetPicker<'p, BrushKey>, rows: Option<&'p mut CompactRows>, popover: &'p Cell<Option<egui::Rect>>) -> BrushPresetPicker<'p, BrushKey> {
     match rows {
-        Some(rows) => picker.compact(true).rows(|ui| rows.show(ui)),
-        None => picker,
+        Some(rows) => picker.compact(true).rows(move |ui| {
+            popover.set(popover_screen_rect(ui));
+            rows.show(ui);
+        }),
+        None => picker.rows(move |ui| {
+            popover.set(popover_screen_rect(ui));
+        }),
     }
 }
 
@@ -324,9 +365,9 @@ struct FieldProps<'a> {
     out: Outbox<'a, FieldEvent>,
 }
 
-/// What a run of the picker field reports: the picker's output, with every row's key when it holds picks, and the
-/// compact rows as the run left them.
-struct FieldEvent(BrushPresetPickerOutput<BrushKey>, Vec<BrushKey>, Option<CompactRows>);
+/// What a run of the picker field reports: the picker's output, with every row's key when it holds picks, the
+/// compact rows as the run left them, and the open popover's screen rect.
+struct FieldEvent(BrushPresetPickerOutput<BrushKey>, Vec<BrushKey>, Option<CompactRows>, Option<egui::Rect>);
 
 /// The closed picker field of the options bar, which opens the popover. `enabled` is false for the Eraser in Block
 /// mode, which paints with no brush. The Color Replacement tool's field opens the compact form, the same popup as its
@@ -349,7 +390,13 @@ pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bo
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("brush-preset-field", props, field_view).show(ui);
-    for FieldEvent(out, keys, compact) in sent {
+    for FieldEvent(out, keys, compact, popover) in sent {
+        if out.open {
+            let anchor = popover.map_or(PreviewAnchor::Center, PreviewAnchor::Popover);
+            note_picker_preview(app, ui.ctx(), PreviewSource::OptionsPicker, anchor, &out, compact.as_ref());
+        } else {
+            app.brush_size_preview.clear_source(PreviewSource::OptionsPicker);
+        }
         apply(app, ui, &keys, out);
         if let Some(rows) = compact {
             rows.apply(app, ui);
@@ -360,13 +407,14 @@ pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bo
 /// The picker field's view.
 fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
     let mut compact = props.compact.map(|(tool, brush, tolerance)| CompactRows::new(tool, brush, tolerance));
+    let popover = Cell::new(None);
     let mut input = PickerInput::new(props.presets, props.tip, props.face, props.current.clone(), props.state.parts);
     if props.size_and_hardness {
         input = input.size_and_hardness();
     }
     let picker = input.picker(bind_tracked!(props.state)).enabled(props.enabled);
     let picker = if props.size_and_hardness { picker.compact(true) } else { picker };
-    let out = with_rows(picker, compact.as_mut()).show(ui);
+    let out = with_rows(picker, compact.as_mut(), &popover).show(ui);
     if props.clone_stamp && !out.open {
         let face = &out.response;
         let at = face.hover_pos().or_else(|| face.has_focus().then(|| face.rect.center()));
@@ -375,7 +423,7 @@ fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
         tooltip::at_pointer(ui, tip_id, Some(&TooltipSpec::new(tl!("Open the Brush Preset picker")).into()), at, face.is_pointer_button_down_on());
     }
     let keys = if out.picks.is_empty() { Vec::new() } else { input.keys(ui) };
-    props.out.send(FieldEvent(out, keys, compact));
+    props.out.send(FieldEvent(out, keys, compact, popover.get()));
 }
 
 #[cfg(test)]
@@ -393,6 +441,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, at: [f32; 2]) {
 /// Closes the canvas picker. A hold of its recent row ends, so a brush picked there takes its place in the row.
 pub(crate) fn close(app: &mut PhotocraftApp) {
     app.ui.brush_picker = None;
+    app.brush_size_preview.clear_source(PreviewSource::CanvasPicker);
     let mut state = (*app.ui.brush_picker_state).clone();
     if state.release_recent() {
         *app.ui.brush_picker_state = state;

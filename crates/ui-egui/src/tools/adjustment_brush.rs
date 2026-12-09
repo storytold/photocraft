@@ -249,6 +249,13 @@ fn task_bar_contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let before = app.session.tools.brush.clone();
     let mut brush = before.clone();
     let out = option_cells::number(tl!("Size:"), Bind::bound(&mut brush.size), 1.0..=f64::from(MAX_BRUSH_SIZE)).whole().unit("px").show(ui);
+    app.brush_size_preview.note_events(
+        ui.ctx(),
+        app.ui.tool,
+        crate::tools::brush_size_preview::PreviewSource::TaskBar,
+        crate::tools::brush_size_preview::PreviewAnchor::Center,
+        &out.events,
+    );
     let key = out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
     // The field writes only an edit, and an unchanged brush sends nothing.
     crate::brush_panel::commit_keyed(app, &before, &brush, key);

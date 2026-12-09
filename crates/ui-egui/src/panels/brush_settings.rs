@@ -79,5 +79,12 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             apply_action(app, &mut brush, action);
         }
     }
+    app.brush_size_preview.note_events(
+        &ctx,
+        app.ui.tool,
+        crate::tools::brush_size_preview::PreviewSource::BrushSettings,
+        crate::tools::brush_size_preview::PreviewAnchor::Center,
+        &reported.tip_preview,
+    );
     super::brush_panel::commit_keyed(app, &before, &brush, reported.key);
 }
