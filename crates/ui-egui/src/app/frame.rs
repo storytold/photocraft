@@ -1,7 +1,8 @@
 use super::{
-    PhotocraftApp, canvas, discard_ui, gpu_canvas, gpu_status, i18n, jobs_ui, last_brush, monitor_status, native_menu, notices, paint_mouse, panels, prefs_ui,
+    PhotocraftApp, canvas, discard_ui, gpu_canvas, gpu_status, i18n, jobs_ui, last_brush, monitor_status, notices, paint_mouse, panels, prefs_ui,
     screen_picker, shortcuts, smart_svg_ui, tool_memory, transform_tool, type_tool, updates_ui, view_cmds,
 };
+use crate::native_menu;
 use craft::ui::contract::Bind;
 use craft::ui::runtime::env::WindowKey;
 use craft::ui::runtime::windows::WindowHost;
@@ -54,6 +55,9 @@ impl PhotocraftApp {
     /// Shared logic body. A wrapping host owns the final reset tail after its own work.
     pub fn logic_frame(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.cap_frame_rate();
+        // The input hook still sees the last pass's window focus. Poll after egui has the current
+        // viewport facts so native key equivalents reach the window that now has the keys.
+        native_menu::poll(self, ctx);
         // Shortcuts run in this phase: a pass whose input carries an injected step acts for the
         // automation client here too.
         self.automation_input = WindowHost::of(ctx).injected_pass();

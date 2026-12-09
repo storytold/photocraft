@@ -46,8 +46,8 @@ pub fn install(_ctx: &egui::Context, _app: &mut PhotocraftApp) -> Option<NativeM
     None
 }
 
-/// Before the frame: reads the menu's events and fires the clicks the gate allows into the runtime.
-/// Key equivalents reach egui as key presses inside craft-menu's driver.
+/// With the current window focus available, reads the menu's events and fires the clicks the gate
+/// allows. Craft-menu's driver delivers key equivalents as key presses.
 pub fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(native) = app.services.native_menu.as_mut() else { return };
     native.poll(ctx);
