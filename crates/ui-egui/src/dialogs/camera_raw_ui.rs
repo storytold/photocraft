@@ -731,7 +731,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     for event in events {
         let outcome = match event {
             RawDevelopEvent::Show(index) => filmstrip::show_raw(app, ctx, index).map(|()| Value::Null),
-            RawDevelopEvent::Item { index, settings, demosaic } => {
+            RawDevelopEvent::Item { index, settings, demosaic, .. } => {
                 filmstrip::take_item(app, index, *settings, demosaic, true);
                 continue;
             }
