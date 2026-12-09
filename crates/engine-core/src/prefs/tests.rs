@@ -273,6 +273,20 @@ fn get_set_reset_by_path() {
 }
 
 #[test]
+fn reset_schema_accepts_section_names_and_dotted_keys() {
+    crate::install().unwrap();
+    let spec = crate::commands::find("prefs.reset").unwrap();
+    let schema = crate::param_schema::of(spec).unwrap();
+    for key in ["path", "section"] {
+        let selector = schema.param(key).unwrap();
+        for value in [json!("performance"), json!("performance.historyStates"), Value::Null] {
+            assert!(selector.accepts(&value), "{key}: {value}");
+        }
+        assert!(!selector.accepts(&json!(7)), "{key} must reject numbers");
+    }
+}
+
+#[test]
 fn reset_rejects_bad_parameters_before_changing_preferences() {
     let mut s = session();
     s.execute("prefs.set", json!({"values": {"performance.historyStates": 17, "general.beepWhenDone": true, "colorSettings.bpc": false}})).unwrap();
