@@ -297,6 +297,17 @@ impl<T: Transport> WebJob<T> {
         if self.ending.is_none() && self.backlog.is_empty() {
             self.check_limits();
         }
+        // A long backlog (a flood of output) is checked over many polls; meanwhile the newest
+        // arrival bounds the time computed already: only a request stops the clock, and nothing
+        // may follow one but the end of the run. Past the limit by then, the run ends now rather
+        // than when its backlog has been worked through.
+        if self.ending.is_none()
+            && let (Some(since), Some(Incoming::Message(_, last))) = (self.since, self.backlog.back())
+            && self.spent + last.saturating_duration_since(since) > self.options.time_limit
+        {
+            self.backlog.clear();
+            self.over_time();
+        }
         if let Some(event) = self.events.pop_front() {
             // The page sees the request now: its time to answer starts now.
             if let (WebEvent::Execute { .. } | WebEvent::Dialog(_), Some((since, _))) = (&event, self.waiting.as_mut()) {
@@ -732,6 +743,33 @@ mod tests {
         assert!(j.reply_executed(Ok(Value::Null)).is_err());
         assert!(fake.answers.borrow().is_empty(), "no answer goes to a Worker that broke the protocol");
         assert!(matches!(j.poll(), Some(WebEvent::Finished(Err(m))) if m.contains("while it waited")));
+    }
+
+    /// A backlog arriving past the time limit ends the run at the next poll, not after its many
+    /// messages were checked a share per poll.
+    #[test]
+    fn a_long_backlog_past_the_time_limit_ends_the_run_at_once() {
+        let fake = Fake::default();
+        let mut o = options();
+        o.time_limit = Duration::from_millis(100);
+        let mut j = job(&fake, o);
+        let start = Instant::now();
+        let line = serde_json::to_string(&FromHost::Output { line: "x".into() }).unwrap();
+        for i in 0..(CHECKS_PER_POLL * 10) {
+            // The last ones arrive past the limit.
+            let at = if i + 1 == CHECKS_PER_POLL * 10 { start + Duration::from_millis(200) } else { start };
+            fake.inbox.borrow_mut().push_back(Incoming::Message(line.clone(), at));
+        }
+        let mut polls = 0;
+        let result = loop {
+            polls += 1;
+            if let Some(WebEvent::Finished(r)) = j.poll() {
+                break r;
+            }
+            assert!(polls < CHECKS_PER_POLL * 20, "the run never ended");
+        };
+        assert!(matches!(&result, Err(m) if m.contains("time limit")), "{result:?}");
+        assert!(polls <= CHECKS_PER_POLL + 2, "ended after {polls} polls, not after the whole backlog");
     }
 
     /// What arrives after the time limit passed does not count, even when the page polls late.
