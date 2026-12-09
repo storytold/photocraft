@@ -91,9 +91,10 @@ pub fn default_shortcut(id: &str) -> Option<String> {
         .or_else(|| crate::tool_shortcuts::tool(id).and_then(crate::tool_shortcuts::default))
 }
 
-/// View navigation that Photoshop keeps live while a dialog is open (so the image can be judged
-/// at any zoom): Zoom In / Out, Fit on Screen, 100%.
-pub const NAV_COMMANDS: [&str; 4] = ["view.zoomIn", "view.zoomOut", "view.fitOnScreen", "view.actualPixels"];
+/// View commands that stay live while a dialog is open, so the image can be judged at any zoom and
+/// through the proof: Zoom In / Out, Fit on Screen, 100%, Proof Colors and Gamut Warning. They only
+/// change how the image is shown, never the document (#14022).
+pub const NAV_COMMANDS: [&str; 6] = ["view.zoomIn", "view.zoomOut", "view.fitOnScreen", "view.actualPixels", "view.proofColors", "view.gamutWarning"];
 
 /// The key press a clipboard event stands for outside text fields, with `mods` held: Copy, Cut
 /// and Paste are ⌘C, ⌘X and ⌘V (with ⇧/⌥ as held). On Windows egui-winit also sends Cut for

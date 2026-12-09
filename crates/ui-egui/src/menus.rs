@@ -169,6 +169,9 @@ mod bar_cursor_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod zoom_out_at_minimum_tests;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod proof_keys_in_dialog_tests;
+
 #[cfg(test)]
 mod open_recent_tests {
     use super::*;
