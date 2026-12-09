@@ -186,6 +186,50 @@ fn iris_depths_models_selection_tiles_and_cancellation() {
 }
 
 #[test]
+fn field_bands_match_the_tiled_kernel_across_band_seams() {
+    let bounds = Rect::new(-17, 11, 140, 230);
+    let area = Rect::new(-9, 17, 131, 222);
+    let pins = vec![FieldPin { x: 0.2, y: 0.3, blur: 12.0 }, FieldPin { x: 0.8, y: 0.7, blur: 0.0 }, FieldPin { x: 0.5, y: 0.9, blur: 4.0 }];
+    let params = crate::FilterParams::FieldBlur { pins: pins.clone() };
+    let crate::Halo::Radius(radius) = params.halo_for(bounds) else { panic!("Field Blur has a radius halo") };
+    let mut selection = Surface::new(PixelFormat::GRAY8);
+    selection.fill_rect(bounds, &[0.4]);
+    selection.fill_rect(Rect::new(3, 19, 85, 144), &[1.0]);
+    for (fmt, extent) in
+        [(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true), Some(bounds)), (PixelFormat::new(ColorMode::Grayscale, SampleType::U16, false), None)]
+    {
+        let n = fmt.channels();
+        let mut surface = Surface::new(fmt);
+        surface.write_region(bounds, &image(bounds, n).data);
+        let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
+        // Half of one band's bytes: the area splits into two bands with a seam mid-way.
+        let whole = Bands::plan(area, radius, n, u64::MAX).expect("one band").bytes;
+        let plan = Bands::plan(area, radius, n, whole / 2).expect("bands");
+        assert!(plan.rows < area.height(), "{fmt:?}: {plan:?} is one band");
+        let got =
+            apply_field_bands(&surface, &params, area, bounds, Some(&selection), extent, &Interrupt::NONE, whole / 2).expect("banded").expect("not cancelled");
+        let mut want = surface.clone();
+        let tile = 64;
+        for y in (area.y0..area.y1).step_by(tile) {
+            for x in (area.x0..area.x1).step_by(tile) {
+                let t = Rect::new(x, y, (x + tile as i32).min(area.x1), (y + tile as i32).min(area.y1));
+                let src = match extent {
+                    Some(e) => Image::read_clamped(&surface, t.inflate(radius), e),
+                    None => Image::read(&surface, t.inflate(radius)),
+                };
+                let mut data = field(&src, t, &ctx, &pins);
+                crate::mix_selection(&mut data, t, &selection, &src, fmt.alpha);
+                want.write_region(t, &data);
+            }
+        }
+        let (got, want) = (got.read_region(bounds), want.read_region(bounds));
+        // Running sums that start at a band edge instead of a tile edge round differently.
+        let worst = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(worst < 1e-4, "{fmt:?}: bands differ from tiles by {worst}");
+    }
+}
+
+#[test]
 #[ignore = "release profiling; run alone with --nocapture"]
 fn iris_profile_baseline_stages() {
     for blur in [15.0, 80.0, 300.0] {

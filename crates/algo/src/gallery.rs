@@ -8,7 +8,10 @@
 
 use photocraft_geom::Rect;
 
+mod field_bands;
 mod spin_plan;
+
+pub(crate) use field_bands::{BAND_BUDGET, Bands, apply as apply_field_bands};
 
 use crate::fxutil::{MAXC, add_sample_premul, gauss_blur_n, gauss_box_radii, premul_window, smoothstep, unpremul_px, xy};
 use crate::image::{Image, premultiply};
@@ -276,22 +279,36 @@ impl PreparedIris {
 
 /// Field Blur: blur amounts at pins, interpolated by inverse squared distance.
 pub(crate) fn field(src: &Image, out: Rect, ctx: &Ctx, pins: &[FieldPin]) -> Vec<f32> {
-    let b = ctx.bounds;
-    if pins.is_empty() {
-        return src.crop(out);
+    let Some(map) = FieldMap::new(pins, ctx.bounds) else { return src.crop(out) };
+    variable_blur(src, out, ctx, map.smax, Blend::Snapped, |x, y| map.sigma(x, y))
+}
+
+/// Field Blur's σ map: the pins' σs weighted by inverse squared distance.
+struct FieldMap {
+    pins: Vec<(f32, f32, f32)>,
+    smax: f32,
+}
+
+impl FieldMap {
+    /// `None` without pins.
+    fn new(pins: &[FieldPin], b: Rect) -> Option<Self> {
+        if pins.is_empty() {
+            return None;
+        }
+        let smax = pins.iter().map(|p| sigma_of(p.blur)).fold(0.0, f32::max);
+        let pins = pins.iter().map(|p| (b.x0 as f32 + p.x * b.width() as f32, b.y0 as f32 + p.y * b.height() as f32, sigma_of(p.blur))).collect();
+        Some(Self { pins, smax })
     }
-    let smax = pins.iter().map(|p| sigma_of(p.blur)).fold(0.0, f32::max);
-    let pts: Vec<(f32, f32, f32)> =
-        pins.iter().map(|p| (b.x0 as f32 + p.x * b.width() as f32, b.y0 as f32 + p.y * b.height() as f32, sigma_of(p.blur))).collect();
-    variable_blur(src, out, ctx, smax, Blend::Snapped, |x, y| {
+
+    fn sigma(&self, x: f32, y: f32) -> f32 {
         let (mut ws, mut s) = (0.0f32, 0.0f32);
-        for &(px, py, sg) in &pts {
+        for &(px, py, sg) in &self.pins {
             let w = 1.0 / ((x - px).powi(2) + (y - py).powi(2) + 1.0);
             ws += w;
             s += w * sg;
         }
         s / ws
-    })
+    }
 }
 
 /// Spin Blur: content inside each ellipse is blurred along arcs about its

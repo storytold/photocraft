@@ -1250,10 +1250,19 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
     let windows = match params.halo_for(bounds) {
         Halo::Bounds => base.saturating_add(bounds.union(&area).size().area().saturating_mul(floats)),
         Halo::Radius(r) => {
-            let side = tile.saturating_add((r.max(0) as u64).saturating_mul(2));
-            base.saturating_add(
-                side.saturating_mul(side).saturating_add(tile.saturating_mul(tile).saturating_mul(3)).saturating_mul(floats).saturating_mul(threads),
-            )
+            // Field Blur runs in row bands of one window each (gallery::Bands).
+            let bands = match params {
+                FilterParams::FieldBlur { .. } => gallery::Bands::plan(area, r, channels, gallery::BAND_BUDGET),
+                _ => None,
+            };
+            if let Some(bands) = bands {
+                base.saturating_add(bands.bytes)
+            } else {
+                let side = tile.saturating_add((r.max(0) as u64).saturating_mul(2));
+                base.saturating_add(
+                    side.saturating_mul(side).saturating_add(tile.saturating_mul(tile).saturating_mul(3)).saturating_mul(floats).saturating_mul(threads),
+                )
+            }
         }
     };
     windows.saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads))
@@ -1372,6 +1381,9 @@ fn apply_tiled_with_impl(
         return apply_box_blur(out, surface, area, extent, selection, &boxes, ctl);
     }
     if let Some(result) = blur::motion_apply::apply(surface, params, area, bounds, selection, extent, tile, ctl) {
+        return result;
+    }
+    if let Some(result) = gallery::apply_field_bands(surface, params, area, bounds, selection, extent, ctl, gallery::BAND_BUDGET) {
         return result;
     }
     // The public tile override must not create a zero-step loop or an
