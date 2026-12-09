@@ -298,7 +298,7 @@ impl<T: Transport> WebJob<T> {
                 self.violation(&format!("more than {MAX_CALLS} commands, dialogs, output lines and window updates"));
             } else if self.backlog_bytes > self.backlog_limit {
                 self.clear_backlog();
-                self.violation(&format!("more than {} MiB of messages", self.backlog_limit >> 20));
+                self.violation(&format!("more than {} MiB of messages the page had not checked yet", self.backlog_limit >> 20));
             }
             // Bounded by count and by time, checked between messages: a few large window
             // updates stop a poll as surely as many small lines (one message is always checked,
