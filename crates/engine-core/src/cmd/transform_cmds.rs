@@ -597,10 +597,11 @@ fn apply_transform(
             if let Some(sampling) = interp.smart_placement {
                 sm.interpolation = Some(sampling);
             }
-            // Fallback appearance for sources that can't be re-rendered.
+            // Keep the placement sampler when the cached image has to stand in for the source.
+            let sampling = sm.sampling();
             if let Some(c) = &mut sm.cache {
                 let src = c.content_bounds();
-                *c = warp_surface(c, src, h, interp.other)?;
+                *c = warp_surface(c, src, h, sampling)?;
             }
             if let Some(m) = &mut sm.filter_mask {
                 m.surface = warp_gray(&m.surface, h, interp.other)?;
