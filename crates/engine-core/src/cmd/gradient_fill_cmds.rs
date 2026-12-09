@@ -441,11 +441,12 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         new_layer(s, &d.doc, p)?
     };
     let top = s.active().and_then(create_anchor);
+    let several = s.active().is_some_and(|st| st.selected_layers().len() > 1);
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
         doc.selection = None;
         // Several selected layers keep the new layer above the topmost of them (#17516); only a
         // lone empty active layer is converted in place.
-        let convert = convert_target(doc, *active).filter(|old| top.is_none_or(|t| t == *old));
+        let convert = convert_target(doc, *active).filter(|_| !several);
         let id = match convert {
             Some(old) => convert_in_place(doc, old, layer)?,
             None => crate::layer_place::insert_new(doc, top.or(*active), layer, crate::layer_place::Place::AutoEditable),

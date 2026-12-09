@@ -39,11 +39,14 @@ fn drag(app: &mut PhotocraftApp, moves: &[f64]) {
     crate::canvas::tool_event(app, ToolEvent::Up { x, y: 300.0 }, none());
 }
 
-/// (layer count, History length, the Top layer's pixels as painted bounds).
+/// (Gradient Fill layer count, History length, the Top layer's pixels as painted bounds). A live
+/// gradient drawn on the empty "Top" layer turns that layer into the fill (#12015), so the fills are
+/// counted, not the layers.
 fn state(app: &PhotocraftApp) -> (usize, usize, photocraft_geom::Rect) {
     let st = app.session.active().unwrap();
     let top = st.doc.layers.iter().find(|l| l.name == "Top").and_then(|l| l.surface()).map_or(photocraft_geom::Rect::EMPTY, |s| s.content_bounds());
-    (st.doc.layers.len(), st.history.past_len(), top)
+    let fills = st.doc.layers.iter().filter(|l| matches!(l.content, photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Gradient { .. }))).count();
+    (fills, st.history.past_len(), top)
 }
 
 #[test]
