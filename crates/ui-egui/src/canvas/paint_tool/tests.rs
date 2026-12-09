@@ -370,32 +370,36 @@ fn soft_brush_click_stays_inside_the_selected_cursor_outline() {
 }
 
 #[test]
-fn one_pixel_soft_normal_brush_marks_the_pixel_corner_inside_its_outline() {
+fn one_pixel_soft_normal_brush_respects_its_unclamped_outline() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 32, "height": 32, "background": "transparent"})).unwrap();
     app.run("tools.setBrush", json!({"brush": {"size": 1, "hardness": 0.0}})).unwrap();
     app.ui.tool = Tool::Brush;
     assert_eq!(app.session.prefs().cursors.painting, photocraft_engine::prefs::PaintingCursor::NormalTip);
 
-    let check = |doc: &Document| {
-        let surface = doc.layers[0].surface().unwrap();
-        for y in 14..18 {
-            for x in 14..18 {
-                // The click straddles four pixel centres inside the cursor's 1 px radius.
-                assert_eq!(surface.rgba(x, y)[3] > 0.0, (15..=16).contains(&x) && (15..=16).contains(&y), "pixel ({x}, {y})");
+    // The selected tip has a 0.34 px Normal radius. At a pixel corner, all four
+    // adjacent pixel centres lie outside the ring. A centred click still paints.
+    for (point_x, point_y, painted) in [(16.0, 16.0, false), (23.5, 16.5, true)] {
+        let check = |doc: &Document| {
+            let surface = doc.layers[0].surface().unwrap();
+            let px = point_x as i32;
+            for y in 15..=17 {
+                for x in px - 1..=px + 1 {
+                    assert_eq!(surface.rgba(x, y)[3] > 0.0, painted && (x, y) == (px, 16), "pixel ({x}, {y})");
+                }
             }
-        }
-    };
-    tool_event(&mut app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, M);
-    check(&display_doc(&mut app, 0).0);
-    tool_event(&mut app, ToolEvent::Up { x: 16.0, y: 16.0 }, M);
-    check(&app.session.active().unwrap().doc);
+        };
+        tool_event(&mut app, ToolEvent::Down { x: point_x, y: point_y, pressure: 1.0 }, M);
+        check(&display_doc(&mut app, 0).0);
+        tool_event(&mut app, ToolEvent::Up { x: point_x, y: point_y }, M);
+        check(&app.session.active().unwrap().doc);
+    }
 }
 
 #[test]
 fn subpixel_soft_brush_uses_the_displayed_outline() {
-    // The plain Full Size circle has a 1 px radius floor. A traced Full Size tip shows a 0.25 px radius.
-    for (mode, angle, inside, outside) in [("fullSizeTip", 0.0, 0.375, 1.125), ("fullSizeTip", 30.0, 0.125, 0.375), ("normalTip", 30.0, 0.125, 0.1875)] {
+    // The plain Full Size radius is 0.375 px. A traced Full Size tip shows a 0.25 px radius.
+    for (mode, angle, inside, outside) in [("fullSizeTip", 0.0, 0.25, 0.5), ("fullSizeTip", 30.0, 0.125, 0.375), ("normalTip", 30.0, 0.125, 0.1875)] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": 32, "height": 32, "background": "transparent", "depth": 32})).unwrap();
         app.run("tools.setBrush", json!({"brush": {"size": 0.5, "hardness": 0.0, "angle": angle}})).unwrap();
