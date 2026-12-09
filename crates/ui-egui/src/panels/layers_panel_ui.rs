@@ -130,6 +130,21 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         return crop_rows();
     }
     let command = |id: &str| PanelRow::Command(CommandRef::new(id));
+    // Transparent Indexed documents have an Index layer rather than an opaque Background.
+    if app.session.active().is_some_and(|st| {
+        st.doc.mode == photocraft_doc::ColorMode::Indexed && st.active_layer.is_some_and(|id| !st.doc.is_background(id)) && st.selected_layers().len() == 1
+    }) {
+        let mut rows = vec![
+            command("layer.quickExportAsPng"),
+            command("layer.exportAs"),
+            PanelRow::Separator,
+            command("layer.new.artboardFromLayers"),
+            PanelRow::Separator,
+        ];
+        let words = Env::of_root(app.ctx()).words::<LayersPanelWords>();
+        rows.extend(craft::layers::ui::panel::panel_rows(&words));
+        return rows;
+    }
     let any_hidden = app.session.active().is_some_and(|st| st.selected_layers().iter().any(|id| st.doc.layer(*id).is_some_and(|l| !l.visible)));
     // With the Background active the menu starts with Layer from Background…, the Layer › New entry (#16765).
     let background_active = app.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| st.doc.is_background(id)));
