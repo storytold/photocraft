@@ -445,7 +445,21 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             .then(|| {
                 let (xf, target) = (&drawn, &given);
                 // PLAN: `live` is the field canvas-widgets-w32 adds to `GpuRequest` (cw.P19); its name follows w32's decision.
-                gpu_picture(app, &GpuRequest { ctx, idx, doc, output, view: xf, target, zoom: view.zoom, render_zoom: view.zoom, live: live.as_ref() })
+                gpu_picture(
+                    app,
+                    &GpuRequest {
+                        ctx,
+                        idx,
+                        doc,
+                        output,
+                        view: xf,
+                        target,
+                        zoom: view.zoom,
+                        render_zoom: view.zoom,
+                        live: live.as_ref(),
+                        transform_preview: !transform_picture.is_empty(),
+                    },
+                )
             })
             .flatten();
         match &picture {

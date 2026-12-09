@@ -1394,6 +1394,45 @@ fn artboard_transform_overlay_does_not_cover_moving_pixels_with_the_board_backgr
 }
 
 #[test]
+fn artboard_smart_object_drag_can_be_undone_in_free_transform() {
+    use crate::canvas::testing::{move_to, press, release};
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 720, "height": 320, "background": "transparent"})).unwrap();
+    app.run("layer.new.artboard", json!({"rect": [420, 0, 300, 320], "background": "white"})).unwrap();
+    let board = app.run("layer.new.artboard", json!({"rect": [0, 0, 380, 320], "background": "white"})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 60, "y": 60, "width": 120, "height": 80})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let original = app.session.active().unwrap().doc.clone();
+    assert_eq!(original.artboard_of(layer), Some(LayerId(board)));
+
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    let before = quad_of(open(&app));
+    let mods = egui::Modifiers::NONE;
+    for (from, to) in [([120.0, 100.0], [290.0, 208.0]), (before[2], [270.0, 200.0])] {
+        move_to(&mut app, from, mods);
+        press(&mut app, from, mods);
+        move_to(&mut app, to, mods);
+        assert_ne!(quad_of(open(&app)), before, "the transform follows the pointer");
+        let (under, _) = crate::canvas::display_doc(&mut app, 0);
+        assert!(!under.layer(layer).unwrap().visible, "the canvas under the moving picture hides the source layer");
+        release(&mut app, to, mods);
+        assert!(crate::menus::is_enabled(&app, "edit.undo"), "the completed gesture is undoable");
+        crate::menus::invoke(&mut app, &ctx, "edit.undo", json!({})).unwrap();
+        assert_eq!(quad_of(open(&app)), before);
+        assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &original), "the preview leaves the layer tree untouched");
+    }
+}
+
+#[test]
 fn artboard_solo_preview_keeps_holes_transparent_and_the_board_clip() {
     use photocraft_doc::ArtboardBackground;
     let (app, board_id, red_id) = artboard_preview_app(ArtboardBackground::White);

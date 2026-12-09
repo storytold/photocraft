@@ -28,6 +28,8 @@ pub(crate) struct GpuRequest<'a> {
     pub target: &'a CanvasView,
     /// The gradient a tool proposes this pass, shown over the document.
     pub live: LiveProposal<'a>,
+    /// The canvas also draws a Free Transform preview over this picture.
+    pub transform_preview: bool,
     /// Physical pixels per document pixel on screen, and the zoom live previews are reduced for.
     pub zoom: f32,
     pub render_zoom: f32,
@@ -106,7 +108,14 @@ pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Opti
     }
     // The redraw's first reduced picture is sized for the larger zoom of the view on screen and its target.
     let scale = (req.target.zoom.max(req.view.zoom) * f64::from(ctx.pixels_per_point())) as f32;
-    if ensure_gpu(app, ctx, idx, redraw_focus(req.target, req.view), req.live, scale) {
+    let focus = redraw_focus(req.target, req.view);
+    if ensure_gpu(app, ctx, idx, focus, req.live, scale) {
+        // A deferred refresh can still show the source pixels under the moving preview.
+        // Draw the current composite through the CPU canvas until the GPU has the visible blocks.
+        let visible = if app.ui.view.pattern_preview { doc.bounds() } else { super::textures::visible_doc_rect(req.view) };
+        if req.transform_preview && app.redraws.get(&doc.id).is_some_and(|redraw| redraw.pending_in(visible)) {
+            return None;
+        }
         app.perf.gpu = true;
         let view_key = egui::Id::unique(("pc-canvas", ctx.viewport_id(), idx)).value();
         let display = sync_display_lut(app, doc, doc.id.0, output);
