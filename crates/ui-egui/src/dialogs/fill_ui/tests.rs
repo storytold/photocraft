@@ -185,10 +185,9 @@ fn open_fill_retains_its_target_when_ui_set_changes_mask_target() {
     }
 }
 
-/// The held OK refuses a different document through window.open, or a different layer in the same document.
+/// The held OK refuses a different document (a tab switch), or a different layer in the same document.
 #[test]
 fn open_fill_and_stroke_refuse_a_different_document_or_layer() {
-    use crate::control::{ControlRequest, Reply, handle};
     for command in [COMMAND, crate::stroke_ui::COMMAND] {
         for change in ["document", "layer"] {
             let mut app = app();
@@ -209,9 +208,9 @@ fn open_fill_and_stroke_refuse_a_different_document_or_layer() {
                 set(&mut app, id, "location", json!("inside"));
             }
             if change == "document" {
-                let (request, _) = ControlRequest::new("ui.window.open", json!({"document": 1}));
-                let Reply::Done(_) = handle(&mut app, &ctx, &request) else { panic!("window.open should finish immediately") };
-                assert_eq!(app.session.active_index(), Some(1), "the real control path changed the document while the dialog stayed open");
+                // `ui.window.open` is refused under a modal dialog (#13165); a tab click is the way left.
+                assert!(app.session.set_active(1));
+                assert_eq!(app.session.active_index(), Some(1), "the document changed while the dialog stayed open");
             } else {
                 app.session.select_layer(other_layer).unwrap();
                 assert_eq!(app.session.active_index(), Some(0));
@@ -313,11 +312,12 @@ fn reset_fill_restores_the_original_native_inks_for_the_same_rgb() {
     use craft::ui::testing::Fixture;
     use std::{cell::RefCell, rc::Rc};
     let original = [0., 0., 0., 1.];
-    let reset = defaults([0.; 3], None, Some(original));
+    let reset = defaults([0.; 3], None, Some(original), None);
+    let rows = rows(&app(), None, None);
     let fields = Rc::new(RefCell::new(reset.clone()));
     let shown = fields.clone();
     let mut fixture = Fixture::new(move |ui| {
-        ParamDialog::new(COMMAND, "Fill", rows([0.; 3], None)).values(Bind::bound(&mut *shown.borrow_mut())).reset_to(reset.clone()).show(ui);
+        ParamDialog::new(COMMAND, "Fill", rows.clone()).values(Bind::bound(&mut *shown.borrow_mut())).reset_to(reset.clone()).show(ui);
     });
     fixture.settle();
     fields.borrow_mut().set("contents", "color");

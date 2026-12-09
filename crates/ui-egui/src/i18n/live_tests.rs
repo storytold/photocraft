@@ -1,6 +1,7 @@
 //! Behavioural checks for switching languages in a running shell.
 
 use super::*;
+use crate::paint_test_support::drawn_text;
 use crate::prefs_ui::{apply_window, open_preferences, set_draft, window_open};
 use crate::{PhotocraftApp, Services};
 use craft::settings::testing::MemoryFiles;
@@ -297,7 +298,58 @@ fn a_control_request_changes_the_drawing_language_in_the_same_frame() {
     });
 }
 
-/// The draft language previews inside the Preferences window only; Apply commits it.
+#[test]
+fn tool_rail_tooltip_and_flyout_follow_the_selected_language() {
+    if !needs_catalogs() {
+        return;
+    }
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    with_language(Lang::EN, || {
+        let mut h = harness();
+        h.state_mut().ui.tool = crate::state::Tool::RectMarquee;
+        for code in ["en", "ja", "zh-hans", "en"] {
+            h.state_mut().run("prefs.set", json!({"path": "interface.language", "value": code})).unwrap();
+            h.run_steps(3);
+
+            let locale = lang(code);
+            let rectangular = tr(locale, "Rectangular Marquee Tool");
+            let elliptical = tr(locale, "Elliptical Marquee Tool");
+            if code != "en" {
+                assert_ne!(rectangular, "Rectangular Marquee Tool");
+                assert_ne!(elliptical, "Elliptical Marquee Tool");
+            }
+            let slot = h
+                .query_all_by_label(rectangular)
+                .rfind(|node| node.rect().width() >= 16.0)
+                .unwrap_or_else(|| panic!("{code}: the toolbar slot must use the selected language"));
+            let at = slot.rect().center();
+            h.hover_at(at);
+            h.run_steps(45);
+            assert!(
+                h.query_all_by_role(Role::Tooltip)
+                    .any(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(rectangular) && label.ends_with("(M)"))),
+                "{code}: the toolbar tooltip must show the translated name and keep its shortcut"
+            );
+
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+                h.step();
+            }
+            h.run_steps(4);
+            assert!(
+                h.query_all_by_role(Role::MenuItemCheckBox).any(|node| node.accesskit_node().label().as_deref() == Some(elliptical)),
+                "{code}: the flyout must translate the other tools"
+            );
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+            assert_eq!(h.state().ui.tool, crate::state::Tool::RectMarquee);
+        }
+    });
+}
+
+/// The draft language previews inside the Preferences window only; OK commits it.
 #[test]
 fn preferences_preview_does_not_commit_until_applied_and_survives_reload() {
     if !needs_catalogs() {
@@ -313,7 +365,7 @@ fn preferences_preview_does_not_commit_until_applied_and_survives_reload() {
         let fr = lang("fr");
         assert!(text.iter().any(|text| text == tr(fr, "Appearance")), "the draft language must translate the visible window");
         assert!(text.iter().any(|text| text == tr(fr, "Cancel")), "the window buttons must preview the language too");
-        assert!(text.iter().any(|text| text == tr(fr, "Apply")), "Apply must use the draft language without committing it");
+        assert!(text.iter().any(|text| text == tr(fr, "OK")), "OK must use the draft language without committing it");
         assert!(text.iter().any(|text| text == "File"), "the main window keeps its committed language");
         assert_eq!(h.state().session.prefs().interface.language, "auto");
         assert_eq!(current(), Lang::EN, "preview must not leak to the main window");
@@ -334,19 +386,4 @@ fn preferences_preview_does_not_commit_until_applied_and_survives_reload() {
         restored.load_prefs_json(&saved).expect("reload preferences");
         assert_eq!(restored.prefs().interface.language, "ko");
     });
-}
-
-fn drawn_text(h: &egui_kittest::Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
-    fn collect(shape: &egui::Shape, text: &mut Vec<String>) {
-        match shape {
-            egui::Shape::Text(shape) => text.push(shape.galley.job.text.clone()),
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, text)),
-            _ => {}
-        }
-    }
-    let mut text = Vec::new();
-    for shape in &h.output().shapes {
-        collect(&shape.shape, &mut text);
-    }
-    text
 }

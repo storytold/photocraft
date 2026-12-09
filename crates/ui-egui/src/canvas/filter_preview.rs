@@ -30,8 +30,25 @@ mod tests;
 /// the very stall this avoids.
 pub(crate) fn filter_preview_factor(app: &PhotocraftApp, doc: &Document, cmd: &str, params: &serde_json::Value) -> u32 {
     // A smart filter edit re-renders the whole stack: every stage constrains the factor.
-    let k = crate::filter_dialog::smart_preview_factor(doc, cmd, params, crate::proxy::preview_factor(doc, crate::proxy::reduced_previews(app)));
-    if cfg!(target_arch = "wasm32") { k } else { crate::proxy::view_factor(k, app.current_zoom(), doc.size.area()) }
+    let k = crate::filter_dialog::smart_preview_factor(doc, cmd, params, crate::proxy::app_factor(app, doc));
+    filter_preview_view_limit(app, doc, k)
+}
+
+/// Plan an ordinary filter request, preserving the Smart Filter planner when the request targets a Smart Object.
+pub(crate) fn direct_filter_preview_factor(app: &PhotocraftApp, doc: &Document, cmd: &str, params: &serde_json::Value) -> u32 {
+    if cmd == "filter.noise.median"
+        && let Ok(id) = photocraft_engine::commands::layer_param(&app.session, params)
+        && doc.layer(id).is_some_and(|layer| matches!(layer.content, photocraft_doc::LayerContent::Raster(_)))
+    {
+        // Check the rounded radius at the actual view ceiling. A smaller factor can fit it less well.
+        let k = filter_preview_view_limit(app, doc, crate::proxy::app_factor(app, doc));
+        return crate::filter_dialog::median_preview_factor(params, k);
+    }
+    filter_preview_factor(app, doc, cmd, params)
+}
+
+fn filter_preview_view_limit(app: &PhotocraftApp, doc: &Document, k: u32) -> u32 {
+    if cfg!(target_arch = "wasm32") { k } else { crate::proxy::view_factor(k, app.current_zoom(), crate::proxy::planning_area(app, doc)) }
 }
 
 /// The open adjustment dialog (a plain one or a Smart Filter edit) while its preview shows: its dialog id and what OK
@@ -48,12 +65,27 @@ fn adjust_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, S
     Some((open.id, cmd, params))
 }
 
+/// An open preview dialog's request: the dialog, its command and its parameters.
+type PreviewRequest = (craft::ui::dialog::DialogId, String, String);
+
+/// What the canvas shows of an open filter or adjustment dialog's preview, for the document area's version
+/// (`region_versions::canvas`): the request the dialog asks for (its fields change with no command) and the result
+/// on screen, with whether OK's job is running.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> (Option<PreviewRequest>, Option<(usize, bool)>) {
+    let request = adjust_request(app).map(|(id, command, params)| (id, command, params.to_string()));
+    let shown = app.filter_preview.as_ref().map(|p| (p.result.as_ref().map_or(0, |doc| std::sync::Arc::as_ptr(doc) as usize), p.committing));
+    (request, shown)
+}
+
 /// Live preview for an open filter dialog: run the filter on the proxy and upload it. With
 /// background jobs (the desktop app) it computes on one background worker
 /// (`filter_preview_worker`); otherwise (web, tests, `PHOTOCRAFT_INLINE_JOBS`) it keeps the
 /// deterministic inline path (#1676), which also lets headless/CPU tests inspect previews
 /// without a GPU texture.
 pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &egui::Context) -> Option<(u32, u64, [u32; 2])> {
+    // Alt+P toggles the Calculations dialog's Preview box: the pinned framework draws the box but keys no
+    // shortcut to it, and the canvas pass is where a live preview is asked for (#14530).
+    crate::dialogs::calculations_ui::preview_shortcut(app, ctx);
     if let Some(held) = committed_filter_preview(app, idx) {
         return held;
     }
@@ -88,6 +120,10 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             crate::smart_filter_dialog::blend_command(app, &target, &dialog_fields).ok()?
         } else if crate::smart_filter_dialog::is_target(&target) {
             crate::smart_filter_dialog::params_command(app, &target, &key, crate::filter_dialog::params_of(&fields)).ok()?
+        } else if key == crate::dialogs::calculations_ui::COMMAND {
+            // Calculations previews the result channel as a grey image over the whole canvas, not the
+            // (unchanged) post-OK document: the values run as their New Document result (#14530).
+            crate::dialogs::calculations_ui::preview_request(app, &fields)
         } else {
             (key.clone(), app.with_mask_target(&key, crate::filter_dialog::params_of(&fields)))
         };
@@ -97,7 +133,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let st = app.session.documents().get(idx)?;
     let bounds = st.doc.bounds();
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
-    let k = if cmd == FADE { 1 } else { filter_preview_factor(app, &st.doc, &cmd, &params) };
+    let k = if cmd == FADE { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
     // Duplicate document windows can show different parts of the same shared preview.
     let multiple_views = app.ui.document_windows.floating.iter().any(|(g, _)| g.documents.contains(&st.doc.id) && app.ui.window_views.contains_key(&g.id));
     // Only the preview copy gets this region. OK still dispatches the dialog's full parameters.
@@ -216,7 +252,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             }
         }
         if app.filter_preview_worker.busy() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            craft::ui::runtime::frame::request_repaint_after(ctx, std::time::Duration::from_millis(16).as_secs_f64());
         }
         let preview = app.filter_preview.as_ref()?;
         // Keep the last preview during a drag, but never one from another source or dialog. It is
@@ -385,11 +421,11 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
         (st.doc.id, st.revision, st.doc.clone())
     };
     // Low-resolution previews off: k is 1 and the canvas shows `display_doc` (full size).
-    let mut k = crate::proxy::preview_factor(&doc, crate::proxy::reduced_previews(app));
+    let mut k = crate::proxy::app_factor(app, &doc);
     // Zoomed in, a proxy coarser than the screen showed the drag in k-pixel blocks (#5764): when
     // the wgpu compositor draws the full-size document, use a proxy only as coarse as the screen
     // (none at 50 % and closer). Otherwise the full size would be a CPU composite per change.
-    let fine = crate::proxy::view_factor(k, zoom, doc.size.area());
+    let fine = crate::proxy::view_factor(k, zoom, crate::proxy::planning_area(app, &doc));
     if fine < k && app.gpu.as_ref().is_some_and(|g| g.supports(&doc)) {
         k = fine;
     }

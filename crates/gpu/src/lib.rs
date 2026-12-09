@@ -50,6 +50,7 @@ pub mod plan;
 mod prefix;
 #[cfg(not(target_arch = "wasm32"))]
 mod skin_smooth;
+mod suffix;
 pub mod timing;
 
 use std::collections::HashMap;
@@ -77,12 +78,14 @@ pub struct Compositor {
     residents: HashMap<ResKey, Resident>,
     fx: HashMap<FxKey, FxEntry>,
     prefix: prefix::Prefix,
+    /// The stack above a repeatedly edited layer, cached as three renders of it.
+    suffix: suffix::Suffix,
     /// Effect temporaries (R32F, region sized) and the frame they were last used.
     temps: Vec<(Tex, u64)>,
     patterns: HashMap<String, CachedPattern>,
-    /// The colour mode of the document being encoded: patterns paint in it
+    /// How the document being encoded takes its patterns' colours: they paint in it
     /// (`photocraft_compose::pattern::pattern_rgba`).
-    pattern_mode: photocraft_color::ColorMode,
+    pattern_space: photocraft_compose::pattern::PatternSpace,
     /// The document being encoded, which owns the patterns it paints with.
     pattern_doc: DocId,
     /// GPU memory pattern textures may hold ([`PATTERN_BUDGET`] by default).

@@ -294,30 +294,53 @@ fn nan_and_out_of_range_output_is_sanitised() {
 
 #[test]
 fn hostile_modules_fail_quickly() {
-    // Wall-clock, not just the instruction budget: under memory pressure
-    // "memory.grow forever" took 6-8s on the artcraft k8s gate pods and
-    // tripped this 5s bound, then passed on the next main run.
-    let quick = Duration::from_secs(15);
-    let cases: Vec<(&str, Vec<u8>)> = vec![
-        ("infinite loop", ok_module("(loop $l (br $l)) (i32.const 0)")),
-        ("memory.grow bomb, then trap", ok_module("(loop $l (br_if $l (i32.ne (memory.grow (i32.const 512)) (i32.const -1)))) unreachable")),
-        ("memory.grow forever", ok_module("(loop $l (drop (memory.grow (i32.const 1))) (br $l)) (i32.const 0)")),
-        ("out-of-bounds write", ok_module("(i32.store (i32.const -4) (i32.const 0)) (i32.const 0)")),
-        ("trap", ok_module("unreachable")),
-        ("division by zero", ok_module("(i32.div_u (i32.const 1) (local.get $ch))  (drop) (i32.div_u (i32.const 1) (i32.const 0))")),
-        ("deep recursion", module(MANIFEST, 1, "(call $r) (i32.const 0)", "(func $r (call $r))")),
-        ("error code", ok_module("(i32.const 7)")),
-        ("wrong ABI version", module(MANIFEST, 2, "(i32.const 0)", "")),
-        ("bad manifest", module("not json", 1, "(i32.const 0)", "")),
-        ("manifest with a bad id", module(r#"{"id":"a b","name":"x","kind":"filter"}"#, 1, "(i32.const 0)", "")),
-        ("manifest of the wrong kind", module(r#"{"id":"a","name":"x","kind":"panel"}"#, 1, "(i32.const 0)", "")),
-        ("start function loops", module(MANIFEST, 1, "(i32.const 0)", "(func $spin (loop $l (br $l))) (start $spin)")),
-        ("WASI import", module(MANIFEST, 1, "(i32.const 0)", r#"(import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32)))"#)),
+    // What bounds each hostile module is a deterministic limit (the instruction budget, the
+    // memory cap, the recursion cap, a trap or a load-time check), so the test asserts *which*
+    // limit stopped it, not a wall-clock number. A fixed bound (5s, then 15s) failed on the
+    // loaded k8s gate pods, where the same fuel budget took 5s for "infinite loop" and 16s for
+    // "memory.grow forever" (a failed grow costs one unit of fuel but more host time than a
+    // plain instruction): runs 45080918115, 45089590368, 45117153942, 46784617122,
+    // 46908834939. A module that runs into the host's wall-clock deadline
+    // (`Limits::wall_time_ms`) ends with "time budget" instead of "instruction budget" and
+    // fails the error check, so no separate timing assertion is needed.
+    // `wall_clock_budget_stops_runaway_plugins` covers the deadline itself.
+    let budget = |e: &Error| *e == Error::Limit("instruction budget".into());
+    let trap = |what: &'static str| move |e: &Error| matches!(e, Error::Trap(m) if m.contains(what));
+    let abi = |e: &Error| matches!(e, Error::Abi(_));
+    let manifest = |e: &Error| matches!(e, Error::Manifest(_));
+    type Expect = Box<dyn Fn(&Error) -> bool>;
+    let cases: Vec<(&str, Vec<u8>, Expect)> = vec![
+        ("infinite loop", ok_module("(loop $l (br $l)) (i32.const 0)"), Box::new(budget)),
+        (
+            "memory.grow bomb, then trap",
+            ok_module("(loop $l (br_if $l (i32.ne (memory.grow (i32.const 512)) (i32.const -1)))) unreachable"),
+            Box::new(trap("unreachable")),
+        ),
+        ("memory.grow forever", ok_module("(loop $l (drop (memory.grow (i32.const 1))) (br $l)) (i32.const 0)"), Box::new(budget)),
+        ("out-of-bounds write", ok_module("(i32.store (i32.const -4) (i32.const 0)) (i32.const 0)"), Box::new(trap("out of bounds"))),
+        ("trap", ok_module("unreachable"), Box::new(trap("unreachable"))),
+        (
+            "division by zero",
+            ok_module("(i32.div_u (i32.const 1) (local.get $ch))  (drop) (i32.div_u (i32.const 1) (i32.const 0))"),
+            Box::new(trap("divide by zero")),
+        ),
+        ("deep recursion", module(MANIFEST, 1, "(call $r) (i32.const 0)", "(func $r (call $r))"), Box::new(trap("stack"))),
+        ("error code", ok_module("(i32.const 7)"), Box::new(|e: &Error| matches!(e, Error::Failed(_)))),
+        ("wrong ABI version", module(MANIFEST, 2, "(i32.const 0)", ""), Box::new(abi)),
+        ("bad manifest", module("not json", 1, "(i32.const 0)", ""), Box::new(manifest)),
+        ("manifest with a bad id", module(r#"{"id":"a b","name":"x","kind":"filter"}"#, 1, "(i32.const 0)", ""), Box::new(manifest)),
+        ("manifest of the wrong kind", module(r#"{"id":"a","name":"x","kind":"panel"}"#, 1, "(i32.const 0)", ""), Box::new(manifest)),
+        ("start function loops", module(MANIFEST, 1, "(i32.const 0)", "(func $spin (loop $l (br $l))) (start $spin)"), Box::new(budget)),
+        (
+            "WASI import",
+            module(MANIFEST, 1, "(i32.const 0)", r#"(import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32)))"#),
+            Box::new(abi),
+        ),
     ];
-    for (name, bytes) in cases {
+    for (name, bytes, expected) in cases {
         let (e, t) = run_err(&bytes, Limits::default());
-        assert!(t < quick, "{name} took {t:?}");
         eprintln!("{name}: {e} ({t:?})");
+        assert!(expected(&e), "{name} was stopped by the wrong thing: {e:?} after {t:?}");
     }
 }
 

@@ -49,13 +49,18 @@ pub mod preset_store;
 pub mod presets;
 pub mod proof_sim;
 mod scratch;
+#[cfg(not(target_arch = "wasm32"))]
+pub use scratch::system_temp_dir;
 pub mod select_mask_edits;
 pub mod shell_commands;
 pub mod shortcut_sets;
 mod slots;
 pub mod snap;
 mod state;
-pub use variables_cmds::{DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, data_set_preview, export_data_sets_with, import_data_sets_text};
+pub use variables_cmds::{
+    DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, DataSetsExportReport, StoppedDataSet, data_set_preview, export_data_sets_report_with, export_data_sets_with,
+    import_data_sets_text,
+};
 pub use video_cmds::render_video_with;
 
 use std::sync::Arc;
@@ -157,7 +162,7 @@ pub use cmd::vp_cmds;
 pub use cmd::warp_cmds;
 pub use cmd::web_cmds;
 pub use cmd::wia_cmds;
-pub use doc_state::{CopiedStyle, DocState, DocStateInputs, PRECHECKED, ToolState, selected_in};
+pub use doc_state::{CopiedStyle, DocState, DocStateInputs, PRECHECKED, RoleModel, ToolState, selected_in};
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;
@@ -184,6 +189,16 @@ pub fn pixels_mut(l: &mut photocraft_doc::Layer) -> Result<&mut photocraft_raste
 }
 
 /// The active document's active layer, for `enabled` predicates.
+/// Why a pixel edit is refused when the active layer is the empty Background row of a Multichannel
+/// document ([`photocraft_doc::Document::is_multichannel_inks_only`]): the image lives in the ink
+/// channels, and that row never shows a pixel, so an edit of it would report success and change
+/// nothing (#18164). A targeted channel is edited instead.
+pub fn ink_background_refusal(s: &Session) -> Option<&'static str> {
+    let d = s.active()?;
+    (d.doc.is_multichannel_inks_only() && d.active_layer.is_some_and(|id| d.doc.is_background(id)))
+        .then_some("the image of a Multichannel document is in its channels; target a channel to edit it")
+}
+
 pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Layer, String> {
     let d = s.active().ok_or("no document open")?;
     d.active_layer.and_then(|id| d.doc.layer(id)).ok_or_else(|| "no active layer".into())
@@ -225,6 +240,11 @@ pub struct Session {
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
     pub coalesce_request: Option<String>,
+    /// Set by the Type tools only while their gesture makes the layer a typing session edits
+    /// (#17921). `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but
+    /// the tools still edit and show their text on that working layer there, and their commit
+    /// decides what it becomes. No command, action, script or automation request sets it.
+    pub type_tool_working_layer: bool,
     /// The outer action's original document/history states, independent of command transactions.
     action_history: Option<action_history::ActionHistory>,
     /// Weak leases expire when every copy of a suspended continuation is abandoned.
@@ -235,7 +255,7 @@ pub struct Session {
     /// Pixels copied with Edit › Copy / Cut (shared by all documents, like Photoshop).
     pub clipboard: craft_tracked::Tracked<Option<state::Clip>>,
     /// Layer › Layer Style › Copy Layer Style: the effects and the Blending Options
-    /// ([`CopiedStyle`]: blend mode, fill opacity, Advanced Blending, Blend If, channels).
+    /// ([`CopiedStyle`]: layer opacity, blend mode, fill opacity, Advanced Blending, Blend If, channels).
     pub style_clipboard: craft_tracked::Tracked<Option<CopiedStyle>>,
     /// Shape path context menu: copied vector fill and stroke styles.
     pub path_fill_clipboard: Option<photocraft_doc::Fill>,
@@ -329,9 +349,19 @@ pub struct Session {
 }
 
 #[cfg(test)]
+mod bitmap_new_channel_tests;
+#[cfg(test)]
+mod bitmap_quick_mask_tests;
+#[cfg(test)]
 mod embed_all_linked_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;
+#[cfg(test)]
+mod locked_group_child_message_tests;
+#[cfg(test)]
+mod new_layer_name_counter_tests;
+#[cfg(test)]
+mod quick_mask_history_name_tests;
 
 #[cfg(test)]
 mod second_keys_zoom_actions_tests;
