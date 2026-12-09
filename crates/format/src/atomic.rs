@@ -183,7 +183,8 @@ impl AtomicFs for RealFs {
 }
 
 /// Whether `path` is in the document portal's mount: `/run/user/<uid>/doc/…` on the host and in a
-/// Flatpak sandbox, or `/run/flatpak/doc/…` in the sandbox.
+/// Flatpak sandbox, or `/run/flatpak/doc/…` in the sandbox. Only Linux has the portal.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn in_document_portal(path: &Path) -> bool {
     use std::path::Component;
     let mut parts = path.components();
