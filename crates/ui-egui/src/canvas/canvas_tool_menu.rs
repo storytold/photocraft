@@ -1075,6 +1075,9 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
     if command == PASTEBOARD_TASK_BAR && !app.ui.panels.context_task_bar {
         return "Show Contextual Task Bar";
     }
+    if menu.tool == Tool::PathSelection {
+        return path_selection_row_label(app, menu, label, command);
+    }
     if command != "path.transform" || !matches!(menu.tool, Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen) {
         return label;
     }
@@ -1087,6 +1090,52 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
             || st.doc.walk().iter().any(|(_, _, l)| l.vector_mask.is_some() || matches!(l.content, LayerContent::Shape(_)))
     });
     if any_path { label } else { "Free Transform" }
+}
+
+/// The Path Selection menu's transform, Fill and Stroke rows, as measured (#13289): with no path targeted the
+/// transform row reads **Free Transform** (greyed), whatever saved paths or shape layers the document has; with
+/// components of the targeted path selected the Fill and Stroke rows read **Fill Subpath…** / **Stroke Subpath…**,
+/// and act on those components only. Several selected components read **Fill Subpaths…** / **Stroke Subpaths…**, the
+/// Add Anchor Point menu's wording (#12710; not measured for Path Selection).
+fn path_selection_row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'static str, command: &str) -> &'static str {
+    match command {
+        "path.transform" if !menu.has_path => "Free Transform",
+        "path.fill" | "path.stroke" => {
+            let Some(components) = selected_components(app, menu) else { return label };
+            match (command, components.len() > 1) {
+                ("path.fill", false) => "Fill Subpath…",
+                ("path.fill", true) => "Fill Subpaths…",
+                (_, false) => "Stroke Subpath…",
+                (_, true) => "Stroke Subpaths…",
+            }
+        }
+        _ => label,
+    }
+}
+
+/// The components Path Selection has selected on the path the menu was opened for, as the subpath ranges of each;
+/// `None` for another tool, with nothing selected, or with the selection on another path (the menu's rows then act on
+/// the whole path).
+fn selected_components(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<std::ops::Range<usize>>> {
+    if menu.tool != Tool::PathSelection || pen_pending(app) {
+        return None;
+    }
+    let name = menu.path_name.as_deref()?;
+    let (target, path, heads) = crate::path_components::selected(app)?;
+    let st = app.session.active()?;
+    let same = match target {
+        PathRef::Work => name == "work",
+        PathRef::Saved(i) => st.doc.paths.get(i).is_some_and(|p| p.name == name),
+        PathRef::Layer(id) => name == "layer" && st.active_layer.is_some_and(|a| a.0 == id),
+        _ => false,
+    };
+    let components: Vec<_> = path.components().into_iter().filter(|c| heads.contains(&c.start)).collect();
+    (same && !components.is_empty()).then_some(components)
+}
+
+/// The subpath indices Fill Subpath… and Stroke Subpath… act on: every subpath of the selected components.
+fn selected_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usize>> {
+    selected_components(app, menu).map(|components| components.into_iter().flatten().collect())
 }
 
 /// The Add Anchor Point menu's Fill, Stroke and transform rows, labelled as measured (#12710): with
@@ -1799,9 +1848,11 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         "layer.vectorMask.fromPath" => has_path && can_mask && !pending_layer,
         "path.delete" => has_path && !pending_layer && (pending || menu.path_name.as_deref() != Some("layer")),
         "edit.defineCustomShape" | "path.toSelection" | "path.transform" | "paint.symmetryFromPath" => has_path,
-        "view.newGuidesFromShape" => shape && !pending,
+        // #13289: Path Selection lists both enabled with or without a targeted path (what they do then was not measured
+        // and is unchanged).
+        "view.newGuidesFromShape" => (shape || menu.tool == Tool::PathSelection) && !pending,
         "path.fill" | "path.stroke" => has_path && can_paint && !pending_layer,
-        "path.clippingPath.set" => saved && !pending,
+        "path.clippingPath.set" => (saved || menu.tool == Tool::PathSelection) && !pending,
         "layer.combineShapes.unite"
         | "layer.combineShapes.subtractFrontShape"
         | "layer.combineShapes.intersectShapeAreas"
@@ -2181,6 +2232,14 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
     }
     let name = if pending { Some(if pending_layer { "layer" } else { "work" }.to_string()) } else { menu.path_name.clone() }
         .ok_or_else(|| "No path is available for this action".to_string())?;
+    // Fill Subpath… and Stroke Subpath… act on the selected components only (#13289).
+    if matches!(command, "path.fill" | "path.stroke")
+        && !pending
+        && let Some(subpaths) = selected_subpaths(app, menu)
+    {
+        pen_dialogs::open_subpaths(app, command, &name, &subpaths);
+        return Ok(());
+    }
     match command {
         "edit.defineCustomShape" | "path.toSelection" | "path.fill" | "path.stroke" | "path.clippingPath.set" | "path.transform" => {
             pen_dialogs::open(app, command, &name);
@@ -2431,6 +2490,10 @@ mod pen_anchor_row_tests;
 
 #[cfg(test)]
 mod pen_free_transform_label_tests;
+
+#[cfg(test)]
+#[path = "canvas_tool_menu/path_selection_states_tests.rs"]
+mod path_selection_states_tests;
 
 #[cfg(test)]
 mod make_selection_dialog_tests;
