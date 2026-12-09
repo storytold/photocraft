@@ -1,6 +1,7 @@
-//! #11481: File › Export › Layers / Layer Comps to Files have a JPEG Quality row behind a Custom
-//! check box, as Batch has (#3956). Artboards to Files has its quality in its Export Options
-//! instead (#13636, `artboards_export_options_dialog_tests`). The quality reaches the command
+//! #11481: File › Export › Layers to Files has a JPEG Quality row behind a Custom check box, as
+//! Batch has (#3956). Artboards to Files has its quality in its Export Options instead (#13636,
+//! `artboards_export_options_dialog_tests`), and Layer Comps to Files in its JPEG Options, 8 by
+//! default (#13949, `layer_comps_to_files_options_dialog_tests`). The quality reaches the command
 //! only for a JPEG with Custom on: left alone, an export writes what the command writes with no
 //! quality (the source JPEG's own quality, else the encoder default), a WebP stays lossless and
 //! PNG has none. The forms are the hosted command forms; the tests drive them as automation does.
@@ -71,7 +72,8 @@ fn exported(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: DialogId, dir:
 
 /// The same export run straight through the command, into `dir`.
 fn direct(app: &mut PhotocraftApp, dir: &Path, format: &str, quality: Option<i64>) -> Vec<u8> {
-    let mut p = json!({"dir": dir, "prefix": "out", "format": format});
+    // The dialog's Include ICC Profile starts ticked (#13949).
+    let mut p = json!({"dir": dir, "prefix": "out", "format": format, "iccProfile": true});
     if let Some(q) = quality {
         p["quality"] = json!(q);
     }
@@ -88,22 +90,21 @@ fn layer_comps_to_files_sends_a_custom_jpeg_quality() {
     let (mut app, ctx) = app();
     let via_dialog = tmp();
     let via_command = tmp();
-    // Custom off: the quality row is greyed out for any format but JPEG, and an untouched JPEG export writes what
-    // the command writes with no quality.
+    // The JPEG Options' Quality (#13949): PNG has none, and an untouched JPEG export writes quality 8.
     let dialog = open(&mut app, &ctx, COMPS, via_dialog.path(), "png24");
-    assert!(app.framework.dialogs.set_json_field(&ctx, dialog, "quality", json!(5)).is_err(), "PNG: the quality row takes no input");
+    assert!(app.framework.dialogs.set_json_field(&ctx, dialog, "jpg.quality", json!(5)).is_err(), "PNG: the quality row takes no input");
     set(&mut app, &ctx, dialog, "format", json!("jpg"));
-    assert!(fields(&app, dialog).get("quality").is_none_or(Value::is_null), "no quality is sent while Custom is off");
+    assert_eq!(fields(&app, dialog)["jpg.quality"].as_f64(), Some(8.0), "the JPEG quality starts at 8");
     let bytes = exported(&mut app, &ctx, dialog, via_dialog.path());
-    assert!(bytes == direct(&mut app, via_command.path(), "jpg", None), "the untouched dialog keeps the command's own JPEG quality");
+    assert!(bytes == direct(&mut app, via_command.path(), "jpg", Some(8)), "the untouched dialog writes quality 8");
 
-    // Custom on: the typed quality reaches the command.
+    // The typed quality reaches the command.
     let mut sizes = Vec::new();
     for quality in [0, 3, 12] {
         let (a, b) = (tmp(), tmp());
         let dialog = open(&mut app, &ctx, COMPS, a.path(), "jpg");
-        set(&mut app, &ctx, dialog, "quality", json!(quality));
-        assert_eq!(fields(&app, dialog)["quality"].as_f64(), Some(quality as f64), "the typed quality is the field's value");
+        set(&mut app, &ctx, dialog, "jpg.quality", json!(quality));
+        assert_eq!(fields(&app, dialog)["jpg.quality"].as_f64(), Some(quality as f64), "the typed quality is the field's value");
         let bytes = exported(&mut app, &ctx, dialog, a.path());
         assert!(bytes == direct(&mut app, b.path(), "jpg", Some(quality)), "quality {quality}: the file the command writes at that quality");
         sizes.push(bytes.len());
@@ -115,8 +116,10 @@ fn layer_comps_to_files_sends_a_custom_jpeg_quality() {
 fn export_to_files_quality_leaves_png_and_webp_as_they_were() {
     let (mut app, ctx) = app();
     for id in EXPORTS {
-        // Layer Comps to Files has no WebP in its File Type list (#13947) and offers PNG as PNG-24.
+        // Layer Comps to Files has no WebP in its File Type list (#13947) and offers PNG as PNG-24; its quality is
+        // the JPEG Options' (#13949).
         let png = if id == COMPS { "png24" } else { "png" };
+        let quality = if id == COMPS { "jpg.quality" } else { "quality" };
         // A quality typed for JPEG, then another format: nothing is sent, so a WebP stays lossless (a VP8L
         // bitstream, not lossy VP8).
         if id != COMPS {
@@ -130,16 +133,16 @@ fn export_to_files_quality_leaves_png_and_webp_as_they_were() {
 
         let dir = tmp();
         let dialog = open(&mut app, &ctx, id, dir.path(), png);
-        assert!(app.framework.dialogs.set_json_field(&ctx, dialog, "quality", json!(4)).is_err(), "{id}: PNG takes no quality");
+        assert!(app.framework.dialogs.set_json_field(&ctx, dialog, quality, json!(4)).is_err(), "{id}: PNG takes no quality");
         crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
 
         // Back to JPEG, the quality typed before is still there.
         let dialog = open(&mut app, &ctx, id, dir.path(), "jpg");
-        set(&mut app, &ctx, dialog, "quality", json!(4));
+        set(&mut app, &ctx, dialog, quality, json!(4));
         for format in [png, "jpg"] {
             set(&mut app, &ctx, dialog, "format", json!(format));
         }
-        assert_eq!(fields(&app, dialog)["quality"].as_f64(), Some(4.0), "{id}: the round trip keeps the quality");
+        assert_eq!(fields(&app, dialog)[quality].as_f64(), Some(4.0), "{id}: the round trip keeps the quality");
         crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
     }
 }

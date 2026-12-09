@@ -824,7 +824,7 @@ pub(crate) fn export_working_profile(s: &Session, mode: ColorMode) -> Result<Arc
     Ok(s.color().working(mode))
 }
 
-/// An explicit Artboards to Files profile request for a format that can carry these colours.
+/// An explicit Artboards to Files (or Layer Comps to Files) profile request for a format that can carry these colours.
 pub(crate) fn artboard_export_embeds_working_icc(p: &Value) -> bool {
     if p.get("iccProfile").and_then(Value::as_bool) != Some(true) {
         return false;
@@ -846,7 +846,14 @@ pub(crate) fn artboard_export_embeds_working_icc(p: &Value) -> bool {
 
 /// Refuse an export's implicit profile read before dispatch drops a floating selection.
 pub(crate) fn check_export_working_profile(s: &Session, id: &str, p: &Value) -> Result<()> {
-    if !matches!(id, "file.export.layersToFiles" | "file.export.artboardsToFiles" | "file.export.saveForWebLegacy" | "file.export.quickExport") {
+    if !matches!(
+        id,
+        "file.export.layersToFiles"
+            | "file.export.artboardsToFiles"
+            | "file.export.layerCompsToFiles"
+            | "file.export.saveForWebLegacy"
+            | "file.export.quickExport"
+    ) {
         return Ok(());
     }
     let Some(st) = s.active() else { return Ok(()) };
@@ -856,7 +863,7 @@ pub(crate) fn check_export_working_profile(s: &Session, id: &str, p: &Value) -> 
     }
     let needed = match id {
         "file.export.layersToFiles" => p.get("iccProfile").and_then(Value::as_bool) == Some(true),
-        "file.export.artboardsToFiles" => artboard_export_embeds_working_icc(p),
+        "file.export.artboardsToFiles" | "file.export.layerCompsToFiles" => artboard_export_embeds_working_icc(p),
         "file.export.saveForWebLegacy" if doc.mode == ColorMode::Rgb => {
             let settings = crate::web_cmds::WebSettings::from_params(p, id)?;
             settings.embed_icc && !settings.convert_to_srgb

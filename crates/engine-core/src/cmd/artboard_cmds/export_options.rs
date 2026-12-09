@@ -1,5 +1,6 @@
 //! Artboards to Files' Export Options (#13636): the per-file-type settings beyond the format.
-//! Each one is optional; without any, an export writes what it wrote before.
+//! Each one is optional; without any, an export writes what it wrote before. Layer Comps to Files
+//! takes the same options (#13949), without `preserveArtboard`.
 //!
 //! - `"iccProfile": bool`: embed the document's ICC profile (PSD: its ICC resource). With this
 //!   explicitly on, PSD/PSB and profile-aware flat encoders use the session profile for untagged
@@ -25,7 +26,7 @@ use crate::{EngineError, Result, Session};
 
 /// What the options change in each board's document before it is written.
 #[derive(Debug, Clone, Default)]
-pub(super) struct BoardOptions {
+pub struct BoardOptions {
     /// PNG Transparency; `Some(false)` puts a white Background under the board.
     transparency: Option<bool>,
     /// PSD Preserve Artboard; `Some(false)` turns the board into a plain group.
@@ -51,7 +52,7 @@ fn bool_param(p: &Value, key: &str, cmd: &str) -> Result<Option<bool>> {
 }
 
 /// The save options and the per-board changes `p` asks for.
-pub(super) fn parse(s: &Session, p: &Value, cmd: &str) -> Result<(SaveOpts, BoardOptions)> {
+pub fn parse(s: &Session, p: &Value, cmd: &str) -> Result<(SaveOpts, BoardOptions)> {
     if p.get("tiffCompression").and_then(Value::as_str) == Some("jpeg") {
         return Err(bad(cmd, "JPEG compression in a TIFF is not supported yet; use \"none\", \"lzw\" or \"zip\"".into()));
     }
@@ -89,7 +90,7 @@ pub(super) fn parse(s: &Session, p: &Value, cmd: &str) -> Result<(SaveOpts, Boar
 
 impl BoardOptions {
     /// Applies the options of `format` (lower case, no dot) to one board's document.
-    pub(super) fn apply(&self, one: &mut Document, format: &str) {
+    pub fn apply(&self, one: &mut Document, format: &str) {
         // Tag the copy before any encoder or PNG-24 colour conversion reads it.
         if one.icc_profile.is_none()
             && let Some(profile) = &self.working_icc

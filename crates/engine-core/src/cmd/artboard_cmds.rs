@@ -1285,6 +1285,15 @@ pub fn write_png8(one: &Document, path: &str, cmd: &str) -> Result<()> {
     write_file(path, &bytes)
 }
 
+/// Writes `one` to `path` as a one-page PDF whose page is `one` flattened over white as a JPEG of `quality` (0-12), at
+/// the document's resolution, as Layer Comps to Files' PDF type with JPEG encoding does (#13949).
+pub fn write_jpeg_pdf(one: &Document, path: &str, quality: f64, cmd: &str) -> Result<()> {
+    let guard = ScratchGuard::new(one)?;
+    let page = jpeg_page(one, Some(quality), cmd)?;
+    guard.check()?;
+    write_file(path, &raster_pdf(&[(one.size.width, one.size.height, one.resolution_dpi, page)]))
+}
+
 /// Writes `one` to `path` as a truecolour PNG (PNG-24): a Grayscale or other non-RGB document becomes RGB first, as
 /// Layer Comps to Files' PNG-24 type does.
 pub fn write_png24(one: &Document, path: &str, save: SaveOpts) -> Result<()> {
@@ -1644,7 +1653,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[path = "artboard_cmds/export_options.rs"]
-mod export_options;
+pub mod export_options;
 
 #[cfg(test)]
 #[path = "artboard_cmds/export_options_tests.rs"]

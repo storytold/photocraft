@@ -989,9 +989,13 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if command == "layer.frame.convert" && map.get("name").and_then(Value::as_str) == Some("") {
         map.remove("name");
     }
-    // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy).
-    if matches!(command, "file.export.layersToFiles" | "file.export.layerCompsToFiles") && map.get("format").and_then(Value::as_str) != Some("jpg") {
+    // Layers to Files takes the JPEG quality only for a JPEG (a quality would make a WebP lossy).
+    if command == "file.export.layersToFiles" && map.get("format").and_then(Value::as_str) != Some("jpg") {
         map.remove("quality");
+    }
+    // Layer Comps to Files sends the chosen file type's options only, its quality among them (#13949).
+    if command == "file.export.layerCompsToFiles" {
+        crate::menus::view_cmds::nest_layer_comps_export_options(&mut map);
     }
     // Artboards to Files sends its Name Options only while Include Artboard Name is ticked (#13637), and the chosen
     // file type's Export Options only while that box is ticked (#13636).

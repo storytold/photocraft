@@ -12,7 +12,7 @@ use photocraft_engine_core::artboard_cmds;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
-use crate::file_cmds::{SaveOpts, join, native_doc, sanitize, save_doc, stem, str_param};
+use crate::file_cmds::{join, native_doc, sanitize, save_doc, stem, str_param};
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -481,7 +481,15 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // PNG file names use dashes for spaces (measured); the other formats keep them.
     let part = |text: &str| if ext == "png" { sanitize(text).replace(' ', "-") } else { sanitize(text) };
-    let mut save = SaveOpts::from_params(s, p, cmd)?;
+    // The per-type options of the dialog (#13949), shared with Artboards to Files' Export Options: without any, the files
+    // are written as before.
+    let (mut save, options) = artboard_cmds::export_options::parse(s, p, cmd)?;
+    let pdf_jpeg = match p.get("encoding") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(e)) if e == "jpeg" => Some(true),
+        Some(Value::String(e)) if e == "zip" => Some(false),
+        Some(v) => return Err(bad(cmd, format!("`encoding` must be \"jpeg\" or \"zip\", got {v}"))),
+    };
     // A TIFF keeps the layers and layer comps, as the PSD does, unless the caller passes `"tiffLayers": false` (#13948).
     if p.get("tiffLayers").is_none() {
         save.tiff_layers = true;
@@ -515,18 +523,36 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let mut files = Vec::new();
+    let mut warnings = Vec::new();
     for ((_, c), name) in matching.iter().copied().zip(&names) {
         let mut one = (*doc).clone();
         apply_comp(&mut one, c, false);
         one.last_applied_comp = Some(c.id);
+        options.apply(&mut one, ext);
         let path = join(&dir, name);
-        match png_kind {
-            PngKind::Plain => {
-                save_doc(&one, &path, save)?;
+        let warned = match png_kind {
+            // PDF with JPEG encoding: one JPEG page, flattened over white. ZIP encoding, or none given, is the PDF writer's
+            // lossless page, as before.
+            PngKind::Plain if ext == "pdf" && pdf_jpeg == Some(true) => {
+                artboard_cmds::write_jpeg_pdf(&one, &path, save.quality.unwrap_or(PDF_JPEG_QUALITY), cmd)?;
+                Vec::new()
             }
-            PngKind::Indexed => artboard_cmds::write_png8(&one, &path, cmd)?,
-            PngKind::Truecolour => artboard_cmds::write_png24(&one, &path, save)?,
-        }
+            PngKind::Plain => save_doc(&one, &path, save)?,
+            // The PNG-8 writer does not interlace; say so, as Artboards to Files does.
+            PngKind::Indexed => {
+                artboard_cmds::write_png8(&one, &path, cmd)?;
+                if save.png_interlaced == Some(true) {
+                    vec!["written without interlacing: the PNG-8 exporter does not interlace".to_owned()]
+                } else {
+                    Vec::new()
+                }
+            }
+            PngKind::Truecolour => {
+                artboard_cmds::write_png24(&one, &path, save)?;
+                Vec::new()
+            }
+        };
+        warnings.extend(warned.into_iter().map(|w| format!("{name}: {w}")));
         files.push(path);
     }
     // Like the reference application, leave the document on the last exported comp, one "Apply Layer Comp" state each.
@@ -535,8 +561,11 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     for id in ids {
         apply(s, id, "Apply Layer Comp")?;
     }
-    Ok(json!({"files": files}))
+    Ok(json!({"files": files, "warnings": warnings}))
 }
+
+/// The JPEG quality of a Layer Comps to Files PDF with JPEG encoding when the params give none: the dialog's default.
+const PDF_JPEG_QUALITY: f64 = 8.0;
 
 /// The folder Layer Comps to Files writes to (#13953): `dir` (or `output`), which must be given and exist. The folder is
 /// not created, and the checks come before anything is written.
@@ -663,7 +692,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.layerCompsToFiles",
             "Layer Comps to Files…",
             &["File", "Export"],
-            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (without comps, only the last applied comp; the dialog sends the comp selected in the Layer Comps panel as comps),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12?,"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
+            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (without comps, only the last applied comp; the dialog sends the comp selected in the Layer Comps panel as comps),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12? (JPEG, PDF with JPEG encoding (default 8) and TIFF with JPEG compression; a number outside 0..12 or anything else is an error),"iccProfile":bool? (Include ICC Profile; true embeds the document's profile, or the working profile of an untagged RGB or Gray document, in every type that holds one, PSD included; false embeds none; unset, flat files embed one and a PSD only when tagged, as before),"bmpBits":24|32? (BMP depth: 24 composites transparent areas over white, 32 keeps alpha; 16 is not supported and is an error; unset, 32 with transparency, else 24),"tgaBits":24|32? (Targa depth, as bmpBits),"tiffCompression":"none|lzw|zip"? ("jpeg" is not supported yet and is an error; unset, none),"transparency":bool=true (PNG-8, PNG-24 and PNG: false composites over white, no alpha),"pngInterlaced":bool=false (PNG-24 and PNG: Adam7 interlacing; PNG-8 is written without it, with a warning),"maximizeCompatibility":bool? (PSD: write the merged image; unset, the File Handling preference),"encoding":"jpeg|zip"? (PDF: jpeg writes one JPEG page flattened over white at the document's resolution; zip, or unset, the lossless page as before),"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files, warnings} (warnings: what a file could not hold, each "<file name>: <warning>") (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
             export_comps,
             comps_to_files
         ),
@@ -697,3 +726,7 @@ mod layer_comps_to_files_destination_tests;
 #[cfg(test)]
 #[path = "comps_cmds/layer_comps_to_files_index_tests.rs"]
 mod layer_comps_to_files_index_tests;
+
+#[cfg(test)]
+#[path = "comps_cmds/layer_comps_to_files_options_tests.rs"]
+mod layer_comps_to_files_options_tests;

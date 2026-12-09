@@ -1,0 +1,201 @@
+//! Layer Comps to Files takes Include ICC Profile and the per-type options of its dialog (#13949): BMP and Targa depth,
+//! JPEG and PDF quality, PDF encoding, TIFF compression, PNG transparency and interlacing, and PSD Maximize
+//! Compatibility. Without them a script call writes what it wrote before; bad values are errors that write nothing.
+
+use super::*;
+use photocraft_doc::Layer;
+use photocraft_geom::Rect;
+
+/// A transparent document with a red square layer and one comp that shows it.
+fn session() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 24, "background": "transparent"})).unwrap();
+    s.edit("setup", |doc, _| {
+        let fmt = doc.pixel_format();
+        let mut a = Layer::raster("Red", fmt);
+        a.surface_mut().unwrap().fill_rect(Rect::new(4, 4, 20, 16), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+        doc.layers.push(a);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layerComp.new", json!({"name": "Shown"})).unwrap();
+    s
+}
+
+/// A directory made for one export and removed when dropped, also when an assertion panics.
+struct OutDir(std::path::PathBuf);
+
+impl Drop for OutDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn out_dir() -> OutDir {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("photocraft-comp-options-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    OutDir(dir)
+}
+
+/// The run's result and the bytes of its one file, exported with `format` and the extra `options`.
+fn export(format: &str, options: Value) -> (Value, Vec<u8>) {
+    let dir = out_dir();
+    let mut p = json!({"dir": dir.0.to_string_lossy(), "format": format});
+    for (k, v) in options.as_object().unwrap() {
+        p[k] = v.clone();
+    }
+    let r = session().execute("file.export.layerCompsToFiles", p).unwrap();
+    let files = r["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{format}: {r}");
+    let bytes = std::fs::read(files[0].as_str().unwrap()).unwrap();
+    (r, bytes)
+}
+
+fn contains(bytes: &[u8], needle: &[u8]) -> bool {
+    bytes.windows(needle.len()).any(|w| w == needle)
+}
+
+/// The top-left pixel of a written file, read back and flattened.
+fn corner(ext: &str, bytes: &[u8]) -> [f32; 4] {
+    let doc = photocraft_io::import(&format!("x.{ext}"), bytes).unwrap().document;
+    photocraft_compose::flatten(&doc).px[0]
+}
+
+/// Whether the file holds an ICC profile: the PNG `iCCP` chunk, the JPEG `ICC_PROFILE` marker, the PSD ICC resource
+/// (1039) or the TIFF ICC tag (34675, little-endian).
+fn has_icc(format: &str, bytes: &[u8]) -> bool {
+    match format {
+        "png24" | "png8" => contains(bytes, b"iCCP"),
+        "jpg" => contains(bytes, b"ICC_PROFILE"),
+        "psd" => contains(bytes, b"8BIM\x04\x0f"),
+        "tiff" => {
+            assert!(bytes.starts_with(b"II"), "a little-endian TIFF");
+            contains(bytes, &[0x73, 0x87, 0x07, 0x00])
+        }
+        other => panic!("no ICC check for {other}"),
+    }
+}
+
+#[test]
+fn bmp_depth_24_fills_transparent_areas_white_and_32_keeps_alpha() {
+    let bits = |bytes: &[u8]| u16::from_le_bytes([bytes[28], bytes[29]]);
+    let (_, plain) = export("bmp", json!({}));
+    assert_eq!(bits(&plain), 32, "no option: today's 32-bit BMP of a transparent comp");
+    let (_, b24) = export("bmp", json!({"bmpBits": 24}));
+    assert_eq!(bits(&b24), 24);
+    assert_eq!(corner("bmp", &b24), [1.0, 1.0, 1.0, 1.0], "transparent areas are white");
+    let (_, b32) = export("bmp", json!({"bmpBits": 32}));
+    assert_eq!(bits(&b32), 32);
+}
+
+#[test]
+fn targa_depth_24_fills_transparent_areas_white() {
+    let (_, t24) = export("tga", json!({"tgaBits": 24}));
+    assert_eq!(t24[16], 24, "24 bits per pixel");
+    assert_eq!(corner("tga", &t24), [1.0, 1.0, 1.0, 1.0]);
+    let (_, t32) = export("tga", json!({"tgaBits": 32}));
+    assert_eq!(t32[16], 32);
+}
+
+#[test]
+fn png_transparency_off_composites_over_white() {
+    for format in ["png24", "png8"] {
+        let (_, kept) = export(format, json!({"transparency": true}));
+        assert_eq!(corner("png", &kept)[3], 0.0, "{format}: transparency on keeps alpha 0");
+        let (_, white) = export(format, json!({"transparency": false}));
+        assert_eq!(corner("png", &white), [1.0, 1.0, 1.0, 1.0], "{format}: transparency off is white");
+    }
+    let (_, png24) = export("png24", json!({"transparency": false}));
+    assert_eq!(png24[25], 2, "an opaque PNG-24 is RGB without alpha");
+}
+
+#[test]
+fn png_interlaced_sets_the_interlace_flag() {
+    let (_, plain) = export("png24", json!({}));
+    assert_eq!(plain[28], 0);
+    let (r, laced) = export("png24", json!({"pngInterlaced": true}));
+    assert_eq!(laced[28], 1, "Adam7");
+    assert_eq!(r["warnings"], json!([]));
+    // PNG-8 has no interlacing writer: the file is written without and the run says so.
+    let (r, png8) = export("png8", json!({"pngInterlaced": true}));
+    assert_eq!(png8[28], 0);
+    assert!(r["warnings"][0].as_str().unwrap().contains("without interlacing"), "{r}");
+}
+
+#[test]
+fn include_icc_profile_off_embeds_none_and_on_embeds_one_in_every_type_that_holds_one() {
+    for format in ["png24", "jpg", "psd", "tiff"] {
+        let (_, on) = export(format, json!({"iccProfile": true}));
+        assert!(has_icc(format, &on), "{format}: on embeds a profile");
+        let (_, off) = export(format, json!({"iccProfile": false}));
+        assert!(!has_icc(format, &off), "{format}: off embeds none");
+    }
+    // Without the option, as before: flat files embed a profile, the PSD of an untagged document none.
+    let (_, png) = export("png24", json!({}));
+    assert!(has_icc("png24", &png));
+    let (_, psd) = export("psd", json!({}));
+    assert!(!has_icc("psd", &psd));
+}
+
+#[test]
+fn tiff_compression_reaches_the_file() {
+    // The Compression tag (259) as a SHORT with one value: 1 none, 5 LZW, 8 Deflate (ZIP).
+    let tag = |value: u8| [0x03, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, value, 0x00];
+    for (compression, value) in [("none", 1), ("lzw", 5), ("zip", 8)] {
+        let (_, bytes) = export("tiff", json!({"tiffCompression": compression, "tiffLayers": false}));
+        assert!(contains(&bytes, &tag(value)), "{compression}");
+    }
+}
+
+#[test]
+fn jpeg_quality_reaches_the_file() {
+    let (_, low) = export("jpg", json!({"quality": 0}));
+    let (_, high) = export("jpg", json!({"quality": 12}));
+    assert!(low.len() < high.len(), "quality 0 ({}) is smaller than 12 ({})", low.len(), high.len());
+}
+
+#[test]
+fn pdf_encoding_jpeg_writes_a_jpeg_page_and_zip_the_lossless_one() {
+    let (_, plain) = export("pdf", json!({}));
+    assert!(!contains(&plain, b"/DCTDecode"), "no option: the lossless page, as before");
+    let (_, zip) = export("pdf", json!({"encoding": "zip"}));
+    assert!(!contains(&zip, b"/DCTDecode") && contains(&zip, b"/FlateDecode"));
+    let (_, low) = export("pdf", json!({"encoding": "jpeg", "quality": 0}));
+    let (_, high) = export("pdf", json!({"encoding": "jpeg", "quality": 12}));
+    assert!(contains(&low, b"/DCTDecode") && low.starts_with(b"%PDF-"));
+    assert!(low.len() < high.len(), "the quality reaches the page");
+}
+
+#[test]
+fn psd_maximize_compatibility_reaches_the_file() {
+    let (_, on) = export("psd", json!({"maximizeCompatibility": true}));
+    let (_, off) = export("psd", json!({"maximizeCompatibility": false}));
+    assert_ne!(on, off);
+}
+
+#[test]
+fn bad_option_values_are_errors_that_write_nothing() {
+    for (key, value) in [
+        ("tiffCompression", json!("lzma")),
+        ("tiffCompression", json!("jpeg")),
+        ("bmpBits", json!(17)),
+        ("bmpBits", json!(16)),
+        ("tgaBits", json!(17)),
+        ("quality", json!("abc")),
+        ("quality", json!(99)),
+        ("quality", json!(-1)),
+        ("iccProfile", json!("yes")),
+        ("transparency", json!(1)),
+        ("pngInterlaced", json!("no")),
+        ("encoding", json!("gif")),
+        ("encoding", json!(1)),
+        ("maximizeCompatibility", json!("on")),
+    ] {
+        let dir = out_dir();
+        let r = session().execute("file.export.layerCompsToFiles", json!({"dir": dir.0.to_string_lossy(), "format": "png24", key: value.clone()}));
+        assert!(r.is_err(), "{key}: {value} is refused");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0, "{key}: {value} writes nothing");
+    }
+}
