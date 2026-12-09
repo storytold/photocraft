@@ -368,7 +368,7 @@ impl Runtime {
             active.resume = None;
             active.run.cancel();
             let template = "Stopped script {name}: another playback started";
-            self.log_line(&crate::i18n::fmt(tl!(template), &[("name", active.name.as_str())]));
+            self.notice(&crate::i18n::fmt(tl!(template), &[("name", active.name.as_str())]));
             self.retiring.push(active);
         }
     }
@@ -381,6 +381,12 @@ impl Runtime {
     /// Whether a script runs.
     pub(crate) fn running(&self) -> bool {
         self.run.is_some() || self.pumping
+    }
+
+    /// A line from PhotoCraft the user should see: written to the output, which opens for it.
+    fn notice(&mut self, text: &str) {
+        self.log_line(text);
+        self.output_open = true;
     }
 
     /// Keep `text`, one log row per line it holds: the output window lays out rows of one line.
@@ -478,7 +484,7 @@ fn resolve_and_start(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
     let started = resolve(app, params).and_then(|start_with| start(app, start_with))?;
     if large {
         if app.session.recording.target.is_some() {
-            app.scripts.log_line(tl!("This script's text is too large to keep in an action: it is not recorded."));
+            app.scripts.notice(tl!("This script's text is too large to keep in an action: it is not recorded."));
         }
     } else {
         app.session.journal_app_command("file.scripts.run", params.clone());
@@ -987,13 +993,16 @@ fn window_shown(app: &mut PhotocraftApp, ctx: &egui::Context, window: u32, tree:
 fn filter_extensions(filter: Option<&str>) -> Option<Vec<String>> {
     let filter = filter?;
     let mut out: Vec<String> = Vec::new();
+    // Each extension once, in the filter's order; the set keeps a long filter's check linear.
+    let mut seen = std::collections::HashSet::new();
     for part in filter.split([',', ';', ':', ' ']) {
         let Some(ext) = part.trim().strip_prefix("*.") else { continue };
         if ext.is_empty() || ext == "*" {
             return None;
         }
-        if ext.chars().all(|c| c.is_ascii_alphanumeric()) && !out.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
-            out.push(ext.to_ascii_lowercase());
+        let ext = ext.to_ascii_lowercase();
+        if ext.chars().all(|c| c.is_ascii_alphanumeric()) && seen.insert(ext.clone()) {
+            out.push(ext);
         }
     }
     (!out.is_empty()).then_some(out)

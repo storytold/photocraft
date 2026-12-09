@@ -1072,6 +1072,31 @@ fn the_keyboard_reaches_every_row_of_a_long_list() {
     assert_eq!(answered[0]["values"], json!([{"id": 1, "value": 999}]));
 }
 
+/// Enter on a list's row chooses it, as Space does: the script gets the list's change, not a
+/// click of the window's default button in its place.
+#[test]
+fn enter_on_a_list_row_is_the_lists_change() {
+    let window = dialog(
+        ScriptDialog::Window,
+        json!({"id": 0, "window": {"id": 0, "type": "window", "style": "dialog", "text": "Pick", "children": [
+            {"id": 1, "type": "listbox", "text": "Items", "items": ["first", "second"]},
+            {"id": 2, "type": "button", "text": "OK", "default": true}
+        ]}}),
+    );
+    let log = Log::default();
+    let mut h = harness(vec![vec![window]], &log, vec![]);
+    start_named(h.state_mut(), "pick.jsx");
+    h.run_steps(4);
+    shown(&h, "second").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let answered = log.answers.borrow().clone();
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    assert_eq!(answered[0]["event"], "change");
+    assert_eq!(answered[0]["values"], json!([{"id": 1, "value": 1}]));
+}
+
 /// Automation's synthetic input on a ScriptUI dialog is judged as running a script, as its
 /// `ui.dialog.*` requests are: refused, the run gets no event and the same window waits again.
 #[test]
@@ -1322,6 +1347,23 @@ fn a_recorded_script_is_one_step_not_its_commands() {
     assert_eq!(layer_names(&app), ["From the script"], "the script ran");
     let steps = steps_of(&mut app, "Make");
     assert_eq!(steps, [json!(["file.scripts.run", {"path": path}])], "one step: the script");
+}
+
+/// A script whose text is too large to keep in an action runs but isn't recorded, and the output
+/// opens to say so, though the script itself writes nothing.
+#[test]
+fn a_script_too_large_to_record_says_so_in_the_output() {
+    let log = Log::default();
+    let mut app = app(vec![vec![]], &log);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("actions.record", json!({"name": "Big"})).unwrap();
+    let source = format!("//{}", "x".repeat(photocraft_engine::script_list_cmds::MAX_STORED_SOURCE));
+    app.run("file.scripts.run", json!({"name": "big.jsx", "source": source})).unwrap();
+    settle(&mut app);
+    app.run("actions.stop", json!({})).unwrap();
+    assert!(steps_of(&mut app, "Big").is_empty(), "not recorded");
+    assert!(app.scripts.output_open, "the output opened");
+    assert!(app.scripts.log.iter().any(|l| l.contains("too large to keep in an action")));
 }
 
 /// A script run while an action records can't pull the recording out from under it: deleting an
