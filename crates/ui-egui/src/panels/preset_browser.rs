@@ -358,67 +358,11 @@ fn paint_gradient_strip(cx: &ContentPainterCx, rect: Rect, stops: &[(f32, [f32; 
     GradientRamp::paint_chip(cx, rect, radius, &colors, edge);
 }
 
-/// Reorients the existing ramp's premultiplied vertex colours along the square's main diagonal.
-fn diagonal_gradient_mesh(rect: Rect, colors: &[(f32, Srgba)]) -> Option<egui::Mesh> {
-    use craft::behavior::Axis;
-    use craft::ui::primitives::ramp;
-    use craft::ui::style::DataColor;
-
-    if !rect.is_finite() || !(rect.width() > 0.0 && rect.height() > 0.0) {
-        return None;
-    }
-    let stops: Vec<_> = colors.iter().map(|&(at, color)| (at, DataColor::new(Color32::from(color)))).collect();
-    let strip = ramp(Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), egui::CornerRadius::ZERO, &stops, Axis::X).into_iter().find_map(|shape| match shape {
-        egui::Shape::Mesh(mesh) => Some(mesh),
-        _ => None,
-    })?;
-    // The ramp's vertices are pairs; leave an incomplete final pair out of the contour marks.
-    let (pairs, _) = strip.vertices.as_chunks::<2>();
-    let mut marks: Vec<_> = pairs.iter().map(|[first, _]| (first.pos.x, first.color)).collect();
-    let original = marks.clone();
-    // Include the contour's turn at 1/2, and enough edge samples for mesh_in's rounded corners.
-    // Interpolate premultiplied sRGB vertex values just as the shared ramp does.
-    for sample in 1..64 {
-        let at = sample as f32 / 64.0;
-        let between = original.windows(2).find_map(|pair| {
-            let [a, b] = pair else { return None };
-            (a.0 < at && b.0 > at).then_some((*a, *b))
-        });
-        if let Some((a, b)) = between {
-            let color = a.1.lerp_to_gamma(b.1, (at - a.0) / (b.0 - a.0));
-            marks.push((at, color));
-        }
-    }
-    marks.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut mesh = egui::Mesh::default();
-    for (at, color) in marks {
-        let (a, b) = if at <= 0.5 { (pos2(2.0 * at, 0.0), pos2(0.0, 2.0 * at)) } else { (pos2(1.0, 2.0 * at - 1.0), pos2(2.0 * at - 1.0, 1.0)) };
-        let base = u32::try_from(mesh.vertices.len()).ok()?;
-        let second = base.checked_add(1)?;
-        let point = |p: Pos2| pos2(rect.left() + p.x * rect.width(), rect.top() + p.y * rect.height());
-        mesh.colored_vertex(point(a), color);
-        mesh.colored_vertex(point(b), color);
-        if base >= 2 {
-            mesh.add_triangle(base - 2, base - 1, base);
-            mesh.add_triangle(base - 1, second, base);
-        }
-    }
-    Some(mesh)
-}
-
-/// A square panel thumbnail over the theme checkerboard, with the shared chip's corners and edge.
+/// A square panel thumbnail: the shared diagonal chip, over the theme checkerboard with the chip's corners and edge.
 fn paint_gradient(cx: &ContentPainterCx, rect: Rect, stops: &[(f32, [f32; 4])]) {
-    use craft::ui::primitives::{Checker, PaintShape, StrokeWidth};
-
     let colors: Vec<_> = stops.iter().map(|&(at, c)| (at, Srgba::new(c[0], c[1], c[2], c[3]))).collect();
     let (radius, edge) = GradientRamp::chip_look(&cx.style_cx());
-    if let Some(mesh) = diagonal_gradient_mesh(rect, &colors) {
-        if colors.iter().any(|(_, color)| color.a < 1.0) {
-            cx.checker_with(&Checker::new(), rect, radius);
-        }
-        cx.mesh_in(rect, radius, mesh);
-    }
-    cx.with_draw(|draw| draw.stroke(&PaintShape::Rect(rect, radius), StrokeWidth::Thin, edge));
+    GradientRamp::paint_diagonal_chip(cx, rect, radius, &colors, edge);
 }
 
 /// Window › Gradients: a click selects the gradient for the Gradient tool, a double click opens its inline rename,
