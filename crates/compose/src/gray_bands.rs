@@ -120,7 +120,7 @@ pub fn render_with_gradients<E>(
         return Err(Error::Source("native Gray projection does not yet support these styles or source cache formats".into()));
     }
     let alloc = GrayAlloc { transform, mode: doc.mode, selection: doc.selection.as_ref(), gradients };
-    match crate::render::render_bands_with_alloc(doc, area, rows, &alloc, &mut sink) {
+    match crate::render::render_bands_with_alloc(doc, area, rows, None, &alloc, &mut sink) {
         Ok(()) => Ok(()),
         Err(crate::render::RenderBandsCoreError::Sink(e)) => Err(Error::Sink(e)),
         Err(crate::render::RenderBandsCoreError::Allocation(AllocError::Allocation(e))) => Err(Error::Allocation(e)),
