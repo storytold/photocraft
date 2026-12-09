@@ -64,3 +64,42 @@ fn an_arrow_after_a_click_on_layer_rows_nudges_the_selected_layers() {
         }
     }
 }
+
+/// A click on another row and an arrow that arrive in one input batch: the arrow does not nudge the layer the click
+/// deselects.
+#[test]
+fn an_arrow_in_the_same_batch_as_a_row_click_leaves_the_deselected_layer() {
+    let mut w = window();
+    let a = crate::layers_panel_nodes::name_point(&w, "A");
+    crate::layers_panel_nodes::click(&mut w, a, Modifiers::NONE);
+    let b = crate::layers_panel_nodes::name_point(&w, "B");
+    w.event(Event::PointerMoved(b));
+    w.step();
+    let before = [left(&w, "A")];
+    // `Harness::event` runs a frame per event: put the four in one frame's input, as a busy window gets them.
+    for pressed in [true, false] {
+        w.input_mut().events.push(Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    for pressed in [true, false] {
+        w.input_mut().events.push(Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+    }
+    w.step();
+    w.run_steps(4);
+    assert_eq!(left(&w, "A"), before[0], "the layer selected before the click stays put");
+}
+
+/// With a Free Transform box open, an arrow after a row click leaves the layer's pixels where they are: the nudge
+/// would commit a move outside the box.
+#[test]
+fn an_arrow_after_a_row_click_does_not_move_the_layer_under_an_open_transform() {
+    let mut w = window();
+    let a = crate::layers_panel_nodes::name_point(&w, "A");
+    crate::layers_panel_nodes::click(&mut w, a, Modifiers::NONE);
+    let ctx = w.ctx.clone();
+    crate::menus::invoke(w.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    w.run_steps(4);
+    assert!(w.state().ui.transform.is_some(), "the transform box is open");
+    let before = left(&w, "A");
+    press_right(&mut w);
+    assert_eq!(left(&w, "A"), before, "the arrow does not commit a nudge under the box");
+}

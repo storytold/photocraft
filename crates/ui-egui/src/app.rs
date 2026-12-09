@@ -175,7 +175,7 @@ impl PhotocraftApp {
             hover_layer: None,
             layers_rename: None,
             layers_rows_clicked: false,
-            layers_rows_focused: false,
+            layers_rows_focus: None,
             smart_filter_picks: HashMap::new(),
             find_layers_focus: false,
             canvas_hover_layer: None,
