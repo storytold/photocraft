@@ -130,8 +130,9 @@ fn judge(app: &mut PhotocraftApp, doc: DocId) {
     }
 }
 
+/// The steps a File › Save journals: an Edit Contents document saves back into its smart object.
 fn is_save(id: &str) -> bool {
-    matches!(id, "file.save" | "file.saveAs")
+    matches!(id, "file.save" | "file.saveAs" | "layer.smartObjects.saveContents")
 }
 
 /// [`note_saves`] while a save of the run is under way: each pass, and once the Save dialog's or
