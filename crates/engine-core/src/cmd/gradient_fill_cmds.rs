@@ -404,7 +404,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let gesture = Gesture::of(SET, p)?;
+    let gesture = Gesture::of(SET, p, &Gesture::SET_GESTURES)?;
     let (fill, _) = gradient_of(s, id, SET)?;
     let (fg, bg) = (s.tools.foreground, s.tools.background);
     let (layer, canvas) = {
@@ -434,16 +434,9 @@ pub enum Gesture {
 }
 
 impl Gesture {
-    /// Every gesture.
-    const ALL: [Self; 7] = [
-        Self::MoveEndpoint,
-        Self::MoveGradient,
-        Self::NewColorStop,
-        Self::MoveColorStop,
-        Self::DeleteColorStop,
-        Self::ChangeColorSpread,
-        Self::ChangeStopColor,
-    ];
+    /// The History gestures accepted by the gradient settings command.
+    const SET_GESTURES: [Self; 6] =
+        [Self::MoveEndpoint, Self::MoveGradient, Self::NewColorStop, Self::MoveColorStop, Self::DeleteColorStop, Self::ChangeColorSpread];
 
     /// The gesture's `gesture` param and the name of the History state it records (the reference application's),
     /// the one place that lists them.
@@ -470,11 +463,11 @@ impl Gesture {
     }
 
     /// The `gesture` param of `p`: `None` when the call names none.
-    fn of(cmd: &str, p: &Value) -> Result<Option<Self>> {
+    fn of(cmd: &str, p: &Value, allowed: &[Self]) -> Result<Option<Self>> {
         match p.get("gesture") {
             None | Some(Value::Null) => Ok(None),
-            Some(Value::String(g)) => Self::ALL.into_iter().find(|gesture| gesture.param() == g).map(Some).ok_or_else(|| {
-                let names = Self::ALL.map(Self::param).join("|");
+            Some(Value::String(g)) => allowed.iter().copied().find(|gesture| gesture.param() == g).map(Some).ok_or_else(|| {
+                let names = allowed.iter().copied().map(Self::param).collect::<Vec<_>>().join("|");
                 bad(cmd, format!("unknown `gesture` `{g}` ({names})"))
             }),
             Some(_) => Err(bad(cmd, "`gesture` is a string")),
@@ -658,7 +651,7 @@ fn ramp_color_alpha(f: &Fill, t: f32) -> f32 {
 
 fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let gesture = Gesture::of(STOP, p)?;
+    let gesture = Gesture::of(STOP, p, &[Gesture::ChangeStopColor])?;
     let (fill, _) = gradient_of(s, id, STOP)?;
     let new = apply_stop(&fill, p, s.tools.foreground, s.tools.background)?;
     if new != fill {

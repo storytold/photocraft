@@ -424,6 +424,37 @@ fn content_aware_scale_explains_background_recovery_options() {
 }
 
 #[test]
+fn content_aware_scale_names_the_multiple_layer_restriction_on_background() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+    let background = session.active().unwrap().active_layer.unwrap();
+    session.execute("layer.new.layer", json!({"name": "Foreground"})).unwrap();
+    let foreground = session.active().unwrap().active_layer.unwrap();
+    session.execute("layer.select", json!({"layers": [foreground.0, background.0]})).unwrap();
+    let mut app = PhotocraftApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    let id = crate::cas_transform::COMMAND;
+    let st = app.session.active().unwrap();
+    assert_eq!(st.active_layer, Some(background));
+    assert_eq!(st.selected_layers().len(), 2);
+    assert!(st.doc.is_background(background) && st.doc.selection.is_none());
+    let revision = st.revision;
+    assert!(!crate::menus::is_enabled(&app, id));
+
+    super::dispatch(&mut app, &ctx, id);
+    assert!(app.ui.status.contains("select a single layer"), "{}", app.ui.status);
+    assert!(app.ui.status_error);
+    assert!(app.ui.transform.is_none());
+    assert_eq!(app.session.active().unwrap().revision, revision);
+
+    app.sync_views();
+    let pending = set_pending_crop(&mut app);
+    super::dispatch(&mut app, &ctx, id);
+    assert!(app.ui.status.ends_with("commit or cancel the current crop first"), "{}", app.ui.status);
+    assert_eq!(crate::crop_ui::frame(&app).map(|crop| crop.rect), Some(pending));
+}
+
+#[test]
 fn content_aware_scale_explains_background_and_pending_crop_in_order() {
     for has_selection in [false, true] {
         let mut session = photocraft_engine::Session::new();
