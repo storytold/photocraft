@@ -14,7 +14,7 @@ use std::sync::Arc;
 use craft::behavior::NumberCodec;
 use craft::host::{PickRequest, Picked};
 use craft::ui::contract::{Bind, Show as _};
-use craft::ui::dialog::{DialogId, dialog_id};
+use craft::ui::dialog::{DialogId, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
@@ -26,13 +26,18 @@ use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 
+mod artboard_from_layers_preset;
 mod color_settings_presets;
+pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
 pub(crate) use color_settings_presets::reconcile as reconcile_color_settings;
 pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
-const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+const CONVERT_PROFILE: &str = "edit.convertToProfile";
+const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
+const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
 #[cfg(test)]
 pub(crate) const MATCH_COLOR_DESTINATION: &str = "__matchColorDestination";
 /// The key of the document id Lens Blur captures at open (see [`validate_lens_blur_document`]).
@@ -164,11 +169,7 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         let Some(r) = params.get("radius").and_then(Value::as_f64).filter(|r| r.is_finite()) else { return k };
         let r = r.clamp(0.2, 500.0);
         let whole: fn(f64) -> f64 = if params.get("preserve").and_then(Value::as_str) == Some("roundness") { f64::floor } else { f64::round };
-        let fits = |d: u32| {
-            let d = f64::from(d);
-            d <= r.floor() && (whole(r / d) * d - whole(r)).abs() <= 1.0
-        };
-        return (1..=k).rev().find(|&d| fits(d)).unwrap_or(1);
+        return rounded_radius_factor(r, k, whole);
     }
     // Mosaic rounds its cells to whole pixels: 10 px cells at k = 4 became 3 proxy px = 12 px.
     // Divide the cell size evenly instead.
@@ -179,6 +180,25 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         }
         _ => k,
     }
+}
+
+fn rounded_radius_factor(radius: f64, k: u32, whole: fn(f64) -> f64) -> u32 {
+    let full = whole(radius);
+    (1..=k)
+        .rev()
+        .find(|&factor| {
+            let factor = f64::from(factor);
+            factor <= radius.floor() && (whole(radius / factor) * factor - full).abs() <= 1.0
+        })
+        .unwrap_or(1)
+}
+
+/// Match Median's engine radius on an ordinary raster preview at its final zoom limit.
+pub(crate) fn median_preview_factor(params: &Value, k: u32) -> u32 {
+    let k = preview_factor("filter.noise.median", params, k);
+    let radius = params.get("radius").map_or(Some(1.0), Value::as_f64);
+    let Some(radius) = radius.filter(|r| r.is_finite()) else { return k };
+    rounded_radius_factor(radius.clamp(1.0, 500.0), k, |radius| f64::from((radius as f32).clamp(1.0, 500.0).round()))
 }
 
 /// Commands outside `filter.*` that get the schema dialog *with* live preview.
@@ -205,6 +225,12 @@ pub const PREVIEWED: &[&str] = &[
 /// Whether the dialog of `command` offers the Preview box and a live preview.
 pub(crate) fn previews(command: &str) -> bool {
     command.starts_with("filter.") || PREVIEWED.contains(&command)
+}
+
+/// Whether the open Convert to Profile dialog currently asks to preview the active document.
+/// Read the live checkbox, since a worker result may arrive late or remain while OK commits.
+pub(crate) fn convert_profile_previewing(app: &PhotocraftApp) -> bool {
+    app.framework.dialogs.get::<HostedParamDialog>().is_some_and(|dialog| dialog.key() == Some("edit.convertToProfile") && dialog.is_previewing())
 }
 
 /// Whether `command` opens a schema dialog.
@@ -276,9 +302,28 @@ fn document_derived(command: &str, key: &str) -> bool {
         ("image.rotation.arbitrary", "angle" | "direction")
             | ("layer.layerStyle.globalLight", "angle" | "altitude")
             | ("edit.definePattern", "name")
-            | ("layer.new.artboardFromLayers", "name" | "width" | "height")
+            | ("layer.new.artboardFromLayers", "name" | "preset" | "width" | "height")
     ) || command == "type.warpText"
         || command == "view.proofSetup"
+}
+
+/// The values of a recorded step that `command`'s form has no row for but its answer must keep:
+/// New Artboard from Layers hides Background and Color, and a step recorded with another
+/// background still makes that artboard.
+pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
+    if command != "layer.new.artboardFromLayers" {
+        return Map::new();
+    }
+    ["background", "color"].into_iter().filter_map(|key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
+}
+
+/// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
+pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>) {
+    if let Some(object) = params.as_object_mut() {
+        for (key, value) in hidden {
+            object.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
 }
 
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
@@ -296,6 +341,14 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         .into_iter()
         // Optional parameters the generic dialog can't express keep their defaults.
         .filter(|p| {
+            // These optional profile sources belong to scripting and the batch chooser. The
+            // generic form cannot express an absent path/XML/boolean and would send invalid defaults.
+            if command == photocraft_engine::lens_cmds::LENS && matches!(p.key.as_str(), "profilePath" | "profileXml" | "matchBestProfile") {
+                return false;
+            }
+            if command == "layer.new.artboardFromLayers" && matches!(p.key.as_str(), "background" | "color") {
+                return false;
+            }
             !(matches!(
                 command,
                 "edit.fade" | "edit.findAndReplaceText" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers"
@@ -305,6 +358,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             // Edit › Fade's Mode is the blend list with the modes the document can't fade with greyed (#13852).
             if command == super::fade_modes::COMMAND && p.key == "mode" {
                 return super::fade_modes::param(app, p.label);
+            }
+            // Edit › Fade's Opacity takes whole percents, read as the reference application reads them (#13811).
+            if command == super::fade_modes::COMMAND && p.key == "opacity" {
+                return super::fade_opacity::param(p.label);
             }
             if documents.contains(&p.key) {
                 let mut options = vec![("-1".to_owned(), Label::from(tl!("None").to_string()))];
@@ -318,11 +375,22 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
                 p = Param::new(p.key, p.label, kind);
             }
+            // Add Frame to Layer uses plain pixel fields without sliders (#17323).
+            if matches!(command, "layer.frame.convert" | "layer.new.frameFromLayers") && matches!(p.key.as_str(), "width" | "height") {
+                p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
+            }
+            if command == "layer.new.artboardFromLayers" && p.key == "name" {
+                p = p.select_on_focus();
+            }
             // Artboard from Layers' Width and Height take 4 to 32000 px; a value typed outside is
             // clamped when the field is left (#14577).
             if command == "layer.new.artboardFromLayers" && matches!(p.key.as_str(), "width" | "height") {
                 use photocraft_engine::artboard_cmds::{FROM_LAYERS_MAX, FROM_LAYERS_MIN};
                 p = Param::new(p.key, p.label, ParamKind::int(Some(FROM_LAYERS_MIN), Some(FROM_LAYERS_MAX), 0));
+            }
+            // Artboard from Layers' Preset menu: Custom, then the artboard presets (#14575).
+            if command == artboard_from_layers_preset::COMMAND && p.key == artboard_from_layers_preset::KEY {
+                return artboard_from_layers_preset::row(p.label).not_remembered();
             }
             if command == SCALE_EFFECTS && p.key == "scale" {
                 return scale_effects_row(p);
@@ -345,6 +413,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 {
                     options.retain(|(id, _)| allowed.contains(id));
                 }
+            }
+            // Find What / Change To stop at 255 characters (#18269).
+            if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
+                p = p.max_chars(255);
             }
             // Never retain document ids, free-form paths or raw JSON in the remembered values.
             if matches!(p.kind, ParamKind::Text { .. }) {
@@ -376,6 +448,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == "image.mode.colorTable" {
         list.extend(crate::color_table_ui::rows(app));
     }
+    // Convert to Shape offers only Tolerance; the remaining options are for command callers.
+    if command == "select.convertToShape" {
+        list.retain(|p| p.key == "tolerance");
+    }
     // Rotate Canvas: one row of its own, without the Interpolation row (#14462).
     if command == super::rotate_canvas_ui::COMMAND {
         list = super::rotate_canvas_ui::params();
@@ -384,7 +460,22 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == super::auto_align_ui::COMMAND {
         list = super::auto_align_ui::params(app);
     }
+    if command == "edit.defineCustomShape" {
+        list.insert(0, custom_shape_preview_row(app, None));
+    }
     rows::custom_rows(app, command, &mut list);
+    if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
+        for param in &mut list {
+            if param.key == "dither" {
+                if let ParamKind::Bool { default, .. } = &mut param.kind {
+                    *default = true;
+                }
+                *param = param.clone().enabled_when(CONVERT_DITHER_ENABLED, true);
+            } else if param.key == "flatten" {
+                *param = param.clone().enabled_when(CONVERT_FLATTEN_ENABLED, true).disabled_value(false);
+            }
+        }
+    }
     if command == color_settings_presets::COMMAND {
         // The Settings menu: Custom, a greyed group label and the named setups in groups (#14229).
         if let Some(p) = list.iter_mut().find(|p| p.key == "preset") {
@@ -399,6 +490,46 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         }));
     }
     list
+}
+
+/// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog.
+pub(crate) fn custom_shape_preview_row(app: &PhotocraftApp, spec: Option<&str>) -> Param {
+    use craft::ui::contract::Show as _;
+    use craft::ui::display::{Picture, PictureSize};
+    use craft::ui::list::ThumbSize;
+    use std::hash::{Hash, Hasher};
+
+    let path = app.session.active().and_then(|st| photocraft_engine::edit_menu_cmds::custom_shape_path(&st.doc, st.active_layer, spec).ok());
+    let image = std::sync::Arc::new(custom_shape_image(path.as_ref()));
+    let mut key = std::collections::hash_map::DefaultHasher::new();
+    image.pixels.hash(&mut key);
+    let key = key.finish();
+    Param::custom("__shapePreview", Label::Empty, move |ui, _, _| {
+        let render = || image.as_ref().clone();
+        Picture::new(tl!("Shape preview"), key, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
+    })
+    .beside_next()
+    .not_remembered()
+}
+
+/// White fill on an opaque black square. The existing shape rasterizer keeps the aspect
+/// ratio, centres the shape, folds holes and implicitly closes open subpaths.
+pub(crate) fn custom_shape_image(path: Option<&photocraft_doc::vector::Path>) -> egui::ColorImage {
+    const SIDE: u32 = 64;
+    let black = || egui::ColorImage::filled([SIDE as usize, SIDE as usize], egui::Color32::BLACK);
+    let Some(path) = path else { return black() };
+    let Some((x0, y0, x1, y1)) = path.control_bounds() else { return black() };
+    if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || x1 <= x0 || y1 <= y0 || !path.subpaths.iter().any(|sub| sub.knots.len() > 1) {
+        return black();
+    }
+    let coverage = photocraft_engine::presets::shapes::thumbnail(path, SIDE);
+    // Raster preparation may yield no coverage. Keep the image's fixed dimensions in that
+    // case too, rather than passing mismatched dimensions and pixels to ColorImage::new.
+    let mut image = black();
+    for (pixel, value) in image.pixels.iter_mut().zip(coverage) {
+        *pixel = egui::Color32::from_gray((value.clamp(0.0, 1.0) * 255.0).round() as u8);
+    }
+    image
 }
 
 /// Scale Layer Effects' row, as in Photoshop (#14996): a whole-percent field whose arrow opens a linear slider over
@@ -431,6 +562,13 @@ fn scale_effects_row(p: Param) -> Param {
 pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> DialogFields {
     let mut fields = DialogFields::new();
     overlay(params, &command_defaults(app, command, params), &mut fields);
+    if command == CONVERT_PROFILE
+        && let Some((dither, flatten)) = convert_profile_option_state(app)
+    {
+        // Enable conditions compare FieldValue variants, not their JSON equivalents.
+        fields.set(CONVERT_DITHER_ENABLED, FieldValue::Bool(dither));
+        fields.set(CONVERT_FLATTEN_ENABLED, FieldValue::Bool(flatten));
+    }
     // Replace Color starts from the foreground colour.
     if command == rows::REPLACE_COLOR {
         let fg = app.session.tools.foreground;
@@ -491,6 +629,18 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
         map.extend(current.into_iter().filter(|(key, _)| params.iter().any(|p| p.key == *key)));
     }
     map
+}
+
+/// Only the measured source modes get new UI defaults/greying. A group is not a flat layer.
+fn convert_profile_option_state(app: &PhotocraftApp) -> Option<(bool, bool)> {
+    use photocraft_color::{ColorMode, SampleType};
+    let doc = &app.session.active()?.doc;
+    if !matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed) {
+        return None;
+    }
+    let dither = doc.depth == SampleType::U8 && doc.mode != ColorMode::Indexed;
+    let flat = doc.layers.len() == 1 && doc.layers.first().is_some_and(|layer| layer.children().is_none());
+    Some((dither, !flat))
 }
 
 /// The editing target the dialog captures when it opens, as the command's `target` parameter: the
@@ -566,6 +716,9 @@ pub(crate) fn title_of(label: &str) -> Label {
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
 /// gives it one (Arbitrary opens "Rotate Canvas", #14462).
 fn dialog_title(command: &str, label: &str) -> Label {
+    if command == "layer.new.artboardFromLayers" {
+        return Label::from(tl!("New Artboard from Layers"));
+    }
     if command == super::rotate_canvas_ui::COMMAND { super::rotate_canvas_ui::title() } else { title_of(label) }
 }
 
@@ -581,16 +734,33 @@ fn builder(
 ) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     let key = command.to_owned();
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
+    // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
+    // frame, so the folder is scanned again only after Load… (or another import) changed it.
+    let listed = std::sync::Mutex::new((photocraft_engine::installed_profiles::changes(), params));
     move |fields: &mut DialogFields| {
-        let params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params.clone() };
+        let params = {
+            let mut listed = listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changes = photocraft_engine::installed_profiles::changes();
+            // Assign Profile is filtered for the active document at open. A generic refresh would
+            // restore installed profiles from other colour spaces; reopen it to refresh its list.
+            if listed.0 != changes && key != "edit.assignProfile" {
+                listed.0 = changes;
+                rows::refresh_installed(&key, &mut listed.1);
+            }
+            listed.1.clone()
+        };
+        let params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
             .reset_to(reset.clone())
-            .layout(ParamLayout::Stacked)
+            .layout(layout_of(&key))
             .previews(preview)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
             .alert_title(tl!("PhotoCraft"));
+        if key == "edit.definePattern" {
+            dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
+        }
         if let Some(canvas) = canvas {
             dialog = dialog.canvas(canvas);
         }
@@ -600,8 +770,98 @@ fn builder(
                 ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other).stays_open(true)),
             ]);
         }
+        if !cfg!(target_arch = "wasm32") && offers_profile_load(&key) {
+            dialog = dialog.extra_buttons(vec![("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true))]);
+        }
         dialog
     }
+}
+
+/// Color Settings and Proof Setup offer Load…, which copies a profile into the app's Profiles folder.
+pub(crate) fn offers_profile_load(cmd: &str) -> bool {
+    cmd == "edit.colorSettings" || cmd == "view.proofSetup"
+}
+
+/// The field Load… selects after importing a profile of `space` and `class`.
+///
+/// Proof Setup selects any imported destination, including a scanner. Color Settings selects a
+/// CMYK or Gray working space, and an RGB working space only for a display or colour-space
+/// profile: a scanner or printer stays in the folder for proof and print and is not the working RGB.
+pub(crate) fn imported_profile_field(cmd: &str, space: &str, class: &str) -> Option<&'static str> {
+    if cmd == "view.proofSetup" {
+        return Some("profile");
+    }
+    if cmd != "edit.colorSettings" {
+        return None;
+    }
+    match space {
+        "cmyk" => Some("workingCmyk"),
+        "gray" => Some("workingGray"),
+        _ if matches!(class, "display" | "colorSpace") => Some("workingRgb"),
+        _ => None,
+    }
+}
+
+/// Load… on Color Settings or Proof Setup: import the picked `.icc` / `.icm` and select it.
+pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId, action: &str) {
+    if action != "load" {
+        return;
+    }
+    let Some(cmd) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|dialog| StackDialog::key(dialog).map(str::to_owned)) else {
+        return;
+    };
+    if !offers_profile_load(&cmd) {
+        return;
+    }
+    let Some(serial) = app.framework.dialogs.open_serial(id) else { return };
+    let request = PickRequest::open("file").filter("ICC", &["icc", "icm"]);
+    let load = app.ask_file(request, move |app, picked| {
+        if app.framework.dialogs.open_serial(id) != Some(serial) {
+            return Ok(Value::Null);
+        }
+        let Picked::Paths(paths) = picked else { return Err(crate::file_dialog::UNEXPECTED.into()) };
+        let path = paths.first().and_then(|p| p.to_str()).ok_or(crate::file_dialog::UNEXPECTED)?;
+        let name = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        // The command reads the selected path with the profile byte limit before allocating.
+        let imported = app.run("edit.importProfile", json!({"path": path, "name": name}))?;
+        let path = imported.get("path").and_then(Value::as_str).unwrap_or("").to_owned();
+        let space = imported.get("colorSpace").and_then(Value::as_str).unwrap_or("").to_owned();
+        let class = imported.get("class").and_then(Value::as_str).unwrap_or("").to_owned();
+        let description = imported.get("description").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(path.as_str()).to_owned();
+        if let Some(key) = imported_profile_field(&cmd, &space, &class)
+            && !path.is_empty()
+            && (key != "workingRgb" || usable_working_rgb(app, id, &path))
+            && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
+        {
+            dialog.set_field(key, FieldValue::Text(path));
+        }
+        app.ui.status_error = false;
+        app.ui.status = description;
+        Ok(Value::Null)
+    });
+    if let Err(e) = load
+        && e != crate::file_dialog::CANCELLED
+    {
+        crate::dialogs::alerts::report_error(app, e);
+    }
+}
+
+/// Whether the imported `path` can be the working RGB space for the rendering intent the Color Settings dialog `id`
+/// holds: an RGB space must work as a source and as a destination, which class and colour space alone don't show.
+/// Otherwise Load… keeps the previous selection, and OK would not refuse the settings.
+fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
+    let fields = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id).and_then(|d| d.fields).unwrap_or(Value::Null);
+    let mut settings = ColorSettings { working_rgb: path.to_owned(), ..ColorSettings::default() };
+    if let Some(intent) = fields.get("intent").and_then(Value::as_str) {
+        settings.intent = intent.to_owned();
+    }
+    photocraft_engine::color_cmds::validate_settings(&settings).is_ok()
+}
+
+/// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
+/// Preview box under them, as in the reference application (#13815); every other dialog stacks its rows over the buttons.
+fn layout_of(command: &str) -> ParamLayout {
+    if command == super::fade_modes::COMMAND { ParamLayout::Below } else { ParamLayout::Stacked }
 }
 
 /// Color Settings with the RGB, CMYK and Gray policies all Off: "Ask When Pasting" and "Missing Profiles" are greyed,
@@ -614,6 +874,12 @@ fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param>
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
 /// is the command; Match Color captures its destination document and layer.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
+    // Render's drawings on a locked layer: an alert explains the lock instead of opening the dialog. The error
+    // stays English for automation; the status bar translates it (`translated_refusal`).
+    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
+        crate::dialogs::alerts::alert(app, message);
+        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
+    }
     open_as(app, command, previews(command))
 }
 
@@ -628,6 +894,7 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let params = params(app, command, spec.params);
     let fields = fields(app, command, &params);
+    let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let captured = if command == MATCH_COLOR {
         json!(app.session.active().map(|st| (st.doc.id, st.active_layer)))
     } else if command == rows::LENS_BLUR {
@@ -638,9 +905,20 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     };
     let reset = reset_values(&params, &fields);
     // Photoshop titles the Scale Effects… dialog with the longer name (#14996).
-    let title = if command == SCALE_EFFECTS { Label::from(tl!("Scale Layer Effects")) } else { dialog_title(command, spec.label) };
+    let title = if command == SCALE_EFFECTS {
+        Label::from(tl!("Scale Layer Effects"))
+    } else if command == "edit.definePattern" {
+        Label::from(tl!("Pattern Name"))
+    } else {
+        dialog_title(command, spec.label)
+    };
     let build = builder(app, command, title, params, reset, preview);
-    let id = crate::dialogs::params::open_param(app, command, fields, captured, build);
+    let id = if command == SCALE_EFFECTS {
+        // Its scale always opens at the schema default of 100 (#14994).
+        crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
+    } else {
+        crate::dialogs::params::open_param(app, command, fields, captured, build)
+    };
     if command == MATCH_COLOR {
         reconcile_match_color(app);
     }
@@ -683,6 +961,7 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         recorded
     };
     overlay(&params, recorded, &mut opening);
+    crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command));
     // PLAN: assumed `open_param_unsaved`, as in `open_with_spec`.
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))
@@ -701,12 +980,20 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
             map.insert(key.to_owned(), json!(crate::color_picker_ui::hex(*rgb)));
         }
     }
+    if command == CONVERT_PROFILE && fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false) {
+        // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
+        map.insert("flatten".into(), json!(false));
+    }
     if let Some(spec) = photocraft_engine::commands::find(command) {
         for key in document_keys(spec.params) {
             if let Some(index) = map.get(&key).and_then(Value::as_str).and_then(|text| text.parse::<i64>().ok()) {
                 map.insert(key, json!(index));
             }
         }
+    }
+    // An empty Convert to Frame name uses the command's existing layer-name default.
+    if command == "layer.frame.convert" && map.get("name").and_then(Value::as_str) == Some("") {
+        map.remove("name");
     }
     // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy).
     if matches!(command, "file.export.layersToFiles" | "file.export.layerCompsToFiles") && map.get("format").and_then(Value::as_str) != Some("jpg") {
@@ -757,6 +1044,9 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     }
     if command == crate::dialogs::image_processor_ui::COMMAND {
         crate::dialogs::image_processor_ui::nest(&mut map);
+    }
+    if command == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_error_params(&mut map);
     }
     if command == super::rotate_canvas_ui::COMMAND {
         super::rotate_canvas_ui::command_params(&mut map);
@@ -826,6 +1116,7 @@ pub(crate) fn validate_lens_blur_document(app: &PhotocraftApp, command: &str, ca
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let destination = crate::dialogs::params::captured(app, &result.key);
     let fields = fields_map(&result.fields);
+    crate::dialogs::define_name::check(app, &result.key, &fields)?;
     validate_match_color_destination(app, &result.key, &destination, &fields).map_err(Label::from)?;
     let params = command_params(&result.key, &result.fields);
     validate_lens_blur_document(app, &result.key, &destination, params.get("depthMap").and_then(Value::as_str)).map_err(Label::from)?;
@@ -1046,16 +1337,29 @@ pub fn params_of(f: &Map<String, Value>) -> Value {
     Value::Object(f.iter().filter(|(k, v)| !k.starts_with("__") && !unset(k, v)).map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
+/// The EXR Parts form displays a filename without an editable value. Both authorization and
+/// execution use the full path captured when the user chose the file.
+pub(crate) fn with_exr_parts_source(app: &PhotocraftApp, command: &str, mut params: Value) -> Value {
+    if command == "file.openExrParts"
+        && let Some(path) = crate::dialogs::params::captured(app, command).get("path").and_then(Value::as_str)
+    {
+        params["path"] = json!(path);
+    }
+    params
+}
+
 /// Runs the confirmed dialog of `command`: the command with the dialog's parameters, then settles
 /// the filter preview and the playing action, and remembers the values on success.
 pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, result: ParamResult) -> Result<Value, String> {
     let dialog = result.id;
     if crate::actions::record_again::owns_dialog(app, dialog) {
-        return crate::actions::record_again::confirm(app, dialog, &result.key, command_params(&result.key, &result.fields));
+        let key = &result.key;
+        let params = with_exr_parts_source(app, key, command_params(key, &result.fields));
+        return crate::actions::record_again::confirm(app, dialog, key, params);
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
     let token = crate::actions::token_of(app, dialog);
-    let params = command_params(command, &result.fields);
+    let params = with_exr_parts_source(app, command, command_params(command, &result.fields));
     let captured = crate::dialogs::params::captured(app, command);
     if let Err(error) = crate::actions::authorize_panel_preview(app, dialog, command, &params) {
         app.filter_preview = None;
@@ -1109,6 +1413,12 @@ fn finish(
     result: &ParamResult,
     token: Option<u64>,
 ) -> Result<Value, String> {
+    let mut params = params;
+    if let Err(error) = crate::view_cmds::dialogs::add_selected_comp(app, command, &mut params) {
+        app.filter_preview = None;
+        abandon(app, token);
+        return Err(error);
+    }
     let (cmd, params) = match crate::smart_ui::confirm_command(app, captured, command.to_owned(), params) {
         Ok(edit) => edit,
         Err(error) => {
@@ -1117,9 +1427,35 @@ fn finish(
             return Err(error);
         }
     };
+    // Calculations keeps its values for the document it ran on, which a New Document result is not (#14531).
+    let opened_on = app.session.active().map(|st| st.doc.id);
+    let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
+    let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
+        .then(|| app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(|memory| memory.get("flatten")).cloned());
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
+    if outcome.is_ok()
+        && let Some(before) = held_flatten
+    {
+        restore_convert_flatten_memory(app, before);
+    }
     if let Ok(r) = &outcome {
+        if let Some(previous) = previous_brush {
+            crate::paint_mouse::select_defined_brush(app, previous);
+        }
         report_file_errors(app, command, r);
+        if command == "file.openExrParts"
+            && let Some(path) = params["path"].as_str()
+        {
+            let name = crate::file_open::display_name(path);
+            let what = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &name)]);
+            crate::notices::io_result_warnings(app, r, &what);
+        }
+    }
+    if outcome.is_ok()
+        && cmd == "image.calculations"
+        && let Some(doc) = opened_on
+    {
+        crate::view_cmds::dialogs::calculations_confirmed(app, doc, &result.fields);
     }
     // A filter that runs as a background job keeps its preview on screen until the job
     // lands (`canvas::committed_filter_preview`) instead of flashing the unfiltered image.
@@ -1128,6 +1464,10 @@ fn finish(
     match app.filter_preview.as_mut() {
         Some(p) if outcome.is_ok() && running => p.committing = true,
         _ => app.filter_preview = None,
+    }
+    // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert.
+    if outcome.is_ok() && cmd == "file.export.layerCompsToFiles" {
+        crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
     }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
@@ -1151,6 +1491,27 @@ fn finish(
         abandon(app, token);
     }
     outcome
+}
+
+/// A disabled form sends false, but #14260's committed-command memory must retain the held choice.
+/// Restore before the frame can flush preferences; scripts/actions without this form keep their own policy.
+fn restore_convert_flatten_memory(app: &mut PhotocraftApp, before: Option<Value>) {
+    let Some(memory) = app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(Value::as_object) else { return };
+    if memory.get("flatten") == before.as_ref() {
+        return;
+    }
+    app.session.edit_prefs(|prefs| {
+        if let Some(memory) = prefs.dialogs.get_mut(CONVERT_PROFILE).and_then(Value::as_object_mut) {
+            match before {
+                Some(value) => {
+                    memory.insert("flatten".into(), value);
+                }
+                None => {
+                    memory.remove("flatten");
+                }
+            }
+        }
+    });
 }
 
 /// Batch and the other folder runs (Image Processor, …) go on past a file that fails and list it
@@ -1459,9 +1820,20 @@ pub struct FilterPreviewKey {
 }
 
 #[cfg(test)]
+#[path = "artboard_from_layers_fields_tests.rs"]
+mod artboard_from_layers_fields_tests;
+#[cfg(test)]
 mod artboard_from_layers_size_range_tests;
 #[cfg(test)]
+#[path = "convert_profile_options_tests.rs"]
+mod convert_profile_options_tests;
+#[cfg(test)]
+#[path = "fade_layout_tests.rs"]
+mod fade_layout_tests;
+#[cfg(test)]
 mod global_light_angle_range_tests;
+#[cfg(test)]
+mod hdr_toning_range_tests;
 #[cfg(test)]
 mod tests;
 
@@ -1577,3 +1949,7 @@ mod multi_channel_dialog_tests {
         assert_eq!(preview.layer(layer).unwrap().surface(), app.session.active().unwrap().doc.layer(layer).unwrap().surface());
     }
 }
+
+#[cfg(test)]
+#[path = "../define_custom_shape_thumbnail_tests.rs"]
+mod define_custom_shape_thumbnail_tests;
