@@ -1597,7 +1597,7 @@ fn a_set_qualified_play_reaches_that_sets_child() {
     };
     let mut s = Session::new();
     for a in [child("Child", "Red", "#ff0000"), child("Child 2", "Blue", "#0000ff"), child("Child 3", "Two", "#000000")] {
-        s.actions.list.push(a).unwrap();
+        s.actions_mut().list.push(a).unwrap();
     }
     let cases = [
         (json!({"action": "Child"}), [1.0, 0.0, 0.0, 1.0], "unqualified: the action of the name"),
@@ -1629,7 +1629,7 @@ fn a_set_qualified_play_reaches_that_sets_child() {
         assert_eq!(pixel(&s, 0, 1, 1), [1.0, 1.0, 1.0, 1.0], "{params} must change nothing");
     }
     // As a step of an action, the lost call stops it there instead of running later steps.
-    s.actions
+    s.actions_mut()
         .list
         .push(Action::new(
             "Caller",
@@ -1652,9 +1652,9 @@ fn a_set_qualified_play_reaches_that_sets_child() {
 #[test]
 fn rename_follows_a_set_qualified_play_call_that_reaches_the_action() {
     let mut s = Session::new();
-    s.actions.list.push(Action { set: Some("A".into()), ..Action::new("Child", Vec::new()) }).unwrap();
-    s.actions.list.push(Action { set: Some("B".into()), ..Action::new("Child 2", Vec::new()) }).unwrap();
-    s.actions
+    s.actions_mut().list.push(Action { set: Some("A".into()), ..Action::new("Child", Vec::new()) }).unwrap();
+    s.actions_mut().list.push(Action { set: Some("B".into()), ..Action::new("Child 2", Vec::new()) }).unwrap();
+    s.actions_mut()
         .list
         .push(Action::new(
             "Caller",
@@ -1667,14 +1667,14 @@ fn rename_follows_a_set_qualified_play_call_that_reaches_the_action() {
         ))
         .unwrap();
     s.execute("actions.rename", json!({"action": 1, "name": "Renamed"})).unwrap();
-    let caller = &s.actions.list.actions()[2].steps;
+    let caller = &s.actions().list.actions()[2].steps;
     assert_eq!(caller[0].params, json!({"action": "Renamed", "set": "B"}), "the call reaching B's child follows it");
     assert_eq!(caller[1].params, json!({"action": "Child"}), "the unqualified call reaches A's child and stays");
     assert_eq!(caller[2].params, json!({"action": 1}), "a call by list index names the row outright");
     assert_eq!(caller[3].params, json!({"action": "Child", "set": "B"}));
 
     s.execute("actions.rename", json!({"action": 0, "name": "First"})).unwrap();
-    let caller = &s.actions.list.actions()[2].steps;
+    let caller = &s.actions().list.actions()[2].steps;
     assert_eq!(caller[1].params, json!({"action": "First"}), "the unqualified call reached A's child and follows it");
     assert_eq!(caller[3].params, json!({"action": "Child", "set": "B"}), "a call that reached nothing is not guessed into the rename");
 }
@@ -1684,7 +1684,7 @@ fn rename_follows_a_set_qualified_play_call_that_reaches_the_action() {
 #[test]
 fn a_malformed_set_qualifier_is_refused() {
     let mut s = Session::new();
-    s.actions.list.push(Action { set: Some("A".into()), ..Action::new("Child", Vec::new()) }).unwrap();
+    s.actions_mut().list.push(Action { set: Some("A".into()), ..Action::new("Child", Vec::new()) }).unwrap();
     for params in [
         json!({"action": "Child", "set": 5}),
         json!({"action": "Child", "set": ""}),

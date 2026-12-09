@@ -114,7 +114,7 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
         s.actions_mut().load_renames.insert((imp.set.clone(), from.clone()), to.clone());
     }
     retarget_renamed_calls(&mut s.actions_mut().list, &merged.added, &imp.set, &renamed);
-    let lost_targets = bind_cross_set_calls(&mut s.actions_mut(), &merged.added, &imp.warnings);
+    let lost_targets = bind_cross_set_calls(s.actions_mut(), &merged.added, &imp.warnings);
     imp.warnings.extend(lost_targets);
     // Actions an automation client loads keep its gate when the user plays them.
     if s.authorize.is_some() {

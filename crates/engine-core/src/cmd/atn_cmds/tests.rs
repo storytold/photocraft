@@ -513,6 +513,11 @@ const RUNNER_ATN: &str = "AAAAEAAAAB8AQQBUAE4AUABhAHIAaQB0AHkAXwBSAHUAbgBuAGUAcg
 const RED_SET: &str = "ATNParity_Red_1793901640096";
 const BLUE_SET: &str = "ATNParity_Blue_1793901640096";
 
+fn pixel(s: &mut Session) -> Vec<f64> {
+    let v = s.execute("document.pixel", json!({"x": 1, "y": 1})).unwrap();
+    v.as_array().unwrap().iter().map(|c| c.as_f64().unwrap()).collect()
+}
+
 /// The set qualifier of a Play step survives the import, so `Outer` plays the Blue child in either
 /// load order: the Red-first order renames the Blue child to `Child 2`, and the call still reaches
 /// it instead of the Red child of the same name (#11523).
@@ -530,7 +535,7 @@ fn a_play_step_qualified_with_another_set_targets_that_sets_child() {
         assert_eq!(r["unsupported"], json!([]), "{r}");
         assert_eq!(r["warnings"], json!([]), "{r}");
 
-        let outer = s.actions.list.actions().iter().find(|a| a.name == "Outer").unwrap();
+        let outer = s.actions().list.actions().iter().find(|a| a.name == "Outer").unwrap();
         // The load that renamed the Blue child recorded it, so the step names the child by the
         // name it carries in Blue now; nothing is guessed from the name's spelling at play time.
         let blue_child = if order[0] == RED_ATN { "Child 2" } else { "Child" };
@@ -595,7 +600,7 @@ fn a_play_step_does_not_guess_a_genuine_numbered_name_is_the_child() {
     let r = s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
     let warnings: Vec<&str> = r["warnings"].as_array().map(|w| w.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     assert!(warnings.iter().any(|w| w.contains("Child") && w.contains("Numbered") && w.contains("does not hold")), "{r}");
-    let outer = s.actions.list.actions().iter().find(|a| a.name == "Outer").unwrap();
+    let outer = s.actions().list.actions().iter().find(|a| a.name == "Outer").unwrap();
     assert_eq!(outer.steps, [ActionStep::new("actions.play", json!({"action": "Child", "set": "Numbered"}))], "the step is left as written");
     let played = s.execute("actions.play", json!({"action": "Outer"})).unwrap();
     let error = played["failed"]["error"].as_str().unwrap_or_default();
@@ -642,7 +647,7 @@ fn a_play_step_naming_a_child_of_its_own_set_stays_bare_and_plays_it() {
     let (bytes, _) = export("Own", &[&child, &caller], &[], false).unwrap();
     let r = s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
     assert_eq!(r["warnings"], json!([]), "{r}");
-    let outer = s.actions.list.actions().iter().find(|a| a.name == "Outer").unwrap();
+    let outer = s.actions().list.actions().iter().find(|a| a.name == "Outer").unwrap();
     assert_eq!(outer.steps, [ActionStep::new("actions.play", json!({"action": "Child 2"}))]);
 }
 /// The load warning tells the two reasons apart: a set the session has not loaded at all, and a
