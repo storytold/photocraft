@@ -49,7 +49,8 @@ pub use slices::{Slice, SliceKind, SliceOrigin, Slices};
 pub use text_styles::TextStyles;
 pub use variables::{DataSet, DataValue, PixelAlign, PixelMethod, VarKind, VariableDef, Variables};
 pub use vector::{
-    ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, ShapeLayer, ShapeStroke, StrokeAlign, Subpath, VectorMask,
+    ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, PathSymmetry, ShapeLayer, ShapeStroke, StrokeAlign, Subpath,
+    VectorMask,
 };
 pub use video::{Timeline, VideoData, VideoSource, VideoTrack, layer_tracks};
 
@@ -931,7 +932,9 @@ pub enum ColorIndicates {
 
 /// An extra (alpha or spot) channel, also used for the temporary Quick Mask channel.
 ///
-/// The surface is grayscale at the document depth; white = selected (1.0), black = masked.
+/// The surface is grayscale at the document depth. A saved alpha channel stores the gray it shows:
+/// white is selected under Masked Areas, black under Selected Areas ([`Self::selection_strength`]).
+/// The Quick Mask always stores selection strength (white = selected).
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct AlphaChannel {
     pub name: String,
@@ -953,10 +956,39 @@ impl AlphaChannel {
         Self { name: name.into(), surface, spot: None, color: Self::DEFAULT_COLOR, opacity: 0.5, indicates: ColorIndicates::MaskedAreas }
     }
 
-    /// Overlay coverage (0..1, before opacity) for channel value `v`: spot channels show ink
-    /// where the channel is white, alpha channels follow [`ColorIndicates`].
+    /// Overlay coverage (0..1, before opacity) of the Quick Mask, which stores selection strength:
+    /// the colour follows [`ColorIndicates`]. Spot channels show ink where the channel is white.
     pub fn overlay_coverage(&self, v: f32) -> f32 {
         if self.spot.is_some() || self.indicates == ColorIndicates::SelectedAreas { v } else { 1.0 - v }
+    }
+
+    /// Overlay coverage (0..1, before opacity) of a saved channel, which stores the gray it shows:
+    /// the colour covers its black, the masked or the selected areas as [`ColorIndicates`] names
+    /// them. Spot channels show ink where the channel is white.
+    pub fn saved_overlay_coverage(&self, v: f32) -> f32 {
+        if self.spot.is_some() { v } else { 1.0 - v }
+    }
+
+    /// Selection strength (1 = selected) of value `v` of a saved alpha channel: black is selected
+    /// under Selected Areas. Its own inverse, so it also turns a strength into the stored gray.
+    pub fn selection_strength(&self, v: f32) -> f32 {
+        if self.spot.is_none() && self.indicates == ColorIndicates::SelectedAreas { 1.0 - v } else { v }
+    }
+}
+
+/// Layer Mask Display Options: the colour and opacity of the layer mask rubylith. One setting per
+/// document, shared by all its layer masks; a PSD keeps it in its global layer mask info.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct MaskOverlay {
+    pub color: Color,
+    /// 0..1.
+    pub opacity: f32,
+}
+
+impl Default for MaskOverlay {
+    /// Red at 50 %, as for a new alpha channel.
+    fn default() -> Self {
+        Self { color: AlphaChannel::DEFAULT_COLOR, opacity: 0.5 }
     }
 }
 
@@ -1016,6 +1048,10 @@ pub struct Document {
     /// Quick Mask was entered with no selection, so an untouched white mask (Color Indicates
     /// Masked Areas) leaves no selection rather than Select All.
     pub quick_mask_unselected: bool,
+    /// Layer Mask Display Options as the file had them, or as the session last gave them before a
+    /// save; `None`: a file without them, which opens with the value last confirmed. The session
+    /// keeps the live value outside history (`DocState::mask_overlay`).
+    pub mask_overlay: Option<MaskOverlay>,
     /// Patterns stored with the document (PSD `Patt`/`Pat2`/`Pat3`): those its layers use, plus
     /// any imported with it.
     pub patterns: Vec<Pattern>,
@@ -1111,6 +1147,7 @@ impl Document {
             clipping_path: None,
             quick_mask: None,
             quick_mask_unselected: false,
+            mask_overlay: None,
             patterns: Vec::new(),
             color_table: None,
             color_indices: None,

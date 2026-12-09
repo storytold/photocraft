@@ -28,6 +28,8 @@ pub mod adjust_cmds;
 mod adjust_params;
 #[cfg(test)]
 mod adjustment_modify_history_tests;
+#[cfg(test)]
+mod adjustment_vibrance_history_merge_tests;
 pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
@@ -39,6 +41,8 @@ pub mod background_cmds;
 mod brightness_contrast_refusals_tests;
 pub mod brush_preset_cmds;
 pub mod channel_cmds;
+#[cfg(test)]
+mod channel_mixer_refusals_tests;
 pub mod color_cmds;
 pub mod color_to_alpha_cmds;
 pub mod contour_lib_cmds;
@@ -87,6 +91,8 @@ mod layer_duplicate_new_document_name_tests;
 mod layer_from_background_name_tests;
 pub mod layer_label_cmds;
 pub mod layer_list_cmds;
+#[cfg(test)]
+mod layer_mask_overlay_per_document_tests;
 pub mod layer_mask_props_cmds;
 pub mod layer_menu_cmds;
 #[cfg(test)]
@@ -123,6 +129,8 @@ mod remove_background_mask_target_tests;
 pub mod render_cmds;
 #[cfg(test)]
 mod rotate_canvas_bitmap_tests;
+#[cfg(test)]
+mod vibrance_use_legacy_tests;
 
 #[cfg(test)]
 mod rotate_canvas_guides_tests;
@@ -130,6 +138,8 @@ pub mod sample_cmds;
 
 pub mod select_extra_cmds;
 pub mod selection_cmds;
+#[cfg(test)]
+mod set_colors_range_tests;
 pub mod slice_cmds;
 pub mod smart_cmds;
 pub mod smartselect_cmds;
@@ -139,9 +149,13 @@ pub mod swatch_cmds;
 pub mod symmetry_cmds;
 #[cfg(test)]
 mod symmetry_path_delete_tests;
+#[cfg(test)]
+mod symmetry_paths_tests;
 pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;
+#[cfg(test)]
+mod transform_preset_history_name_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
@@ -152,6 +166,8 @@ pub mod type_spell_cmds;
 pub mod variables_cmds;
 mod vector_clipboard;
 pub mod vector_cmds;
+#[cfg(test)]
+mod vibrance_white_balance_tests;
 pub mod video_cmds;
 pub mod vp_cmds;
 pub mod warp_cmds;
@@ -161,6 +177,7 @@ pub mod wia_cmds;
 pub(crate) use adjust_params::inject_kind;
 use adjust_params::{adjust_mode, destructive_adjust, doc_mode, new_adjustment};
 pub use adjust_params::{adjustment_from_params, adjustment_kind};
+pub use enabled::GROUP_LOCKED;
 pub use enabled::always;
 pub(crate) use enabled::check_all_unlocked;
 pub use enabled::check_pixels_unlocked;

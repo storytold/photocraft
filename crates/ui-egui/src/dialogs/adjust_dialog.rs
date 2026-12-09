@@ -26,13 +26,15 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::Initial;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use photocraft_doc::ColorMode;
+use photocraft_engine::adjust_params::{gradient_map_default_source, gradient_map_swatches, supply_gradient_map_source};
 use photocraft_engine::channel_cmds::ToneTarget;
+use photocraft_engine::presets::PresetsExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 use crate::adjust_editors::values::{self, ValueCx};
-use crate::adjust_editors::{self, AdjustAsk, AdjustValue, EditorSetup};
+use crate::adjust_editors::{self, AdjustAsk, AdjustValue, CurvesPresetAsk, EditorSetup};
 use crate::tone::{self, HistSource};
 
 const PREFIX: &str = "image.adjustments.";
@@ -140,7 +142,7 @@ impl StackDialog for HostedAdjustDialog {
         let before = self.inner.value();
         let mut value = before.clone();
         let mut comparing = false;
-        let reset = reset_target("exposure".into());
+        let reset = reset_target("exposure".into(), None);
         let stale = form.setup.lock().map_or(true, |setup| setup.stale);
         let shown = FormDialog::new(tl!("Exposure").to_string(), Bind::bound(&mut value))
             .opened(Bind::bound(&mut form.open))
@@ -353,6 +355,17 @@ fn set_params(app: &mut PhotocraftApp, id: DialogId, params: &Value, change: Cha
     }
     let read = if retargeted && open.unresolved { None } else { values::from_params(&open.kind, params, &shown.cx).ok() };
     let taken = read.is_some();
+    if taken
+        && open.kind == "gradientMap"
+        && let Some(base) = shown.cx.base.as_object_mut()
+    {
+        if let Some(source) = params.get("source") {
+            base.remove("stops");
+            base.insert("source".into(), source.clone());
+        } else if params.get("stops").is_some_and(|stops| !stops.is_null()) {
+            base.remove("source");
+        }
+    }
     match read {
         Some(value) if change == Change::Edit => *dialog.value_mut() = DialogValue { value, ..shown },
         Some(value) => dialog.seed(DialogValue { value, ..shown }),
@@ -552,7 +565,10 @@ pub(crate) fn open_with_params(app: &mut PhotocraftApp, command: &str, params: &
 
 /// [`open_with_params`], with the reason it did not open.
 pub(crate) fn open_with_params_checked(app: &mut PhotocraftApp, command: &str, params: &Value) -> Result<DialogId, Refused> {
-    let params = if params.is_null() { json!({}) } else { Value::Object(params.as_object().ok_or(None)?.clone()) };
+    let mut params = if params.is_null() { json!({}) } else { Value::Object(params.as_object().ok_or(None)?.clone()) };
+    if command == "image.adjustments.gradientMap" {
+        supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&app.session.tools)));
+    }
     let params = complete_params(app, command, &params).unwrap_or(params);
     let mut params = app.with_mask_target(command, params);
     if params.get("target").is_none()
@@ -640,6 +656,9 @@ fn seed(app: &PhotocraftApp, kind: &str, recorded: &Value, smart: Option<&(usize
         if kind == "curves" && supplied.get("gray").is_some_and(|v| !v.is_null()) && supplied.get("points").is_none_or(Value::is_null) {
             p.remove("points");
         }
+        if kind == "gradientMap" && supplied.get("source").is_some_and(Value::is_object) {
+            p.remove("stops");
+        }
         params.extend(p);
     }
     params.extend(supplied);
@@ -719,10 +738,12 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         histograms,
         pickers_unavailable,
         gradients: if kind == "gradientMap" { adjust_editors::gradient_presets(app) } else { Vec::new() },
-        swatches: adjust_editors::swatches(app),
+        swatches: if kind == "gradientMap" { gradient_map_swatches(&app.session.tools) } else { adjust_editors::swatches(app) },
         tone: None,
         stale: false,
         reported_clipping: Arc::new(Mutex::new(None)),
+        curves_current: (kind == "curves").then(|| app.session.presets().curves_preset.clone()).flatten(),
+        white_balance: None,
     }
 }
 
@@ -743,11 +764,22 @@ fn shared_editor(
 
 /// Alt+Cancel (Reset): engine defaults for the kind and the dialog's mode; Color Balance keeps the user's Preserve
 /// Luminosity (Photoshop 25.4). The dialog stays open, in its context.
-fn reset_target(kind: String) -> impl Fn(&DialogValue, &DialogValue) -> DialogValue + Send + 'static {
+fn reset_target(kind: String, gradient_map: Option<Arc<Mutex<EditorSetup>>>) -> impl Fn(&DialogValue, &DialogValue) -> DialogValue + Send + 'static {
     move |_opening, current| {
         let (mode, isolated) = (current.cx.mode, current.cx.isolated.clone());
-        let Ok(defaults) = photocraft_engine::adjust_params::default_for(&kind, mode) else { return current.clone() };
-        let mut params = photocraft_engine::adjust_params::to_params(&defaults);
+        let mut reset_context = current.cx.clone();
+        let mut params = if let Some(setup) = &gradient_map {
+            let Ok(setup) = setup.lock() else { return current.clone() };
+            let source = gradient_map_default_source(setup.swatches);
+            if let Some(base) = reset_context.base.as_object_mut() {
+                base.remove("stops");
+                base.insert("source".into(), source.clone());
+            }
+            json!({"source": source})
+        } else {
+            let Ok(defaults) = photocraft_engine::adjust_params::default_for(&kind, mode) else { return current.clone() };
+            photocraft_engine::adjust_params::to_params(&defaults)
+        };
         let cx = value_cx(mode, isolated, params.clone());
         if kind == "colorBalance"
             && let Some(preserve) = values::to_params(&current.value, &cx, true).get("preserveLuminosity").cloned()
@@ -756,7 +788,7 @@ fn reset_target(kind: String) -> impl Fn(&DialogValue, &DialogValue) -> DialogVa
             object.insert("preserveLuminosity".into(), preserve);
         }
         let value = values::from_params(&kind, &params, &cx).unwrap_or_else(|_| current.value.clone());
-        DialogValue { value, cx: current.cx.clone() }
+        DialogValue { value, cx: reset_context }
     }
 }
 
@@ -783,7 +815,7 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
         shared_editor(kind.clone(), setup.clone()),
     )
     .context(dynamic, gray)
-    .reset_with(reset_target(kind.clone()))
+    .reset_with(reset_target(kind.clone(), (kind == "gradientMap").then(|| setup.clone())))
     .json_form(json_form)
     .held_ok();
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
@@ -810,6 +842,15 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
         normalized,
     });
     Ok(id)
+}
+
+/// Sync the swatches an open Gradient Map will use if Reset is pressed on this pass.
+pub(super) fn feed_gradient_map_reset(app: &PhotocraftApp) {
+    if let Some(open) = app.adjust_open.as_ref().filter(|open| open.kind == "gradientMap")
+        && let Ok(mut setup) = open.setup.lock()
+    {
+        setup.swatches = gradient_map_swatches(&app.session.tools);
+    }
 }
 
 /// Opens the dialog for `command` at the settings last confirmed in it (Photoshop's ⌥ plus the
@@ -943,15 +984,179 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
                 }
             }
             AdjustAsk::ImportGradients => crate::preset_files_ui::import_gradients_dialog(app),
+            AdjustAsk::CurvesPreset(row) => {
+                let r = curves_preset_ask(app, id, row);
+                preset_report(app, r);
+            }
             AdjustAsk::PickColor(request) => {
                 crate::color_picker_ui::open_for_request(app, id, request);
             }
+            // The dialog shows no White balance button.
+            AdjustAsk::WhiteBalance(_) => {}
         }
     }
     while let Some((key, color)) = crate::color_picker_ui::answer_for(app, id) {
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
             adjust_editors::answer_color(&mut dialog.value_mut().value, &key, color);
         }
+    }
+}
+
+/// The Curves gear menu's three rows (#14379), answered through the engine's preset commands so the
+/// CLI, the control channel and MCP run the same three things: Save Preset… writes the dialog's
+/// curves to a file the user names, Load Preset… reads a `.pcrv` file and writes its curves into
+/// the dialog, and Delete Current Preset drops the current preset from the session's user list —
+/// the file on disk is the user's and stays.
+fn curves_preset_ask(app: &mut PhotocraftApp, id: DialogId, row: CurvesPresetAsk) -> Result<Value, String> {
+    match row {
+        CurvesPresetAsk::Save => save_curve_preset(app, id),
+        CurvesPresetAsk::Load => load_curve_preset(app, id),
+        CurvesPresetAsk::Delete => {
+            let r = app.run("curves.presets.delete", json!({}));
+            follow_preset_list(app, id);
+            r
+        }
+    }
+}
+
+/// The open dialog's curves without its addressing keys: what a preset file holds.
+fn preset_curves(app: &PhotocraftApp) -> Option<Value> {
+    let mut params = open_params(app)?;
+    if let Some(object) = params.as_object_mut() {
+        for key in ["target", "layer", "document"] {
+            object.remove(key);
+        }
+    }
+    Some(params)
+}
+
+/// Save Preset…: ask where to write, get the preset's bytes from `curves.presets.save` without
+/// recording anything (`record: false`), lay them at the chosen path through the app's writer, and
+/// only then let the command add the preset to the user's list — the order the Layer Style contour
+/// library uses, so a file the user cannot write leaves no preset behind.
+fn save_curve_preset(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
+    let curves = preset_curves(app).ok_or("the Curves dialog closed")?;
+    app.pick_save("Curves.pcrv", move |app, path| {
+        let name = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().trim().to_string()).filter(|s| !s.is_empty());
+        let mut asked = json!({ "curves": curves, "record": false });
+        if let Some(name) = &name {
+            asked["name"] = json!(name);
+        }
+        let preview = app.run("curves.presets.save", asked)?;
+        let bytes = preview["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("the preset command returned no bytes")?;
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        if let Err(e) = write(&path, &bytes) {
+            follow_preset_list(app, id);
+            return Err(e);
+        }
+        let mut params = json!({ "curves": curves });
+        if let Some(name) = preview["name"].as_str() {
+            params["name"] = json!(name);
+        }
+        let saved = app.run("curves.presets.save", params)?;
+        follow_preset_list(app, id);
+        app.ui.status_error = false;
+        let template = "Saved curve preset {name} to {file}";
+        app.ui.status =
+            crate::i18n::fmt(tl!(template), &[("name", saved["name"].as_str().unwrap_or_default()), ("file", &crate::file_open::display_name(&path))]);
+        Ok(json!({ "path": path, "name": saved["name"] }))
+    })
+}
+
+/// What the open dialog edits of a curve, as `curves.presets.load` spells it: the colour mode, and
+/// when the Channels panel has aimed the dialog at part of the image, the curves its channel list
+/// shows - the selected components, and their combined entry where the panel lists one (aimed at a
+/// single component it lists that component alone, so that dialog holds no composite curve of its
+/// own). A gray document, or a mask or saved channel holding its own gray levels, edits its tone in
+/// the composite curve alone - the editor draws no channel curves for it - and is named `gray`. The
+/// preset's curves are checked against this, so a preset the dialog would quietly lose on the way to
+/// OK is refused instead.
+fn dialog_target(app: &PhotocraftApp, id: DialogId) -> Option<(&'static str, Option<Vec<&'static str>>, bool)> {
+    let open = app.adjust_open.iter().find(|open| open.id == id)?;
+    if gray_context(app, "curves", &open.target) {
+        return Some(("gray", None, false));
+    }
+    let tone = photocraft_engine::adjust_params::default_space(open.mode);
+    let space = match tone {
+        photocraft_doc::adjust::ToneSpace::Rgb => "rgb",
+        photocraft_doc::adjust::ToneSpace::Cmyk => "cmyk",
+        photocraft_doc::adjust::ToneSpace::Lab => "lab",
+    };
+    let Some(isolated) = open.target.channel.as_ref() else {
+        return Some((space, None, false));
+    };
+    if let Some(colors) = isolated.components {
+        // A colour set: the panel lists the set's combined entry, which edits the composite curve,
+        // and each selected component. The components it left out have no place in this dialog.
+        let keys: Vec<&'static str> = colors.indices().filter_map(|at| photocraft_engine::adjust_params::channel_keys(tone).get(at).copied()).collect();
+        if keys.is_empty() {
+            return Some((space, None, false));
+        }
+        return Some((space, Some(keys), true));
+    }
+    if isolated.key.is_empty() {
+        return Some((space, None, false));
+    }
+    Some((space, Some(vec![isolated.key]), false))
+}
+
+/// The open dialog's parameters, only when `id` is still the Curves dialog that is open: the file
+/// picker can answer after that dialog closed or another adjustment took its place.
+fn open_curve_params(app: &PhotocraftApp, id: DialogId) -> Option<Value> {
+    app.adjust_open.iter().any(|open| open.id == id && open.kind == "curves").then(|| open_params(app)).flatten()
+}
+
+/// Load Preset…: ask for a curve preset file, run `curves.presets.load` for it, and write its
+/// curves over the dialog's parameters, which is how a preset becomes the curve on screen.
+fn load_curve_preset(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
+    app.pick_file_bytes_filtered(&[photocraft_engine::presets::curves::EXT], move |app, name, bytes| {
+        // The dialog is checked and its parameters read before the command runs: a picker answered
+        // after the dialog closed leaves no preset in the user's list.
+        let held = open_curve_params(app, id).ok_or("the Curves dialog closed")?;
+        let mut asked = crate::swatches_ui::source(&name, &bytes);
+        if let Some((space, channels, combined)) = dialog_target(app, id) {
+            asked["space"] = json!(space);
+            if let Some(channels) = channels {
+                asked["channel"] = json!(channels);
+                asked["combined"] = json!(combined);
+            }
+        }
+        let loaded = app.run("curves.presets.load", asked)?;
+        let given = loaded.get("curves").cloned().ok_or("the preset command returned no curves")?;
+        // The preset owns the curves and the mode they are drawn in: its points, channels and
+        // `pencil` replace what the dialog held, so a preset of control points loaded into a
+        // Pencil-mode dialog leaves the points editable instead of turning them into a sampled map.
+        let params = photocraft_engine::presets::curves::over(&held, &given).ok_or("the preset's curves are not the Curves command's parameters")?;
+        if !apply_params(app, id, &params) {
+            return Err("the preset's curves do not fit the open dialog".into());
+        }
+        follow_preset_list(app, id);
+        app.ui.status_error = false;
+        let template = "Loaded curve preset {name} from {file}";
+        app.ui.status =
+            crate::i18n::fmt(tl!(template), &[("name", loaded["name"].as_str().unwrap_or_default()), ("file", &crate::file_open::display_name(&name))]);
+        Ok(loaded)
+    })
+}
+
+/// Puts the session's current curve preset into what the Curves editor reads, so the gear's Delete
+/// row greys or lights up right after a save, a load or a delete.
+fn follow_preset_list(app: &mut PhotocraftApp, id: DialogId) {
+    let current = app.session.presets().curves_preset.clone();
+    if let Some(open) = app.adjust_open.as_ref().filter(|open| open.id == id)
+        && let Ok(mut shared) = open.setup.lock()
+    {
+        shared.curves_current = current;
+    }
+}
+
+/// A gear row that failed goes to the status bar; a file dialog the user cancelled is not a failure.
+fn preset_report(app: &mut PhotocraftApp, r: Result<Value, String>) {
+    if let Err(e) = r
+        && e != crate::file_dialog::CANCELLED
+    {
+        app.ui.status_error = true;
+        app.ui.status = e;
     }
 }
 
@@ -967,6 +1172,13 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
         && shared.stale != stale
     {
         shared.stale = stale;
+    }
+    // The preset the gear's Delete row acts on can change while the dialog is open — another
+    // dialog's gear, the control channel, the CLI: what the editor reads follows the session.
+    if open.kind == "curves"
+        && let Ok(mut shared) = open.setup.lock()
+    {
+        shared.curves_current.clone_from(&app.session.presets().curves_preset);
     }
     if open.unresolved {
         if resolved.is_err() {

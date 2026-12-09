@@ -580,6 +580,14 @@ fn modify_select_all_honours_canvas_bounds() {
     assert!(coverage(&s, 0, 0) < 1.0);
     // Border always follows the canvas edge: a band inside it, not an empty selection.
     let mut s = all();
+    let doc = &s.active().unwrap().doc;
+    let canvas = doc.bounds();
+    let selection = sel::mask_from_surface(doc.selection.as_ref(), canvas);
+    let history = s.active().unwrap().history.entries();
+    let err = s.execute("select.modify.border", json!({"raduis": 4})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `raduis`"), "{err}");
+    assert_eq!(sel::mask_from_surface(s.active().unwrap().doc.selection.as_ref(), canvas), selection);
+    assert_eq!(s.active().unwrap().history.entries(), history);
     s.execute("select.modify.border", json!({"radius": 4})).unwrap();
     assert!(coverage(&s, 0, 15) > 0.0);
     assert_eq!(coverage(&s, 20, 15), 0.0);
