@@ -1556,11 +1556,22 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(Value::as_str)
         .ok_or_else(|| EngineError::BadParams { cmd: "edit.convertToProfile".into(), msg: "missing `profile`".into() })?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    // Also for a caller that runs it without the enabled check (#14263).
+    // Also for a caller that runs it without the enabled check (#14263), before the profile is looked up.
     if doc.mode == ColorMode::Bitmap {
         return Err(EngineError::Other("Convert to Profile is not available for Bitmap documents".into()));
     }
     let dst = s.color().resolve(spec, Some(doc), None)?;
+    convert_to_resolved_profile(s, p, dst)
+}
+
+/// [`convert_to_profile`] to a destination already resolved (`p` carries the options, not the `profile`): for a caller
+/// that converts through another profile first and must keep the destination the document's own profile named.
+pub(crate) fn convert_to_resolved_profile(s: &mut Session, p: &Value, dst: Arc<Profile>) -> Result<Value> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    // Also for a caller that runs it without the enabled check (#14263).
+    if doc.mode == ColorMode::Bitmap {
+        return Err(EngineError::Other("Convert to Profile is not available for Bitmap documents".into()));
+    }
     let intent = intent_or(p, s.color().settings.intent())?;
     let bpc = bool_param(p, "bpc", s.color().settings.bpc);
     let flatten = profile_option(p, "flatten")?;

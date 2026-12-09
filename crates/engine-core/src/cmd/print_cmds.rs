@@ -26,6 +26,7 @@ use photocraft_color::ColorMode;
 use photocraft_doc::{Document, LayerContent, SmartSource};
 use serde_json::{Value, json};
 
+use crate::color_cmds::ColorExt as _;
 use crate::commands::CommandSpec;
 use crate::file_cmds::{file_name, join, native_doc, read_file, stem, write_file};
 use crate::{EngineError, Result, Session};
@@ -850,11 +851,19 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
                 "hard" => {
                     let proof = p.get("proofProfile").and_then(Value::as_str).unwrap_or("coated-cmyk");
                     let paper = p.get("simulatePaper").and_then(Value::as_bool).unwrap_or(false);
-                    t.execute("edit.convertToProfile", json!({"profile": proof, "intent": intent, "bpc": bpc}))?;
+                    // The printer profile is named against the document as it is now: after the proof conversion
+                    // "document", "working" and "default" would mean the proof profile's colours.
+                    let destination = {
+                        let doc = &t.active().ok_or(EngineError::NoDocument)?.doc;
+                        t.color().resolve(profile, Some(doc), None)?
+                    };
+                    // Transparent pixels are flattened over white in the source space first, so the proof paper's
+                    // white shows through them as it does through the page.
+                    t.execute("edit.convertToProfile", json!({"profile": proof, "intent": intent, "bpc": bpc, "flatten": true}))?;
                     let (second, second_bpc) = if paper { ("absolute", false) } else { (intent, bpc) };
                     info["proofProfile"] = json!(proof);
                     info["simulatePaper"] = json!(paper);
-                    t.execute("edit.convertToProfile", json!({"profile": profile, "intent": second, "bpc": second_bpc}))?
+                    crate::color_cmds::convert_to_resolved_profile(&mut t, &json!({"intent": second, "bpc": second_bpc}), destination)?
                 }
                 other => return Err(bad(cmd, format!("unknown proofing `{other}` (normal|hard)"))),
             };

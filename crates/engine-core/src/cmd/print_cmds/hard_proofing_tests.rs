@@ -53,3 +53,22 @@ fn bad_proofing_values_are_an_error() {
         assert!(print_image(&doc("#00ff00"), &json!({"colorHandling": handling, "proofing": "hard"}), "file.print").is_err(), "{handling}");
     }
 }
+
+#[test]
+fn transparent_pixels_show_the_proof_paper_like_a_white_page() {
+    let extra = json!({"proofing": "hard", "simulatePaper": true});
+    let white = printed("#ffffff", extra.clone()).unwrap();
+    assert!(white.iter().any(|&v| v < 255), "the fixture's paper is not pure white: {white:?}");
+    assert_eq!(printed("transparent", extra).unwrap(), white, "nothing on the page is the page's white");
+}
+
+#[test]
+fn the_document_profile_is_the_destination_it_was_before_the_proof_conversion() {
+    // A "document" printer profile is the RGB document's own, not the CMYK proof the document passes through.
+    let mut p = json!({"colorHandling": "photocraftManages", "printerProfile": "document", "proofing": "hard"});
+    let (hard, _) = print_image(&doc("#00ff00"), &p, "file.print").unwrap();
+    p["proofing"] = json!("normal");
+    let (normal, _) = print_image(&doc("#00ff00"), &p, "file.print").unwrap();
+    assert_eq!(hard.channels, normal.channels, "the same colour model as Normal Printing");
+    assert_eq!(hard.channels, 3);
+}
