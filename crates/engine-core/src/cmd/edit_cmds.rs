@@ -421,9 +421,8 @@ impl<F: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> CopyWo
 /// Everything [`copy`] needs from the session, checked now; the returned work reads the pixels
 /// and builds the clip, on any thread.
 /// `check` is called between steps and tile batches; an error (a cancelled job) stops the work.
-/// Also returns about how many canvas pixels the work reads: the selection's area for Copy
-/// Merged, the whole canvas when it flattens a group or fill layer, else the copied area rounded
-/// out to whole tiles.
+/// Also returns about how many canvas pixels the work reads: the whole canvas when it flattens
+/// the document, else the copied area rounded out to whole tiles.
 fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl CopyWork, u64)> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
@@ -461,8 +460,10 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
         (source, layers, BoardPick::Known(source_board(d, false, Rect::EMPTY)))
     };
     let pixels = match (&source, &selection) {
-        (CopySource::Merged(_), _) => rect_pixels(merged_area),
-        (CopySource::Shown(_), _) => rect_pixels(canvas),
+        // Copy Merged composites only the selection's area, but reads the whole document's
+        // tiles: it goes by the canvas, as before, so a large document's copy runs as a job,
+        // with the job's checks of the scratch storage it reads.
+        (CopySource::Merged(_) | CopySource::Shown(_), _) => rect_pixels(canvas),
         (CopySource::Layer(_), Some(m)) => rect_pixels(coarse_extent(m, canvas)),
         (CopySource::Layer(surf), None) => rect_pixels(coarse_extent(surf, canvas)),
     };

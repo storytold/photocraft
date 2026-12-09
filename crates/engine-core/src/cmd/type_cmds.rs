@@ -1069,7 +1069,8 @@ pub fn name_selection_commit(s: &mut Session) {
 }
 
 /// Why layer `into` can't become a text layer in place: it must be an empty pixel layer, not the
-/// background, whose pixels may change (not under Lock All or locked pixels, as a paint).
+/// background or a video layer, whose pixels may change (not under Lock All or locked pixels, as
+/// a paint).
 fn can_become_text(doc: &photocraft_doc::Document, into: LayerId) -> Result<()> {
     let locks = doc.effective_locks(into);
     if locks.all || locks.pixels {
@@ -1080,6 +1081,11 @@ fn can_become_text(doc: &photocraft_doc::Document, into: LayerId) -> Result<()> 
     let empty = matches!(&layer.content, LayerContent::Raster(surface) if crate::layer_place::shows_no_pixels(surface));
     if doc.is_background(into) || !empty {
         return Err(bad("type.create", "only an empty pixel layer that is not the background can become a text layer"));
+    }
+    // A video layer's current frame can be empty while its other frames hold footage, which the
+    // text would hide on the timeline and in a video export.
+    if layer.video.is_some() {
+        return Err(bad("type.create", "a video layer can't become a text layer"));
     }
     Ok(())
 }
