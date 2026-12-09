@@ -46,6 +46,9 @@ pub(crate) struct TypeState {
     /// (#17917), as a plain click there would (point text, or area text inside a closed work path; the path case is
     /// not measured). A drag from it (not measured) still makes nothing. Set with `press`, taken by its release.
     pub(super) shift_after_commit: bool,
+    /// The pointer moved a box's least size from that press at some point of the gesture: a drag, even one that comes
+    /// back to its start before release. Set by `drag`, taken by the release.
+    pub(super) shift_after_commit_moved: bool,
     /// Where a secondary press on the text editor was released and the modifiers held then, taken once by the canvas
     /// body for the canvas menu (the editor's part takes the press, so the host never reports it).
     pub(super) context: Option<(egui::Pos2, Mods)>,
@@ -70,6 +73,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut TypeState, _response: &
         state.press = None;
         state.press_alt = false;
         state.shift_after_commit = false;
+        state.shift_after_commit_moved = false;
         state.press_shift = false;
     }
 }
@@ -399,6 +403,7 @@ impl CanvasTool for TypeTool<'_> {
         let ctx = self.scope.ctx().clone();
         let action = self.scope.with_app(|app| press_at(app, &ctx, at.x, at.y, pointer.mods));
         self.state.shift_after_commit = shift_new && action == ToolAction::Claimed;
+        self.state.shift_after_commit_moved = false;
         self.state.press = (action == ToolAction::Claimed).then_some(at);
         self.state.press_alt = action == ToolAction::Claimed && pointer.mods.alt;
         self.state.press_shift = action == ToolAction::Claimed && pointer.mods.shift && !pointer.mods.alt && !pointer.mods.cmd && !pointer.mods.ctrl;
@@ -419,20 +424,28 @@ impl CanvasTool for TypeTool<'_> {
         regions.into_iter().map(ToolRegion::polygon).collect()
     }
 
-    fn drag(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {}
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let (Some(start), Some(space)) = (self.state.press, cx.space()) else { return };
+        if !self.state.shift_after_commit || self.state.shift_after_commit_moved {
+            return;
+        }
+        let at = space.view.to_doc(pointer.pos);
+        self.state.shift_after_commit_moved = self.scope.with_app(|app| moved(app, [start.x, start.y], [at.x, at.y]));
+    }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(start) = self.state.press.take() else { return };
         let alt = std::mem::take(&mut self.state.press_alt);
         let after_commit = std::mem::take(&mut self.state.shift_after_commit);
+        let dragged = std::mem::take(&mut self.state.shift_after_commit_moved);
         let shift = std::mem::take(&mut self.state.press_shift);
         let Some(space) = cx.space() else { return };
         let end = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
         self.scope.with_app(|app| {
             // A ⇧-drag from the press that committed is not measured: it makes nothing, as before, whether or not it
-            // is big enough for a box.
-            if after_commit && moved(app, [start.x, start.y], [end.x, end.y]) {
+            // is big enough for a box, and also when it comes back near its start before release.
+            if after_commit && (dragged || moved(app, [start.x, start.y], [end.x, end.y])) {
                 return;
             }
             create_text(app, [start.x, start.y], [end.x, end.y], alt, shift);
@@ -449,6 +462,7 @@ impl CanvasTool for TypeTool<'_> {
         self.state.press_shift = false;
         self.state.began_with_session = false;
         self.state.shift_after_commit = false;
+        self.state.shift_after_commit_moved = false;
     }
 
     /// The box a drag makes, in document axes (#7063): a white line under a black dashed one, so it reads on any

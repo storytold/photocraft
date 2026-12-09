@@ -120,3 +120,18 @@ fn a_shift_drag_outside_only_commits_flat_thin_or_boxed() {
         assert_eq!(order(&app), layers, "{name}: no new layer");
     }
 }
+
+/// A ⇧-drag from the press that commits which comes back near its start before release is still a drag, not a
+/// ⇧-click: it only commits, as on main, where that press makes nothing.
+#[test]
+fn a_shift_drag_outside_that_returns_to_its_start_only_commits() {
+    let (mut app, _, _) = editing_alpha(Tool::Type);
+    let (before, layers) = (history(&app), order(&app));
+    tool_event(&mut app, ToolEvent::Down { x: 200.0, y: 170.0, pressure: 1.0 }, Modifiers::SHIFT);
+    tool_event(&mut app, ToolEvent::Move { x: 240.0, y: 170.0, pressure: 1.0 }, Modifiers::SHIFT);
+    tool_event(&mut app, ToolEvent::Move { x: 201.0, y: 170.0, pressure: 1.0 }, Modifiers::SHIFT);
+    tool_event(&mut app, ToolEvent::Up { x: 201.0, y: 170.0 }, Modifiers::SHIFT);
+    assert!(app.ui.text_edit.is_none(), "the edit ended and nothing started");
+    assert_eq!(history(&app).len(), before.len() + 1, "only the commit");
+    assert_eq!(order(&app), layers, "no new layer");
+}
