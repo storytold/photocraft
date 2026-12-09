@@ -118,3 +118,35 @@ fn an_active_quick_mask_stays_the_source_when_a_colour_channel_is_targeted() {
     assert!(define(&mut s).is_err(), "no selection: the all-white Quick Mask is an empty area, not the red channel of the image");
     assert!(*s.tools.brush == before, "a refusal leaves the brush alone");
 }
+
+/// A 32-bit document whose alpha channel is white except for a hole holding `hole`.
+fn float_alpha_with(hole: f32) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 60, "height": 60, "depth": 32, "background": "#ffffff"})).unwrap();
+    s.execute("channel.new", json!({})).unwrap();
+    s.edit("Hole", |doc, _| {
+        let ch = &mut doc.channels[0].surface;
+        ch.fill_rect(Rect::new(0, 0, 60, 60), &[1.0]);
+        ch.fill_rect(Rect::new(20, 20, 30, 30), &[0.0]);
+        ch.fill_rect(Rect::new(24, 24, 26, 26), &[hole]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
+    s
+}
+
+#[test]
+fn a_non_finite_alpha_channel_sample_is_refused_not_turned_into_a_hole() {
+    let mut s = float_alpha_with(f32::NAN);
+    assert!(s.active().unwrap().doc.channels[0].surface.rgba(24, 24)[0].is_nan(), "the fixture holds a NaN");
+    let before = (*s.tools.brush).clone();
+    let err = define(&mut s).unwrap_err();
+    assert!(err.to_string().contains("non-finite"), "{err}");
+    assert!(*s.tools.brush == before, "a refusal leaves the brush alone");
+    // A finite value in the same place is fine, and a NaN the selection leaves out is not read.
+    assert!(define(&mut float_alpha_with(0.5)).is_ok());
+    let mut s = float_alpha_with(f32::NAN);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 22, "height": 60, "antiAlias": false})).unwrap();
+    assert!(define(&mut s).is_ok(), "a sample outside the selection contributes nothing");
+}

@@ -1489,11 +1489,22 @@ fn define_from_selection_with_renderer(
     };
     let rendered = if let Some((grey, gc)) = &plane {
         // The channel as greyscale, dark = density; the image content is ignored.
-        for (i, d) in v.iter_mut().enumerate() {
-            let selected = sv.as_ref().map_or(1.0, |sv| sv[i * sc]);
-            *d = ((1.0 - grey[i * gc]) * selected).clamp(0.0, 1.0);
-        }
-        Ok(())
+        (|| -> Result<()> {
+            for (i, d) in v.iter_mut().enumerate() {
+                let selected = sv.as_ref().map_or(1.0, |sv| sv[i * sc]);
+                // Known-zero contributions leave the freshly zeroed density alone.
+                if selected == 0.0 {
+                    continue;
+                }
+                // A non-finite sample would otherwise become an artificial hole in the tip.
+                if !grey[i * gc].is_finite() {
+                    return Err(bad(cmd, "brush source contains a non-finite channel value"));
+                }
+                *d = ((1.0 - grey[i * gc]) * selected).clamp(0.0, 1.0);
+            }
+            Ok(())
+        })()
+        .map_err(photocraft_compose::RenderBandsError::Sink)
     } else {
         render(&d.doc, area, &mut |band| -> Result<()> {
             for (row, pixels) in band.px.chunks_exact(w).enumerate() {
