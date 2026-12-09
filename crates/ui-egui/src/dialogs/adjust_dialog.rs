@@ -1224,7 +1224,15 @@ pub(crate) fn confirmed_command(app: &PhotocraftApp, open: &OpenAdjust, value: &
         None => value.params(edited),
     };
     let captured = open.smart_filter.as_ref().map_or(Value::Null, |(_, target)| target.clone());
-    let (command, run_params) = crate::smart_ui::confirm_command(app, &captured, open.command.clone(), params.clone())?;
+    let (command, mut run_params) = crate::smart_ui::confirm_command(app, &captured, open.command.clone(), params.clone())?;
+    // The dialog's curve is one the engine wrote (an eyedropper's anchor at hundredths of a level, a 17th point it
+    // placed) with the points the editor adds held to 16: the command keeps it rather than refusing it.
+    if open.smart_filter.is_none()
+        && open.kind == "curves"
+        && let Some(object) = run_params.as_object_mut()
+    {
+        object.insert(photocraft_engine::adjust_params::SERIALIZED_CURVES.into(), json!(true));
+    }
     Ok((command, run_params, params))
 }
 

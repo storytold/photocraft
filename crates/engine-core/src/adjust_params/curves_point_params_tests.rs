@@ -180,3 +180,25 @@ fn an_imported_19_point_curve_survives_the_eyedropper_and_an_edit() {
     let with_pick = json!({"points": seventeen, "eyedropper": {"point": "white", "at": [2, 2]}});
     assert!(s.execute("layer.setAdjustment", with_pick).is_err(), "17 points handed to a command are refused beside an eyedropper");
 }
+
+/// The Neutral Gray eyedropper places a 17th point on a 16-point channel curve. The app's own
+/// editors send that curve back with [`SERIALIZED_CURVES`] when the user moves one of its points,
+/// and the command keeps it; the same points named by a command alone stay refused.
+#[test]
+fn a_curve_the_eyedropper_grew_past_16_points_stays_editable_by_the_apps_editors() {
+    let sixteen: Vec<[f64; 2]> = (0..16).map(|k| [k as f64 * 17.0, k as f64 * 17.0]).collect();
+    let grown = curves_eyedropper(&json!({"red": sixteen}), CurvesEyedropper::NeutralGray, [0.88, 0.76, 0.63], ColorMode::Rgb).unwrap();
+    let Adjustment::Curves { per_channel, .. } = &grown else { panic!("{grown:?}") };
+    let red_len = per_channel[0].len();
+    assert!(red_len > MAX_CURVE_PARAM_POINTS, "the gray anchor adds a point to the 16-point Red curve: {red_len}");
+    // The editor moves the top point down; the other points come back as the engine wrote them.
+    let mut red = to_params(&grown)["red"].clone();
+    *red.as_array_mut().unwrap().last_mut().unwrap() = json!([255, 250]);
+    let mut edit = json!({"red": red});
+    assert!(from_command_params("curves", &edit, Some(&grown), ColorMode::Rgb).is_err(), "a command naming these points is refused");
+    edit[SERIALIZED_CURVES] = json!(true);
+    let edited = from_command_params("curves", &edit, Some(&grown), ColorMode::Rgb).unwrap_or_else(|e| panic!("the editor's edit is refused: {e}"));
+    let Adjustment::Curves { per_channel: after, .. } = &edited else { panic!("{edited:?}") };
+    assert_eq!(after[0].len(), red_len, "the Red curve keeps every point");
+    assert_eq!(after[0][..red_len - 1], per_channel[0][..red_len - 1], "the points not moved keep their positions");
+}

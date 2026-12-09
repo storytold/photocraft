@@ -105,12 +105,19 @@ pub fn gray_tone_params(p: &Value) -> Value {
     }
 }
 
+/// The params key the app's own Curves editors (the Properties panel, the Curves dialog) set to
+/// `true`: their curves are ones the engine wrote (a file's 17 to 19 points, an eyedropper's anchor
+/// at hundredths of a level), with the points the editor adds held to 16 already, so
+/// [`from_command_params`] reads them by the serialized rules instead of refusing or truncating them.
+pub const SERIALIZED_CURVES: &str = "__serialized";
+
 /// [`from_params`] for the params a command was given (a script, an action step or an MCP call): a
 /// Curves point array is first read by the reference's rules ([`CurveSource::Params`]: 2 to 16
 /// points, fractions truncated, the later of two equal inputs wins). Params the engine serialized
-/// itself go through [`from_params`] directly and keep their 17 to 19 points and hundredths.
+/// itself, or that carry [`SERIALIZED_CURVES`], go through [`from_params`] directly and keep their
+/// 17 to 19 points and hundredths.
 pub fn from_command_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: ColorMode) -> Result<Adjustment> {
-    if kind != "curves" {
+    if kind != "curves" || p.get(SERIALIZED_CURVES).and_then(Value::as_bool) == Some(true) {
         return from_params(kind, p, base, mode);
     }
     let Some(obj) = p.as_object() else { return from_params(kind, p, base, mode) };
