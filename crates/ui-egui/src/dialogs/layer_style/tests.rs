@@ -335,6 +335,43 @@ fn gradient_strokes_survive_the_dialog() {
 }
 
 #[test]
+fn the_preview_cache_follows_the_document_and_layer() {
+    let mut app = app_with_layer(16);
+    let revision = app.session.active().unwrap().revision;
+    let first_dialog = open(&mut app, Some("colorOverlay")).unwrap();
+    let style_hash = draft(&app, first_dialog).style.render_hash();
+    let (first, first_key) = display_doc(&mut app, 0).unwrap();
+    assert_eq!(first.size.width, 16);
+    let (reused, _) = display_doc(&mut app, 0).unwrap();
+    assert!(Arc::ptr_eq(&first, &reused), "an unchanged target reuses its preview");
+
+    app.run("file.new", json!({"width": 24, "height": 24})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().revision, revision);
+    let second_dialog = open(&mut app, Some("colorOverlay")).unwrap();
+    assert_eq!(draft(&app, second_dialog).style.render_hash(), style_hash);
+    let (second, second_key) = display_doc(&mut app, 1).unwrap();
+    assert_ne!(second_key, first_key);
+    assert_ne!(second.id, first.id);
+    assert_eq!(second.size.width, 24);
+
+    let lower = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let upper = app.session.active().unwrap().active_layer.unwrap();
+    let upper_dialog = open(&mut app, Some("colorOverlay")).unwrap();
+    let style_hash = draft(&app, upper_dialog).style.render_hash();
+    let (shown_upper, upper_key) = display_doc(&mut app, 1).unwrap();
+    assert_eq!(shown_upper.layer(upper).unwrap().effects.items.len(), 1);
+
+    let lower_dialog = open_for_layer(&mut app, lower, Some("colorOverlay")).unwrap();
+    assert_eq!(draft(&app, lower_dialog).style.render_hash(), style_hash);
+    let (shown_lower, lower_key) = display_doc(&mut app, 1).unwrap();
+    assert_ne!(lower_key, upper_key);
+    assert!(shown_lower.layer(upper).unwrap().effects.items.is_empty());
+    assert_eq!(shown_lower.layer(lower).unwrap().effects.items.len(), 1);
+}
+
+#[test]
 fn preview_applies_the_style_without_touching_the_document() {
     let mut app = app_with_layer(32);
     let layer = app.session.active().unwrap().active_layer.unwrap();
@@ -766,10 +803,10 @@ fn a_new_satin_in_the_dialog_starts_at_the_factory_values() {
 /// #14944: the Outer Glow page is grouped Photoshop-style - Noise right under Opacity, the rows of
 /// the Structure, Elements and Quality blocks. The hosted page draws `specs()` rows in order, so
 /// the page order is pinned here; the group TITLES belong to the framework's page (craft-libs has
-/// no header row on an effect page yet) and the other pages keep the framework's order (#14917 is
-/// the Inner Glow's own ticket).
+/// no header row on an effect page yet). #14917 groups the Inner Glow page the same way; the
+/// other pages keep the framework's order.
 #[test]
-fn the_outer_glow_page_rows_group_noise_under_opacity() {
+fn the_glow_page_rows_group_noise_under_opacity() {
     let row_keys = |want: &str| {
         specs(&blend_keys(), &Map::new(), 120.0)
             .into_iter()
@@ -781,11 +818,7 @@ fn the_outer_glow_page_rows_group_noise_under_opacity() {
             .collect::<Vec<_>>()
     };
     assert_eq!(row_keys("outerGlow"), ["blend", "opacity", "noise", "color", "technique", "spread", "size", "contour", "range"]);
-    assert_eq!(
-        row_keys("innerGlow"),
-        ["blend", "opacity", "color", "technique", "source", "choke", "size", "contour", "range", "noise"],
-        "the Inner Glow page stays as it is"
-    );
+    assert_eq!(row_keys("innerGlow"), ["blend", "opacity", "noise", "color", "technique", "source", "choke", "size", "contour", "range"]);
     assert_eq!(
         row_keys("dropShadow"),
         ["blend", "color", "opacity", "angle", "useGlobalLight", "distance", "spread", "size", "contour", "noise", "knocksOut"],
@@ -813,6 +846,33 @@ fn a_new_outer_glow_opens_at_the_factory_values_and_ok_keeps_them() {
     assert_eq!(color_picker_ui::hex(c.to_rgb_array()), "#ffffff", "the page's own colour");
     ok(&mut app, id);
     let Effect::OuterGlow(g) = &layer_effects(&app.session)[0] else { panic!("{:?}", layer_effects(&app.session)) };
+    assert!((g.common.opacity * 100.0 - 35.0).abs() < 1e-4 && (g.size - 7.0).abs() < 1e-4, "OK stored {g:?}");
+    let FxPaint::Color(c) = &g.paint else { panic!("{:?}", g.paint) };
+    assert_eq!(hex(c), "#ffffff", "OK stored the colour");
+}
+
+/// #14917: a new Inner Glow opens at the reference application's factory values, and OK stores
+/// exactly those.
+#[test]
+fn a_new_inner_glow_opens_at_the_factory_values_and_ok_keeps_them() {
+    let mut app = app_with_layer(32);
+    let id = open(&mut app, Some(EffectKind::InnerGlow.key())).unwrap();
+    let glow = first_of(&app, id, EffectKind::InnerGlow);
+    let style = &draft(&app, id).style;
+    assert_eq!(
+        (text(style, glow, "blend").as_deref(), text(style, glow, "technique").as_deref(), text(style, glow, "source").as_deref()),
+        (Some("Screen"), Some("softer"), Some("edge"))
+    );
+    assert_eq!(
+        (num(style, glow, "opacity"), num(style, glow, "noise"), num(style, glow, "choke"), num(style, glow, "size"), num(style, glow, "range")),
+        (Some(35.0), Some(0.0), Some(0.0), Some(7.0), Some(50.0)),
+        "the page's own seed"
+    );
+    assert_eq!(style.effect(glow).and_then(|e| e.params.bool("antiAlias")), Some(false));
+    let Some(StyleValue::Color(c)) = param(style, glow, "color") else { panic!("the colour row loads as a colour") };
+    assert_eq!(color_picker_ui::hex(c.to_rgb_array()), "#ffffff", "the page's own colour");
+    ok(&mut app, id);
+    let Effect::InnerGlow(g) = &layer_effects(&app.session)[0] else { panic!("{:?}", layer_effects(&app.session)) };
     assert!((g.common.opacity * 100.0 - 35.0).abs() < 1e-4 && (g.size - 7.0).abs() < 1e-4, "OK stored {g:?}");
     let FxPaint::Color(c) = &g.paint else { panic!("{:?}", g.paint) };
     assert_eq!(hex(c), "#ffffff", "OK stored the colour");

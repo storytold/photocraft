@@ -1,4 +1,4 @@
-use super::{PhotocraftApp, Value, json};
+use super::{PhotocraftApp, Tool, Value, json};
 use crate::canvas_tool_menu::{CanvasToolMenu, MenuKind};
 use craft::ui::contract::Entry;
 
@@ -42,7 +42,7 @@ fn brush_mode_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Value {
         "pos": menu.pos,
         "tool": tool,
         "mode": current.and_then(m::Item::label),
-        "choices": m::labels(tool),
+        "choices": m::labels(app, tool),
         "items": m::entries(app, tool, plain).iter().map(entry_json).collect::<Vec<_>>(),
     })
 }
@@ -94,30 +94,63 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     let mut dialogs = craft::automation::dialogs::inspect(&app.framework.dialogs);
     crate::layer_style::describe_params(app, &mut dialogs);
     crate::discard_ui::describe(app, &mut dialogs);
+    if let (Some(find), Some(dialogs)) = (crate::dialogs::find_replace_ui::inspect(app), dialogs.as_array_mut()) {
+        dialogs.insert(0, find);
+    }
     // Keyboard Shortcuts and Menus draws beneath the host's dialogs, outside the host (#15544).
     if let (Some(shortcuts), Some(list)) = (crate::prefs_ui::shortcuts::inspect(app), dialogs.as_array_mut()) {
         list.insert(0, shortcuts);
     }
-    // Last frame's task bar rect, unless the bar can't show now (hidden by `ui.set` before the
-    // next draw).
+    // Last frame's task bar rect, unless the bar that drew it can't show now (hidden by `ui.set`
+    // before the next draw): a Crop bar hidden by another tool is not reported as the image bar
+    // that takes its place in the next draw.
+    let (crop, text, image) =
+        (crate::crop_task_bar::eligible(app), crate::tools::type_tool::task_bar::eligible(app), crate::tools::place_action_bar::eligible(app));
+    let still = match app.ui.task_bar_track.context {
+        crate::state::TaskBarContext::Crop { .. } => crop,
+        crate::state::TaskBarContext::Text { .. } => text,
+        crate::state::TaskBarContext::Image { .. } => image,
+        crate::state::TaskBarContext::AdjustmentBrush { .. } => crate::tools::adjustment_brush::task_bar_eligible(app),
+        _ => crop || text || image,
+    };
     let task_bar_rect = app
         .ui
         .task_bar_shown
-        .filter(|_| crate::crop_task_bar::eligible(app))
+        .filter(|_| still)
         .or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()))
         .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()));
+    let frame_bar = if task_bar_rect.is_none() { crate::frame_tool::task_bar::shown(app, ctx) } else { None };
+    let task_bar_rect = task_bar_rect.or_else(|| frame_bar.as_ref().map(|(rect, _)| [rect.min.x, rect.min.y, rect.max.x, rect.max.y]));
+    // The contextual task bar's visibility, screen points, and saved location (#10890).
+    let mut task_bar = json!({
+        "enabled": app.ui.panels.context_task_bar,
+        "visible": task_bar_rect.is_some(),
+        "rect": task_bar_rect,
+        "pinned": app.ui.panels.task_bar.pinned,
+        "at": app.ui.panels.task_bar.at,
+        "offset": app.ui.panels.task_bar.offset,
+    });
+    if let Some((_, frame)) = frame_bar {
+        task_bar["kind"] = json!("frame");
+        task_bar["variant"] = json!(if frame.empty { "empty" } else { "filled" });
+        task_bar["buttons"] = json!(frame.buttons);
+    }
     // The one open canvas context menu, told apart by its kind.
     let menu = app.ui.canvas_tool_menu.as_ref();
     let kind = menu.map(|menu| &menu.kind);
     // The old `panels` and `dockTabs` words, derived from the workspace for readers that still use them.
     let legacy = crate::panel_docking::legacy_view(app);
     let picker = &app.ui.brush_picker_state;
+    // Preserve the tool option in the control response after moving its value to Preferences.
+    let mut tool_options = (*app.ui.tool_options).clone();
+    tool_options.transform.show_reference_point = app.session.prefs().tools.show_reference_point;
     json!({
         "window": {"width": screen.width(), "height": screen.height(), "pixelsPerPoint": ctx.pixels_per_point()},
         "scratch": photocraft_raster::spill::stats(),
         "memory": photocraft_raster::memory::stats(),
         "tool": app.ui.tool,
-        "toolOptions": app.ui.tool_options,
+        "selectionMode": app.ui.selection_mode(),
+        "toolOptions": tool_options,
         "artboardTool": app.ui.artboard_tool,
         "perspectiveCrop": crate::perspective_crop_ui::quad(app),
         "strokeOptionsOpen": app.ui.shape_stroke_open,
@@ -153,6 +186,8 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
                 "scale": picker.browser.zoom,
             },
         })),
+        // The options bar's tool preset picker (#16796).
+        "toolPresetPicker": crate::panels::preset_panels::tool_presets::inspect_picker(app),
         "canvasToolMenu": menu.filter(|menu| !matches!(menu.kind, MenuKind::Layers { .. } | MenuKind::BrushMode { .. })).map(|menu| {
             json!({
                 "pos": menu.pos,
@@ -164,16 +199,9 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
             })
         }),
         "panels": legacy.get("panels").cloned().unwrap_or_else(|| json!(app.ui.panels)),
-        // The contextual task bar (#10890): Window › Contextual Task Bar, whether it shows now and
-        // where (screen points), and its place (pinned, dragged-to corner).
-        "taskBar": json!({
-            "enabled": app.ui.panels.context_task_bar,
-            "visible": task_bar_rect.is_some(),
-            "rect": task_bar_rect,
-            "pinned": app.ui.panels.task_bar.pinned,
-            "at": app.ui.panels.task_bar.at,
-            "offset": app.ui.panels.task_bar.offset,
-        }),
+        // Window › Options (#16795): whether the options bar is on.
+        "optionsBar": json!({"enabled": app.ui.panels.options_bar}),
+        "taskBar": task_bar,
         "dockTabs": legacy.get("dockTabs").cloned().unwrap_or(Value::Null),
         "docking": app.ui.docking,
         "statusInfo": app.ui.chrome.status_info,
@@ -205,6 +233,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
             "slowFrames": app.slow_frames,
         },
         "brush": {"size": app.session.tools.brush.size, "hardness": app.session.tools.brush.hardness, "opacity": app.session.tools.brush.opacity},
+        "selectionBrush": selection_brush(app),
         "distort": app.distort.describe(),
         "jobs": crate::jobs_ui::inspect(app),
         "agentLink": agent_link_json(app),
@@ -212,3 +241,27 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "cameraRaw": crate::camera_raw_ui::describe(app),
     })
 }
+
+/// The Selection Brush's options bar (#16848): the mode it shows, whether Subtract can be chosen (a
+/// selection exists), Opacity, Size and Hardness of the tool's own brush, also while another
+/// tool's brush is live, in the bar's units, and the Overlay Option colour's id (#16849).
+fn selection_brush(app: &PhotocraftApp) -> Value {
+    let brush = if app.ui.brush_tool == Tool::SelectionBrush {
+        Some((*app.session.tools.brush).clone())
+    } else {
+        app.ui.tool_brushes.iter().find(|(t, _)| *t == Tool::SelectionBrush).map(|(_, b)| b.clone())
+    };
+    let brush = brush.unwrap_or_else(|| crate::paint_mouse::fresh_brush(Tool::SelectionBrush, &app.session.tools.brush));
+    json!({
+        "mode": if crate::retouch_ui::selection_brush_subtracts(app) { "subtract" } else { "add" },
+        "subtractEnabled": crate::tool_feedback::has_selection(app),
+        "opacity": (brush.opacity * 100.0).round(),
+        "size": brush.size.round(),
+        "hardness": (brush.hardness * 100.0).round(),
+        "overlayColor": app.ui.tool_options.selection_brush_overlay.id(),
+    })
+}
+
+#[cfg(test)]
+#[path = "inspect_frame_task_bar_tests.rs"]
+mod inspect_frame_task_bar_tests;

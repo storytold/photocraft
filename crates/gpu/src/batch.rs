@@ -93,7 +93,7 @@ pub(crate) const BATCH: usize = 4;
 /// For each pass, how many passes from it on the executor draws as one `fs_layerbatch` pass
 /// (1: the pass alone). A run starts at a `LayerBlend` pass over the whole chunk (no clip) that
 /// isn't a gradient (whose parameters use the words the extra layers go in), and continues while
-/// the next pass is a `LayerBlend` of an unmasked plain layer (no text gamma, no Dissolve) onto
+/// the next pass is a `LayerBlend` of an unmasked plain layer (no text gamma, no Dissolve, no `F_SHAPELESS`) onto
 /// exactly what the previous pass wrote, a slot nothing else reads before it is written again.
 /// A run never ends in the slot it reads from.
 ///
@@ -125,7 +125,10 @@ pub(crate) fn batch_runs(plan: &Plan<'_>) -> Vec<usize> {
         })
         .collect();
     let lead = |p: &plan::Pass<'_>| p.kernel == Kernel::LayerBlend && p.clip.is_none() && !p.gradient;
-    let extra = |p: &plan::Pass<'_>| lead(p) && p.mask.is_none() && p.flags & plan::F_TEXT_GAMMA == 0 && p.mode != photocraft_color::BlendMode::Dissolve;
+    // A `F_SHAPELESS` layer splits its mask from its alpha, which an extra layer's record can't.
+    let extra = |p: &plan::Pass<'_>| {
+        lead(p) && p.mask.is_none() && p.flags & (plan::F_TEXT_GAMMA | plan::F_SHAPELESS) == 0 && p.mode != photocraft_color::BlendMode::Dissolve
+    };
     (0..n)
         .map(|i| {
             let Some(first) = passes.get(i).filter(|p| lead(p)) else { return 1 };
@@ -139,6 +142,22 @@ pub(crate) fn batch_runs(plan: &Plan<'_>) -> Vec<usize> {
             best
         })
         .collect()
+}
+
+/// Shortens every run of `runs` that would cross pass `at` to the longest one ending at or before
+/// it whose last pass doesn't write the slot its first reads (the rule of [`batch_runs`]).
+pub(crate) fn break_runs_at(plan: &Plan<'_>, runs: &mut [usize], at: usize) {
+    for i in 0..at.min(runs.len()) {
+        let Some(len) = runs.get(i).copied() else { continue };
+        if i + len <= at {
+            continue;
+        }
+        let first = plan.passes.get(i).and_then(|p| p.a);
+        let k = (2..=at - i).rev().find(|&k| plan.passes.get(i + k - 1).is_some_and(|p| Some(p.dst) != first)).unwrap_or(1);
+        if let Some(r) = runs.get_mut(i) {
+            *r = k;
+        }
+    }
 }
 
 /// For each pass and the end of the plan, whether the executor draws `runs` (`batch_runs`) so
