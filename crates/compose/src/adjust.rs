@@ -14,6 +14,7 @@ mod channels;
 mod color;
 pub mod temperature_tint;
 mod tone;
+pub mod vibrance_modern;
 
 #[cfg(test)]
 use channels::lab_denorm;
@@ -197,7 +198,14 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 range_lightness(out, dl)
             })
         }
-        Adjustment::Vibrance { vibrance, saturation, temperature, tint } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }
+            if vibrance_modern::applies(*vibrance, *saturation, *use_legacy, depth, mode)
+                && let Some(table) = vibrance_modern::rows(*temperature, *tint, *vibrance, *saturation) =>
+        {
+            // The current method (#18837): Temperature, Tint and the one slider in a measured table.
+            map_rgb(buf, |c| temperature_tint::sample(&table, c));
+        }
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
             let (v, s) = (*vibrance / 100.0, *saturation / 100.0);
             let hi = if depth == Some(SampleType::F32) { f32::INFINITY } else { 1.0 };
             // Temperature and Tint (#18836) first, on the encoded samples; at 0 (and where they

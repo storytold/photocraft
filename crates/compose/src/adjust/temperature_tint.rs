@@ -82,7 +82,7 @@ fn decode() -> Option<Vec<Vec<f32>>> {
 
 /// Where `v` (0..1) falls on a measured grid of `n` levels, as the coordinate of a uniform `n`-level
 /// table: the grids step 256 / (n − 1) levels and end at 255, so their last step is shorter.
-fn on_grid(v: f32, n: usize) -> f32 {
+pub(super) fn on_grid(v: f32, n: usize) -> f32 {
     let step = (256 / (n - 1)) as f32;
     let last = (n - 2) as f32 * step;
     let x = v.clamp(0.0, 1.0) * 255.0;
@@ -109,6 +109,18 @@ fn stage(tables: &[Vec<f32>], axis: usize, value: f32, c: [f32; 3]) -> [f32; 3] 
     let upper = response(hi);
     let w = (m - lo_value) / (f32::from(ANCHORS[hi]) - lo_value);
     std::array::from_fn(|k| lower[k] + (upper[k] - lower[k]) * w)
+}
+
+/// An encoded colour (0..1) through Temperature `temperature` then Tint `tint` (each −100..=100);
+/// unchanged at 0 / 0 or if the responses don't decode.
+pub(super) fn through(temperature: f32, tint: f32, c: [f32; 3]) -> [f32; 3] {
+    if temperature == 0.0 && tint == 0.0 {
+        return c;
+    }
+    match responses() {
+        Some(tables) => stage(tables, 1, tint, stage(tables, 0, temperature, c)),
+        None => c,
+    }
 }
 
 /// The table of Temperature `temperature` then Tint `tint` (each −100..=100) over the
@@ -153,10 +165,12 @@ pub fn sample(rows: &Rows, c: [f32; 3]) -> [f32; 3] {
 
 /// The White balance eyedropper (#18838): the whole Temperature and Tint (each −100..=100) that turn
 /// the sRGB colour `c` (0..1, the pixel below the layer) closest to grey through a Vibrance of
-/// `vibrance` and `saturation` (−100..=100), as an 8-bit RGB document renders it. Of equally grey
+/// `vibrance` and `saturation` (−100..=100) with Use Legacy `use_legacy` (#18837), as an 8-bit RGB
+/// document renders it. Of equally grey
 /// results the one nearest 0 / 0 wins, so a grey, black or white click gives 0 / 0. `None` if the
 /// embedded responses don't decode.
-pub fn white_balance(c: [f32; 3], vibrance: f32, saturation: f32) -> Option<(i32, i32)> {
+pub fn white_balance(c: [f32; 3], vibrance: f32, saturation: f32, use_legacy: bool) -> Option<(i32, i32)> {
+    let modern = super::vibrance_modern::applies(vibrance, saturation, use_legacy, Some(SampleType::U8), ColorMode::Rgb);
     let tables = responses()?;
     let (v, s) = ((vibrance / 100.0).clamp(-1.0, 1.0), (saturation / 100.0).clamp(-1.0, 1.0));
     let c = c.map(|x| if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 });
@@ -165,7 +179,9 @@ pub fn white_balance(c: [f32; 3], vibrance: f32, saturation: f32) -> Option<(i32
     for temperature in -100i32..=100 {
         let warmed = stage(tables, 0, temperature as f32, c);
         for tint in -100i32..=100 {
-            let out = super::vibrance_px(stage(tables, 1, tint as f32, warmed), v, s, super::Transfer::Srgb, 1.0);
+            let tinted = stage(tables, 1, tint as f32, warmed);
+            let out =
+                if modern { super::vibrance_modern::apply(tinted, vibrance, saturation) } else { super::vibrance_px(tinted, v, s, super::Transfer::Srgb, 1.0) };
             // Under a thousandth of a level apart counts as equally grey.
             let key = ((chroma(out) * 255_000.0).round(), temperature.abs() + tint.abs());
             if key.0 < best.0 || (key.0 == best.0 && key.1 < best.1) {

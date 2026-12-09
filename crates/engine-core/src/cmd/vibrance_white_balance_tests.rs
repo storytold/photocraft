@@ -26,7 +26,10 @@ fn document(mode: ColorMode, depth: SampleType) -> (Document, LayerId) {
     let surface = base.surface_mut().unwrap();
     surface.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &unit(HAZY));
     surface.fill_rect(photocraft_geom::Rect::new(4, 0, 8, 4), &unit(MUTED));
-    let vibrance = Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0 }));
+    let vibrance = Layer::new(
+        "Vibrance",
+        LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true }),
+    );
     let id = vibrance.id;
     doc.layers = vec![base, vibrance].into();
     (doc, id)
@@ -79,7 +82,7 @@ fn a_click_on_hazy_warms_like_the_reference_and_turns_it_grey() {
     let before = adjustment(&s, id);
     click(&mut s, id, 1.0);
     let after = adjustment(&s, id);
-    let Adjustment::Vibrance { vibrance, saturation, temperature, tint } = after else { panic!("{after:?}") };
+    let Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } = after else { panic!("{after:?}") };
     assert!((temperature - 14.0).abs() <= 2.0, "Temperature {temperature}, measured +14");
     assert!(tint.abs() <= 2.0, "Tint {tint}, measured 0");
     assert_eq!((vibrance, saturation), (100.0, 0.0), "Vibrance and Saturation stay");
@@ -192,7 +195,10 @@ fn a_group_around_the_vibrance_layer_does_not_mix_into_the_sample() {
         outside.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &unit(MUTED));
         let mut inside = Layer::raster("Inside", PixelFormat::RGBA8);
         inside.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &unit(HAZY));
-        let vibrance = Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0 }));
+        let vibrance = Layer::new(
+            "Vibrance",
+            LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true }),
+        );
         let id2 = vibrance.id;
         let mut group = Layer::group("Group", vec![inside, vibrance]);
         group.blend = blend;
@@ -231,7 +237,10 @@ fn a_pass_through_group_the_compositor_isolates_stays_isolated_in_the_sample() {
     let mut inside = Layer::raster("Inside", PixelFormat::RGBA8);
     inside.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &unit(HAZY));
     inside.blend = photocraft_color::BlendMode::Multiply;
-    let vibrance = Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0 }));
+    let vibrance = Layer::new(
+        "Vibrance",
+        LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true }),
+    );
     let id2 = vibrance.id;
     let mut group = Layer::group("Group", vec![inside, vibrance]);
     group.blend = photocraft_color::BlendMode::PassThrough;
@@ -256,7 +265,10 @@ fn half_transparent_pixels_in_an_isolated_group_are_sampled_without_the_layers_o
     let mut inside = Layer::raster("Inside", PixelFormat::RGBA8);
     let [r, g, b, _] = unit(HAZY);
     inside.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &[r, g, b, 0.5]);
-    let vibrance = Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0 }));
+    let vibrance = Layer::new(
+        "Vibrance",
+        LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true }),
+    );
     let id2 = vibrance.id;
     let mut group = Layer::group("Group", vec![inside, vibrance]);
     group.blend = photocraft_color::BlendMode::Normal;
@@ -278,7 +290,10 @@ fn an_isolated_group_clipped_to_a_base_below_is_still_sampled() {
     base.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &unit(MUTED));
     let mut inside = Layer::raster("Inside", PixelFormat::RGBA8);
     inside.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &unit(HAZY));
-    let vibrance = Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0 }));
+    let vibrance = Layer::new(
+        "Vibrance",
+        LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true }),
+    );
     let id2 = vibrance.id;
     let mut group = Layer::group("Group", vec![inside, vibrance]);
     group.blend = photocraft_color::BlendMode::Normal;
