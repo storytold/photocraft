@@ -79,6 +79,11 @@ impl PhotocraftApp {
         if library_change && result.is_ok() {
             actions::library_changed(self);
         }
+        if id == "layer.smartObjects.convertToEmbedded"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Embedded the linked Smart Object"));
+        }
         // An explicit channel target (⌘2, ⌘\, ⌘3…) decides what the Layers panel targets too:
         // ⌘2 after the mask was targeted goes back to the layer's pixels.
         if result.is_ok() && id.starts_with("channel.target") {
@@ -481,7 +486,8 @@ impl PhotocraftApp {
                 self.ui.selected_path = Some("layer".into());
             }
         }
-        if result.is_ok() && matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged") {
+        // A copy that runs as a background job is mirrored when it lands (`jobs_ui`).
+        if result.as_ref().is_ok_and(|v| v.get("pending") != Some(&Value::Bool(true))) && matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged") {
             self.clip_external = false;
             self.export_os_clipboard();
         }
@@ -603,6 +609,17 @@ impl PhotocraftApp {
                 if !crate::view_cmds::document_is_floating(self, id) {
                     crate::view_cmds::invoke(self, &ctx, "window.arrange.floatInWindow", &json!({"document": id.0}));
                 }
+            }
+        }
+        // A new document opens on a zoom stop below its fit only in a docked tab (#17927); one that opens in a floating
+        // window keeps the exact fit it had.
+        for (i, id) in ids.iter().enumerate() {
+            if !self.view_docs.contains(id)
+                && crate::view_cmds::document_is_floating(self, *id)
+                && self.ui.views[i].pending == [craft::ui::canvas::ViewRequest::Open]
+            {
+                self.ui.views[i].clear_pending();
+                self.ui.views[i].place(craft::ui::canvas::ViewCommands::FitOnScreen);
             }
         }
         self.canvases.retain(|(doc, _), _| ids.contains(doc));

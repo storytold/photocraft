@@ -1168,3 +1168,150 @@ fn a_paste_refused_by_a_stale_draft_keeps_the_path_clip() {
     assert!(r.is_err(), "the stale draft refuses the paste");
     assert!(app.session.path_clipboard.is_some(), "the refused paste did not replace the path clip");
 }
+/// An app whose OS clipboard setter stores the image in `os`.
+fn app_mirroring_to(os: &OsClip) -> Box<PhotocraftApp> {
+    let a = os.clone();
+    let services = Services {
+        clipboard_set_image: Some(Box::new(move |w: u32, h: u32, px: &[u8]| {
+            *a.lock().unwrap() = Some((w, h, px.to_vec()));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    PhotocraftApp::new(Session::new(), services)
+}
+
+/// A document too large to copy inline with everything selected, but quick to copy: a
+/// transparent layer painted only at 0,0 – 8,4. Background jobs on, as in the desktop app.
+fn large_copy_document(app: &mut PhotocraftApp) {
+    // Comfortably past the engine's inline limit (a 4K UHD frame).
+    app.session.execute("file.new", serde_json::json!({"width": 4000, "height": 3000})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", serde_json::json!({})).unwrap();
+    app.session
+        .edit("patch", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surf.write_region(photocraft_geom::Rect::new(0, 0, 8, 4), &[0.8, 0.2, 0.1, 1.0].repeat(8 * 4));
+            Ok(())
+        })
+        .unwrap();
+    app.run("select.all", serde_json::json!({})).unwrap();
+    app.background_jobs = true;
+}
+
+/// Runs the app's per-frame polling until `done` or 10 s pass.
+fn tick_until(app: &mut PhotocraftApp, mut done: impl FnMut(&PhotocraftApp) -> bool) {
+    let ctx = egui::Context::default();
+    let start = std::time::Instant::now();
+    while !done(app) && start.elapsed() < std::time::Duration::from_secs(10) {
+        crate::jobs_ui::tick(app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn nothing_reads_the_older_clip_while_a_copy_job_runs() {
+    let os: OsClip = Arc::default();
+    let mut app = app_mirroring_to(&os);
+    large_copy_document(&mut app);
+    // A small copy is done at once, as before copies could run as jobs.
+    app.run("select.rect", serde_json::json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+    let small = app.run("edit.copy", serde_json::json!({})).unwrap();
+    assert_ne!(small.get("pending"), Some(&serde_json::Value::Bool(true)), "a small copy runs inline: {small}");
+    assert_eq!(app.new_document_clipboard(), Some(craft::behavior::PixelSize::new(2, 2)));
+    app.run("select.all", serde_json::json!({})).unwrap();
+    let started = app.run("edit.copy", serde_json::json!({})).unwrap();
+    assert_eq!(started.get("pending"), Some(&serde_json::Value::Bool(true)), "the large copy runs as a job: {started}");
+    // File › New's Clipboard preset and Paste don't take the 2 × 2 clip it replaces.
+    assert_eq!(app.new_document_clipboard(), None);
+    assert!(app.ui.status.contains("still running"), "{}", app.ui.status);
+    let e = app.run("edit.paste", serde_json::json!({})).unwrap_err();
+    assert!(e.contains("still running"), "{e}");
+    tick_until(&mut app, |app| !app.session.has_jobs());
+    assert_eq!(app.new_document_clipboard(), Some(craft::behavior::PixelSize::new(8, 4)), "the landed clip");
+}
+
+#[test]
+fn paste_during_a_background_export_takes_a_newer_external_image_and_keeps_it() {
+    let os: OsClip = Arc::default();
+    let (a, b) = (os.clone(), os.clone());
+    let services = Services {
+        clipboard_set_image: Some(Box::new(move |w: u32, h: u32, px: &[u8]| {
+            *a.lock().unwrap() = Some((w, h, px.to_vec()));
+            Ok(())
+        })),
+        clipboard_get_image: Some(Box::new(move || Ok(b.lock().unwrap().clone()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.session.execute("file.new", serde_json::json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    app.run("select.rect", serde_json::json!({"x": 0, "y": 0, "width": 8, "height": 4})).unwrap();
+    app.run("edit.copy", serde_json::json!({})).unwrap();
+    // The next copy's conversion is still running when another app copies a 3 × 2 image.
+    app.background_jobs = true;
+    app.export_os_clipboard();
+    assert!(app.os_clip_export.is_some());
+    *os.lock().unwrap() = Some((3, 2, [255u8, 0, 0, 255].repeat(6)));
+    app.run("edit.paste", serde_json::json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    assert_eq!(surf.content_bounds().width(), 3, "the newer external image was pasted");
+    // The conversion that lands afterwards doesn't overwrite it.
+    let ctx = egui::Context::default();
+    for _ in 0..20 {
+        app.poll_os_clipboard_export(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(os.lock().unwrap().as_ref().map(|(w, h, _)| (*w, *h)), Some((3, 2)), "the external image stays on the OS clipboard");
+    // Text copied in another app while the next copy converts is newer too.
+    app.run("select.all", serde_json::json!({})).unwrap();
+    app.run("edit.copy", serde_json::json!({})).unwrap();
+    assert!(app.os_clip_export.is_some());
+    *os.lock().unwrap() = None;
+    let _ = app.run("edit.paste", serde_json::json!({}));
+    for _ in 0..20 {
+        app.poll_os_clipboard_export(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(os.lock().unwrap().is_none(), "the text copied since stays on the OS clipboard");
+}
+
+#[test]
+fn a_copy_run_as_a_job_reaches_the_os_clipboard_when_it_lands() {
+    let os: OsClip = Arc::default();
+    let mut app = app_mirroring_to(&os);
+    large_copy_document(&mut app);
+    let started = app.run("edit.copy", serde_json::json!({})).unwrap();
+    assert_eq!(started.get("pending"), Some(&serde_json::Value::Bool(true)), "the copy runs as a job: {started}");
+    assert!(os.lock().unwrap().is_none(), "nothing is mirrored before the copy lands");
+    tick_until(&mut app, |_| os.lock().unwrap().is_some());
+    let (w, h, px) = os.lock().unwrap().clone().expect("the landed copy reached the OS clipboard");
+    assert_eq!((w, h, px.len()), (8, 4, 8 * 4 * 4));
+}
+
+#[test]
+fn a_background_export_reaches_the_os_clipboard_and_one_runs_at_a_time() {
+    let os: OsClip = Arc::default();
+    let mut app = app_mirroring_to(&os);
+    app.session.execute("file.new", serde_json::json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    app.run("select.rect", serde_json::json!({"x": 0, "y": 0, "width": 8, "height": 4})).unwrap();
+    app.run("edit.copy", serde_json::json!({})).unwrap();
+    *os.lock().unwrap() = None;
+    app.background_jobs = true;
+    app.export_os_clipboard();
+    assert!(app.os_clip_export.is_some(), "the conversion runs on a worker");
+    // A second request while it runs waits for it instead of starting another worker.
+    app.export_os_clipboard();
+    assert!(app.os_clip_export_again);
+    let ctx = egui::Context::default();
+    let start = std::time::Instant::now();
+    while (app.os_clip_export.is_some() || os.lock().unwrap().is_none()) && start.elapsed() < std::time::Duration::from_secs(10) {
+        app.poll_os_clipboard_export(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.os_clip_export.is_none() && !app.os_clip_export_again, "nothing left pending");
+    let (w, h, px) = os.lock().unwrap().clone().expect("the export reached the OS clipboard");
+    assert_eq!((w, h, px.len()), (8, 4, 8 * 4 * 4));
+}

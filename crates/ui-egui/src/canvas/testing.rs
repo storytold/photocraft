@@ -278,6 +278,18 @@ pub(crate) fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     super::document_area(app, ui);
 }
 
+/// Gives every open document a view that opens exactly fitted, as a document opened before #17927 did (it now opens on
+/// the zoom stop below its fit): for a test whose geometry was measured on a fitted view.
+pub(crate) fn open_fitted(app: &mut PhotocraftApp) {
+    app.sync_views();
+    for view in &mut app.ui.views {
+        if view.pending == [craft::ui::canvas::ViewRequest::Open] {
+            view.clear_pending();
+            view.place(craft::ui::canvas::ViewCommands::FitOnScreen);
+        }
+    }
+}
+
 /// The window loses focus in the next pass, as the platform reports it: a press still down is cancelled as a lost
 /// pointer.
 pub(crate) fn lose_focus(app: &mut PhotocraftApp) {
