@@ -589,13 +589,21 @@ fn held_id(side: Side) -> egui::Id {
     })
 }
 
-/// A tool row as the lists draw it: the tool's icon, name and letter (`None` while the field that edits it shows over
-/// its slot).
+/// What a row shows for a tool with no letter, in the letter's place.
+const NO_LETTER: &str = "-";
+
+/// The letter a row shows for `letter` (`""` for none): the letter, or [`NO_LETTER`].
+fn shown_letter(letter: &str) -> &str {
+    if letter.is_empty() { NO_LETTER } else { letter }
+}
+
+/// A tool row as the lists draw it: the tool's icon, name and letter (`""` for none, shown as [`NO_LETTER`] in the row's
+/// ink, so dimmed in Extra Tools; `None` while the field that edits it shows over its slot).
 fn tool_row(tool: Tool, rows: &Rows, letter: Option<&str>, ink: RowInk) -> ListRow<'static> {
     let text = rows.get(&tool).cloned().unwrap_or_else(|| name(tool).to_string());
     let mut row = ListRow::new(label(&text)).icon(IconSpec::svg(crate::icons::tool_icon(tool)));
-    if let Some(letter) = letter.filter(|letter| !letter.is_empty()) {
-        row = row.trailing(label(letter));
+    if let Some(letter) = letter {
+        row = row.trailing(label(shown_letter(letter)));
     }
     row.ink(ink)
 }
@@ -616,7 +624,7 @@ fn letter_spot(ui: &mut egui::Ui, row: usize, tool: Tool, slot: egui::Rect, cx: 
             letter_field(&mut field, &text, editor, cx.out);
         }
         _ => {
-            let letter = cx.letters.get(&tool).map_or("", String::as_str);
+            let letter = shown_letter(cx.letters.get(&tool).map_or("", String::as_str));
             let shown = ui.interact(slot, ui.scope_id().with(("customize-toolbar-letter", row)), egui::Sense::click());
             let name = format!("{}: {text}", tl!("Keyboard Shortcut"));
             shown.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} {letter}")));
@@ -687,7 +695,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], cx: &mut RowsCx<'
     let over = std::cell::Cell::new(None);
     let (rows, letters) = (cx.rows, cx.letters);
     let editing = cx.editor.as_ref().map(|editor| editor.tool);
-    let letter = |tool: Tool| if editing == Some(tool) { None } else { letters.get(&tool).map(String::as_str) };
+    let letter = |tool: Tool| if editing == Some(tool) { None } else { Some(letters.get(&tool).map_or("", String::as_str)) };
     let out = List::<usize>::new(label(title))
         .min_rows(shown_rows)
         .max_rows(shown_rows)
@@ -793,7 +801,7 @@ fn ghost(ui: &egui::Ui, tools: &[(Tool, egui::Rect)], rows: &Rows, letters: &Has
             ui.set_width(source.width());
             ui.multiply_opacity(0.5);
             List::<usize>::new(label(tl!("Dragged tools"))).select(SelectMode::None).show_items(ui, &copy, &mut |key, _| match copy.entries.get(*key) {
-                Some(&Entry::Tool { tool, .. }) => tool_row(tool, rows, letters.get(&tool).map(String::as_str), ink),
+                Some(&Entry::Tool { tool, .. }) => tool_row(tool, rows, Some(letters.get(&tool).map_or("", String::as_str)), ink),
                 _ => ListRow::spacer(),
             });
         });
@@ -1028,3 +1036,7 @@ mod customize_toolbar_inline_shortcut_tests;
 #[cfg(test)]
 #[path = "../../customize_toolbar_show_row_tests.rs"]
 mod customize_toolbar_show_row_tests;
+
+#[cfg(test)]
+#[path = "../../customize_toolbar_no_letter_dash_tests.rs"]
+mod customize_toolbar_no_letter_dash_tests;
