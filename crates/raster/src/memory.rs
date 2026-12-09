@@ -86,8 +86,7 @@ pub fn measure() -> Snapshot {
     let pid = Pid::from_u32(std::process::id());
     s.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing().with_memory());
     // The shared detector bounds host memory by the process's cgroup and, on macOS, counts only
-    // reclaimable pages. A constraint it could not read keeps the host figure here: the tile
-    // budget only decides what to spill, and a fail-closed zero would stall every operation.
+    // reclaimable pages. A constraint it could not read leaves sysinfo's host figure here.
     let available = match system::current() {
         system::SystemMemory { available_ram: Some(ram), constraint_unreadable: false, .. } => ram,
         _ => s.available_memory(),

@@ -414,7 +414,8 @@ fn visibility_export_session(names: &[&str]) -> Session {
 #[test]
 fn export_data_sets_rejects_collisions_before_writing() {
     for (label, names, naming, collision) in [
-        ("sanitized", ["unique", "a b", "a_b"], "{name}", "a_b.psd"),
+        // A space is kept (#13758); `/` maps to `_`.
+        ("sanitized", ["unique", "a/b", "a_b"], "{name}", "a_b.psd"),
         ("constant", ["unique", "a b", "a_b"], "{document}", "card.psd"),
         ("case", ["unique", "Card", "card"], "{name}", "card.psd"),
     ] {
@@ -486,7 +487,7 @@ fn export_data_sets_unique_paths_preserve_variations_and_document() {
     for (label, names, naming, selected, expected) in [
         ("indexed", ["a b", "a_b"], "card-{index}", None, vec!["card-001.psd", "card-002.psd"]),
         ("distinct", ["a-b", "a_b"], "{name}", None, vec!["a-b.psd", "a_b.psd"]),
-        ("subset", ["a b", "a_b"], "{name}", Some(vec!["a b"]), vec!["a_b.psd"]),
+        ("subset", ["a b", "a_b"], "{name}", Some(vec!["a b"]), vec!["a b.psd"]),
     ] {
         let mut s = visibility_export_session(&names);
         let before = s.active().unwrap().doc.clone();
@@ -745,7 +746,7 @@ fn data_sets_as_files_writes_one_layered_psd_per_data_set_by_default() {
     let out = s.execute("file.export.dataSetsAsFiles", json!({"dir": dir})).unwrap();
     assert_eq!(out["count"], 3);
     let files: Vec<String> = out["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect();
-    assert_eq!(files, [format!("{dir}/Data_Set_1.psd"), format!("{dir}/Data_Set_2.psd"), format!("{dir}/Data_Set_3.psd")]);
+    assert_eq!(files, [format!("{dir}/Data Set 1.psd"), format!("{dir}/Data Set 2.psd"), format!("{dir}/Data Set 3.psd")]);
     for (path, (text, badge_visible)) in files.iter().zip([("Alpha", true), ("Beta", false), ("Gamma", true)]) {
         let bytes = std::fs::read(path).unwrap();
         assert_eq!(&bytes[..4], b"8BPS", "{path} is a PSD");
@@ -763,11 +764,11 @@ fn data_sets_as_files_extension_changes_only_the_case() {
     let (mut s, _, _) = psd_export_session();
     let dir = tmp("psd-upper");
     let out = s.execute("file.export.dataSetsAsFiles", json!({"dir": dir, "extension": ".PSD", "naming": "{index}-{name}"})).unwrap();
-    assert_eq!(out["files"][1], json!(format!("{dir}/002-Data_Set_2.PSD")));
+    assert_eq!(out["files"][1], json!(format!("{dir}/002-Data Set 2.PSD")));
     let bytes = std::fs::read(out["files"][1].as_str().unwrap()).unwrap();
     assert_eq!(&bytes[..4], b"8BPS");
     let lower = s.execute("file.export.dataSetsAsFiles", json!({"dir": dir, "extension": ".psd", "dataSets": ["Data Set 1"]})).unwrap();
-    assert_eq!(lower["files"], json!([format!("{dir}/Data_Set_1.psd")]));
+    assert_eq!(lower["files"], json!([format!("{dir}/Data Set 1.psd")]));
     // Nothing else is accepted, and nothing is written for it.
     let other = tmp("psd-bad-extension");
     assert!(s.execute("file.export.dataSetsAsFiles", json!({"dir": other, "extension": ".png"})).is_err());
@@ -781,22 +782,22 @@ fn data_sets_as_files_keeps_other_formats_for_scripts() {
     // `psd` (and no format) writes a layered PSD; an explicit other format stays available to
     // agents and scripts, written as Save As writes it (#13754 "Done when").
     let ok = s.execute("file.export.dataSetsAsFiles", json!({"dir": dir, "format": "psd", "dataSets": ["Data Set 1"]})).unwrap();
-    assert_eq!(ok["files"], json!([format!("{dir}/Data_Set_1.psd")]));
-    assert!(std::fs::read(format!("{dir}/Data_Set_1.psd")).unwrap().starts_with(b"8BPS"));
+    assert_eq!(ok["files"], json!([format!("{dir}/Data Set 1.psd")]));
+    assert!(std::fs::read(format!("{dir}/Data Set 1.psd")).unwrap().starts_with(b"8BPS"));
     let other = tmp("psd-png-flat");
     let png = s.execute("file.export.dataSetsAsFiles", json!({"dir": other, "format": "png", "dataSets": ["Data Set 1"]})).unwrap();
-    assert_eq!(png["files"], json!([format!("{other}/Data_Set_1.png")]));
-    assert!(std::fs::read(format!("{other}/Data_Set_1.png")).unwrap().starts_with(b"\x89PNG"), "a real PNG, not a PSD");
+    assert_eq!(png["files"], json!([format!("{other}/Data Set 1.png")]));
+    assert!(std::fs::read(format!("{other}/Data Set 1.png")).unwrap().starts_with(b"\x89PNG"), "a real PNG, not a PSD");
     // The shared encoder's notes reach the caller, each under its data set's name: a PNG
     // flattens the layers.
     let warnings = png["warnings"].as_array().unwrap();
     assert!(!warnings.is_empty() && warnings.iter().all(|w| w.as_str().unwrap().starts_with("Data Set 1: ")), "{warnings:?}");
     // A leading dot or upper case is the same name, as in Export Layers to Files:
-    // `Data_Set_1.png`, never `Data_Set_1..png`.
+    // `Data Set 1.png`, never `Data Set 1..png`.
     let dotted = tmp("psd-png-dotted");
     for format in [".png", "PNG"] {
         let png = s.execute("file.export.dataSetsAsFiles", json!({"dir": dotted, "format": format, "dataSets": ["Data Set 1"]})).unwrap();
-        assert_eq!(png["files"], json!([format!("{dotted}/Data_Set_1.png")]), "format {format}");
+        assert_eq!(png["files"], json!([format!("{dotted}/Data Set 1.png")]), "format {format}");
     }
 }
 
@@ -838,7 +839,7 @@ fn data_sets_as_files_hostile_format_and_extension_are_errors() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing is written for a refused param");
     // `null` means "not given".
     let ok = s.execute("file.export.dataSetsAsFiles", json!({"dir": dir, "format": null, "extension": null, "dataSets": ["Data Set 1"]})).unwrap();
-    assert_eq!(ok["files"], json!([format!("{dir}/Data_Set_1.psd")]));
+    assert_eq!(ok["files"], json!([format!("{dir}/Data Set 1.psd")]));
     assert!(ok["warnings"].is_array(), "{ok}");
 }
 
@@ -851,5 +852,5 @@ fn data_sets_as_files_ignores_other_formats_save_params() {
     let ok = s
         .execute("file.export.dataSetsAsFiles", json!({"dir": dir, "dataSets": ["Data Set 1"], "tgaBits": 16, "tiffCompression": "jpeg", "ddsCompression": 7}))
         .unwrap();
-    assert_eq!(ok["files"], json!([format!("{dir}/Data_Set_1.psd")]));
+    assert_eq!(ok["files"], json!([format!("{dir}/Data Set 1.psd")]));
 }

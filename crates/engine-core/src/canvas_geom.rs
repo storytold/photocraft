@@ -390,23 +390,6 @@ pub(crate) fn keeps_own_pixels(t: &TextLayer) -> bool {
     t.cache.is_some() && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
 }
 
-/// Applies `map` to the cached pixels of every type layer [`keeps_own_pixels`] (inside groups
-/// too), for whole-image maps that otherwise move type by its transform alone.
-pub(crate) fn map_missing_font_type<E>(layers: &mut [Layer], map: &mut dyn FnMut(&Surface) -> Result<Surface, E>) -> Result<(), E> {
-    for l in layers {
-        match &mut l.content {
-            LayerContent::Group(g) => map_missing_font_type(&mut g.children, map)?,
-            LayerContent::Text(t) if keeps_own_pixels(t) => {
-                if let Some(c) = &mut t.cache {
-                    *c = map(c)?;
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn refresh(doc: &mut Document, what: Refresh) {
     fn rec(snapshot: &Document, layers: &mut [Layer], what: Refresh) {
         for l in layers {

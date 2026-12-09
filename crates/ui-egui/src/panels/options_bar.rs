@@ -18,12 +18,14 @@ use craft::ui::text::{NumberField, RangeAlert};
 use photocraft_paint::BrushSettings;
 
 use super::{PhotocraftApp, Tool, Value, icons, json};
+use crate::retouch_ui::bar::history::{BrushToggle, brush_angle, brush_toggle};
 use paint::PaintMode;
 
 pub(crate) mod fill;
 mod navigate;
 mod paint;
 pub(crate) mod selection;
+mod tool_preset_picker;
 
 /// The right-click menu of the tool icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -289,6 +291,8 @@ struct LeadProps<'a> {
     tool: Tool,
     /// The tool picker is greyed while warping, as in the reference.
     warping: bool,
+    /// The tool preset picker the tool icon opens.
+    picker: tool_preset_picker::PickerProps,
     out: Outbox<'a, LeadEvent>,
 }
 
@@ -298,9 +302,11 @@ enum LeadEvent {
     Home,
     /// A row of the tool icon's menu was picked.
     Reset(Reset),
+    /// The tool preset picker reported something.
+    Picker(tool_preset_picker::PickerEvent),
 }
 
-/// The Home button and the tool's icon with its Reset Tool and Reset All Tools menu.
+/// The Home button and the tool's icon with its Reset Tool and Reset All Tools menu and its tool preset picker.
 fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let documents = app.session.documents().len();
     let auto = app.session.prefs().general.auto_show_home_screen;
@@ -312,6 +318,7 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         home_enabled: documents > 0 || !on,
         tool: app.ui.tool,
         warping: app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()),
+        picker: tool_preset_picker::PickerProps::of(app),
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("bar-lead", props, lead_view).show(ui);
@@ -323,6 +330,7 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     app.ui.status = e;
                 }
             }
+            LeadEvent::Picker(event) => tool_preset_picker::apply(app, event),
         }
     }
 }
@@ -340,6 +348,9 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
         let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
         if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
             props.out.send(LeadEvent::Reset(reset));
+        }
+        for event in tool_preset_picker::show(ui, &tool.response, &props.picker) {
+            props.out.send(LeadEvent::Picker(event));
         }
     });
 }
@@ -398,10 +409,20 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     // Both stamps use whole percents. Only Clone Stamp alerts on an out-of-range commit (#12607).
     if matches!(tool, Tool::CloneStamp | Tool::PatternStamp) {
         let clone_stamp = tool == Tool::CloneStamp;
+        let pattern_stamp = tool == Tool::PatternStamp;
         let (opacity, opacity_alert) = whole_percent_field(ui, tl!("Opacity"), brush.opacity, tl!("Set opacity for stroke"), clone_stamp);
         edit_brush(app, &opacity, |b, v| b.opacity = v);
+        // The Pattern Stamp's Pressure for Opacity follows Opacity, its Airbrush follows Flow and its brush Angle
+        // follows Airbrush (#12878); Pressure for Size comes last on the bar.
+        if pattern_stamp {
+            brush_toggle(ui, app, BrushToggle::PressureOpacity);
+        }
         let (flow, flow_alert) = whole_percent_field(ui, tl!("Flow"), brush.flow, tl!("Set flow rate for stroke"), clone_stamp);
         edit_brush(app, &flow, |b, v| b.flow = v);
+        if pattern_stamp {
+            brush_toggle(ui, app, BrushToggle::Airbrush);
+            brush_angle(ui, app);
+        }
         if clone_stamp && let Some(alert) = opacity_alert.or(flow_alert) {
             crate::option_cells::range_alert(app, ui, &alert);
         }
