@@ -150,3 +150,21 @@ fn the_gear_edits_the_pens_path_options() {
     let o = &h.state().ui.tool_options.path_options;
     assert_eq!((o.thickness, o.color), (None, None), "the default thickness and colour");
 }
+
+/// The drag preview shows the shape where the release will put it, on whole pixels.
+#[test]
+fn the_drag_preview_lands_where_the_release_does() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    let id = shape(&mut app, true);
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 21.5, y: 21.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 23.0, y: 22.0, pressure: 1.0 }, Modifiers::NONE);
+    let doc = app.session.active().unwrap().doc.id;
+    let shown = super::vector_ui::overlay::overlay_paths(&app, doc);
+    let (_, path, _) = shown.iter().find(|(r, ..)| *r == crate::direct_select::PathRef::Layer(id.0)).expect("the shape's outline shows");
+    let anchors = || path.subpaths.iter().flat_map(|s| s.knots.iter()).map(|k| k.anchor);
+    let (x0, y0) = (anchors().map(|p| p.x).fold(f64::MAX, f64::min), anchors().map(|p| p.y).fold(f64::MAX, f64::min));
+    assert!((x0 - 13.0).abs() < 1e-9 && (y0 - 13.0).abs() < 1e-9, "the preview starts at ({x0}, {y0})");
+}

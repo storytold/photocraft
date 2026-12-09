@@ -948,6 +948,8 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
     }
     let (target, path) = target_path(app)?;
     let moved = preview_kind(app, doc, target, &path)?;
+    // The preview lands where the release will (#13279).
+    let [dx, dy] = aligned_offset(app, [dx, dy]);
     Some((moved, path.transform(&Affine::translate(dx, dy))))
 }
 
@@ -974,11 +976,14 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
     }
 }
 
-/// `offset` adjusted so the Path Selection tool's move leaves the targeted shape layer's outline
-/// left and top edges on whole pixels, when that layer has Align Edges on (#13279). Anything else (another
-/// tool, a vector mask, a saved or work path, Align Edges off) keeps `offset`.
+/// `offset` adjusted so the Path Selection tool's move of the whole targeted shape layer leaves
+/// its outline's left and top edges on whole pixels, when that layer has Align Edges on (#13279).
+/// Anything else (another tool, a move of some of its components, a vector mask, a saved or work path, Align
+/// Edges off) keeps `offset`, as before.
 fn aligned_offset(app: &PhotocraftApp, offset: [f64; 2]) -> [f64; 2] {
-    if app.ui.tool != Tool::PathSelection || targeted_vector_mask(app).is_some() {
+    // Some but not all components selected: only those move (`path_components::move_selected`).
+    let some_components = crate::path_components::selected(app).is_some_and(|(_, path, heads)| heads.len() < path.components().len());
+    if app.ui.tool != Tool::PathSelection || targeted_vector_mask(app).is_some() || some_components {
         return offset;
     }
     let Some((crate::direct_select::PathRef::Layer(id), path)) = target_path_ref(app) else { return offset };
