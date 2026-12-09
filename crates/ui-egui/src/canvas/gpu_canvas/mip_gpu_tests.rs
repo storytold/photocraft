@@ -266,7 +266,7 @@ fn partial_updates_match_a_full_rebuild_at_every_mip_level() {
 /// follows an odd-width level landed 16 texels to the left, so zoomed out, a 6466 px wide canvas
 /// was drawn shifted with a transparent strip at its right edge. A flat colour can't show a
 /// shift; this fills the canvas with a sawtooth across x and compares every level's middle row
-/// with the same bilinear taps run on the CPU, on both mip paths and at every depth.
+/// with the same area averages (#17425) computed on the CPU, on both mip paths and at every depth.
 #[test]
 fn mip_levels_after_an_odd_width_stay_in_place() {
     let _gpu = photocraft_testkit::gpu_lock();
@@ -291,16 +291,17 @@ fn mip_levels_after_an_odd_width_stay_in_place() {
         gpu.rs.renderer.write().callback_resources.get_mut::<Resources>().unwrap().separate_mip_targets = separate;
         gpu.upload_buffer_full(1, &full, depth);
         let mips = read_mips(&gpu, 1);
-        // The red channel of one row through the chain, as the mip shader's taps compute it.
+        // The red channel of one row through the chain, as the mip shader averages it: each
+        // texel is the area average of the span [x·sw/lw, (x+1)·sw/lw) of the level above.
         let mut row: Vec<f64> = (0..w).map(tooth).collect();
         for (level, pixels) in mips.iter().enumerate().take(6).skip(1) {
             let (sw, lw, lh) = (row.len(), (w >> level).max(1) as usize, (h >> level).max(1) as usize);
             row = (0..lw)
                 .map(|x| {
-                    let f = (x as f64 + 0.5) / lw as f64 * sw as f64 - 0.5;
-                    let (i, t) = (f.floor(), f - f.floor());
-                    let at = |k: f64| row[(k.max(0.0) as usize).min(sw - 1)];
-                    at(i) * (1.0 - t) + at(i + 1.0) * t
+                    let (a, b) = (x as f64 * sw as f64 / lw as f64, (x + 1) as f64 * sw as f64 / lw as f64);
+                    let span = a.floor() as usize..(b.ceil() as usize).min(sw);
+                    let sum: f64 = span.map(|k| row[k] * ((b.min(k as f64 + 1.0) - a.max(k as f64)).max(0.0))).sum();
+                    sum / (b - a)
                 })
                 .collect();
             let mid = &pixels[(lh / 2) * lw..(lh / 2 + 1) * lw];
