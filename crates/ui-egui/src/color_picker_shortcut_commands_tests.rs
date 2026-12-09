@@ -44,3 +44,15 @@ fn running_each_command_opens_the_picker_for_its_colour() {
         }
     }
 }
+
+#[test]
+fn a_key_assigned_to_each_command_opens_the_picker() {
+    // A key goes through the shortcut dispatcher, which asks the menus whether the command is enabled first.
+    for id in [FOREGROUND, BACKGROUND] {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        assert!(crate::menus::is_enabled(&app, id), "{id} is enabled");
+        crate::shortcut_dispatch::dispatch(&mut app, &ctx, id);
+        assert_eq!(app.color_targets.len(), 1, "{id}: the key opens one picker, status: {}", app.ui.status);
+    }
+}
