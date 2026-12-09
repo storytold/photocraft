@@ -27,6 +27,18 @@ struct Running {
     job: JobCtx,
 }
 
+/// The previews' own rayon pool, one thread short of the machine. A filter running on the global pool kept every
+/// thread busy, so the UI thread's own parallel work (the dialog pane's display conversion) waited behind it on each
+/// frame and pins and sliders barely moved during a Blur Gallery drag. `None` when the pool can't be built: the
+/// preview then runs on the global pool.
+fn preview_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::LazyLock<Option<rayon::ThreadPool>> = std::sync::LazyLock::new(|| {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1));
+        rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("filter-preview-{i}")).build().ok()
+    });
+    POOL.as_ref()
+}
+
 #[derive(Default)]
 pub(crate) struct Worker {
     running: Option<Running>,
@@ -51,7 +63,11 @@ impl Worker {
         std::thread::Builder::new()
             .name("filter-preview".into())
             .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compute(&work))).map_err(|_| "Filter preview failed".to_string());
+                let run = || match preview_pool() {
+                    Some(pool) => pool.install(|| compute(&work)),
+                    None => compute(&work),
+                };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|_| "Filter preview failed".to_string());
                 let _ = tx.send(result);
                 ctx.request_repaint();
             })
