@@ -801,8 +801,14 @@ fn directory_save_rejects_manifest_symlink_without_overwriting_target() {
 
     assert!(PcraftWriter::new().save_dir(&doc, &dir, &SaveOptions::default()).is_err());
     assert_eq!(std::fs::read(&external_manifest).unwrap(), b"keep manifest");
-    // Refused before any object is written: `tiles/` is missing or empty.
-    assert_eq!(std::fs::read_dir(dir.join("tiles")).map_or(0, |entries| entries.count()), 0);
+    // Refused before any object is written: `tiles/` is missing or empty. Only a missing
+    // directory counts as empty; any other read error (permission, not a directory) fails.
+    let objects = match std::fs::read_dir(dir.join("tiles")) {
+        Ok(entries) => entries.count(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => panic!("reading tiles/ failed: {e}"),
+    };
+    assert_eq!(objects, 0);
 
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::remove_dir_all(outside).unwrap();
