@@ -830,10 +830,10 @@ pub fn print_pdf(page: &PrintPage) -> Vec<u8> {
 
 /// The flattened, colour-handled document as 8-bit samples in its print colour space.
 fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Value)> {
-    // The composite (16 B a pixel), its copy over the paper (16 B; a CMYK separation's five
-    // floats and 8-bit output fit within it) over the whole canvas: refused past the working
-    // budget before anything is rendered.
-    crate::allocation::check_dense(doc.bounds(), 32, "printing")?;
+    // The composite (16 B a pixel) and its copy over the paper (16 B), or for CMYK the
+    // flattened surface (up to 20 B at 32 bits), its five floats (20 B) and the 8-bit output
+    // (4 B), over the whole canvas: refused past the working budget before anything is rendered.
+    crate::allocation::check_dense(doc.bounds(), 44, "printing")?;
     let mut t = Session::new();
     t.add_document(doc.clone(), None);
     let handling = p.get("colorHandling").and_then(Value::as_str).unwrap_or("printerManages");
