@@ -89,6 +89,19 @@ fn a_ctrl_drag_with_the_ruler_is_the_move_tool() {
     check_moves_the_layer(&app, id, steps, before);
 }
 
+/// A Ctrl+drag that starts on the ruler itself, on its line or on an end, is the Move tool too: the ruler's handles
+/// take no press with Ctrl held.
+#[test]
+fn a_ctrl_drag_starting_on_the_ruler_is_the_move_tool() {
+    for from in [[200.0, 150.0], [340.0, 240.0]] {
+        let mut app = ruler_app();
+        let id = app.session.active().unwrap().active_layer.unwrap();
+        let (steps, before) = (history(&app), ruler(&app));
+        drag(&mut app, from, [from[0] + 50.0, from[1] + 30.0], CTRL);
+        check_moves_the_layer(&app, id, steps, before);
+    }
+}
+
 /// The reported route: `ui.pointer` with `command: true`, as docs/control-protocol.md documents it.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
