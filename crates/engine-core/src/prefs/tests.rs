@@ -300,6 +300,9 @@ fn reset_rejects_bad_parameters_before_changing_preferences() {
         (json!({"section": ["performance"]}), "`path` or `section` must be a string"),
         (json!({"path": null, "section": ["performance"]}), "`path` or `section` must be a string"),
         (json!({"path": "performance", "section": true}), "`path` or `section` must be a string"),
+        (json!({"path": "", "section": "performance"}), "the selected preference path must not be empty"),
+        (json!({"section": ""}), "the selected preference path must not be empty"),
+        (json!({"path": null, "section": ""}), "the selected preference path must not be empty"),
     ] {
         let err = s.execute("prefs.reset", params).unwrap_err().to_string();
         assert!(err.contains(expected), "{err}");
@@ -308,9 +311,12 @@ fn reset_rejects_bad_parameters_before_changing_preferences() {
         assert_eq!(s.prefs.rev(), revision);
     }
 
-    s.execute("prefs.reset", json!({"path": "performance", "section": "colorSettings"})).unwrap();
-    assert_eq!(s.prefs().performance.history_states, 50);
-    assert_eq!(s.color().settings, color);
+    for section in ["colorSettings", ""] {
+        s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
+        s.execute("prefs.reset", json!({"path": "performance", "section": section})).unwrap();
+        assert_eq!(s.prefs().performance.history_states, 50);
+        assert_eq!(s.color().settings, color);
+    }
 
     s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
     s.execute("prefs.reset", json!({"section": "performance"})).unwrap();
