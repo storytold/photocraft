@@ -132,5 +132,5 @@ modules:
       # The interface translations at the commit in craft-i18n.rev (a test keeps the two equal).
       - type: git
         url: https://github.com/storytold/craft-i18n
-        commit: e873ae419e89d5eca6023d279a9bd942759c7eea
+        commit: f13927463fa1298f10fc77a026787169bb804a4a
         dest: craft-i18n
