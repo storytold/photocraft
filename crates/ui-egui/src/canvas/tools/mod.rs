@@ -32,6 +32,7 @@ use craft::ui::primitives::Draw;
 use craft::ui::runtime::{keys, pointer};
 
 use super::document_display::{self, CanvasHost};
+use super::paint_mouse::{ColorHudPress, color_hud_press};
 use super::scroll_all_windows::{self, Source};
 use super::zoom_all_windows;
 use crate::PhotocraftApp;
@@ -108,6 +109,8 @@ pub(crate) struct CanvasTools {
     /// The document and canvas a running gesture began on: the canvas pass ends it with `tool_changed` once another
     /// document is the one shown.
     gesture_on: Option<(u64, CanvasHost)>,
+    /// The active document which an inactive Eyedropper gesture deliberately left active.
+    inactive_eyedropper_from: Option<u64>,
     /// The app context's frame loop for the canvas test driver (`canvas::testing`).
     #[cfg(test)]
     pub(crate) frames: Option<craft::ui::testing::Frames>,
@@ -141,6 +144,7 @@ impl Default for CanvasTools {
             perspective: Default::default(),
             crop: Default::default(),
             gesture_on: None,
+            inactive_eyedropper_from: None,
             #[cfg(test)]
             frames: None,
             #[cfg(test)]
@@ -356,6 +360,8 @@ struct Preflight<'a, 'x> {
     /// A hosted dialog's pick runs the pass: its presses are the dialog's own, so the painting refusals and the quick-pick
     /// chord (which belong to the selected tool) do not apply.
     dialog: bool,
+    /// The selected tool owns the normal canvas, with no dialog or session tool standing in.
+    selected_canvas: bool,
     /// The selection tools' outline is open (a Polygonal or Magnetic Lasso being drawn): an arrow nudges it, not the
     /// layer. Read before the pass takes the families' state out of the app.
     outline_open: bool,
@@ -381,6 +387,18 @@ impl CanvasTool for Preflight<'_, '_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let tool = self.tool;
         let doc = cx.space().map(|space| space.view.to_doc(pointer.pos));
+        if self.selected_canvas
+            && let Some(press) = color_hud_press(tool, pointer.button, pointer.mods)
+        {
+            if let ColorHudPress::Open = press
+                && let Some(doc) = doc
+            {
+                self.scope.with_app(|app| crate::color_hud::open_for_canvas_tool(app, tool, pointer.pos, [doc.x, doc.y]));
+            }
+            // The HUD owns the held pointer independently. Spending the secondary press prevents
+            // the underlying tool from dragging or issuing a context menu on release.
+            return ToolAction::Done;
+        }
         if pointer.button == PointerButton::Primary
             && !self.dialog
             && let Some(doc) = doc
@@ -454,6 +472,9 @@ impl CanvasTool for Preflight<'_, '_> {
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        if self.selected_canvas && color_hud_press(self.tool, button, mods).is_some() {
+            return true;
+        }
         if !self.dialog && self.scope.with_app(|app| super::quick_pick::takes(app, mods)) {
             return true;
         }
@@ -467,6 +488,11 @@ impl CanvasTool for Preflight<'_, '_> {
             return false;
         }
         self.inner.takes(button, mods)
+    }
+
+    /// A quick-pick chord keeps the pointer: the press is the preflight's.
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        (self.dialog || !self.scope.with_app(|app| super::quick_pick::takes(app, cx.mods))) && self.inner.lends(cx)
     }
 
     fn autoscrolls(&self) -> bool {
@@ -555,6 +581,7 @@ fn with_rig<R>(
 ) -> R {
     let tool = app.ui.tool;
     let fam = family(tool);
+    let primary = host.is_primary(app);
     let scale_ruler = crate::analysis::canvas::scale_ruler_on(app, host);
     let in_gesture = ToolHost::in_gesture(ctx, host.canvas_id());
     // The one Zoom tool keeps the press of the canvas it began on, and its pass advances that press; another
@@ -668,7 +695,12 @@ fn with_rig<R>(
                 },
                 Family::Paint => dynamic(boxed.insert(super::paint_tool::tool(&scope, paint, host))),
                 Family::Eyedropper => match eyedropper.take() {
-                    Some(state) => dynamic(boxed.insert(super::eyedropper_tool::tool(&scope, state, host))),
+                    Some(state) => {
+                        // The points are the active document's: another document's canvas carries none.
+                        let active = scope.with_app(|app| app.session.active_index() == Some(host.idx));
+                        let samplers = if active { crate::analysis::canvas::sampler_pass(&scope, analysis) } else { None };
+                        dynamic(boxed.insert(super::eyedropper_tool::tool(&scope, state, host, samplers)))
+                    }
                     None => dynamic(boxed.insert(Box::new(NoTool))),
                 },
                 Family::Vector => dynamic(boxed.insert(crate::vector_ui::host::tool(&scope, vector, host))),
@@ -712,6 +744,7 @@ fn with_rig<R>(
             inner: selected,
             tool,
             dialog: dialog_picked || scale_ruler,
+            selected_canvas: primary && !(dialog_picked || scale_ruler || transform_picked || symmetry_picked),
             outline_open,
             alt_stand_in,
             command_yields,
@@ -761,6 +794,12 @@ fn with_rig<R>(
 /// the picture of the same pass. Tools are active only on the document's own canvas (`CanvasHost::primary`).
 pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out: &ToolPass, shown: BodyShown) -> ToolHostResponse {
     let ctx = ui.ctx().clone();
+    let scoped_eyedropper = super::sampling::has_inactive_source(app);
+    if app.ui.tool == Tool::Eyedropper && app.session.active_index() != Some(host.idx) && !scoped_eyedropper {
+        // Let the pane or window activate the document without running the Eyedropper.
+        // The host still records the view and reports ordinary secondary context requests.
+        return ToolHost::new().run(ui, out, &mut NoTool);
+    }
     let primary = host.is_primary(app);
     let mut tools = std::mem::take(&mut app.canvas_tools);
     let tool = app.ui.tool;
@@ -777,7 +816,11 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let navigation = document_display::navigation(app);
     // A pick a dialog arms on the canvas stands in for the selected tool, so the Hand's Cmd and Alt zoom is not in effect.
     let dialog_picks = app.session.active_index() == Some(host.idx) && crate::dialogs::canvas_input::armed(app).is_some();
-    tools.momentary.hand_selected(tool == Tool::Hand && app.ui.transform.is_none() && !dialog_picks);
+    // Shift+Alt+right belongs to the selected Hand's HUD. Alt+primary still lends the Zoom tool,
+    // and an actual held Space command still routes independently inside Momentary.
+    let hand_hud_press =
+        primary && tool == Tool::Hand && out.press.phase.start().is_some_and(|start| color_hud_press(tool, start.button, out.press.mods).is_some());
+    tools.momentary.hand_selected(tool == Tool::Hand && app.ui.transform.is_none() && !dialog_picks && !hand_hud_press);
     let mut momentary_navigation = navigation;
     if !app.ui.tool_options.zoom_scrubby {
         let mods = pointer::mods(&ctx);
@@ -792,6 +835,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     tools.zoom.out = !app.ui.tool_options.zoom_in && !crate::spring_tools::holds(app, Tool::Zoom);
     tools.zoom.options = navigation;
     tools.zoom.options.scrubby_zoom = app.ui.tool_options.zoom_scrubby;
+    // At the minimum, a zoom-out click steps up once and the next one returns. Only the selected tool's clicks do:
+    // View > Zoom Out and the held-key zooms keep stopping at the minimum.
+    tools.zoom.options.zoom_out_click_toggles_minimum = true;
     let smart = super::snap_ui::smart_guide_color(app);
     // A Zoom tool held by its key (spring-loaded) zooms only its own view: Zoom All Windows is the selected tool's.
     let temporary = crate::spring_tools::holds(app, tool);
@@ -810,8 +856,14 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         craft::ui::runtime::frame::request_repaint(&ctx);
     }
     match response.gesture {
-        Some(GesturePhase::Begin) => tools.gesture_on = app.session.documents().get(host.idx).map(|state| (state.doc.id.0, host)),
-        Some(GesturePhase::Commit | GesturePhase::Cancel) => tools.gesture_on = None,
+        Some(GesturePhase::Begin) => {
+            tools.gesture_on = app.session.documents().get(host.idx).map(|state| (state.doc.id.0, host));
+            tools.inactive_eyedropper_from = if scoped_eyedropper { app.session.active().map(|state| state.doc.id.0) } else { None };
+        }
+        Some(GesturePhase::Commit | GesturePhase::Cancel) if tools.gesture_on.is_none_or(|(_, owner)| owner == host) => {
+            tools.gesture_on = None;
+            tools.inactive_eyedropper_from = None;
+        }
         _ => {}
     }
     after_run(app, &mut tools, host, &response);
@@ -841,10 +893,27 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp, ctx: &egui::Context, host
 /// button is down. Call it at the start of the canvas pass of the active document.
 pub(crate) fn end_foreign_gesture(app: &mut PhotocraftApp, ctx: &egui::Context, shown: u64) {
     let Some((started, host)) = app.canvas_tools.gesture_on else { return };
+    if app.canvas_tools.inactive_eyedropper_from == Some(shown) && inactive_eyedropper_owns(app, host) {
+        return;
+    }
     if started != shown {
         app.canvas_tools.gesture_on = None;
+        app.canvas_tools.inactive_eyedropper_from = None;
         tool_changed(app, ctx, host);
     }
+}
+
+/// A held inactive Eyedropper drag retains its source even after the pointer or modifiers move.
+pub(super) fn inactive_eyedropper_owns(app: &PhotocraftApp, host: CanvasHost) -> bool {
+    app.ui.tool == Tool::Eyedropper
+        && !app.dialog_open()
+        && app.canvas_tools.inactive_eyedropper_from.is_some()
+        && app.canvas_tools.inactive_eyedropper_from == app.session.active().map(|state| state.doc.id.0)
+        && app
+            .canvas_tools
+            .gesture_on
+            .is_some_and(|(doc, owner)| owner == host && app.session.documents().get(host.idx).is_some_and(|state| state.doc.id.0 == doc))
+        && ToolHost::in_gesture(app.ctx(), host.canvas_id())
 }
 
 /// What the app does with a finished pass of the host: each family takes its gesture's events (the painting family
@@ -894,6 +963,7 @@ pub(crate) fn tool_changed(app: &mut PhotocraftApp, ctx: &egui::Context, host: C
 pub(crate) fn cancel_document_gesture(app: &mut PhotocraftApp, ctx: &egui::Context, doc: photocraft_doc::DocId) {
     let Some((_, host)) = app.canvas_tools.gesture_on.filter(|(owner, _)| *owner == doc.0) else { return };
     app.canvas_tools.gesture_on = None;
+    app.canvas_tools.inactive_eyedropper_from = None;
     if ToolHost::in_gesture(ctx, host.canvas_id()) {
         tool_changed(app, ctx, host);
     }

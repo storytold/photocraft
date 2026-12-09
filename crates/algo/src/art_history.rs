@@ -4,8 +4,6 @@
 //! that crosses a tile edge paints the same as an untiled pass. Scatter is seeded, so the same
 //! stroke is replayable.
 
-#![allow(clippy::needless_range_loop)]
-
 /// Mixes the history-state index into dab scatter so two documents with different snapshots diverge.
 pub const RNG_SEED: u32 = 0xA7B1_57E0;
 
@@ -183,16 +181,46 @@ fn dab_radius(size: f32, style: Style) -> Option<f32> {
 
 /// Walk `points` and emit posed dabs. `seed` is typically [`RNG_SEED`] XOR the history index.
 pub fn place_dabs(points: &[[f32; 2]], size: f32, area: f32, style: Style, seed: u32) -> Result<Vec<Dab>, StampError> {
-    if points.is_empty() {
-        return Err(StampError::Empty);
-    }
+    place_dabs_from_points(points.iter().map(|&[x, y]| [x, y, 1.0]), size, area, style, seed, PressureFor::default())
+}
+
+/// Walk `[x, y, pressure]` events. Each event supplies one opacity multiplier for every dab it emits.
+pub fn place_dabs_with_pressure(points: &[[f32; 3]], size: f32, area: f32, style: Style, seed: u32) -> Result<Vec<Dab>, StampError> {
+    place_dabs_from_points(points.iter().copied(), size, area, style, seed, PressureFor { size: false, opacity: true })
+}
+
+/// What an event's pressure scales in the dabs it emits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PressureFor {
+    /// The dab's diameter: a lighter press paints smaller dabs (#18333).
+    pub size: bool,
+    /// The dab's opacity (#18334).
+    pub opacity: bool,
+}
+
+/// Walk `[x, y, pressure]` events. Each event's pressure scales what `scales` names in every dab
+/// it emits; spacing and scatter stay those of the full tip.
+pub fn place_dabs_with_pressure_for(points: &[[f32; 3]], size: f32, area: f32, style: Style, seed: u32, scales: PressureFor) -> Result<Vec<Dab>, StampError> {
+    place_dabs_from_points(points.iter().copied(), size, area, style, seed, scales)
+}
+
+fn place_dabs_from_points(
+    points: impl Iterator<Item = [f32; 3]>,
+    size: f32,
+    area: f32,
+    style: Style,
+    seed: u32,
+    scales: PressureFor,
+) -> Result<Vec<Dab>, StampError> {
+    let mut points = points.peekable();
+    let first = points.next().ok_or(StampError::Empty)?;
     let spacing = spacing_px(size, area, style).ok_or(StampError::Empty)?;
     let radius = dab_radius(size, style).ok_or(StampError::TooLarge)?;
     let curl = style.curl_deg().to_radians();
     let scatter = style.scatter_mul();
     let mut out = Vec::new();
     let mut emit = |i: u32, x: f32, y: f32, tx: f32, ty: f32, pressure: f32| -> Result<(), StampError> {
-        if !(x.is_finite() && y.is_finite() && tx.is_finite() && ty.is_finite()) {
+        if !(x.is_finite() && y.is_finite() && tx.is_finite() && ty.is_finite() && pressure.is_finite()) {
             return Err(StampError::Empty);
         }
         let u = signed01(seed, i, 1);
@@ -211,31 +239,37 @@ pub fn place_dabs(points: &[[f32; 2]], size: f32, area: f32, style: Style, seed:
         if out.len() >= MAX_DABS {
             return Err(StampError::TooLarge);
         }
-        out.push(Dab { x: cx, y: cy, theta, radius, pressure: pressure.clamp(0.0, 1.0) });
+        let pressure = pressure.clamp(0.0, 1.0);
+        out.push(Dab {
+            x: cx,
+            y: cy,
+            theta,
+            radius: if scales.size { radius * pressure } else { radius },
+            pressure: if scales.opacity { pressure } else { 1.0 },
+        });
         Ok(())
     };
 
-    let Some(first) = points.first() else {
-        return Err(StampError::Empty);
-    };
     if !first[0].is_finite() || !first[1].is_finite() {
         return Err(StampError::Empty);
     }
     let (mut px, mut py) = (first[0], first[1]);
     let (mut tx, mut ty) = (1.0f32, 0.0f32);
-    if let Some(second) = points.get(1) {
+    if let Some(second) = points.peek() {
         tx = second[0] - px;
         ty = second[1] - py;
         if tx == 0.0 && ty == 0.0 {
             tx = 1.0;
         }
     }
-    emit(0, px, py, tx, ty, 1.0)?;
+    emit(0, px, py, tx, ty, first[2])?;
 
     let mut carry = 0.0f32;
     let mut i = 1u32;
-    for w in points.windows(2) {
-        let (Some(a), Some(b)) = (w.first(), w.get(1)) else { continue };
+    let mut previous = first;
+    for b in points {
+        let a = previous;
+        previous = b;
         if !(a[0].is_finite() && a[1].is_finite() && b[0].is_finite() && b[1].is_finite()) {
             return Err(StampError::Empty);
         }
@@ -262,7 +296,7 @@ pub fn place_dabs(points: &[[f32; 2]], size: f32, area: f32, style: Style, seed:
             let t = consumed / len;
             px = a[0] + dx * t;
             py = a[1] + dy * t;
-            emit(i, px, py, tx, ty, 1.0)?;
+            emit(i, px, py, tx, ty, b[2])?;
             i = i.saturating_add(1);
             carry = 0.0;
         }
@@ -694,6 +728,12 @@ pub fn stamp(p: &mut StampParams<'_>) -> Result<u32, StampError> {
     Ok(written)
 }
 
+#[cfg(test)]
+#[path = "art_history_pen_pressure_size_tests.rs"]
+mod art_history_pen_pressure_size_tests;
+#[cfg(test)]
+#[path = "art_history_pressure_for_opacity_tests.rs"]
+mod art_history_pressure_for_opacity_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

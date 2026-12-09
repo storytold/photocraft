@@ -6,6 +6,7 @@ use photocraft_engine::link_watch::LinkWatchExt;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use craft::behavior::IconId;
 use craft::imaging::ui::adjust::AdjustmentKind;
 use craft::layers::ui::filter::{EffectKind, FilterBy, FilterKind, LayerAttribute, LayerFilter, SmartKind, SmartSource};
 use craft::layers::ui::panel::MenuTarget;
@@ -16,9 +17,10 @@ use craft::layers::ui::tree::{
 };
 use craft::theme::LabelColor as UiLabel;
 use craft::ui::contract::{Entry, MemoProps, PlainData, ReorderMove, Tracked};
-use craft::ui::list::ThumbSize;
+use craft::ui::list::{LabelUnderline, ThumbSize};
 use craft::ui::menu::MenuRow;
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
+use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource, thumb_image};
 use craft::ui::runtime::env::Label;
 use photocraft_color::{BlendMode, ColorMode};
@@ -370,6 +372,15 @@ impl LayerTree for PhotoLayers {
         info.background = doc.is_background(l.id);
         info.renamable = !info.background;
         info.clipped = l.clipped;
+        // A clipping base, an unclipped layer with the layer directly above it clipped, has its name underlined (#20352).
+        let siblings: &[Layer] = match index.parent(*id) {
+            Some(p) => self.layer(&p).and_then(Layer::children).unwrap_or_default(),
+            None => &doc.layers,
+        };
+        let above = siblings.iter().position(|s| s.id == *id).and_then(|i| siblings.get(i + 1));
+        if !l.clipped && above.is_some_and(|a| a.clipped) {
+            info.underline = LabelUnderline::Solid;
+        }
         info.linked = l.link_group.is_some();
         info.blend_key = l.blend.key().to_string();
         info.blend_label = (!matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough)).then(|| tl!(l.blend.label()).to_string());
@@ -502,6 +513,8 @@ impl LayerTree for PhotoLayers {
         // white the three fields are not editable either (Photoshop, #19801). The overlay view and
         // a filter mask's view leave them live.
         p.editable = !self.doc().is_background(l.id) && !self.mask_shown_alone;
+        // An Indexed Color document takes no layer locks: the Lock row is greyed (#17606).
+        p.locks_enabled = self.doc().mode != ColorMode::Indexed;
         Some(p)
     }
 
@@ -544,15 +557,24 @@ impl LayerTree for PhotoLayers {
         type FooterMenus = (Vec<Entry<String>>, Vec<Entry<String>>);
         static MENUS: crate::i18n::LangCache<(), FooterMenus> = crate::i18n::LangCache::new();
         let (adjustments, styles) = MENUS.get_or_build((), || {
+            const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
             let mut adjustments: Vec<Entry<String>> = photocraft_engine::command_specs()
                 .iter()
-                .filter(|c| c.id.starts_with("layer.newAdjustmentLayer."))
-                .map(|c| Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string()))
+                .filter_map(|c| {
+                    let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
+                    let entry = Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string());
+                    Some(match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
+                        Some(kind) => entry.icon(IconSpec::svg(kind.icon())),
+                        None => entry,
+                    })
+                })
                 .collect();
             adjustments.push(Entry::separator());
-            adjustments.push(Entry::new("layer.newFillLayer.solidColor".to_string(), tl!("Solid Color…").to_string()));
-            adjustments.push(Entry::new("layer.newFillLayer.gradient".to_string(), tl!("Gradient…").to_string()));
-            adjustments.push(Entry::new("layer.newFillLayer.pattern".to_string(), tl!("Pattern…").to_string()));
+            adjustments.extend([
+                Entry::new("layer.newFillLayer.solidColor".to_string(), tl!("Solid Color…").to_string()).icon(IconSpec::svg(IconId::new("circle_filled"))),
+                Entry::new("layer.newFillLayer.gradient".to_string(), tl!("Gradient…").to_string()).icon(IconSpec::svg(IconId::new("gradient"))),
+                Entry::new("layer.newFillLayer.pattern".to_string(), tl!("Pattern…").to_string()).icon(IconSpec::svg(IconId::new("grid"))),
+            ]);
             let mut styles = vec![Entry::new(String::new(), tl!("Blending Options…").to_string()), Entry::separator()];
             styles.extend(crate::layer_style::KINDS.iter().map(|&(kind, label)| Entry::new(kind.to_string(), format!("{}…", tl!(label)))));
             (adjustments, styles)
@@ -1067,5 +1089,13 @@ mod layers_group_mask_menu_tests;
 mod layers_row_menu_type_entries_tests;
 
 #[cfg(test)]
+#[path = "../layers_clipping_base_underline_tests.rs"]
+mod layers_clipping_base_underline_tests;
+
+#[cfg(test)]
 #[path = "layers_row_menu_adjustment_entries_tests.rs"]
 mod layers_row_menu_adjustment_entries_tests;
+
+#[cfg(test)]
+#[path = "layers_indexed_lock_row_tests.rs"]
+mod layers_indexed_lock_row_tests;
