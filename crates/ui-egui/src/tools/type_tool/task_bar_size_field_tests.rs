@@ -90,10 +90,9 @@ fn a_new_edit_session_shows_the_layer_size_not_an_old_draft() {
 
     for frame in 0..4 {
         h.step();
-        if let Some(field) = h.query_by_role_and_label(Role::SpinButton, "Size") {
-            let shown = field.value().unwrap_or_default();
-            assert!(!shown.starts_with(&format!("{draft}")), "frame {frame}: the field shows the old draft {shown}, not the layer's size {before}");
-        }
+        let field = h.query_by_role_and_label(Role::SpinButton, "Size").unwrap_or_else(|| panic!("frame {frame}: the task bar's Size field is back"));
+        let shown = field.value().unwrap_or_default();
+        assert!(shown.starts_with(&format!("{before} ")), "frame {frame}: the field shows {shown}, not the layer's size {before} (old draft {draft})");
     }
     assert_eq!(size(&h), before, "the dropped edit changed nothing");
 }
