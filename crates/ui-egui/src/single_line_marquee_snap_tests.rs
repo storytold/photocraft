@@ -148,3 +148,25 @@ fn command_pressed_during_a_line_drag_keeps_the_selection_out() {
         tool_event(&mut app, ToolEvent::Up { x: to_x, y: to_y }, command);
     }
 }
+
+/// A Command drag pressed outside the selection goes to the Move stand-in, which drags the selected pixels. Its own
+/// selection stays out of the targets after Command is let go before the release: the stand-in's press, not the live
+/// modifiers, decides what the drag moves.
+#[test]
+fn a_command_pixel_drag_keeps_its_selection_out_after_command_is_released() {
+    let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::NONE };
+    for tool in TOOLS {
+        let mut app = app(tool);
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#b01020"})).unwrap();
+        let [x, y] = point(tool, 300.5);
+        let [to_x, to_y] = if tool == Tool::SingleRowMarquee { [x, y + 20.0] } else { [x + 20.0, y] };
+        tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, command);
+        tool_event(&mut app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, command);
+        assert_eq!(app.canvas_tools.mover.drag_moves_selection(), Some(true), "{tool:?}: the stand-in drags the selected pixels");
+        assert!(!super::options(&app, None).selection, "{tool:?}: with Command held the drag leaves its selection out");
+        tool_event(&mut app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, Modifiers::NONE);
+        assert!(!super::options(&app, None).selection, "{tool:?}: Command let go, the drag still leaves its selection out");
+        tool_event(&mut app, ToolEvent::Up { x: to_x, y: to_y }, Modifiers::NONE);
+    }
+}
