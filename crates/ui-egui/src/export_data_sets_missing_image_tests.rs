@@ -86,12 +86,12 @@ fn the_form_asks_yes_no_naming_the_set_and_yes_exports_the_others() {
 
     let (id, message) = question(&app).expect("a missing image asks");
     assert!(message.contains("Data Set 2"), "{message}");
-    assert_eq!(files(&out), ["Data_Set_1.psd"], "the sets before it are written before the question");
+    assert_eq!(files(&out), ["Data Set 1.psd"], "the sets before it are written before the question");
     assert!(message.ends_with("| Yes / No"), "Yes and No: {message}");
 
     answer(&mut app, &ctx, id, true);
     assert!(question(&app).is_none());
-    assert_eq!(files(&out), ["Data_Set_1.psd", "Data_Set_3.psd"], "Yes leaves set 2 out and writes set 3");
+    assert_eq!(files(&out), ["Data Set 1.psd", "Data Set 3.psd"], "Yes leaves set 2 out and writes set 3");
     assert!(app.ui.status.contains("Data Set 2") && !app.ui.status_error, "the status lists the skipped set: {}", app.ui.status);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -105,14 +105,14 @@ fn no_stops_with_the_files_written_so_far() {
     let (id, _) = question(&app).unwrap();
     answer(&mut app, &ctx, id, false);
     assert!(question(&app).is_none());
-    assert_eq!(files(&out), ["Data_Set_1.psd"], "No writes nothing more");
+    assert_eq!(files(&out), ["Data Set 1.psd"], "No writes nothing more");
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn several_missing_images_in_a_row_ask_once_each_in_every_combination() {
     for (answers, want) in
-        [(vec![true, true], vec!["Data_Set_1.psd", "Data_Set_4.psd"]), (vec![true, false], vec!["Data_Set_1.psd"]), (vec![false], vec!["Data_Set_1.psd"])]
+        [(vec![true, true], vec!["Data Set 1.psd", "Data Set 4.psd"]), (vec![true, false], vec!["Data Set 1.psd"]), (vec![false], vec!["Data Set 1.psd"])]
     {
         let dir = scratch(&format!("row-{answers:?}").replace([' ', ',', '[', ']'], ""));
         let out = dir.join("out");
@@ -141,7 +141,7 @@ fn a_missing_image_in_the_last_set_keeps_todays_error() {
     let (mut app, ctx) = app(&dir, &[true, false]);
     export_from_form(&mut app, &ctx, &out);
     assert!(question(&app).is_none(), "not measured: no question for the last set");
-    assert_eq!(files(&out), ["Data_Set_1.psd"]);
+    assert_eq!(files(&out), ["Data Set 1.psd"]);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -154,13 +154,13 @@ fn the_command_reports_skipped_and_stopped_sets_without_a_prompt() {
     // Default: today's error, after Data Set 1.
     let e = app.run(EXPORT, json!({"dir": out("error")})).unwrap_err();
     assert!(e.starts_with(photocraft_engine::DATA_SET_FILE_MISSING), "{e}");
-    assert_eq!(files(&dir.join("error")), ["Data_Set_1.psd"]);
+    assert_eq!(files(&dir.join("error")), ["Data Set 1.psd"]);
 
     let r = app.run(EXPORT, json!({"dir": out("skip"), "missingImage": "skip"})).unwrap();
     assert_eq!(r["skipped"], json!(["Data Set 2"]));
     assert_eq!(r["count"], json!(2));
     assert!(r.get("stopped").is_none());
-    assert_eq!(files(&dir.join("skip")), ["Data_Set_1.psd", "Data_Set_3.psd"]);
+    assert_eq!(files(&dir.join("skip")), ["Data Set 1.psd", "Data Set 3.psd"]);
 
     let r = app.run(EXPORT, json!({"dir": out("stop"), "missingImage": "stop", "naming": "{index}"})).unwrap();
     assert_eq!(r["stopped"]["name"], json!("Data Set 2"));
@@ -210,7 +210,7 @@ fn data_sets_changed_while_asking_end_the_export_instead_of_resuming_at_another_
     app.run("image.variables.dataSets", json!({"dataSets": reordered})).unwrap();
     answer(&mut app, &ctx, id, true);
     assert!(question(&app).is_none());
-    assert_eq!(files(&out), ["Data_Set_1.psd"], "nothing more is written");
+    assert_eq!(files(&out), ["Data Set 1.psd"], "nothing more is written");
     assert!(app.ui.status_error && app.ui.status.contains("changed"), "{}", app.ui.status);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -225,7 +225,7 @@ fn no_after_an_earlier_yes_lists_every_set_left_out() {
     answer(&mut app, &ctx, id, true);
     let (id, _) = question(&app).expect("set 3 asks too");
     answer(&mut app, &ctx, id, false);
-    assert_eq!(files(&out), ["Data_Set_1.psd"], "No writes nothing more");
+    assert_eq!(files(&out), ["Data Set 1.psd"], "No writes nothing more");
     let status = &app.ui.status;
     assert!(status.contains("Data Set 2") && status.contains("Data Set 3") && !app.ui.status_error, "both sets left out are listed: {status}");
     let _ = std::fs::remove_dir_all(dir);
@@ -248,7 +248,7 @@ fn another_document_made_active_while_asking_does_not_stop_the_next_yes() {
     assert!(message.contains("Data Set 3"), "{message}");
     answer(&mut app, &ctx, id, true);
     assert!(question(&app).is_none());
-    assert_eq!(files(&out), ["Data_Set_1.psd", "Data_Set_4.psd"], "the export goes on with the document it ran on");
+    assert_eq!(files(&out), ["Data Set 1.psd", "Data Set 4.psd"], "the export goes on with the document it ran on");
     assert!(!app.ui.status_error, "{}", app.ui.status);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -266,7 +266,7 @@ fn a_variable_bound_anew_while_asking_ends_the_export() {
     app.run("image.variables.define", json!({"defs": [{"name": "photo", "layer": layer, "type": "pixelReplacement"}]})).unwrap();
     answer(&mut app, &ctx, id, true);
     assert!(question(&app).is_none());
-    assert_eq!(files(&out), ["Data_Set_1.psd"], "nothing more is written");
+    assert_eq!(files(&out), ["Data Set 1.psd"], "nothing more is written");
     assert!(app.ui.status_error && app.ui.status.contains("changed"), "{}", app.ui.status);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -282,7 +282,7 @@ fn a_document_edited_while_asking_ends_the_export() {
     app.run("image.canvasSize", json!({"width": 24, "height": 24})).unwrap();
     answer(&mut app, &ctx, id, true);
     assert!(question(&app).is_none());
-    assert_eq!(files(&out), ["Data_Set_1.psd"], "nothing more is written");
+    assert_eq!(files(&out), ["Data Set 1.psd"], "nothing more is written");
     assert!(app.ui.status_error && app.ui.status.contains("changed"), "{}", app.ui.status);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -296,7 +296,7 @@ fn a_missing_last_set_after_a_yes_still_lists_the_set_left_out() {
     let (id, _) = question(&app).unwrap();
     answer(&mut app, &ctx, id, true);
     assert!(question(&app).is_none(), "the last set keeps today's error, no question");
-    assert_eq!(files(&out), ["Data_Set_1.psd"]);
+    assert_eq!(files(&out), ["Data Set 1.psd"]);
     let status = &app.ui.status;
     assert!(app.ui.status_error && status.starts_with(photocraft_engine::DATA_SET_FILE_MISSING), "{status}");
     assert!(status.contains("Data Set 2"), "the set an earlier Yes left out stays listed: {status}");
@@ -314,7 +314,7 @@ fn the_recorded_step_keeps_the_forms_question_parameters_out() {
     answer(&mut app, &ctx, id, true);
     let (id, _) = question(&app).unwrap();
     answer(&mut app, &ctx, id, true);
-    assert_eq!(files(&out), ["Data_Set_1.psd", "Data_Set_4.psd"]);
+    assert_eq!(files(&out), ["Data Set 1.psd", "Data Set 4.psd"]);
 
     let steps: Vec<&Value> = app.session.journal[from..].iter().filter(|(id, _)| id == EXPORT).map(|(_, p)| p).collect();
     assert_eq!(steps.len(), 1, "the resumed runs are not recorded as steps: {steps:?}");

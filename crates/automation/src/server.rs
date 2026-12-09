@@ -439,8 +439,9 @@ pub struct UiSetParams {
     /// actionsPanel (an object patching buttonMode and collapsed for the Actions panel),
     /// presetBrowsers (an object keyed by preset panel, each patching view ("grid" or "list") and
     /// zoom of its browser), toolbarColumns (1 up to the toolbar's cells, its width in tool columns), recentView
-    /// ("grid" or "list", the Home screen's recent files) and pathSelectLayers ("active" or "all", the Path
-    /// Selection and Direct Selection tools' Select: choice). Other fields are an error.
+    /// ("grid" or "list", the Home screen's recent files), pathSelectLayers ("active" or "all", the Path
+    /// Selection and Direct Selection tools' Select: choice) and toolPresetPicker (true opens the tool preset picker under
+    /// the options bar's tool icon, false closes it; `ui.inspect` reports it). Other fields are an error.
     pub fields: Value,
 }
 

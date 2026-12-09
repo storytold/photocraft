@@ -297,7 +297,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Brush => reset!(brush_clear),
         Tool::Pencil => reset!(pencil_auto_erase, pencil_clear),
         Tool::Eraser => reset!(eraser_mode, erase_to_history),
-        Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract),
+        Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract, remove_generative),
         // Add and the Magenta overlay again; Size, Hardness and Opacity come back with its brush (#16848, #16849).
         Tool::SelectionBrush => reset!(selection_brush_subtract, selection_brush_overlay),
         Tool::AdjustmentBrush => reset!(adjustment_brush_kind, adjustment_brush_subtract, adjustment_brush_overlay, adjustment_brush_choose_object),

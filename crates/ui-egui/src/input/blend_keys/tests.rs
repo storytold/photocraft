@@ -286,3 +286,35 @@ fn keys_follow_the_tool_while_a_transform_is_open() {
     // PLAN: a Puppet or Perspective Warp keeps these keys to itself; that rule is `run_fired`'s (top-w29), which
     // decides before calling `fired`, so no trial here can reach it.
 }
+
+#[test]
+fn a_normal_blend_letter_preserves_the_shown_bucket_mode_only_on_the_background() {
+    for behind in [false, true] {
+        let mut app = app(Tool::PaintBucket);
+        app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+        app.ui.tool_options.bucket_clear = !behind;
+        app.ui.tool_options.bucket_behind = behind;
+        assert_eq!(brush_mode_menu::current(&app, Tool::PaintBucket), Some(Item::Blend(BlendMode::Normal)));
+        assert!(key(&mut app, BlendShortcut::Normal));
+        assert_eq!(app.ui.tool_options.bucket_clear, !behind);
+        assert_eq!(app.ui.tool_options.bucket_behind, behind);
+
+        assert!(key(&mut app, BlendShortcut::Multiply));
+        assert!(!app.ui.tool_options.bucket_clear && !app.ui.tool_options.bucket_behind);
+        assert_eq!(app.ui.tool_options.bucket_blend_mode, BlendMode::Multiply);
+        app.ui.tool_options.bucket_clear = !behind;
+        app.ui.tool_options.bucket_behind = behind;
+        assert!(key(&mut app, BlendStep::Next));
+        assert!(!app.ui.tool_options.bucket_clear && !app.ui.tool_options.bucket_behind);
+        assert_eq!(app.ui.tool_options.bucket_blend_mode, BlendMode::Dissolve, "stepping moves on from the shown Normal");
+
+        app.session.set_active(0);
+        app.ui.tool_options.bucket_clear = !behind;
+        app.ui.tool_options.bucket_behind = behind;
+        assert!(!crate::panels::options_bar::fill::bucket_background_normal(&app));
+        assert!(key(&mut app, BlendShortcut::Normal));
+        assert!(!app.ui.tool_options.bucket_clear && !app.ui.tool_options.bucket_behind);
+        assert_eq!(app.ui.tool_options.bucket_blend_mode, BlendMode::Normal);
+        assert_eq!(layer_blend(&app), BlendMode::Normal, "the tool pick never changes the layer mode");
+    }
+}
