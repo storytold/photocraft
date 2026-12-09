@@ -121,7 +121,7 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
     frame(&mut app);
     assert!(matches!(files.requests().as_slice(), [request] if request.kind == PickKind::Open), "Load Settings asks for one file");
     assert_eq!(shown(&app).exposure, 0.75, "explicit file import remains available");
-    let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
     assert_eq!(opened["opened"].as_array().map(Vec::len), Some(2), "Open still opens both retained raws");
     assert!(app.raw.is_none() && app.raw_shelf.is_empty());
     assert!(written.lock().unwrap().is_empty(), "Open still cannot write in Ignore mode");
@@ -186,7 +186,7 @@ fn ignore_sidecar_done_closes_an_untouched_filmstrip() {
 
         let reply = done(&mut app, &ctx).unwrap();
 
-        assert_eq!(reply, json!({"done": true, "saved": []}));
+        assert_eq!(reply, json!({"done": true, "saved": [], "trashed": [], "notTrashed": []}));
         assert_eq!(app.ui.status, tl!("Nothing to save: these raws are at their default settings"));
         assert!(!app.ui.status_error);
         assert!(app.raw.is_none() && app.raw_shelf.is_empty());
