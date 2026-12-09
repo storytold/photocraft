@@ -318,15 +318,16 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         app.raw_shelf.retain(|h| h.raw.document != raw.document);
     }
     if others.is_empty() {
+        let first = first.map(|v| tag_document(app, v));
         if first.is_ok() {
             close_raws(app, &dropped);
         }
-        return first;
+        return first.map(|tagged| untag_document(app, tagged));
     }
     let mut opened = Vec::new();
     let mut failed = Vec::new();
     match first {
-        Ok(v) => opened.push(v),
+        Ok(v) => opened.push(tag_document(app, v)),
         Err(e) => failed.push(format!("{}: {e}", raw.name)),
     }
     for id in others {
@@ -339,7 +340,7 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         match commit_open_raw(app, &p, &held_raw, loaded.as_ref()) {
             Ok(v) => {
                 return_on_failure(app, &v, loaded.as_ref().unwrap_or(&CameraRaw::default()));
-                opened.push(v);
+                opened.push(tag_document(app, v));
                 app.raw_shelf.retain(|h| h.raw.document != id);
             }
             Err(e) => failed.push(format!("{}: {e}", held_raw.name)),
@@ -354,7 +355,23 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         crate::notices::error(app, e);
     }
     close_raws(app, &dropped);
+    let opened: Vec<Value> = opened.into_iter().map(|tagged| untag_document(app, tagged)).collect();
     Ok(json!({"opened": opened}))
+}
+
+/// An open's reply with the identity of the document its `document` index names now: closing the raws not selected
+/// afterwards moves the tabs, so the index is read again from it ([`untag_document`]).
+fn tag_document(app: &PhotocraftApp, reply: Value) -> (Value, Option<photocraft_doc::DocId>) {
+    let id = reply.get("document").and_then(Value::as_u64).and_then(|index| app.session.documents().get(index as usize)).map(|st| st.doc.id);
+    (reply, id)
+}
+
+/// The reply of [`tag_document`] with its document's index as it is now.
+fn untag_document(app: &PhotocraftApp, (mut reply, id): (Value, Option<photocraft_doc::DocId>)) -> Value {
+    if let Some(index) = id.and_then(|id| super::open::document_index(app, id)) {
+        reply["document"] = json!(index);
+    }
+    reply
 }
 
 /// Takes the raws `ids` off the filmstrip and closes them, as Cancel does: the ones Open was not asked to open.
