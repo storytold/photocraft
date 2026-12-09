@@ -151,3 +151,23 @@ fn a_bad_scale_written_through_the_preferences_is_not_applied() {
     assert!(later.execute(CMD, json!({"preset": "Stage micrometer"})).is_err());
     assert_eq!(later.execute(CMD, json!({})).unwrap(), before);
 }
+
+#[test]
+fn the_preferences_refuse_a_scale_the_command_would_refuse() {
+    let mut s = session();
+    save_stage(&mut s);
+    let bad = [
+        json!({"Bad": {"pixel_length": 1, "logical_length": -1, "units": "mm"}}),
+        json!({"Bad": {"pixel_length": 0, "logical_length": 1, "units": "mm"}}),
+        json!({"Bad": {"pixel_length": 1, "logical_length": 1, "units": " "}}),
+        json!({"default": {"pixel_length": 1, "logical_length": 1, "units": "mm"}}),
+        json!({" padded": {"pixel_length": 1, "logical_length": 1, "units": "mm"}}),
+    ];
+    for map in bad {
+        assert!(s.execute("prefs.set", json!({"path": "measurementScales", "value": map.clone()})).is_err(), "{map}");
+    }
+    let list = s.execute(LIST, json!({})).unwrap();
+    assert_eq!(list["presets"].as_array().unwrap().len(), 1, "a refused write changes nothing");
+    s.execute("prefs.set", json!({"path": "measurementScales", "value": {"Ok": {"pixel_length": 2, "logical_length": 3, "units": "mm"}}})).unwrap();
+    assert_eq!(s.execute(CMD, json!({"preset": "Ok"})).unwrap()["units"], "mm");
+}

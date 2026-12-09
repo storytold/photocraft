@@ -332,12 +332,33 @@ fn explicit_scale(cmd: &str, p: &Value, cur: &MeasurementScale) -> Result<Measur
 /// Refuses a scale with a non-positive length or no units; also run on a saved scale before it is applied, since
 /// the preferences can be written to without going through [`explicit_scale`].
 fn check_scale(cmd: &str, scale: &MeasurementScale) -> Result<()> {
+    scale_problem(scale).map_or(Ok(()), |m| Err(bad(cmd, m)))
+}
+
+fn scale_problem(scale: &MeasurementScale) -> Option<&'static str> {
     let (pl, ll) = (scale.pixel_length, scale.logical_length);
     if !(pl > 0.0 && pl.is_finite() && ll > 0.0 && ll.is_finite()) {
-        return Err(bad(cmd, "pixelLength and logicalLength must be positive"));
+        return Some("pixelLength and logicalLength must be positive");
     }
-    if scale.units.trim().is_empty() {
-        return Err(bad(cmd, "units must not be empty"));
+    scale.units.trim().is_empty().then_some("units must not be empty")
+}
+
+/// Checks the saved scales a preferences write would leave behind: the same name and scale rules as
+/// saving one by name, so `prefs.set` cannot store what the command would refuse.
+pub(crate) fn check_saved_scales(scales: &std::collections::BTreeMap<String, MeasurementScale>) -> std::result::Result<(), String> {
+    if scales.len() > MAX_SCALES {
+        return Err(format!("at most {MAX_SCALES} scale presets can be saved"));
+    }
+    for (name, scale) in scales {
+        if name.is_empty() || name.trim() != name || name.chars().count() > MAX_SCALE_NAME {
+            return Err(format!("`measurementScales`: a preset name needs 1 to {MAX_SCALE_NAME} characters, without surrounding spaces"));
+        }
+        if RESERVED_SCALE_NAMES.iter().any(|r| r.eq_ignore_ascii_case(name)) {
+            return Err(format!("`measurementScales`: `{name}` is a built-in preset name"));
+        }
+        if let Some(problem) = scale_problem(scale) {
+            return Err(format!("`measurementScales.{name}`: {problem}"));
+        }
     }
     Ok(())
 }

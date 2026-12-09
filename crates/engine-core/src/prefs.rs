@@ -1995,6 +1995,9 @@ impl Preferences {
         if next.raw_defaults.workflow_presets != self.raw_defaults.workflow_presets {
             validate::check_workflow_presets(&next.raw_defaults.workflow_presets)?;
         }
+        if next.measurement_scales != self.measurement_scales {
+            crate::cmd::analysis_cmds::check_saved_scales(&next.measurement_scales)?;
+        }
         *self = next;
         Ok(())
     }
