@@ -47,8 +47,18 @@ pub fn open(app: &mut PhotocraftApp, merged: bool) -> Result<DialogId, String> {
     }))
 }
 
+/// Whether the open `image.duplicate` dialog is the menu's: it captured its document. An action step's dialog (the
+/// recorded editor, Record Again) is the generic schema dialog under the same key and captured nothing; it goes the
+/// generic way, so playback resumes and Record Again confirms.
+fn from_menu(app: &PhotocraftApp) -> bool {
+    params::captured(app, KEY).get("document").is_some()
+}
+
 /// Refuses an OK after the active document changed, so the dialog stays open with the reason.
-pub(crate) fn check(app: &mut PhotocraftApp, _result: &ParamResult) -> Result<(), Label> {
+pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    if !from_menu(app) {
+        return crate::dialogs::filter_dialog::check(app, result);
+    }
     let captured = params::captured(app, KEY);
     let st = app.session.active().ok_or_else(|| Label::from(tl!("The document is closed")))?;
     if captured["document"].as_u64() != Some(st.doc.id.0) {
@@ -63,8 +73,18 @@ pub fn params(f: &DialogFields) -> Value {
     json!({"name": f.text("name").unwrap_or_default(), "mergedOnly": f.bool("mergedOnly").unwrap_or(false)})
 }
 
+/// Cancel: the menu's dialog leaves nothing to undo; an action step's dialog stops or releases its playback.
+pub(crate) fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: DialogId) {
+    if !from_menu(app) {
+        crate::dialogs::filter_dialog::cancel(app, ctx, dialog);
+    }
+}
+
 /// OK: duplicates the document.
-pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
+    if !from_menu(app) {
+        return crate::dialogs::filter_dialog::run(app, ctx, result);
+    }
     let outcome = app.run_command(KEY, params(&result.fields));
     super::alerts::report(app, outcome);
 }

@@ -111,3 +111,13 @@ fn a_changed_document_refuses_ok_and_keeps_the_dialog() {
     assert!(confirm(&mut app, dialog).is_err());
     assert!(app.framework.dialogs.stack().contains(dialog));
 }
+
+/// An action step's `image.duplicate` dialog is the generic schema dialog under the same key, which captured no
+/// document: its OK must not be refused as "the active document changed" but go the generic way (#14588).
+#[test]
+fn an_action_steps_schema_dialog_is_not_refused_for_a_missing_document() {
+    let mut app = app_with(2);
+    let dialog = crate::dialogs::filter_dialog::open(&mut app, "image.duplicate").unwrap();
+    confirm(&mut app, dialog).expect("the generic dialog accepts its settings");
+    assert_eq!(app.session.documents().len(), 2, "the generic path duplicated the document");
+}

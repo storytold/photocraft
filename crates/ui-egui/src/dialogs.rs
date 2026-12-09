@@ -139,7 +139,11 @@ pub(crate) mod params {
         ParamFamily::new(new_group_ui::owns, new_group_ui::run),
         ParamFamily { check: Some(count_group_name_ui::check), ..ParamFamily::new(count_group_name_ui::owns, count_group_name_ui::run) },
         ParamFamily::new(crate::tools::symmetry_ui::owns_segments, crate::tools::symmetry_ui::run_segments),
-        ParamFamily { check: Some(duplicate_image_ui::check), ..ParamFamily::new(duplicate_image_ui::owns, duplicate_image_ui::run) },
+        ParamFamily {
+            check: Some(duplicate_image_ui::check),
+            cancel: Some(duplicate_image_ui::cancel),
+            ..ParamFamily::new(duplicate_image_ui::owns, duplicate_image_ui::run)
+        },
         ParamFamily { check: Some(duplicate_layer_ui::check), ..ParamFamily::new(duplicate_layer_ui::owns, duplicate_layer_ui::run) },
         ParamFamily::new(snapshot_dialog::owns, snapshot_dialog::run),
         ParamFamily::new(raw_options_ui::owns, raw_options_ui::run),
