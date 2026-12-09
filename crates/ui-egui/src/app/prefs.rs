@@ -135,7 +135,7 @@ mod tests {
         ctx.input_mut(|state| state.raw = input.clone());
         let interface = Interface { language: "ja".into(), ui_font_size: UiFontSize::Large, ui_scale: UiScale::P100, ..Default::default() };
         PhotocraftApp::setup(&ctx, theme::AppTheme::default(), None, None, Some(&interface));
-        let _ = ctx.run_ui(input, |ui| {
+        ctx.run_ui(input, |ui| {
             assert_eq!(crate::i18n::current(), crate::i18n::Lang::from_pref("ja"));
             assert_eq!(ui.ctx().pixels_per_point(), 1.0);
             ui.ctx().fonts(|fonts| {
@@ -143,6 +143,8 @@ mod tests {
                 assert!(definitions.families.contains_key(&egui::FontFamily::Name("medium".into())));
                 assert!((definitions.font_data["Inter"].tweak.scale - 16.0 / 12.0).abs() < 0.001);
             });
-        });
+        })
+        .textures_delta
+        .clear();
     }
 }
