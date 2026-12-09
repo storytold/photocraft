@@ -23,7 +23,7 @@ pub(crate) mod thumbs;
 mod view;
 
 pub(crate) use targets::adjustment_layer_active;
-pub(crate) use thumbs::layer_thumb_frame;
+pub(crate) use thumbs::{layer_thumb_area, layer_thumb_frame, thumb_aspect_of};
 
 impl PhotocraftApp {
     /// Creates the application state without a window: it makes the one context it runs on,
@@ -66,6 +66,7 @@ impl PhotocraftApp {
             committed_stroke: None,
             retouch_from_live: false,
             trail: None,
+            selection_brush_preview: None,
             remove_pending: Vec::new(),
             remove_pending_target: None,
             remove_trail: None,
@@ -75,6 +76,7 @@ impl PhotocraftApp {
             dock_model: Default::default(),
             preset_art: Default::default(),
             move_preview: None,
+            move_drop: None,
             move_hover: None,
             move_boundary: None,
             move_distance: None,
@@ -132,6 +134,7 @@ impl PhotocraftApp {
             layer_style_child: None,
             color_targets: HashMap::new(),
             color_answers: Vec::new(),
+            system_picks: Default::default(),
             screen_pick: Default::default(),
             caf: None,
             liquify: None,
@@ -171,6 +174,9 @@ impl PhotocraftApp {
             commands_run: 0,
             hover_layer: None,
             layers_rename: None,
+            layers_rows_clicked: false,
+            layers_rows_focus: None,
+            layers_held_arrows: Default::default(),
             smart_filter_picks: HashMap::new(),
             find_layers_focus: false,
             canvas_hover_layer: None,
@@ -180,6 +186,8 @@ impl PhotocraftApp {
             os_clip_sig: None,
             os_clip_svg: None,
             clip_unmirrored: true,
+            os_clip_export: None,
+            os_clip_export_again: false,
             clip_external: false,
             clip_read_for_paste: false,
             smart_svg: Default::default(),
@@ -200,6 +208,7 @@ impl PhotocraftApp {
             raw_reply: None,
             raw_shelf: Vec::new(),
             raw_redevelop: Vec::new(),
+            raw_save: None,
             wide_angle: None,
             color_picker_live: Vec::new(),
             after_transform_commit: None,
@@ -227,6 +236,7 @@ impl PhotocraftApp {
             prefs_rt: Default::default(),
             updates_rt: Default::default(),
             discard: None,
+            close_request_active: None,
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
@@ -240,6 +250,7 @@ impl PhotocraftApp {
             file_dialog: None,
             tiff_remembered: Default::default(),
             brush_tip: None,
+            tip_cell: None,
             ring_backdrop: Default::default(),
             snap_cache: Default::default(),
             doc_queries: Default::default(),
@@ -259,6 +270,7 @@ impl PhotocraftApp {
         photocraft_raster::spill::use_test_volume_space();
         // Saved preferences are in place before the first frame; recovery starts in upkeep.
         prefs_ui::load(&mut app);
+        paint_mouse::initialize_new_brush(&mut app);
         // The workspace set reads the loaded preferences (and moves the earlier saves into it).
         crate::workspace_ui::load(&mut app);
         layers_panel_ui::restore_options(&mut app);
@@ -306,14 +318,14 @@ impl eframe::App for PhotocraftApp {
         self.logic_frame(ctx, frame);
     }
 
-    /// Drain the platform's optional WinTab queue before the frame's input is processed.
+    /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
         self.framework_before_input(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::on_input(raw_input);
         if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
-            tablet_poll(raw_input.focused);
+            tablet_poll(ctx, raw_input);
         }
         // An undecorated window gets its caption back when the toolkit changes its flags
         // (maximize, restore, …): take it off again before the frame is laid out (#2246).
@@ -322,6 +334,8 @@ impl eframe::App for PhotocraftApp {
         }
         // Native menu clicks become the commands they fire (see `native_menu`).
         native_menu::poll(self, ctx);
+        // Arrows on Layers panel rows a click focused move the layers, as on the canvas.
+        crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
         shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);

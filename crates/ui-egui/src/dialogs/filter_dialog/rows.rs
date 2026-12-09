@@ -144,7 +144,7 @@ fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
 /// working-RGB coordinates, so only the named tool choices need this conversion here.
 fn indexed_matte_document_color(app: &PhotocraftApp, doc: &Document, color: [f32; 4]) -> Result<[f32; 3], String> {
     let destination = match photocraft_engine::color_cmds::mode_space(doc.mode) {
-        ColorSpace::Rgb | ColorSpace::Gray => photocraft_engine::color_cmds::document_profile(doc),
+        ColorSpace::Rgb | ColorSpace::Gray => app.session.color().document_profile(doc),
         _ => photocraft_engine::color_cmds::composite_profile(doc),
     };
     let source = app.session.color().working(ColorMode::Rgb);

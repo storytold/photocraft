@@ -21,12 +21,11 @@ pub(crate) fn pencil_tip_is_round(size: f32) -> bool {
 
 /// Whether a brush-tip circle draws its centre mark.
 /// Clone Stamp and Healing Brush stay an empty circle until Option is held, the source-point
-/// cursor (the Healing Brush's ⌥ with Normal Brush Tip shows the sample target instead,
-/// [`source_target`]). Other brushes follow Preferences › Cursors › Show Crosshair in Brush Tip, as
+/// cursor (their ⌥ with Normal Brush Tip shows the sample target instead, [`source_target`]). Other brushes follow Preferences › Cursors › Show Crosshair in Brush Tip, as
 /// in Photoshop; the Background Eraser and the Color Replacement tool (#11934) always show their
 /// sampling hotspot, and the Remove tool its centre + (#12550).
 pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -> bool {
-    if tool == Tool::QuickSelection {
+    if matches!(tool, Tool::QuickSelection | Tool::SelectionBrush) {
         return false;
     }
     if matches!(tool, Tool::CloneStamp | Tool::Healing) {
@@ -38,17 +37,30 @@ pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -
 /// The mark at the centre of Quick Selection's ring with `mods` held: a "−" while ⌥ would subtract
 /// from a selection (#16822). ⇧ alone and no selection keep the plain ring, as in the reference;
 /// ⇧⌥, Control+⌥ (the brush-resize drag) and the options bar's mode were not measured and keep it
-/// too. `None` for any other tool.
+/// too. The Selection Brush's ring always has a mark: "+", or "−" while ⌥ subtracts, with or
+/// without a selection; ⇧ doesn't change it (#20339). On the bar's Subtract the marks swap, as a
+/// stroke does: ⌥ then adds (#16848). `None` for any other tool.
 pub(crate) fn quick_selection_badge(app: &PhotocraftApp, mods: Mods) -> Option<CursorBadge> {
+    if app.ui.tool == Tool::SelectionBrush {
+        let subtract = crate::retouch_ui::selection_brush_subtracts(app) != mods.alt;
+        return Some(if subtract { CursorBadge::Subtract } else { CursorBadge::Add });
+    }
     (app.ui.tool == Tool::QuickSelection && mods.alt && !mods.shift && !mods.ctrl && super::tool_feedback::has_selection(app)).then_some(CursorBadge::Subtract)
 }
 
 /// Whether the brush cursor is the reference's fixed sample target (a small circle with a cross
-/// through the hotspot) at any tip size: the Healing Brush's ⌥, the source point, with Painting
-/// Cursors = Normal Brush Tip (#12113). The other Painting Cursors settings were not measured and
-/// keep the tip with its centre mark ([`brush_tip_centre`]); Caps Lock keeps the precise crosshair.
-pub(crate) fn source_target(tool: Tool, option: bool, painting: PaintingPref, caps_lock: bool) -> bool {
-    tool == Tool::Healing && option && painting == PaintingPref::NormalTip && !caps_lock
+/// through the hotspot) at any tip size: ⌥ with Painting Cursors = Normal Brush Tip, for the Healing
+/// Brush (#12113), the Clone Stamp (#12610) and the Spot Healing Brush (#12561, whose ⌥-click only
+/// alerts). `resize` is Ctrl+⌥, the brush resize drag's chord: the Clone Stamp and the Spot Healing
+/// Brush keep their tip for it. The other Painting Cursors settings were not measured and keep the
+/// tip with its centre mark ([`brush_tip_centre`]); Caps Lock keeps the precise crosshair.
+pub(crate) fn source_target(tool: Tool, option: bool, resize: bool, painting: PaintingPref, caps_lock: bool) -> bool {
+    let sampler = match tool {
+        Tool::Healing => true,
+        Tool::CloneStamp | Tool::SpotHealing => !resize,
+        _ => false,
+    };
+    sampler && option && painting == PaintingPref::NormalTip && !caps_lock
 }
 
 /// The sample target [`source_target`] and the Mixer Brush's ⌥ load show.
@@ -86,7 +98,7 @@ pub(crate) fn object_selection_cursor(bar_badge: Option<CursorBadge>, precise: b
     match bar_badge {
         Some(badge) => PaintedCursor::badged(craft::behavior::CursorIcon::Crosshair, badge).into(),
         None if precise => Cursor::Painted(PaintedCursor::Crosshair),
-        None => Cursor::Painted(PaintedCursor::outline(object_selection_rings())),
+        None => Cursor::Painted(PaintedCursor::strokes(object_selection_rings())),
     }
 }
 
@@ -348,8 +360,16 @@ mod tests {
 mod color_replacement_cursor_tests;
 
 #[cfg(test)]
+#[path = "../clone_stamp_alt_cursor_tests.rs"]
+mod clone_stamp_alt_cursor_tests;
+
+#[cfg(test)]
 #[path = "../healing_alt_cursor_tests.rs"]
 mod healing_alt_cursor_tests;
+
+#[cfg(test)]
+#[path = "../small_tip_cursor_tests.rs"]
+mod small_tip_cursor_tests;
 
 #[cfg(test)]
 #[path = "paint_bucket_cursor_tests.rs"]
@@ -368,6 +388,10 @@ mod quick_selection_cursor_tests;
 mod object_selection_cursor_tests;
 
 #[cfg(test)]
+#[path = "neutral_cursor_tests.rs"]
+mod neutral_cursor_tests;
+
+#[cfg(test)]
 #[path = "smart_fill_cursor_tests.rs"]
 mod smart_fill_cursor_tests;
 
@@ -382,6 +406,10 @@ mod ellipse_alt_eyedropper_tests;
 #[cfg(test)]
 #[path = "polygon_alt_eyedropper_tests.rs"]
 mod polygon_alt_eyedropper_tests;
+
+#[cfg(test)]
+#[path = "../spot_healing_alt_cursor_tests.rs"]
+mod spot_healing_alt_cursor_tests;
 
 #[cfg(test)]
 #[path = "triangle_alt_eyedropper_tests.rs"]
@@ -438,3 +466,7 @@ mod marquee_mode_badge_no_selection_tests;
 #[cfg(test)]
 #[path = "history_brush_source_cursor_tests.rs"]
 mod history_brush_source_cursor_tests;
+
+#[cfg(test)]
+#[path = "caps_lock_other_cursors_tests.rs"]
+mod caps_lock_other_cursors_tests;

@@ -34,6 +34,8 @@ pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
 pub mod artboard_cmds;
+#[cfg(test)]
+mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
 pub mod automate_cmds;
 pub mod background_cmds;
@@ -91,6 +93,8 @@ mod layer_duplicate_new_document_name_tests;
 mod layer_from_background_name_tests;
 pub mod layer_label_cmds;
 pub mod layer_list_cmds;
+#[cfg(test)]
+mod layer_mask_overlay_per_document_tests;
 pub mod layer_mask_props_cmds;
 pub mod layer_menu_cmds;
 #[cfg(test)]
@@ -127,6 +131,8 @@ mod remove_background_mask_target_tests;
 pub mod render_cmds;
 #[cfg(test)]
 mod rotate_canvas_bitmap_tests;
+#[cfg(test)]
+mod vibrance_use_legacy_tests;
 
 #[cfg(test)]
 mod rotate_canvas_guides_tests;
@@ -145,6 +151,8 @@ pub mod swatch_cmds;
 pub mod symmetry_cmds;
 #[cfg(test)]
 mod symmetry_path_delete_tests;
+#[cfg(test)]
+mod symmetry_paths_tests;
 pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;
@@ -160,6 +168,8 @@ pub mod type_spell_cmds;
 pub mod variables_cmds;
 mod vector_clipboard;
 pub mod vector_cmds;
+#[cfg(test)]
+mod vibrance_white_balance_tests;
 pub mod video_cmds;
 pub mod vp_cmds;
 pub mod warp_cmds;

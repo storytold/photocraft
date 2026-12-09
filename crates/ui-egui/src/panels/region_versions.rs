@@ -16,6 +16,7 @@
 use std::hash::{Hash, Hasher};
 
 use craft::ui::contract::{MemoKey, MemoProps, MemoView};
+use photocraft_engine::color_cmds::ColorExt;
 
 use super::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
@@ -49,12 +50,27 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
 /// selected is already in [`version`]; the hidden path is held as its document's place, since its content can only
 /// change with the document's revision, which `version` holds too.
 pub(crate) fn options_bar(app: &PhotocraftApp) -> u64 {
-    let sessions =
-        (crate::transform_tool::bar_key(app), crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
+    options_bar_of(app, crate::transform_tool::bar_key(app))
+}
+
+/// The layout version of the options bar ([`options_bar`] with the open Free Transform's [`bar_layout_key`] in place of
+/// its live box): a Free Transform drag changes the values of the bar's fields in every frame and not what the bar
+/// shows, so the bar keeps its layout through the drag instead of measuring itself again in every frame (#21698).
+///
+/// [`bar_layout_key`]: crate::transform_tool::bar_layout_key
+pub(crate) fn options_bar_layout(app: &PhotocraftApp) -> u64 {
+    options_bar_of(app, crate::transform_tool::bar_layout_key(app))
+}
+
+/// [`options_bar`] with `transform` as the open Free Transform's key.
+fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
+    let sessions = (transform, crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
     let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key());
     // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry), and ⇧ held
-    // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar.
-    let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app));
+    // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar. The Selection
+    // Brush's and the Brush's Enter ask the bar's Opacity field to take the keyboard (#20341, #17611).
+    let focus = (app.ui.focus_selection_brush_opacity, app.ui.focus_brush_opacity);
+    let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app), focus);
     let hidden = app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id)));
     let paths = (app.ui.pen.as_ref().map(|p| p.draft.knots.len()), hidden);
     // The bar's right end: the Search button shows whether the search is open (Escape closes it without a command), and
@@ -127,7 +143,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// rollover outlines on the canvas, which effects lists and groups are open (view state off the document's revision,
 /// the active document's `Tracked` revision, #15709), a pending crop's rows and the background colour they show, the Smart Filter row picked on its own and what it is asked to do in its next
 /// pass (open a row for renaming, focus its Name filter, reveal a layer, follow the Move tool's pick), the Info panel the pointer's document pixel, the zoom and the Eyedropper's Sample
-/// Size it samples at and the Crop tool's frame size, the Clone Source panel the pairing at the last hover point, the
+/// Size it samples at, the Crop tool's frame size, the Zoom tool's hint inputs and whether the Type tool has a text edit open, the Clone Source panel the pairing at the last hover point, the
 /// Modifier Keys panel the latched keys, which their use releases, the Properties panel the colour its well's open
 /// Color Picker previews and the answer that picker left, the Histogram the adjustment preview it counts and the
 /// histograms its worker lands (`histogram_panel::update`, with no command). Brush
@@ -145,13 +161,21 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let requests = (app.layers_rename, app.find_layers_focus, app.pending_reveal.as_ref().map(|(layer, _)| *layer), app.move_pick, filter_pick);
             // A pending crop's rows, and the background colour its Background row shows (#17661).
             let crop = crate::layer_row_ui::CropRows::of(app).map(|rows| (rows, app.session.tools.background.map(f32::to_bits)));
-            version(app, (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests, crop))
+            // The platform can report a new monitor profile without running an editor command.
+            let monitor =
+                app.session.active().filter(|st| super::layers_tree::uses_thumbnail_display(&st.doc)).map(|_| app.session.color().monitor().content_hash());
+            version(app, (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor))
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
             let pointer = app.hover_doc.map(|at| at.map(f64::to_bits));
             let sample = (app.current_zoom().to_bits(), app.ui.tool_options.eyedropper.size.pixels());
-            version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers))
+            // The Zoom tool's hint reads the options bar's direction and a drag's end (#17963); the Type tool's
+            // whether a text edit is open (#17908). Only the Type tool's hint shows the edit, so the key is
+            // Type-tool scoped: a text edit opened by another tool (Vertical Type, a Type Mask session, the Move
+            // tool's double-click, the paragraph dialog) leaves the Info body alone.
+            let hints = (super::info::zoom_hint_inputs(app), app.ui.tool == Tool::Type && app.ui.text_edit.is_some());
+            version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers, hints))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => version(app, app.ui.shell.latched),
@@ -348,6 +372,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     );
     let editing = (text_target(app), ui.pen.as_ref().map(|p| p.draft.knots.len()), crate::canvas::tools::in_gesture(app), crop, task_bars);
     let previews = (
+        crate::transform_tool::preview_ready(app),
         adjustment_preview(app),
         crate::adjustment_bottom_row::canvas_key(app),
         crate::canvas::filter_preview::canvas_key(app),
