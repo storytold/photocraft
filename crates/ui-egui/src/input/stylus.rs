@@ -11,18 +11,18 @@
 //!   pressure level, a stroke's last moves as the pen lifts) as no force, which the runtime reads
 //!   as pressure 0 at a pen's press and as the contact's last force after it (#21432), never as a
 //!   mouse's full pressure. The desktop app's pointer message hook
-//!   (`photocraft-tablet`) reports which end of the pen is in use through `Services::pen_end`.
+//!   (`craft-tablet`) reports which end of the pen is in use through `Services::pen_end`.
 //! - **Web**: eframe forwards touch force but not pen pointer events, so the web runner listens
 //!   to `pointerdown`/`pointermove` itself and writes `pressure`, `tiltX`, `tiltY`, `twist` and
 //!   the eraser button of `pointerType == "pen"` events into the [`StylusFeed`].
 //! - **macOS**: winit 0.30 drops `NSEvent` tablet data, so the desktop app installs an AppKit
-//!   local event monitor (the `photocraft-tablet` crate) that writes pressure, tilt, rotation and
+//!   local event monitor (craft-libs' `craft-tablet` crate) that writes pressure, tilt, rotation and
 //!   the eraser end into the [`StylusFeed`] before winit handles each event.
 //! - **Linux X11**: the desktop app reads XInput2 raw valuator events on its own X connection
-//!   (`photocraft-tablet`, x11rb) and writes them into the [`StylusFeed`].
+//!   (`craft-tablet`, x11rb) and writes them into the [`StylusFeed`].
 //! - **Linux Wayland**: compositors give a pen only to clients that bind `zwp_tablet_v2`, and
 //!   then as tablet events instead of pointer events. The desktop app binds it on winit's
-//!   connection (`photocraft-tablet`) and, before each frame, adds the pen's moves and presses to
+//!   connection (`craft-tablet`) and, before each frame, adds the pen's moves and presses to
 //!   the window's input and writes each move's pressure, tilt, rotation and eraser end into the
 //!   [`StylusFeed`] (`Services::tablet_poll`).
 //!

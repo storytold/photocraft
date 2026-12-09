@@ -31,7 +31,7 @@ pub(crate) enum ToolCommand {
     SelectionBrush,
     #[command(label = "Lasso Tool", icon = "lasso", kind = "tool", group = "L", default = "L", alias = "tools.select.lasso")]
     Lasso,
-    #[command(label = "Polygonal Lasso Tool", icon = "pentagon", kind = "tool", group = "L", default = "L", alias = "tools.select.polygonLasso")]
+    #[command(label = "Polygonal Lasso Tool", icon = "lasso-polygon", kind = "tool", group = "L", default = "L", alias = "tools.select.polygonLasso")]
     PolygonLasso,
     #[command(label = "Magnetic Lasso Tool", icon = "lasso_magnetic", kind = "tool", group = "L", default = "L", alias = "tools.select.magneticLasso")]
     MagneticLasso,

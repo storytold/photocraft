@@ -1507,7 +1507,9 @@ fn plan_depth_crossing(doc: &Document, current: SampleType, depth: SampleType) -
                         let c = craft_cms::curve::srgb_trc();
                         let mut q = p.clone();
                         q.trc = Some([c.clone(), c.clone(), c]);
-                        let base = p.description.strip_suffix(" (Linear)").unwrap_or(&p.description);
+                        // " (Linear)" from widening here, " (Linear RGB Profile)" from Assign Profile at 32 bits (#14239).
+                        let base =
+                            p.description.strip_suffix(" (Linear)").or_else(|| p.description.strip_suffix(" (Linear RGB Profile)")).unwrap_or(&p.description);
                         let bytes = if q.same_colors(Builtin::DisplayP3.profile()) {
                             Builtin::DisplayP3.profile().to_bytes()
                         } else {

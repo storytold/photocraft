@@ -95,14 +95,17 @@ pub(super) fn import_result_for_open(name: &str, bytes: &[u8], opts: &photocraft
 
 // ---------- close / revert / save a copy / open as ----------
 
+/// `file.closeAll`: close every document, freeing each off the calling thread.
 pub(super) fn close_all(s: &mut Session) -> Result<Value> {
     let n = s.documents().len();
     while !s.documents().is_empty() {
-        s.close(s.documents().len() - 1);
+        s.close_and_release(s.documents().len() - 1);
     }
     Ok(json!({"closed": n}))
 }
 
+/// `file.closeOthers`: close every document but the one asked for (the active one by default),
+/// freeing each off the calling thread.
 pub(super) fn close_others(s: &mut Session, p: &Value) -> Result<Value> {
     let keep = p.get("document").and_then(Value::as_u64).map(|v| v as usize).or(s.active_index()).ok_or(EngineError::NoDocument)?;
     if keep >= s.documents().len() {
@@ -111,7 +114,7 @@ pub(super) fn close_others(s: &mut Session, p: &Value) -> Result<Value> {
     let n = s.documents().len() - 1;
     for i in (0..s.documents().len()).rev() {
         if i != keep {
-            s.close(i);
+            s.close_and_release(i);
         }
     }
     s.set_active(0);
@@ -136,6 +139,31 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.saved_revision = st.revision;
     Ok(json!({"path": path, "layers": st.doc.layers.len()}))
+}
+
+/// Open As with bytes of another format than the one chosen (#14048): the reference decodes with the chosen format
+/// only and refuses. Checked for flat formats whose signatures tell them apart; the layered formats are already decoded
+/// as chosen by the reader, and formats with weak or shared signatures (Targa, HEIF and AVIF…) keep today's behaviour.
+fn wrong_format(name: &str, as_ext: &str, bytes: &[u8]) -> Option<String> {
+    use photocraft_formats::Format;
+    let label = |f: Format| match f {
+        Format::Png => Some("PNG"),
+        Format::Jpeg => Some("JPEG"),
+        Format::Gif => Some("GIF"),
+        Format::Bmp => Some("BMP"),
+        Format::Tiff => Some("TIFF"),
+        Format::WebP => Some("WebP"),
+        Format::Qoi => Some("QOI"),
+        Format::OpenExr => Some("OpenEXR"),
+        _ => None,
+    };
+    let want = photocraft_formats::from_extension(as_ext)?;
+    let wanted = label(want)?;
+    // A name without an extension: only the bytes' signature counts. The detector knows QOI by its extension alone, so
+    // its `qoif` magic is checked here, as the flat decoder does.
+    let got = photocraft_formats::detect("bytes", bytes).or_else(|| bytes.starts_with(b"qoif").then_some(Format::Qoi))?;
+    label(got)?;
+    (got != want).then(|| format!("Could not open \"{name}\" because it is not a valid {wanted} file."))
 }
 
 /// Open a file's bytes, decoding them as the format `as_ext` (Open As) when given.
@@ -190,6 +218,9 @@ pub fn open_bytes_as_with_options(
     approve_high_memory: bool,
 ) -> Result<Value> {
     crate::allocation::checkpoint("importing document")?;
+    if let Some(why) = as_ext.and_then(|ext| wrong_format(&file_name(name), ext, bytes)) {
+        return Err(EngineError::Other(why));
+    }
     let decode_name = match as_ext {
         Some(ext) => format!("{}.{}", stem(name), ext.trim_start_matches('.')),
         None => name.to_string(),
