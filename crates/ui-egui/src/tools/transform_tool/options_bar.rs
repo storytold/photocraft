@@ -109,9 +109,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// A key of what the bar shows of the open session: the box, its skew, the phase, the interpolation, the reference
-/// point, the Warp group's values and the armed split. A drag on the canvas changes them without a command, so the
-/// options bar's content version holds this key.
+/// A key of what the bar shows of the open session: the box, its skew, the phase, the mode, the interpolation, the
+/// reference point, the Warp group's values and the armed split. A drag on the canvas, or a mode picked from the box's
+/// right-click menu (#22318), changes them without a command, so the options bar's content version holds this key.
 pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let t = app.ui.transform.as_ref()?;
@@ -121,7 +121,7 @@ pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<u64> {
     for p in state.quad.iter().chain([&state.pivot]) {
         (p.x.to_bits(), p.y.to_bits()).hash(&mut hasher);
     }
-    (s.skew_v().to_bits(), s.phase(), s.interpolation(), s.reference_point(), s.allows()).hash(&mut hasher);
+    (s.skew_v().to_bits(), s.phase(), s.current_mode(), s.interpolation(), s.reference_point(), s.allows()).hash(&mut hasher);
     if let Some(w) = s.warp() {
         let v = warp_values(w);
         (v.style, v.vertical, v.bend.to_bits(), v.horizontal.to_bits(), v.vertical_distortion.to_bits(), v.grid, w.on_type).hash(&mut hasher);
@@ -130,15 +130,16 @@ pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<u64> {
     Some(hasher.finish())
 }
 
-/// What decides how the bar lays out, of what [`bar_key`] holds: the phase, the interpolation, the reference point,
-/// what the session allows, the Warp group's choices and the armed split. Not the values its number fields show (the
-/// box, its skew, the Warp group's amounts), which a drag changes in every frame (#21698).
+/// What decides how the bar lays out, of what [`bar_key`] holds: the phase, the mode (a smart object's Free Transform
+/// bar has no skew fields, #22318), the interpolation, the reference point, what the session allows, the Warp group's
+/// choices and the armed split. Not the values its number fields show (the box, its skew, the Warp group's amounts),
+/// which a drag changes in every frame (#21698).
 pub(crate) fn bar_layout_key(app: &PhotocraftApp) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let t = app.ui.transform.as_ref()?;
     let s = &t.session;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (s.phase(), s.interpolation(), s.reference_point(), s.allows()).hash(&mut hasher);
+    (s.phase(), s.current_mode(), s.interpolation(), s.reference_point(), s.allows()).hash(&mut hasher);
     if let Some(w) = s.warp() {
         let v = warp_values(w);
         (v.style, v.vertical, v.grid, w.on_type).hash(&mut hasher);
