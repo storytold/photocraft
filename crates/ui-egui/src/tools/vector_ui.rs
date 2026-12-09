@@ -40,7 +40,7 @@ pub use path_ops::{
 };
 pub(crate) use path_ops::{
     active_shape_path, active_type_path, delete_key_edits_path, deselect_loaded_path, edit_path, free_transform_path, free_transform_point_anchors,
-    free_transform_point_bounds, saved_path_components_selected, targeted_vector_mask, work_path_shown,
+    free_transform_point_bounds, path_selection_moving_layer, saved_path_components_selected, targeted_vector_mask, work_path_shown,
 };
 pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
 #[cfg(test)]
@@ -54,7 +54,7 @@ pub(crate) use shapes::{create_geometry, kind_of, tool_history_name};
 use crate::shape_paint_ui::PaintChange;
 #[cfg(test)]
 pub(crate) use host::remove_last;
-pub(crate) use host::{VectorTools, replace_draft};
+pub(crate) use host::{VectorTools, replace_draft, replace_draft_as_moved};
 #[cfg(test)]
 pub(crate) use path_ops::delete_key_deletes_work_path;
 #[cfg(test)]
@@ -181,10 +181,25 @@ impl PenPath {
 mod tests;
 
 #[cfg(test)]
+mod paths_symmetry_menu_tests;
+
+#[cfg(test)]
 mod path_drag_preview_tests;
 
 #[cfg(test)]
+mod path_selection_shape_preview_tests;
+
+#[cfg(test)]
 mod path_selection_tests;
+
+#[cfg(test)]
+mod path_selection_readout_tests;
+
+#[cfg(test)]
+mod path_selection_drag_snap_tests;
+
+#[cfg(test)]
+mod path_selection_smart_guides_tests;
 
 #[cfg(test)]
 mod pen_draw_tests;
@@ -207,6 +222,9 @@ mod pen_rubber_band_tests;
 mod paint_tests;
 
 #[cfg(test)]
+mod polygon_press_path_ops_tests;
+
+#[cfg(test)]
 mod triangle_box_geometry_tests;
 #[cfg(test)]
 mod triangle_properties_fields_tests;
@@ -224,6 +242,9 @@ mod ellipse_path_menus_tests;
 mod curvature_delete_key_tests;
 
 #[cfg(test)]
+mod curvature_ctrl_drag_tests;
+
+#[cfg(test)]
 mod shape_properties_tests;
 
 #[cfg(test)]
@@ -231,6 +252,12 @@ mod test_input;
 
 #[cfg(test)]
 mod line_shift_snap_tests;
+
+#[cfg(test)]
+mod shape_draw_snap_tests;
+
+#[cfg(test)]
+mod shape_draw_canvas_snap_tests;
 
 #[cfg(test)]
 mod ellipse_shift_circle_tests;

@@ -35,6 +35,16 @@ fn names_keep_spaces_replace_illegal_characters_and_number_duplicates_downwards(
     assert_eq!(layer_file_names(&docs, "jpg"), ["Dup-2.jpg", "Dup-1.jpg", "Dup.jpg"]);
 }
 
+#[test]
+fn equivalent_unicode_layer_names_are_numbered_without_changing_their_spelling() {
+    let docs = [named("Café"), named("Cafe\u{301}"), named("CAFE\u{301}-1"), named("Cafè")];
+    assert_eq!(layer_file_names(&docs, "png"), ["Café-2.png", "Cafe\u{301}.png", "CAFE\u{301}-1.png", "Cafè.png"]);
+
+    let long = "界".repeat(70);
+    let docs = [named(&format!("{long}a")), named(&format!("{long}b"))];
+    assert_eq!(layer_file_names(&docs, "jpg"), [format!("{}-1.jpg", "界".repeat(64)), format!("{}.jpg", "界".repeat(65))]);
+}
+
 /// A planted link at the destination: the test needs Unix symlinks, and so do its helpers.
 #[cfg(unix)]
 mod planted_link {
