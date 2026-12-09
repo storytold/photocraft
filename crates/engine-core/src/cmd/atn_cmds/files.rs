@@ -54,7 +54,7 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
         let replaced: Vec<String> = s.actions().list.actions().iter().filter(|a| a.set.as_deref() == Some(imp.set.as_str())).map(|a| a.name.clone()).collect();
         crate::actions_cmds::remove_shortcuts(s, replaced.iter().map(String::as_str));
         // So do the renames the set's earlier load recorded (#11523).
-        s.actions.load_renames.retain(|(set, _), _| set != &imp.set);
+        s.actions_mut().load_renames.retain(|(set, _), _| set != &imp.set);
     }
     let file = ActionsFile::new(imp.actions, vec![imp.set.clone()]);
     // Play, Conditional, Batch and Create Droplet steps call actions by name: follow the renames in
@@ -111,10 +111,10 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
         renamed.entry(from.clone()).or_insert_with(|| to.clone());
     }
     for (from, to) in &renamed {
-        s.actions.load_renames.insert((imp.set.clone(), from.clone()), to.clone());
+        s.actions_mut().load_renames.insert((imp.set.clone(), from.clone()), to.clone());
     }
-    retarget_renamed_calls(&mut s.actions.list, &merged.added, &imp.set, &renamed);
-    let lost_targets = bind_cross_set_calls(&mut s.actions, &merged.added, &imp.warnings);
+    retarget_renamed_calls(&mut s.actions_mut().list, &merged.added, &imp.set, &renamed);
+    let lost_targets = bind_cross_set_calls(&mut s.actions_mut(), &merged.added, &imp.warnings);
     imp.warnings.extend(lost_targets);
     // Actions an automation client loads keep its gate when the user plays them.
     if s.authorize.is_some() {
