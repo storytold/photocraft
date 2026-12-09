@@ -909,6 +909,7 @@ tool.presets.new
 tool.presets.select
 tool.presets.edit
 tool.presets.reset
+tool.presets.sortByTool
 cloneSource.list
 cloneSource.select
 cloneSource.set

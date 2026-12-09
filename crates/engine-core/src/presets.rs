@@ -374,6 +374,10 @@ impl PresetsExt for Session {
         if let Some(sorted) = p.tool_presets_sorted {
             st.tool_presets_sorted = sorted;
         }
+        // A sorted list the file left out (the built-in set, in its own order) comes back sorted.
+        if st.tool_presets_sorted {
+            tools::sort(&mut st.tool_presets);
+        }
         if let Some(d) = p.documents {
             st.documents = crate::document_preset_cmds::load(d);
         }

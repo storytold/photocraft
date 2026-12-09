@@ -78,10 +78,9 @@ fn norm(t: &str) -> String {
     t.to_ascii_lowercase().replace([' ', '_', '-'], "").trim_end_matches("tool").to_string()
 }
 
-/// Sort by Tool's order of tools, spelled as [`norm`] spells the shell's tool ids. The first sixteen
-/// are the order measured in the reference application, which is not the toolbar's; the tools it
-/// was not measured with follow in toolbar order.
-const SORT_ORDER: &[&str] = &[
+/// The order of tools measured for Sort by Tool in the reference application, which is not the
+/// toolbar's, spelled as [`norm`] spells the shell's tool ids.
+const MEASURED: &[&str] = &[
     "healing",
     "rectmarquee",
     "magneticlasso",
@@ -98,68 +97,28 @@ const SORT_ORDER: &[&str] = &[
     "gradient",
     "brush",
     "backgrounderaser",
-    // Not measured: toolbar order.
-    "move",
-    "artboard",
-    "ellipsemarquee",
-    "singlerowmarquee",
-    "singlecolumnmarquee",
-    "lasso",
-    "polygonlasso",
-    "magicwand",
-    "perspectivecrop",
-    "eyedropper",
-    "colorsampler",
-    "ruler",
-    "note",
-    "count",
-    "pencil",
-    "colorreplacement",
-    "mixerbrush",
-    "eraser",
-    "magiceraser",
-    "horizontaltypemask",
-    "verticaltypemask",
-    "hand",
-    "rotateview",
-    "zoom",
-    "spothealing",
-    "remove",
-    "patch",
-    "contentawaremove",
-    "redeye",
-    "clonestamp",
-    "patternstamp",
-    "historybrush",
-    "arthistorybrush",
-    "blur",
-    "sharpen",
-    "smudge",
-    "adjustmentbrush",
-    "dodge",
-    "burn",
-    "sponge",
-    "quickselection",
-    "objectselection",
-    "freeformpen",
-    "curvaturepen",
-    "addanchorpoint",
-    "deleteanchorpoint",
-    "convertpoint",
-    "pathselection",
-    "directselection",
-    "triangle",
-    "star",
-    "slice",
-    "sliceselect",
-    "frame",
 ];
 
-/// Where Sort by Tool puts a preset: by tool (a tool missing from [`SORT_ORDER`] last), then by name.
+/// Where Sort by Tool puts `tool`: the measured tools first, in their order, then the rest in
+/// toolbar order ([`DEFAULT_TOOLBAR`](crate::prefs::DEFAULT_TOOLBAR)), then a tool the toolbar
+/// doesn't have.
+fn rank(tool: &str) -> usize {
+    let tool = norm(tool);
+    if let Some(at) = MEASURED.iter().position(|t| *t == tool) {
+        return at;
+    }
+    let mut rest = crate::prefs::DEFAULT_TOOLBAR.iter().flat_map(|group| group.iter()).map(|t| norm(t)).filter(|t| !MEASURED.contains(&t.as_str()));
+    rest.position(|t| t == tool).map_or(usize::MAX, |at| MEASURED.len() + at)
+}
+
+/// Where Sort by Tool puts a preset: by tool ([`rank`]), then by name.
 fn sort_key(p: &ToolPreset) -> (usize, String, String) {
-    let tool = norm(&p.tool);
-    let rank = SORT_ORDER.iter().position(|t| *t == tool).unwrap_or(SORT_ORDER.len());
-    (rank, p.name.to_lowercase(), p.name.clone())
+    (rank(&p.tool), p.name.to_lowercase(), p.name.clone())
+}
+
+/// Sorts `presets` by tool, then by name, as Sort by Tool does.
+pub(crate) fn sort(presets: &mut [ToolPreset]) {
+    presets.sort_by_cached_key(sort_key);
 }
 
 /// Add `preset` to `presets`: at its sorted place while Sort by Tool is on (`sorted`), else at the end.
@@ -315,8 +274,13 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut groups = vec![Group::new("", std::mem::take(&mut s.presets_mut().tool_presets))];
     let r = edit_groups(&mut groups, &action, p, CMD);
-    s.presets_mut().tool_presets = groups.pop().map(|g| g.items).unwrap_or_default();
+    let st = &mut **s.presets_mut();
+    st.tool_presets = groups.pop().map(|g| g.items).unwrap_or_default();
     let r = r?;
+    // A renamed preset takes its sorted place while Sort by Tool is on.
+    if st.tool_presets_sorted {
+        sort(&mut st.tool_presets);
+    }
     presets_changed(s);
     Ok(r)
 }
@@ -325,7 +289,7 @@ fn reset(s: &mut Session, _: &Value) -> Result<Value> {
     let st = &mut **s.presets_mut();
     st.tool_presets = builtin();
     if st.tool_presets_sorted {
-        st.tool_presets.sort_by_cached_key(sort_key);
+        sort(&mut st.tool_presets);
     }
     presets_changed(s);
     Ok(json!({"presets": s.presets().tool_presets.len()}))
@@ -343,7 +307,7 @@ fn sort_by_tool(s: &mut Session, p: &Value) -> Result<Value> {
     let st = &mut **s.presets_mut();
     st.tool_presets_sorted = on;
     if on {
-        st.tool_presets.sort_by_cached_key(sort_key);
+        sort(&mut st.tool_presets);
     }
     presets_changed(s);
     Ok(json!({"on": on}))

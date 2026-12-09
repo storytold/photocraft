@@ -95,3 +95,38 @@ fn the_toggle_is_saved_with_the_presets() {
     add(&mut restored, "Banner", "rectangle");
     assert!(at(&restored, "Banner") < at(&restored, "Coupon with Halftone Fill"), "restored on, a new preset is still sorted in");
 }
+
+/// Tools the reference was not measured with follow in toolbar order, the Selection Brush
+/// included: Selection Brush, Quick Selection, Spot Healing, then Eraser.
+#[test]
+fn unmeasured_tools_follow_in_toolbar_order() {
+    let mut s = session();
+    add(&mut s, "Eraser Edge", "eraser");
+    add(&mut s, "Spot 20 px", "spotHealing");
+    add(&mut s, "Quick 10 px", "quickSelection");
+    add(&mut s, "Brush Select", "selectionBrush");
+    s.execute("tool.presets.sortByTool", json!({"on": true})).unwrap();
+    assert!(at(&s, "Soft Round") < at(&s, "Brush Select"), "after the measured tools");
+    assert!(at(&s, "Brush Select") < at(&s, "Quick 10 px"));
+    assert!(at(&s, "Quick 10 px") < at(&s, "Spot 20 px"));
+    assert!(at(&s, "Spot 20 px") < at(&s, "Eraser Edge"));
+}
+
+/// A preset renamed while the sort is on moves to its sorted place.
+#[test]
+fn a_renamed_preset_takes_its_sorted_place_while_on() {
+    let mut s = session();
+    s.execute("tool.presets.sortByTool", json!({"on": true})).unwrap();
+    s.execute("tool.presets.edit", json!({"action": "rename", "preset": "Hard Round", "name": "Zulu"})).unwrap();
+    assert!(at(&s, "Soft Round") < at(&s, "Zulu"), "{:?}", names(&s));
+}
+
+/// A settings file can leave the list out (the built-in set) and still say the sort is on: the
+/// built-in set then comes back sorted, not in its own order.
+#[test]
+fn a_saved_sort_without_its_list_sorts_the_built_in_set() {
+    let mut s = crate::session();
+    assert!(at(&s, "Square Selection") < at(&s, "Selection 1920 x 1080 px"), "the built-in set's own order");
+    s.load_saved_presets_json(json!({"tool_presets_sorted": true}));
+    assert!(at(&s, "Selection 1920 x 1080 px") < at(&s, "Square Selection"), "{:?}", names(&s));
+}
