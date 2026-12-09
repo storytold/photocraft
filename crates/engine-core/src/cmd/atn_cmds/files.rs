@@ -94,7 +94,6 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
             return;
         }
         let keys: &[&str] = match id {
-
             "file.automate.batch" | "file.automate.createDroplet" => &["action"],
             _ => &[],
         };
