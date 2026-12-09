@@ -218,7 +218,7 @@ fn with_store<R>(store: &SharedRecovery, f: impl FnOnce(&mut RecoveryStore) -> R
 fn recovery_services(dir: Option<PathBuf>) -> Services {
     let recover_dir = dir.clone();
     let store: SharedRecovery = Rc::new(RefCell::new(dir.map(RecoveryStore::new)));
-    let (s1, s2, s3, s4, s5) = (store.clone(), store.clone(), store.clone(), store.clone(), store.clone());
+    let (s1, s2, s3, s4, s5, s6) = (store.clone(), store.clone(), store.clone(), store.clone(), store.clone(), store.clone());
     Services {
         autosave: Some(Box::new(move |doc: &Arc<Document>, revision: u64, path: Option<&str>| {
             with_store(&s1, |s| s.autosave_checked(doc, revision, path.map(str::to_string)))?
@@ -230,7 +230,9 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
         })),
         recover: Some(Box::new(move || {
             let Some(dir) = recover_dir.as_ref() else { return Vec::new() };
-            photocraft_format::list_recovery(dir)
+            let entries = photocraft_format::list_recovery(dir);
+            let _ = with_store(&s6, |s| s.note_listed(&entries));
+            entries
                 .into_iter()
                 .map(|e| Recoverable {
                     key: e.info.key.clone(),
