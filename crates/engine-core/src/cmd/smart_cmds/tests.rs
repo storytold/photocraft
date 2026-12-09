@@ -40,6 +40,7 @@ fn smart_object_nearest_transform_keeps_the_png_edge_sharp() {
         s.execute("edit.transform", json!({"scaleX": 400, "scaleY": 400, "interpolation": interpolation})).unwrap();
         let result = xs.map(|x| s.execute("document.pixel", json!({"x": x, "y": 24})).unwrap()[0].as_f64().unwrap());
         if interpolation == "bicubic" {
+            assert_eq!(active_smart(&s).interpolation, Some(photocraft_geom::Interpolation::Bicubic));
             assert!(result[3] > 0. && result[3] < result[4] && result[4] < 1., "{label}: {result:?}");
             continue;
         }

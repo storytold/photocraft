@@ -595,7 +595,7 @@ fn apply_transform(
                 None => crate::smart_cmds::set_placement(sm, h.mul(&crate::smart_cmds::placement(sm))),
             }
             if let Some(sampling) = interp.smart_placement {
-                sm.interpolation = sampling;
+                sm.interpolation = Some(sampling);
             }
             // Fallback appearance for sources that can't be re-rendered.
             if let Some(c) = &mut sm.cache {

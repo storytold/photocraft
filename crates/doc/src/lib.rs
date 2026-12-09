@@ -632,8 +632,9 @@ pub struct SmartObject {
     /// Layer › Smart Objects › Stack Mode: when set, the source's top-level layers are combined
     /// per pixel with this statistic instead of composited.
     pub stack_mode: Option<StackMode>,
-    /// Resampling saved with the placement so edits to the source can re-render it consistently.
-    pub interpolation: photocraft_geom::Interpolation,
+    /// Explicit resampling choice for the placement. An imported PSD has no saved sampler,
+    /// so its original filter cache can be reused until a sampler is chosen.
+    pub interpolation: Option<photocraft_geom::Interpolation>,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
     /// `transform`, which then holds its affine approximation at the source origin.
@@ -655,9 +656,14 @@ impl SmartObject {
             filter_mask: None,
             warp: None,
             stack_mode: None,
-            interpolation: Default::default(),
+            interpolation: None,
             perspective: None,
         }
+    }
+
+    /// Resampling used to render the placement, including imported PSDs with no known sampler.
+    pub fn sampling(&self) -> photocraft_geom::Interpolation {
+        self.interpolation.unwrap_or_default()
     }
 
     /// Where the placed source lands (transform, perspective and warp), as JSON: the placement a

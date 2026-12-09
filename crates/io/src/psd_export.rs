@@ -725,9 +725,9 @@ impl Ex<'_> {
         };
         let same_source = template.as_ref().filter(|t| t.idnt == src.uuid);
         let unchanged = same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
-        // PSD does not record the sampler. Rebuild an otherwise unchanged filter cache when we
-        // can resample its source; an unavailable link still needs the imported cache and mask.
-        let resample_source = if unchanged && !stack.filters.is_empty() && !sm.interpolation.is_default() && sm.stack_mode.is_none() {
+        // PSD does not record the sampler. An explicit choice (including Bicubic) supersedes
+        // the imported cache when we can resample the source. Missing links still need that cache and mask.
+        let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.is_some() && sm.stack_mode.is_none() {
             self.source_composite(&src.uuid)
         } else {
             None
@@ -771,7 +771,15 @@ impl Ex<'_> {
         let size = same_source.and_then(|t| crate::smart_map::stored_size(&t.descriptor)).unwrap_or(src.size);
         let size = if size.0 > 0.0 && size.1 > 0.0 { size } else { size_from_layer(sm) };
         let mut warnings = Vec::new();
-        let fx = (!stack.filters.is_empty()).then(|| filter_fx(&stack, &l.name, &mut warnings));
+        // Rebuilding the sampled pixels does not edit an unchanged filter stack. Keep its
+        // imported descriptor, including parameters the typed filter does not represent.
+        let fx = (!stack.filters.is_empty()).then(|| {
+            same_source
+                .filter(|t| t.stack.as_ref() == Some(&stack))
+                .and_then(|t| blocks::get_desc(&t.descriptor, "filterFX"))
+                .cloned()
+                .unwrap_or_else(|| filter_fx(&stack, &l.name, &mut warnings))
+        });
         let spec = PlacedSpec {
             idnt: &src.uuid,
             placed: &placed,
@@ -811,9 +819,9 @@ impl Ex<'_> {
                                 img_bounds,
                                 &photocraft_algo::transform::Homography(*p),
                                 sm.warp.as_ref(),
-                                sm.interpolation,
+                                sm.sampling(),
                             ),
-                            None => photocraft_algo::warp::place_source_sampled(&img, img_bounds, &sm.transform, sm.warp.as_ref(), sm.interpolation),
+                            None => photocraft_algo::warp::place_source_sampled(&img, img_bounds, &sm.transform, sm.warp.as_ref(), sm.sampling()),
                         };
                         match unfiltered {
                             Ok(unfiltered) => {

@@ -190,7 +190,7 @@ pub(crate) fn restore_unrendered<E>(
         if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content)
             && sm.cache.is_none()
         {
-            sm.cache = Some(fallback(&cache, sm.interpolation)?);
+            sm.cache = Some(fallback(&cache, sm.sampling())?);
         }
     }
     Ok(())
