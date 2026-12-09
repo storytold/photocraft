@@ -1,6 +1,6 @@
 use super::content::{channel_weights, empty_in, render_content_with, restore_channels, surface_to_buffer_with};
 use super::ctx::Ctx;
-use super::extents::{effects_frame, effects_frames, mask_k, mask_vals, recycle_mask, shapeless_stroke_bounds};
+use super::extents::{effects_frame, effects_frames, effects_reach, mask_k, mask_vals, recycle_mask, shapeless_stroke_bounds};
 use super::fx_cache::effect_maps_with;
 use super::{BlendMode, Buffer, BufferAlloc, Fill, InfallibleBufferAlloc, Layer, LayerContent, Rect, Surface, advanced, blend, effects, psblend, shape_split};
 
@@ -115,7 +115,8 @@ pub(crate) fn dissolve_noise(x: i32, y: i32) -> f32 {
 /// If, whose fill is opaque everywhere (a solid colour, or a gradient whose colour and opacity
 /// stops are all opaque). Normal blending at alpha 1 returns the layer's colour exactly, so the
 /// layers below can be skipped (the live Gradient tool's preview recomposites the whole canvas on
-/// every pointer move).
+/// every pointer move). The caller must still rule out clipped layers that blend individually
+/// (`advanced::clips_individually`): a clipped shallow knockout may reveal what is beneath the fill.
 pub fn occludes_below(layer: &Layer, mode: photocraft_color::ColorMode) -> bool {
     let LayerContent::Fill(f) = &layer.content else { return false };
     let opaque = match f {
@@ -537,18 +538,25 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         let before = if hide.is_some() { Some(alloc.clone(backdrop)?) } else { None };
         composite_layer_effects_with(&src, clipped, backdrop, cx, alloc)?;
         if let (Some(m), Some(b)) = (&hide, &before) {
-            advanced::apply_hiding_mask(backdrop, b, m);
+            advanced::apply_hiding_mask(backdrop, b, m, effects_reach(layer));
         }
         recycle_mask(hide);
         return Ok(());
     }
-    if let Some((mut content, stroke, mask)) = shape_parts_with(layer, clipped, rect, cx, alloc)? {
+    let split_fill = split_layer_fill(layer);
+    if (split_fill || clipped.iter().any(|c| c.visible))
+        && let Some((mut content, stroke, mask)) = split_parts_with(layer, rect, cx, alloc)?
+    {
         advanced::composite_clipped_with(clipped, &mut content, cx, alloc)?;
-        for (i, (p, s)) in content.px.iter_mut().zip(&stroke.px).enumerate() {
-            *p = psblend::composite(BlendMode::Normal, *p, *s, 1.0);
-            p[3] *= mask_k(&mask, i);
+        let fill = if split_fill { layer.fill_opacity } else { 1.0 };
+        merge_shape_stroke(&mut content, &stroke, &mask, fill);
+        if split_fill {
+            // Fill has already faded the interior. At zero Fill, the remaining stroke uses the
+            // layer's full blend equation even when Transparency Shapes Layer is off.
+            blend_into(backdrop, &content, layer.blend, layer.opacity);
+        } else {
+            blend_layer_into(backdrop, &content, layer, cx, 1.0);
         }
-        blend_layer_into(backdrop, &content, layer, cx, 1.0);
         recycle_mask(mask);
         return Ok(());
     }
@@ -619,14 +627,20 @@ pub fn text_gamma(layer: &Layer) -> f32 {
 /// Unmasked shape fill, vector stroke and shared mask values.
 type ShapeParts = (Buffer, Buffer, Option<Vec<f32>>);
 
-/// A stroked shape layer with visible clipped layers: Photoshop draws the shape's vector stroke
-/// above the clipped layers, so the base content is the fill alone and the stroke is laid on top
-/// after clipping. See [`split_parts_with`].
-fn shape_parts_with<A: BufferAlloc>(layer: &Layer, clipped: &[Layer], rect: Rect, cx: &Ctx, alloc: &A) -> Result<Option<ShapeParts>, A::Error> {
-    if !clipped.iter().any(|c| c.visible) {
-        return Ok(None);
+/// Separate the stroke when the interior is hidden or Fill can scale its coverage directly.
+/// Partial Fill in the special eight belongs inside their blend equations.
+pub fn split_layer_fill(layer: &Layer) -> bool {
+    layer.fill_opacity < 1.0
+        && (layer.fill_opacity <= 0.0 || !psblend::fill_is_special(layer.blend))
+        && matches!(&layer.content, LayerContent::Shape(s) if s.stroke.is_some())
+}
+
+fn merge_shape_stroke(content: &mut Buffer, stroke: &Buffer, mask: &Option<Vec<f32>>, fill: f32) {
+    for (i, (p, s)) in content.px.iter_mut().zip(&stroke.px).enumerate() {
+        p[3] *= fill;
+        *p = psblend::composite(BlendMode::Normal, *p, *s, 1.0);
+        p[3] *= mask_k(mask, i);
     }
-    split_parts_with(layer, rect, cx, alloc)
 }
 
 /// A stroked shape layer's (fill, vector stroke, mask values) over `rect`; `None` for other
@@ -696,6 +710,7 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
         // The full-region effect maps already capture their neighbourhoods.
         // A mask that hides the effects applies to the finished result instead.
         let hide = advanced::hiding_mask(layer, rect, cx);
+        let reach = effects_reach(layer);
         let src = advanced::effects_source(layer);
         let layer = src.as_ref();
         let (content, parts) = match split_parts_with(layer, rect, cx, alloc)? {
@@ -723,7 +738,7 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
             for p in &mut plain.px {
                 p[3] = 1.0;
             }
-            advanced::apply_hiding_mask(&mut opaque, &plain, m);
+            advanced::apply_hiding_mask(&mut opaque, &plain, m, reach);
         }
         recycle_mask(hide);
         for (p, o) in base.px.iter_mut().zip(&opaque.px) {
@@ -733,8 +748,16 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
         }
         return Ok(());
     }
-    let Some(content) = render_content_with(layer, rect, cx, alloc)? else { return Ok(()) };
-    let opacity = layer.opacity * layer.fill_opacity;
+    let (content, opacity) = if split_layer_fill(layer)
+        && let Some((mut content, stroke, mask)) = split_parts_with(layer, rect, cx, alloc)?
+    {
+        merge_shape_stroke(&mut content, &stroke, &mask, layer.fill_opacity);
+        recycle_mask(mask);
+        (content, layer.opacity)
+    } else {
+        let Some(content) = render_content_with(layer, rect, cx, alloc)? else { return Ok(()) };
+        (content, layer.opacity * layer.fill_opacity)
+    };
     let gamma = text_gamma(layer);
     for (i, p) in base.px.iter_mut().enumerate() {
         let alpha = p[3];
