@@ -46,6 +46,11 @@ fn type_ratio_width(h: &mut Harness<'static, Box<PhotocraftApp>>, text: &str) {
     h.run_steps(3);
 }
 
+/// The messages of the dialogs open now.
+fn messages(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<String> {
+    h.state().framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string)).collect()
+}
+
 /// The first ratio field's kept value.
 fn ratio_width(h: &Harness<'static, Box<PhotocraftApp>>) -> f64 {
     h.state().ui.tool_options.crop.ratio_fields[0]
@@ -53,14 +58,17 @@ fn ratio_width(h: &Harness<'static, Box<PhotocraftApp>>) -> f64 {
 
 #[test]
 fn an_out_of_range_ratio_alerts_once_and_keeps_a_value_in_range() {
-    for typed in ["0.125", "300001"] {
+    // Each typed value keeps the end it is past.
+    for (typed, closest) in [("0.125", RATIO_MIN), ("300001", RATIO_MAX)] {
         let mut h = harness();
         type_ratio_width(&mut h, typed);
         h.run_steps(5);
         let kept = ratio_width(&h);
-        assert!((RATIO_MIN..=RATIO_MAX).contains(&kept), "{typed}: kept {kept} is inside the range");
+        assert_eq!(kept, closest, "{typed}: the closest end is kept");
         let open = crate::dialogs::alerts::alerts(h.state());
         assert_eq!(open.len(), 1, "{typed}: one alert for one typed commit");
+        let messages = messages(&h);
+        assert!(messages.iter().any(|m| m.contains("Closest value inserted")), "{typed}: the range alert: {messages:?}");
         crate::dialogs::testing::confirm(h.state_mut(), open[0]).unwrap();
         h.run_steps(5);
         assert!(crate::dialogs::alerts::alerts(h.state()).is_empty(), "{typed}: OK closes the alert and later passes don't reopen it");
