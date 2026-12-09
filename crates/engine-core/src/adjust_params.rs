@@ -1109,7 +1109,8 @@ fn white_balance(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId,
     let Adjustment::Vibrance { vibrance, saturation, .. } = current else {
         return Err(bad(EYEDROPPER, "expected a Vibrance adjustment"));
     };
-    let sample = eyedropper_color(doc, Some(layer), e, None)?;
+    // The layer's own input: the layers below it only, not what is composited over it.
+    let sample = eyedropper_color(doc, Some(layer), e, None, crate::sample_cmds::SampleLayers::CurrentAndBelow)?;
     if sample.iter().any(|v| !v.is_finite()) {
         return Err(bad(EYEDROPPER, "sample components must be finite"));
     }
@@ -1132,16 +1133,18 @@ fn eyedropper_sample(
         Some("white") => CurvesEyedropper::White,
         _ => return Err(bad(CMD, "`eyedropper.point` must be \"black\", \"gray\" or \"white\"")),
     };
-    Ok((picker, eyedropper_color(doc, hide, e, gray)?))
+    Ok((picker, eyedropper_color(doc, hide, e, gray, crate::sample_cmds::SampleLayers::All)?))
 }
 
 /// The sample of an `eyedropper` param (its `color`, or the image at `at`), whatever its `point`; `at`
-/// samples `doc` with layer `hide` hidden.
+/// samples `doc` with layer `hide` hidden, through `which` with `hide` as the active layer
+/// (`CurrentAndBelow`: only the layers below it).
 fn eyedropper_color(
     doc: &photocraft_doc::Document,
     hide: Option<photocraft_doc::LayerId>,
     e: &Value,
     gray: Option<&photocraft_raster::Surface>,
+    which: crate::sample_cmds::SampleLayers,
 ) -> Result<[f32; 3]> {
     const CMD: &str = EYEDROPPER;
     let triple = |v: &Value| -> Option<[f64; 3]> {
@@ -1189,7 +1192,7 @@ fn eyedropper_color(
                 if let Some(l) = below.layer_mut(id) {
                     l.visible = false;
                 }
-                crate::sample_cmds::sample_color(&below, None, x, y, size, all)
+                crate::sample_cmds::sample_color(&below, Some(id), x, y, size, which)
             }
             None => crate::sample_cmds::sample_color(doc, None, x, y, size, all),
         };

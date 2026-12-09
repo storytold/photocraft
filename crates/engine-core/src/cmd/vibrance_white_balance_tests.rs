@@ -19,8 +19,8 @@ fn unit(c: [f32; 3]) -> [f32; 4] {
 }
 
 /// A document of `mode` and `depth`: hazy on the left half, muted on the right, a Vibrance +100 layer
-/// above. Returns the session and the Vibrance layer.
-fn session_in(mode: ColorMode, depth: SampleType) -> (Session, LayerId) {
+/// above. Returns the document and the Vibrance layer.
+fn document(mode: ColorMode, depth: SampleType) -> (Document, LayerId) {
     let mut doc = Document::new("White balance", Size::new(8, 4), mode, depth);
     let mut base = Layer::raster("Base", PixelFormat::RGBA8);
     let surface = base.surface_mut().unwrap();
@@ -29,9 +29,19 @@ fn session_in(mode: ColorMode, depth: SampleType) -> (Session, LayerId) {
     let vibrance = Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0 }));
     let id = vibrance.id;
     doc.layers = vec![base, vibrance].into();
+    (doc, id)
+}
+
+fn session_of(doc: Document) -> Session {
     let mut s = crate::session();
     s.add_document(doc, None);
-    (s, id)
+    s
+}
+
+/// [`document`] in a session.
+fn session_in(mode: ColorMode, depth: SampleType) -> (Session, LayerId) {
+    let (doc, id) = document(mode, depth);
+    (session_of(doc), id)
 }
 
 fn session() -> (Session, LayerId) {
@@ -151,4 +161,20 @@ fn white_balance_refusals_leave_the_document_alone() {
     let (mut s, id) = session_in(ColorMode::Rgb, SampleType::U16);
     click(&mut s, id, 1.0);
     assert!(matches!(adjustment(&s, id), Adjustment::Vibrance { temperature, .. } if temperature > 0.0));
+}
+
+#[test]
+fn layers_above_the_vibrance_layer_do_not_change_the_sample() {
+    let (mut s, id) = session();
+    click(&mut s, id, 1.0);
+    let alone = adjustment(&s, id);
+    let (mut doc, id2) = document(ColorMode::Rgb, SampleType::U8);
+    // An opaque grey layer over everything: the composite at the click is grey, the layer's input is not.
+    let mut cover = Layer::raster("Cover", PixelFormat::RGBA8);
+    cover.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &[0.5, 0.5, 0.5, 1.0]);
+    doc.layers.push(cover);
+    let mut t = session_of(doc);
+    t.execute("layer.select", json!({"layer": id2.0})).unwrap();
+    click(&mut t, id2, 1.0);
+    assert_eq!(adjustment(&t, id2), alone, "the sample is the Vibrance layer's input");
 }

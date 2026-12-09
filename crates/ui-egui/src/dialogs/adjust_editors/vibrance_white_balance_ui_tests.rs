@@ -63,3 +63,19 @@ fn white_balance_button_toggles_by_keyboard_and_a_click_neutralises_the_point() 
     h.run_steps(2);
     assert!(crate::layer_picker::white_balance_armed(h.state()).is_none(), "the button again turns it off");
 }
+
+/// A copy of the document keeps its layer ids: the picker armed in one must not fire in the other.
+#[test]
+fn white_balance_picker_stays_with_its_document() {
+    let mut h = app_harness("vibrance", "rgb", 8);
+    h.get_by_label(BUTTON).click();
+    h.run_steps(2);
+    assert!(crate::layer_picker::white_balance_armed(h.state()).is_some());
+    let copy = (*h.state().session.active().unwrap().doc).clone();
+    let first = h.state().session.active_index().unwrap();
+    h.state_mut().session.add_document(copy, None);
+    h.run_steps(3);
+    assert_ne!(h.state().session.active_index(), Some(first), "the copy is the active document");
+    assert!(crate::layer_picker::white_balance_armed(h.state()).is_none(), "not armed in the copy");
+    assert!(h.state().ui.layer_picker.is_none(), "switching documents drops it");
+}
