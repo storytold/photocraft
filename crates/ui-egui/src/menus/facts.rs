@@ -152,6 +152,8 @@ struct ShownFacts<'a> {
     arrangement: Option<craft::behavior::dock::Arrangement>,
     /// The Window menu's ticks: which panels are shown ([`window_ticks`]).
     ticks: Arc<Vec<bool>>,
+    /// Plug-in checkmarks follow visibility even when the installed plug-ins and document stay the same.
+    visible_plugin_panels: Vec<String>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
@@ -190,6 +192,7 @@ impl<'a> MenuFacts<'a> {
                 theme: (ui.theme.id().as_str(), ui.theme.is_dark()),
                 arrangement: ui.document_windows.arrangement,
                 ticks: window_ticks(app),
+                visible_plugin_panels: photocraft_engine::plugin_panel_cmds::visible_ids(),
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
                 free_transform_path: super::items::free_transform_reads_path(app),

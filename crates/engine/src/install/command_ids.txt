@@ -1013,6 +1013,12 @@ plugin.install
 plugin.remove
 plugin.reload
 plugin.run
+plugin.panel.open
+plugin.panel.close
+plugin.panel.inspect
+plugin.panel.event
+plugin.panel.tick
+plugin.panel.restart
 layer.setExpanded
 layer.setEffectsExpanded
 layer.setEffectsVisible

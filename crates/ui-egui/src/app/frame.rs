@@ -283,6 +283,8 @@ impl PhotocraftApp {
         if home || !crate::panel_docking::is_front(self, "properties") {
             self.properties_hidden = self.properties_hidden.saturating_add(2);
         }
+        // Plug-in panels can open without a document and must keep receiving events on Home.
+        crate::plugin_panel_ui::windows(self, &ctx);
         // Over the window: the background job and update dialogs before the host runs, then every
         // hosted dialog, then the other OS windows' contents.
         jobs_ui::dialog(self, ui);

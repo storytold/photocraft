@@ -191,10 +191,10 @@ fn hostile_modules_fail_quickly() {
         ),
         ("deep recursion", module(MANIFEST, 1, "(call $r) (i32.const 0)", "(func $r (call $r))"), Box::new(trap("stack"))),
         ("error code", ok_module("(i32.const 7)"), Box::new(|e: &Error| matches!(e, Error::Failed(_)))),
-        ("wrong ABI version", module(MANIFEST, 2, "(i32.const 0)", ""), Box::new(abi)),
+        ("unsupported ABI version", module(MANIFEST, 3, "(i32.const 0)", ""), Box::new(abi)),
         ("bad manifest", module("not json", 1, "(i32.const 0)", ""), Box::new(manifest)),
         ("manifest with a bad id", module(r#"{"id":"a b","name":"x","kind":"filter"}"#, 1, "(i32.const 0)", ""), Box::new(manifest)),
-        ("manifest of the wrong kind", module(r#"{"id":"a","name":"x","kind":"panel"}"#, 1, "(i32.const 0)", ""), Box::new(manifest)),
+        ("panel manifest without panel metadata", module(r#"{"id":"a","name":"x","kind":"panel"}"#, 2, "(i32.const 0)", ""), Box::new(manifest)),
         ("start function loops", module(MANIFEST, 1, "(i32.const 0)", "(func $spin (loop $l (br $l))) (start $spin)"), Box::new(budget)),
         (
             "WASI import",
