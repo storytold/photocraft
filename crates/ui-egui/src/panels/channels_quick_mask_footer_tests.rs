@@ -82,3 +82,16 @@ fn delete_with_an_all_black_mask_warns_that_no_pixels_are_selected() {
     assert!(!quick_mask_on(&h), "Delete left Quick Mask");
     assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 1, "the alert, as with the Quick Mask button");
 }
+
+#[test]
+fn exit_quick_mask_in_the_row_menu_warns_that_no_pixels_are_selected() {
+    let mut h = harness();
+    h.state_mut().run(QUICK_MASK, json!({})).unwrap();
+    h.state_mut().run("edit.fill", json!({"color": "#000000"})).unwrap();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    super::run_command(h.state_mut(), &ctx, super::ChannelsCommands::ExitQuickMask, Some(super::Row::QuickMask));
+    h.run_steps(4);
+    assert!(!quick_mask_on(&h), "Exit Quick Mask left Quick Mask");
+    assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 1, "the alert, as with the Quick Mask button");
+}

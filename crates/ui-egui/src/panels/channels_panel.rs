@@ -382,7 +382,7 @@ fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: ChannelsCo
             return;
         }
         ChannelsCommands::ExitQuickMask => {
-            let _ = app.run("select.editInQuickMaskMode", json!({ "on": false }));
+            let _ = super::run_quick_mask(app, json!({ "on": false }));
             return;
         }
         _ => {}
