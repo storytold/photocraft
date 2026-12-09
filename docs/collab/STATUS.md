@@ -2,6 +2,34 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.18 — 2026-12-09 — инкремент 9: кабинетный хост на сокете, браузерный WebSocket
+
+- #16985 `a60eccfcf4`: `ws::host::RelayHost` — TCP-listener, `RelayService` на
+  соединение, пир из target кабинета (`?peer=`), иначе close 1008.
+  `TcpWebSocket::accept` — серверная половина RFC 6455 (клиентские кадры
+  обязаны быть маскированы, серверные нет), `try_clone`/`shutdown`/`close_with`.
+- `ws::web::WebSocketLink` (wasm32, `web-sys`): `binaryType=arraybuffer`,
+  колбэки в `WebSocketEvent`; кадровый цикл кормит ими `BrowserSession`.
+  `BrowserSocket` за общим `Arc<Mutex<_>>`, `SocketHandle` для JS, 64 кадра —
+  предел очереди; закрытие без колбэка даёт тот же `Offline`, запрос не висит.
+- `ws::bridge::BridgedLink` — браузерный кадровый цикл на нативном сокете;
+  `examples/browser_ws_conformance` (нативный PASS, head 2) и
+  `examples/relay_host` (хост для страниц).
+- Chromium, два контекста: `PASS alice version=2 both pixels crossed`,
+  `PASS bob … red survived and green landed`; `verify` хоста — head=2,
+  `red=[255,0,0,255] green=[0,255,0,255]`.
+- `RelayService::serve` закрывает соединение после отказа на битый кадр (раньше
+  блокировался на следующем чтении).
+- Тесты 105 (90 it + 15 unit). Зависимости только под `wasm32`; `Cargo.lock`
+  +3 ребра; `.github` не тронут.
+- Гейты локально: fmt, clippy `-D warnings`, 105/105, `xtask layers` 31/31,
+  wasm-check крейта и примера — чисто. Форк-CI: **422 `Actions has been
+  disabled for this repository`** — платформенный пункт очереди с 2026-12-09.
+- Не установлено: TLS (терминирует кабинет), подпись идентичности, 100+ МП,
+  PSD после мержа.
+- Дальше: документный кодекс (structural, join из журнала) на
+  `craft-crdt`/`craft-libs#160`.
+
 ## 5.17 — 2026-12-08 — инкремент 8: браузерный автомат, конформанс в Chromium
 
 - #16985 `89be90f240`: `DocSession` разделён на транспортный seam и
@@ -439,17 +467,18 @@
 
 ## Next session
 
-0. Инкремент 8 закрыт: `BrowserClient`/`BrowserSession` на `collab/adapter`
-   `89be90f240`, PR #16985; конформанс двух пиров прогнан в headless Chromium,
-   гейт `48182306762` на `fb65daed73` — success.
+0. Инкремент 9 на `collab/adapter` `a60eccfcf4` (PR #16985): кабинетный хост
+   `RelayHost`, `WebSocketLink` на web-sys, два профиля в Chromium. Гейт-ветка
+   `668b355109`; форк-CI 422 — Actions выключены в форке, пункт
+   `photocraft-fork-ci-actions-disabled`.
 1. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
    и join из компактного журнала (`Document`). Сейчас они отвергаются
    `WireError::Unsupported`; нужен общий `craft-crdt`/`craft-libs#160`, чтобы
    отправить их, не меняя документную половину.
-2. Затем два профиля браузера поверх настоящего WebSocket (`BrowserSocket`
-   уже кормится web-sys-колбэками) и кабинетный хост, без in-process релея.
-3. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
+2. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
    появляются в пине; заменить локальный seam на общий, не меняя документную
    половину адаптера.
-4. Измерить на гейт-ране: размер `Patch` для реального штриха, `Document::clone`,
+3. Измерить на гейт-ране: размер `Patch` для реального штриха, `Document::clone`,
    compose на 100 МП, детерминизм `paint.stroke` между платформами.
+4. Проводка в `apps/photocraft-web`: `WebSocketLink` + `BrowserSession` за
+   feature flag, sync-CI кабинета; TLS и подпись идентичности — на стороне хоста.

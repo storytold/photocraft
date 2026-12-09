@@ -346,12 +346,50 @@
   (`origin/main` `2cab7a8ca1` + merge `89be90f240`): **success**, Linux
   build/lint/test, gate, web/wasm, git-sources; Windows build/lint и тесты.
 
+## Девятый инкремент (2026-12-09, `collab/adapter` `a60eccfcf4`)
+
+- `ws::host::RelayHost` — кабинетный хост без in-process пары: `TcpListener`,
+  один `RelayService` на соединение, пир из target, который кабинет уже
+  аутентифицировал (`/session?peer=alice`, ASCII-имя ≤64, иначе close 1008).
+  `TcpWebSocket::accept` — серверная половина RFC 6455 (101 +
+  `Sec-WebSocket-Accept`, клиентские кадры обязаны быть маскированы, серверные
+  нет), `try_clone`/`shutdown`/`close_with` — для reader/writer потоков.
+- `ws::web::WebSocketLink` (wasm32): `web-sys::WebSocket`,
+  `binaryType=arraybuffer`, колбэки в `WebSocketEvent` (Opened/Message/Closed/
+  Failed); кадровый цикл кормит ими `BrowserSession`, `send_frame` проверяет
+  `ready_state` и лимит кадра до отправки.
+- `BrowserSocket` держит очереди за `Arc<Mutex<_>>`; `SocketHandle` — конец
+  колбэков (JS пишет, сессия читает), очередь больше 64 непринятых кадров
+  закрывает сокет вместо роста без предела.
+- `ws::bridge::BridgedLink` — тот же кадровый цикл на нативном сокете (reader и
+  writer потоки), поэтому браузерный профиль проверяется без браузера.
+- `examples/relay_host` — хост для страниц; `examples/browser_ws_conformance`
+  нативно гоняет два профиля через два сокета (head 2), под wasm32 экспортирует
+  `run`. В Chromium два контекста (alice Owner, bob Editor) сошлись на head 2:
+  `PASS alice version=2 both pixels crossed` и `PASS bob version=2 red survived
+  and green landed`; `verify` хоста — `red=[255,0,0,255] green=[0,255,0,255]`.
+- `RelayService::serve` закрывает соединение после отказа на неразбираемый кадр
+  (раньше блокировался на следующем чтении); `BrowserClient::poll` превращает
+  закрытие транспорта без колбэка в тот же `Offline`, не оставляя запрос в полёте.
+- Тесты: 105 (90 it + 15 unit; +6 host: два desktop-клиента через TCP, reconnect
+  с хвостом, пир без имени, битый кадр, корреляция id, два browser-профиля через
+  `BridgedLink`; +3 unit сокета/хоста).
+- Зависимости: `web-sys`/`js-sys`/`wasm-bindgen` под `cfg(target_arch="wasm32")`,
+  `wasm-bindgen-futures` — только dev-dep примера; версии из lock, `Cargo.lock`
+  +3 ребра. `.github` не тронут.
+- Гейты: локально `fmt --check`, `clippy --all-targets -- -D warnings`, 105/105,
+  `xtask layers` 31/31 и wasm-check крейта и примера. Форк-CI — **422 `Actions
+  has been disabled for this repository`**; пункт `photocraft-fork-ci-actions-
+  disabled` в очереди с 2026-12-09, обход — локальный прогон и гейт-ветка.
+- Что не установлено: TLS (терминирует кабинет), идентичность подписью (в v1
+  пир из target), 100+ МП, PSD после мержа.
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
 |---|---|
 | Документный кодекс для structural и join-from-document на конверте | контракты |
-| Два профиля браузера через настоящий WebSocket (in-process автомат уже прогнан в Chromium), 100+ МП, PSD round-trip после мержа | тесты/клиент |
+| 100+ МП, PSD round-trip после мержа, замеры `Patch`/`Document::clone` | тесты/клиент |
 | Замена локального `seam` общим контрактом `craft-crdt`/`craft-libs` | контракты |
 
 ## Гейты
@@ -361,21 +399,20 @@
 - `cargo xtask layers`
 - для затронутого движка (если понадобится) — `cargo test -p photocraft-engine`
 
-- Форк-CI (агентский хост недоступен): ветка `gate/rfc0020-adapter` от
-  `origin/main` `2cab7a8ca1` + merge `89be90f240`, `.github` закреплён на
-  `fork/main`; прогон `48182306762` на `fb65daed73` — **success**: Linux
-  build/lint/test + gate, web/wasm, git-sources; Windows build/lint и test.
-  Предыдущий прогон `48131994256` (`3652a9103a` + `951f60a707`) также был
-  success; первый прогон той базы `48119380924` падал только на производных
-  `Cargo.lock`/`docs/scorecard.md` merge-результата. Первый прогон на этой базе (`48119380924`) упал только на
-  производных файлах merge-результата: `Cargo.lock` называл адаптер версией
-  0.23.1 при workspace 0.24.3, scorecard — 28 корней из 28; проверки кода
-  (fmt, clippy, layers, panel-commands, test-binaries, script-hosts) прошли и
-  в нём. Оба файла регенерированы в гейт-ветке (`8b374ae9a2`), в PR они не
-  переносятся.
+- Форк-CI: ветка `gate/rfc0020-adapter` теперь `668b355109`
+  (`origin/main` `2cab7a8ca1` + merge `89be90f240` + merge `a60eccfcf4`,
+  `.github` закреплён на `fork/main`). Диспатч `ci.yml` 2026-12-09 вернул
+  **HTTP 422 `Actions has been disabled for this repository`** — платформа, не
+  workflow-scope: пункт `photocraft-fork-ci-actions-disabled` в очереди, условие
+  снятия — включённые Actions в `copoka/photocraft`. Прогон `48182306762` на
+  `fb65daed73` (без девятого инкремента) — **success**: Linux build/lint/test +
+  gate, web/wasm, git-sources; Windows build/lint и test.
 - Локальный прогон — вспомогательный, не замена CI: `cc` в системе нет,
   сборка идёт через подставной линкер и распакованный gcc-root
-  (`/tmp/opencode/fakecc`, `/tmp/opencode/gccroot`). `cargo test -p
-  photocraft-collab-adapter` на merge-результате — 74 it + 8 unit, зелёные.
+  (`/tmp/opencode/fakecc`, `/tmp/opencode/gccroot`). На `a60eccfcf4`:
+  `cargo test -p photocraft-collab-adapter` 105/105 (90 it + 15 unit),
+  `clippy --all-targets -- -D warnings` и `fmt --check` чисто,
+  `cargo check --target wasm32-unknown-unknown` крейта и сборка примера,
+  `cargo xtask layers` 31/31.
 
 `../scripts/remote-build.sh` — когда агентский хост снова доступен.
