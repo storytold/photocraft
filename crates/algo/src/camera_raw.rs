@@ -81,6 +81,8 @@ fn to_shared(p: &CameraRaw) -> craft_develop::camera_raw::CameraRaw {
     s.noise_luminance_detail = p.noise_luminance_detail;
     s.noise_color = p.noise_color;
     s.noise_color_detail = p.noise_color_detail;
+    s.noise_luminance_contrast = p.noise_luminance_contrast;
+    s.noise_color_smoothness = p.noise_color_smoothness;
     s.grain_amount = p.grain_amount;
     s.grain_size = p.grain_size;
     s.grain_roughness = p.grain_roughness;
@@ -136,6 +138,8 @@ fn copy_from_shared(s: &craft_develop::camera_raw::CameraRaw, p: &mut CameraRaw)
     p.noise_luminance_detail = s.noise_luminance_detail;
     p.noise_color = s.noise_color;
     p.noise_color_detail = s.noise_color_detail;
+    p.noise_luminance_contrast = s.noise_luminance_contrast;
+    p.noise_color_smoothness = s.noise_color_smoothness;
     p.grain_amount = s.grain_amount;
     p.grain_size = s.grain_size;
     p.grain_roughness = s.grain_roughness;

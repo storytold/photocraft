@@ -36,3 +36,38 @@ fn camera_raw_keeps_in_range_noise_untouched() {
     assert_eq!(p.noise_luminance, 25.0);
     assert_eq!(p.noise_color, 40.0);
 }
+
+#[test]
+fn camera_raw_clamps_luminance_contrast_and_color_smoothness() {
+    let p = photocraft_engine::lens_cmds::raw_params("filter.cameraRaw", &json!({"noiseLuminanceContrast": 1e9, "noiseColorSmoothness": -3.0}))
+        .expect("params parse");
+    assert_eq!(p.noise_luminance_contrast, 100.0, "Luminance Contrast clamps to 100");
+    assert_eq!(p.noise_color_smoothness, 0.0, "Color Smoothness clamps to 0");
+    let rest = photocraft_engine::lens_cmds::raw_params("filter.cameraRaw", &json!({})).expect("params parse");
+    assert_eq!((rest.noise_luminance_contrast, rest.noise_color_smoothness), (0.0, 50.0), "both at rest by default");
+}
+
+/// Luminance Contrast reaches the develop: with luminance noise reduction on, it brings back some of the texture the
+/// smoothing took.
+#[test]
+fn luminance_contrast_brings_back_texture_the_smoothing_took() {
+    let (w, h) = (48usize, 48usize);
+    let noisy: Vec<[f32; 4]> = (0..w * h)
+        .map(|i| {
+            let v = 0.5 + 0.2 * (((i * 7919) % 101) as f32 / 100.0 - 0.5) + 0.1 * (((i % w) / 6 + (i / w) / 6) % 2) as f32;
+            [v, v, v, 1.0]
+        })
+        .collect();
+    let spread = |px: &[[f32; 4]]| {
+        let mean = px.iter().map(|q| q[0]).sum::<f32>() / px.len() as f32;
+        px.iter().map(|q| (q[0] - mean).powi(2)).sum::<f32>() / px.len() as f32
+    };
+    let develop = |contrast: f32| {
+        let p = photocraft_engine::lens_cmds::raw_params("filter.cameraRaw", &json!({"noiseLuminance": 80.0, "noiseLuminanceContrast": contrast}))
+            .expect("params parse");
+        let mut px = noisy.clone();
+        photocraft_algo::camera_raw::develop(&mut px, w, h, &p, &Default::default(), false);
+        px
+    };
+    assert!(spread(&develop(100.0)) > spread(&develop(0.0)));
+}
