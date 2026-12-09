@@ -107,6 +107,31 @@ fn uniform_areas_cut_at_rec601_luma_102() {
     }
 }
 
+#[test]
+fn linear_document_ring_uses_display_encoded_brightness() {
+    let mut h = harness(json!({"depth": 32}), 40.0);
+    fill(&mut h, None, "#333333");
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Light);
+    h.state_mut().run("edit.assignProfile", json!({"profile": "linear-srgb"})).unwrap();
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Dark, "linear 0.2 is displayed above the ring threshold");
+}
+
+#[test]
+fn monitor_conversion_updates_the_ring_without_moving_the_pointer() {
+    let mut h = harness(json!({}), 40.0);
+    fill(&mut h, None, "#606060");
+    h.state_mut().run("edit.assignProfile", json!({"profile": "prophoto-compat"})).unwrap();
+    h.state_mut().run("edit.colorSettings", json!({"monitorProfile": "prophoto-compat"})).unwrap();
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Light, "matching profiles leave the low stored luma");
+    let revision = h.state().session.active().unwrap().revision;
+
+    h.state_mut().run("edit.colorSettings", json!({"monitorProfile": "srgb"})).unwrap();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(h.state().session.active().unwrap().revision, revision);
+    assert_eq!(shown(&h), RingTone::Dark, "the same pixel is brighter after the monitor conversion");
+}
+
 /// An area is read, not the hotspot pixel: a 10 px light square under a 40 px ring on black keeps it white, a 60 px one
 /// turns it black; on a black | white edge it turns black exactly when the hotspot reaches the first white pixel.
 #[test]

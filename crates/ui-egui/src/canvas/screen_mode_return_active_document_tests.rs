@@ -111,7 +111,7 @@ impl Desktop {
 
 type App = Harness<'static, Box<PhotocraftApp>>;
 
-fn steps(h: &mut App, desktop: &RefCell<Desktop>, count: usize) {
+fn steps<State>(h: &mut Harness<'_, State>, desktop: &RefCell<Desktop>, count: usize) {
     for _ in 0..count {
         {
             let mut desktop = desktop.borrow_mut();
@@ -119,7 +119,9 @@ fn steps(h: &mut App, desktop: &RefCell<Desktop>, count: usize) {
             h.input_mut().viewports = desktop.infos();
             h.input_mut().focused = desktop.keyboard.is_none();
         }
+        let frame = h.ctx.cumulative_frame_nr_for(ViewportId::ROOT);
         h.step();
+        assert_eq!(h.ctx.cumulative_frame_nr_for(ViewportId::ROOT), frame + 1, "send root inputs through root_events");
         let mut desktop = desktop.borrow_mut();
         desktop.follow_focus(h.output());
         let shown = desktop.shown.clone();
@@ -161,14 +163,48 @@ fn mode(h: &mut App, desktop: &RefCell<Desktop>, mode: &str) {
     steps(h, desktop, 3);
 }
 
-fn key(h: &mut App, desktop: &RefCell<Desktop>, key: egui::Key) {
-    for pressed in [true, false] {
-        h.event(egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE });
-        // One host update per frame: a harness step with two queued events runs two frames and the stand-in would
-        // drop the first frame's native requests.
+/// The simulated desktop must receive each frame's native commands before the next input.
+fn root_events<State>(h: &mut Harness<'_, State>, desktop: &RefCell<Desktop>, events: impl IntoIterator<Item = egui::Event>) {
+    for event in events {
+        h.input_mut().events.push(event);
         steps(h, desktop, 1);
     }
+}
+
+fn key(h: &mut App, desktop: &RefCell<Desktop>, key: egui::Key) {
+    let events = [true, false].map(|pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+    root_events(h, desktop, events);
     steps(h, desktop, 2);
+}
+
+#[test]
+fn root_input_batch_applies_focus_from_the_first_frame() {
+    let focused = ViewportId::from_hash_of("first-frame focus fixture");
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(420.0, 340.0));
+    let desktop = Rc::new(RefCell::new(Desktop { windows: vec![(focused, 1, rect)], keyboard: Some(focused), ..Default::default() }));
+    let shared = desktop.clone();
+    let focus_at = Pos2::new(10.0, 10.0);
+    let later = Pos2::new(20.0, 20.0);
+    let mut h = Harness::builder().build_ui_state(
+        move |ui, _| {
+            shared.borrow_mut().shown.push(focused);
+            let pointer = ui.input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    egui::Event::PointerMoved(at) => Some(*at),
+                    _ => None,
+                })
+            });
+            if pointer == Some(focus_at) {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Focus);
+            } else if pointer == Some(later) {
+                assert!(shared.borrow().keyboard.is_none(), "the next frame sees the earlier root focus request");
+            }
+        },
+        (),
+    );
+    assert_eq!(desktop.borrow().keyboard, Some(focused));
+    root_events(&mut h, &desktop, [egui::Event::PointerMoved(focus_at), egui::Event::PointerMoved(later)]);
+    assert!(desktop.borrow().keyboard.is_none(), "the later frame did not discard the earlier command");
 }
 
 fn keyboard_document(h: &App, desktop: &Desktop) -> Option<DocId> {
@@ -176,45 +212,60 @@ fn keyboard_document(h: &App, desktop: &Desktop) -> Option<DocId> {
     h.state().ui.document_windows.floating.iter().find(|(group, _)| group.id == window)?.0.shown
 }
 
-#[test]
-fn f_and_escape_preserve_the_last_active_document_and_native_focus() {
-    for full_screen in ["fullScreenWithMenuBar", "fullScreen"] {
-        for escape in [false, true] {
-            for switch in [false, true] {
-                for initial in [0, 1] {
-                    let (mut h, desktop) = floating_pair();
-                    h.state_mut().session.set_active(initial);
-                    let placed = h.state().ui.document_windows.floating.clone();
-                    mode(&mut h, &desktop, full_screen);
-                    assert!(desktop.borrow().windows.is_empty(), "full screen hides both native windows");
-                    if switch {
-                        // The activation command shared by Ctrl+Tab.
-                        h.state_mut().run("document.activate", json!({"offset": 1})).unwrap();
-                        steps(&mut h, &desktop, 2);
-                    }
-                    let expected = h.state().session.active().unwrap().doc.id;
-                    desktop.borrow_mut().raised.clear();
-                    if escape {
-                        key(&mut h, &desktop, egui::Key::Escape);
-                    } else {
-                        // F cycles With Menu Bar through Full Screen before Standard.
-                        if full_screen == "fullScreenWithMenuBar" {
-                            key(&mut h, &desktop, egui::Key::F);
-                        }
-                        key(&mut h, &desktop, egui::Key::F);
-                    }
-                    steps(&mut h, &desktop, 4);
-                    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::Standard);
-                    assert_eq!(h.state().session.active().unwrap().doc.id, expected, "{full_screen}, Escape {escape}, switch {switch}, initial {initial}");
-                    assert_eq!(keyboard_document(&h, &desktop.borrow()), Some(expected), "the OS keyboard follows the preserved document");
-                    assert_eq!(h.state().ui.document_windows.floating, placed, "window places and sizes survive the return");
-                    let requests = desktop.borrow().raised.len();
-                    steps(&mut h, &desktop, 4);
-                    assert_eq!(desktop.borrow().raised.len(), requests, "restoration stops requesting focus after the OS acknowledges it");
-                }
+fn return_to_standard_preserves_document_and_native_focus(full_screen: &str, escape: bool) {
+    for switch in [false, true] {
+        for initial in [0, 1] {
+            let (mut h, desktop) = floating_pair();
+            h.state_mut().session.set_active(initial);
+            let placed = h.state().ui.document_windows.floating.clone();
+            mode(&mut h, &desktop, full_screen);
+            assert!(desktop.borrow().windows.is_empty(), "full screen hides both native windows");
+            if switch {
+                // The activation command shared by Ctrl+Tab.
+                h.state_mut().run("document.activate", json!({"offset": 1})).unwrap();
+                steps(&mut h, &desktop, 2);
             }
+            let expected = h.state().session.active().unwrap().doc.id;
+            desktop.borrow_mut().raised.clear();
+            if escape {
+                key(&mut h, &desktop, egui::Key::Escape);
+            } else {
+                // F cycles With Menu Bar through Full Screen before Standard.
+                if full_screen == "fullScreenWithMenuBar" {
+                    key(&mut h, &desktop, egui::Key::F);
+                }
+                key(&mut h, &desktop, egui::Key::F);
+            }
+            steps(&mut h, &desktop, 4);
+            assert_eq!(h.state().ui.view.screen_mode, ScreenMode::Standard);
+            assert_eq!(h.state().session.active().unwrap().doc.id, expected, "{full_screen}, Escape {escape}, switch {switch}, initial {initial}");
+            assert_eq!(keyboard_document(&h, &desktop.borrow()), Some(expected), "the OS keyboard follows the preserved document");
+            assert_eq!(h.state().ui.document_windows.floating, placed, "window places and sizes survive the return");
+            let requests = desktop.borrow().raised.len();
+            steps(&mut h, &desktop, 4);
+            assert_eq!(desktop.borrow().raised.len(), requests, "restoration stops requesting focus after the OS acknowledges it");
         }
     }
+}
+
+#[test]
+fn f_from_full_screen_with_menu_bar_preserves_document_and_native_focus() {
+    return_to_standard_preserves_document_and_native_focus("fullScreenWithMenuBar", false);
+}
+
+#[test]
+fn escape_from_full_screen_with_menu_bar_preserves_document_and_native_focus() {
+    return_to_standard_preserves_document_and_native_focus("fullScreenWithMenuBar", true);
+}
+
+#[test]
+fn f_from_full_screen_preserves_document_and_native_focus() {
+    return_to_standard_preserves_document_and_native_focus("fullScreen", false);
+}
+
+#[test]
+fn escape_from_full_screen_preserves_document_and_native_focus() {
+    return_to_standard_preserves_document_and_native_focus("fullScreen", true);
 }
 
 #[test]
