@@ -2434,3 +2434,18 @@ fn the_navigator_follows_the_open_box_and_lets_go_when_it_ends() {
     assert!(h.state().ui.transform.is_none());
     assert!(!bounds(h.state()).is_positive(), "the box ended: nothing extra");
 }
+
+/// #17186: the Navigator panel replays its last run while its version holds, so the version must move with the box.
+#[test]
+fn a_box_drag_moves_the_navigator_panels_version() {
+    let mut h = harness(app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24)), egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    let key = |app: &PhotocraftApp| crate::panels::region_versions::panel(app, "navigator");
+    let before = key(h.state());
+    assert_eq!(before, key(h.state()), "the same state settles");
+    move_box(h.state_mut(), 32.0, 0.0);
+    assert_ne!(before, key(h.state()), "a drag that moves only the box changes the version");
+}

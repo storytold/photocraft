@@ -507,6 +507,9 @@ impl PhotocraftApp {
         let closed: Vec<DocId> = self.view_docs.iter().filter(|d| !ids.contains(d)).cloned().collect();
         if !closed.is_empty() {
             let ctx = self.ctx().clone();
+            for doc in &closed {
+                crate::transform_tool::forget_navigator_above(&ctx, *doc);
+            }
             crate::dialogs::cancel_for_closed(self, &ctx, &closed);
         }
         self.view_docs = ids;

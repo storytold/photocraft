@@ -72,6 +72,24 @@ fn closed_documents_release_navigator_and_canvas_records() {
     assert!(app.navigator_textures.is_empty());
 }
 
+/// #17186: the Navigator's texture for the layers over an open transform box goes with its document.
+#[test]
+fn a_closed_document_releases_the_navigators_covering_texture() {
+    let mut app = app_on_two_displays();
+    let ctx = app.ctx().clone();
+    let first = app.session.active().unwrap().doc.id;
+    let tex = ctx.load_texture("navigator-above-test", egui::ColorImage::filled([8, 8], egui::Color32::WHITE), TextureOptions::LINEAR);
+    let id = tex.id();
+    ctx.data_mut(|d| d.insert_temp(crate::transform_tool::navigator_above_key(first), ((0u64, 0u64, 0u64), tex)));
+    app.run("file.new", json!({"width":32,"height":32})).unwrap();
+    app.sync_views();
+    assert!(ctx.tex_manager().read().meta(id).is_some(), "an open document keeps its texture");
+    drop(app.session.close(0));
+    app.sync_views();
+    assert!(ctx.tex_manager().read().meta(id).is_none(), "the closed document's covering texture goes");
+    let _: Option<crate::transform_tool::NavigatorAbove> = None;
+}
+
 /// The revision of document `idx`'s canvas composite on `output` this pass, recorded as shown, as a display draws it.
 fn composite_revision(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>) -> Revision {
     let prep = CompositePrep::new(app, ctx, idx, output, None).expect("an open document");

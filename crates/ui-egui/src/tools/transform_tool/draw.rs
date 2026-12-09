@@ -266,9 +266,9 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
     {
         // One texture for the layers over the box, kept until they change or the monitor profile does. The covering
         // pixels are document values like the moving ones, so they take the same monitor conversion.
-        let key = egui::Id::unique(("navigator-above", pv.doc.id.0));
+        let key = navigator_above_key(pv.doc.id);
         let revision = (pv.session, above.composites(), display.as_ref().map_or(0, |d| d.key));
-        let kept: Option<((u64, u64, u64), egui::TextureHandle)> = ctx.data(|d| d.get_temp(key));
+        let kept: Option<NavigatorAbove> = ctx.data(|d| d.get_temp(key));
         let handle = match kept {
             Some((r, handle)) if r == revision => handle,
             _ => {
@@ -284,6 +284,18 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
         push(handle.id(), &points, &uv, vec![0, 1, 2, 0, 2, 3], egui::Color32::WHITE);
     }
     shapes
+}
+
+/// The Navigator's texture for the layers over the box: the state it was built for, and the handle.
+pub(crate) type NavigatorAbove = ((u64, u64, u64), egui::TextureHandle);
+
+pub(crate) fn navigator_above_key(doc: photocraft_doc::DocId) -> egui::Id {
+    egui::Id::unique(("navigator-above", doc.0))
+}
+
+/// Drops the Navigator's texture for the layers over `doc`'s box, when the document closes (#17186).
+pub(crate) fn forget_navigator_above(ctx: &egui::Context, doc: photocraft_doc::DocId) {
+    ctx.data_mut(|d| d.remove::<NavigatorAbove>(navigator_above_key(doc)));
 }
 
 /// What the box draws for the styled layer at `zoom`, as the framework's styled preview builds it: the composite and its

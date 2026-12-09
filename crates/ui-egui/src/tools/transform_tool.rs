@@ -39,10 +39,12 @@ pub use begin::{
 };
 pub(crate) use commit::{SAVE_FOR_WEB, committing};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
-pub(crate) use draw::navigator_shapes;
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
+#[cfg(test)]
+pub(crate) use draw::{NavigatorAbove, navigator_above_key};
 pub use draw::{SessionShown, show_in_canvas};
+pub(crate) use draw::{forget_navigator_above, navigator_shapes};
 pub(crate) use draw::{moves_selection, selection_map};
 pub(crate) use options_bar::bar_key;
 pub use options_bar::{options_bar, reset_warp};
