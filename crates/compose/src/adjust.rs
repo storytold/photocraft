@@ -12,6 +12,7 @@ use crate::Buffer;
 
 mod channels;
 mod color;
+mod grain;
 pub mod temperature_tint;
 mod tone;
 
@@ -28,6 +29,7 @@ pub use color::{
     hue_range_tables, hue_saturation, hue_saturation_in, lut3d_sample, photo_filter_matrix, range_lightness, rgb_to_hsl, selective_color,
     selective_color_weights, vibrance_lin, vibrance_px,
 };
+pub use grain::{GrainParams, grain_px};
 #[cfg(test)]
 use tone::LUT_SIZE;
 pub(crate) use tone::apply_tone;
@@ -299,6 +301,9 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             map_rgb(buf, |c| std::array::from_fn(|ch| curves[ch].eval(c[ch])))
         }
         Adjustment::SelectiveColor { relative, adjustments } => map_rgb(buf, |c| selective_color(c, *relative, adjustments)),
+        Adjustment::Grain { amount, size, roughness, monochrome, seed } => {
+            grain::apply(&GrainParams::new(*amount, *size, *roughness, *monochrome, seed.unwrap_or(0) as u32), buf, depth);
+        }
         Adjustment::ColorLookup { lut: Some(table), size, tetrahedral, dither, .. } if lut3d_len(*size).is_some_and(|len| table.len() >= len) => {
             let (n, w, x0, y0) = (*size as usize, buf.rect.width().max(1) as usize, buf.rect.x0, buf.rect.y0);
             for (i, p) in buf.px.iter_mut().enumerate() {

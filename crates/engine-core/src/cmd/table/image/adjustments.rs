@@ -9,6 +9,11 @@ pub fn specs() -> Vec<CommandSpec> {
     const ADJ: &[(&str, &str, &str)] = &[
         ("brightnessContrast", "Brightness/Contrast…", r##"{"brightness":-150..150=0,"contrast":-50..100=0,"legacy":bool=false}"##),
         (
+            "grain",
+            "Grain…",
+            r##"{"amount":0..100=25,"size":0..100=25,"roughness":0..100=50,"monochrome":bool=true,"seed":i32?} (film grain placed by document position, strongest in the midtones: amount = strength, size = clump size (0 = one pixel), roughness = how much finer grain is mixed in, monochrome = one grain for all channels, else colour grain)"##,
+        ),
+        (
             "levels",
             "Levels…",
             r##"{"inBlack":0..253=0,"gamma":0.01..9.99=1,"inWhite":2..255=255,"outBlack":0..255=0,"outWhite":0..255=255,"red":json,"green":json,"blue":json,"eyedropper":json} (top level = composite; per channel {"inBlack","gamma","inWhite","outBlack","outWhite"} under red/green/blue, gray, cyan/magenta/yellow/black or lightness/a/b; eyedropper = the dialog's Set Black/Neutral Gray/White Point picker {"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1}: black/white set each channel's input black/white to the sample, gray each channel's gamma so the sample turns neutral at its luma; colour composites: RGB and Grayscale (no gray); Image adjustments targeting a mask, alpha or Quick Mask sample that gray plane in any document mode, applied over the given levels)"##,
@@ -84,6 +89,9 @@ pub fn specs() -> Vec<CommandSpec> {
         }
     }
 
+    /// Kinds offered only as adjustment layers.
+    const LAYER_ONLY: &[&str] = &["grain"];
+
     for &(kind, label, params) in ADJ {
         let layer_id: &'static str = Box::leak(format!("layer.newAdjustmentLayer.{kind}").into_boxed_str());
         let image_id: &'static str = Box::leak(format!("image.adjustments.{kind}").into_boxed_str());
@@ -114,6 +122,10 @@ pub fn specs() -> Vec<CommandSpec> {
             },
             journal: true,
         });
+        // Grain is a layer only: Image › Adjustments has no destructive Grain (Filter › Noise adds noise to pixels).
+        if LAYER_ONLY.contains(&kind) {
+            continue;
+        }
         v.push(CommandSpec {
             id: image_id,
             label,

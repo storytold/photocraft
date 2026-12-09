@@ -378,6 +378,14 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             p[0] = [n as f32, if *tetrahedral { 1.0 } else { 0.0 }, if *dither { 1.0 } else { 0.0 }, 0.0];
             (16, p, Some(rows))
         }
+        Adjustment::Grain { amount, size, roughness, monochrome, seed } => {
+            // compose::adjust::GrainParams; the noise is placed by `adj_px`, 32-bit documents by F_HDR.
+            let g = adjust::GrainParams::new(*amount, *size, *roughness, *monochrome, seed.unwrap_or(0) as u32);
+            p[0] = [g.amount, g.inv_cell, g.roughness, if g.monochrome { 1.0 } else { 0.0 }];
+            // Both halves are exact in float parameters, including seeds with their high bits set.
+            p[1] = [(g.seed & 0xffff) as f32, (g.seed >> 16) as f32, 0.0, 0.0];
+            (18, p, None)
+        }
         // Identity on the CPU too (not evaluated there).
         Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => (0, p, None),
     }

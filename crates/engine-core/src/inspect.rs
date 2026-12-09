@@ -143,7 +143,11 @@ fn layer_sel(
         LayerContent::Adjustment(a) => {
             // The same kind and parameters the adjustment commands take (`inBlack` 0..255, …),
             // not the internal model.
-            v["adjustment"] = json!({"kind": crate::commands::adjustment_kind(a), "params": crate::adjust_params::to_params(a)});
+            let mut params = crate::adjust_params::to_params(a);
+            if matches!(a, Adjustment::Grain { seed: None, .. }) {
+                params["seed"] = json!(0);
+            }
+            v["adjustment"] = json!({"kind": crate::commands::adjustment_kind(a), "params": params});
             // Kept as imported and never rendered (#6541): agents and the Layers panel can tell.
             if let Adjustment::Unsupported { psd_key, .. } = a {
                 v["adjustment"]["unsupported"] = json!(true);

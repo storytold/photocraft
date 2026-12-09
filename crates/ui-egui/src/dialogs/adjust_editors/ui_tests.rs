@@ -18,7 +18,7 @@ use crate::PhotocraftApp;
 #[path = "history_merge_tests.rs"]
 mod history_merge_tests;
 
-const ALL_KINDS: [&str; 16] = [
+const ALL_KINDS: [&str; 17] = [
     "brightnessContrast",
     "levels",
     "curves",
@@ -35,10 +35,11 @@ const ALL_KINDS: [&str; 16] = [
     "gradientMap",
     "selectiveColor",
     "colorLookup",
+    "grain",
 ];
 
 /// Kinds whose Properties editor has a slider the first drag of `every_adjustment_layer_edits_through_properties` moves.
-const SLIDER_KINDS: [&str; 11] = [
+const SLIDER_KINDS: [&str; 12] = [
     "brightnessContrast",
     "exposure",
     "vibrance",
@@ -50,6 +51,7 @@ const SLIDER_KINDS: [&str; 11] = [
     "posterize",
     "threshold",
     "selectiveColor",
+    "grain",
 ];
 
 fn app_harness(kind: &str, mode: &str, depth: u32) -> Harness<'static, Box<PhotocraftApp>> {
@@ -205,6 +207,22 @@ mod every_adjustment_layer_edits_through_properties {
             }
         }
     }
+}
+
+/// #1748: Grain's Monochrome checkbox in the Properties panel is one edit of the layer, one history step.
+#[test]
+fn grain_monochrome_toggles_in_one_step() {
+    let mut h = app_harness("grain", "rgb", 8);
+    let (_, before) = layer(&h);
+    assert!(matches!(before, Adjustment::Grain { monochrome: true, .. }), "{before:?}");
+    let steps = history_len(&h);
+    let r = label_rect(&h, "Monochrome").expect("Monochrome checkbox");
+    click(&mut h, r.center());
+    h.run_steps(4);
+    let (_, after) = layer(&h);
+    let Adjustment::Grain { monochrome: false, amount, .. } = after else { panic!("{after:?}") };
+    assert!(matches!(before, Adjustment::Grain { amount: a, .. } if a == amount), "the sliders are kept");
+    assert_eq!(history_len(&h), steps + 1, "one history step");
 }
 
 /// #8047: the framework Channel Mixer editor has red, green and blue outputs only, so a CMYK
