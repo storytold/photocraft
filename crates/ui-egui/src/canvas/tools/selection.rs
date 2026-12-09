@@ -577,14 +577,17 @@ impl SelectionPass<'_> {
 
 /// The measured click concerns an already selected complete row/column, not a line merely
 /// crossing another selection. Check only that line once at the press, stopping at its first gap.
+/// The mask is read without the 100% zoom hit-test shift (#18123): a lone selected line is a hard
+/// rectangle, and the shifted test would read the line before it.
 fn selected_line(probe: &PcSelection, kind: MarqueeKind, at: Point) -> bool {
     let size = probe.size();
+    let Some(sel) = probe.selection.as_ref() else { return false };
     if !at.x.is_finite() || !at.y.is_finite() || at.x < 0.0 || at.y < 0.0 || at.x >= f64::from(size.width) || at.y >= f64::from(size.height) {
         return false;
     }
     match kind {
-        MarqueeKind::SingleRow => (0..size.width).all(|x| probe.inside_selection(Point::new(f64::from(x) + 0.5, at.y))),
-        MarqueeKind::SingleColumn => (0..size.height).all(|y| probe.inside_selection(Point::new(at.x, f64::from(y) + 0.5))),
+        MarqueeKind::SingleRow => (0..size.width).all(|x| covers(sel, Point::new(f64::from(x) + 0.5, at.y), 0)),
+        MarqueeKind::SingleColumn => (0..size.height).all(|y| covers(sel, Point::new(at.x, f64::from(y) + 0.5), 0)),
         _ => false,
     }
 }
