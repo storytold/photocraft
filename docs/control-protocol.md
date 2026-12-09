@@ -457,7 +457,7 @@ How each MCP tool maps onto control methods in bridge mode:
 | `doc_open {path}` | `app.open {path}` |
 | `doc_place`, `doc_replace_smart_object`, `doc_import_data_sets`, `doc_export_layers`, `doc_export_data_sets` | Headless only. Bridge calls return a tool error. |
 | `doc_save {path?, tgaBits?, ddsCompression?, ddsMipmaps?, maximizeCompatibility?}` / `doc_export {path, tgaBits?, ddsCompression?, ddsMipmaps?, maximizeCompatibility?}` | `app.save {path?, tgaBits?, ddsCompression?, ddsMipmaps?, maximizeCompatibility?}` |
-| `doc_render_preview {max_side?}` | `ui.screenshot`, returned directly as PNG image content |
+| `render_preview {max_side?}` | `ui.screenshot`, returned directly as PNG image content |
 | `session_list`, `ui_inspect` | `ui.inspect` |
 | `ui_screenshot {max_side?}` | `ui.screenshot`, returned as PNG image content |
 | `ui_pointer {events, modifiers?, button?}` | `ui.pointer` (other arguments are an error) |
@@ -465,7 +465,9 @@ How each MCP tool maps onto control methods in bridge mode:
 | `ui_set {fields}` | `ui.set` |
 | `control_call {method, params}` | any method, passed through unchanged |
 
-Bridge previews capture the app window; passing `index` is an error. Headless `doc_render_preview` supports `index` without changing the active document.
+Bridge previews capture the app window. Passing `index` is an error. Headless `render_preview`
+supports `index` without changing the active document. MCP lists only `render_preview`, and
+direct calls using the older `doc_render_preview` name still work.
 
 The five headless file tools are omitted from bridge catalogs and from plain MCP discovery until
 it resolves to a headless session. Listing tools never starts the app or selects a session. Plain
@@ -624,7 +626,7 @@ A `batch` or `command_batch` stops at the first step whose result no longer fits
 the text content, so the reply still lists `completed`, `failed` and every result so far, ending
 with the budget error.
 
-Headless automation previews (`doc.render` / MCP `doc_render_preview`) allow a maximum requested
+Headless automation previews (`doc.render` / MCP `render_preview`) allow a maximum requested
 edge of 2048 pixels and a source document of at most 67,108,864 pixels. `maxSide: 0` (MCP
 `max_side: 0`) still means full size, but fails if the document's longest edge exceeds 2048.
 PNG results are capped at 5 MiB before base64 encoding or writing a rendered file. Preview
