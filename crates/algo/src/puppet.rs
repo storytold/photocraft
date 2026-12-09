@@ -1165,11 +1165,33 @@ pub fn warp_with_mesh(src: &Surface, bounds: Rect, mesh: &PuppetMesh, deformed: 
 /// mesh, as Photoshop moves a linked mask with its layer (#4910). The mask is `None` in the
 /// result when none was given.
 pub fn puppet_warp_with_mask(src: &Surface, bounds: Rect, w: &PuppetWarp, interp: Interp, mask: Option<&Surface>) -> Option<(Surface, Option<Surface>)> {
-    let (solver, v, order) = deform(src, bounds, w, ITERATIONS);
+    puppet_warp_with_mesh_source(src, bounds, w, interp, mask, None).map(|warp| (warp.pixels, warp.mask))
+}
+
+/// A raster Puppet Warp and its editable mask, with the coverage lifted from the source.
+pub struct PuppetRasterWarp {
+    pub pixels: Surface,
+    pub mask: Option<Surface>,
+    /// Alpha coverage of the original and moved meshes when built from masked pixels.
+    pub footprints: Option<[Surface; 2]>,
+}
+
+/// As [`puppet_warp_with_mask`], but derive the mesh from a masked view of the pixels.
+/// Render the unmasked source and move the editable mask separately so coverage is applied once.
+pub fn puppet_warp_with_mesh_source(
+    src: &Surface,
+    bounds: Rect,
+    w: &PuppetWarp,
+    interp: Interp,
+    mask: Option<&Surface>,
+    mesh_source: Option<&Surface>,
+) -> Option<PuppetRasterWarp> {
+    let (mesh_src, mesh_bounds) = mesh_source.map_or((src, bounds), |s| (s, s.content_bounds()));
+    let (solver, v, order) = deform(mesh_src, mesh_bounds, w, ITERATIONS);
     // No triangles (an expansion that shrinks every pixel away): nothing to warp. Rendering the
     // empty mesh would drop every pixel of the layer.
     if solver.mesh.tris.is_empty() {
-        return Some((src.clone(), mask.cloned()));
+        return Some(PuppetRasterWarp { pixels: src.clone(), mask: mask.cloned(), footprints: None });
     }
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for p in &v {
@@ -1179,8 +1201,18 @@ pub fn puppet_warp_with_mask(src: &Surface, bounds: Rect, w: &PuppetWarp, interp
     if area.is_nan() || area > MAX_WARP_PIXELS {
         return None;
     }
-    let out = render(src, bounds, &solver.mesh, &v, &order, interp);
-    Some((out, mask.map(|m| render_mask(m, &solver.mesh, &v, &order, interp))))
+    let pixels = render(src, bounds, &solver.mesh, &v, &order, interp);
+    let footprints = mesh_source.map(|_| {
+        let fmt = photocraft_color::PixelFormat::GRAYA8.with_sample(photocraft_color::SampleType::F32);
+        // The triangle sampler visits populated source tiles. Share one solid tile across
+        // exactly the original raster's sparse tile positions.
+        let mut solid = Surface::with_default(fmt, &[1.0, 1.0]);
+        let tile = solid.solid_tile(&[1.0, 1.0]);
+        solid.put_tiles(src.tiles().map(|(&coord, _)| (coord, tile.clone())));
+        [render(&solid, bounds, &solver.mesh, &solver.mesh.verts, &order, Interp::Nearest), render(&solid, bounds, &solver.mesh, &v, &order, Interp::Nearest)]
+    });
+    let mask = mask.map(|m| render_mask(m, &solver.mesh, &v, &order, interp));
+    Some(PuppetRasterWarp { pixels, mask, footprints })
 }
 
 /// Moves a one-channel layer mask with a deformed mesh: the mask under the mesh is lifted,

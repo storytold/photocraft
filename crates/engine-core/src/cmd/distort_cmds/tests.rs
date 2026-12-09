@@ -617,3 +617,71 @@ fn liquify_that_displaces_nothing_leaves_no_history_step() {
         assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc), "threaded {threaded}: the document was not replaced");
     }
 }
+
+#[test]
+fn puppet_mesh_excludes_pixels_hidden_by_a_linked_mask() {
+    let mut linked = masked_session(8, &[(30, 60)]);
+    let mut unlinked = masked_session(8, &[(30, 60)]);
+    let hidden = active_surface(&linked).pixel(50, 25);
+    unlinked.execute("layer.layerMask.linked", json!({"linked": false})).unwrap();
+    let params = json!({"pins": [{"src": [20, 25], "dst": [26, 29]}], "mode": "rigid", "expansion": 0});
+    for session in [&mut linked, &mut unlinked] {
+        session.execute(PUPPET, params.clone()).unwrap();
+        assert!(active_surface(session).sample_channel(26, 29, 3) > 0.9, "the visible part still moved");
+    }
+    assert!(active_surface(&linked).content_bounds().x1 < active_surface(&unlinked).content_bounds().x1);
+    assert!(active_surface(&unlinked).sample_channel(50, 29, 3) > 0.9, "an unlinked mask does not trim the mesh");
+    assert!(mask_at(&linked, 50, 25) < 0.01, "the stationary pixels remain masked");
+    linked.execute("layer.layerMask.enabled", json!({"enabled": false})).unwrap();
+    let doc = &linked.active().unwrap().doc;
+    let visible = photocraft_compose::render(doc, Rect::new(50, 25, 51, 26));
+    assert!(worst_px(&visible.px[0], &hidden) <= 1.0 / 255.0, "disabling the mask reveals the unchanged, stationary source");
+}
+
+#[test]
+fn puppet_refuses_a_fully_hidden_linked_mask_without_a_history_step() {
+    let mut s = masked_session(8, &[(10, 60)]);
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let result = s.execute(PUPPET, json!({"pins": [{"src": [20, 25], "dst": [26, 29]}]}));
+    assert!(result.unwrap_err().to_string().contains("linked mask leaves no visible pixels"));
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert_eq!(s.active().unwrap().doc, before);
+}
+
+#[test]
+fn puppet_keeps_hidden_pixels_outside_both_meshes_opaque_with_a_soft_selection() {
+    let mut s = masked_session(8, &[(30, 60)]);
+    let hidden = active_surface(&s).pixel(50, 25);
+    s.edit("soft selection", |doc, _| {
+        let mut selection = Surface::new(PixelFormat::GRAY8);
+        selection.fill_rect(Rect::new(10, 10, 60, 40), &[0.5]);
+        doc.selection = Some(selection);
+        Ok(())
+    })
+    .unwrap();
+    let reply = s.execute(PUPPET, json!({"pins": [{"src": [20, 25], "dst": [26, 29]}], "mode": "rigid", "expansion": 0})).unwrap();
+    assert_eq!(reply["changed"], true);
+    assert_eq!(active_surface(&s).pixel(50, 25), hidden, "the two stationary selection shares retain the original pixel");
+}
+
+#[test]
+fn puppet_does_not_reveal_hidden_raster_under_the_moved_mesh() {
+    for alpha in [0.5_f32, 1.0] {
+        let mut s = masked_session(8, &[(30, 60)]);
+        s.edit("paint the two regions", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(10, 10, 30, 40), &[1.0, 0.0, 0.0, alpha]);
+            surface.fill_rect(Rect::new(30, 10, 60, 40), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute(PUPPET, json!({"pins": [{"src": [20, 25], "dst": [44, 25]}], "mode": "rigid", "expansion": 0})).unwrap();
+
+        let moved = active_surface(&s).pixel(48, 25);
+        assert!(mask_at(&s, 48, 25) > 0.99, "the mask moved with the red pixels");
+        assert!(worst_px(&moved, &[1.0, 0.0, 0.0, alpha]) <= 1.0 / 255.0, "no hidden blue contamination at alpha {alpha}: {moved:?}");
+        assert!(active_surface(&s).sample_channel(57, 25, 2) > 0.99, "hidden blue outside the destination remains");
+        assert!(mask_at(&s, 57, 25) < 0.01, "remaining blue stays hidden");
+    }
+}
