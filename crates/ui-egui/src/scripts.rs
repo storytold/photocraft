@@ -362,11 +362,13 @@ impl Runtime {
 
     /// End the run now, for one that must start in its place: it is cancelled (its host is
     /// stopped) and its dialogs close at the next frame. Its playback, if it is a script step,
-    /// is the caller's to end.
+    /// is the caller's to end. The output says it was stopped.
     pub(crate) fn retire(&mut self) {
         if let Some(mut active) = self.run.take() {
             active.resume = None;
             active.run.cancel();
+            let template = "Stopped script {name}: another playback started";
+            self.log_line(&crate::i18n::fmt(tl!(template), &[("name", active.name.as_str())]));
             self.retiring.push(active);
         }
     }
