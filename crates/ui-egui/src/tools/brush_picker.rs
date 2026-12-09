@@ -63,6 +63,13 @@ impl<'a> PickerInput<'a> {
         Self { source: brush_source(presets, parts), recent: brush_source(presets, tip_only()), current, values, tip, face }
     }
 
+    /// The Selection Brush's input (#16848): its head is Size and Hardness alone, with no tip widget (no angle or
+    /// roundness), whatever tip the brush holds. Its field opens the compact form, without the presets.
+    fn size_and_hardness(mut self) -> Self {
+        self.values = BrushPickerValues::new(f64::from(self.face.size), Some(f64::from(self.face.hardness)));
+        self
+    }
+
     /// Every row's key, in list order, in the scope of `ui`.
     fn keys(&self, ui: &egui::Ui) -> Vec<BrushKey> {
         self.source.rows(ui.ctx(), &Env::of(ui)).iter().map(|r| r.key.clone()).collect()
@@ -98,30 +105,36 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     }
 }
 
-/// The compact form's own rows under the picker's head, for the Background Eraser (#11910) and the Color Replacement
-/// tool (#11931): the brush and the tool's "Tolerance:" control they edit, the brush as it was before the pass, the
+/// The compact form's own rows under the picker's head, for the Background Eraser (#11910), the Color Replacement
+/// tool (#11931) and Quick Selection (#12928): the brush and the tool's "Tolerance:" control (Quick Selection has none)
+/// they edit, the brush as it was before the pass, the
 /// coalesce key of an edit and a value typed out of range.
 struct CompactRows {
     tool: Tool,
     before: BrushSettings,
     brush: BrushSettings,
-    tolerance: String,
+    tolerance: Option<String>,
     key: Option<String>,
     out_of_range: Option<RangeAlert>,
 }
 
 impl CompactRows {
-    fn new(tool: Tool, brush: &BrushSettings, tolerance: &str) -> Self {
-        Self { tool, before: brush.clone(), brush: brush.clone(), tolerance: tolerance.to_owned(), key: None, out_of_range: None }
+    fn new(tool: Tool, brush: &BrushSettings, tolerance: Option<&String>) -> Self {
+        Self { tool, before: brush.clone(), brush: brush.clone(), tolerance: tolerance.cloned(), key: None, out_of_range: None }
     }
 
     /// Draws the tool's rows.
     fn show(&mut self, ui: &mut egui::Ui) {
-        if self.tool == Tool::ColorReplacement {
-            let out = crate::bg_eraser_popup::color_replacement_rows(ui, &mut self.brush, &mut self.tolerance);
-            (self.key, self.out_of_range) = (out.key, out.out_of_range);
-        } else {
-            self.key = crate::bg_eraser_popup::rows(ui, &mut self.brush, &mut self.tolerance);
+        match (self.tool, &mut self.tolerance) {
+            (Tool::ColorReplacement, Some(tolerance)) => {
+                let out = crate::bg_eraser_popup::color_replacement_rows(ui, &mut self.brush, tolerance);
+                (self.key, self.out_of_range) = (out.key, out.out_of_range);
+            }
+            (_, Some(tolerance)) => self.key = crate::bg_eraser_popup::rows(ui, &mut self.brush, tolerance),
+            (_, None) => {
+                let out = crate::bg_eraser_popup::quick_selection_rows(ui, &mut self.brush);
+                (self.key, self.out_of_range) = (out.key, out.out_of_range);
+            }
         }
     }
 
@@ -129,10 +142,10 @@ impl CompactRows {
     /// and the range alert of a value typed out of range.
     fn apply(self, app: &mut PhotocraftApp, ui: &egui::Ui) {
         commit_keyed(app, &self.before, &self.brush, self.key);
-        if let Some(stored) = tolerance_control(app, self.tool)
-            && *stored != self.tolerance
+        if let (Some(stored), Some(tolerance)) = (tolerance_control(app, self.tool), self.tolerance)
+            && *stored != tolerance
         {
-            *stored = self.tolerance;
+            *stored = tolerance;
         }
         if let Some(alert) = &self.out_of_range {
             crate::tools::option_cells::range_alert(app, ui, alert);
@@ -149,16 +162,20 @@ fn tolerance_control(app: &mut PhotocraftApp, tool: Tool) -> Option<&mut String>
     }
 }
 
-/// The inputs of `tool`'s compact rows (the tool, its `brush` and its "Tolerance:" control in `options`); `None` for a
-/// tool without the compact form.
-fn compact_input<'a>(tool: Tool, brush: &'a Tracked<BrushSettings>, options: &'a ToolOptions) -> Option<(Tool, &'a Tracked<BrushSettings>, &'a String)> {
+/// The inputs of `tool`'s compact rows (the tool, its `brush` and its "Tolerance:" control in `options`, which Quick
+/// Selection has none of); `None` for a tool without the compact form.
+fn compact_input<'a>(tool: Tool, brush: &'a Tracked<BrushSettings>, options: &'a ToolOptions) -> Option<CompactInput<'a>> {
     let tolerance = match tool {
-        Tool::BackgroundEraser => &options.bg_tolerance_control,
-        Tool::ColorReplacement => &options.cr_tolerance_control,
+        Tool::BackgroundEraser => Some(&options.bg_tolerance_control),
+        Tool::ColorReplacement => Some(&options.cr_tolerance_control),
+        Tool::QuickSelection => None,
         _ => return None,
     };
     Some((tool, brush, tolerance))
 }
+
+/// What [`compact_input`] gives a compact form's rows: the tool, its brush and its "Tolerance:" control, if it has one.
+type CompactInput<'a> = (Tool, &'a Tracked<BrushSettings>, Option<&'a String>);
 
 /// Sends each event of a head edit as a `tools.setBrush`; the events of one gesture share the coalesce key, so the
 /// gesture is one command.
@@ -212,9 +229,9 @@ pub(crate) fn apply(app: &mut PhotocraftApp, ui: &egui::Ui, keys: &[BrushKey], o
 }
 
 /// The picker at the point `app.ui.brush_picker` holds (a right-click on the canvas), while it is open. A tool without
-/// a picker closes it. The Background Eraser and the Color Replacement tool show the compact form with their own rows
-/// under the head. A memoized view: it runs when the presets, the brush's tip or face, the current preset, the picker's
-/// state or the compact rows' inputs change, or when input reaches its popover.
+/// a picker closes it. The Background Eraser, the Color Replacement tool and Quick Selection show the compact form with
+/// their own rows under the head. A memoized view: it runs when the presets, the brush's tip or face, the current
+/// preset, the picker's state or the compact rows' inputs change, or when input reaches its popover.
 pub(crate) fn show_at(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     let Some(at) = app.ui.brush_picker else { return };
     if !crate::paint_mouse::has_brush_picker(app.ui.tool) {
@@ -255,7 +272,7 @@ struct CanvasProps<'a> {
     current: Option<BrushKey>,
     state: &'a mut Tracked<BrushPickerState<BrushKey>>,
     at: [f32; 2],
-    compact: Option<(Tool, &'a Tracked<BrushSettings>, &'a String)>,
+    compact: Option<CompactInput<'a>>,
     out: Outbox<'a, CanvasEvent>,
 }
 
@@ -291,7 +308,7 @@ fn with_rows<'p>(picker: BrushPresetPicker<'p, BrushKey>, rows: Option<&'p mut C
 }
 
 /// Every input of the options bar's picker field: the presets, what it shows of the brush (its tip and face), the
-/// picker's view state and, for the Color Replacement tool, the tool and the brush and tolerance its compact rows edit.
+/// picker's view state and, for the Color Replacement tool and Quick Selection, the tool and the brush and tolerance its compact rows edit.
 #[derive(MemoProps)]
 struct FieldProps<'a> {
     presets: &'a Tracked<Arc<Vec<BrushPreset>>>,
@@ -300,8 +317,10 @@ struct FieldProps<'a> {
     current: Option<BrushKey>,
     enabled: bool,
     clone_stamp: bool,
+    /// The Selection Brush's field: the compact form with Size and Hardness only (#16848).
+    size_and_hardness: bool,
     state: &'a mut Tracked<BrushPickerState<BrushKey>>,
-    compact: Option<(Tool, &'a Tracked<BrushSettings>, &'a String)>,
+    compact: Option<CompactInput<'a>>,
     out: Outbox<'a, FieldEvent>,
 }
 
@@ -311,8 +330,9 @@ struct FieldEvent(BrushPresetPickerOutput<BrushKey>, Vec<BrushKey>, Option<Compa
 
 /// The closed picker field of the options bar, which opens the popover. `enabled` is false for the Eraser in Block
 /// mode, which paints with no brush. The Color Replacement tool's field opens the compact form, the same popup as its
-/// canvas right-click (#11931). A memoized view: it runs when the presets, the brush's tip or face, the current
-/// preset, the picker's state or the compact rows' inputs change, while its popover is open, or when input reaches it.
+/// canvas right-click (#11931), and so does Quick Selection's (#12928); the Selection Brush's opens it with Size and
+/// Hardness alone (#16848). A memoized view: it runs when the presets, the brush's tip or face, the current preset,
+/// the picker's state or the compact rows' inputs change, while its popover is open, or when input reaches it.
 pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bool) {
     let mut sent = Vec::new();
     let tools = &app.session.tools;
@@ -323,6 +343,7 @@ pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bo
         current: current_key(tools),
         enabled,
         clone_stamp: app.ui.tool == Tool::CloneStamp,
+        size_and_hardness: app.ui.tool == Tool::SelectionBrush,
         state: &mut app.ui.brush_picker_state,
         compact: compact_input(app.ui.tool, &tools.brush, &app.ui.tool_options),
         out: Outbox::new(&mut sent),
@@ -340,7 +361,11 @@ pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bo
 fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
     let mut compact = props.compact.map(|(tool, brush, tolerance)| CompactRows::new(tool, brush, tolerance));
     let mut input = PickerInput::new(props.presets, props.tip, props.face, props.current.clone(), props.state.parts);
+    if props.size_and_hardness {
+        input = input.size_and_hardness();
+    }
     let picker = input.picker(bind_tracked!(props.state)).enabled(props.enabled);
+    let picker = if props.size_and_hardness { picker.compact(true) } else { picker };
     let out = with_rows(picker, compact.as_mut()).show(ui);
     if props.clone_stamp && !out.open {
         let face = &out.response;
@@ -383,6 +408,10 @@ fn default_settings() -> BrushPickerSettings {
 /// framework clamps the scale and turns the parts on when none is.
 pub fn restore(app: &mut PhotocraftApp) {
     let mut saved = app.session.prefs().brush_picker.clone();
+    if saved.is_null() {
+        app.ui.brush_picker_state.restore(&default_settings());
+        return;
+    }
     crate::tool_memory::upgrade_picker_view(&mut saved);
     let mut merged = serde_json::to_value(default_settings()).unwrap_or(Value::Null);
     if let (Some(base), Some(over)) = (merged.as_object_mut(), saved.as_object()) {
@@ -518,3 +547,7 @@ mod range_alert_tests;
 #[cfg(test)]
 #[path = "../color_replacement_brush_popup_tests.rs"]
 mod color_replacement_popup_tests;
+
+#[cfg(test)]
+#[path = "../quick_selection_brush_picker_tests.rs"]
+mod quick_selection_brush_picker_tests;

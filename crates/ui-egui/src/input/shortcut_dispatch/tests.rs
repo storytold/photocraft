@@ -30,13 +30,15 @@ fn realistic() -> photocraft_engine::Session {
     s.execute("file.new", json!({"width": 240, "height": 160})).unwrap();
     s.execute("layer.new.layer", json!({"name": "in-group"})).unwrap();
     s.execute("layer.groupLayers", json!({"name": "group"})).unwrap();
+    // Group Layers opens a one-layer group; close it so the layers created next stay at the root.
+    let group = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setExpanded", json!({"layer": group.0, "expanded": false})).unwrap();
     s.execute("type.create", json!({"x": 20, "y": 60, "text": "Hello"})).unwrap();
     let paint = s.execute("layer.new.layer", json!({"name": "paint"})).unwrap()["layer"].as_u64().unwrap();
     s.execute("select.rect", json!({"x": 20, "y": 20, "width": 80, "height": 60})).unwrap();
     s.execute("edit.fill", json!({"color": "#3070c0"})).unwrap();
     s.execute("layer.select", json!({"layer": paint})).unwrap();
-    // Group Layers makes a collapsed group; open it so the panel shows the layer inside. (Opened
-    // last: an open active group would take the new layers above inside it, as in Photoshop.)
+    // Open every group last so the panel shows the layer inside, and the rows the walk expects.
     s.execute("layer.setExpanded", json!({"all": true, "expanded": true})).unwrap();
     s
 }
@@ -421,6 +423,37 @@ fn content_aware_scale_explains_background_recovery_options() {
         let st = app.session.active().unwrap();
         assert_eq!(st.doc.is_background(st.active_layer.unwrap()), use_selection);
     }
+}
+
+#[test]
+fn content_aware_scale_names_the_multiple_layer_restriction_on_background() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+    let background = session.active().unwrap().active_layer.unwrap();
+    session.execute("layer.new.layer", json!({"name": "Foreground"})).unwrap();
+    let foreground = session.active().unwrap().active_layer.unwrap();
+    session.execute("layer.select", json!({"layers": [foreground.0, background.0]})).unwrap();
+    let mut app = PhotocraftApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    let id = crate::cas_transform::COMMAND;
+    let st = app.session.active().unwrap();
+    assert_eq!(st.active_layer, Some(background));
+    assert_eq!(st.selected_layers().len(), 2);
+    assert!(st.doc.is_background(background) && st.doc.selection.is_none());
+    let revision = st.revision;
+    assert!(!crate::menus::is_enabled(&app, id));
+
+    super::dispatch(&mut app, &ctx, id);
+    assert!(app.ui.status.contains("select a single layer"), "{}", app.ui.status);
+    assert!(app.ui.status_error);
+    assert!(app.ui.transform.is_none());
+    assert_eq!(app.session.active().unwrap().revision, revision);
+
+    app.sync_views();
+    let pending = set_pending_crop(&mut app);
+    super::dispatch(&mut app, &ctx, id);
+    assert!(app.ui.status.ends_with("commit or cancel the current crop first"), "{}", app.ui.status);
+    assert_eq!(crate::crop_ui::frame(&app).map(|crop| crop.rect), Some(pending));
 }
 
 #[test]
@@ -948,7 +981,10 @@ fn fit_shortcut_records_and_f6_fits_the_resized_canvas() {
     let view = &h.state().ui.views[0];
     assert!(!view.asks(craft::ui::canvas::ViewCommands::FitOnScreen), "the real canvas frame consumed Fit on Screen");
     assert!(view.zoom > 0.1 && view.zoom < 1.0, "{}", view.zoom);
-    assert_eq!(view.center, [900.0, 540.0]);
+    // Centred in the part of the canvas the scroll bars leave: the canvas's centre shows a point right of and below the
+    // document's centre by the same amount.
+    let [dx, dy] = [view.center[0] - 900.0, view.center[1] - 540.0];
+    assert!(dx > 0.0 && (dx - dy).abs() < 1e-3, "centred clear of the scroll bars: {:?}", view.center);
     assert_eq!(h.state().ui.status, "Played 2 steps");
 }
 
