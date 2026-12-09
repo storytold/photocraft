@@ -58,6 +58,9 @@ fn can_convert(s: &Session) -> std::result::Result<(), String> {
 /// actions) is checked with this alone: it converts that layer whatever else is selected.
 pub(crate) fn can_convert_active(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
+    if d.doc.mode == ColorMode::Indexed {
+        return Err("Background from Layer is unavailable in Indexed Color mode".into());
+    }
     if background_id(&d.doc).is_some() {
         return Err("the document already has a Background layer".into());
     }
@@ -101,9 +104,23 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some(v) => LayerId(v.as_u64().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "`layer` must be a layer id".into() })?),
     };
+    // Adding a layer mask targets it and swaps the toolbox to the mask's swatches.
+    // The measured RGB/8 conversion paints the layer with the pixel background colour.
+    let masked_pixels = s.tools.mask_targeted
+        && !s.tools.quick_mask_on
+        && s.active().is_some_and(|st| {
+            st.doc.mode == ColorMode::Rgb
+                && st.doc.depth == photocraft_doc::SampleType::U8
+                && st.active_layer == Some(id)
+                && st
+                    .doc
+                    .layer(id)
+                    .is_some_and(|layer| matches!(layer.content, LayerContent::Raster(_)) && layer.mask.as_ref().is_some_and(|mask| mask.enabled))
+        });
+    let swatch = if masked_pixels { s.tools.other_colors[1] } else { s.tools.background };
     // The background colour in the document's mode, as Edit › Fill uses it: a Grayscale
     // document converts it to its grey rather than taking the composite's luma (#17308).
-    let [red, green, blue, _] = crate::color_cmds::swatch_in_doc(s, s.tools.background);
+    let [red, green, blue, _] = crate::color_cmds::swatch_in_doc(s, swatch);
     let background = [red, green, blue];
     // The reference names the state "Convert to Background" however the command runs (#17305).
     s.edit("Convert to Background", |doc, active| {
@@ -178,6 +195,10 @@ pub fn specs() -> Vec<CommandSpec> {
         run: background_from_layer,
     }]
 }
+
+#[cfg(test)]
+#[path = "../background_from_layer_indexed_tests.rs"]
+mod background_from_layer_indexed_tests;
 
 #[cfg(test)]
 mod tests {

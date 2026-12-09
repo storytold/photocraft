@@ -20,6 +20,25 @@ pub(crate) fn topmost_ungrouped_selection(doc: &Document, selected: &[LayerId]) 
     (root.count() + 1 == ids.len()).then_some(top.id)
 }
 
+/// New Layer follows the topmost selected panel row, including a selection across
+/// two ordinary groups. Keep the active-layer fallback for other cross-group
+/// selections. A selected group header is above its own selected descendants.
+pub(crate) fn new_layer_selection_anchor(doc: &Document, selected: &[LayerId]) -> Option<LayerId> {
+    if selected.len() < 2 {
+        return None;
+    }
+    let index = doc.layers.index();
+    let groups: HashSet<_> = selected
+        .iter()
+        .filter_map(|&id| index.parent(id))
+        .filter(|&id| doc.layer(id).is_some_and(|parent| parent.artboard().is_none() && parent.frame.is_none()))
+        .collect();
+    if groups.len() > 1 && (groups.len() != 2 || selected.iter().any(|id| groups.contains(id) || doc.artboard_of(*id).is_some())) {
+        return None;
+    }
+    index.roots(selected).last().copied()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     /// New Layer, New Group, new adjustment and fill layers: inside the anchor when it is an open
@@ -47,13 +66,16 @@ pub enum Place {
     Into,
 }
 
-/// Placement only for the canonical New Layer command. Its expanded/collapsed-artboard rules
-/// must not change shared Auto callers, or the unmeasured locked/hidden and Alt-footer cases.
-pub(crate) fn new_plain_layer(doc: &Document, anchor: Option<LayerId>, below: bool, from_footer: bool) -> Place {
+/// Placement only for the canonical New Layer command, from the menu, the shortcut and the Layers
+/// panel's New Layer button alike (Alt+click's dialog included, #20886). Its expanded/collapsed-
+/// artboard rules must not change shared Auto callers, or the unmeasured locked/hidden cases.
+/// `earlier_footer`: the Alt+click dialog's cases #20886 did not measure (Ctrl+Alt, a neutral
+/// fill), which keep their earlier [`Place::Auto`].
+pub(crate) fn new_plain_layer(doc: &Document, anchor: Option<LayerId>, below: bool, earlier_footer: bool) -> Place {
     if below {
         return Place::Below;
     }
-    if from_footer {
+    if earlier_footer {
         return Place::Auto;
     }
     let board = anchor.and_then(|id| doc.layers.iter().find(|layer| layer.id == id)).filter(|layer| layer.visible && !layer.locks.any());

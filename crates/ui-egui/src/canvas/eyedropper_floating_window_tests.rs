@@ -279,12 +279,41 @@ fn a_press_after_an_eyedropper_sample_in_the_focused_window_edits_that_windows_d
     desktop.h.state_mut().ui.tool_options.eyedropper.source = SampleSource::All;
     desktop.click(true, [250.0, 200.0], Modifiers::NONE);
     assert_eq!(desktop.h.state().session.active_index(), Some(0), "the sample leaves A active");
-    // Shift skips the scoped sample: the press places a colour sampler, which belongs to the window's document.
+    // The first Shift press activates the inactive document without editing either document.
+    desktop.click(true, [150.0, 150.0], Modifiers::SHIFT);
+    let app = desktop.h.state();
+    let samplers: Vec<usize> = app.session.documents().iter().map(|state| state.color_samplers.len()).collect();
+    assert_eq!(samplers, [0, 0], "activation adds no colour sampler");
+    assert_eq!(app.session.active_index(), Some(1), "the focused window's document is active for its next press");
     desktop.click(true, [150.0, 150.0], Modifiers::SHIFT);
     let app = desktop.h.state();
     let samplers: Vec<usize> = app.session.documents().iter().map(|state| state.color_samplers.len()).collect();
     assert_eq!(samplers, [0, 1], "the colour sampler lands in B, never in A");
-    assert_eq!(app.session.active_index(), Some(1), "the focused window's document is active for its next press");
+}
+
+pub(crate) fn verify_inactive_floating_drag() {
+    let mut desktop = Desktop::new();
+    desktop.h.state_mut().ui.tool_options.eyedropper.source = SampleSource::Current;
+    let before = saved(desktop.h.state());
+    let from = desktop.at(true, [350.0, 150.0]);
+    let to = desktop.at(true, [150.0, 150.0]);
+    let b = desktop.viewport(true);
+    let old = desktop.h.state().session.tools.foreground;
+    desktop.event(true, Event::PointerMoved(from));
+    // The OS focuses the window with the press, as in `Desktop::click`: a hover alone never focuses it.
+    desktop.host.borrow_mut().focused = Some(b);
+    desktop.event(true, Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    assert_eq!(desktop.h.state().session.tools.foreground, old);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "press does not activate B");
+    desktop.steps(2);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "OS focus during the hold does not activate B");
+    desktop.event(true, Event::PointerMoved(to));
+    near(desktop.h.state().session.tools.foreground, [20.0 / 255.0, 180.0 / 255.0, 200.0 / 255.0]);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "drag does not activate B");
+    desktop.event(true, Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    desktop.steps(2);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0));
+    assert_eq!(saved(desktop.h.state()), before);
 }
 
 #[test]

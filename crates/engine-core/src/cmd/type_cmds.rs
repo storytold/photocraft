@@ -191,6 +191,13 @@ pub fn check_steps(p: &Value) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Starting value in stored points for a relative leading step.
+pub fn leading_step_base(style: &CharStyle, auto_leading: f32) -> f32 {
+    let auto = if auto_leading.is_finite() && auto_leading > 0.0 { auto_leading } else { ParagraphStyle::default().auto_leading };
+    let base = style.leading_pt.unwrap_or(auto * style.size_pt);
+    if base.is_finite() { base } else { 0.0 }
+}
+
 /// Relative character steps (Photoshop's ⌥↑/↓ leading, ⇧⌥↑/↓ baseline shift and ⌥←/→ tracking
 /// over a selection): every character moves from its own value, so mixed values keep their
 /// differences. Auto leading starts from the value layout uses, the paragraph's auto-leading
@@ -226,10 +233,7 @@ fn step_char_metrics(t: &mut TextLayer, a: usize, b: usize, p: &Value) -> bool {
     for (pa, pb, auto) in pieces {
         style_range(t, pa, pb, &|st| {
             if let Some(by) = leading_by {
-                let auto = if auto.is_finite() && auto > 0.0 { auto } else { default_auto };
-                let base = st.leading_pt.unwrap_or(auto * st.size_pt);
-                let base = if base.is_finite() { base } else { 0.0 };
-                st.leading_pt = Some((base + by).clamp(LEADING_MIN_PT, LEADING_MAX_PT));
+                st.leading_pt = Some((leading_step_base(st, auto) + by).clamp(LEADING_MIN_PT, LEADING_MAX_PT));
             }
             if let Some(by) = shift_by {
                 let base = if st.baseline_shift_pt.is_finite() { st.baseline_shift_pt } else { 0.0 };
@@ -1037,6 +1041,17 @@ pub fn commits_as_selection(mode: ColorMode, t: &TextLayer) -> bool {
     measured && matches!(mode, ColorMode::Indexed | ColorMode::Bitmap)
 }
 
+/// Whether committing the Type-tool text on working layer `layer` leaves no type layer in a
+/// Multichannel document (#17919): the glyphs are printed as 100 % ink, anti-aliased, into every
+/// active ink channel and their outline is selected. Only the measured case qualifies: horizontal
+/// point text in an 8-bit document whose channels [`crate::multichannel_cmds::active_inks`] can
+/// name. Paragraph and vertical text, 16-bit documents and other targets keep their type layer.
+/// The Type tool then runs `type.createSelection` with `removeLayer` and `fillInks`.
+pub fn commits_as_ink_fill(st: &crate::DocState, layer: LayerId) -> bool {
+    let Some(LayerContent::Text(t)) = st.doc.layer(layer).map(|l| &l.content) else { return false };
+    matches!(t.shape, TextShape::Point) && t.orientation == Orientation::Horizontal && crate::multichannel_cmds::active_inks(st, Some(layer)).is_some()
+}
+
 /// Name the step the Type tool's commit made in such a document (#12041). The commit runs the Type
 /// Mask tools' `type.createSelection` with `removeLayer` - the same conversion, coalesced into the
 /// one step of the typing session - and that command names the step "Type Mask", while Photoshop's
@@ -1144,8 +1159,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(given) = given {
                     note_typed_name(s, id, &given);
                 }
-                let bounds = s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.surface()).map(|c| c.content_bounds());
-                let mut out = json!({ "layer": id.0, "bounds": bounds.map(|r| [r.x0, r.y0, r.x1, r.y1]) });
+                let bounds = s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.surface()).map(|c| {
+                    let r = c.content_bounds();
+                    [r.x0, r.y0, r.x1, r.y1]
+                });
+                let mut out = json!({ "layer": id.0, "bounds": bounds, "boundsLTRB": bounds });
                 if let Some(LayerContent::Text(t)) = s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
                     let warnings = crate::type_extra_cmds::missing_font_warnings_for_layer(t);
                     if !warnings.is_empty() {
