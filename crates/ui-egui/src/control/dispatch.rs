@@ -1457,10 +1457,15 @@ fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
         ctx.request_repaint();
         return ok(json!({"status": app.ui.status}));
     }
+    // Read the held key before considering a direct Properties pick. The tool host handles Space
+    // navigation, as well as repositioning a Crop frame or a selection or shape still being drawn.
+    let space = parsed.modifiers.get("space").and_then(Value::as_bool).unwrap_or(false);
     // The nonmodal Properties picker owns the press as it does for a physical click. Use the
     // document point directly, and do not interrupt a gesture the canvas has already started.
     if button == PointerButton::Primary
         && !ToolHost::in_gesture(ctx, canvas)
+        && !space
+        && !craft::ui::runtime::keys::held(ctx).contains(&Key::Space)
         && !app.dialog_open()
         && app.discard.is_none()
         && !crate::prefs_ui::shortcuts_open(app)
@@ -1477,10 +1482,6 @@ fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
         }
     }
     let mods = tool_mods(modifiers_from(&parsed.modifiers));
-    // Space held: the Crop tool moves the frame being drawn, a marquee, lasso or shape being drawn moves
-    // instead of growing. Like a modifier flag, it may be top-level or grouped under "modifiers"; it is a held key
-    // for the length of the request, and the tool host's momentary tools read it from the held keys.
-    let space = p.get("modifiers").unwrap_or(p).get("space").and_then(Value::as_bool).unwrap_or(false);
     if space {
         ToolHost::inject(ctx, canvas, ToolInput::hold(Key::Space));
     }

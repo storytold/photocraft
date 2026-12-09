@@ -53,7 +53,7 @@ fn top_dialog(app: &mut PhotocraftApp, ctx: &egui::Context) -> Value {
 
 #[test]
 fn control_pointer_samples_the_armed_properties_white_point() {
-    for kind in ["levels", "curves"] {
+    for (kind, mut pan) in [("levels", json!({"space": true})), ("curves", json!({"modifiers": {"space": true}}))] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.session.execute("file.new", json!({"width": 400, "height": 300, "mode": "rgb", "depth": 8})).unwrap();
         app.session.execute("select.rect", json!({"x": 200, "y": 0, "width": 200, "height": 300})).unwrap();
@@ -76,6 +76,22 @@ fn control_pointer_samples_the_armed_properties_white_point() {
         );
         assert_eq!(reply["ok"], true, "{kind}: {reply}");
         assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{kind}: hover and release do not sample");
+
+        let ctx = app.ctx().clone();
+        assert_eq!(call(&mut app, &ctx, "ui.set", json!({"zoom": 2, "center": [200, 150]}))["ok"], true);
+        crate::canvas::testing::frame(&mut app);
+        let center = app.ui.views[0].center;
+        pan["events"] = json!([
+            {"kind": "down", "x": 250, "y": 150},
+            {"kind": "move", "x": 190, "y": 150},
+            {"kind": "up", "x": 190, "y": 150}
+        ]);
+        assert_eq!(pointer(&mut app, pan)["ok"], true, "{kind}: Space drag was accepted");
+        assert!(app.ui.views[0].center[0] > center[0], "{kind}: Space drag panned the view");
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{kind}: panning adds no history");
+        assert_eq!(app.run("document.pixel", at.clone()).unwrap(), before, "{kind}: panning does not sample");
+        assert!(crate::layer_picker::armed(&app).is_some(), "{kind}: panning keeps the picker armed");
+
         let reply = pointer(
             &mut app,
             json!({"events": [
@@ -107,7 +123,8 @@ fn control_pointer_cannot_sample_a_properties_picker_behind_the_save_prompt() {
     crate::canvas::testing::frame(&mut app);
     assert!(crate::discard_ui::host_id(&app).is_some(), "the save prompt is open");
     assert!(crate::layer_picker::armed(&app).is_some(), "the Properties picker is still armed beneath the prompt");
-    call(&mut app, &ctx, "ui.pointer", json!({"events": [{"kind": "down", "x": 10, "y": 10}]}));
+    let reply = call(&mut app, &ctx, "ui.pointer", json!({"events": [{"kind": "down", "x": 10, "y": 10}]}));
+    assert_eq!(reply["ok"], true, "the pointer request reached the canvas route: {reply}");
     assert_eq!(app.session.active().unwrap().history.past_len(), steps);
 }
 
