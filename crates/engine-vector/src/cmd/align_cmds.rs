@@ -433,6 +433,25 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         let blended = seamless.then(|| b.composite.read_region(area));
         (weights, blended)
     };
+    // The Background can't have a mask. In a two-layer panorama Photoshop leaves it the
+    // Background, unmasked under the other layer (#14214); otherwise (not measured yet) it
+    // becomes a normal layer first, as when adding a mask to it (#5745).
+    let keep_background = method == "panorama" && ids.len() == 2;
+    // The kept Background shows wherever it has pixels, so the other layer shows only where it
+    // doesn't: hidden over the canvas the Background fills, as measured; past the canvas its
+    // seam weights stay as they were. Done before the tones are
+    // pulled, so a layer the Background hides is not toned from pixels that are not shown.
+    let mut weights = weights;
+    let bg_alpha = ids.iter().zip(&alpha).find(|(id, _)| keep_background && doc.is_background(**id)).map(|(_, a)| a);
+    if let Some(bg_alpha) = bg_alpha {
+        for (id, wt) in ids.iter().zip(weights.iter_mut()) {
+            if !doc.is_background(*id) {
+                for (v, a) in wt.iter_mut().zip(bg_alpha) {
+                    *v *= 1.0 - a;
+                }
+            }
+        }
+    }
     // Seamless Tones and Colors changes the layers' own pixels (#14210), toward the merged picture.
     // A pixel-locked layer keeps its pixels: it still takes part in the blend and gets its mask, but
     // its tones are left as they were, and the reply says so.
@@ -479,30 +498,15 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     });
     let top = *ids.last().ok_or_else(|| EngineError::Other("Auto-Blend needs two or more layers".into()))?;
     let label = "Auto-Blend Layers";
-    // The Background can't have a mask. In a two-layer panorama Photoshop leaves it the
-    // Background, unmasked under the other layer (#14214); otherwise (not measured yet) it
-    // becomes a normal layer first, as when adding a mask to it (#5745).
-    let keep_background = method == "panorama" && ids.len() == 2;
-    // The kept Background shows wherever it has pixels, so the other layer shows only where it
-    // doesn't: hidden over the canvas the Background fills, as measured; past the canvas its
-    // seam weights stay as they were.
-    let mut weights = weights;
-    let bg_alpha = ids.iter().zip(&alpha).find(|(id, _)| keep_background && doc.is_background(**id)).map(|(_, a)| a);
-    if let Some(bg_alpha) = bg_alpha {
-        for (id, wt) in ids.iter().zip(weights.iter_mut()) {
-            if !doc.is_background(*id) {
-                for (v, a) in wt.iter_mut().zip(bg_alpha) {
-                    *v *= 1.0 - a;
-                }
-            }
-        }
-    }
     // Stack Images leaves the bottom layer showing everywhere, under the sharp parts of the
     // layers above (#14212). Measured with two layers, Seamless Tones off and no masks before;
     // the other runs keep complementary masks. Within that case the mask is white whatever the
     // layers hold (#16725): a soft or styled top, a group, effects or Advanced Blending on the
     // bottom, or bottom pixels past the blended area, even where that changes the composite.
     let reveal_bottom = method == "stack" && !seamless && ids.len() == 2 && ids.iter().all(|id| doc.layer(*id).is_some_and(|l| l.mask.is_none()));
+    // Where the history stood, so a Fill Transparent Areas that fails takes the blend back with it.
+    let current = |s: &Session| s.active().and_then(|st| st.history.row_id(st.history.past_len()));
+    let state_before = current(s);
     let depth_layer = s.edit(label, |doc, active| {
         for (i, (id, wt)) in ids.iter().zip(&weights).enumerate() {
             if toned[i]
@@ -542,7 +546,21 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(depth_id)
     })?;
-    let merged = if fill_transparent { Some(fill_transparent_areas(s, &ids)?) } else { None };
+    let merged = if fill_transparent {
+        match fill_transparent_areas(s, &ids) {
+            Ok(merged) => Some(merged),
+            Err(e) => {
+                // The blend, the stamp and the selection are already recorded: the command fails as a whole.
+                let mut guard = 0;
+                while current(s) != state_before && guard < 16 && s.rollback() {
+                    guard += 1;
+                }
+                return Err(e);
+            }
+        }
+    } else {
+        None
+    };
     Ok(json!({
         "method": method,
         "layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(),

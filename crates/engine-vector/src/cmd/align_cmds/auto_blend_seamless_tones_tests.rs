@@ -209,3 +209,42 @@ fn a_fill_that_cannot_load_the_canvas_is_refused_before_the_blend() {
     assert!(e.contains("working memory"), "{e}");
     assert_eq!(s.active().unwrap().history.past_len(), past, "nothing was changed");
 }
+
+/// Review of #21151: layers in a pixel-locked group leave the stamp locked, so the fill refuses it. The command then
+/// fails as a whole: the blend, the stamp and the selection it had recorded are taken back.
+#[test]
+fn a_failed_fill_takes_the_blend_back() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": W, "height": H, "background": "transparent"})).unwrap();
+    s.execute("layer.new.group", json!({"name": "Locked"})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap();
+    let mut ids = Vec::new();
+    s.edit("children", |doc, _| {
+        for (name, x0, x1, gain) in [("Left", 0, 240, 1.0f32), ("Right", 160, W, 0.7)] {
+            let mut child = Layer::raster(name, doc.pixel_format());
+            ids.push(child.id);
+            let surf = child.surface_mut().unwrap();
+            for y in 0..H {
+                for x in x0..x1 {
+                    let v = scene(x, y) * gain;
+                    surf.fill_rect(Rect::new(x, y, x + 1, y + 1), &[v, v, v, 1.0]);
+                }
+            }
+            if let LayerContent::Group(g) = &mut doc.layer_mut(group).unwrap().content {
+                g.children.push(child);
+            }
+        }
+        doc.layer_mut(group).unwrap().locks.set("pixels", true);
+        Ok(())
+    })
+    .unwrap();
+    select(&mut s, &ids);
+    let before = (s.active().unwrap().history.past_len(), s.active().unwrap().doc.layers.len());
+    let left_before = mean(&s, ids[0], 20, 60);
+    let e = s.execute("edit.autoBlendLayers", json!({"method": "panorama", "contentAwareFill": true}));
+    assert!(e.is_err(), "the fill is refused on a pixel-locked stamp");
+    let st = s.active().unwrap();
+    assert_eq!((st.history.past_len(), st.doc.layers.len()), before, "the blend is taken back");
+    assert!(ids.iter().all(|id| st.doc.layer(*id).unwrap().mask.is_none()), "no mask is left behind");
+    assert_eq!(mean(&s, ids[0], 20, 60), left_before);
+}
