@@ -44,7 +44,7 @@ fn craft_i18n() -> String {
     let required = std::env::var("CRAFT_I18N_REQUIRED").is_ok_and(|v| v.trim() == "1");
     let mut revision = String::new();
     let entries = match std::env::var_os("CRAFT_I18N_DIR").filter(|d| !d.is_empty()) {
-        // Not canonicalized: on Windows that gives \`\\?\C:\…\`, which \`include_str!\` can't read.
+        // Not canonicalized: on Windows that gives `\\\\?\\C:\\…`, which `include_str!` can't read.
         Some(dir) => {
             let dir = std::path::PathBuf::from(dir);
             match locales(&dir.join("locales")) {
