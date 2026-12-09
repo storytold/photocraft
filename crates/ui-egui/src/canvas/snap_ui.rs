@@ -120,9 +120,10 @@ fn moving_set_for(app: &PhotocraftApp, moving_pixels: Option<bool>) -> Vec<Layer
 
 /// The Single Row and Single Column Marquee select the line under the pointer: the selection's edges are no target,
 /// or a click on the last selected line would land on the line beside it (#18173). Their press inside the selection
-/// and the selection drag already leave the selection out.
+/// and the selection drag already leave the selection out. With Command held the press goes to the Move stand-in,
+/// whose layer move snaps to the selection as the Move tool's does.
 fn line_marquee(app: &PhotocraftApp) -> bool {
-    matches!(app.ui.tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
+    matches!(app.ui.tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee) && !moves_as_move_tool(app)
 }
 
 /// The box the live Move-tool drag started from, while a whole-layer drag of one single layer runs:

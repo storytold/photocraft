@@ -111,3 +111,23 @@ fn the_rectangular_marquee_still_snaps_to_the_selection_edge() {
     assert_eq!(got.x0, 200, "the press snapped onto the old selection's right edge: {got:?}");
     assert!(got.x1 > got.x0 && got != Rect::new(100, 100, 200, 200), "a new rectangle: {got:?}");
 }
+
+/// With Command held the line marquees hand the press to the Move stand-in. With two layers selected it moves them
+/// whole, so the selection's edges are a target again, as they are for the Move tool.
+#[test]
+fn the_command_move_stand_in_still_snaps_to_the_selection() {
+    let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::NONE };
+    for tool in TOOLS {
+        let mut app = app(tool);
+        let background = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
+        let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+        assert!(!super::options(h.state(), None).selection, "{tool:?}: the line marquee itself does not snap to the selection");
+        h.event(egui::Event::ModifiersChanged(command));
+        h.run_steps(2);
+        assert!(super::options(h.state(), None).selection, "{tool:?}: the Command layer move snaps to the selection");
+    }
+}
