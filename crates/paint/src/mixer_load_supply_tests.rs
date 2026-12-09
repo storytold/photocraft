@@ -151,8 +151,9 @@ fn the_path_does_not_depend_on_how_the_input_is_cut_into_points() {
     assert!((whole - cut).abs() < 0.05, "{whole} against {cut}");
 }
 
-/// The reservoir amount left after the first dab a stroke delivers, whose path is `path`.
-fn amount_after_first_dab(path: f32) -> f32 {
+/// The reservoir amount left after the first dab a stroke delivers, whose path is `path`, with the
+/// brush in `st` (loaded with black).
+fn amount_after_first_dab_in(mut st: MixerState, path: f32) -> f32 {
     use crate::retouch::Region;
     use crate::{BrushContext, mixer::apply_mixer_dab};
     use photocraft_geom::Rect;
@@ -162,11 +163,15 @@ fn amount_after_first_dab(path: f32) -> f32 {
     let fp = BrushContext::new(&brush).footprint(&dab, 0);
     let surface = Surface::new(PixelFormat::RGBA8);
     let mut work = Region::read(&surface, Rect::new(0, 0, 200, 200));
-    let mut st = MixerState::default();
-    st.load([0.0, 0.0, 0.0, 1.0]);
     let m = MixerSettings { wet: 0.0, load: 0.01, mix: 0.0, flow: 1.0, ..Default::default() };
     apply_mixer_dab(&mut work, &fp, PixelFormat::RGBA8, None, &m, &mut st, false);
     st.amount
+}
+
+fn amount_after_first_dab(path: f32) -> f32 {
+    let mut st = MixerState::default();
+    st.load([0.0, 0.0, 0.0, 1.0]);
+    amount_after_first_dab_in(st, path)
 }
 
 #[test]
@@ -188,4 +193,20 @@ fn the_path_of_the_last_cell_does_not_depend_on_a_split_inside_it() {
         let cut = last_step_path(&[(0.1, 0.1), (390.01, 0.1), (end, 0.1)]);
         assert!((whole - cut).abs() < 0.05, "end {end}: {whole} against {cut}");
     }
+}
+
+#[test]
+fn a_later_strokes_first_dab_is_charged_for_its_path_like_a_first_ones() {
+    // The session keeps the mixer state between strokes. After a stroke whose dabs were numbered
+    // higher, the next stroke's first delivered dab, far along its path, still counts that path.
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let mut st = MixerState::default();
+    st.begin_stroke(black);
+    let m = MixerSettings { wet: 0.0, load: 0.01, mix: 0.0, flow: 1.0, ..Default::default() };
+    apply_mixer_stroke(&mut Surface::new(PixelFormat::RGBA8), None, &stroke(30.0, 770.0, 0.25), &m, &mut st, None, false).unwrap();
+    st.end_stroke(black, false, true);
+    st.begin_stroke(black);
+    let after_first = amount_after_first_dab(600.0);
+    assert!(after_first < 1.0);
+    assert_eq!(amount_after_first_dab_in(st, 600.0), after_first, "a later stroke's first dab");
 }

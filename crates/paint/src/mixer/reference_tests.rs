@@ -102,8 +102,8 @@ fn reference(
         }
     }
     // The supply drain (#11943) is shared with the optimized kernel; it is not pickup or blending.
-    let fresh = state.last_dab.is_some_and(|index| fp.index > index);
-    let before = if fresh { state.travelled } else { 0.0 };
+    let fresh = state.last_dab.is_none_or(|index| fp.index > index);
+    let before = if fresh && state.last_dab.is_some() { state.travelled } else { 0.0 };
     let after = if fresh && fp.dab.path.is_finite() { fp.dab.path.max(before) } else { before };
     amount *= supply_left(load, after) / supply_left(load, before);
     state.travelled = after;

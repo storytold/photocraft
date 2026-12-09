@@ -143,6 +143,9 @@ impl MixerState {
     /// Before a stroke in `color`: choosing a color other than [`MixerState::color`] loads the
     /// reservoir with it.
     pub fn begin_stroke(&mut self, color: [f32; 4]) {
+        // The supply is measured from the start of this stroke, not from where the last one ended.
+        self.travelled = 0.0;
+        self.last_dab = None;
         if self.color != Some(color) {
             self.load(color);
             self.color = Some(color);
