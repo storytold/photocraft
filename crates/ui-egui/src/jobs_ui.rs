@@ -672,6 +672,10 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     if crate::camera_raw_ui::on_redevelop_event(app, &e) {
         return;
     }
+    // RAW Develop's Save Images reports its end in the workspace.
+    if crate::camera_raw_ui::on_save_event(app, &e) {
+        return;
+    }
     if app.jobs.place.as_ref().is_some_and(|p| p.job == e.id)
         && let Some(place) = app.jobs.place.take()
     {

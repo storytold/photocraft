@@ -15,7 +15,9 @@
 //! and `{"ui":{"loadSettings":true}}` run Save Settings… / Load Settings… (Camera Raw `.xmp` settings files, see
 //! [`photocraft_io::camera_raw_xmp`]) through the file dialog. The settings menu's fields (`syncSettings`,
 //! `copySettings`, `pasteSettings`, `resetToOpen`, `resetToDefault`, `applyPrevious`) go in `set`; Open and Done keep
-//! the shown raw's settings for Apply Previous Settings.
+//! the shown raw's settings for Apply Previous Settings. Save Images (`saveImages`, `saveOptions`, `saveImagesSave`,
+//! `saveAsJpeg`, …) saves the selected raws through [`save_images`], the engine's `file.rawSaveImages` writer, as a
+//! background job.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -51,6 +53,7 @@ mod filmstrip;
 mod menu;
 mod open;
 pub(crate) mod proxy;
+mod save_images;
 mod sidecar;
 
 pub use filmstrip::HeldRaw;
@@ -61,6 +64,8 @@ pub use open::{
 };
 use open::{Target, non_defaults};
 use proxy::{ProxyBase, ProxyJob, Retoned};
+pub(crate) use save_images::RawSave;
+pub use save_images::on_save_event;
 pub use sidecar::sidecar_path;
 
 const PROXY_SIDE: usize = 900;
@@ -739,6 +744,17 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
             }
             RawDevelopEvent::SaveSettings => sidecar::save_settings(app),
             RawDevelopEvent::LoadSettings => sidecar::load_settings(app),
+            RawDevelopEvent::SaveImages { raws, options, .. } => save_images::start(app, &raws, *options).map(|_| Value::Null),
+            RawDevelopEvent::ChooseSaveFolder => app.ask_folder(|app, folder| {
+                if let Some(hosted) = hosted_mut(app) {
+                    hosted.workspace_mut().set_save_folder(folder);
+                }
+                Ok(Value::Null)
+            }),
+            RawDevelopEvent::StopSaving => {
+                save_images::stop(app);
+                continue;
+            }
             // The develop is keyed by the settings, so an edit needs no answer here.
             _ => continue,
         };
@@ -749,6 +765,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     // (owner: dialogs-w17).
     if app.raw.as_ref().is_some_and(|s| s.target == Target::OpenRaw) {
         filmstrip::sync_pictures(app, ctx);
+        save_images::sync_progress(app);
     }
     if let Some(result) = hosted_mut(app).and_then(Hosted::take_ok) {
         let outcome = finish(app, &result);
@@ -863,3 +880,6 @@ mod sync_tests;
 
 #[cfg(test)]
 mod apply_previous_tests;
+
+#[cfg(test)]
+mod save_images_tests;
