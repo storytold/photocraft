@@ -92,9 +92,12 @@ pub(super) fn pass(app: &mut PhotocraftApp, ctx: &Context, windows: &Windows) {
     pass_with(app, ctx, windows, Vec::new());
 }
 
-/// A pass of the main window with `events` in its own input.
+/// A pass of the main window with `events` in its own input; keys sent to it give it the keyboard.
 pub(super) fn pass_with(app: &mut PhotocraftApp, ctx: &Context, windows: &Windows, events: Vec<egui::Event>) {
     use eframe::App as _;
+    if !events.is_empty() {
+        FLOATING_FOCUSED.set(false);
+    }
     // The window system has moved the windows by now; the app keeps their places as `follow_os_window` does.
     for (_, rect) in &mut app.ui.document_windows.floating {
         if let Some(moved) = windows.borrow().values().next() {
@@ -149,6 +152,10 @@ pub(super) fn floating(resizes: bool) -> (Box<PhotocraftApp>, Context, Windows) 
 /// [`floating`] with the Interface UI Scale's zoom factor `zoom` on the context: egui points are then `zoom` times
 /// smaller than the desktop's own points the window and the screen are measured in.
 fn floating_at_scale(resizes: bool, zoom: f32) -> (Box<PhotocraftApp>, Context, Windows) {
+    // A fresh window system: the main window has the keyboard and no keys are queued, whatever an earlier setup on
+    // this thread sent to its floating window.
+    FLOATING_FOCUSED.set(false);
+    FLOATING_EVENTS.with_borrow_mut(Vec::clear);
     let ctx = Context::default();
     let system = FakeSystem::new();
     system.set_monitors(vec![Monitor::new(MonitorKey::new("screen", SCREEN), [0, 0], SCREEN, 1.0)]);
