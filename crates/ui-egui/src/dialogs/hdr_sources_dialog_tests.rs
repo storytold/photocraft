@@ -1,0 +1,251 @@
+//! #14010: File › Automate › Merge to HDR Pro opens the reference application's source dialog: Use: Files / Folder,
+//! the file list with Browse…, Remove and Add Open Files, and the align box; OK and the box need two files. Its OK
+//! hands the list to the settings form as `paths`, and sources of different sizes are refused with the measured text.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use craft::host::{Picked, ScriptedFiles};
+use craft::ui::dialog::{HostedAlert, StackDialog};
+use egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
+
+use super::*;
+
+const ALIGN_LABEL: &str = "Attempt to Automatically Align Source Images";
+
+/// A fresh folder for `tag` with a `w`×`h` PNG per `(name, grey)`, and the files' paths.
+fn pngs(tag: &str, files: &[(&str, u8)], w: u32, h: u32) -> (String, Vec<String>) {
+    let dir = std::env::temp_dir().join(format!("photocraft-hdr-sources-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths = files
+        .iter()
+        .map(|(name, grey)| {
+            let mut s = photocraft_engine::Session::new();
+            let colour = [f64::from(*grey) / 255.0; 3];
+            s.execute("file.new", json!({"width": w, "height": h, "background": "backgroundColor", "backgroundColor": colour})).unwrap();
+            let p = dir.join(name).to_string_lossy().into_owned();
+            s.execute("file.saveACopy", json!({"path": p})).unwrap();
+            p
+        })
+        .collect();
+    (dir.to_string_lossy().into_owned(), paths)
+}
+
+/// An app whose file dialogs answer `answers` in order.
+fn app_answering(answers: impl IntoIterator<Item = Picked>) -> Box<PhotocraftApp> {
+    let files = Arc::new(ScriptedFiles::answering(answers));
+    PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files: Some(files), ..Default::default() })
+}
+
+/// Invokes the menu item and returns the dialog it opened, after one pass.
+fn open_from_menu(app: &mut PhotocraftApp) -> DialogId {
+    let ctx = app.ctx().clone();
+    let reply = crate::menus::invoke(app, &ctx, COMMAND, Value::Null).unwrap();
+    let want = reply["dialog"].as_str().unwrap().to_owned();
+    let id = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|d| d.value().to_string() == want).unwrap();
+    crate::dialogs::testing::show(app);
+    id
+}
+
+fn values(app: &PhotocraftApp, id: DialogId) -> DialogFields {
+    app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("the dialog is open").fields().clone()
+}
+
+fn key_of(app: &PhotocraftApp, id: DialogId) -> String {
+    StackDialog::key(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("a parameter dialog")).unwrap_or_default().to_owned()
+}
+
+fn set(app: &mut PhotocraftApp, id: DialogId, key: &str, value: Value) {
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
+    crate::dialogs::testing::show(app);
+}
+
+fn act(app: &mut PhotocraftApp, id: DialogId, action: &str) {
+    let ctx = app.ctx().clone();
+    footer(app, &ctx, id, action);
+    app.poll_file_dialog();
+    crate::dialogs::testing::show(app);
+}
+
+fn alert_message(app: &PhotocraftApp) -> Option<String> {
+    app.framework.dialogs.get::<HostedAlert>().and_then(|alert| alert.json_fields()).and_then(|f| f["message"].as_str().map(str::to_owned))
+}
+
+fn names(list: &[String]) -> Vec<String> {
+    list.iter().map(|p| file_name(Path::new(p))).collect()
+}
+
+#[test]
+fn the_menu_item_opens_the_source_dialog_with_an_empty_files_list() {
+    let mut app = app_answering([]);
+    let id = open_from_menu(&mut app);
+    assert_eq!(key_of(&app, id), KEY, "the source dialog, not the settings form");
+    let fields = values(&app, id);
+    assert_eq!(fields.text(USE), Some("files"), "Use: Files by default");
+    assert!(files(&fields).is_empty(), "the list starts empty");
+    assert_eq!(fields.bool(ALIGN), Some(true), "align is on");
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err(), "OK needs two files");
+}
+
+#[test]
+fn browse_appends_picked_files_in_pick_order_and_skips_listed_ones() {
+    let (_, p) = pngs("browse", &[("c.png", 10), ("a.png", 20), ("b.png", 30)], 8, 6);
+    let mut app =
+        app_answering([Picked::Paths(vec![PathBuf::from(&p[0]), PathBuf::from(&p[1])]), Picked::Paths(vec![PathBuf::from(&p[1]), PathBuf::from(&p[2])])]);
+    let id = open_from_menu(&mut app);
+    act(&mut app, id, BROWSE);
+    assert_eq!(names(&files(&values(&app, id))), ["c.png", "a.png"], "pick order, not name order");
+    act(&mut app, id, BROWSE);
+    assert_eq!(names(&files(&values(&app, id))), ["c.png", "a.png", "b.png"], "a file already listed is skipped");
+}
+
+#[test]
+fn browse_in_folder_mode_appends_the_folders_images_by_name_and_keeps_the_list_across_modes() {
+    let (dir, p) = pngs("folder", &[("b.png", 10), ("a.png", 20), ("c.png", 30)], 8, 6);
+    let mut app = app_answering([Picked::Paths(vec![PathBuf::from(&p[2])]), Picked::Paths(vec![PathBuf::from(&dir)])]);
+    let id = open_from_menu(&mut app);
+    act(&mut app, id, BROWSE);
+    set(&mut app, id, USE, json!("folder"));
+    assert_eq!(names(&files(&values(&app, id))), ["c.png"], "switching the mode keeps the list");
+    act(&mut app, id, BROWSE);
+    assert_eq!(names(&files(&values(&app, id))), ["c.png", "a.png", "b.png"], "the folder's files by name, c.png not twice");
+    set(&mut app, id, USE, json!("files"));
+    assert_eq!(files(&values(&app, id)).len(), 3, "back to Files keeps the list");
+}
+
+/// A document as if opened from `path`, then saved (`clean`) or edited since.
+fn opened(app: &mut PhotocraftApp, path: &str, clean: bool) {
+    app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
+    let st = app.session.active_mut().unwrap();
+    st.path = Some(path.to_owned());
+    st.saved_revision = if clean { st.revision } else { st.revision.wrapping_add(1) };
+}
+
+#[test]
+fn add_open_files_adds_saved_documents_and_alerts_for_new_or_modified_ones() {
+    let (_, p) = pngs("open", &[("saved.png", 40), ("edited.png", 80)], 8, 6);
+    let mut app = app_answering([]);
+    opened(&mut app, &p[0], true);
+    opened(&mut app, &p[1], false);
+    app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
+    let id = open_from_menu(&mut app);
+    act(&mut app, id, ADD_OPEN);
+    assert_eq!(names(&files(&values(&app, id))), ["saved.png"], "only the saved, unmodified document");
+    assert_eq!(alert_message(&app).as_deref(), Some(UNSAVED));
+
+    // With every open document saved there is no alert.
+    let mut app = app_answering([]);
+    opened(&mut app, &p[0], true);
+    let id = open_from_menu(&mut app);
+    act(&mut app, id, ADD_OPEN);
+    assert_eq!(names(&files(&values(&app, id))), ["saved.png"]);
+    assert_eq!(alert_message(&app), None);
+}
+
+#[test]
+fn ok_hands_the_list_to_the_settings_form_as_paths() {
+    let (_, p) = pngs("ok", &[("dark.png", 40), ("mid.png", 110), ("bright.png", 200)], 8, 6);
+    let mut app = app_answering([]);
+    let id = open_from_menu(&mut app);
+    set(&mut app, id, FILES, json!(p));
+    set(&mut app, id, ALIGN, json!(false));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let form = app.framework.dialogs.get::<HostedParamDialog>().expect("the settings form opened");
+    assert_eq!(StackDialog::key(form), Some(COMMAND));
+    let form_id = form.id();
+    crate::dialogs::testing::show(&mut app);
+    let fields = values(&app, form_id);
+    assert_eq!(fields.get("paths"), Some(&FieldValue::Json(json!(p))));
+    assert_eq!(fields.get("useOpenDocuments"), Some(&FieldValue::Json(json!(false))));
+    assert_eq!(fields.get(ALIGN), Some(&FieldValue::Json(json!(false))));
+    let before = app.session.documents().len();
+    crate::dialogs::testing::confirm(&mut app, form_id).unwrap();
+    assert_eq!(app.session.documents().len(), before + 1, "the merge made one document");
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+}
+
+#[test]
+fn sources_of_different_sizes_are_refused_and_leave_no_document() {
+    let (_, mut p) = pngs("size", &[("a.png", 40), ("b.png", 200)], 8, 6);
+    let (_, small) = pngs("size-small", &[("c.png", 120)], 4, 3);
+    p.extend(small);
+    let mut app = app_answering([]);
+    let id = open_from_menu(&mut app);
+    set(&mut app, id, FILES, json!(p));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let form_id = app.framework.dialogs.get::<HostedParamDialog>().expect("the settings form opened").id();
+    crate::dialogs::testing::show(&mut app);
+    let _ = crate::dialogs::testing::confirm(&mut app, form_id);
+    assert!(app.session.documents().is_empty(), "no document is left open");
+    assert!(app.ui.status.contains("Images to be merged must be the same size"), "{}", app.ui.status);
+}
+
+#[test]
+fn automation_cannot_set_a_list_that_is_not_paths() {
+    let mut app = app_answering([]);
+    let id = open_from_menu(&mut app);
+    let ctx = app.ctx().clone();
+    assert!(app.framework.dialogs.set_json_field(&ctx, id, FILES, json!("a.png")).is_err());
+    assert!(app.framework.dialogs.set_json_field(&ctx, id, FILES, json!([1, 2])).is_err());
+    assert!(app.framework.dialogs.set_json_field(&ctx, id, FILES, json!(vec!["x"; MAX_FILES + 1])).is_err());
+    assert!(files(&values(&app, id)).is_empty());
+}
+
+fn harness(with_document: bool) -> Harness<'static, Box<PhotocraftApp>> {
+    let files: Arc<dyn craft::host::Files> = Arc::new(ScriptedFiles::answering(vec![]));
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services { files: Some(files), ..Default::default() })
+    });
+    if with_document {
+        h.state_mut().run("file.new", json!({"width": 8, "height": 6})).unwrap();
+    }
+    h
+}
+
+fn disabled(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> bool {
+    h.get_by_label(label).accesskit_node().is_disabled()
+}
+
+#[test]
+fn ok_align_remove_and_add_open_files_grey_as_measured() {
+    let (_, p) = pngs("grey", &[("a.png", 40), ("b.png", 200)], 8, 6);
+    let mut h = harness(false);
+    let id = open(h.state_mut());
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Use").is_some(), "the Use: row");
+    for label in ["Browse…", "Remove", "Add Open Files", ALIGN_LABEL, "OK", "Cancel"] {
+        let _ = h.get_by_label(label);
+    }
+    assert!(disabled(&h, "OK") && disabled(&h, ALIGN_LABEL), "empty list");
+    assert!(disabled(&h, "Remove"), "no row selected");
+    assert!(disabled(&h, "Add Open Files"), "no document open");
+    assert!(!disabled(&h, "Browse…"));
+
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, FILES, json!(p[..1])).unwrap();
+    h.run_steps(3);
+    assert!(disabled(&h, "OK") && disabled(&h, ALIGN_LABEL), "one file");
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, FILES, json!(p)).unwrap();
+    h.run_steps(3);
+    assert!(!disabled(&h, "OK") && !disabled(&h, ALIGN_LABEL), "two files");
+
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, SELECTED, json!(p[0])).unwrap();
+    h.run_steps(3);
+    assert!(!disabled(&h, "Remove"), "a row is selected");
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+    assert_eq!(files(&fields), p[1..].to_vec(), "Remove took the selected row");
+    assert!(disabled(&h, "OK") && disabled(&h, "Remove"), "one file left, nothing selected");
+
+    let mut h = harness(true);
+    open(h.state_mut());
+    h.run_steps(3);
+    assert!(!disabled(&h, "Add Open Files"), "a document is open");
+}

@@ -1387,7 +1387,7 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (w, h) = (srcs[0].w, srcs[0].h);
     if srcs.iter().any(|s| s.w != w || s.h != h) {
-        return Err(EngineError::Other("the exposures must have the same pixel dimensions".into()));
+        return Err(EngineError::Other("Images to be merged must be the same size".into()));
     }
     let area = Rect::new(0, 0, w as i32, h as i32);
     let mut imgs: Vec<Vec<[f32; 4]>> = srcs
