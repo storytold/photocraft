@@ -185,8 +185,8 @@ fn width_and_height_refuse_a_value_their_rows_cannot_hold() {
     });
 }
 
-/// A width of 0, which only centimetres still take (#13691), converts as the default width of 8 in the units shown:
-/// switching from cm to inches shows 8 cm in inches, not 0.
+/// A width of 0, which only centimetres still take (#13691), converts as the command reads it, its smallest page width
+/// (100 px): switching from cm to inches at 300 ppi shows 0.333 in, not 0.
 #[test]
 fn switching_units_converts_a_zero_size_as_the_command_reads_it() {
     crate::i18n::with_language(crate::i18n::Lang::EN, || {
@@ -195,7 +195,7 @@ fn switching_units_converts_a_zero_size_as_the_command_reads_it() {
         pick_unit(&mut h, id, "cm");
         set(&mut h, id, "width", json!(0.0));
         pick_unit(&mut h, id, "inches");
-        assert!((num(&h, id, "width") - 8.0 / 2.54).abs() < 1e-6, "width: {}", num(&h, id, "width"));
+        assert!((num(&h, id, "width") - 100.0 / 300.0).abs() < 1e-6, "width: {}", num(&h, id, "width"));
         assert!((num(&h, id, "height") - 10.0).abs() < 1e-6, "height: {}", num(&h, id, "height"));
     });
 }

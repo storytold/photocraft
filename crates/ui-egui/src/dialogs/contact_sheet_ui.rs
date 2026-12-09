@@ -201,13 +201,18 @@ pub(crate) fn follow_units(fields: &mut DialogFields) {
     if let Some(shown) = fields.text(UNITS_SHOWN).filter(|shown| *shown != units).map(str::to_owned) {
         let ppi = fields.number("resolution").unwrap_or(300.0);
         let (from, to) = (unit_of(&shown), unit_of(&units));
+        let (smallest, _) = photocraft_engine::automate_cmds::CONTACT_SHEET_SIZE_PX.into_inner();
         for (key, default) in [("width", 8.0), ("height", 10.0)] {
-            // No size, and a size of 0 (which only centimetres still take, #13691), convert as 8 x 10 in the units
-            // shown, as before.
-            let shown = fields.number(key).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(default);
-            let v = to.from_px(from.to_px(shown, ppi, 0.0, 72.0), ppi, 0.0, 72.0);
+            // No size is 8 x 10 in the units shown, and a size of 0 or less (which only centimetres still take) the
+            // command's smallest page, as the command reads them (#13691).
+            let px = match fields.number(key).filter(|v| v.is_finite()) {
+                Some(v) if v > 0.0 => from.to_px(v, ppi, 0.0, 72.0),
+                Some(_) => smallest,
+                None => from.to_px(default, ppi, 0.0, 72.0),
+            };
+            let v = to.from_px(px, ppi, 0.0, 72.0);
             // Kept unrounded (the field shows two decimals): a small pixel size at a high resolution would round to
-            // 0 in, which the command reads as no size. Pixels are whole.
+            // 0 in. Pixels are whole.
             fields.set(key, if to == Unit::Pixels { v.round() } else { v });
         }
     }
