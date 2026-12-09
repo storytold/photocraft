@@ -1689,6 +1689,14 @@ impl Session {
         self.active().and_then(|st| self.job_on(st.doc.id))
     }
 
+    /// Why the session clipboard can't be read now: a Copy or Copy Merged job is still reading
+    /// its pixels, so the clip there is the one it replaces (None = it can be read). Paste in any
+    /// document and New from Clipboard wait for it instead of taking that older clip.
+    pub fn clipboard_busy(&self) -> Option<String> {
+        let job = self.jobs.running.iter().find(|r| matches!(r.command.as_str(), "edit.copy" | "edit.copyMerged"))?;
+        Some(format!("“{}” is still running; wait for it to finish or cancel it (Esc)", job.label))
+    }
+
     /// Wait for background workers of cancelled jobs to exit (tests and benchmarks measure
     /// cancel latency with it). Native only; returns at once on wasm.
     pub fn join_cancelled_jobs(&mut self) {
@@ -1895,11 +1903,13 @@ impl Session {
             }
         };
         // A closed document's freed buffers went to the scratch pool (`before` and the action
-        // recording snapshot kept it alive until here). Drop both before handing the pool back
-        // to the OS (#10479). Compare ids since Split/Merge Channels open replacement documents.
+        // recording snapshot kept it alive until here). They go to the release thread with the
+        // document (`Session::close_and_release`), which may already have dropped its own
+        // reference: dropped here, the last of them would free the document on this thread.
+        // Then the pool goes back to the OS (#10479). Compare ids since Split/Merge Channels open
+        // replacement documents.
         if docs_before.iter().any(|id| !self.docs.iter().any(|st| st.doc.id == *id)) {
-            drop(before);
-            drop(record_before);
+            Self::release_off_thread((before, record_before));
             photocraft_raster::scratch::release();
         }
         out
