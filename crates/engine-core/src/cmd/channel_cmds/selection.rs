@@ -209,13 +209,15 @@ pub(super) fn uniform(vals: &[f32], target: f32) -> bool {
     vals.iter().all(|v| (v - target).abs() <= 0.5 / 255.0)
 }
 
-/// What Edit in Quick Mask started from: the selection before entering and the
-/// [`Surface::generation`] of the mask it made. Clones (history states) keep a surface's
-/// generation and any write takes a new one, so a mask still on this generation was not edited
-/// (an edit that was undone counts as no edit).
+/// What Edit in Quick Mask started from: the selection before entering, the
+/// [`Surface::generation`] of the mask it made and the canvas size then. Clones (history states)
+/// keep a surface's generation and any write takes a new one, so a mask still on this generation
+/// was not edited (an edit that was undone counts as no edit). A Canvas Size with no offset does
+/// not write the mask, so the size is checked too: on another canvas the mask gives the selection.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
 pub(crate) struct QuickMaskEntry {
     mask: u64,
+    canvas: [u32; 2],
     selection: Option<Surface>,
 }
 
@@ -251,7 +253,8 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         let mut changed = false;
         if let Some(st) = s.active_mut() {
             let mask = st.doc.quick_mask.as_ref().map(|q| q.surface.generation());
-            st.quick_mask_entry = mask.map(|mask| QuickMaskEntry { mask, selection: before_selection });
+            let canvas = [st.doc.size.width, st.doc.size.height];
+            st.quick_mask_entry = mask.map(|mask| QuickMaskEntry { mask, canvas, selection: before_selection });
             let multichannel = st.doc.mode == ColorMode::Multichannel;
             let v = &mut st.channel_view;
             let ink = multichannel && matches!(v.target, ChannelTarget::Alpha(_));
@@ -275,9 +278,9 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         let no_pixels = match s.edit("Exit Quick Mask", |doc, _| {
             let Some(q) = doc.quick_mask.take() else { return Ok(false) };
             doc.selection = match entry {
-                // Entering and leaving with no edit to the mask is an abort: the selection
-                // from before comes back exactly.
-                Some(e) if e.mask == q.surface.generation() => e.selection,
+                // Entering and leaving with no edit to the mask or the canvas size is an abort:
+                // the selection from before comes back exactly.
+                Some(e) if e.mask == q.surface.generation() && e.canvas == [doc.size.width, doc.size.height] => e.selection,
                 _ => selection_from(doc, &q),
             };
             Ok(!doc.quick_mask_unselected && doc.selection.is_none() && uniform(&read_plane(&q.surface, doc.bounds()), 0.0))

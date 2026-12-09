@@ -165,3 +165,19 @@ fn an_earlier_entry_does_not_restore_its_selection_into_a_later_one() {
     s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     assert!(selection(&s).is_none());
 }
+
+#[test]
+fn a_canvas_size_in_quick_mask_keeps_the_selection_from_the_mask() {
+    // Canvas Size during Quick Mask is not measured, so it keeps main's answer: leaving turns
+    // the mask on the new canvas into the selection. A shrink anchored top left moves nothing,
+    // so the mask is not written, yet the selection from entering no longer fits the canvas.
+    let mut s = session(8);
+    s.execute("select.rect", json!({"x": 50, "y": 25, "width": 100, "height": 50})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 120, "height": 60, "anchor": "topLeft"})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert!(selection(&s).is_some(), "the mask's selection on the new canvas");
+    assert_eq!((sel_at(&s, 60, 30), sel_at(&s, 119, 59), sel_at(&s, 40, 30)), (1.0, 1.0, 0.0), "inside the canvas");
+    // Main selects nothing past the new edge; the selection from entering reached x 150, y 75.
+    assert_eq!((sel_at(&s, 130, 40), sel_at(&s, 100, 70)), (0.0, 0.0), "outside the canvas");
+}
