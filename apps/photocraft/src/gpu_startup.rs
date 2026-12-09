@@ -565,8 +565,8 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetup, plan: &Plan, os: Os, wanted: 
         let linux_auto_nvk = linux_auto_nvk_workaround(plan, os, wanted.as_deref(), ADAPTER_CHOICE, || {
             linux_vulkan_has_nvk_gm108_adapter(&create.instance_descriptor)
         });
-        // Keep ordinary Linux automatic launches on wgpu's native adapter selection. Only expose
-        // GL and install a selector when the preflight found the affected NVK/GM108 Vulkan adapter.
+        // Keep ordinary Linux automatic launches on wgpu's native adapter selection. Only adjust
+        // the backend set and install a selector when preflight finds the affected NVK/GM108 adapter.
         if linux_auto_nvk {
             create.instance_descriptor.backends |= wgpu::Backends::GL;
         }
