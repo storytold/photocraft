@@ -1,4 +1,4 @@
-use super::optimizer::{optimize, web_document, web_exif, web_warnings, web_xmp};
+use super::optimizer::{WebOutput, optimize_for_output, web_document, web_exif, web_warnings, web_xmp};
 use super::settings::WebSettings;
 use super::{EngineError, Result, Session, Value, bad, join, json, other, stem, write_file};
 
@@ -140,14 +140,11 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     let st = WebSettings::from_params(&q, cmd)?;
     let (wdoc, _, _) = web_document(&doc, &json!({}), &st)?;
     let mut buf = photocraft_compose::flatten(&wdoc);
-    // A new 32-bit RGB document can be untagged. Encode its linear composite
-    // when exporting sRGB PNG. Tagged documents use web_document's ICC conversion.
-    if fmt == "png"
-        && st.convert_to_srgb
-        && doc.mode == photocraft_color::ColorMode::Rgb
-        && doc.depth == photocraft_color::SampleType::F32
-        && doc.icc_profile.is_none()
-    {
+    // Tagged documents use web_document's ICC conversion. For untagged linear RGB,
+    // PNG encodes straight channels and JPEG applies its matte before encoding.
+    let encode_linear_rgb =
+        st.convert_to_srgb && doc.mode == photocraft_color::ColorMode::Rgb && doc.depth == photocraft_color::SampleType::F32 && doc.icc_profile.is_none();
+    if fmt == "png" && encode_linear_rgb {
         for [r, g, b, _] in &mut buf.px {
             *r = photocraft_color::convert::linear_to_srgb(*r);
             *g = photocraft_color::convert::linear_to_srgb(*g);
@@ -156,7 +153,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let xmp = web_xmp(&doc, st.metadata);
     let exif = web_exif(&doc, st.metadata);
-    let opt = optimize(
+    let opt = optimize_for_output(
         &buf.px,
         wdoc.size.width as usize,
         wdoc.bounds(),
@@ -166,6 +163,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         xmp.as_deref(),
         wdoc.resolution_dpi,
         false,
+        WebOutput::QuickExport { linear_jpeg_input: encode_linear_rgb },
     )?;
     write_file(&path, &opt.bytes)?;
     crate::automate_cmds::fire_event(s, "export");
@@ -175,3 +173,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "quick_export_32bit_tests.rs"]
 mod quick_export_32bit_tests;
+
+#[cfg(test)]
+#[path = "quick_png_phys_tests.rs"]
+mod quick_png_phys_tests;

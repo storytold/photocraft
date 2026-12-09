@@ -93,3 +93,105 @@ fn right_click_samples_the_inactive_tile_and_keeps_the_active_tiles_menus() {
     click(&mut app, pasteboard, PointerButton::Secondary);
     assert_eq!(app.ui.canvas_tool_menu.as_ref().unwrap().kind, MenuKind::Pasteboard);
 }
+
+#[test]
+fn inactive_tile_picks_native_inks_and_masks_without_changing_focus() {
+    use photocraft_geom::Rect;
+
+    let area = Rect::new(0, 0, 400, 300);
+    for case in ["cmyk", "cmyk same profile", "grayscale", "layer mask", "quick mask", "color channel", "transparent"] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.background_jobs = false;
+        let active_mode = if case == "cmyk same profile" { "cmyk" } else { "rgb" };
+        app.run("file.new", json!({"width": 800, "height": 600, "name": "A", "mode": active_mode, "background": "white"})).unwrap();
+        let mode = if case == "cmyk same profile" {
+            "cmyk"
+        } else if matches!(case, "cmyk" | "grayscale") {
+            case
+        } else {
+            "rgb"
+        };
+        app.run("file.new", json!({"width": 400, "height": 300, "name": "B", "mode": mode, "background": "transparent"})).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        app.session
+            .edit("Tile sample", |doc, _| {
+                let surface = doc.layer_mut(layer).unwrap().surface_mut().unwrap();
+                match case {
+                    "cmyk" | "cmyk same profile" => surface.fill_rect(area, &[0.75, 0.25, 0.0, 0.0, 1.0]),
+                    "grayscale" => surface.fill_rect(area, &[0.5, 1.0]),
+                    "transparent" => (),
+                    _ => surface.fill_rect(area, &[1.0, 0.0, 0.0, 1.0]),
+                }
+                Ok(())
+            })
+            .unwrap();
+        match case {
+            "layer mask" => {
+                app.run("layer.layerMask.revealAll", json!({})).unwrap();
+                app.run("channel.target", json!({"channel": "mask"})).unwrap();
+                app.session
+                    .edit("Tile mask sample", |doc, _| {
+                        doc.layer_mut(layer).unwrap().mask.as_mut().unwrap().surface.fill_rect(area, &[0.25]);
+                        Ok(())
+                    })
+                    .unwrap();
+                app.ui.tool_options.eyedropper.source = SampleSource::Current;
+            }
+            "quick mask" => {
+                app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+                app.session
+                    .edit("Quick mask sample", |doc, _| {
+                        doc.quick_mask.as_mut().unwrap().surface.fill_rect(area, &[0.75]);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            "color channel" => {
+                app.run("channel.target", json!({"channel": "red"})).unwrap();
+            }
+            _ => (),
+        }
+        app.run("document.activate", json!({"document": 0})).unwrap();
+        app.sync_views();
+        app.ui.tool = Tool::Eyedropper;
+        app.ui.extras.rulers = false;
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "window.arrange.tileAllVertically", json!({})).unwrap();
+        app.ui.views[0].zoom = 0.25;
+        app.ui.views[1].zoom = 0.5;
+        testing::shown(&mut app);
+        let tile = |i| ToolHost::shown_space(&ctx, CanvasHost::main(i).canvas_id()).unwrap().view;
+        click(&mut app, tile(0).to_screen(Point::new(400.0, 300.0)), PointerButton::Primary);
+        let active = app.session.active().unwrap().doc.id;
+        let focus = ctx.memory(|memory| memory.focused());
+        let previous = app.session.tools.foreground;
+        let revisions: Vec<_> = app.session.documents().iter().map(|st| st.revision).collect();
+        click(&mut app, tile(1).to_screen(Point::new(200.0, 150.0)), PointerButton::Secondary);
+
+        if case == "cmyk" {
+            assert!(app.session.tools.picked_role_cmyk(0).is_none(), "RGB target must not retain unqualified CMYK inks");
+            assert_ne!(app.session.tools.foreground, previous, "the converted color is still sampled");
+        } else if case == "cmyk same profile" {
+            let inks = app.session.tools.picked_role_cmyk(0).expect("inactive CMYK ink association");
+            assert!(inks.iter().zip([0.75, 0.25, 0.0, 0.0]).all(|(actual, expected)| (actual - expected).abs() <= 1.0 / 255.0));
+        } else if case == "transparent" {
+            assert_eq!(app.session.tools.foreground, previous);
+            assert!(app.ui.status_error);
+            assert_eq!(app.ui.status, "There is no color to sample at this point in this tile.");
+        } else {
+            let expected = match case {
+                "layer mask" => 0.25,
+                "quick mask" => 0.75,
+                "color channel" => photocraft_color::convert::rgb_to_gray([1.0, 0.0, 0.0]),
+                _ => 0.5,
+            };
+            let [r, g, b, a] = app.session.tools.foreground;
+            assert_eq!(a, 1.0);
+            assert!([r, g, b].into_iter().all(|channel| (channel - expected).abs() <= 1.0 / 255.0), "{case}: {:?}", [r, g, b]);
+        }
+        assert_eq!(app.session.active().unwrap().doc.id, active, "{case}");
+        assert_eq!(ctx.memory(|memory| memory.focused()), focus, "{case}");
+        assert!(app.ui.canvas_tool_menu.is_none(), "{case}");
+        assert!(app.session.documents().iter().map(|st| st.revision).eq(revisions), "{case}");
+    }
+}

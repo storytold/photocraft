@@ -121,8 +121,9 @@ pub struct Framework {
     /// The runtime's keymap overrides. The runtime rebuilds its keymap when the `Arc` changes, so
     /// it is replaced only when the bindings it carries change.
     overrides: Arc<Overrides>,
-    /// What `overrides` was built from: the preferences' catalog revision and the catalog's generation.
-    overrides_key: Option<(u64, u64)>,
+    /// What `overrides` was built from: the preferences' catalog revision, the catalog's generation and whether the
+    /// legacy channel keys applied ([`legacy_channel_keys_on`](crate::shortcut_dispatch::legacy_channel_keys_on)).
+    overrides_key: Option<(u64, u64, bool)>,
     /// Advances each time `overrides` is replaced.
     overrides_generation: u64,
     /// The app's command catalog, built from `catalog_rows`.
@@ -295,13 +296,19 @@ fn base_root() -> RootEnv {
     root.sizes = Arc::clone(app_sizes());
     // Photoshop's Tab hides the panels, Shift+Tab all but the tools, over the canvas.
     root.tab_toggles_chrome = true;
-    // Tab in a dialog moves between its fields, as in Photoshop.
-    root.dialog_tab = TabReach::Fields;
+    // Tab in a dialog reaches its controls in order and wraps inside the dialog.
+    root.dialog_tab = TabReach::Root;
     // The title bar keeps the arrow, also over the menu titles on it, as an OS title bar does: the default open hand
     // shows as Windows' four-way Move cursor (#16993).
     root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
     // File > New's preset cards: line-art sheets on flat cards, a clipboard on the Clipboard card (#18413).
     root.values.set(craft::ui::patterns::form_dialogs::PresetCardLook::Glyph);
+    // On Windows tool pointers come as a 1x bitmap below 150 % display scaling and a 2x one from 150 %; brush tips keep
+    // the canvas scale (#19624).
+    root.values.set(craft::ui::runtime::cursor::WindowsToolCursorScale::OneOrTwo);
+    // The reference application's pointers are black and white in every theme: no accent tint on the painted ones
+    // (#21093).
+    root.values.set(craft::ui::primitives::DrawingCursorLook::Monochrome);
     root
 }
 
@@ -602,7 +609,7 @@ impl Framework {
     /// (Window › Color, Select › Modify › Feather) until those are a framework `CommandSet`. The
     /// held `Arc` is replaced only when the bindings differ, so the runtime rebuilds its keymap
     /// only on a change.
-    fn set_overrides(&mut self, key: (u64, u64), mut overrides: Overrides) {
+    fn set_overrides(&mut self, key: (u64, u64, bool), mut overrides: Overrides) {
         self.overrides_key = Some(key);
         for command in [NavCommand::NextPane, NavCommand::PreviousPane] {
             overrides.insert(CommandRef::from(command).key(), Vec::new());
@@ -688,14 +695,19 @@ pub(crate) struct HeldStates {
     pub(crate) states: Tracked<CommandStates>,
 }
 
-/// The tool commands: the current tool's row is checked.
-fn build_tool_states(app: &PhotocraftApp) -> SourceStates {
-    Tool::ALL.iter().map(|&tool| (CommandRef::from(crate::panels::tool_commands::command_of(tool)), CommandState::new().checked(app.ui.tool == tool))).collect()
-}
-
-/// [`build_tool_states`], derived from the tool.
+/// The tool buttons and flyout rows use the frame's language and check the active tool.
 fn tool_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
-    derived_states(app, name, &(app.ui.tool as u64), || build_tool_states(app))
+    let lang = i18n::current();
+    derived_states(app, name, &(app.ui.tool as u64, lang.code()), || {
+        Tool::ALL
+            .iter()
+            .map(|&tool| {
+                let command = CommandRef::from(crate::panels::tool_commands::command_of(tool));
+                let state = CommandState::new().checked(app.ui.tool == tool).title(i18n::tr(lang, tool.label()));
+                (command, state)
+            })
+            .collect()
+    })
 }
 
 /// Brings the held states up to date for the coming frame. A source whose states are the `Arc` it last gave costs a
@@ -762,7 +774,7 @@ impl PhotocraftApp {
                 self.framework.set_catalog(actions_rev, actions, rows);
             }
         }
-        let overrides_key = (self.session.prefs.catalog_rev(), self.framework.catalog_generation);
+        let overrides_key = (self.session.prefs.catalog_rev(), self.framework.catalog_generation, crate::shortcut_dispatch::legacy_channel_keys_on(self));
         if self.framework.overrides_key != Some(overrides_key) {
             let overrides = crate::shortcut_dispatch::overrides(self, &self.framework.catalog_rows);
             self.framework.set_overrides(overrides_key, overrides);
@@ -923,6 +935,10 @@ pub(crate) fn keys_pass(app: &mut PhotocraftApp, ctx: &egui::Context, input: egu
     app.framework_before_input(ctx);
     crate::shortcuts::handle(app, ctx);
 }
+
+#[cfg(test)]
+#[path = "../dialogs/dialog_tab_order_tests.rs"]
+mod dialog_tab_order_tests;
 
 #[cfg(test)]
 mod tests {
