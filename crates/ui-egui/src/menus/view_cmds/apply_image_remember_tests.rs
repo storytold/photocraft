@@ -263,3 +263,27 @@ fn another_target_opens_on_itself() {
     let d = open(&mut app);
     assert_eq!(shown(&app, d)[SOURCE], json!(index_of(&app, "first").to_string()));
 }
+
+#[test]
+fn the_source_layer_and_channel_follow_the_source_document_when_an_earlier_document_closes() {
+    let mut app = app();
+    activate(&mut app, "source");
+    run(&mut app, "layer.new.layer", json!({"name": "S1"}));
+    activate(&mut app, "target");
+    let source = index_of(&app, "source");
+    let d = open(&mut app);
+    set(&mut app, d, json!({SOURCE: source.to_string()}));
+    set(&mut app, d, json!({format!("__sourceLayer/{source}"): "S1", format!("__sourceChannel/{source}"): "Red"}));
+    ok(&mut app, d);
+    // Closing "first" moves "source" up one place in the list; its Layer and Channel rows move with it.
+    close(&mut app, "first");
+    let source = index_of(&app, "source");
+    let d = open(&mut app);
+    let f = shown(&app, d);
+    assert_eq!(f[SOURCE], json!(source.to_string()), "still \"source\"");
+    assert_eq!(
+        (f[&format!("__sourceLayer/{source}")].clone(), f[&format!("__sourceChannel/{source}")].clone()),
+        (json!("S1"), json!("Red")),
+        "the Layer and Channel of the last OK on \"source\""
+    );
+}

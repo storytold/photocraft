@@ -946,16 +946,33 @@ fn apply_image_source_memory() -> egui::Id {
     egui::Id::unique("photocraft.image.applyImage.source")
 }
 
+/// Where the last OK in Apply Image keeps `(document, layer, channel)` of the Layer and Channel rows of each source
+/// document other than the target for this session, by document rather than by its place in the list (#14487).
+fn apply_image_source_rows_memory() -> egui::Id {
+    egui::Id::unique("photocraft.image.applyImage.sourceRows")
+}
+
 /// After a successful OK in Apply Image opened on `target`: keeps the chosen Source document for the next opening on
-/// that target (#14487). The other rows are the dialog's own memory.
+/// that target, and the Layer and Channel rows of every other source document by document (#14487). The other rows
+/// are the dialog's own memory.
 pub(crate) fn apply_image_confirmed(app: &PhotocraftApp, target: photocraft_doc::DocId, fields: &DialogFields) {
-    let source = fields.text(SOURCE_DOCUMENT).and_then(|s| s.parse::<usize>().ok()).and_then(|i| app.session.documents().get(i)).map(|st| st.doc.id.0);
+    let documents = app.session.documents();
+    let source = fields.text(SOURCE_DOCUMENT).and_then(|s| s.parse::<usize>().ok()).and_then(|i| documents.get(i)).map(|st| st.doc.id.0);
+    let rows: Vec<(u64, String, String)> = fields
+        .iter()
+        .filter_map(|(k, _)| k.strip_prefix("__sourceLayer/").and_then(|i| i.parse::<usize>().ok()))
+        .filter_map(|i| {
+            let doc = documents.get(i)?.doc.id.0;
+            Some((doc, fields.text(&source_layer_key(i))?.to_owned(), fields.text(&source_channel_key(i))?.to_owned()))
+        })
+        .collect();
     app.ctx().data_mut(|d| {
         if let Some(source) = source {
             d.insert_temp(apply_image_source_memory(), (target.0, source));
         } else {
             d.remove::<(u64, u64)>(apply_image_source_memory());
         }
+        d.insert_temp(apply_image_source_rows_memory(), rows);
     });
 }
 
@@ -981,6 +998,7 @@ fn apply_image_source_channel_row(key: &str, list: Vec<(String, Label)>, default
 /// target's) and its channels (the composite, the colour channels of a colour document, the alpha channels).
 fn apply_image_other_source_rows(app: &PhotocraftApp) -> Vec<Param> {
     let target = app.session.active_index();
+    let kept = app.ctx().data(|d| d.get_temp::<Vec<(u64, String, String)>>(apply_image_source_rows_memory())).unwrap_or_default();
     let mut rows = Vec::new();
     for (i, doc) in apply_image_documents(app).into_iter().filter(|(i, _)| Some(*i) != target) {
         let (layers, layer) = apply_image_layers(doc);
@@ -993,8 +1011,13 @@ fn apply_image_other_source_rows(app: &PhotocraftApp) -> Vec<Param> {
         let mut list = channels(&names);
         let alphas = apply_image_alpha_options(doc);
         list.extend_from_slice(&alphas);
-        rows.push(choice(&source_layer_key(i), tl!("Layer"), layers, &layer).visible_when(source_shown_key(i), true));
-        rows.push(apply_image_source_channel_row(&source_channel_key(i), list, &composite, &alphas).visible_when(source_shown_key(i), true));
+        // The rows hold a place in the document list, which closing a document changes: the dialog's own memory skips
+        // them, and the Layer and Channel of the last OK come back with their document (#14487).
+        let (kept_layer, kept_channel) = kept.iter().find(|(id, _, _)| *id == doc.id.0).map_or((None, None), |(_, l, c)| (Some(l), Some(c)));
+        let layer = kept_layer.filter(|l| layers.iter().any(|(id, _)| id == *l)).cloned().unwrap_or(layer);
+        let channel = kept_channel.filter(|c| list.iter().any(|(id, _)| id == *c)).cloned().unwrap_or(composite);
+        rows.push(choice(&source_layer_key(i), tl!("Layer"), layers, &layer).visible_when(source_shown_key(i), true).not_remembered());
+        rows.push(apply_image_source_channel_row(&source_channel_key(i), list, &channel, &alphas).visible_when(source_shown_key(i), true).not_remembered());
     }
     rows
 }
