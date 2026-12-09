@@ -163,16 +163,15 @@ pub(crate) fn drain(_app: &mut PhotocraftApp, _state: &mut EyedropperState, _res
 
 impl<'a> PcEyedropper<'a> {
     fn new(scope: &'a ToolScope<'a>, state: &'a mut EyedropperState, host: CanvasHost, stand_in: bool) -> Self {
-        let (mut options, foreground, precise, shape_fill) = scope.with_app(|app| {
+        let (options, foreground, shape_fill) = scope.with_app(|app| {
             let [r, g, b, _] = app.session.tools.foreground;
-            let precise = app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise;
-            (app.ui.tool_options.eyedropper, Srgba::rgb(r, g, b), precise, shape_alt_sets_fill(app.ui.tool))
+            (app.ui.tool_options.eyedropper, Srgba::rgb(r, g, b), shape_alt_sets_fill(app.ui.tool))
         });
         // The document window's scroll bars show in Standard Screen Mode (`document_display`); they lie outside the
         // image area, so a drag over them scrolls.
         let bars = scope.with_app(|app| !app.ui.view.hides_chrome());
-        // The sampling ring is the colour preview while held, separate from the pointer.
-        options.show_ring &= !precise;
+        // The sampling ring is the colour preview while held, separate from the pointer: the Other Cursors preference
+        // changes only the pointer (#22062).
         let native = std::rc::Rc::new(std::cell::Cell::new(None));
         let sampled_native = native.clone();
         let on_pasteboard = Rc::new(Cell::new(false));

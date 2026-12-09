@@ -93,3 +93,19 @@ fn shift_shows_the_sampler_cursor() {
         "the Alt stand-in keeps its cursor"
     );
 }
+
+/// #22062: the Other Cursors preference changes only the pointer: a press with the Precise target shows the sampling
+/// ring as the Standard pointer does.
+#[test]
+fn precise_other_cursors_keeps_the_sampling_ring() {
+    use super::ring_drawn_tests::{RED, app, ring_with};
+    use crate::canvas::{ToolEvent, testing, tool_event};
+    for value in ["standard", "precise"] {
+        let mut app = app(Tool::Eyedropper);
+        app.run("prefs.set", json!({"path": "cursors.other", "value": value})).unwrap();
+        tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 100.0, pressure: 1.0 }, Modifiers::NONE);
+        let at = testing::to_screen(&app, [100.0, 100.0]);
+        assert!(ring_with(&mut app, at, RED), "Other Cursors {value}: a press shows the sampling ring");
+        tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 100.0 }, Modifiers::NONE);
+    }
+}
