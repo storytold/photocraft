@@ -71,3 +71,75 @@ fn framework_dialog_dropper_keeps_native_model_values() {
     let pixel = app.session.active().unwrap().doc.layers[0].surface().unwrap().pixel(3, 3);
     assert!(pixel.iter().zip(expected).all(|(actual, want)| (actual - want).abs() <= 1. / 65535. + 1e-6), "native Fill inks: {pixel:?} vs {expected:?}");
 }
+
+#[test]
+fn foreground_picker_shows_and_keeps_inks_from_an_embedded_cmyk_profile() {
+    use crate::input::shortcut_dispatch::tests::app_harness;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use photocraft_doc::ColorMode;
+    use photocraft_engine::color_cmds::ColorExt;
+
+    let mut app = chart(8);
+    app.run("edit.colorSettings", json!({"workingCmyk": "coated-cmyk"})).unwrap();
+    app.run("edit.assignProfile", json!({"profile": "coated-fogra39"})).unwrap();
+    app.session
+        .edit("Blue patch", |doc, _| {
+            doc.layers[0].surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 8), &[1.0, 0.6, 0.1, 0.6, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.icc_profile.is_some());
+    assert_ne!(app.session.color().document_profile(doc).content_hash(), app.session.color().working(ColorMode::Cmyk).content_hash());
+    let source = doc.layers[0].surface().unwrap().pixel(3, 3);
+
+    let mut h = app_harness(app);
+    tool_event(h.state_mut(), ToolEvent::Down { x: 3.0, y: 3.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(h.state_mut(), ToolEvent::Up { x: 3.0, y: 3.0 }, egui::Modifiers::NONE);
+    let picker = color_picker_ui::open(h.state_mut(), "foreground");
+    h.run_steps(6);
+    let channels = ["Cyan", "Magenta", "Yellow", "Black"];
+    let shown = |h: &egui_kittest::Harness<'_, Box<PhotocraftApp>>| {
+        channels.map(|name| {
+            let field = h.get_by_role_and_label(Role::SpinButton, name).accesskit_node();
+            field.value().unwrap().trim().trim_end_matches('%').trim().parse::<u8>().unwrap()
+        })
+    };
+    assert_eq!(shown(&h), [100, 60, 10, 60]);
+
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(color_picker_ui::testing::current(h.state(), picker).is_none());
+    h.state_mut().run("paint.stroke", json!({"points": [[12, 4]], "size": 4, "hardness": 1})).unwrap();
+    let painted = h.state().session.active().unwrap().doc.layers[0].surface().unwrap().pixel(12, 4);
+    assert_eq!(painted, source, "accepting the picker preserves the inks actually painted");
+
+    let picker = color_picker_ui::open(h.state_mut(), "foreground");
+    h.run_steps(6);
+    h.get_by_role_and_label(Role::SpinButton, "Black").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("35".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(shown(&h), [100, 60, 10, 35]);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(color_picker_ui::testing::current(h.state(), picker).is_none());
+    color_picker_ui::open(h.state_mut(), "foreground");
+    h.run_steps(6);
+    assert_eq!(shown(&h), [100, 60, 10, 35]);
+
+    // Tool colours saved with the old working-profile picker still reopen with their entered inks.
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    let inks = [0.2, 0.4, 0.6, 0.3];
+    let rgb = craft::cms::convert::CmykConverter::coated().to_srgb(inks).map(|v| v.clamp(0.0, 1.0));
+    h.state_mut().run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks})).unwrap();
+    color_picker_ui::open(h.state_mut(), "foreground");
+    h.run_steps(6);
+    assert_eq!(shown(&h), [20, 40, 60, 30]);
+}
