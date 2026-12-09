@@ -56,6 +56,27 @@ fn all_layers_picks_any_shape_and_an_empty_click_deselects_every_layer() {
     assert!(selected(&app).is_empty(), "an empty click deselects every layer: {:?}", selected(&app));
 }
 
+/// Under Active Layers a click on one of several selected layers' shapes keeps them all selected, so the other shapes can
+/// still be picked; under All Layers it selects just the clicked layer.
+#[test]
+fn a_click_on_one_of_several_selected_layers_keeps_the_others_under_active_layers() {
+    let (mut app, a, b) = setup(false);
+    app.run("layer.select", json!({"layers": [a.0, b.0]})).unwrap();
+    click(&mut app, [100.0, 100.0]);
+    let mut now = selected(&app);
+    now.sort_by_key(|id| id.0);
+    assert_eq!(now, [a, b], "a click on A keeps both selected");
+    assert_eq!(app.session.active().unwrap().active_layer, Some(a), "A is the active layer");
+    click(&mut app, [350.0, 100.0]);
+    assert_eq!(app.session.active().unwrap().active_layer, Some(b), "B's shape is still picked");
+    assert_eq!(selected(&app).len(), 2, "both stay selected");
+
+    let (mut app, a, b) = setup(true);
+    app.run("layer.select", json!({"layers": [a.0, b.0]})).unwrap();
+    click(&mut app, [100.0, 100.0]);
+    assert_eq!(selected(&app), [a], "All Layers: a click selects the clicked layer alone");
+}
+
 /// A Shift-click on empty canvas keeps the selection on press and on release.
 #[test]
 fn under_all_layers_a_shift_click_on_empty_canvas_keeps_the_selected_layers() {

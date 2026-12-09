@@ -991,6 +991,15 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
     }
 }
 
+/// Selects the layer a Path Selection click picked. With Select: Active Layers a pick of one of several selected layers
+/// makes it the active layer and keeps the others selected, so their shapes stay pickable (#13272); otherwise it
+/// becomes the only selected layer.
+fn select_picked_layer(app: &mut PhotocraftApp, id: photocraft_doc::LayerId) {
+    let keep = !app.ui.tool_options.path_select_all_layers
+        && app.session.active().is_some_and(|st| st.selected_layers().len() > 1 && st.selected_layers().contains(&id));
+    let _ = app.run("layer.select", if keep { json!({"layer": id.0, "mode": "add"}) } else { json!({"layer": id.0}) });
+}
+
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
     path_selection_finish_snapped(app, start, end, [0.0; 2], false);
 }
@@ -1001,9 +1010,7 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
     let tol = 6.0 / f64::from(app.point_zoom().max(0.01));
     let Some([dx, dy]) = snapped_offset(start, end, snap) else {
         match path_selection_pick(app, start, tol) {
-            Some(id) => {
-                let _ = app.run("layer.select", json!({"layer": id.0}));
-            }
+            Some(id) => select_picked_layer(app, id),
             // With Select: All Layers a click on empty canvas, off every shape and path component, also deselects
             // every layer; with Active Layers, or with Shift held, it keeps them (#13272).
             None if app.ui.tool_options.path_select_all_layers
@@ -1020,7 +1027,7 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
     if target_path(app).is_none()
         && let Some(id) = path_selection_pick(app, start, tol)
     {
-        let _ = app.run("layer.select", json!({"layer": id.0}));
+        select_picked_layer(app, id);
     }
     // A snap that pulls the path back to where it started moves nothing, so it leaves no History step.
     if snap != [0.0; 2] && dx == 0.0 && dy == 0.0 {
