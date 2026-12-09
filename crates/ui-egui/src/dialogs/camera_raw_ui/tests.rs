@@ -467,7 +467,7 @@ std::thread_local! {
 /// that open raws take turns: a parallel test's open would otherwise evict the decode another
 /// test is about to take. The turn is held until the test's thread ends (nextest runs each test
 /// in its own process, where this costs nothing).
-fn raw_app() -> (Box<PhotocraftApp>, Vec<u8>) {
+pub(super) fn raw_app() -> (Box<PhotocraftApp>, Vec<u8>) {
     raw_app_with_files(None)
 }
 

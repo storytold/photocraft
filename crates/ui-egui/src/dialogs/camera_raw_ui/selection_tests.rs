@@ -6,24 +6,10 @@ use serde_json::{Value, json};
 
 use super::{PhotocraftApp, filmstrip, menu};
 
-/// An app that opens raws into the open-time dialog's filmstrip, and a small raw file.
-fn raw_app() -> (Box<PhotocraftApp>, Vec<u8>) {
-    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
-    let services = crate::Services {
-        import: Some(Box::new(|name: &str, b: &[u8], opts: &photocraft_io::ImportOptions| {
-            photocraft_io::import_with_options(name, b, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
-        })),
-        ..Default::default()
-    };
-    let (w, h) = (48, 32);
-    let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 30000));
-    spec.as_shot_neutral = Some([0.5, 1.0, 0.7]);
-    (PhotocraftApp::new(photocraft_engine::Session::new(), services), spec.build())
-}
-
 /// Three raws in the filmstrip, the first shown.
 fn three_raws() -> (Box<PhotocraftApp>, egui::Context) {
-    let (mut app, dng) = raw_app();
+    // The other raw-open tests' fixture: it takes their turn at the process-wide decode cache.
+    let (mut app, dng) = super::tests::raw_app();
     let ctx = app.ctx().clone();
     for name in ["one.dng", "two.dng", "three.dng"] {
         app.open_bytes(name, &dng).unwrap();

@@ -182,17 +182,21 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
 /// thumbnail shows them when `thumbnail` says so.
 pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraRaw, demosaic: Option<FrameworkDemosaic>, thumbnail: bool) {
     let Some(held) = app.raw_shelf.get(index) else { return };
-    let original = match &held.kept {
-        Some((_, original)) => original.clone(),
+    // A raw no edit reached yet starts from its sidecar: the crop that comes with it stays the raw's, as Open and
+    // Done read the raw's kept settings from now on and no longer load the sidecar.
+    let (original, crop) = match &held.kept {
+        Some((_, original)) => (original.clone(), held.raw.crop),
         None => {
             let mut raw = held.raw.clone();
-            first_settings(app, &mut raw).1.unwrap_or_default()
+            let original = first_settings(app, &mut raw).1.unwrap_or_default();
+            (original, raw.crop)
         }
     };
     let document = held.raw.document;
     let thumb = held.thumb_px.clone().filter(|_| thumbnail).and_then(|base| synced_thumb(app, document, &base, &settings));
     let Some(held) = app.raw_shelf.get_mut(index) else { return };
     held.kept = Some((settings, original));
+    held.raw.crop = crop;
     if let Some(demosaic) = demosaic {
         held.raw.demosaic = from_framework(demosaic);
     }
