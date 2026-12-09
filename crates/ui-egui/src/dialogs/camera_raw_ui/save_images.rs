@@ -86,8 +86,11 @@ fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
     let order = raws_in_order(app, &session_raw);
     raws.iter()
         .filter_map(|index| {
-            let mut raw = order.get(*index)?.clone();
-            let shown = raw.document == session_raw.document;
+            let held = order.get(*index)?;
+            let shown = held.document == session_raw.document;
+            // The shown raw as the session has it: its crop is the one Open applies, which a sidecar read when it was
+            // first shown may have set after the shelf copy was made.
+            let mut raw = if shown { session_raw.clone() } else { held.clone() };
             // The shown raw and a raw shown before (its settings kept) have their crop resolved already.
             let retained = shown || app.raw_shelf.iter().any(|held| held.raw.document == raw.document && held.kept.is_some());
             let settings = match workspace.item_settings(*index) {
