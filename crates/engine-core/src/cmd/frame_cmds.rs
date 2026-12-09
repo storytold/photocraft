@@ -315,9 +315,11 @@ pub(crate) fn as_frame_image(doc: &Document, layer: &Layer) -> Result<Layer> {
     } else if is_empty_pixel_layer(layer) {
         crate::smart_cmds::empty_layer_to_smart(doc, layer)?
     } else {
-        // Conversion renders the whole canvas (its float composite and the smart object's cache):
-        // refused past the working budget rather than allocated.
-        crate::allocation::check_dense(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64, "making a frame's image")?;
+        // Conversion renders the canvas and the layer's content (a float composite, the smart
+        // object's cache and its cropped copy): refused past the working budget rather than
+        // allocated.
+        let region = crate::smart_cmds::smart_region(doc.bounds(), std::iter::once(layer));
+        crate::allocation::check_dense(region, 3 * std::mem::size_of::<[f32; 4]>() as u64, "making a frame's image")?;
         crate::smart_cmds::layer_to_smart(doc, layer)?
     };
     image.id = layer.id;
