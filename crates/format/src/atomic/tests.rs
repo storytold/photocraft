@@ -459,9 +459,14 @@ fn document_portal_paths_are_recognised() {
     for inside in ["/run/user/1000/doc/a1B2/Document Name.png", "/run/flatpak/doc/a1B2/x.psd", "/run/user/0/doc/by-app/app.id/a1B2/x.psd"] {
         assert!(in_document_portal(Path::new(inside)), "{inside}");
     }
-    for outside in
-        ["/home/me/Downloads/x.png", "/run/user/1000/x.png", "/run/user/me/doc/a1B2/x.png", "run/user/1000/doc/a1B2/x.png", "/var/run/user/1000/doc/x"]
-    {
+    for outside in [
+        "/home/me/Downloads/x.png",
+        "/run/user/1000/x.png",
+        "/run/user/me/doc/a1B2/x.png",
+        "run/user/1000/doc/a1B2/x.png",
+        "/var/run/user/1000/doc/x",
+        "/run/user/1000/doc/../../../../tmp/x.png",
+    ] {
         assert!(!in_document_portal(Path::new(outside)), "{outside}");
     }
 }

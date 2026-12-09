@@ -187,6 +187,10 @@ impl AtomicFs for RealFs {
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn in_document_portal(path: &Path) -> bool {
     use std::path::Component;
+    // `..` would lead out of the mount while the path still starts in it.
+    if path.components().any(|c| c == Component::ParentDir) {
+        return false;
+    }
     let mut parts = path.components();
     if parts.next() != Some(Component::RootDir) {
         return false;
