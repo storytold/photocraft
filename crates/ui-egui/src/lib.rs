@@ -386,6 +386,8 @@ pub struct PhotocraftApp {
     pub(crate) preset_art: panels::preset_browser::PresetArt,
     /// Move tool drag shown live (`move_ui`).
     pub(crate) move_preview: Option<move_ui::MovePreview>,
+    /// The last Move drag's release, to redraw only what differs from its previews (`move_ui::MoveDrop`).
+    pub(crate) move_drop: Option<move_ui::MoveDrop>,
     /// Move tool › Show Highlight on Rollover: the last hover answer (`move_hover`).
     pub(crate) move_hover: Option<move_hover::Hover>,
     /// Move tool › Show Previous / Next Layer Boundary: where the keys left the outline (`move_hover`).
@@ -540,8 +542,8 @@ pub struct PhotocraftApp {
     filter_preview_worker: crate::dialogs::filter_preview_worker::Worker,
     /// Full CPU canvas redraws running in the background, by document (#4024).
     pub(crate) redraws: std::collections::HashMap<photocraft_doc::DocId, background_redraw::Redraw>,
-    /// How many redraw blocks have landed (`background_redraw::poll`): they reach the GPU canvas between the document
-    /// area's runs, so the area's version holds the count (`region_versions::canvas`).
+    /// How many redraw blocks and reduced first pictures have landed (`background_redraw::poll`): they reach the GPU
+    /// canvas between the document area's runs, so the area's version holds the count (`region_versions::canvas`).
     pub(crate) redraw_landed: u64,
     /// The last finished background redraws, for going back to a state drawn a moment ago (#6528).
     pub(crate) kept: background_redraw::KeptComposites,
@@ -639,6 +641,12 @@ pub struct PhotocraftApp {
     /// The session copy, if any, need not track the OS clipboard. An older OS signature is kept
     /// to recognize unchanged system contents when exporting a newer copy failed or was disabled.
     clip_unmirrored: bool,
+    /// The session clipboard's RGBA8 pixels, being converted on a worker for the OS clipboard
+    /// (see `export_os_clipboard`); `None` when no conversion is running.
+    os_clip_export: Option<std::sync::mpsc::Receiver<(u32, u32, Vec<u8>)>>,
+    /// A newer copy arrived while `os_clip_export` was converting: when that conversion lands it
+    /// is dropped and the current clip exported instead, so at most one conversion runs.
+    os_clip_export_again: bool,
     /// The session clipboard currently holds an image imported from the OS clipboard: it has no
     /// original position, so Paste centres it (see `menus` "edit.paste").
     pub(crate) clip_external: bool,
@@ -735,6 +743,8 @@ pub struct PhotocraftApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// Close, Revert or Exit parked behind the unsaved-changes prompt (see `discard_ui`).
     pub(crate) discard: Option<discard_ui::Prompt>,
+    /// Original active document while an answered close resumes; outer None means no override.
+    pub(crate) close_request_active: Option<Option<photocraft_doc::DocId>>,
     /// A save parked behind a format's options prompt (TIFF, Targa, JPEG, DDS), run when the
     /// prompt closes (`format_prompts`).
     pub(crate) parked_save: Option<format_prompts::ParkedSave>,
@@ -992,6 +1002,8 @@ mod pixel_aspect_tests;
 #[cfg(test)]
 mod edit_paste_no_document_tests;
 #[cfg(test)]
+mod paste_shortcut_copied_files_tests;
+#[cfg(test)]
 mod transform_controls_pointer_tests;
 #[cfg(test)]
 mod transform_fx_tests;
@@ -1089,6 +1101,9 @@ mod smart_filter_rows_tests;
 
 #[cfg(test)]
 mod blur_pins_tests;
+
+#[cfg(test)]
+mod blur_pins_click_tests;
 
 #[cfg(test)]
 mod filter_preview_locator_tests;
@@ -1193,6 +1208,8 @@ mod patch_reset_tool_tests;
 #[cfg(test)]
 mod patch_tool_history_names_tests;
 #[cfg(test)]
+mod polygon_lasso_alt_freehand_cursor_tests;
+#[cfg(test)]
 mod polygon_lasso_close_cursor_tests;
 
 #[cfg(test)]
@@ -1285,6 +1302,8 @@ mod window_options_toggle_tests;
 #[cfg(test)]
 mod zoom_keys_floating_active_document_tests;
 #[cfg(test)]
+mod zoom_min_toggle_tests;
+#[cfg(test)]
 mod zoom_mode_tests;
 
 #[cfg(test)]
@@ -1307,6 +1326,12 @@ mod place_visible_centre_tests;
 
 #[cfg(test)]
 mod screen_mode_tab_standard_tests;
+
+#[cfg(test)]
+mod screen_mode_reveal_overlay_tests;
+
+#[cfg(test)]
+mod screen_mode_shift_tab_edge_reveal_tests;
 
 #[cfg(test)]
 mod screen_mode_shift_tab_full_screen_tests;

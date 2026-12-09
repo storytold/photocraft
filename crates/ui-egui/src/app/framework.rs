@@ -307,6 +307,9 @@ fn base_root() -> RootEnv {
     // On Windows tool pointers come as a 1x bitmap below 150 % display scaling and a 2x one from 150 %; brush tips keep
     // the canvas scale (#19624).
     root.values.set(craft::ui::runtime::cursor::WindowsToolCursorScale::OneOrTwo);
+    // The reference application's pointers are black and white in every theme: no accent tint on the painted ones
+    // (#21093).
+    root.values.set(craft::ui::primitives::DrawingCursorLook::Monochrome);
     root
 }
 
@@ -694,14 +697,19 @@ pub(crate) struct HeldStates {
     pub(crate) states: Tracked<CommandStates>,
 }
 
-/// The tool commands: the current tool's row is checked.
-fn build_tool_states(app: &PhotocraftApp) -> SourceStates {
-    Tool::ALL.iter().map(|&tool| (CommandRef::from(crate::panels::tool_commands::command_of(tool)), CommandState::new().checked(app.ui.tool == tool))).collect()
-}
-
-/// [`build_tool_states`], derived from the tool.
+/// The tool buttons and flyout rows use the frame's language and check the active tool.
 fn tool_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
-    derived_states(app, name, &(app.ui.tool as u64), || build_tool_states(app))
+    let lang = i18n::current();
+    derived_states(app, name, &(app.ui.tool as u64, lang.code()), || {
+        Tool::ALL
+            .iter()
+            .map(|&tool| {
+                let command = CommandRef::from(crate::panels::tool_commands::command_of(tool));
+                let state = CommandState::new().checked(app.ui.tool == tool).title(i18n::tr(lang, tool.label()));
+                (command, state)
+            })
+            .collect()
+    })
 }
 
 /// Brings the held states up to date for the coming frame. A source whose states are the `Arc` it last gave costs a
