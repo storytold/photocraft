@@ -157,3 +157,28 @@ fn a_step_that_switches_the_document_delivers_the_rest_of_its_request() {
     h.run_steps(1);
     assert!(h.ctx.input(|i| i.keys_down.is_empty() && i.modifiers.is_none()), "nothing stays down");
 }
+
+/// A scratch disk error that no longer blocks anything (the tile read again, or the document
+/// holding it closed) is shown once, not pinned over every later status message; one that
+/// still blocks (an unreadable tile) stays. A new message shows again.
+#[test]
+fn a_past_scratch_error_is_shown_once_and_does_not_hide_later_messages() {
+    use crate::app::show_scratch_status;
+    let mut ui = crate::UiState::default();
+    let mut shown = None;
+    let failed = "scratch read failed (EIO); editing and saving are blocked until the tile is readable".to_string();
+    show_scratch_status(&mut ui, &mut shown, Ok(()), Some(failed.clone()));
+    assert_eq!((ui.status.as_str(), ui.status_error), (failed.as_str(), true));
+    (ui.status, ui.status_error) = ("Saved art.psd".into(), false);
+    for _ in 0..3 {
+        show_scratch_status(&mut ui, &mut shown, Ok(()), Some(failed.clone()));
+    }
+    assert_eq!((ui.status.as_str(), ui.status_error), ("Saved art.psd", false), "the later message stays");
+    let paused = "scratch disk /tmp is low on free space; spilling is paused (tiles stay in memory), retrying in 4 s".to_string();
+    show_scratch_status(&mut ui, &mut shown, Ok(()), Some(paused.clone()));
+    assert_eq!(ui.status, paused, "a new message shows");
+    // An unreadable tile still blocks editing: shown on every frame.
+    (ui.status, ui.status_error) = ("x".into(), false);
+    show_scratch_status(&mut ui, &mut shown, Err(failed.clone()), Some(failed.clone()));
+    assert_eq!((ui.status.as_str(), ui.status_error), (failed.as_str(), true));
+}

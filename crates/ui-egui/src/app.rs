@@ -50,6 +50,7 @@ impl PhotocraftApp {
         let mut app = Self {
             session,
             ui: UiState::default(),
+            shown_scratch_error: None,
             services,
             canvases: HashMap::new(),
             raster_logs: HashMap::new(),
@@ -360,15 +361,32 @@ impl eframe::App for PhotocraftApp {
             return;
         }
         photocraft_compose::discard_unreadable_pixel_caches();
-        if let Err(error) = photocraft_raster::spill::check_integrity() {
-            self.ui.status = error;
-            self.ui.status_error = true;
-        } else if let Some(error) = photocraft_raster::spill::last_error() {
-            self.ui.status = error;
-            self.ui.status_error = true;
-        }
+        let integrity = photocraft_raster::spill::check_integrity();
+        let last_error = photocraft_raster::spill::last_error();
+        show_scratch_status(&mut self.ui, &mut self.shown_scratch_error, integrity, last_error);
         self.ui_frame(ui, frame);
     }
+}
+
+/// Shows the scratch disk's state in the status bar. An unreadable tile (`integrity`) blocks
+/// editing and saving, so it is shown on every frame. The last scratch error stays recorded after
+/// the tile reads again or its document closes: it is shown once, when it changes (`shown` is the
+/// one shown last), so later status messages aren't overwritten by it.
+pub(crate) fn show_scratch_status(ui: &mut UiState, shown: &mut Option<String>, integrity: Result<(), String>, last_error: Option<String>) {
+    if let Err(error) = integrity {
+        ui.status = error;
+        ui.status_error = true;
+        *shown = last_error;
+        return;
+    }
+    if last_error == *shown {
+        return;
+    }
+    if let Some(error) = &last_error {
+        ui.status = error.clone();
+        ui.status_error = true;
+    }
+    *shown = last_error;
 }
 
 /// The boxed app is what the test harness holds: the 85 KiB app lives in one heap allocation, not in
