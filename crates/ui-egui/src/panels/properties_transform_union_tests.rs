@@ -306,7 +306,7 @@ impl egui::Plugin for AccessAudit {
         "Properties selection accessibility audit"
     }
 
-    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
         let Some(update) = output.platform_output.accesskit_update.as_ref() else { return };
         self.pass += 1;
         if let Some(tree) = &update.tree {
@@ -323,6 +323,52 @@ impl egui::Plugin for AccessAudit {
                 && let Some(node) = self.live.get(&id)
             {
                 pending.extend(node.children().iter().copied());
+            }
+        }
+        // Temporary failing-fixture trace: distinguish a lost frontend parent from a replayed subtree.
+        // Keep this limited to the three updates around the known docked selection transition.
+        if (14..=16).contains(&self.pass) {
+            let memo: Vec<_> = craft::ui::runtime::measure::last_pass_memo_runs(ctx)
+                .into_iter()
+                .filter(|(name, _, _)| name.contains("BarKey") || name.contains("Panel") || name.contains("Properties"))
+                .collect();
+            eprintln!(
+                "ACCESS FRAME pass={} cumulative={} index={} discard={} root={:?} memo={memo:?}",
+                self.pass,
+                ctx.cumulative_pass_nr(),
+                ctx.current_pass_index(),
+                ctx.will_discard(),
+                self.root
+            );
+            for (phase, nodes) in [("before", &previous), ("after", &self.live)] {
+                let mut lineage: std::collections::HashSet<_> =
+                    nodes.iter().filter(|(_, node)| node.label() == Some("Align and distribute")).map(|(id, _)| *id).collect();
+                loop {
+                    let parents: Vec<_> =
+                        nodes.iter().filter(|(_, node)| node.children().iter().any(|child| lineage.contains(child))).map(|(id, _)| *id).collect();
+                    let count = lineage.len();
+                    lineage.extend(parents);
+                    if lineage.len() == count {
+                        break;
+                    }
+                }
+                // A removed edge will not be in the reverse lineage. Include Window roots to expose that removal.
+                lineage.extend(nodes.iter().filter(|(_, node)| node.role() == Role::Window).map(|(id, _)| *id));
+                let mut lineage: Vec<_> = lineage.into_iter().collect();
+                lineage.sort_by_key(|id| id.0);
+                for id in lineage {
+                    if let Some(node) = nodes.get(&id) {
+                        eprintln!(
+                            "ACCESS LINEAGE pass={} phase={phase} node={id:?} role={:?} label={:?} reachable={} updated={} children={:?}",
+                            self.pass,
+                            node.role(),
+                            node.label(),
+                            reached.contains(&id),
+                            update.nodes.iter().any(|(changed, _)| *changed == id),
+                            node.children()
+                        );
+                    }
+                }
             }
         }
         for (id, node) in &update.nodes {
