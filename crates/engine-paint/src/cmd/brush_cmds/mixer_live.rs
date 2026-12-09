@@ -374,7 +374,7 @@ fn subdivide(last: Option<StrokePoint>, point: StrokePoint) -> impl Iterator<Ite
             pressure_present: start.pressure_present || point.pressure_present,
             tilt_x: start.tilt_x + (point.tilt_x - start.tilt_x) * ff,
             tilt_y: start.tilt_y + (point.tilt_y - start.tilt_y) * ff,
-            rotation: start.rotation + (point.rotation - start.rotation) * ff,
+            rotation: photocraft_paint::dynamics::turn_toward(start.rotation, point.rotation, ff),
             wheel: start.wheel + (point.wheel - start.wheel) * ff,
             time: start.time + (point.time - start.time) * f,
         }

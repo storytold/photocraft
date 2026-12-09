@@ -109,7 +109,7 @@ pub fn airbrush_backlog_ms(brush: &BrushSettings) -> Option<f64> {
 /// Barrel rotation `from` turned toward `to` by the fraction `f`: linearly when they are at most half a
 /// turn apart, else the shorter way round, in `0..360` (359.6° to 0.4° passes 0°, not 180°).
 #[inline]
-pub(crate) fn turn_toward(from: f32, to: f32, f: f32) -> f32 {
+pub fn turn_toward(from: f32, to: f32, f: f32) -> f32 {
     if (to - from).abs() <= 180.0 {
         return from + (to - from) * f;
     }
@@ -744,7 +744,7 @@ pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 
 /// Distance after this dab: checked spacing uses its current pre-jitter short axis.
 /// Unchecked spacing falls back to the full diameter when a segment has no usable timestamps.
-fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
+pub(crate) fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     // The two initial Airbrush dabs share Fade step zero, as in DabBuilder::build_step.
     let step = if brush.build_up { step.saturating_sub(1) } else { step };
     let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step };

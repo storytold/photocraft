@@ -216,7 +216,7 @@ pub fn for_commit(mut brush: BrushSettings, pts: Vec<StrokePoint>, zoom: f32) ->
     // generator resolves it for the live stroke: replayed unresolved, the pose would replace the
     // tapered pressure.
     let pts: Vec<StrokePoint> = pts.into_iter().map(|p| if p.pressure_present { p } else { crate::dynamics::resolve_no_pen(&brush, p) }).collect();
-    let input = if brush.smooth_curves { crate::stroke_curve::fit_points(&pts) } else { pts };
+    let input = if brush.smooth_curves { crate::stroke_curve::fit_points(&pts, crate::dynamics::airbrush_backlog_ms(&brush)) } else { pts };
     let smoothed = crate::dynamics::smooth_points(&brush.smoothing, zoom, &input);
     let total = arc_lengths(&smoothed).last().copied().unwrap_or(0.0);
     let fitted = fit(&t, total);
@@ -226,6 +226,15 @@ pub fn for_commit(mut brush: BrushSettings, pts: Vec<StrokePoint>, zoom: f32) ->
         out.iter_mut().for_each(|p| p.pressure = pressure);
     }
     apply(&mut out, &fitted);
+    // The walker's first dab is at the stroke's start, where a start taper leaves no pressure, and
+    // a stroke shorter than one spacing step gets no other: it would paint nothing. It commits as
+    // one dab at its fullest point instead (a tap paints a dot).
+    if t.start > 0.0
+        && let Some(peak) = out.iter().copied().max_by(|a, b| a.pressure.total_cmp(&b.pressure))
+        && arc_lengths(&out).last().copied().unwrap_or(0.0) < crate::dynamics::step_len_for(&brush, &peak, 0)
+    {
+        out = vec![peak];
+    }
     brush.smoothing.enabled = false;
     brush.smooth_curves = false;
     brush.taper = Taper::default();
@@ -366,13 +375,33 @@ mod tests {
 
     #[test]
     fn a_one_pixel_stroke_both_tapers_cover_keeps_a_point_where_they_meet() {
-        let brush = BrushSettings { taper: Taper { start: 10.0, end: 10.0 }, ..Default::default() };
+        // Spacing small enough for dabs inside the pixel, so the stroke isn't committed as one dab.
+        let brush = BrushSettings { taper: Taper { start: 10.0, end: 10.0 }, spacing: 0.01, ..Default::default() };
         let (_, p, changed) = for_commit(brush, line(2, 1.0, 1.0), 1.0);
         assert!(changed);
         assert_eq!(p.first().map(|q| q.pressure), Some(0.0));
         assert_eq!(p.last().map(|q| q.pressure), Some(0.0));
         let peak = p.iter().map(|q| q.pressure).fold(0.0, f32::max);
         assert!(peak > 0.5, "the stroke still paints between its pointed ends: {:?}", p.iter().map(|q| q.pressure).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_stroke_shorter_than_a_spacing_step_still_paints_a_dab() {
+        // The walker's first dab is at the start, where the start taper leaves no pressure, and its
+        // next one 2 px on: past this 1 px stroke's end.
+        let brush = BrushSettings {
+            taper: Taper { start: 10.0, end: 10.0 },
+            size: 20.0,
+            spacing: 0.1,
+            pressure_opacity: true,
+            pressure_size: false,
+            ..Default::default()
+        };
+        let (brush, points, changed) = for_commit(brush, line(2, 1.0, 1.0), 1.0);
+        assert!(changed);
+        let dabs = crate::dabs(&crate::Stroke { brush, points });
+        let opacity = dabs.iter().map(|d| d.opacity).fold(0.0, f32::max);
+        assert!(opacity > 0.5, "the committed tap paints: {opacity} over {} dabs", dabs.len());
     }
 
     #[test]

@@ -405,7 +405,7 @@ impl Pane<'_> {
         self.check(ui, tl!("Smooth Curves"), &mut b.smooth_curves);
         // Thin, pointed stroke ends (pressure scaled down near each end, in document pixels; 0 is
         // off). See `photocraft_paint::taper`.
-        let px = Shown::whole(0.0, 500.0, Some(UnitKind::Pixels));
+        let px = Shown::whole(0.0, f64::from(paint::taper::MAX_TAPER_PX), Some(UnitKind::Pixels));
         self.field(ui, tl!("Taper Start"), &mut b.taper.start, d.taper.start, px, true);
         self.field(ui, tl!("Taper End"), &mut b.taper.end, d.taper.end, px, true);
     }
