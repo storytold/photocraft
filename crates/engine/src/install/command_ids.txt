@@ -1039,3 +1039,7 @@ curves.presets.list
 curves.presets.save
 curves.presets.load
 curves.presets.delete
+file.scripts.manager
+file.scripts.load
+file.scripts.remove
+file.scripts.setTags
