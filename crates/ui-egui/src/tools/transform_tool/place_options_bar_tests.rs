@@ -1,7 +1,8 @@
 //! #14113: while a placed file is in its transform box, the options bar shows the reference
 //! application's place layout: the reference point on, an Anti-alias checkbox (live for a PDF
 //! source, greyed for a raster one) and no H/V skew or Interpolation. An ordinary Free Transform
-//! keeps its bar, and the place leaves the persisted Show Reference Point alone.
+//! of the smart object keeps the smart-object bar (#17883: a greyed, unchecked Anti-alias), and the
+//! place leaves the persisted Show Reference Point alone.
 
 use egui::accesskit::{Role, Toggled};
 use egui::vec2;
@@ -98,7 +99,10 @@ fn bar(h: &Harness<'static, Box<PhotocraftApp>>) -> Bar {
     }
 }
 
-const FREE_TRANSFORM: Bar = Bar { skew_h: true, skew_v: true, interpolation: true, anti_alias: None, anti_alias_checked: false, show_reference: false };
+/// An ordinary Free Transform of a smart object (#17883): no skew or Interpolation, a greyed and
+/// unchecked Anti-alias, and the reference point as the preference has it (off).
+const FREE_TRANSFORM: Bar =
+    Bar { skew_h: false, skew_v: false, interpolation: false, anti_alias: Some(false), anti_alias_checked: false, show_reference: false };
 
 /// The place bar: reference point on, Anti-alias in place of skew and Interpolation; greyed for a
 /// raster source, live and checked for a PDF (embedded or linked).
@@ -118,8 +122,8 @@ fn placing_shows_the_place_bar() {
     }
 }
 
-/// An ordinary Free Transform keeps its bar: skew and Interpolation, no Anti-alias, Show
-/// Reference Point off.
+/// An ordinary Free Transform of the smart object keeps the smart-object bar: a greyed, unchecked
+/// Anti-alias and Show Reference Point off.
 #[test]
 fn free_transform_keeps_its_bar() {
     let mut app = placed_app(Source::Pdf);
