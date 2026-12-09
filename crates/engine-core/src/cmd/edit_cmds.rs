@@ -26,6 +26,20 @@ pub fn clip_from_svg(bytes: &[u8]) -> Result<Clip> {
     super::vector_clipboard::from_svg(bytes)
 }
 
+/// The explicit Paste request's own check, without the clipboard: the placement and target
+/// options an explicit mode rejects, the placement it needs and the destination it needs.
+///
+/// The app asks this before it reads the operating system clipboard: a request the engine
+/// would refuse must not replace the clip on its way to that refusal. The same check runs
+/// again in the dispatch, so a valid request still reaches the import.
+pub fn validate_explicit_paste(s: &Session, p: &Value) -> Result<()> {
+    if super::vector_clipboard::mode(p)?.is_none() {
+        return Ok(());
+    }
+    super::vector_clipboard::validate(s, p, false)?;
+    Ok(())
+}
+
 /// Photoshop's layer-based copy (CC 2018 on): with no selection, Copy takes the active layer
 /// whole when it is a smart object (#2428), a type or shape layer, or a group (its whole subtree)
 /// (#2670), so Paste recreates it instead of its pixels. Fill and adjustment layers have no
