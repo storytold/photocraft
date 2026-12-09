@@ -1,5 +1,6 @@
 use super::{ContextPopup, MenuKind, Modifiers, PhotocraftApp, Tool, context_popup, harness, json, mode_menu_at, mode_right_click, picker_at};
 use craft::keymap::Mods;
+use craft::ui::canvas::ContextSource;
 
 fn gradient_fill(app: &mut PhotocraftApp) {
     app.ui.tool = Tool::Gradient;
@@ -48,12 +49,18 @@ fn classic_gradient_mask_target_and_high_depth_keep_the_mode_menu() {
         app.run("file.new", json!({"width": 400, "height": 300, "depth": depth})).unwrap();
         gradient_fill(&mut app);
         app.ui.tool_options.gradient_classic = classic;
-        assert!(matches!(context_popup(&mut app, Tool::Gradient, mods, [200.0, 150.0]), Some(ContextPopup::Menu(MenuKind::BrushMode { .. }))));
+        assert!(matches!(
+            context_popup(&mut app, Tool::Gradient, mods, [200.0, 150.0], ContextSource::Pointer),
+            Some(ContextPopup::Menu(MenuKind::BrushMode { .. }))
+        ));
     }
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     gradient_fill(&mut app);
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
     app.ui.mask_target = true;
     assert_eq!(crate::canvas::paint_target(&app), json!("mask"));
-    assert!(matches!(context_popup(&mut app, Tool::Gradient, mods, [200.0, 150.0]), Some(ContextPopup::Menu(MenuKind::BrushMode { .. }))));
+    assert!(matches!(
+        context_popup(&mut app, Tool::Gradient, mods, [200.0, 150.0], ContextSource::Pointer),
+        Some(ContextPopup::Menu(MenuKind::BrushMode { .. }))
+    ));
 }

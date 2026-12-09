@@ -275,6 +275,7 @@ jobs:
 
       - name: Run Windows Clippy on Linux
         env:
+          EXCLUDE: ${{ inputs.exclude }}
           CC_x86_64_pc_windows_msvc: clang-cl
           CXX_x86_64_pc_windows_msvc: clang-cl
           AR_x86_64_pc_windows_msvc: llvm-lib
@@ -283,8 +284,13 @@ jobs:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-Lnative=/tmp/xwin/crt/lib/x86_64 -Lnative=/tmp/xwin/sdk/lib/um/x86_64 -Lnative=/tmp/xwin/sdk/lib/ucrt/x86_64 -Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE -Clink-arg=/DELAYLOAD:opengl32.dll -Clink-arg=delayimp.lib"
         run: |
+          set -euo pipefail
+          exclude_args=()
+          for pkg in $EXCLUDE; do
+            exclude_args+=(--exclude "$pkg")
+          done
           cargo clippy --target x86_64-pc-windows-msvc --workspace \
-            --exclude photocraft-web --exclude photocraft-web-boot \
+            "${exclude_args[@]}" \
             --locked --features heif --all-targets --keep-going -- -D warnings
           if [ "${RUSTC_WRAPPER:-}" = sccache ]; then
             sccache --show-stats || true

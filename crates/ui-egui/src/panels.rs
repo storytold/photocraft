@@ -15,6 +15,9 @@ use crate::{PhotocraftApp, icons};
 
 pub mod actions;
 pub mod adjust_ui;
+pub(crate) mod adjustment_bottom_row;
+#[cfg(test)]
+mod adjustment_bottom_row_tests;
 pub mod apply_color;
 pub mod apply_data_set_ui;
 pub(crate) mod blend_preview;
@@ -47,7 +50,19 @@ pub(super) mod layer_transfer;
 mod layers;
 pub(crate) mod layers_events;
 #[cfg(test)]
+mod layers_eye_menu_tests;
+#[cfg(test)]
+mod layers_field_click_caret_tests;
+#[cfg(test)]
+mod layers_greyed_fields_focus_tests;
+#[cfg(test)]
 mod layers_group_ctrl_click_tests;
+#[cfg(test)]
+mod layers_mask_view_greyed_tests;
+#[cfg(test)]
+mod layers_opacity_fill_tab_cycle_tests;
+#[cfg(test)]
+mod layers_opacity_typing_commit_tests;
 pub mod layers_panel_ui;
 pub(crate) mod layers_tree;
 pub(super) mod mask_props_ui;
@@ -132,6 +147,9 @@ mod color_tests;
 mod fx_drag_tests;
 
 #[cfg(test)]
+mod mask_alt_drag_trash_tests;
+
+#[cfg(test)]
 mod unsupported_marker_tests;
 
 #[cfg(test)]
@@ -183,3 +201,8 @@ mod history_panel_select_tests;
 
 #[cfg(test)]
 mod layers_replace_mask_tests;
+#[cfg(test)]
+mod layers_vector_mask_drop_tests;
+
+#[cfg(test)]
+mod toolbar_reset_columns_tests;

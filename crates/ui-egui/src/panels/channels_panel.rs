@@ -331,7 +331,9 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
     match (on, row) {
         (ChannelsFooterButton::Delete, Row::Alpha(i)) => Some(("channel.delete".into(), json!({ "channel": i }))),
         // `PhotocraftApp::run` asks "Apply mask to layer before removing?", like dropping the mask's Layers thumbnail.
-        (ChannelsFooterButton::Delete, Row::LayerMask) => Some(crate::mask_trash_prompt::drop_action(mask_layer?, crate::mask_thumbs_ui::MaskKind::Pixel)),
+        (ChannelsFooterButton::Delete, Row::LayerMask) => {
+            Some(crate::mask_trash_prompt::drop_action(mask_layer?, crate::mask_thumbs_ui::MaskKind::Pixel, false))
+        }
         (ChannelsFooterButton::Delete, _) => None,
         // The engine would name a mask's copy after the composite; Photoshop says "Layer 1 Mask copy".
         (ChannelsFooterButton::New, Row::LayerMask) => Some(("channel.duplicate".into(), json!({ "channel": "mask", "name": format!("{name} copy") }))),
@@ -499,3 +501,7 @@ mod tests;
 #[cfg(test)]
 #[path = "channels_indexed_rows_tests.rs"]
 mod channels_indexed_rows_tests;
+
+#[cfg(test)]
+#[path = "channels_multichannel_thumbnail_tests.rs"]
+mod channels_multichannel_thumbnail_tests;

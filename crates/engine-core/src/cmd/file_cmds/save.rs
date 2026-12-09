@@ -242,7 +242,7 @@ pub fn dds_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DdsOption
         None | Some(Value::Null) => None,
         Some(v) => Some(
             v.as_str()
-                .and_then(photocraft_io::DdsCompression::from_name)
+                .and_then(photocraft_io::dds_compression)
                 .ok_or_else(|| bad(format!("`ddsCompression` must be \"none\", \"bc1\", \"bc2\" or \"bc3\", got {v}")))?,
         ),
     };
@@ -329,6 +329,11 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
             msg: "`path` is the document's own file, so the copy would replace it: choose another path, or pass \"overwrite\": true".into(),
         });
     }
+    // The copy keeps the Layer Mask Display Options the document shows, also inherited ones.
+    if let Some(index) = s.active_index() {
+        s.own_mask_overlay(index);
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
     let mut doc = (*d.doc).clone();
     if p.get("layers").and_then(Value::as_bool) == Some(false) {
         // "Layers" unchecked in Save a Copy: write the flattened image.
