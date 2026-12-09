@@ -104,12 +104,13 @@ fn bitmap_dissolve_scatters_only_black_and_white_following_coverage_times_opacit
 }
 
 #[test]
-fn normal_mode_and_rgb_dissolve_keep_todays_behaviour() {
-    // Normal mode in Bitmap still blends (not scattered).
+fn normal_mode_is_threshold_and_rgb_dissolve_keeps_todays_behaviour() {
+    // Normal mode in Bitmap is Threshold on main (#17837): a 50 % stroke copies the source pixel
+    // whole rather than blending it.
     let mut s = bitmap_session();
     s.execute("paint.historyBrush", json!({"points": [[CENTRE, CENTRE]], "size": 40, "hardness": 0, "opacity": 50, "mode": "Normal", "snapshot": 0})).unwrap();
     let mid = rgba8(&s, CENTRE, CENTRE)[0];
-    assert!(mid > 10 && mid < 245, "Bitmap Normal mode keeps blending: got {mid}");
+    assert_eq!(mid, 0, "Bitmap Normal mode copies the source whole (Threshold): got {mid}");
 
     // RGB Dissolve keeps today's behaviour (unmeasured).
     let mut rgb = crate::session();

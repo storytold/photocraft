@@ -276,7 +276,15 @@ pub fn restore_coverage_dissolve(target: &mut Surface, mix: &CoverageMix<'_>, pa
     composite_coverage(target, mix, paint, BlendMode::Dissolve, true, false, Some(seed))
 }
 
-fn composite_coverage(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, blend: BlendMode, replace: bool, threshold: bool, dissolve_seed: Option<u64>) -> Rect {
+fn composite_coverage(
+    target: &mut Surface,
+    mix: &CoverageMix<'_>,
+    paint: &Region,
+    blend: BlendMode,
+    replace: bool,
+    threshold: bool,
+    dissolve_seed: Option<u64>,
+) -> Rect {
     let CoverageMix { rect, cov, opacity, selection, lock_transparency } = *mix;
     if rect.is_empty() {
         return Rect::EMPTY;
@@ -309,8 +317,6 @@ fn composite_coverage(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Regio
             }
             k = 1.0;
         } else if k <= 0.0 {
-            continue;
-        }
             continue;
         }
         if let Some(seed) = dissolve_seed {
