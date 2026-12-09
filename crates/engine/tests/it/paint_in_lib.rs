@@ -444,9 +444,19 @@ fn a_frame_is_copied_only_beside_itself() {
     assert_eq!(s.active().unwrap().doc.layer(LayerId(empty)).and_then(photocraft_doc::Layer::children).map(<[_]>::len), Some(0), "the frame stays empty");
     let source = s.execute("layer.new.layer", json!({"name": "Fill"})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.moveTo", json!({"layer": source, "target": empty, "position": "into", "copy": true})).unwrap();
-    let doc = &s.active().unwrap().doc;
-    assert_eq!(doc.layer(LayerId(empty)).and_then(photocraft_doc::Layer::children).map(<[_]>::len), Some(1), "the empty frame took the copy");
-    assert!(doc.layer(LayerId(source)).is_some(), "the source stays");
+    let image = |s: &Session, frame: u64| {
+        let children = s.active().unwrap().doc.layer(LayerId(frame)).and_then(photocraft_doc::Layer::children).map(<[_]>::to_vec).unwrap();
+        assert_eq!(children.len(), 1, "the empty frame took the copy");
+        assert!(matches!(children[0].content, photocraft_doc::LayerContent::Smart(_)), "a frame's image is a smart object");
+    };
+    image(&s, empty);
+    assert!(s.active().unwrap().doc.layer(LayerId(source)).is_some(), "the source stays");
+    // A copy leaves the Background where it is, so a copy of it may fill a frame too.
+    let background = s.active().unwrap().doc.background().map(|b| b.id.0).expect("a new document has a Background");
+    let another = s.execute("layer.new.frame", json!({"x": 40, "y": 0, "width": 10, "height": 10})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.moveTo", json!({"layer": background, "target": another, "position": "into", "copy": true})).unwrap();
+    image(&s, another);
+    assert!(s.active().unwrap().doc.is_background(LayerId(background)), "the Background stays");
 }
 
 /// #2259: the commands behind the arrow-key nudges take the `coalesce` key, so a run of them is

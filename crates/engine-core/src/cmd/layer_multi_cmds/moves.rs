@@ -860,6 +860,18 @@ fn apply_move(doc: &mut Document, moved_ids: &[LayerId], target: LayerId, pos: &
     let copies: Vec<LayerId> = if copy { moved.iter().map(|l| l.id).collect() } else { Vec::new() };
     // Look up the destination AFTER removing every source: its indices may have shifted.
     let path = doc.path_of(target).ok_or(EngineError::NoLayer(target))?;
+    // A frame's image is a smart object (`frame_cmds`): a copy filling an empty frame becomes one,
+    // keeping its id. An empty pixel layer becomes an empty one, as Frame from Layers makes.
+    if copy && pos == "into" && doc.layer_at(&path).is_some_and(|l| l.frame.is_some()) {
+        for l in &mut moved {
+            if !matches!(l.content, LayerContent::Smart(_)) {
+                let empty = matches!(&l.content, LayerContent::Raster(s) if s.content_bounds().is_empty());
+                let mut smart = if empty { crate::smart_cmds::empty_layer_to_smart(doc, l)? } else { crate::smart_cmds::layer_to_smart(doc, l)? };
+                smart.id = l.id;
+                *l = smart;
+            }
+        }
+    }
     if pos == "into" {
         let children = doc.layer_at_mut(&path).and_then(Layer::children_mut).ok_or_else(|| bad(CMD, "target is not a group"))?;
         children.extend(moved);
@@ -912,16 +924,18 @@ fn inside_a_source(
         && !parent.is_empty()
         && let Some(frame) = doc.layer_at(parent).filter(|l| l.frame.is_some())
     {
-        let holds = frame.children().is_some_and(|c| !c.is_empty());
-        // What a frame takes as its image (`frame_cmds::set_content`): a pixel, type, shape or
-        // smart object layer other than the Background.
+        if frame.children().is_some_and(|c| !c.is_empty()) {
+            return Err("a copy can't go inside a frame that holds an image, and a frame holds one image");
+        }
+        // What a frame takes as its image (as `frame_cmds` New Frame does): one pixel, type,
+        // shape or smart object layer. A copy leaves its source in place, so a copy of the
+        // Background may fill a frame, as Frame from Layers frames it.
         let one_image = moved_ids.len() == 1
-            && !doc.is_background(moved_ids[0])
             && doc.layer(moved_ids[0]).is_some_and(|l| {
                 l.frame.is_none() && matches!(l.content, LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
             });
-        if holds || !one_image {
-            return Err("a copy can't go inside a frame that holds an image, and a frame holds one image");
+        if !one_image {
+            return Err("a frame takes one pixel, type, shape or smart object layer as its image");
         }
     }
     for &id in moved_ids {
