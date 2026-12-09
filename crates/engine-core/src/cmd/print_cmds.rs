@@ -832,11 +832,20 @@ pub fn print_pdf(page: &PrintPage) -> Vec<u8> {
 fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Value)> {
     // RGB and Grayscale: the composite (16 B a pixel), its copy over the paper (16 B) and the
     // 8-bit output (up to 3 B), over the whole canvas, refused past the working budget before
-    // anything is rendered. A CMYK print is charged its own peak below, once its mode is known.
-    crate::allocation::check_dense(doc.bounds(), 36, "printing")?;
+    // anything is rendered. A CMYK print peaks at 44 B (below). A print that converts the
+    // document first (to the printer's profile, or out of a mode that doesn't print) keeps the
+    // converted layers beside that, up to 20 B more, and isn't known to end in RGB: charged the
+    // most at once, before the conversion is done.
+    let handling = p.get("colorHandling").and_then(Value::as_str).unwrap_or("printerManages");
+    let converts = matches!(handling, "photocraftManages" | "photoshopManages") || !matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk);
+    let charge = match (converts, doc.mode) {
+        (true, _) => 44 + 20,
+        (false, ColorMode::Cmyk) => 44,
+        (false, _) => 36,
+    };
+    crate::allocation::check_dense(doc.bounds(), charge, "printing")?;
     let mut t = Session::new();
     t.add_document(doc.clone(), None);
-    let handling = p.get("colorHandling").and_then(Value::as_str).unwrap_or("printerManages");
     let mut info = json!({"colorHandling": handling});
     if !matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk) {
         t.execute("image.mode.rgb", json!({}))?;
