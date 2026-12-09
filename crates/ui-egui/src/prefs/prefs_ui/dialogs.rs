@@ -77,7 +77,8 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
         {
             Some(Ok(Value::Null))
         }
-        "edit.fade" | "edit.findAndReplaceText" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers" => {
+        crate::dialogs::find_replace_ui::COMMAND => Some(crate::dialogs::find_replace_ui::open(app)),
+        "edit.fade" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers" => {
             if !app.session.is_enabled(id) {
                 return Some(Err(photocraft_engine::commands::find(id)
                     .map_or("not available".into(), |c| format!("{} is not available right now", c.label.trim_end_matches('…')))));
@@ -456,7 +457,7 @@ mod find_replace_empty_tests {
         let history = app.session.active().unwrap().history.entries();
         let status = (app.ui.status.clone(), app.ui.status_error);
         assert_eq!(crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap(), Value::Null);
-        assert!(!app.dialog_open());
+        assert!(!app.dialog_open() && crate::dialogs::find_replace_ui::inspect(&app).is_none());
         assert_eq!((app.ui.status.clone(), app.ui.status_error), status);
         assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
         assert_eq!(app.session.active().unwrap().history.entries(), history);
@@ -465,12 +466,13 @@ mod find_replace_empty_tests {
         app.run("layer.setProps", json!({"locked": true})).unwrap();
         assert!(!crate::menus::is_enabled(&app, command));
         assert!(crate::menus::invoke(&mut app, &ctx, command, json!({})).is_err());
-        assert!(!app.dialog_open());
+        assert!(!app.dialog_open() && crate::dialogs::find_replace_ui::inspect(&app).is_none());
         app.run("layer.setProps", json!({"locked": false})).unwrap();
         assert!(crate::menus::is_enabled(&app, command));
         let result = crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
         assert!(result.get("dialog").is_some(), "{result}");
-        assert!(app.dialog_open());
+        // The modeless window (#14656) lives outside the modal dialog stack.
+        assert!(crate::dialogs::find_replace_ui::inspect(&app).is_some());
     }
 }
 

@@ -238,7 +238,7 @@ fn worker_preview_matches_the_synchronous_render_and_ends_on_the_latest_settings
     // The runtime owns the real job; its published pixels must also match the synchronous proxy calculation.
     let synchronous = session(&app).source.proxy_job(&now).run();
     assert_eq!(processed(&app), synchronous.px, "the real worker develops exactly the same proxy pixels");
-    assert_eq!(session(&app).source.developed().unwrap().after_histogram.channels, synchronous.histogram.channels);
+    assert_eq!(session(&app).source.developed().unwrap().after_histogram.channels, RgbHistogram::from_rgba(&synchronous.px).channels);
     assert!(craft::ui::runtime::pending::finish_jobs(&ctx, std::time::Duration::from_secs(30)), "all actual preview jobs have terminated");
     assert_eq!(
         last["histogram"],

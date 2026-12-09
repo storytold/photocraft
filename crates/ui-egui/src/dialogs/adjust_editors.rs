@@ -23,7 +23,7 @@ use craft::imaging::ui::adjust::{
 };
 use craft::imaging::ui::histogram::{ChannelColor, HistogramData};
 use craft::theme::Srgba;
-use craft::ui::buttons::{IconButton, PopupMark};
+use craft::ui::buttons::{IconButton, PopupMark, ToggleButton};
 use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::form::SliderField;
 use craft::ui::layout_components::Row;
@@ -175,6 +175,9 @@ pub enum AdjustAsk {
     PickColor(ColorRequest),
     /// The Curves gear menu's row the app must answer (#14379): the host runs the preset command.
     CurvesPreset(CurvesPresetAsk),
+    /// The Vibrance Properties' White balance button was toggled (#18838): the host arms (`true`) or disarms its
+    /// canvas eyedropper.
+    WhiteBalance(bool),
 }
 
 /// Which row of the Curves dialog's gear menu was picked (#14379).
@@ -249,6 +252,9 @@ pub struct EditorSetup {
     pub reported_clipping: Arc<std::sync::Mutex<Option<LevelsClip>>>,
     /// The curve preset the Curves dialog has selected (#14379); `None` is the Default curve, with no preset to delete.
     pub curves_current: Option<String>,
+    /// The Vibrance Properties' White balance button (#18838): whether its eyedropper is armed; `None` greys the
+    /// button (a document where Temperature and Tint do nothing). The Image › Adjustments dialog has no button.
+    pub white_balance: Option<bool>,
 }
 
 impl Default for EditorSetup {
@@ -263,6 +269,7 @@ impl Default for EditorSetup {
             stale: false,
             reported_clipping: Arc::new(std::sync::Mutex::new(None)),
             curves_current: None,
+            white_balance: None,
         }
     }
 }
@@ -382,9 +389,28 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.events, |values| AdjustValue::Exposure { values })
         }
         ("vibrance", AdjustValue::Vibrance { values }) => {
-            let fields = AdjustField::vibrance(&Env::of(ui).words::<AdjustWords>());
+            // The reference app's "Color and vibrance" Properties order (#18836): Temperature,
+            // Tint, Vibrance, Saturation; the values vector is in the same order.
+            let words = Env::of(ui).words::<AdjustWords>();
+            let mut fields = vec![
+                AdjustField::new("temperature", crate::i18n::t("Temperature").to_string(), -100.0..=100.0, 0.0)
+                    .unit_kind(craft::ui::runtime::env::UnitKind::Percent),
+                AdjustField::new("tint", words.tint.clone(), -100.0..=100.0, 0.0).unit_kind(craft::ui::runtime::env::UnitKind::Percent),
+            ];
+            fields.extend(AdjustField::vibrance(&words));
             let out = AdjustSliders::new("Vibrance", &fields, Bind::bound(values)).context(context).show(ui);
-            lifted(out.events, |values| AdjustValue::Vibrance { values })
+            let mut out = lifted(out.events, |values| AdjustValue::Vibrance { values });
+            // The White balance eyedropper below the sliders (#18838), in the Properties panel only.
+            if !context.is_dialog() {
+                let toggle = ToggleButton::new(tl!("White balance"), Bind::given(setup.white_balance == Some(true)))
+                    .icon(IconId::new("eyedropper"))
+                    .enabled(setup.white_balance.is_some())
+                    .show(ui);
+                if let Some(on) = toggle.value().copied() {
+                    out.ask = Some(AdjustAsk::WhiteBalance(on));
+                }
+            }
+            out
         }
         ("posterize", AdjustValue::Posterize { values }) => {
             let fields = AdjustField::posterize(&Env::of(ui).words::<AdjustWords>());

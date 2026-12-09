@@ -25,7 +25,7 @@ fn app(tool: Tool) -> Box<PhotocraftApp> {
     app.run("select.rect", line(tool, 30, "replace")).unwrap();
     app.run("select.rect", line(tool, 70, "add")).unwrap();
     app.ui.tool = tool;
-    app.ui.selection_mode = 0;
+    app.ui.tool_options.set_selection_mode(tool, 0);
     app.ui.extras.snap = false;
     app
 }
@@ -59,6 +59,25 @@ fn plain_selected_line_click_deselects_once_and_undo_restores_both_lines() {
         assert_eq!(history(&app), (before + 1, Some("Deselect".into())));
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(mask(&app), selected, "{tool:?}: one Undo restores both lines");
+    }
+}
+
+/// A lone selected line at 100% zoom is a hard rectangle, whose hit test is shifted one pixel
+/// (#18123); the click on it still deselects.
+#[test]
+fn a_lone_selected_line_at_100_percent_deselects() {
+    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
+        let mut app = app(tool);
+        app.run("select.rect", line(tool, 70, "replace")).unwrap();
+        crate::canvas::testing::shown(&mut app);
+        let i = app.session.active_index().unwrap();
+        app.ui.views[i].zoom = 1.0;
+        crate::canvas::testing::shown(&mut app);
+        assert_eq!(app.current_zoom(), 1.0, "{tool:?}: the shifted hit test applies");
+        let before = history(&app).0;
+        click(&mut app, tool, 70.5, Modifiers::NONE);
+        assert!(app.session.active().unwrap().doc.selection.is_none(), "{tool:?}: deselected");
+        assert_eq!(history(&app), (before + 1, Some("Deselect".into())));
     }
 }
 
@@ -104,7 +123,7 @@ fn modified_clicks_and_other_bar_modes_keep_the_existing_combination() {
             (3, Modifiers::NONE, "intersect"),
         ] {
             let mut actual = app(tool);
-            actual.ui.selection_mode = bar;
+            actual.ui.tool_options.set_selection_mode(tool, bar);
             click(&mut actual, tool, 70.5, mods);
             let mut expected = app(tool);
             expected.run("select.rect", line(tool, 70, mode)).unwrap();
@@ -128,6 +147,26 @@ fn a_plain_drag_from_inside_still_moves_both_lines() {
         let got = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
         let expected = if tool == Tool::SingleRowMarquee { Rect::new(0, 60, W as i32, 101) } else { Rect::new(60, 0, 101, H as i32) };
         assert_eq!(got, expected, "{tool:?}: both lines moved by 30px");
+    }
+}
+
+/// A drag of a selected line away and back to its start is a drag, not a click: the marquee
+/// reports it as it reports a click, which deselected; it now moves nothing and keeps the selection.
+#[test]
+fn a_drag_away_and_back_keeps_the_selection() {
+    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
+        let mut app = app(tool);
+        let selected = mask(&app);
+        let before = history(&app);
+        let [x, y] = point(tool, 70.5);
+        let [away_x, away_y] = point(tool, 110.5);
+        tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Move { x: away_x, y: away_y, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Move { x, y, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Up { x, y }, Modifiers::NONE);
+        assert!(app.session.active().unwrap().doc.selection.is_some(), "{tool:?}: still selected");
+        assert_eq!(mask(&app), selected, "{tool:?}: both lines where they were");
+        assert_eq!(history(&app), before, "{tool:?}: no History step");
     }
 }
 
