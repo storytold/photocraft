@@ -95,20 +95,23 @@ pub(super) fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
 /// Scrolls the open paper list until the row `label` is shown: the list draws only the rows in view, so a row near
 /// the end is not in the access tree until the wheel has brought it into view.
 fn reveal(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
-    for _ in 0..40 {
-        if h.query_by_label(label).is_some() {
-            return;
+    // Reopening preserves the list offset: the next option may be above or below it.
+    for delta in [3.0, -3.0] {
+        for _ in 0..40 {
+            if h.query_by_label(label).is_some() {
+                return;
+            }
+            let list = h.query_all_by_role(egui::accesskit::Role::ListBox).last().expect("an open list").rect();
+            h.hover_at(list.center());
+            h.event(Event::MouseWheel {
+                source: egui::MouseWheelSource::Unknown,
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, delta),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            });
+            h.run_steps(2);
         }
-        let list = h.query_all_by_role(egui::accesskit::Role::ListBox).last().expect("an open list").rect();
-        h.hover_at(list.center());
-        h.event(Event::MouseWheel {
-            source: egui::MouseWheelSource::Unknown,
-            unit: egui::MouseWheelUnit::Line,
-            delta: vec2(0.0, -3.0),
-            phase: egui::TouchPhase::Move,
-            modifiers: Modifiers::NONE,
-        });
-        h.run_steps(2);
     }
     panic!("the row {label} never came into view");
 }

@@ -154,7 +154,7 @@ fn live_stroke_at(depth: u32) {
     assert!(greened(rgba(&app, 20, 20)), "redo reapplies the stroke");
 }
 
-/// A targeted layer mask isn't recoloured, and neither is the layer behind it.
+/// A targeted layer mask isn't recoloured, and neither is the layer behind it: the press opens the mask alert.
 #[test]
 fn a_mask_target_is_refused_without_painting() {
     let mut app = app(8);
@@ -167,7 +167,9 @@ fn a_mask_target_is_refused_without_painting() {
     tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 20.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Move { x: 30.0, y: 20.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Up { x: 30.0, y: 20.0 }, m);
-    assert!(app.ui.status_error && app.ui.status.contains("layer pixels only"), "{}", app.ui.status);
+    // The reference application's alert, not a status-bar message (#17782).
+    let alerts: Vec<_> = app.framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string)).collect();
+    assert_eq!(alerts, ["Could not use the Color Replacement tool because it only works in full color modes."]);
     assert_eq!(rgba(&app, 20, 20), RED);
     assert_eq!(app.session.active().unwrap().history.past_len(), steps);
 }

@@ -6,8 +6,6 @@
 //! soft because the darkening fades out towards it, not because the mask is blurred: a blurred
 //! mask would tint the pixels around the pupil (sclera, iris) instead of leaving them alone.
 
-#![allow(clippy::needless_range_loop)]
-
 /// Largest window (search + halo) the engine may allocate, in pixels on a side.
 pub const MAX_WINDOW: u32 = 512;
 /// Clicks one command may apply in a single history step.

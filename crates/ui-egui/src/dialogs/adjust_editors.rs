@@ -13,18 +13,22 @@
 use photocraft_engine::presets::PresetsExt;
 use std::sync::Arc;
 
-use craft::behavior::{EditEvent, EditEvents, Mixed};
+use craft::behavior::{EditEvent, EditEvents, IconId, Mixed};
 use craft::color_ui::ui::gradient::{ColorStop, GradientStops};
 use craft::draw::ui::gradient::{GradientGroup, GradientItem, GradientMap, GradientMapEditor, GradientMapOutput};
 use craft::imaging::ui::adjust::{
-    AdjustDialogCx, AdjustField, AdjustSliders, AdjustWords, BlackWhite, BlackWhiteEditor, BrightnessContrast, BrightnessContrastEditor, ChannelMixer,
-    ChannelMixerEditor, ColorBalance, ColorBalanceEditor, ColorBalanceTone, CurvesPanel, HueSaturation, HueSaturationEditor, Levels, LevelsClip, LevelsPanel,
-    PhotoFilter, PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannels, ToneCurves, ToneSpace,
+    AdjustDialogCx, AdjustField, AdjustSliders, AdjustWords, BlackWhite, BrightnessContrast, BrightnessContrastEditor, ChannelMixer, ChannelMixerEditor,
+    ColorBalance, ColorBalanceEditor, ColorBalanceTone, CurvesPanel, HueSaturation, HueSaturationEditor, Levels, LevelsClip, LevelsPanel, PhotoFilter,
+    PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannels, ToneCurves, ToneSpace,
 };
 use craft::imaging::ui::histogram::{ChannelColor, HistogramData};
 use craft::theme::Srgba;
-use craft::ui::contract::Bind;
-use craft::ui::runtime::env::Env;
+use craft::ui::buttons::{IconButton, PopupMark};
+use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::form::SliderField;
+use craft::ui::layout_components::Row;
+use craft::ui::menu::Menu;
+use craft::ui::runtime::env::{Env, Label, WheelScope, with_env};
 use craft::ui::runtime::requests::ColorRequest;
 use egui::Ui;
 use photocraft_doc::LayerId;
@@ -35,8 +39,12 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+pub(crate) mod black_white_presets;
 mod session;
 pub mod values;
+
+#[cfg(test)]
+mod curves_preset_menu_tests;
 
 pub(crate) use session::PropertiesAdjust;
 pub use session::{layer_editor, layer_reset};
@@ -165,6 +173,46 @@ pub enum AdjustAsk {
     /// A colour well was clicked: the host opens the colour picker with the request and writes the answer with
     /// [`answer_color`].
     PickColor(ColorRequest),
+    /// The Curves gear menu's row the app must answer (#14379): the host runs the preset command.
+    CurvesPreset(CurvesPresetAsk),
+}
+
+/// Which row of the Curves dialog's gear menu was picked (#14379).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurvesPresetAsk {
+    /// Save Preset…: write the dialog's curves to a file the host asks for.
+    Save,
+    /// Load Preset…: read a file the host asks for and write its curves into the dialog.
+    Load,
+    /// Delete Current Preset: drop the current preset from the user list.
+    Delete,
+}
+
+/// The Curves gear menu's rows (#14379): which row, its label, and whether it runs, top to bottom;
+/// [`preset_menu_entries`] puts the separator between the second and the third. Delete is greyed
+/// while no user preset is the current one — the Default curve, or a built-in preset, which the
+/// Preset dropdown (#9221) adds.
+pub fn preset_menu_rows(current: Option<&str>) -> [(CurvesPresetAsk, &'static str, bool); 3] {
+    [
+        (CurvesPresetAsk::Save, "Save Preset…", true),
+        (CurvesPresetAsk::Load, "Load Preset…", true),
+        (CurvesPresetAsk::Delete, "Delete Current Preset", current.is_some()),
+    ]
+}
+
+/// The gear menu's entries as the framework menu gets them (#14379): [`preset_menu_rows`] with a
+/// [`Entry::separator`] after the second row, which divides the two rows that ask for a file from
+/// the row that only changes the session's list.
+pub fn preset_menu_entries(current: Option<&str>) -> Vec<Entry<CurvesPresetAsk>> {
+    let rows = preset_menu_rows(current);
+    let mut entries: Vec<Entry<CurvesPresetAsk>> = Vec::with_capacity(rows.len() + 1);
+    for (at, (row, text, enabled)) in rows.into_iter().enumerate() {
+        if at == 2 {
+            entries.push(Entry::separator());
+        }
+        entries.push(Entry::new(row, word(tl!(text))).enabled(enabled));
+    }
+    entries
 }
 
 /// What one pass of an editor reports.
@@ -174,6 +222,8 @@ pub struct AdjustOut {
     pub ask: Option<AdjustAsk>,
     /// The pass's edit events of the value, in order, with their gesture ids and phases.
     pub edit: EditEvents<AdjustValue>,
+    /// The tone Color Balance shows after the pass, for a host that keeps it; `None` for the other kinds.
+    pub tone: Option<ColorBalanceTone>,
 }
 
 /// What the editor function reads, built once when the adjustment opens.
@@ -189,13 +239,16 @@ pub struct EditorSetup {
     pub gradients: Vec<GradientGroup>,
     /// The current foreground and background colours ([`swatches`]), for the host's colour requests.
     pub swatches: [[f32; 3]; 2],
-    /// The tone Color Balance shows first; `None` keeps the editor's default (Midtones).
+    /// The tone Color Balance shows, for a host that keeps it (it stores [`AdjustOut::tone`]); `None` leaves the
+    /// tone to the editor (Midtones at first).
     pub tone: Option<ColorBalanceTone>,
     /// The Smart Filter the dialog edits is not reachable from the active document: the editor shows no controls.
     pub stale: bool,
     /// The last clipping report from the Levels editor. This is shared across the per-pass setup clones so a
     /// release report clears the overlay while an automation-set value remains until the editor reports a change.
     pub reported_clipping: Arc<std::sync::Mutex<Option<LevelsClip>>>,
+    /// The curve preset the Curves dialog has selected (#14379); `None` is the Default curve, with no preset to delete.
+    pub curves_current: Option<String>,
 }
 
 impl Default for EditorSetup {
@@ -209,13 +262,40 @@ impl Default for EditorSetup {
             tone: None,
             stale: false,
             reported_clipping: Arc::new(std::sync::Mutex::new(None)),
+            curves_current: None,
         }
     }
 }
 
 /// The edit events of one editor lifted onto the value.
 fn lifted<T>(events: EditEvents<T>, wrap: impl Fn(T) -> AdjustValue) -> AdjustOut {
-    AdjustOut { ask: None, edit: events.map(wrap) }
+    AdjustOut { ask: None, edit: events.map(wrap), tone: None }
+}
+
+/// A button or menu label from a translated string.
+fn word(text: &str) -> Label {
+    Label::from(text.to_string())
+}
+
+/// The Curves dialog's Preset gear (#14379): the button with the small arrow and its menu of
+/// [`preset_menu_rows`], with the separator before the last row. It only reports the row picked;
+/// the host answers it through the `curves.presets.*` commands, which the CLI, the control channel
+/// and MCP run the same way.
+fn curves_preset_menu(ui: &mut Ui, setup: &EditorSetup) -> Option<CurvesPresetAsk> {
+    let name = word(tl!("Preset options"));
+    let entries = preset_menu_entries(setup.curves_current.as_deref());
+    let mut picked = None;
+    Row::new().show(ui, |ui, _| {
+        let button = IconButton::new(IconId::new("settings"))
+            .label(name.clone())
+            .tooltip(name.clone())
+            .popup(PopupKind::Menu)
+            .popup_mark(PopupMark::Menu)
+            .show(ui)
+            .response;
+        picked = Menu::new(name.clone()).opened_by(&button, Trigger::Click).pick(ui, &entries).picked;
+    });
+    picked
 }
 
 fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: bool) -> BrightnessContrast {
@@ -263,12 +343,18 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.edit, |levels| AdjustValue::Levels { levels })
         }
         ("curves", AdjustValue::Curves { curves }) => {
+            // The Preset gear at the top of the dialog, where the reference puts it right of the
+            // Preset dropdown (#9221 adds that row); the Properties panel has no preset menu.
+            let preset = context.is_dialog().then(|| curves_preset_menu(ui, setup)).flatten();
             let mut panel = CurvesPanel::new("Curves", Bind::bound(&mut *curves), setup.channels.clone())
                 .histograms(&setup.histograms)
                 .sampler(values::curve_sampler)
                 .pickers(Bind::bound(&mut *cx.picker))
                 .channel(Bind::bound(&mut *cx.channel))
-                .context(context);
+                .context(context)
+                // Ctrl+Tab steps through the points, and Delete on an end point deselects it (#14438).
+                .tab_steps()
+                .end_delete_deselects();
             if let Some(canvas) = cx.canvas {
                 panel = panel.canvas(canvas);
             }
@@ -288,7 +374,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                 *curves = converted.clone();
                 edit.push(EditEvent::set(Mixed::Same(from), AdjustValue::Curves { curves: converted }, Arc::from("Curves Mode"), None));
             }
-            AdjustOut { ask: None, edit }
+            AdjustOut { ask: preset.map(AdjustAsk::CurvesPreset), edit, tone: None }
         }
         ("exposure", AdjustValue::Exposure { values }) => {
             let fields = AdjustField::exposure(&Env::of(ui).words::<AdjustWords>());
@@ -296,7 +382,15 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.events, |values| AdjustValue::Exposure { values })
         }
         ("vibrance", AdjustValue::Vibrance { values }) => {
-            let fields = AdjustField::vibrance(&Env::of(ui).words::<AdjustWords>());
+            // The reference app's "Color and vibrance" Properties order (#18836): Temperature,
+            // Tint, Vibrance, Saturation; the values vector is in the same order.
+            let words = Env::of(ui).words::<AdjustWords>();
+            let mut fields = vec![
+                AdjustField::new("temperature", crate::i18n::t("Temperature").to_string(), -100.0..=100.0, 0.0)
+                    .unit_kind(craft::ui::runtime::env::UnitKind::Percent),
+                AdjustField::new("tint", words.tint.clone(), -100.0..=100.0, 0.0).unit_kind(craft::ui::runtime::env::UnitKind::Percent),
+            ];
+            fields.extend(AdjustField::vibrance(&words));
             let out = AdjustSliders::new("Vibrance", &fields, Bind::bound(values)).context(context).show(ui);
             lifted(out.events, |values| AdjustValue::Vibrance { values })
         }
@@ -315,16 +409,12 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                 editor = editor.tone(tone);
             }
             let out = editor.show(ui);
-            lifted(out.edit.events, |value| AdjustValue::ColorBalance { value })
+            AdjustOut { tone: Some(out.tone), ..lifted(out.edit.events, |value| AdjustValue::ColorBalance { value }) }
         }
-        ("blackWhite", AdjustValue::BlackWhite { value }) => {
-            let out = BlackWhiteEditor::new("Black & White", Bind::bound(value)).context(context).show(ui);
-            let ask = if out.auto { Some(AdjustAsk::Auto) } else { out.pick_color.map(AdjustAsk::PickColor) };
-            AdjustOut { ask, edit: out.edit.events.map(|value| AdjustValue::BlackWhite { value }) }
-        }
+        ("blackWhite", AdjustValue::BlackWhite { value }) => black_white_presets::show(ui, value, context),
         ("photoFilter", AdjustValue::PhotoFilter { value }) => {
             let out = PhotoFilterEditor::new("Photo Filter", Bind::bound(value)).context(context).show(ui);
-            AdjustOut { ask: out.pick_color.map(AdjustAsk::PickColor), edit: out.edit.events.map(|value| AdjustValue::PhotoFilter { value }) }
+            AdjustOut { ask: out.pick_color.map(AdjustAsk::PickColor), edit: out.edit.events.map(|value| AdjustValue::PhotoFilter { value }), tone: None }
         }
         ("channelMixer", AdjustValue::ChannelMixer { value }) => {
             let out = ChannelMixerEditor::new("Channel Mixer", Bind::bound(value)).context(context).show(ui);
@@ -358,7 +448,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                     AdjustAsk::PickColor(request)
                 })
             };
-            AdjustOut { ask, edit }
+            AdjustOut { ask, edit, tone: None }
         }
         ("selectiveColor", AdjustValue::SelectiveColor { value }) => {
             let out = SelectiveColorEditor::new("Selective Color", Bind::bound(value)).context(context).show(ui);
@@ -381,6 +471,33 @@ pub fn dialog_editor(kind: &str, setup: EditorSetup) -> impl Fn(&mut Ui, &mut Ad
     let shown = editor(kind, setup);
     move |ui: &mut Ui, value: &mut AdjustValue, cx: &mut AdjustDialogCx<'_>| -> Option<AdjustAsk> { shown(ui, value, cx).ask }
 }
+
+/// The modal Exposure controls use the same field definitions as Properties.
+pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
+    let AdjustValue::Exposure { values } = value else { return false };
+    let fields = AdjustField::exposure(&Env::of(ui).words::<AdjustWords>());
+    let mut submitted = false;
+    with_env(
+        ui,
+        |scope| scope.wheel = Some(WheelScope::Free),
+        |ui| {
+            for (field, value) in fields.into_iter().zip(values) {
+                let step = field.step.unwrap_or(0.01);
+                let slider = SliderField::new(field.label, Bind::bound(value).reset(field.default), field.range)
+                    .id_salt(field.key)
+                    .step(step)
+                    .wheel_step(step.max(0.01));
+                let slider = if field.key == "exposure" { slider.select_on_focus() } else { slider };
+                let edit = slider.show(ui).edit;
+                submitted |= edit.submitted && !edit.unparsed;
+            }
+        },
+    );
+    submitted
+}
+
+#[cfg(test)]
+mod exposure_layout_tests;
 
 /// Writes the colour a picker answered for the request `key` into `value`; `false` when no field of this value has
 /// that key. The key table lives here, beside the editors that issue the requests.
@@ -526,3 +643,6 @@ mod tests {
 
 #[cfg(test)]
 mod ui_tests;
+
+#[cfg(test)]
+mod curve_point_keys_tests;
