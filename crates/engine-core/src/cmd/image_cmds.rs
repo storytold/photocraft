@@ -710,13 +710,17 @@ fn fill_background_extension(surf: &mut Surface, canvas: Rect, old: Rect, px: &[
             surf.fill_rect(strip, px);
             continue;
         }
-        // Tile by tile, only the tiles the Background holds there: the rest of the strip is
-        // empty, which over `px` is `px`. Neither the strip nor the box around those tiles is
+        // Tile by tile, only the tiles the Background holds there: the rest of the strip shows
+        // the default pixel over `px`. Neither the strip nor the box around those tiles is
         // read whole (a 300000 px square is hundreds of gigabytes), and a tile many places share
         // (a plain fill) is blended once and shared again.
         let held: Vec<(photocraft_geom::TileCoord, std::sync::Arc<photocraft_raster::Tile>)> =
             surf.tiles().filter(|(c, _)| !c.rect().intersect(&strip).is_empty()).map(|(c, t)| (*c, t.clone())).collect();
-        surf.fill_rect(strip, px);
+        // What the Background shows where it holds no tile is its default pixel (opaque white
+        // after some imports), over `px` like the rest.
+        let mut base = surf.default_pixel();
+        over(&mut base);
+        surf.fill_rect(strip, &base);
         let mut blended: std::collections::HashMap<*const photocraft_raster::Tile, std::sync::Arc<photocraft_raster::Tile>> = std::collections::HashMap::new();
         for (c, tile) in held {
             let whole = c.rect();
