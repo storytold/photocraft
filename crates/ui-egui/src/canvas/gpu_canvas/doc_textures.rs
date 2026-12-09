@@ -1,4 +1,5 @@
 use super::budget::canvas_texture_bytes;
+use super::residency::alloc_with_room;
 use super::resources::{DocTextures, Resources, Tile, f32_bytes};
 use super::texels::texel_bytes;
 use super::{Ordering, WHOLE_MIP_SIDE, wgpu};
@@ -67,28 +68,42 @@ impl DocTextures {
     /// the canvas budget or the GPU's memory. A set the GPU can't hold (a 3 GP canvas is 16 GB
     /// of textures, #4017) lowers the budget below it, so that canvas and larger ones are drawn
     /// on the CPU canvas instead of the out-of-memory error disabling the GPU for the session.
+    #[cfg(test)]
     pub(super) fn new(device: &wgpu::Device, res: &Resources, size: [u32; 2], tile: u32, format: wgpu::TextureFormat) -> Option<Self> {
         let bytes = canvas_texture_bytes(size, tile, texel_bytes(format));
         if bytes > res.canvas_budget.load(Ordering::Relaxed) {
             return None;
         }
-        let (set, error) = catch_gpu_errors(device, || Self::create(device, res, size, tile, format));
-        if let Some(e) = error {
-            log::warn!("{} MB of canvas textures failed ({e}); larger canvases are drawn on the CPU", bytes >> 20);
-            res.canvas_budget.fetch_min(bytes.saturating_sub(1), Ordering::Relaxed);
-            return None;
-        }
-        Some(set)
+        Self::try_create(device, res, size, tile, format).inspect_err(|e| Self::lower_budget(res, bytes, e)).ok()
     }
 
     /// [`DocTextures::new`] for key `key`, first freeing the textures of documents no window
-    /// shows when the open documents' together wouldn't fit the canvas budget.
+    /// shows when the open documents' together wouldn't fit the canvas budget, and freeing
+    /// strictly within it and trying once more when the GPU refuses the set
+    /// ([`alloc_with_room`]).
     pub(super) fn new_for(device: &wgpu::Device, res: &mut Resources, key: u64, size: [u32; 2], tile: u32, format: wgpu::TextureFormat) -> Option<Self> {
         let bytes = canvas_texture_bytes(size, tile, texel_bytes(format));
-        if bytes <= res.canvas_budget.load(Ordering::Relaxed) {
-            res.make_room(key, bytes);
+        if bytes > res.canvas_budget.load(Ordering::Relaxed) {
+            return None;
         }
-        Self::new(device, res, size, tile, format)
+        alloc_with_room(res, |r, strict| r.make_room(key, bytes, strict), |r| Self::try_create(device, r, size, tile, format))
+            .inspect_err(|e| Self::lower_budget(res, bytes, e))
+            .ok()
+    }
+
+    /// The texture set, or the GPU's error (the set it refused already dropped).
+    fn try_create(device: &wgpu::Device, res: &Resources, size: [u32; 2], tile: u32, format: wgpu::TextureFormat) -> Result<Self, wgpu::Error> {
+        match catch_gpu_errors(device, || Self::create(device, res, size, tile, format)) {
+            (_, Some(e)) => Err(e),
+            (set, None) => Ok(set),
+        }
+    }
+
+    /// Lower the canvas budget below a `bytes` set the GPU refused (`e`), so that canvas and
+    /// larger ones are drawn on the CPU canvas.
+    fn lower_budget(res: &Resources, bytes: u64, e: &wgpu::Error) {
+        log::warn!("{} MB of canvas textures failed ({e}); larger canvases are drawn on the CPU", bytes >> 20);
+        res.canvas_budget.fetch_min(bytes.saturating_sub(1), Ordering::Relaxed);
     }
 
     fn create(device: &wgpu::Device, res: &Resources, size: [u32; 2], tile: u32, format: wgpu::TextureFormat) -> Self {
@@ -132,10 +147,16 @@ impl DocTextures {
     /// Write `size` pixels at document `origin` from `texels` (in the texture format, row stride
     /// `stride` pixels) into every overlapping tile's level 0.
     pub(super) fn write(&self, queue: &wgpu::Queue, origin: [u32; 2], size: [u32; 2], stride: u32, texels: &[u8]) {
+        self.write_level(queue, 0, origin, size, stride, texels);
+    }
+
+    /// [`Self::write`] into mip `level`: `origin` and `size` are in that level's pixels (document
+    /// pixels / 2^level). Tiles that don't start on that level's grid are left alone.
+    pub(super) fn write_level(&self, queue: &wgpu::Queue, level: u32, origin: [u32; 2], size: [u32; 2], stride: u32, texels: &[u8]) {
         let bpp = texel_bytes(self.format);
         let (x0, y0, x1, y1) = (origin[0], origin[1], origin[0] + size[0], origin[1] + size[1]);
         for t in &self.tiles {
-            let [tx, ty, tw, th] = t.rect;
+            let Some([tx, ty, tw, th]) = t.level_rect(level) else { continue };
             let (ix0, iy0, ix1, iy1) = (x0.max(tx), y0.max(ty), x1.min(tx + tw), y1.min(ty + th));
             if ix0 >= ix1 || iy0 >= iy1 {
                 continue;
@@ -144,7 +165,7 @@ impl DocTextures {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &t.texture,
-                    mip_level: 0,
+                    mip_level: level,
                     origin: wgpu::Origin3d { x: ix0 - tx, y: iy0 - ty, z: 0 },
                     aspect: wgpu::TextureAspect::All,
                 },
@@ -155,33 +176,40 @@ impl DocTextures {
         }
     }
 
-    /// Rebuild the mip chain inside document rect `r` (x0, y0, x1, y1) with 2×2 box filtering.
+    /// Rebuild the mip chain inside document rect `r` (x0, y0, x1, y1): each texel is the area average
+    /// of the texels it covers in the level above (two per side, up to three after an odd side).
     pub(super) fn regenerate_mips(&self, device: &wgpu::Device, queue: &wgpu::Queue, res: &Resources, r: [u32; 4]) {
-        let Some(mip_pipeline) = res.mip_pipeline(self.format) else { return };
+        self.regenerate_mips_from(device, queue, res, 0, r);
+    }
+
+    /// Rebuild the levels below mip `from` inside `r`, in that level's pixels.
+    pub(super) fn regenerate_mips_from(&self, device: &wgpu::Device, queue: &wgpu::Queue, res: &Resources, from: u32, r: [u32; 4]) {
+        let (Some(mip_pipeline), Some(copy_pipeline)) = (res.mip_pipeline(self.format), res.mip_copy_pipeline(self.format)) else { return };
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pc_mips") });
         for t in &self.tiles {
-            let [tx, ty, tw, th] = t.rect;
-            let (mut x0, mut y0, mut x1, mut y1) = (r[0].max(tx), r[1].max(ty), r[2].min(tx + tw), r[3].min(ty + th));
+            let [tw, th] = [t.rect[2], t.rect[3]];
+            let Some([tx, ty, lw, lh]) = t.level_rect(from) else { continue };
+            let (mut x0, mut y0, mut x1, mut y1) = (r[0].max(tx), r[1].max(ty), r[2].min(tx + lw), r[3].min(ty + lh));
             if x0 >= x1 || y0 >= y1 {
                 continue;
             }
             (x0, y0, x1, y1) = (x0 - tx, y0 - ty, x1 - tx, y1 - ty);
-            for level in 1..t.levels.len() {
+            for level in from as usize + 1..t.levels.len() {
                 let (lw, lh) = ((tw >> level).max(1), (th >> level).max(1));
                 [x0, y0, x1, y1] = mip_damage([x0, y0, x1, y1], lw, lh);
                 let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("pc_mip"),
                     layout: &res.mip_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&t.levels[level - 1]) },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&res.mip_sampler) },
-                    ],
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&t.levels[level - 1]) }],
                 });
                 // Keep the sampled source and render attachment in separate resources on Intel
                 // DX12 adapters ([`separate_mip_targets`]): some of their drivers corrupt reduced
                 // previews when both are mip levels of the same texture, even though the
-                // subresources do not overlap. Elsewhere render straight into the level, which
-                // spares a scratch texture and a copy per level on every edit.
+                // subresources do not overlap. The scratch level is then drawn into the canvas
+                // texture, not copied: on an Intel Arc 140V (DX12, driver 32.0.101.9150) a texture
+                // copy into a level that follows an odd-width level lands 16 texels to the left
+                // (#9561). Elsewhere render straight into the level, which spares a scratch
+                // texture and a second pass per level on every edit.
                 let scratch = res.separate_mip_targets.then(|| {
                     let scratch = device.create_texture(&wgpu::TextureDescriptor {
                         label: Some("pc_mip_scratch"),
@@ -190,7 +218,7 @@ impl DocTextures {
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
                         format: self.format,
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
                     });
                     let view = scratch.create_view(&Default::default());
@@ -218,13 +246,29 @@ impl DocTextures {
                 pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                 pass.draw(0..3, 0..1);
                 drop(pass);
-                if let Some((scratch, _)) = &scratch {
-                    let origin = wgpu::Origin3d { x: x0, y: y0, z: 0 };
-                    encoder.copy_texture_to_texture(
-                        wgpu::TexelCopyTextureInfo { texture: scratch, mip_level: 0, origin, aspect: wgpu::TextureAspect::All },
-                        wgpu::TexelCopyTextureInfo { texture: &t.texture, mip_level: level as u32, origin, aspect: wgpu::TextureAspect::All },
-                        wgpu::Extent3d { width: x1 - x0, height: y1 - y0, depth_or_array_layers: 1 },
-                    );
+                if let Some((_, view)) = &scratch {
+                    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("pc_mip_copy"),
+                        layout: &res.mip_bgl,
+                        entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) }],
+                    });
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("pc_mip_copy"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &t.levels[level],
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(copy_pipeline);
+                    pass.set_bind_group(0, &bg, &[]);
+                    pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                    pass.draw(0..3, 0..1);
                 }
             }
         }

@@ -7,7 +7,16 @@ impl Session {
         let before = self.active_layer_stamp();
         let taken = self.undo_step();
         self.note_layer_change(before);
+        self.sync_mask_overlays_after(taken);
         taken
+    }
+
+    /// A history step taken outside `dispatch` brings back the Layer Mask Display Options the state
+    /// had; the live ones go back into the document, so a direct save keeps them (no history step).
+    fn sync_mask_overlays_after(&mut self, taken: bool) {
+        if taken {
+            self.sync_mask_overlays();
+        }
     }
 
     fn undo_step(&mut self) -> bool {
@@ -72,6 +81,7 @@ impl Session {
         let before = self.active_layer_stamp();
         let taken = self.redo_step();
         self.note_layer_change(before);
+        self.sync_mask_overlays_after(taken);
         taken
     }
 
@@ -121,6 +131,7 @@ impl Session {
         let before = self.active_layer_stamp();
         let taken = self.rollback_step();
         self.note_layer_change(before);
+        self.sync_mask_overlays_after(taken);
         taken
     }
 

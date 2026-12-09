@@ -10,9 +10,10 @@
 # xtask/src/shards.rs); a binary too heavy for one shard is split across shards by test filter.
 #
 #   ci-test-shard.sh              the shard runs its binaries
-#   ci-test-shard.sh --gpu-shard  shard 1 runs nextest's `gpu` group alone on lavapipe, checked by
-#                                 scripts/ci-gpu-lavapipe.py (the build job ran
-#                                 `ci archive --gpu-shard`); the other shards run the other tests
+#   ci-test-shard.sh --gpu-shard  shard 1 runs nextest's `gpu` group on lavapipe, checked by
+#                                 scripts/ci-gpu-lavapipe.py, then its share of the other tests (the
+#                                 build job ran `ci archive --gpu-shard`); the other shards run the
+#                                 rest of the other tests
 set -euo pipefail
 
 archive=target/nextest-archive
@@ -45,14 +46,22 @@ case "${1:-}" in
       printf -v icd_list '%s:' "${icds[@]}"
       if WGPU_BACKEND=vulkan VK_ICD_FILENAMES="${icd_list%:}" "${xtask[@]}" --gpu 2>&1 |
           python3 scripts/ci-gpu-lavapipe.py; then
-        exit 0
+        gpu_status=0
       else
         statuses=("${PIPESTATUS[@]}")
-        if [[ ${statuses[0]} -ne 0 ]]; then
-          exit "${statuses[0]}"
+        gpu_status=${statuses[0]}
+        if [[ $gpu_status -eq 0 ]]; then
+          gpu_status=${statuses[1]}
         fi
-        exit "${statuses[1]}"
       fi
+      # Then the shard's share of the other tests (the plan gave it a smaller one), outside the
+      # lavapipe environment, also after a failed gpu group, so one run reports every failure.
+      cpu_status=0
+      "${xtask[@]}" --no-gpu || cpu_status=$?
+      if [[ $gpu_status -ne 0 ]]; then
+        exit "$gpu_status"
+      fi
+      exit "$cpu_status"
     fi
     exec "${xtask[@]}" --no-gpu
     ;;

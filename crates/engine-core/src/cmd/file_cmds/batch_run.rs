@@ -437,6 +437,10 @@ fn process_one(
                 return Err(EngineError::Cancelled.into());
             }
         }
+        // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
+        if let Some(index) = scratch.active_index() {
+            scratch.own_mask_overlay(index);
+        }
         let d = scratch.active().ok_or(EngineError::NoDocument)?;
         if options.unique {
             let (bytes, warnings) = encode(&d.doc, out, save)?;
