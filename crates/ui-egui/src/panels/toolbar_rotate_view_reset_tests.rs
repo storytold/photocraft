@@ -94,7 +94,8 @@ fn hand_and_zoom_keep_their_double_click_actions() {
         let view = &h.state().ui.views[0];
         if tool == Tool::Hand {
             assert!(view.zoom > 0.0 && view.zoom < 0.75, "Hand fits the large document on screen");
-            assert_eq!(view.center, [1500.0, 1000.0]);
+            let [dx, dy] = [view.center[0] - 1500.0, view.center[1] - 1000.0];
+            assert!(dx > 0.0 && (dx - dy).abs() < 1e-3, "centred clear of the scroll bars: {:?}", view.center);
         } else {
             assert_eq!(view.zoom, 1.0, "Zoom shows actual pixels");
         }

@@ -145,6 +145,19 @@ fn fill_fills_the_enclosed_region_not_the_outline() {
 }
 
 #[test]
+fn a_soft_brush_region_fill_keeps_the_final_gaussian_coverage_level() {
+    let mut s = session(64, 64);
+    s.execute(
+        "paint.stroke",
+        json!({"points": [[16, 16], [48, 16], [48, 48], [16, 48]], "fill": true, "size": 4, "color": "#ff0000", "brush": {"hardness": 0.0}}),
+    )
+    .unwrap();
+    // Sigma 2 puts the last Gaussian sample above half a coverage level, where it rounds to one.
+    assert_eq!(rgba(&s, 10, 32)[3], 1.0 / 255.0);
+    assert_eq!(rgba(&s, 9, 32)[3], 0.0);
+}
+
+#[test]
 fn fill_is_rejected_with_clear_mode() {
     // #3659 review: `"mode":"clear"` maps onto the eraser, so a clear fill would erase the region
     // the outline encloses. Reject it; a selection + delete does that deliberately.
