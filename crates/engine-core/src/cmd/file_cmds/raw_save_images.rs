@@ -364,6 +364,7 @@ pub(super) fn raw_save_images(s: &mut Session, p: &Value) -> Result<Value> {
     crate::jobs::run(s, "Save Images", false, move |ctx| Ok(save_raw_images(&prefs, &inputs, &options, ctx)), |_, report| Ok(report))
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "raw_save_images_tests.rs"]
 mod tests;
