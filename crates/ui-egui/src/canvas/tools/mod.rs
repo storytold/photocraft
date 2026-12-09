@@ -838,6 +838,11 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     }
     after_run(app, &mut tools, host, &response);
     if primary {
+        // The Shift line preview reads this cursor in the next pass (the canvas controls draw before the tool runs): a
+        // change draws that pass now, not at the next input.
+        if tools.shown_cursor != response.cursor {
+            craft::ui::runtime::frame::request_repaint(&ctx);
+        }
         tools.shown_cursor = response.cursor.clone();
     }
     #[cfg(test)]
