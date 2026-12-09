@@ -119,3 +119,49 @@ fn scratch_pixels_history_and_failed_save_are_transactional() {
     spill::configure(None, 0).unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// #10126: a canvas refresh through the CPU prefix cache while scratch pixels are unreadable
+/// draws their placeholder, but must not keep it: once the tiles read again, the cached refresh
+/// shows the real pixels, as the plain render does.
+#[test]
+fn a_prefix_cache_does_not_keep_composites_of_unreadable_scratch_tiles() {
+    spill::use_test_volume_space();
+    let _scratch = crate::lock(&crate::PROCESS);
+    let dir = std::env::temp_dir().join(format!("photocraft-engine-prefix-scratch-{}", std::process::id()));
+    let mut doc = Document::new("Prefix fixture", Size::new(512, 256), ColorMode::Rgb, SampleType::U8);
+    let bounds = doc.bounds();
+    for (name, color) in [("Bottom", [0.9, 0.2, 0.1, 1.0]), ("Top", [0.1, 0.3, 0.8, 0.5])] {
+        let mut layer = Layer::raster(name, PixelFormat::RGBA8);
+        layer.surface_mut().unwrap().fill_rect(bounds, &color);
+        doc.layers.push(layer);
+    }
+    let cache = photocraft_compose::PrefixCache::default();
+    spill::configure(Some(&dir), 1).unwrap();
+    spill::settle();
+    assert_eq!(spill::stats().resident_bytes, 0);
+    let mut file = spill::scratch_handle_for_tests().unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut good = Vec::new();
+    file.read_to_end(&mut good).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&vec![0; good.len()]).unwrap();
+    file.sync_all().unwrap();
+    let _ = photocraft_compose::render_cached(&doc, bounds, &cache);
+    assert!(doc.scratch_health().is_err(), "the refresh read unreadable tiles");
+
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&good).unwrap();
+    file.sync_all().unwrap();
+    for layer in doc.layers.iter() {
+        for (_, tile) in layer.surface().unwrap().tiles() {
+            tile.try_bytes().unwrap();
+        }
+    }
+    assert!(doc.scratch_health().is_ok());
+    let plain = photocraft_compose::render(&doc, bounds);
+    assert!(photocraft_compose::render_cached(&doc, bounds, &cache) == plain, "the cached refresh kept the placeholder composite");
+    assert!(photocraft_compose::render_cached(&doc, bounds, &cache) == plain, "the cache refilled from readable tiles");
+    drop((doc, file));
+    spill::configure(None, 0).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

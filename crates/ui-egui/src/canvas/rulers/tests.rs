@@ -25,7 +25,7 @@ fn harness_with_passes(size: [u32; 2], tool: Tool, second_pass: bool) -> AppHarn
             if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
             if second_pass && ui.ctx().current_pass_index() == 0 {
                 ui.ctx().request_discard("a second pass of the frame");
             }
@@ -137,6 +137,8 @@ fn rulers_open_as_last_set_after_a_restart() {
     };
     for on in [true, false] {
         let mut app = launch(&files);
+        app.session.execute("file.new", json!({"width": 20, "height": 10})).unwrap();
+        app.sync_views();
         let app_ctx = app.ctx().clone();
         assert_eq!(crate::menus::invoke(&mut app, &app_ctx, "view.rulers", json!({})).unwrap(), json!(on));
         crate::prefs_ui::save_preferences(&mut app).unwrap();
@@ -175,14 +177,14 @@ fn guide_edits_run_their_view_commands() {
         drag(h, from, &steps(from, to), Modifiers::NONE, true);
     };
     type Guides = (Vec<f64>, Vec<f64>);
-    let table: [(&str, Edit, Guides); 5] = [
-        ("view.newGuide horizontal", place_horizontal, (vec![20.0, 50.0], vec![10.0, 40.0, 45.0])),
-        ("view.newGuide vertical", place_vertical, (vec![20.0, 50.0, 30.0], vec![10.0, 40.0])),
-        ("view.moveGuide vertical 1", move_second_vertical, (vec![20.0, 70.0], vec![10.0, 40.0])),
-        ("view.moveGuide horizontal 1", move_second_horizontal, (vec![20.0, 50.0], vec![10.0, 90.0])),
-        ("view.deleteGuide horizontal 1", drop_second_horizontal_on_a_ruler, (vec![20.0, 50.0], vec![10.0])),
+    let table: [(&str, &str, Edit, Guides); 5] = [
+        ("view.newGuide horizontal", "New Guide", place_horizontal, (vec![20.0, 50.0], vec![10.0, 40.0, 45.0])),
+        ("view.newGuide vertical", "New Guide", place_vertical, (vec![20.0, 50.0, 30.0], vec![10.0, 40.0])),
+        ("view.moveGuide vertical 1", "Drag Guide", move_second_vertical, (vec![20.0, 70.0], vec![10.0, 40.0])),
+        ("view.moveGuide horizontal 1", "Drag Guide", move_second_horizontal, (vec![20.0, 50.0], vec![10.0, 90.0])),
+        ("view.deleteGuide horizontal 1", "Delete Guide", drop_second_horizontal_on_a_ruler, (vec![20.0, 50.0], vec![10.0])),
     ];
-    for (name, edit, want) in table {
+    for (name, label, edit, want) in table {
         let mut h = harness_with_passes([200, 150], Tool::Move, true);
         for (orientation, position) in [("vertical", 20), ("vertical", 50), ("horizontal", 10), ("horizontal", 40)] {
             h.state_mut().run("view.newGuide", json!({"orientation": orientation, "position": position})).unwrap();
@@ -197,6 +199,7 @@ fn guide_edits_run_their_view_commands() {
         want.0.sort_by(f64::total_cmp);
         want.1.sort_by(f64::total_cmp);
         assert_eq!(got, want, "{name}");
+        assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some(label), "{name}");
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_eq!(guides(h.state()), before, "{name}: one undo step");
     }
@@ -252,6 +255,38 @@ fn command_drag_over_a_guide_moves_the_guide_with_any_tool() {
             assert_eq!((doc.guides.vertical.clone(), moved), (vec![50.0], true), "{tool:?}, guides locked: the layer moves");
         } else {
             assert_eq!((doc.guides.vertical.clone(), moved), (vec![65.0], false), "{tool:?}: the guide moves, the layer stays");
+            assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Drag Guide"), "{tool:?}");
         }
     }
+}
+
+/// A unit picked in the rulers' menu is the one they measure in: the menu opened again has it checked, since it checks
+/// the unit the top ruler counts in (#22160). The canvas was never given the Units & Rulers unit, so the rulers kept
+/// counting pixels whatever was picked; only the preference changed.
+#[test]
+fn a_unit_picked_in_the_rulers_menu_is_the_one_they_measure_in() {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    let mut h = canvas_harness([300, 200], Tool::Move);
+    let at = ruler_at(&h, true, 150.0, 20.0);
+    let open_menu = |h: &mut AppHarness| {
+        h.hover_at(at);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(3);
+    };
+    let checked = |h: &AppHarness| -> Vec<String> {
+        h.query_all_by(|n| n.toggled() == Some(egui::accesskit::Toggled::True))
+            .filter_map(|n| n.accesskit_node().label())
+            .filter(|l| ["Pixels", "Inches", "Centimeters", "Millimeters", "Points", "Picas", "Percent"].contains(&l.as_str()))
+            .collect()
+    };
+    open_menu(&mut h);
+    assert_eq!(checked(&h), ["Pixels"], "a new document's rulers count pixels");
+    h.get_by_label("Inches").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs().units_and_rulers.rulers, photocraft_engine::prefs::Unit::Inches, "the pick is the preference");
+    open_menu(&mut h);
+    assert_eq!(checked(&h), ["Inches"], "the rulers count inches");
 }

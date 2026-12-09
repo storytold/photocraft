@@ -1,7 +1,42 @@
 use super::customize::{keyboard_shortcuts, menus};
-use super::validate::{SECTIONS, get_path, keyed};
+use super::validate::{GRIDLINE_EVERY, SECTIONS, check_gridline_range, get_path, keyed};
 use super::{CommandSpec, EngineError, Map, Result, Session, ToolbarCustomization, Value, json};
 use crate::color_cmds::ColorExt;
+
+pub const RESET_WARNING_DIALOGS: &str = "prefs.resetWarningDialogs";
+/// Preference entries used by the app's "Don't show again" warnings.
+pub const WARNING_DIALOG_KEYS: &[&str] = &[
+    "layer.delete.confirmation",
+    "path.deleteAnchor.liveShape",
+    "edit.assignProfile.layers",
+    "edit.freeTransform.videoLayer",
+    "edit.freeTransform.smartFilters",
+    "notes.delete.confirmation",
+    "contentAwareMove.noPixelsSelected",
+    "layer.blankVideo.noPixelsSelected",
+    "contentAwareFill.customSampling",
+    "quickMask.noPixelsSelected",
+    "ellipseMarquee.noPixelsSelected",
+    "rectMarquee.noPixelsSelected",
+    "polygonLasso.noPixelsSelected",
+    "magicWand.noPixelsSelected",
+    "objectSelection.notFound",
+    "adjustmentBrush.notFound",
+    "layer.layerMask.replace",
+    "spotHealing.altClick",
+    "layer.vectorMask.trash",
+    "layer.vectorMask.replace",
+    "smartObject.editContents.hint",
+    "findReplaceHidden",
+    "findReplaceLocked",
+    "findReplaceEnd",
+    "symmetry.unsupportedTool",
+];
+/// A restored warning starts with its checkbox checked the first time the dialog is shown.
+pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
+
+const RAW_SIDECAR_WRITE: &str = "rawDefaults.writeXmpSidecars";
+const RAW_SIDECAR_IGNORE: &str = "rawDefaults.ignoreXmpSidecars";
 
 // ------------------------------------------------------------------ commands
 
@@ -17,6 +52,16 @@ fn prefs_get(s: &mut Session, p: &Value) -> Result<Value> {
     let path = p.get("path").and_then(Value::as_str).unwrap_or("");
     let v = super::saved::prefs_view(s);
     get_path(&v, path).cloned().ok_or_else(|| bad("prefs.get", format!("unknown preference `{path}`")))
+}
+
+fn raw_sidecar_keys(path: &str, value: &Value) -> (bool, bool) {
+    let raw = match path {
+        "" => value.get("rawDefaults"),
+        "rawDefaults" => Some(value),
+        _ => None,
+    };
+    let sets_key = |key: &str, leaf: &str| path == key || raw.is_some_and(|raw| raw.get(leaf).is_some()) || (path.is_empty() && value.get(key).is_some());
+    (sets_key(RAW_SIDECAR_WRITE, "writeXmpSidecars"), sets_key(RAW_SIDECAR_IGNORE, "ignoreXmpSidecars"))
 }
 
 fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
@@ -44,7 +89,24 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    // Preserve the historical API: a client setting writeXmpSidecars still means that
+    // adjacent sidecars are used, with `false` meaning read-only. The new ignore choice is
+    // explicit and takes precedence over the legacy key in the same request.
+    let (sets_write, sets_ignore) = changes.iter().fold((false, false), |(write, ignore), (path, value)| {
+        let (sets_write, sets_ignore) = raw_sidecar_keys(path, value);
+        (write || sets_write, ignore || sets_ignore)
+    });
+    if sets_ignore && s.prefs().raw_defaults.ignore_xmp_sidecars {
+        s.prefs.edit(|prefs| prefs.raw_defaults.write_xmp_sidecars = false);
+    } else if !sets_ignore && sets_write {
+        s.prefs.edit(|prefs| prefs.raw_defaults.ignore_xmp_sidecars = false);
+    }
     if color_changed && let Err(e) = crate::color_cmds::validate_settings(&s.color().settings) {
+        s.prefs.edit(|p| *p = saved_prefs);
+        s.color_mut().settings = saved_color;
+        return Err(bad(cmd, e));
+    }
+    if let Err(e) = validate_grid_edit(&changes, saved_prefs.guides_grid_and_slices.grid_unit, &s.prefs().guides_grid_and_slices) {
         s.prefs.edit(|p| *p = saved_prefs);
         s.color_mut().settings = saved_color;
         return Err(bad(cmd, e));
@@ -60,6 +122,21 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     let view = super::saved::prefs_view(s);
     let out: Map<String, Value> = changes.iter().map(|(k, _)| (k.clone(), get_path(&view, k).cloned().unwrap_or(Value::Null))).collect();
     Ok(Value::Object(out))
+}
+
+/// Gridline Every can arrive before Grid Unit, so check the final pair. A legacy spacing
+/// can still be loaded and does not interfere with unrelated preference changes.
+fn validate_grid_edit(changes: &[(String, Value)], previous_unit: super::Unit, grid: &super::GuidesGridAndSlices) -> std::result::Result<(), String> {
+    let spacing_set = changes.iter().any(|(path, value)| match path.as_str() {
+        GRIDLINE_EVERY => true,
+        "guidesGridAndSlices" => value.get("gridlineEvery").is_some(),
+        "" => value.pointer("/guidesGridAndSlices/gridlineEvery").is_some() || value.get(GRIDLINE_EVERY).is_some(),
+        _ => false,
+    });
+    if spacing_set || grid.grid_unit != previous_unit {
+        check_gridline_range(grid)?;
+    }
+    Ok(())
 }
 
 /// Validate policy-changing resets before mutating either preferences or color settings.
@@ -89,6 +166,11 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
         Some(path) => {
             let mut next = s.prefs().clone();
             next.reset(Some(path)).map_err(|e| bad("prefs.reset", e))?;
+            if matches!(path, RAW_SIDECAR_WRITE | RAW_SIDECAR_IGNORE) {
+                let defaults = super::RawDefaults::default();
+                next.raw_defaults.write_xmp_sidecars = defaults.write_xmp_sidecars;
+                next.raw_defaults.ignore_xmp_sidecars = defaults.ignore_xmp_sidecars;
+            }
             s.edit_prefs(|p| *p = next);
         }
     }
@@ -106,6 +188,25 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
+fn reset_warning_dialogs(s: &mut Session, p: &Value) -> Result<Value> {
+    if !p.is_null() && !p.as_object().is_some_and(Map::is_empty) {
+        return Err(bad(RESET_WARNING_DIALOGS, "no parameters are accepted"));
+    }
+    let silenced: Vec<_> = WARNING_DIALOG_KEYS
+        .iter()
+        .copied()
+        .filter(|key| s.prefs().dialogs.get(*key).and_then(|v| v.get("skip")).and_then(Value::as_bool) == Some(true))
+        .collect();
+    if !silenced.is_empty() {
+        s.edit_prefs(|prefs| {
+            for key in &silenced {
+                prefs.dialogs.insert((*key).into(), json!({ (WARNING_DIALOG_RESTORED): true }));
+            }
+        });
+    }
+    Ok(json!({"reset": silenced.len()}))
+}
+
 /// `edit.preferences.<section>`: the section's values (the GUI opens the dialog on it instead).
 fn preferences_section(s: &mut Session, p: &Value) -> Result<Value> {
     let section = p.get("__section").and_then(Value::as_str).unwrap_or("general").to_string();
@@ -115,7 +216,8 @@ fn preferences_section(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Edit › Toolbar: the toolbar's group layout (`toolbar` slots and `extras`, each a list of tool
-/// groups), and the older flat `hidden` list. Returns the resulting layout.
+/// groups), the older flat `hidden` list, and the four Show flags. Returns the resulting layout and
+/// the flags in force.
 fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = |k: &str| -> Option<Vec<String>> { p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()) };
     // A list of groups; a bare name is a group of one.
@@ -137,6 +239,18 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(h) = ids("hidden") {
             pr.toolbar.hidden = h;
         }
+        // The four Show flags (#14622): each one given is stored as given, after `reset` has put
+        // every one back on.
+        for (key, shown) in [
+            ("showMore", &mut pr.toolbar.show_more),
+            ("showColors", &mut pr.toolbar.show_colors),
+            ("showQuickMask", &mut pr.toolbar.show_quick_mask),
+            ("showScreenMode", &mut pr.toolbar.show_screen_mode),
+        ] {
+            if let Some(on) = p.get(key).and_then(Value::as_bool) {
+                *shown = on;
+            }
+        }
         if toolbar.is_some() || extras.is_some() {
             let current = pr.toolbar.layout();
             // Tools a new extras list names leave the current toolbar for it.
@@ -151,8 +265,16 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
             pr.toolbar.extras = Some(layout.extras);
         }
     });
-    let layout = s.prefs().toolbar.layout();
-    Ok(json!({"toolbar": layout.toolbar, "extras": layout.extras}))
+    let custom = s.prefs().toolbar.clone();
+    let layout = custom.layout();
+    Ok(json!({
+        "toolbar": layout.toolbar,
+        "extras": layout.extras,
+        "showMore": custom.show_more,
+        "showColors": custom.show_colors,
+        "showQuickMask": custom.show_quick_mask,
+        "showScreenMode": custom.show_screen_mode,
+    }))
 }
 
 macro_rules! spec {
@@ -196,6 +318,16 @@ pub fn specs() -> Vec<CommandSpec> {
             false
         ),
         spec!("prefs.reset", "Reset Preferences", [], None, r##"{"path":"section|section.key"?=everything}"##, prefs_reset, false),
+        CommandSpec {
+            id: RESET_WARNING_DIALOGS,
+            label: "Reset All Warning Dialogs",
+            menu: &[],
+            shortcut: None,
+            params: "{} → {reset:count}",
+            enabled: always,
+            run: reset_warning_dialogs,
+            journal: false,
+        },
         // Photoshop: ⌘K opens Preferences › General (⌘, is Layer › Hide Layers).
         section!("edit.preferences.general", "General…", Some("Cmd+K")),
         section!("edit.preferences.interface", "Interface…"),
@@ -233,12 +365,22 @@ pub fn specs() -> Vec<CommandSpec> {
             menus,
             true
         ),
+        CommandSpec {
+            id: super::save_formats::COMMAND,
+            label: "Customize Save Dialog File Formats…",
+            menu: &["Edit"],
+            shortcut: None,
+            params: r#"{"list":true?,"enabled":[str,…]?,"disabled":[str,…]?} (omit all keys or pass list alone to read; pass both orders to replace them)"#,
+            enabled: always,
+            run: super::save_formats::command,
+            journal: false,
+        },
         spec!(
             "edit.toolbar",
             "Toolbar…",
             ["Edit"],
             None,
-            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"reset":bool=false}"##,
+            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"reset":bool=false}"##,
             toolbar,
             true
         ),

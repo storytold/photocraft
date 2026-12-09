@@ -63,10 +63,10 @@ impl Default for Look {
 }
 
 impl Look {
-    /// The current preferences of `s`.
-    pub fn of(s: &photocraft_engine::Session) -> Self {
-        let p = s.prefs();
-        Self { in_color: p.interface.show_channels_in_color, mask_rgb: p.layer_mask_overlay.rgb(), mask_opacity: p.layer_mask_overlay.alpha() }
+    /// The current preferences of `s`, with the Layer Mask Display Options of document `st`.
+    pub fn of(s: &photocraft_engine::Session, st: &photocraft_engine::DocState) -> Self {
+        let o = st.mask_overlay;
+        Self { in_color: s.prefs().interface.show_channels_in_color, mask_rgb: o.color.to_rgb(), mask_opacity: o.opacity.clamp(0.0, 1.0) }
     }
 }
 
@@ -448,7 +448,10 @@ fn render_with_source(
         }
     };
     let quick = doc.quick_mask.as_ref().filter(|_| !v.quick_mask_hidden && !solo_quick);
-    for ch in overlays.into_iter().chain(quick) {
+    let saved = overlays.len();
+    for (k, ch) in overlays.into_iter().chain(quick).enumerate() {
+        // Saved channels store the gray they show; the Quick Mask stores selection strength.
+        let coverage = |x: f32| if k < saved { ch.saved_overlay_coverage(x) } else { ch.overlay_coverage(x) };
         // Spot channels reach here only in Multichannel documents, whose composite already prints
         // them: they show more solid as solidity rises.
         let (color, opacity) = match ch.spot {
@@ -456,9 +459,9 @@ fn render_with_source(
             None => (ch.color, ch.opacity),
         };
         if ch.spot.is_some() {
-            tint(sample(&ch.surface, r, factor), color, opacity, &|x| photocraft_compose::multichannel::dot_gain(ch.overlay_coverage(x), gain));
+            tint(sample(&ch.surface, r, factor), color, opacity, &|x| photocraft_compose::multichannel::dot_gain(coverage(x), gain));
         } else {
-            tint(sample(&ch.surface, r, factor), color, opacity, &|x| ch.overlay_coverage(x));
+            tint(sample(&ch.surface, r, factor), color, opacity, &coverage);
         }
     }
     // ⇧⌥-click mask view (#196): the layer mask tinted over the hidden areas in the Layer Mask
@@ -528,7 +531,7 @@ impl Overlay {
         if view.is_plain(&st.doc) {
             return None;
         }
-        let look = Look::of(&app.session);
+        let look = Look::of(&app.session, st);
         let inks = prints_inks(doc, &view);
         let (screen, screen_key) = if inks { (Screen::of(app, doc, display), Screen::key(app, doc, display)) } else { (Screen::default(), 0) };
         let key = view_key(&view, look) ^ screen_key.rotate_left(17);

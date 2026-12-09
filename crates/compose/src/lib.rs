@@ -32,6 +32,7 @@ pub mod native_lab;
 pub mod pattern;
 pub mod proxy;
 pub mod psblend;
+pub mod scripted_pattern;
 pub mod shape_split;
 pub mod smart_mix;
 mod uniform;
@@ -50,10 +51,11 @@ mod content;
 mod ctx;
 mod extents;
 mod fx_cache;
+mod prefix;
 mod reduced;
 mod render;
 
-pub use composite::{adjustment_quantum, blend_if_active, occludes_below, text_gamma};
+pub use composite::{adjustment_quantum, blend_if_active, occludes_below, split_layer_fill, text_gamma};
 #[cfg(test)]
 use composite::{blend_into_fill, blend_into_g, branchless_floor, composite_layer_plain, composite_pixel_layer, pixel_surface, quantize};
 use composite::{composite_stack_at, dissolve_noise};
@@ -69,7 +71,8 @@ use ctx::{LayerKeys, PREPARE_DEPTH, effect_layers, prepare_tones};
 use extents::mask_vals;
 pub use extents::{
     Ancestors, Placement, adjustment_reach, change_bounds, change_bounds_in, composite_bounds, effect_outline, effect_source_bounds, effects_frame,
-    hard_shape_bounds, layer_bounds, layer_change_bounds, paint_bounds, relayout_damage, shape_bounds, siblings_of, soft_shape_frame, transparent_outside,
+    effects_reach, hard_shape_bounds, layer_bounds, layer_change_bounds, paint_bounds, relayout_damage, shape_bounds, siblings_of, soft_shape_frame,
+    transparent_outside,
 };
 #[cfg(test)]
 use extents::{mask_k, shapeless_stroke_bounds, trim_to_painted};
@@ -78,6 +81,7 @@ pub use fx_cache::{
 };
 #[cfg(test)]
 use fx_cache::{effect_maps, effect_region, fx_region_bytes};
+pub use prefix::{PREFIX_CACHE_BYTES, PrefixCache};
 pub use reduced::{
     PROXY_THUMBNAIL_PIXELS, render_reduced, render_reduced_by, render_reduced_damage, render_reduced_rect, thumbnail, thumbnail_buffer, thumbnail_proxy,
     thumbnail_size,
@@ -90,7 +94,7 @@ use render::render_tiled_with;
 pub(crate) use render::visible_layers;
 pub use render::{
     BAND_PIXELS, MAX_RENDER_PIXELS, RenderBandsError, band_rows_for, cmyk_space, composite_to_surface, composite_to_surface_with_interrupt, flatten,
-    flatten_to_surface, render, render_bands, render_layer, render_layer_in, render_tiled, try_render_bands,
+    flatten_to_surface, render, render_bands, render_bands_cached, render_cached, render_layer, render_layer_in, render_tiled, try_render_bands,
 };
 
 /// Straight-alpha RGBA float buffer covering a rectangle.
@@ -229,11 +233,19 @@ impl BufferAlloc for FallibleBufferAlloc {
 }
 
 #[cfg(test)]
+mod prefix_tests;
+#[cfg(test)]
 mod soft_shape_tests;
 #[cfg(test)]
 mod stroke_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod adjust_vibrance_temperature_tint_tests;
+
+#[cfg(test)]
+mod adjust_vibrance_modern_tests;
 
 #[cfg(test)]
 mod advanced_tests;
