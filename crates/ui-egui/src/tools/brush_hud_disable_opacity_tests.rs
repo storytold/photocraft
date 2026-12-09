@@ -69,6 +69,8 @@ fn cancelling_the_hud_restores_exact_opacity_after_the_preference_turns_on() {
         let mut app = app(false, disabled_at_start);
         let chord = egui::Modifiers { alt: true, ctrl: true, ..Default::default() };
         testing::press(&mut app, [100.0, 50.0], chord);
+        // A movement right, then one down: the Brush judges each movement on its own (#17614).
+        testing::move_to(&mut app, [125.0, 50.0], chord);
         testing::move_to(&mut app, [125.0, 75.0], chord);
         assert!(app.session.tools.brush.size > 40.0);
         if disabled_at_start {
@@ -78,7 +80,10 @@ fn cancelling_the_hud_restores_exact_opacity_after_the_preference_turns_on() {
             app.run("prefs.set", json!({"path": "tools.disableBrushOpacityOnHud", "value": true})).unwrap();
         }
 
-        testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        // A lost pointer puts the start values back; Escape keeps the values reached (#17615).
+        let mut resize = std::mem::take(&mut app.brush_resize);
+        resize.cancel(&mut app, craft::behavior::CancelReason::Blur);
+        app.brush_resize = resize;
         let brush = &app.session.tools.brush;
         assert_eq!((brush.size, brush.hardness, brush.opacity), (40.0, 0.5, OPACITY));
     }

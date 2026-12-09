@@ -602,7 +602,7 @@ pub use customize::MENU_COLORS;
 pub(crate) use files::write_files_atomically;
 pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs, parse_legacy_slots, parse_prefs_json, reset_value};
 #[cfg(not(target_arch = "wasm32"))]
-pub use saved::{read_saved, store_options};
+pub use saved::{read_saved, settle_loaded, store_options};
 pub use shortcuts::{
     ALTERNATE_SHORTCUTS, BindKind, LEGACY_CHANNEL_SHORTCUTS, LEGACY_UNDO_SHORTCUTS, MAX_ALTERNATES, MIXER_BRUSH_COMMANDS, PLAY_SHORTCUT_PREFIX, ShortcutSet,
     TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates, is_action_key, normalize_shortcut, replaced_by_legacy_channel_keys,
@@ -759,6 +759,10 @@ impl Default for Export {
 /// [`Performance::memory_usage_mb`]'s default.
 pub const DEFAULT_MEMORY_USAGE_MB: u32 = 8192;
 
+/// [`Performance::memory_usage_percent`]'s default, in percent of the machine's memory: also the
+/// share History is capped at when the percent is unset.
+pub const DEFAULT_MEMORY_USAGE_PERCENT: u8 = 70;
+
 /// The most Memory Usage the web build honours, in MB: a wasm module's linear memory tops out at
 /// 4 GiB, so a larger allowance (the desktop default is 8 GiB) would never trim anything. The
 /// effect cache is capped at it on every 32-bit build ([`SMALL_ADDRESS_SPACE`]).
@@ -862,9 +866,28 @@ impl Performance {
     }
 
     /// Pixel memory a document and its History may hold (Memory Usage), in bytes: beyond it
-    /// the oldest history states are dropped.
+    /// the oldest history states are dropped. Never more than the Memory Usage percent
+    /// ([`Performance::memory_usage_percent`], [`DEFAULT_MEMORY_USAGE_PERCENT`] when unset) of
+    /// this machine's memory when it is known ([`crate::memory::physical_memory`]): the 8 GB
+    /// default would otherwise let History fill an 8 GB machine. When the machine's memory is
+    /// unknown or reported as 0, the stored preference is used unchanged.
     pub fn history_budget_bytes(&self) -> usize {
-        (self.effective_memory_usage_mb() as usize).saturating_mul(1 << 20)
+        self.history_budget_for(crate::memory::physical_memory())
+    }
+
+    /// [`Self::history_budget_bytes`] on a machine with `ram` bytes: the smaller of the
+    /// preference and `ram / 100 * percent` (integer division, so it rounds down; the percent
+    /// clamped to 1-95, as [`photocraft_raster::memory::budgets`] does for the process ceiling). `None` and `Some(0)`
+    /// mean unknown and give the preference. Saturates at `usize::MAX` on 32-bit targets.
+    pub fn history_budget_for(&self, ram: Option<u64>) -> usize {
+        let pref = (self.effective_memory_usage_mb() as usize).saturating_mul(1 << 20);
+        match ram.filter(|&r| r > 0) {
+            Some(ram) => {
+                let percent = u64::from(self.memory_usage_percent.unwrap_or(DEFAULT_MEMORY_USAGE_PERCENT).clamp(1, 95));
+                pref.min(usize::try_from(ram / 100 * percent).unwrap_or(usize::MAX))
+            }
+            None => pref,
+        }
     }
 
     /// The byte limit History enforces now: none (only History States) while the scratch disk
@@ -898,7 +921,7 @@ impl Default for Performance {
     fn default() -> Self {
         Self {
             memory_usage_mb: DEFAULT_MEMORY_USAGE_MB,
-            memory_usage_percent: Some(70),
+            memory_usage_percent: Some(DEFAULT_MEMORY_USAGE_PERCENT),
             history_states: 50,
             cache_levels: 4,
             cache_tile_size: 8192,
@@ -1224,6 +1247,13 @@ impl Default for EnhancedControls {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RawDefaults {
+    /// The workflow preset last chosen or saved, by name; empty is Custom. The window shows it only while the
+    /// workflow settings still equal that preset's (#17777).
+    #[serde(default)]
+    pub workflow_preset: String,
+    /// The saved workflow presets, in the order they were made.
+    #[serde(default)]
+    pub workflow_presets: Vec<RawWorkflowPreset>,
     pub color_space: RawColorSpace,
     pub bit_depth: RawDepth,
     /// The pixels per inch a developed raw opens at: a whole number within [`Self::RESOLUTION`].
@@ -1397,6 +1427,38 @@ impl Default for RawDefaults {
             demosaic: RawDemosaic::Ahd,
             write_xmp_sidecars: true,
             ignore_xmp_sidecars: false,
+            workflow_preset: String::new(),
+            workflow_presets: Vec::new(),
+        }
+    }
+}
+
+/// A named RAW Defaults workflow preset: the space, depth, resolution, sharpening and Smart Object settings a raw
+/// opens with (#17777). A saved preset missing one of them takes that setting's default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RawWorkflowPreset {
+    pub name: String,
+    pub color_space: RawColorSpace,
+    pub bit_depth: RawDepth,
+    #[serde(deserialize_with = "raw_resolution")]
+    pub resolution: u32,
+    pub sharpen_for: RawSharpen,
+    pub sharpen_amount: RawSharpenAmount,
+    pub open_as_smart_object: bool,
+}
+
+impl Default for RawWorkflowPreset {
+    fn default() -> Self {
+        let d = RawDefaults::default();
+        Self {
+            name: String::new(),
+            color_space: d.color_space,
+            bit_depth: d.bit_depth,
+            resolution: d.resolution,
+            sharpen_for: d.sharpen_for,
+            sharpen_amount: d.sharpen_amount,
+            open_as_smart_object: d.open_as_smart_object,
         }
     }
 }
@@ -1571,7 +1633,7 @@ impl Default for ToolbarCustomization {
 pub const DEFAULT_TOOLBAR: &[&[&str]] = &[
     &["Move", "Artboard"],
     &["RectMarquee", "EllipseMarquee", "SingleRowMarquee", "SingleColumnMarquee"],
-    &["Lasso", "PolygonLasso", "MagneticLasso"],
+    &["SelectionBrush", "Lasso", "PolygonLasso", "MagneticLasso"],
     &["ObjectSelection", "QuickSelection", "MagicWand"],
     &["Crop", "PerspectiveCrop", "Slice", "SliceSelect"],
     &["Frame"],
@@ -1677,7 +1739,9 @@ impl ToolbarCustomization {
 
 /// Layer Mask Display Options (double-click the layer mask's row in the Channels panel, or Mask
 /// Options… on its Layers thumbnail): the colour and opacity of the layer mask rubylith (`\`,
-/// ⇧⌥-click the thumbnail). As in Photoshop, one setting for every mask, kept across restarts.
+/// ⇧⌥-click the thumbnail), as last confirmed in any document. Each document keeps its own
+/// (`DocState::mask_overlay`); a new document, or a file without them, starts with these. Kept
+/// across restarts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LayerMaskOverlay {
@@ -1703,6 +1767,17 @@ impl LayerMaskOverlay {
     /// The opacity as a fraction (0..1); 50 % if the stored value isn't a number.
     pub fn alpha(&self) -> f32 {
         if self.opacity.is_finite() { self.opacity.clamp(0.0, 100.0) / 100.0 } else { 0.5 }
+    }
+
+    /// As a document's display options.
+    pub fn overlay(&self) -> photocraft_doc::MaskOverlay {
+        let [r, g, b] = self.rgb();
+        photocraft_doc::MaskOverlay { color: photocraft_doc::Color::rgb(r, g, b), opacity: self.alpha() }
+    }
+
+    /// The preference holding a document's display options (whole percent, as the dialog shows them).
+    pub fn of(o: photocraft_doc::MaskOverlay) -> Self {
+        Self { color: crate::adjust_params::hex(o.color.to_rgb()), opacity: (o.opacity.clamp(0.0, 1.0) * 100.0).round() }
     }
 }
 
@@ -1949,6 +2024,10 @@ impl Preferences {
                 || self.guides_grid_and_slices.grid_unit != next.guides_grid_and_slices.grid_unit)
         {
             validate::check_gridline_range(&next.guides_grid_and_slices)?;
+        }
+        // Checked on the decoded result, so setting the list, `rawDefaults` or the whole store is covered alike.
+        if next.raw_defaults.workflow_presets != self.raw_defaults.workflow_presets {
+            validate::check_workflow_presets(&next.raw_defaults.workflow_presets)?;
         }
         *self = next;
         Ok(())

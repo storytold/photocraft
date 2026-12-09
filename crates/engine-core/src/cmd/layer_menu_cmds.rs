@@ -403,8 +403,26 @@ fn color_decontaminate(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------- smart object stack modes ----------
 
-fn stack_mode(s: &mut Session, p: &Value, mode: Option<StackMode>) -> Result<Value> {
+/// Re-rendering reads a linked file from disk. An untrusted session's gate judges that path
+/// first, so a refused file refuses the command rather than recording a mode it can't render
+/// (#18298). Embedded contents, including a PSD's embedded linked data, need no read. Dispatch
+/// asks this at admission, so a refusal leaves a floating selection floating, with no History step.
+pub(crate) fn authorize_stack_mode(s: &Session, cmd: &str, p: &Value) -> Result<()> {
+    if !cmd.starts_with("layer.smartObjects.stackMode.") {
+        return Ok(());
+    }
     let id = layer_param(s, p)?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    if let Some(LayerContent::Smart(sm)) = st.doc.layer(id).map(|l| &l.content) {
+        crate::smart_cmds::authorize_source(s, cmd, &st.doc, &sm.source)?;
+    }
+    Ok(())
+}
+
+fn stack_mode(s: &mut Session, p: &Value, cmd: &str, mode: Option<StackMode>) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    // The gate also runs at admission (before a floating selection drops); this covers direct calls.
+    authorize_stack_mode(s, cmd, p)?;
     // The History state of a mode is named after the rendering, with the entry's label; None keeps its own (#18295).
     let name = mode.map_or_else(|| "Stack Mode: None".to_string(), |mode| format!("Rendering Image Stack {}", mode.label()));
     s.edit(&name, |doc, _| {
@@ -428,7 +446,7 @@ macro_rules! stack_spec {
             shortcut: None,
             params: r##"{"layer":id?}"##,
             enabled: has_smart,
-            run: |s, p| stack_mode(s, p, $mode),
+            run: |s, p| stack_mode(s, p, concat!("layer.smartObjects.stackMode.", $id), $mode),
             journal: true,
         }
     };
@@ -999,12 +1017,8 @@ pub fn is_empty_layer(e: &EngineError) -> bool {
 
 pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    let mut alone = l.clone();
-    alone.visible = true;
-    alone.blend = if alone.is_group() { BlendMode::PassThrough } else { BlendMode::Normal };
-    alone.clipped = false;
     let mut tmp = doc.clone();
-    tmp.layers = vec![alone].into();
+    tmp.layers = clipping_stack(doc, id).unwrap_or_else(|| vec![export_base(l)]).into();
     tmp.selection = None;
     let area = doc.bounds();
     let buf = photocraft_compose::render(&tmp, area);
@@ -1034,6 +1048,36 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     surf.write_region(Rect::from_xywh(0, 0, b.width(), b.height()), &rows);
     out.layers.push(Layer::new(l.name.clone(), LayerContent::Raster(surf)));
     Ok(out)
+}
+
+/// `l` as an export draws it at the bottom of its stack: shown, unclipped, in Normal (Pass
+/// Through for a group), whatever its own visibility and blend mode.
+fn export_base(l: &Layer) -> Layer {
+    let mut base = l.clone();
+    base.visible = true;
+    base.blend = if base.is_group() { BlendMode::PassThrough } else { BlendMode::Normal };
+    base.clipped = false;
+    base
+}
+
+/// The layers an export of `id` draws when it is part of a clipping group: the base (as
+/// [`export_base`]) and every layer clipped to it, keeping their own settings, whichever of them
+/// `id` is (#14813). `None` when `id` has no clipping group, so it is drawn alone.
+fn clipping_stack(doc: &Document, id: LayerId) -> Option<Vec<Layer>> {
+    let path = doc.path_of(id)?;
+    let (&i, parent) = path.split_last()?;
+    let siblings = if parent.is_empty() { &doc.layers[..] } else { doc.layer_at(parent)?.children()? };
+    // Layers are bottom to top: a clipped layer clips to the nearest unclipped one below it.
+    let base = (0..=i).rev().find(|&b| !siblings[b].clipped)?;
+    let end = (base + 1..siblings.len()).find(|&j| !siblings[j].clipped).unwrap_or(siblings.len());
+    if end == base + 1 {
+        return None;
+    }
+    let mut stack = siblings[base..end].to_vec();
+    stack[0] = export_base(&stack[0]);
+    // The exported layer itself is shown whatever its own visibility, as a layer exported alone is.
+    stack.iter_mut().filter(|l| l.id == id).for_each(|l| l.visible = true);
+    Some(stack)
 }
 
 fn export_layer(s: &mut Session, p: &Value, cmd: &str, png_only: bool) -> Result<Value> {
@@ -1195,6 +1239,9 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+#[path = "layer_menu_cmds/export_clipping_tests.rs"]
+mod export_clipping_tests;
 #[cfg(test)]
 mod global_light_background_only_tests;
 #[cfg(test)]

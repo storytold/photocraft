@@ -189,6 +189,35 @@ async fn command_list_filters() {
     client.cancel().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn command_list_supports_compact_discovery_and_exact_lookup() {
+    let client = connect(PhotocraftMcp::headless()).await;
+    let all = json_of(&call(&client, "command_list", json!({})).await);
+    let compact = json_of(&call(&client, "command_list", json!({"compact": true})).await);
+    assert!(compact.to_string().len() < all.to_string().len());
+    let full_rows = all.as_array().unwrap();
+    let compact_rows = compact.as_array().unwrap();
+    assert_eq!(compact_rows.len(), full_rows.len());
+    for (short, full) in compact_rows.iter().zip(full_rows) {
+        assert_eq!(*short, json!({"id": full["id"], "label": full["label"], "enabled": full["enabled"]}));
+    }
+
+    let id = "layer.new.layer";
+    let row = full_rows.iter().find(|row| row["id"] == id).unwrap();
+    assert!(row["params"].is_string() && row["disabledReason"].is_string());
+    let exact = json_of(&call(&client, "command_list", json!({"id": id})).await);
+    assert_eq!(exact, json!([row]));
+    let enabled = json_of(&call(&client, "command_list", json!({"id": id, "enabled_only": true})).await);
+    assert_eq!(enabled, json!([]));
+    let denied = json_of(&call(&client, "command_list", json!({"id": "file.openAs"})).await);
+    assert_eq!(denied, json!([]));
+    let partial = json_of(&call(&client, "command_list", json!({"id": "layer.new"})).await);
+    assert_eq!(partial, json!([]));
+    let filtered = json_of(&call(&client, "command_list", json!({"filter": "ellipse", "compact": true})).await);
+    assert!(filtered.as_array().unwrap().iter().any(|row| row["id"] == "select.rect"));
+    client.cancel().await.unwrap();
+}
+
 /// Constructs strict tool-schema validators reject: a `$ref` / `$defs`, or a boolean in a schema
 /// position (`items: true`), anywhere in `schema`.
 fn strict_schema_problems(path: &str, schema: &Value, out: &mut Vec<String>) {
@@ -241,6 +270,9 @@ async fn tool_schemas_pass_strict_validators() {
     for k in ["kind", "x", "y", "pressure"] {
         assert!(event["properties"][k].is_object(), "ui_pointer event field {k}: {event}");
     }
+    // #19482: `wait` and `kind: "wait"` are how an agent holds a timed tool (Zoom press-and-hold).
+    assert!(event["properties"]["wait"].is_object(), "ui_pointer event field wait: {event}");
+    assert!(event["properties"]["kind"].to_string().contains("\"wait\""), "ui_pointer kind lists wait: {event}");
     let step = &schema("command_batch")["properties"]["steps"]["items"];
     assert!(step["properties"]["id"]["description"].as_str().is_some_and(|d| d.contains("layer.new.layer")), "{step}");
     client.cancel().await.unwrap();
@@ -438,9 +470,11 @@ async fn bridge_doc_save_forwards_dds_options() {
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
     let saved = json_of(&call(&client, "doc_save", json!({"path": "out.dds", "ddsCompression": "DXT5", "ddsMipmaps": true})).await);
     assert_eq!(saved, json!({"saved": {"path": "out.dds", "ddsCompression": "bc3", "ddsMipmaps": true}}));
-    let r = call(&client, "doc_save", json!({"path": "out.dds", "ddsCompression": "bc7"})).await;
-    assert_eq!(r.is_error, Some(true), "{}", text(&r));
-    assert!(text(&r).contains("ddsCompression"), "{}", text(&r));
+    for bad in ["bc7", "bc4", "ATI2"] {
+        let r = call(&client, "doc_save", json!({"path": "out.dds", "ddsCompression": bad})).await;
+        assert_eq!(r.is_error, Some(true), "{bad}: {}", text(&r));
+        assert!(text(&r).contains("ddsCompression"), "{bad}: {}", text(&r));
+    }
     client.cancel().await.unwrap();
     app.abort();
 }
@@ -462,9 +496,11 @@ async fn headless_doc_save_writes_dds_options() {
         let bytes = std::fs::read(dir.join(params["path"].as_str().unwrap())).unwrap();
         assert_eq!((&bytes[84..88], u32::from_le_bytes(bytes[28..32].try_into().unwrap())), (&fourcc[..], mips), "{params}");
     }
-    let r = call(&client, "doc_export", json!({"path": "bad.dds", "ddsCompression": "bc7"})).await;
-    assert_eq!(r.is_error, Some(true), "{}", text(&r));
-    assert!(!dir.join("bad.dds").exists());
+    for bad in ["bc7", "bc5", "ati1"] {
+        let r = call(&client, "doc_export", json!({"path": "bad.dds", "ddsCompression": bad})).await;
+        assert_eq!(r.is_error, Some(true), "{bad}: {}", text(&r));
+        assert!(!dir.join("bad.dds").exists(), "{bad}");
+    }
     client.cancel().await.unwrap();
     cleanup(&dir);
 }
@@ -1025,7 +1061,7 @@ async fn embedded_smart_objects_can_be_edited_saved_and_unpacked_without_file_au
     // An explicit target works even with a regular pixel layer selected.
     run("layer.new.layer", json!({"name": "Other layer"})).await;
     assert_eq!(run("layer.smartObjects.editContents", json!({"layer": outer})).await["document"], 1);
-    // A smart object cannot be converted again, so nest one inside the contents instead.
+    // Nest one smart object inside the contents.
     run("layer.smartObjects.convertToSmartObject", json!({})).await;
     assert_eq!(run("layer.smartObjects.editContents", json!({})).await["document"], 2);
     run("layer.setProps", json!({"name": "Edited photo", "opacity": 0.5})).await;

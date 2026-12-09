@@ -30,8 +30,7 @@ impl BrushContext {
             (pc, ps, 1.0 / d.proj_scale.max(0.05) - 1.0)
         });
         let r = d.radius;
-        let ro = d.roundness.max(0.5 / r).min(1.0);
-        let rm = (r * ro).max(0.5);
+        let (ro, rm) = dab_axes(d, aliased, mips.is_some());
         let reach = if aliased || mips.is_some() { rm } else { crate::tip_reach(rm, hardness).max(rm) };
         let reach2 = (reach + 0.5) * (reach + 0.5);
         // Sampled-tip mapping.
@@ -69,7 +68,9 @@ impl BrushContext {
                 let (mut val, rn) = match mips {
                     // Block: the whole-pixel square, hard (the Eraser's Block mode).
                     _ if aliased && b.square => {
-                        if dx.abs() >= r || dy.abs() >= r {
+                        let [bx0, by0, bx1, by1] = block_square(d.center.x, d.center.y, 2.0 * d.radius);
+                        let (px, py) = (f64::from(x), f64::from(y));
+                        if px < bx0 || px >= bx1 || py < by0 || py >= by1 {
                             continue;
                         }
                         (1.0, 0.0)

@@ -156,7 +156,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Set History Brush Source",
         menu: &[],
         shortcut: None,
-        params: r##"{"state":row} | {"snapshot":id} (state: a History panel row, 0 = oldest state, then the current one, then the greyed redo states; snapshot: a history.newSnapshot id) → {state,label} | {snapshot,name}: paint.historyBrush and Fill › History use this source when neither `state` nor `snapshot` is passed"##,
+        params: r##"{"state":row?,"snapshot":id?} (give exactly one: a History panel row, 0 = oldest state, then the current one, then the greyed redo states; or a history.newSnapshot id) → {state,label} | {snapshot,name}: paint.historyBrush and Fill › History use this source when neither `state` nor `snapshot` is passed"##,
         enabled: has_doc,
         run: set_source,
         journal: true,

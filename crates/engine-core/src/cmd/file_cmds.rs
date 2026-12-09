@@ -368,7 +368,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?} (no keys: read; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
+            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
             has_doc,
             file_info
         ),
@@ -421,6 +421,15 @@ pub fn specs() -> Vec<CommandSpec> {
             native,
             load_files_into_stack
         ),
+        spec!(
+            "file.scripts.loadMultipleDicomFiles",
+            "Load Multiple DICOM Files…",
+            &["File", "Scripts"],
+            None,
+            r##"{} → always an error: its dialog and the document it builds are not specified yet, so the command is unsupported and changes nothing (single DICOM files open with File > Open)"##,
+            native,
+            |_, _| Err(EngineError::Other("Load Multiple DICOM Files is not supported yet: open DICOM files one at a time with File > Open".into()))
+        ),
         spec!("file.scripts.flattenAllLayerEffects", "Flatten All Layer Effects", &["File", "Scripts"], None, "{}", has_doc, |s, _| flatten_all_effects(s)),
         spec!(
             "file.scripts.flattenAllMasks",
@@ -464,6 +473,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "file_cmds/load_dicom_files_tests.rs"]
+mod load_dicom_files_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/place_selection_centre_tests.rs"]
 mod place_selection_centre_tests;
 
@@ -478,6 +491,10 @@ mod file_info_history_page_tests;
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "file_cmds/open_as_wrong_format_tests.rs"]
+mod open_as_wrong_format_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/batch_log_format_tests.rs"]

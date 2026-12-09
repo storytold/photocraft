@@ -6,6 +6,7 @@
 use photocraft_engine::actions_cmds::ActionsExt;
 use std::collections::HashSet;
 
+use craft::behavior::{geometry::CropBox, kurbo::Rect};
 use craft::keymap::Chord;
 use craft::ui::runtime::focus;
 use craft::ui::runtime::keys::focus_holds;
@@ -29,13 +30,15 @@ fn realistic() -> photocraft_engine::Session {
     s.execute("file.new", json!({"width": 240, "height": 160})).unwrap();
     s.execute("layer.new.layer", json!({"name": "in-group"})).unwrap();
     s.execute("layer.groupLayers", json!({"name": "group"})).unwrap();
+    // Group Layers opens a one-layer group; close it so the layers created next stay at the root.
+    let group = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setExpanded", json!({"layer": group.0, "expanded": false})).unwrap();
     s.execute("type.create", json!({"x": 20, "y": 60, "text": "Hello"})).unwrap();
     let paint = s.execute("layer.new.layer", json!({"name": "paint"})).unwrap()["layer"].as_u64().unwrap();
     s.execute("select.rect", json!({"x": 20, "y": 20, "width": 80, "height": 60})).unwrap();
     s.execute("edit.fill", json!({"color": "#3070c0"})).unwrap();
     s.execute("layer.select", json!({"layer": paint})).unwrap();
-    // Group Layers makes a collapsed group; open it so the panel shows the layer inside. (Opened
-    // last: an open active group would take the new layers above inside it, as in Photoshop.)
+    // Open every group last so the panel shows the layer inside, and the rows the walk expects.
     s.execute("layer.setExpanded", json!({"all": true, "expanded": true})).unwrap();
     s
 }
@@ -393,6 +396,230 @@ fn every_kind_of_shortcut_dispatches_from_where_focus_usually_is() {
         }
     }
     assert!(failures.is_empty(), "{} shortcut failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn content_aware_scale_explains_background_recovery_options() {
+    for use_selection in [false, true] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+        let mut app = PhotocraftApp::new(session, Default::default());
+        let ctx = egui::Context::default();
+        let id = "edit.contentAwareScale";
+        assert!(app.session.is_enabled(id), "the engine can scale the pixels");
+        assert!(!crate::menus::is_enabled(&app, id), "the Background has no selection");
+        super::dispatch(&mut app, &ctx, id);
+        assert!(app.ui.status.contains("Select > All"), "{}", app.ui.status);
+        assert!(app.ui.status.contains("Layer from Background"), "{}", app.ui.status);
+        assert!(!app.ui.status.contains("current state"), "{}", app.ui.status);
+        assert!(app.ui.status_error);
+        assert!(app.ui.transform.is_none());
+
+        let recover = if use_selection { "select.all" } else { "layer.new.layerFromBackground" };
+        app.run(recover, json!({})).unwrap();
+        assert!(crate::menus::is_enabled(&app, id));
+        super::dispatch(&mut app, &ctx, id);
+        assert!(app.ui.transform.as_ref().is_some_and(|t| t.content_aware.is_some()));
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.is_background(st.active_layer.unwrap()), use_selection);
+    }
+}
+
+#[test]
+fn content_aware_scale_names_the_multiple_layer_restriction_on_background() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+    let background = session.active().unwrap().active_layer.unwrap();
+    session.execute("layer.new.layer", json!({"name": "Foreground"})).unwrap();
+    let foreground = session.active().unwrap().active_layer.unwrap();
+    session.execute("layer.select", json!({"layers": [foreground.0, background.0]})).unwrap();
+    let mut app = PhotocraftApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    let id = crate::cas_transform::COMMAND;
+    let st = app.session.active().unwrap();
+    assert_eq!(st.active_layer, Some(background));
+    assert_eq!(st.selected_layers().len(), 2);
+    assert!(st.doc.is_background(background) && st.doc.selection.is_none());
+    let revision = st.revision;
+    assert!(!crate::menus::is_enabled(&app, id));
+
+    super::dispatch(&mut app, &ctx, id);
+    assert!(app.ui.status.contains("select a single layer"), "{}", app.ui.status);
+    assert!(app.ui.status_error);
+    assert!(app.ui.transform.is_none());
+    assert_eq!(app.session.active().unwrap().revision, revision);
+
+    app.sync_views();
+    let pending = set_pending_crop(&mut app);
+    super::dispatch(&mut app, &ctx, id);
+    assert!(app.ui.status.ends_with("commit or cancel the current crop first"), "{}", app.ui.status);
+    assert_eq!(crate::crop_ui::frame(&app).map(|crop| crop.rect), Some(pending));
+}
+
+#[test]
+fn content_aware_scale_explains_background_and_pending_crop_in_order() {
+    for has_selection in [false, true] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+        if has_selection {
+            session.execute("select.all", json!({})).unwrap();
+        }
+        let mut app = PhotocraftApp::new(session, Default::default());
+        let ctx = egui::Context::default();
+        let id = "edit.contentAwareScale";
+        let conversion = "layer.new.layerFromBackground";
+        app.sync_views();
+        let frame = set_pending_crop(&mut app);
+        let revision = app.session.active().unwrap().revision;
+        assert!(!crate::menus::is_enabled(&app, id));
+        assert!(!crate::menus::is_enabled(&app, conversion), "the pending crop blocks Background conversion too");
+
+        super::dispatch(&mut app, &ctx, id);
+        let expected = if has_selection {
+            "commit or cancel the current crop first"
+        } else {
+            "commit or cancel the current crop, then choose Select > All or Layer > New > Layer from Background"
+        };
+        assert!(app.ui.status.ends_with(expected), "{}", app.ui.status);
+        assert!(app.ui.status_error);
+        assert_eq!(crate::crop_ui::frame(&app).map(|crop| crop.rect), Some(frame));
+        assert_eq!(app.session.active().unwrap().revision, revision);
+        assert!(app.ui.transform.is_none());
+
+        crate::crop_ui::discard(&mut app);
+        assert!(!crate::crop_ui::pending(&app));
+        if !has_selection {
+            assert!(!crate::menus::is_enabled(&app, id), "the Background still needs a selection");
+            super::dispatch(&mut app, &ctx, id);
+            assert!(app.ui.status.contains("Layer from Background"), "{}", app.ui.status);
+            assert!(!app.ui.status.contains("current crop"), "{}", app.ui.status);
+            app.run(conversion, json!({})).unwrap();
+        }
+        assert!(crate::menus::is_enabled(&app, id));
+        super::dispatch(&mut app, &ctx, id);
+        assert!(app.ui.transform.as_ref().is_some_and(|t| t.content_aware.is_some()));
+    }
+}
+
+fn set_pending_crop(app: &mut PhotocraftApp) -> Rect {
+    app.ui.tool = Tool::Crop;
+    crate::canvas::testing::frame(app);
+    let rect = Rect::new(2.0, 2.0, 20.0, 16.0);
+    assert!(app.canvas_tools.crop.tool.crop_to(CropBox::new(rect, 0.0)).is_some());
+    assert!(crate::crop_ui::pending(app));
+    rect
+}
+
+#[test]
+fn content_aware_scale_explains_transform_on_background() {
+    for has_selection in [false, true] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+        if has_selection {
+            session.execute("select.all", json!({})).unwrap();
+        }
+        let mut app = PhotocraftApp::new(session, Default::default());
+        let ctx = egui::Context::default();
+        app.sync_views();
+        crate::transform_tool::begin(&mut app, &ctx).unwrap();
+        let pending = serde_json::to_value(&app.ui.transform).unwrap();
+        let revision = app.session.active().unwrap().revision;
+
+        super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
+        let expected = if has_selection {
+            "commit or cancel the current transform first"
+        } else {
+            "commit or cancel the current transform, then choose Select > All or Layer > New > Layer from Background"
+        };
+        assert!(app.ui.status.ends_with(expected), "{}", app.ui.status);
+        assert!(app.ui.status_error);
+        assert_eq!(serde_json::to_value(&app.ui.transform).unwrap(), pending, "the pending transform stays intact");
+        assert_eq!(app.session.active().unwrap().revision, revision);
+
+        crate::transform_tool::cancel(&mut app);
+        if !has_selection {
+            assert!(!crate::menus::is_enabled(&app, "edit.contentAwareScale"));
+            app.run("layer.new.layerFromBackground", json!({})).unwrap();
+        }
+        super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
+        assert!(app.ui.transform.as_ref().is_some_and(|t| t.content_aware.is_some()));
+    }
+}
+
+#[test]
+fn content_aware_scale_keeps_locked_background_reason() {
+    for (pixels, all) in [(true, false), (false, true)] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+        session
+            .edit("Lock Background", |doc, active| {
+                // Retain the transparency/position locks that identify a Background.
+                let layer = doc.layer_mut(active.unwrap()).unwrap();
+                layer.locks.pixels = pixels;
+                layer.locks.all = all;
+                Ok(())
+            })
+            .unwrap();
+        let id = "edit.contentAwareScale";
+        let expected = session.disabled_reason(id).expect("the engine refuses a locked Background");
+        assert!(expected.contains("locked"), "{expected}");
+        let revision = session.active().unwrap().revision;
+        let mut app = PhotocraftApp::new(session, Default::default());
+        let ctx = egui::Context::default();
+        super::dispatch(&mut app, &ctx, id);
+        assert!(app.ui.status_error);
+        assert!(app.ui.status.contains(&expected), "{}", app.ui.status);
+        assert!(!app.ui.status.contains("Layer from Background"), "{}", app.ui.status);
+        assert!(app.ui.transform.is_none());
+        let st = app.session.active().unwrap();
+        assert!(st.doc.is_background(st.active_layer.unwrap()));
+        assert_eq!(st.revision, revision, "the shortcut must not change the locked document");
+
+        app.session.execute("layer.lockLayers", json!({"pixels": false, "all": false})).unwrap();
+        super::dispatch(&mut app, &ctx, id);
+        assert!(app.ui.status.contains("Layer from Background"), "{}", app.ui.status);
+    }
+}
+
+#[test]
+fn content_aware_scale_explains_pending_transform_and_crop() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+    session.execute("layer.new.layerFromBackground", json!({})).unwrap();
+    let mut app = PhotocraftApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    app.sync_views();
+    crate::transform_tool::begin(&mut app, &ctx).unwrap();
+    super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
+    assert!(app.ui.status.contains("commit or cancel the current transform"), "{}", app.ui.status);
+    assert!(app.ui.status_error);
+    assert!(app.ui.transform.as_ref().unwrap().content_aware.is_none(), "the existing transform stays intact");
+    crate::transform_tool::cancel(&mut app);
+
+    let frame = set_pending_crop(&mut app);
+    super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
+    assert!(app.ui.status.contains("commit or cancel the current crop"), "{}", app.ui.status);
+    assert!(app.ui.status_error);
+    assert_eq!(crate::crop_ui::frame(&app).map(|crop| crop.rect), Some(frame));
+    assert!(app.ui.transform.is_none());
+}
+
+#[test]
+fn content_aware_scale_keeps_engine_disabled_reasons() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = egui::Context::default();
+    super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
+    assert!(app.ui.status.contains("no document open"), "{}", app.ui.status);
+    app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
+    app.run("layer.new.layerFromBackground", json!({"name": "Photo"})).unwrap();
+    app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
+    super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
+    assert!(app.ui.status.contains("locked"), "{}", app.ui.status);
+    assert!(!app.ui.status.contains("Layer from Background"));
+    app.run("type.create", json!({"text": "Hi", "x": 2, "y": 12})).unwrap();
+    super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
+    assert!(app.ui.status.contains("not a pixel layer"), "{}", app.ui.status);
+    assert!(!app.ui.status.contains("Layer from Background"));
 }
 
 #[test]
@@ -754,7 +981,10 @@ fn fit_shortcut_records_and_f6_fits_the_resized_canvas() {
     let view = &h.state().ui.views[0];
     assert!(!view.asks(craft::ui::canvas::ViewCommands::FitOnScreen), "the real canvas frame consumed Fit on Screen");
     assert!(view.zoom > 0.1 && view.zoom < 1.0, "{}", view.zoom);
-    assert_eq!(view.center, [900.0, 540.0]);
+    // Centred in the part of the canvas the scroll bars leave: the canvas's centre shows a point right of and below the
+    // document's centre by the same amount.
+    let [dx, dy] = [view.center[0] - 900.0, view.center[1] - 540.0];
+    assert!(dx > 0.0 && (dx - dy).abs() < 1e-3, "centred clear of the scroll bars: {:?}", view.center);
     assert_eq!(h.state().ui.status, "Played 2 steps");
 }
 

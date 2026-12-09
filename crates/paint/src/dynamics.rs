@@ -176,10 +176,7 @@ impl Smoother {
         };
         let amount = f64::from(self.cfg.amount.clamp(0.0, 1.0));
         if self.cfg.pulled_string {
-            let mut len = amount * MAX_STRING_PX;
-            if self.cfg.adjust_for_zoom {
-                len /= self.zoom;
-            }
+            let len = self.string_length();
             let (dx, dy) = (p.x - pos.x, p.y - pos.y);
             let d = (dx * dx + dy * dy).sqrt();
             if d > len {
@@ -285,6 +282,21 @@ impl Smoother {
         (self.active() && (pos.x != last.x || pos.y != last.y)).then_some(([pos.x, pos.y], [last.x, last.y]))
     }
 
+    /// The length of Pulled String Mode's string, in document units: `amount × MAX_STRING_PX` screen pixels, over
+    /// the view zoom with Adjust for Zoom.
+    fn string_length(&self) -> f64 {
+        let len = f64::from(self.cfg.amount.clamp(0.0, 1.0)) * MAX_STRING_PX;
+        if self.cfg.adjust_for_zoom { len / self.zoom } else { len }
+    }
+
+    /// Pulled String Mode's string while the stroke runs: the brush end and the string length, in document units.
+    /// The canvas rings the brush end with it from the press on, as the reference application does (#21276). `None`
+    /// without Pulled String Mode, with smoothing off, or before the first point.
+    pub fn pulled_string(&self) -> Option<([f64; 2], f64)> {
+        let pos = self.pos.filter(|_| self.active() && self.cfg.pulled_string)?;
+        Some(([pos.x, pos.y], self.string_length()))
+    }
+
     /// End of stroke: with Catch-Up On Stroke End the brush finishes at the last pointer position
     /// and pose. Not in Pulled String Mode: the brush stays the string's length behind the pointer
     /// (measured, #11888).
@@ -350,6 +362,11 @@ pub struct PathWalker {
     /// The last pixel-grid step, on its grid cell, so the next segment joins it (#8040). Only pixel
     /// steps set it: speed spacing and airbrush build-up leave their gaps on purpose.
     cell: Option<StrokePoint>,
+    /// Step on the stroke's last point too, where spacing left it (see [`PathWalker::end_step`]).
+    end_step: bool,
+    /// Where the last step along the path was, for [`PathWalker::end_step`]. An airbrush dab short
+    /// of a segment's end does not move it, so an end that spacing reached is not stepped twice.
+    stepped: Option<(f64, f64)>,
 }
 
 impl PathWalker {
@@ -367,7 +384,17 @@ impl PathWalker {
             speed_acc: 0.0,
             grid: None,
             cell: None,
+            end_step: false,
+            stepped: None,
         }
+    }
+
+    /// Also step on the stroke's last point when spacing did not land on it, so the stroke ends
+    /// where the pointer did: the Eraser's Block, whose square follows the pointer's sub-pixel
+    /// position (#17667).
+    pub fn end_step(mut self) -> Self {
+        self.end_step = true;
+        self
     }
 
     /// Step pixel by pixel instead of by distance: one step per pixel along the segment's major
@@ -460,6 +487,7 @@ impl PathWalker {
         }
         let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step };
         self.step += 1;
+        self.stepped = Some((point.x, point.y));
         out(s);
     }
 
@@ -542,7 +570,13 @@ impl PathWalker {
                 while self.time_acc >= iv && n < MAX_AIRBRUSH_DABS_PER_SEGMENT {
                     self.time_acc -= iv;
                     let f = ((dt - self.time_acc) / dt).clamp(0.0, 1.0);
-                    self.emit(lerp_pt(&a, &p, f), out);
+                    let q = lerp_pt(&a, &p, f);
+                    // A dab inside the segment leaves the end as covered as spacing left it.
+                    let stepped = self.stepped;
+                    self.emit(q, out);
+                    if (q.x, q.y) != (p.x, p.y) {
+                        self.stepped = stepped;
+                    }
                     n += 1;
                 }
             }
@@ -553,6 +587,9 @@ impl PathWalker {
     pub fn finish(&mut self, out: &mut impl FnMut(StepInput)) {
         if let Some(f) = self.pending_first.take() {
             self.emit_first(f, out);
+        }
+        if let Some(l) = self.last.filter(|l| self.end_step && self.stepped != Some((l.x, l.y))) {
+            self.emit(l, out);
         }
     }
 }
@@ -949,25 +986,43 @@ fn history_brush_small_dab_ceiling(b: &BrushSettings, s: &StepInput, diameter: f
     }
 }
 
-/// Apply Brush Pose to an input point.
+/// Apply Brush Pose to an input point. A point without pen data (a mouse: no pressure, and no
+/// tilt or rotation reading) takes the pose's pressure, tilt and rotation; a pen keeps its own,
+/// including a 0° rotation it does not sense, unless the matching Override box is on (#17628).
 pub fn apply_pose(b: &BrushSettings, mut p: StrokePoint) -> StrokePoint {
     let pose = &b.pose;
     if pose.enabled {
-        if pose.override_tilt_x {
+        let no_pen = !p.pressure_present;
+        let no_tilt = no_pen && p.tilt_x == 0.0 && p.tilt_y == 0.0;
+        if pose.override_tilt_x || no_tilt {
             p.tilt_x = pose.tilt_x;
         }
-        if pose.override_tilt_y {
+        if pose.override_tilt_y || no_tilt {
             p.tilt_y = pose.tilt_y;
         }
-        if pose.override_rotation {
+        if pose.override_rotation || (no_pen && p.rotation == 0.0) {
             p.rotation = pose.rotation;
         }
-        if pose.override_pressure || !p.pressure_present {
+        if pose.override_pressure || no_pen {
             p.pressure = pose.pressure;
             p.pressure_present = true;
         }
     }
     p
+}
+
+/// The pose's pressure, tilt and rotation for a point without pen data, before it is interpolated
+/// with pen points; the Override boxes are left to [`apply_pose`].
+pub fn resolve_no_pen(b: &BrushSettings, p: StrokePoint) -> StrokePoint {
+    let posed = apply_pose(b, p);
+    StrokePoint {
+        pressure: posed.pressure,
+        pressure_present: posed.pressure_present,
+        tilt_x: posed.tilt_x,
+        tilt_y: posed.tilt_y,
+        rotation: posed.rotation,
+        ..p
+    }
 }
 
 /// Incremental dab generation for a whole brush (primary and optional dual dabs).
@@ -1001,13 +1056,22 @@ impl DabGenerator {
         self.smoother.string()
     }
 
+    /// See [`Smoother::pulled_string`].
+    pub fn pulled_string(&self) -> Option<([f64; 2], f64)> {
+        self.smoother.pulled_string()
+    }
+
     pub fn new(brush: &BrushSettings, zoom: f32) -> Self {
         let brush = brush.bounded_for_render();
         let interval = brush.build_up.then(|| 1000.0 / f64::from(brush.build_up_rate.clamp(0.1, 1000.0)));
         let dual_on = brush.dual_brush.enabled;
         let mut walker = if brush.spacing_enabled { PathWalker::new(interval) } else { PathWalker::new(interval).speed_spacing(SPEED_SPACING_MS) };
         // A small aliased tip whose dabs are at most a pixel apart steps pixel by pixel (#2139).
-        if brush.aliased && brush.size * brush.spacing.max(0.01) <= 1.0 {
+        // The Block's square follows the pointer's sub-pixel position, so it steps on the line
+        // itself and ends on its last point (#17667).
+        if brush.aliased && brush.square {
+            walker = walker.end_step();
+        } else if brush.aliased && brush.size * brush.spacing.max(0.01) <= 1.0 {
             walker = walker.pixel_grid(f64::from(crate::render::grid_center(0.0, 0.0, brush.size).0));
         }
         Self {
@@ -1041,13 +1105,13 @@ impl DabGenerator {
         let mut sm = std::mem::take(&mut self.scratch);
         sm.clear();
         for p in pts {
-            // Resolve each endpoint before smoothing interpolates mouse and pen pressures.
-            // Keep overrides and the unmeasured tilt/rotation behavior after smoothing as before.
+            // Resolve each endpoint without pen data before smoothing interpolates it with pen
+            // points: its pressure, tilt and rotation come from the pose, also with Pressure
+            // Override on (the smoothed points count as pen points). Overrides still apply after
+            // smoothing.
             let mut p = *p;
-            if !self.builder.brush.pose.override_pressure && !p.pressure_present {
-                let posed = apply_pose(&self.builder.brush, p);
-                p.pressure = posed.pressure;
-                p.pressure_present = posed.pressure_present;
+            if !p.pressure_present {
+                p = resolve_no_pen(&self.builder.brush, p);
             }
             self.smoother.push(p, &mut sm);
         }
