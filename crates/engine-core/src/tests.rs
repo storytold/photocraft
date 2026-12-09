@@ -1762,3 +1762,41 @@ fn inspect_reads_one_layer_without_the_tree() {
     assert!(gone["layer"].is_null() && gone["parent"].is_null(), "{gone}");
     assert!(s.execute("document.inspect", json!({"layer": "Inner"})).is_err());
 }
+
+/// A group inside a frame (as an import can make one) is no place for New Layer or New Group:
+/// the new layer would land in the frame itself, beside its one image, not in that group.
+#[test]
+fn a_new_layer_into_a_group_inside_a_frame_is_refused() {
+    let mut s = session_with_doc();
+    let frame = LayerId(s.execute("layer.new.frame", json!({"x": 0, "y": 0, "width": 20, "height": 20})).unwrap()["layer"].as_u64().unwrap());
+    let inner = LayerId(9_999);
+    {
+        let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        let mut group = photocraft_doc::Layer::group("Inner", vec![]);
+        group.id = inner;
+        let children = doc.layer_mut(frame).and_then(photocraft_doc::Layer::children_mut).unwrap();
+        children.clear();
+        children.push(group);
+    }
+    for cmd in ["layer.new.layer", "layer.new.group"] {
+        let before = s.active().unwrap().doc.clone();
+        let err = s.execute(cmd, json!({"group": inner.0})).unwrap_err().to_string();
+        assert!(err.contains("inside a frame"), "{cmd}: {err}");
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before), "{cmd}: nothing changed");
+    }
+}
+
+/// A video layer whose current frame is empty still holds footage on other frames: it doesn't
+/// become a text layer in place, which would hide that footage.
+#[test]
+fn a_video_layer_does_not_become_a_text_layer_in_place() {
+    let mut s = session_with_doc();
+    let id = LayerId(s.execute("layer.new.layer", json!({"name": "Clip"})).unwrap()["layer"].as_u64().unwrap());
+    {
+        let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        doc.layer_mut(id).unwrap().video = Some(photocraft_doc::VideoData::new(Vec::new(), 24.0));
+    }
+    let err = s.execute("type.create", json!({"x": 0, "y": 0, "text": "Caption", "layer": id.0})).unwrap_err().to_string();
+    assert!(err.contains("video layer"), "{err}");
+    assert!(s.active().unwrap().doc.layer(id).is_some_and(|l| l.video.is_some() && matches!(l.content, photocraft_doc::LayerContent::Raster(_))));
+}
