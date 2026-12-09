@@ -142,6 +142,9 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     let legacy = crate::panel_docking::legacy_view(app);
     let picker = &app.ui.brush_picker_state;
     // Preserve the tool option in the control response after moving its value to Preferences.
+    // Window › Options (#16795): whether the options bar is on; docked or floating, and where it floats (#19792).
+    let mut options_bar = crate::workspace_ui::options_bar_state(app);
+    options_bar["enabled"] = json!(app.ui.panels.options_bar);
     let mut tool_options = (*app.ui.tool_options).clone();
     tool_options.transform.show_reference_point = app.session.prefs().tools.show_reference_point;
     json!({
@@ -197,8 +200,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
             })
         }),
         "panels": legacy.get("panels").cloned().unwrap_or_else(|| json!(app.ui.panels)),
-        // Window › Options (#16795): whether the options bar is on.
-        "optionsBar": json!({"enabled": app.ui.panels.options_bar}),
+        "optionsBar": options_bar,
         "taskBar": task_bar,
         "dockTabs": legacy.get("dockTabs").cloned().unwrap_or(Value::Null),
         "docking": app.ui.docking,
