@@ -175,7 +175,8 @@ fn opacity_stops_param(p: &Value, cmd: &str) -> Result<Option<Vec<(f32, f32)>>> 
 pub fn effect_defaults(kind: &str) -> Value {
     match kind {
         "dropShadow" => {
-            json!({"blend": "Multiply", "color": "#000000", "opacity": 75, "angle": 120, "useGlobalLight": true, "distance": 5, "spread": 0, "size": 5, "contour": "Linear", "antiAlias": false, "noise": 0, "knocksOut": true})
+            // The reference application's 35 %, Distance 3, Size 7 (#14878).
+            json!({"blend": "Multiply", "color": "#000000", "opacity": 35, "angle": 120, "useGlobalLight": true, "distance": 3, "spread": 0, "size": 7, "contour": "Linear", "antiAlias": false, "noise": 0, "knocksOut": true})
         }
         "innerShadow" => {
             json!({"blend": "Multiply", "color": "#000000", "opacity": 75, "angle": 120, "useGlobalLight": true, "distance": 5, "choke": 0, "size": 5, "contour": "Linear", "antiAlias": false, "noise": 0})
@@ -588,14 +589,16 @@ fn blank_gradient_overlay() -> Effect {
 
 /// An effect of `kind` with its factory settings (before params are applied).
 fn fresh_effect(kind: &str) -> Option<Effect> {
+    // A Drop Shadow starts at the reference application's 35 %, Distance 3, Size 7 (#14878); the
+    // Inner Shadow keeps 75 %, 5, 5.
     let shadow = |inner: bool| Shadow {
-        common: FxCommon::new(BlendMode::Multiply, 0.75),
+        common: FxCommon::new(BlendMode::Multiply, if inner { 0.75 } else { 0.35 }),
         color: Color::BLACK,
         angle: 120.0,
         use_global_light: true,
-        distance: 5.0,
+        distance: if inner { 5.0 } else { 3.0 },
         spread: 0.0,
-        size: 5.0,
+        size: if inner { 5.0 } else { 7.0 },
         contour: Contour::Linear,
         anti_alias: false,
         noise: 0.0,
@@ -1421,6 +1424,9 @@ mod tests;
 
 #[cfg(test)]
 mod stroke_max_ten_tests;
+
+#[cfg(test)]
+mod drop_shadow_defaults_tests;
 
 fn exact_stops(p: &Value) -> Option<Vec<(f32, Color)>> {
     p.get("stops")?
