@@ -59,6 +59,15 @@ fn rasterize(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             image.fill_path(&path, &paint(*color), rule, transform, None);
         }
         if let Some((color, width)) = stroke {
+            let dash = if line.dash.is_empty() {
+                None
+            } else {
+                let mut pattern = line.dash.clone();
+                if !pattern.len().is_multiple_of(2) {
+                    pattern.extend_from_slice(&line.dash);
+                }
+                Some(tiny_skia::StrokeDash::new(pattern, 0.0)?)
+            };
             let style = Stroke {
                 width: *width,
                 line_cap: match line.cap {
@@ -72,7 +81,7 @@ fn rasterize(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
                     metafile::Join::Miter => tiny_skia::LineJoin::Miter,
                 },
                 miter_limit: line.miter_limit,
-                dash: tiny_skia::StrokeDash::new(line.dash.clone(), 0.0),
+                dash,
             };
             image.stroke_path(&path, &paint(*color), &style, transform, None);
         }
