@@ -1447,7 +1447,7 @@ fn data_sets_ran(app: &mut PhotocraftApp, outcome: Result<Value, String>, run: D
     if outcome.as_ref().is_ok_and(|reply| reply.get("pending") == Some(&Value::Bool(true)))
         && let Some(job) = app.jobs.last_started
     {
-        app.jobs.data_sets = Some((job, run));
+        app.jobs.data_sets.push((job, run));
         return;
     }
     keep_prompt_params_out_of_the_journal(app, run.journal, run.resumed);
@@ -1461,10 +1461,8 @@ fn data_sets_ran(app: &mut PhotocraftApp, outcome: Result<Value, String>, run: D
 /// question's parameters, and a set it stopped at asks Yes / No, as after an inline run. `false` for any other job, and
 /// for a failed or cancelled export, which ends as any job does.
 pub(crate) fn data_sets_job_ended(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) -> bool {
-    if !app.jobs.data_sets.as_ref().is_some_and(|(job, _)| *job == e.id) {
-        return false;
-    }
-    let Some((_, run)) = app.jobs.data_sets.take() else { return false };
+    let Some(at) = app.jobs.data_sets.iter().position(|(job, _)| *job == e.id) else { return false };
+    let (_, run) = app.jobs.data_sets.remove(at);
     keep_prompt_params_out_of_the_journal(app, run.journal, run.resumed);
     let photocraft_engine::jobs::JobOutcome::Done(reply) = &e.outcome else { return false };
     app.sync_views();

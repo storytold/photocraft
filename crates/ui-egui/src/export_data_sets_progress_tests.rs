@@ -36,6 +36,27 @@ fn data_sets_export_on_a_worker_with_a_progress_line_per_set() {
     assert_eq!(info.message, "Exporting Data Set 2 of 2: two", "the set's number, the total and its name");
 }
 
+/// #22217 review: a cancelled export stops at its next set, as Batch does, and until then stays the running job with its
+/// document held, so a newer export to the same folder can't start while the old one can still write.
+#[test]
+fn a_cancelled_export_stays_running_until_its_worker_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_string_lossy().into_owned();
+    let mut s = session();
+    let sets: Vec<serde_json::Value> =
+        (0..400).map(|i| json!({"name": format!("set{i}"), "values": [{"variable": "showBadge", "kind": "visibility", "value": i % 2 == 0}]})).collect();
+    s.execute("image.variables.dataSets", json!({"dataSets": sets})).unwrap();
+    let photocraft_engine::jobs::Started::Job(job) = s.start("file.export.dataSetsAsFiles", json!({"dir": path, "format": "png"})).unwrap() else {
+        panic!("the export runs on a worker");
+    };
+    assert!(s.cancel_job(job), "Cancel is taken while sets remain");
+    assert_eq!(s.active_job().map(|j| j.id), Some(job), "still the active job until its worker stops");
+    assert!(s.start("file.export.dataSetsAsFiles", json!({"dir": path, "format": "png"})).is_err(), "no second export meanwhile");
+    assert!(matches!(s.wait_job(job), Err(photocraft_engine::EngineError::Cancelled)), "it ends cancelled");
+    let written = std::fs::read_dir(dir.path()).unwrap().count();
+    assert!(written < 400, "it stopped early: {written} files");
+}
+
 #[test]
 fn data_sets_export_inline_gives_the_same_files() {
     let dir = tempfile::tempdir().unwrap();

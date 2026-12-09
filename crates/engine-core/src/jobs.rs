@@ -1583,7 +1583,8 @@ impl Session {
 
     /// Cancel job `id`: ordinary jobs stop at their next check, discard their result and leave
     /// the document unchanged; the document is unlocked at once. A batch finishes the current
-    /// input and reports outputs already written. False if no such job is running or it
+    /// input and reports outputs already written; a Data Sets as Files export finishes the set it
+    /// is writing and keeps the document until it stops. False if no such job is running or it
     /// can't be cancelled (see [`Self::try_cancel_job`]).
     pub fn cancel_job(&mut self, id: JobId) -> bool {
         self.try_cancel_job(id).is_ok()
@@ -1593,8 +1594,10 @@ impl Session {
     pub fn try_cancel_job(&mut self, id: JobId) -> std::result::Result<(), CancelRefused> {
         let Some(i) = self.jobs.running.iter().position(|r| r.id == id) else { return Err(CancelRefused::NotRunning) };
         // Earlier batch outputs are already on disk. Let the worker stop after its current
-        // input and return the completed and skipped lists.
-        if self.jobs.running[i].command == "file.automate.batch" {
+        // input and return the completed and skipped lists. A Data Sets as Files export (#13768)
+        // stops the same way, at its next set: until then it keeps the document held and stays
+        // the active job, so no newer export to the same folder starts while it can still write.
+        if matches!(self.jobs.running[i].command.as_str(), "file.automate.batch" | "file.export.dataSetsAsFiles") {
             return if self.jobs.running[i].ctx.cancel_if_running() { Ok(()) } else { Err(CancelRefused::Finishing) };
         }
         // A print worker can already have handed the job to the OS. Discarding its result

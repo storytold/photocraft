@@ -191,8 +191,9 @@ pub struct JobsUi {
     pub place: Option<PlaceJob>,
     /// Content-Aware Fill settings waiting for their background fill: remembered when it is applied (#14254).
     pub(crate) caf_settings: Vec<(JobId, Value)>,
-    /// A Data Sets as Files run waiting for its background export (#13768): asked about a missing image when it ends.
-    pub(crate) data_sets: Option<(JobId, crate::view_cmds::dialogs::DataSetsRun)>,
+    /// The Data Sets as Files runs waiting for their background exports (#13768), one per job: each asks about a
+    /// missing image when its own job ends.
+    pub(crate) data_sets: Vec<(JobId, crate::view_cmds::dialogs::DataSetsRun)>,
 }
 
 /// A fresh identity for one failed file. Kept with the window's open bookkeeping, not persisted.
