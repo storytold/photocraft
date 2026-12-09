@@ -39,6 +39,11 @@ fn dragging_a_presets_bend_handle_changes_the_bend_and_keeps_the_style() {
     let [x0, y0, x1, _] = w.bounds;
     let (at, _) = warp::bend_handle(&w).expect("a preset shows a bend handle");
     assert!((at.x - (x0 + x1) / 2.0).abs() < 1e-6 && at.y < y0, "an arched box's handle sits above its top centre: {at:?}");
+    {
+        use egui_kittest::kittest::Queryable as _;
+        let handle = h.query_by_role_and_label(egui::accesskit::Role::GraphicsObject, "Bend");
+        assert!(handle.is_some(), "the handle is in the accessibility tree as a graphics object named Bend");
+    }
     drag_from(&mut h, at, egui::vec2(0.0, -30.0));
     let after = session_warp(h.state()).warp.clone();
     assert_eq!(after.style, WarpStyle::Arch, "the drag keeps the preset");
