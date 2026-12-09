@@ -95,7 +95,7 @@ fn blend_enabled(s: &Session) -> std::result::Result<(), String> {
     if blend_layers(s).0.len() < 2 { Err("select two or more pixel layers in the Layers panel".into()) } else { Ok(()) }
 }
 
-/// The layers Auto-Blend works on, and the entry the layers it adds sit above.
+/// The layers Auto-Blend works on, and the selected entries they came from, in stack order.
 ///
 /// The selected pixel layers, plus the pixels of a selected group (#14206): with a group and a
 /// pixel layer selected, the reference application blends the group's pixels in and masks them to
@@ -103,32 +103,34 @@ fn blend_enabled(s: &Session) -> std::result::Result<(), String> {
 /// when [`blend_donor`] accepts it. A group whose own pixel layer is selected next to it lends that
 /// layer once: `selected_layers` puts the group before its child, and the child is then skipped
 /// where it appears, so the group stays the entry the added layers sit above.
-/// The anchor is the top entry that took part, so a selected group keeps the merged layer beside it
-/// instead of gaining one inside; for a selection of pixel layers that is the top blended layer.
-fn blend_layers(s: &Session) -> (Vec<LayerId>, Option<LayerId>) {
-    let Some(st) = s.active() else { return (Vec::new(), None) };
+/// The entries are the selected pixel layers and a lending group in place of its layer. The top
+/// entry is the anchor of the layers the blend adds, and the entries are what Fill Transparent
+/// Areas stamps, so a selected group keeps the merged layers beside it instead of gaining one
+/// inside; for a selection of pixel layers the entries are the blended layers.
+fn blend_layers(s: &Session) -> (Vec<LayerId>, Vec<LayerId>) {
+    let Some(st) = s.active() else { return (Vec::new(), Vec::new()) };
     let selected = st.selected_layers();
     let donor = blend_donor(&st.doc, selected);
     let mut ids: Vec<LayerId> = Vec::with_capacity(selected.len());
-    let mut top: Option<LayerId> = None;
+    let mut entries: Vec<LayerId> = Vec::with_capacity(selected.len());
     for id in selected {
         let Some(l) = st.doc.layer(*id) else { continue };
         match &l.content {
             LayerContent::Raster(_) if Some(*id) == donor.map(|(_, child)| child) => {}
             LayerContent::Raster(_) => {
                 ids.push(*id);
-                top = Some(*id);
+                entries.push(*id);
             }
             LayerContent::Group(_) if donor.is_some_and(|(group, _)| group == *id) => {
                 if let Some((_, child)) = donor {
                     ids.push(child);
                 }
-                top = Some(*id);
+                entries.push(*id);
             }
             _ => {}
         }
     }
-    (ids, top)
+    (ids, entries)
 }
 
 /// The group whose pixels join the blend and the layer it lends, or `None` when no selected group
@@ -369,7 +371,7 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     if has_type_or_smart_object(s) {
         return Err(EngineError::Other(BLEND_UNAVAILABLE.into()));
     }
-    let (ids, added_above) = blend_layers(s);
+    let (ids, entries) = blend_layers(s);
     if ids.len() < 2 {
         return Err(bad(cmd, "select two or more pixel layers"));
     }
@@ -505,7 +507,7 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     });
     // The merged and Depth layers go above the top entry that took part: above a selected group
     // rather than inside it (#14206); with pixel layers only, that entry is the top blended layer.
-    let top = added_above.ok_or_else(|| EngineError::Other("Auto-Blend needs two or more layers".into()))?;
+    let top = entries.last().copied().ok_or_else(|| EngineError::Other("Auto-Blend needs two or more layers".into()))?;
     let label = "Auto-Blend Layers";
     // The Background can't have a mask. In a two-layer panorama Photoshop leaves it the
     // Background, unmasked under the other layer (#14214); otherwise (not measured yet) it
@@ -576,7 +578,7 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         *active = Some(nid);
         Ok((Some(nid), depth_id))
     })?;
-    let merged = if fill_transparent { Some(fill_transparent_areas(s, &ids)?) } else { None };
+    let merged = if fill_transparent { Some(fill_transparent_areas(s, &entries)?) } else { None };
     Ok(json!({
         "method": method,
         "layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(),
@@ -586,12 +588,12 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-/// Auto-Blend's Fill Transparent Areas (#14211), after the blend: a stamp of the blended layers
-/// (`<top layer> (merged)`, selected alone, history state "Stamp Layers"), a "Trim" state (the
-/// canvas never changes, so it changes nothing) and, where the merged layer has transparent
-/// pixels, "Load Selection" of them and a Content-Aware Fill with its defaults (state "Fill"),
-/// each its own undo step. These are the registered commands, so the fill is the one
-/// `edit.contentAwareFill` makes.
+/// Auto-Blend's Fill Transparent Areas (#14211), after the blend: a stamp of the entries that took
+/// part, a lending group as itself (#14206) (`<top entry> (merged)`, selected alone, history state
+/// "Stamp Layers"), a "Trim" state (the canvas never changes, so it changes nothing) and, where
+/// the merged layer has transparent pixels, "Load Selection" of them and a Content-Aware Fill
+/// with its defaults (state "Fill"), each its own undo step. These are the registered commands, so
+/// the fill is the one `edit.contentAwareFill` makes.
 fn fill_transparent_areas(s: &mut Session, ids: &[LayerId]) -> Result<LayerId> {
     let layers: Vec<u64> = ids.iter().map(|id| id.0).collect();
     s.execute("layer.select", json!({"layers": layers}))?;

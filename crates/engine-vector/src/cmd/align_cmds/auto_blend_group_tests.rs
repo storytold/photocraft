@@ -192,6 +192,26 @@ fn the_merged_layer_sits_above_a_group_that_lent_its_pixels() {
     assert!(root(blended) > root(group) && root(blended) > root(left), "above both entries of the selection");
 }
 
+/// Fill Transparent Areas stamps the selected entries, so its stamp of a lending group is named
+/// after the group and sits above it, not inside it next to the layer the group lent.
+#[test]
+fn fill_transparent_areas_stamps_the_group_not_its_layer() {
+    let (mut s, left, right) = issue_document();
+    let group = group_of(&mut s, right, "G");
+    select(&mut s, &[left, group]);
+    let r = s.execute("edit.autoBlendLayers", json!({"method": "panorama", "contentAwareFill": true})).unwrap();
+    let merged = LayerId(r["merged"].as_u64().expect("Fill Transparent Areas adds a merged layer"));
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layers.index().parent(merged), None, "beside the group, at the top level");
+    assert_eq!(st.doc.layer(group).unwrap().children().map_or(0, <[Layer]>::len), 1, "the group still holds one layer");
+    assert!(st.doc.layer(merged).unwrap().name.starts_with("G (merged)"), "{}", st.doc.layer(merged).unwrap().name);
+    let root = |id: LayerId| st.doc.layers.iter().position(|l| l.id == id).expect("a top-level layer");
+    assert!(root(merged) > root(group), "above the group");
+    // G still holds the one layer it lends, so the same selection can blend again.
+    select(&mut s, &[left, group]);
+    assert!(s.is_enabled("edit.autoBlendLayers"), "the group still lends its one layer");
+}
+
 /// A pixel layer above the group: the group still lends its layer, and the merged layer goes above
 /// the top entry of the selection, at the top level.
 #[test]
