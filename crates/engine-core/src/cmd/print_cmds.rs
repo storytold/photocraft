@@ -1845,7 +1845,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Printers",
             menu: &[],
             shortcut: None,
-            params: r##"{"printServer":str? (host[:port] or a socket path, with the system spooler as the default)} → {server:str|null, printers:[{name, default}], default:name|null, note:str?} (a name is Print's "printer". An empty list with a note means no listing was available because the print server could not be reached or located, or the platform does not support the request.)"##,
+            params: r##"{"printServer":str? (host[:port] or a socket path, with the system spooler as the default)} → {server:str|null, printers:[{name, default, info?, state?, acceptingJobs?, class?}], default:name|null, note:str?} (a name is Print's "printer". CUPS entries also include info, state, acceptingJobs and class. With no reachable CUPS endpoint or no platform support, the list is empty and note explains why. A failed listing request to an available CUPS endpoint returns a command error.)"##,
             enabled: crate::commands::always,
             journal: false,
             run: system_printers,
