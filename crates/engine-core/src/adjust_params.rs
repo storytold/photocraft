@@ -1162,6 +1162,13 @@ fn layer_input_document(doc: &photocraft_doc::Document, layer: photocraft_doc::L
                 l.visible = false;
             }
         }
+        // The isolated group and the groups holding it no longer clip to a base outside: that base is
+        // hidden now, and a hidden base hides its whole clipped run. Clipping inside the group stays.
+        for k in 1..=depth {
+            if let Some(l) = input.layer_at_mut(path.get(..k).unwrap_or_default()) {
+                l.clipped = false;
+            }
+        }
     }
     input
 }

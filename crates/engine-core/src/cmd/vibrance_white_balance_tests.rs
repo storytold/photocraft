@@ -266,3 +266,26 @@ fn half_transparent_pixels_in_an_isolated_group_are_sampled_without_the_layers_o
     click(&mut t, id2, 1.0);
     assert_eq!(adjustment(&t, id2), plain, "the group's own half-transparent hazy, not mixed with muted");
 }
+
+#[test]
+fn an_isolated_group_clipped_to_a_base_below_is_still_sampled() {
+    let (mut s, id) = session();
+    click(&mut s, id, 1.0);
+    let plain = adjustment(&s, id);
+    // A Normal group holding hazy and the Vibrance layer, clipped to an opaque muted base.
+    let mut doc = Document::new("Clipped", Size::new(8, 4), ColorMode::Rgb, SampleType::U8);
+    let mut base = Layer::raster("Base", PixelFormat::RGBA8);
+    base.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &unit(MUTED));
+    let mut inside = Layer::raster("Inside", PixelFormat::RGBA8);
+    inside.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &unit(HAZY));
+    let vibrance = Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0 }));
+    let id2 = vibrance.id;
+    let mut group = Layer::group("Group", vec![inside, vibrance]);
+    group.blend = photocraft_color::BlendMode::Normal;
+    group.clipped = true;
+    doc.layers = vec![base, group].into();
+    let mut t = session_of(doc);
+    t.execute("layer.select", json!({"layer": id2.0})).unwrap();
+    pick(&mut t, id2, json!({"point": "whiteBalance", "at": [1.0, 1.0]})).expect("the clipped group's input is sampled");
+    assert_eq!(adjustment(&t, id2), plain);
+}
