@@ -237,3 +237,69 @@ fn stopping_the_recording_while_a_save_waits_to_be_judged_leaves_it_out() {
     let told = h.state().ui.notices.iter().any(|n| n.tone == Tone::Neutral && n.title == tl!("Save All is not recorded"));
     assert!(told, "{:?}", h.state().ui.notices);
 }
+
+/// A "Save Document" script event that edits the document runs after the download was written:
+/// the download doesn't hold that edit, so the document is reported unsaved.
+#[test]
+fn on_the_web_a_document_a_save_script_edits_after_its_download_is_reported() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(None, true)], &written);
+    h.state_mut().services.write_unconfirmed = true;
+    let event = json!({"enabled": true, "add": {"event": "saveDocument", "steps": [["layer.new.layer", {}]]}});
+    h.state_mut().run("file.scripts.scriptEventsManager", event).unwrap();
+    let layers = h.state().session.active().map(|d| d.doc.layer_count()).unwrap();
+    save_all(&mut h);
+    files.answer(Picked::Paths(vec!["/pics/only.psd".into()]));
+    h.run_steps(6);
+    assert_eq!(*written.borrow(), ["/pics/only.psd"]);
+    assert!(h.state().session.active().unwrap().doc.layer_count() > layers, "the script event ran after the save");
+    assert!(h.state().save_all.is_none());
+    assert!(h.state().ui.status_error, "{}", h.state().ui.status);
+    let doc = h.state().session.active().map(|d| d.doc.name.clone()).unwrap();
+    let lines: Vec<String> = h.state().ui.notices.iter().filter(|n| n.tone == Tone::Bad).flat_map(|n| n.lines.clone()).collect();
+    assert_eq!(lines, [doc], "the document, edited after its download, is named");
+}
+
+/// Only the run's own saves leave the recording: a File › Save of another document while the run
+/// waits to judge its save is the user's and is recorded.
+#[test]
+fn a_save_of_its_own_during_the_run_stays_in_the_recording() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files, &[(Some("/pics/a.psd"), true), (Some("/pics/c.psd"), false)], &written);
+    let other = h.state().session.documents()[1].doc.id;
+    h.state_mut().run("actions.record", json!({"name": "Saves"})).unwrap();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+    assert!(h.state().save_all.as_ref().is_some_and(|run| run.current.is_some()), "the run has not judged its save yet");
+    h.state_mut()
+        .with_document(other, |app| {
+            app.run("layer.new.layer", json!({}))?;
+            crate::menus::invoke_unguarded(app, &ctx, "file.save", json!({}))
+        })
+        .unwrap();
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    h.state_mut().run("actions.stop", json!({})).unwrap();
+    assert_eq!(*written.borrow(), ["/pics/a.psd", "/pics/c.psd"]);
+    let action = h.state().session.actions().list.actions().iter().find(|a| a.name == "Saves").expect("recorded");
+    let saves = action.steps.iter().filter(|s| is_save(&s.command)).count();
+    assert_eq!(saves, 1, "the user's own save is recorded, the run's is not: {:?}", action.steps);
+}
+
+/// The Save dialog's answer writes after the pass's own turn: stopping the recording before the
+/// next pass still leaves that save out of the action.
+#[test]
+fn stopping_the_recording_right_after_the_save_dialog_answers_leaves_the_save_out() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(None, true)], &written);
+    h.state_mut().run("actions.record", json!({"name": "Saves"})).unwrap();
+    save_all(&mut h);
+    assert!(h.state().file_dialog_open());
+    files.answer(Picked::Paths(vec!["/pics/new.psd".into()]));
+    h.state_mut().poll_file_dialog();
+    assert_eq!(*written.borrow(), ["/pics/new.psd"], "the answer wrote the file");
+    h.state_mut().run("actions.stop", json!({})).unwrap();
+    let action = h.state().session.actions().list.actions().iter().find(|a| a.name == "Saves").expect("recorded");
+    let steps: Vec<&str> = action.steps.iter().map(|s| s.command.as_str()).collect();
+    assert!(!steps.iter().any(|id| is_save(id)), "no save is recorded: {steps:?}");
+}

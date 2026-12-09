@@ -543,6 +543,8 @@ impl PhotocraftApp {
     fn finish_file_dialog(&mut self, picked: Picked) -> Result<Value, String> {
         let Some(Pending { then, .. }) = self.file_dialog.take() else { return Err(CANCELLED.into()) };
         let r = then(self, picked);
+        // A Save All save the answer just wrote leaves a recording before anything else runs.
+        crate::dialogs::save_all::note_current_save(self);
         if let Err(e) = &r
             && e != CANCELLED
         {
