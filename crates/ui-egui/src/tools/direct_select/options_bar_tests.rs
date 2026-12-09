@@ -134,7 +134,7 @@ fn a_picked_operation_acts_on_the_component_with_a_selected_anchor() {
     assert_eq!(saved(app).subpaths.iter().map(|s| s.op).collect::<Vec<_>>(), [PathOp::Combine, PathOp::Subtract]);
     assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
     assert_eq!(app.ui.direct_selection.anchors, [[1, 1]], "the anchor stays selected");
-    assert_eq!(app.ui.tool_options.pen_path_op, "subtract", "the tool keeps it for the next path, as Path Selection does");
+    assert_eq!(app.ui.tool_options.pen_path_op, "subtract", "the tool keeps it for the next path (Direct Selection, not measured in #13290)");
 }
 
 /// The saved path is targeted, but the anchor is selected on the shape layer: Merge Shape

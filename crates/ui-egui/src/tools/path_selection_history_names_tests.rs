@@ -159,6 +159,20 @@ fn a_path_operation_for_selected_components_is_set_operation() {
     assert_eq!(saved(h.state()).subpaths[1].op, PathOp::Subtract);
 }
 
+/// The reference measured in #13290: picking an operation for the selected components changes
+/// them, not the tool's own operation in the options bar.
+#[test]
+fn a_path_operation_for_selected_components_keeps_the_tools_operation() {
+    let mut app = app();
+    with_path_1(&mut app, "Path 1");
+    app.ui.tool_options.pen_path_op = "combine".into();
+    click(&mut app, [500.0, 350.0]);
+    let (_, h) = pick(app, Tool::PathSelection, "Subtract Front Shape");
+    let app = h.state();
+    assert_eq!(saved(app).subpaths.iter().map(|s| s.op).collect::<Vec<_>>(), [PathOp::Combine, PathOp::Subtract], "{}", app.ui.status);
+    assert_eq!(app.ui.tool_options.pen_path_op, "combine", "the tool's operation stays");
+}
+
 #[test]
 fn merge_shape_components_from_path_selection_is_combine_path_components() {
     let mut app = app();
