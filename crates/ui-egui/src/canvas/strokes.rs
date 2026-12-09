@@ -87,8 +87,8 @@ const CLONE_PREVIEW_MAX_PIXELS: u64 = 1800 * 1800;
 /// the source area it reads (`Mapping::source_rect`: the overlay's, mapped, with a 2 px apron).
 pub(super) const CLONE_PREVIEW_MAX_SIDE: u32 = 1024;
 
-/// The coverage of one dab of `brush` at `at`, including flow, tip, angle, roundness and
-/// hardness (a soft tip reaches past its radius). Stroke opacity is applied when drawing. The area
+/// The coverage of one dab of `brush` at `at` at full flow, with its tip, angle, roundness and
+/// hardness (a soft tip reaches past its radius); the overlay ignores Opacity and Flow. The area
 /// it covers and its `width × height` coverage values in 0..1. A very large soft tip, or a source
 /// the Clone Source panel scales down (which reads a larger area than it covers), is cropped
 /// around `at` to the sampling budget, keeping the middle of the dab.
@@ -96,9 +96,8 @@ fn clone_dab_coverage(
     brush: &photocraft_paint::BrushSettings,
     at: [f64; 2],
     map: &photocraft_engine::presets::clone_source::Mapping,
-    flow: f32,
 ) -> Option<(DRect, Vec<f32>)> {
-    let brush = photocraft_paint::BrushSettings { opacity: 1.0, flow, erase: false, ..brush.clone() };
+    let brush = photocraft_paint::BrushSettings { opacity: 1.0, flow: 1.0, erase: false, ..brush.clone() };
     let stroke = photocraft_paint::Stroke { brush, points: vec![photocraft_paint::StrokePoint::new(at[0], at[1], 1.0)] };
     let (rect, cov) = photocraft_paint::retouch::stroke_coverage_within(&stroke, CLONE_PREVIEW_MAX_PIXELS)?;
     let fits = |r: DRect| r.width() <= CLONE_PREVIEW_MAX_SIDE && r.height() <= CLONE_PREVIEW_MAX_SIDE;
@@ -166,14 +165,10 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
         slot.document.and_then(|id| app.session.documents().iter().find(|st| st.doc.id == id)).map(|st| (st.doc.id, st.revision, st.active_layer));
     let source_document = slot.document.and_then(|id| app.session.documents().iter().find(|st| st.doc.id == id)).map(|st| Arc::downgrade(&st.doc));
     let (display, display_key) = canvas_display(app, &st.doc, None);
-    // Clone Stamp sends its opacity/flow with every stroke; Healing Brush uses full strength.
-    let brush_alpha = if tool == Tool::CloneStamp {
-        app.session.tools.brush.opacity.clamp(0.0, 1.0) * if overlay.clipped { 1.0 } else { app.session.tools.brush.flow.clamp(0.0, 1.0) }
-    } else {
-        1.0
-    };
+    // The overlay shows the source at full strength whatever the brush Opacity and Flow; only the
+    // panel's overlay Opacity applies (measured in #13177).
     let key = format!(
-        "{tool:?}:{source_revision:?}:{:?}:{}:{:?}:{:?}:{map:?}:{:?}:{}:{}:{}:{}:{wrap}:{}:{}:{}:{}",
+        "{tool:?}:{source_revision:?}:{:?}:{}:{:?}:{:?}:{map:?}:{:?}:{}:{}:{}:{}:{wrap}:{}:{}:{}",
         st.doc.id,
         st.revision,
         st.active_layer,
@@ -185,8 +180,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
         overlay.blend,
         overlay.clipped,
         overlay.opacity.to_bits(),
-        radius.to_bits(),
-        brush_alpha.to_bits()
+        radius.to_bits()
     );
     let brush = overlay.clipped.then_some(&*app.session.tools.brush);
     if app.clone_preview.as_ref().is_none_or(|c| {
@@ -201,8 +195,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
         // soft and a shaped tip keeps its outline. Unclipped: the brush's whole square.
         let (rect, coverage) = match brush {
             Some(b) => {
-                let flow = if tool == Tool::CloneStamp { b.flow } else { 1.0 };
-                let (rect, coverage) = clone_dab_coverage(b, at, &map, flow)?;
+                let (rect, coverage) = clone_dab_coverage(b, at, &map)?;
                 (rect, Some(coverage))
             }
             None => (
@@ -237,9 +230,8 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
             }
         }
         let mut image = display_image(display.as_deref(), &buf);
-        // The overlay's opacity and the Clone Stamp's strength, in the pixels: the display that
-        // shows them applies none.
-        let alpha = f32::from((overlay.opacity.clamp(0.0, 100.0) * brush_alpha * 2.55).round() as u8) / 255.0;
+        // The overlay's opacity, in the pixels: the display that shows them applies none.
+        let alpha = f32::from((overlay.opacity.clamp(0.0, 100.0) * 2.55).round() as u8) / 255.0;
         for px in &mut image.pixels {
             *px = px.gamma_multiply(alpha);
         }
