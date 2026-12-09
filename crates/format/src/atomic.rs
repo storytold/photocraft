@@ -24,6 +24,12 @@
 //! - **Hidden flags (network shares):** the temporary file's name never starts with a dot. An SMB
 //!   server that hides dot files marks one hidden when it is created, the mark survives the
 //!   rename, and the saved document then doesn't show in Finder (#11624). See [`temp_name`].
+//! - **Document portal (Flatpak, Linux):** a sandboxed app reaches a file outside its own folders
+//!   through the portal's mount (`/run/user/<uid>/doc/<id>/`), which writes through to the host
+//!   only under the file name its Save dialog granted. Any other name there is kept on the host as
+//!   a hidden `.xdp-…` staging file, and every step still succeeds, so the saved file never
+//!   appears under its name (#20872). After the rename the save asks the portal where the file
+//!   went; a staging file is removed and the save fails with an error that says why.
 //!
 //! On the web there is no file system: writes go through the platform services (downloads), so
 //! this module is never reached there; on `wasm32` every call returns the `std` "unsupported"
@@ -83,6 +89,12 @@ pub trait AtomicFs {
     /// failure-injecting test file systems want.
     fn replace_existing(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.rename(from, to)
+    }
+    /// Where the document portal keeps `path` on the host, when `path` is a file in the portal's
+    /// mount (see the module docs); `None` for any other file. By default no file is in the portal.
+    fn portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+        let _ = path;
+        None
     }
 }
 
@@ -165,6 +177,57 @@ impl AtomicFs for RealFs {
     fn is_readonly(&self, path: &Path) -> bool {
         std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().readonly())
     }
+    fn portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+        portal_host_path(path)
+    }
+}
+
+/// Whether `path` is in the document portal's mount: `/run/user/<uid>/doc/…` on the host and in a
+/// Flatpak sandbox, or `/run/flatpak/doc/…` in the sandbox.
+pub(crate) fn in_document_portal(path: &Path) -> bool {
+    use std::path::Component;
+    let mut parts = path.components();
+    if parts.next() != Some(Component::RootDir) {
+        return false;
+    }
+    let mut next = || match parts.next() {
+        Some(Component::Normal(name)) => name.to_str(),
+        _ => None,
+    };
+    match (next(), next()) {
+        (Some("run"), Some("flatpak")) => next() == Some("doc"),
+        (Some("run"), Some("user")) => next().is_some_and(|uid| !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit())) && next() == Some("doc"),
+        _ => false,
+    }
+}
+
+/// The extended attribute in which the document portal reports where it keeps a file on the host.
+/// The portal refuses to let the app set it.
+#[cfg(target_os = "linux")]
+const PORTAL_HOST_PATH: &str = "user.document-portal.host-path";
+
+/// Where the document portal keeps `path` on the host, read from [`PORTAL_HOST_PATH`]; `None`
+/// outside the portal's mount or when the portal does not say. Only the mount is asked: a file
+/// copied out of it with its attributes would carry a stale value.
+#[cfg(target_os = "linux")]
+fn portal_host_path(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    if !in_document_portal(path) {
+        return None;
+    }
+    let mut value = vec![0u8; 4096];
+    let len = rustix::fs::getxattr(path, PORTAL_HOST_PATH, value.as_mut_slice()).ok()?;
+    value.truncate(len.min(value.len()));
+    while value.last() == Some(&0) {
+        value.pop();
+    }
+    (!value.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&value)))
+}
+
+/// The document portal is a Linux service: nothing elsewhere is in it.
+#[cfg(not(target_os = "linux"))]
+fn portal_host_path(_path: &Path) -> Option<PathBuf> {
+    None
 }
 
 /// Flush `file` to stable storage (`sync_all`). On Apple platforms that is a full flush
@@ -361,6 +424,15 @@ fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool
     if let Err(e) = retry_rename(retry, swap) {
         let _ = fs.remove(&tmp);
         return Err(rename_error(e, path));
+    }
+    // In the document portal a name its Save dialog did not grant is only a hidden `.xdp-` staging
+    // file on the host, though the rename succeeded (#20872): remove it and say so, instead of
+    // reporting a save that left no file under its name. A granted name is the host file itself.
+    if let Some(host) = fs.portal_host_path(&target)
+        && host.file_name() != Some(name)
+    {
+        let _ = fs.remove(&target);
+        return Err(portal_name_error(path));
     }
     // The new bytes are in place, but until the directory is flushed the rename may not survive
     // a power loss (#4968). Windows fails the save on any failed flush (#7858). Elsewhere a file
@@ -620,6 +692,18 @@ fn rename_error(e: io::Error, path: &Path) -> io::Error {
         format!("cannot save {}: {e}; {UNCHANGED}", path.display())
     };
     io::Error::new(e.kind(), msg)
+}
+
+/// The error for a save into the document portal under a name the portal did not grant (#20872).
+fn portal_name_error(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "cannot save {}: the document portal lets the app write only the file name chosen in the save dialog, so no file was saved under this name; \
+             save again and choose this name in the dialog, or give the app access to the folder",
+            path.display()
+        ),
+    )
 }
 
 fn is_cross_device(e: &io::Error) -> bool {
