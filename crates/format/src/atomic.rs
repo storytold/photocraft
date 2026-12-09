@@ -219,8 +219,10 @@ const PORTAL_HOST_PATH: &str = "user.document-portal.host-path";
 #[cfg(target_os = "linux")]
 fn portal_host_path(path: &Path) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
-    // A relative path (a save run from inside the mount) is checked where it points.
-    let path = std::path::absolute(path).ok()?;
+    // Checked where the folder really is: a relative path, `..` or a symlinked folder that leads
+    // into the mount counts, and one that only reads as if it started there does not.
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let path = std::fs::canonicalize(dir).ok()?.join(path.file_name()?);
     if !in_document_portal(&path) {
         return None;
     }
