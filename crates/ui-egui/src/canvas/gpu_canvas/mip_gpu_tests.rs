@@ -74,6 +74,7 @@ fn canvas_mips_preserve_opaque_pixels_and_partial_updates() {
     for separate in [false, true] {
         gpu.rs.renderer.write().callback_resources.get_mut::<Resources>().unwrap().separate_mip_targets = separate;
         check_mips(&gpu);
+        odd_sides_average_every_texel(&gpu);
     }
     // On the same device (see the top of the file).
     canvas_textures_the_gpu_refuses_leave_it_working(&gpu);
@@ -174,6 +175,34 @@ fn check_mips(gpu: &GpuCanvas) {
                 for (a, b) in a.iter().zip(b) {
                     assert!((a - b).abs() < 0.005, "partial/full mismatch {depth:?} {w}x{h} mip {level}: {a} != {b}");
                 }
+            }
+        }
+    }
+}
+
+/// #17425: a level after an odd side averages the texels it covers. One bilinear tap at the texel centre drifted
+/// onto a single source texel across the middle of such a level, so 1 px stripes came out as solid 0 or 1 there
+/// (a zoomed-out view aliased). Red stripes across x, green across y; both sides odd down the chain (767, 383, 191,
+/// 95 and 431, 215, 107, 53). An area average of the stripes stays between 1/3 (three texels, two dark) and 2/3.
+fn odd_sides_average_every_texel(gpu: &GpuCanvas) {
+    let (w, h) = (767u32, 431u32);
+    let mut stripes = Buffer::filled(Rect::from_xywh(0, 0, w, h), [0.0, 0.0, 0.5, 1.0]);
+    for (i, px) in stripes.px.iter_mut().enumerate() {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        px[0] = (x % 2) as f32;
+        px[1] = (y % 2) as f32;
+    }
+    for depth in [SampleType::U8, SampleType::F32] {
+        gpu.upload_buffer_full(1, &stripes, depth);
+        for (level, pixels) in read_mips(gpu, 1).iter().enumerate().skip(1) {
+            let lw = (w >> level).max(1) as usize;
+            for (i, p) in pixels.iter().enumerate() {
+                assert!(
+                    (0.3..=0.7).contains(&p[0]) && (0.3..=0.7).contains(&p[1]),
+                    "{depth:?} mip {level} at ({}, {}) is not the stripes' average: {p:?}",
+                    i % lw,
+                    i / lw
+                );
             }
         }
     }

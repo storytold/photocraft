@@ -176,7 +176,8 @@ impl DocTextures {
         }
     }
 
-    /// Rebuild the mip chain inside document rect `r` (x0, y0, x1, y1) with 2×2 box filtering.
+    /// Rebuild the mip chain inside document rect `r` (x0, y0, x1, y1): each texel is the area average
+    /// of the texels it covers in the level above (two per side, up to three after an odd side).
     pub(super) fn regenerate_mips(&self, device: &wgpu::Device, queue: &wgpu::Queue, res: &Resources, r: [u32; 4]) {
         self.regenerate_mips_from(device, queue, res, 0, r);
     }
@@ -199,10 +200,7 @@ impl DocTextures {
                 let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("pc_mip"),
                     layout: &res.mip_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&t.levels[level - 1]) },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&res.mip_sampler) },
-                    ],
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&t.levels[level - 1]) }],
                 });
                 // Keep the sampled source and render attachment in separate resources on Intel
                 // DX12 adapters ([`separate_mip_targets`]): some of their drivers corrupt reduced
