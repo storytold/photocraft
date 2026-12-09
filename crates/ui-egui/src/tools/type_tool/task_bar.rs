@@ -168,9 +168,10 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
 
     // 2. Font size field. A typed size applies when it commits; until then the field shows its own draft, kept here
     // between passes: bound to the layer's size, the next pass would read as the host changing the value under the
-    // edit and drop it (#22348).
+    // edit and drop it (#22348). The draft belongs to the text-edit session: a session that ends while the field is not
+    // drawn leaves its draft behind, and the next edit of the layer reads the layer's size again.
     let (unit, unit_label) = type_unit(app);
-    let draft_id = egui::Id::unique("photocraft.type-task-bar.size-draft").with(app.ui.text_edit.as_ref().map(|ed| ed.layer));
+    let draft_id = egui::Id::unique("photocraft.type-task-bar.size-draft").with(app.ui.text_edit.as_ref().map(|ed| (ed.layer, ed.session.as_str())));
     let draft = ui.ctx().data(|d| d.get_temp::<Option<f64>>(draft_id));
     let mut display = draft.unwrap_or(Some(f64::from(size * unit)));
     let size_field =

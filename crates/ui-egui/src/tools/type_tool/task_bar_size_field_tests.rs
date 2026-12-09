@@ -73,3 +73,27 @@ fn escape_leaves_the_size_as_it_was() {
 
     assert_eq!(size(&h), before, "Escape drops the typed size");
 }
+
+/// A session that ends while a typed size is still pending (another layer selected) leaves no draft for the next
+/// edit of the same layer: the field shows the layer's size again.
+#[test]
+fn a_new_edit_session_shows_the_layer_size_not_an_old_draft() {
+    let mut h = editing();
+    let before = size(&h);
+
+    let draft = before * 2.0;
+    type_size(&mut h, draft);
+    h.state_mut().ui.text_edit = None;
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    super::super::editing::edit_active(h.state_mut(), &ctx).unwrap();
+
+    for frame in 0..4 {
+        h.step();
+        if let Some(field) = h.query_by_role_and_label(Role::SpinButton, "Size") {
+            let shown = field.value().unwrap_or_default();
+            assert!(!shown.starts_with(&format!("{draft}")), "frame {frame}: the field shows the old draft {shown}, not the layer's size {before}");
+        }
+    }
+    assert_eq!(size(&h), before, "the dropped edit changed nothing");
+}
