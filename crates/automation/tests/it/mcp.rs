@@ -270,6 +270,9 @@ async fn tool_schemas_pass_strict_validators() {
     for k in ["kind", "x", "y", "pressure"] {
         assert!(event["properties"][k].is_object(), "ui_pointer event field {k}: {event}");
     }
+    // #19482: `wait` and `kind: "wait"` are how an agent holds a timed tool (Zoom press-and-hold).
+    assert!(event["properties"]["wait"].is_object(), "ui_pointer event field wait: {event}");
+    assert!(event["properties"]["kind"].to_string().contains("\"wait\""), "ui_pointer kind lists wait: {event}");
     let step = &schema("command_batch")["properties"]["steps"]["items"];
     assert!(step["properties"]["id"]["description"].as_str().is_some_and(|d| d.contains("layer.new.layer")), "{step}");
     client.cancel().await.unwrap();
@@ -1058,7 +1061,7 @@ async fn embedded_smart_objects_can_be_edited_saved_and_unpacked_without_file_au
     // An explicit target works even with a regular pixel layer selected.
     run("layer.new.layer", json!({"name": "Other layer"})).await;
     assert_eq!(run("layer.smartObjects.editContents", json!({"layer": outer})).await["document"], 1);
-    // A smart object cannot be converted again, so nest one inside the contents instead.
+    // Nest one smart object inside the contents.
     run("layer.smartObjects.convertToSmartObject", json!({})).await;
     assert_eq!(run("layer.smartObjects.editContents", json!({})).await["document"], 2);
     run("layer.setProps", json!({"name": "Edited photo", "opacity": 0.5})).await;

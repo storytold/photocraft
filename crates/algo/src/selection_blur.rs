@@ -563,19 +563,38 @@ fn feather_sigma(radius: f32) -> f32 {
 /// How far [`feather`] spreads, in pixels: its kernel's truncation radius `⌈3σ⌉`, or 0 when it
 /// leaves the mask as it is. Samples farther than this from every nonzero sample stay 0.
 pub(crate) fn feather_reach(radius: f32) -> usize {
-    let sigma = feather_sigma(radius);
+    gaussian_reach(feather_sigma(radius))
+}
+
+fn gaussian_reach(sigma: f32) -> usize {
     if sigma < 0.1 { 0 } else { (sigma * 3.0).ceil() as usize }
 }
 
 /// Select › Modify › Feather: Gaussian blur of the mask, normalized and truncated at `⌈3σ⌉`,
 /// with zero coverage beyond the canvas. Use the requested radius as σ from 1 px onward.
 pub(crate) fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
+    gaussian_feather(m, w, h, feather_sigma(radius), (2.0..=20.0).contains(&radius))
+}
+
+fn paint_feather_sigma(radius: f32) -> f32 {
+    // Paint uses the requested sigma even if selection feathering calibrates its radius.
+    if radius.is_nan() { 0.0 } else { radius.clamp(0.0, MAX_SIGMA) }
+}
+
+pub(crate) fn paint_feather_reach(radius: f32) -> usize {
+    gaussian_reach(paint_feather_sigma(radius))
+}
+
+pub(crate) fn paint_feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
+    gaussian_feather(m, w, h, paint_feather_sigma(radius), false)
+}
+
+fn gaussian_feather(m: &[f32], w: usize, h: usize, sigma: f32, trim_fringe: bool) -> Vec<f32> {
     let n = w.saturating_mul(h);
-    let sigma = feather_sigma(radius);
     if sigma < 0.1 || m.len() != n || n == 0 {
         return m.to_vec();
     }
-    let r = feather_reach(radius);
+    let r = gaussian_reach(sigma);
     let Some(b) = nonzero_bounds(m, w, h) else {
         return m.to_vec();
     };
@@ -598,7 +617,7 @@ pub(crate) fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
     let rows = Rows { tmp: &tmp, gw, bh: b.h(), off: b.y0 - win.y0, gh };
     let res = strips(gw, |c0, sw| {
         let mut strip = kv.strip(&rows, c0, sw);
-        if (2.0..=20.0).contains(&radius) {
+        if trim_fringe {
             // Remove only the newly spread fringe below roughly one stored selection level.
             // Keep existing faint input coverage and leave the convolution and its reach intact.
             const FRINGE: f32 = 0.96 / 255.0;
@@ -829,6 +848,26 @@ mod tests {
         }
         assert_eq!(feather(&dot, 50, 41, 5.0).len(), dot.len());
         assert_eq!(smooth(&dot, 49, 40, 5.0).len(), dot.len());
+    }
+
+    #[test]
+    fn paint_feather_uses_the_original_gaussian_and_bounds() {
+        let (w, h) = (17, 17);
+        let mut mask = vec![0.0; w * h];
+        mask[8 * w + 8] = 1.0;
+        for radius in [0.09, 0.2, 0.5, 2.0] {
+            let paint = paint_feather(&mask, w, h, radius);
+            assert!(max_diff(&paint, &oracle::feather(&mask, w, h, radius)) < 1e-6, "radius {radius}");
+        }
+        for radius in [f32::NAN, f32::NEG_INFINITY, -1.0, 0.09] {
+            assert_eq!(paint_feather_reach(radius), 0);
+            assert_eq!(paint_feather(&mask, w, h, radius), mask);
+        }
+        assert_eq!(paint_feather_reach(0.2), 1);
+        assert_eq!(paint_feather_reach(20.5), 62);
+        assert_eq!(paint_feather_reach(f32::INFINITY), paint_feather_reach(MAX_SIGMA));
+        assert_eq!(paint_feather_reach(MAX_SIGMA * 2.0), paint_feather_reach(MAX_SIGMA));
+        assert_eq!(paint_feather(&mask, w + 1, h, 2.0), mask);
     }
 
     /// Timings on a 24 MP ellipse (run with `--release -- --ignored --nocapture`).

@@ -332,12 +332,15 @@ pub struct BatchParams {
 #[derive(JsonSchema)]
 #[allow(dead_code)]
 struct PointerEvent {
-    /// `down`, `move` (default) or `up`.
+    /// `down`, `move` (default), `up` or `wait`.
     kind: Option<PointerKind>,
     /// Document x in pixels.
     x: f64,
     /// Document y in pixels.
     y: f64,
+    /// Seconds (0..10) the pointer rests at this point after the event, button as left, so timed
+    /// tools such as Zoom's press-and-hold advance. With `kind: "wait"` the event only rests.
+    wait: Option<f64>,
     /// Pen pressure 0..1 (default 1).
     pressure: Option<f64>,
     /// A simulated pen's tilt, as a stylus reports it.
@@ -356,13 +359,14 @@ enum PointerKind {
     Down,
     Move,
     Up,
+    Wait,
 }
 
 /// Strict: an argument the tool doesn't forward is an error, not silently dropped.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PointerParams {
-    /// Events in document coordinates: `[{"kind":"down|move|up","x":..,"y":..,"pressure":..}]`.
+    /// Events in document coordinates: `[{"kind":"down|move|up|wait","x":..,"y":..,"wait":..,"pressure":..}]`.
     #[schemars(with = "Vec<PointerEvent>")]
     pub events: Vec<Value>,
     /// Modifier keys, e.g. `{"shift":true}` (also `alt`, `command`, `ctrl`, `space`).
@@ -412,7 +416,8 @@ pub struct UiSetParams {
     /// polygon's sides), frameTarget (frame, content or both: what the selected frame's handles
     /// edit). camTransformOnDrop (bool,
     /// the Content-Aware Move tool's Transform On Drop). tileGrid (bool, a developer overlay of the
-    /// active layer's storage tiles). layerFilter (an object patching by ("kind", "name", "effect",
+    /// active layer's storage tiles). objectShowAllObjects (bool, the Object Selection tool's Show all
+    /// objects toggle; a switch to another tool turns it off). layerFilter (an object patching by ("kind", "name", "effect",
     /// "mode", "attribute", "color", "smartObject" or "artboard", which lists the artboards that
     /// hold the selected layers), kinds (a list of layer kinds), name (matches part of the layer
     /// name), effect ("bevelEmboss", "stroke", "innerShadow", "innerGlow", "satin", "overlay",
@@ -433,8 +438,9 @@ pub struct UiSetParams {
     /// ("normal", "fixedRatio" or "fixedSize") and marqueeSize ([width, height] for that style),
     /// actionsPanel (an object patching buttonMode and collapsed for the Actions panel),
     /// presetBrowsers (an object keyed by preset panel, each patching view ("grid" or "list") and
-    /// zoom of its browser), toolbarColumns (1 up to the toolbar's cells, its width in tool columns) and recentView
-    /// ("grid" or "list", the Home screen's recent files). Other fields are an error.
+    /// zoom of its browser), toolbarColumns (1 up to the toolbar's cells, its width in tool columns), recentView
+    /// ("grid" or "list", the Home screen's recent files) and toolPresetPicker (true opens the tool preset picker under
+    /// the options bar's tool icon, false closes it; `ui.inspect` reports it). Other fields are an error.
     pub fields: Value,
 }
 

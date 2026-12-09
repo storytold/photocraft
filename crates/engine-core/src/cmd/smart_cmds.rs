@@ -43,6 +43,10 @@ pub use crate::state::SmartLink;
 /// PSD placed-layer keys that describe the smart object's source; stale once we change it.
 const PLACED_KEYS: [&[u8; 4]; 3] = [b"SoLd", b"PlLd", b"SoLE"];
 
+/// Convert to Smart Object's refusal while a smart object it would nest has its contents open for editing.
+pub const SMART_CONTENTS_OPEN: &str =
+    "a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it";
+
 /// Command id of a Photoshop smart filter PhotoCraft does not implement (kept verbatim from PSD).
 pub use photocraft_io::smart_map::UNSUPPORTED_FILTER;
 
@@ -199,11 +203,10 @@ fn not_smart(s: &Session) -> std::result::Result<(), String> {
     if active_smart(s).is_ok() { Err("the layer is already a smart object".into()) } else { Ok(()) }
 }
 
-/// Convert to Smart Object: refused only when the single targeted layer is already a smart
-/// object. A multi-layer selection can still be combined (nesting any smart object in it).
+/// Convert to Smart Object: also live on a layer that is already a smart object, which it nests in a new one, as
+/// the reference does (#18485); a multi-layer selection nests any smart object in it the same way.
 fn convertible_to_smart(s: &Session) -> std::result::Result<(), String> {
-    convertible(s)?;
-    if crate::layer_multi_cmds::selected(s).len() <= 1 { not_smart(s) } else { Ok(()) }
+    convertible(s)
 }
 
 macro_rules! spec {

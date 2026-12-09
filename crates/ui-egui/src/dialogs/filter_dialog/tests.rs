@@ -2,6 +2,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamKind};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use photocraft_compose::Buffer;
 use photocraft_engine::color_cmds::ColorExt;
 
 use super::*;
@@ -161,10 +162,10 @@ fn indexed_matte_tool_seeds_use_document_encoded_rgb() {
     use craft::cms::Transform;
 
     let mut session = photocraft_engine::Session::new();
-    session.color_mut().settings.working_rgb = "display-p3".into();
     session.execute("file.new", json!({"width": 2, "height": 2, "background": "transparent"})).unwrap();
     session.execute("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
     let mut app = PhotocraftApp::new(session, crate::Services::default());
+    app.run("edit.colorSettings", json!({"workingRgb": "display-p3"})).unwrap();
     // The app holds the tool colours as a preferences section: they are set after it starts.
     app.run("tools.setColors", json!({"foreground": "#3366cc", "background": "#cc6633"})).unwrap();
     let colors = rows::indexed_matte_defaults(&app);
@@ -173,12 +174,25 @@ fn indexed_matte_tool_seeds_use_document_encoded_rgb() {
     let source = app.session.color().working(photocraft_doc::ColorMode::Rgb);
     let destination = photocraft_engine::color_cmds::document_profile(&doc);
     let transform = Transform::new(&source, &destination, app.session.color().settings.intent(), app.session.color().settings.bpc).unwrap();
-    for (value, input) in [("foreground", [0.2, 0.4, 0.8]), ("background", [0.8, 0.4, 0.2])] {
+    let swatches = [("foreground", [0.2, 0.4, 0.8]), ("background", [0.8, 0.4, 0.2])];
+    for (value, input) in swatches {
         let mut output = [0.0; 16];
         transform.eval(&input, &mut output).unwrap();
         let got = rows::indexed_matte_seed(&colors, value).unwrap_or_else(|| panic!("{value}: no seed"));
         for c in 0..3 {
             assert!((got[c] - output[c]).abs() < 1e-4, "{value}: channel {c} is {} want {}", got[c], output[c]);
+        }
+    }
+
+    app.run("edit.assignProfile", json!({"profile": "none"})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.icc_profile.is_none());
+    assert_ne!(source.content_hash(), photocraft_engine::color_cmds::document_profile(doc).content_hash());
+    let colors = rows::indexed_matte_defaults(&app);
+    for (value, input) in swatches {
+        let got = rows::indexed_matte_seed(&colors, value).unwrap_or_else(|| panic!("{value}: no seed"));
+        for c in 0..3 {
+            assert!((got[c] - input[c]).abs() < 1e-4, "{value}: untagged working RGB channel {c} is {} want {}", got[c], input[c]);
         }
     }
 }
@@ -1446,9 +1460,8 @@ struct PreviewError {
     change: f32,
 }
 
-/// Mean absolute difference of neighbouring pixels at the document's own resolution.
-fn detail(d: &Document) -> f32 {
-    let b = photocraft_compose::flatten(d);
+/// Mean absolute difference of neighbouring pixels in a rendered image.
+fn detail(b: &Buffer) -> f32 {
     let w = b.rect.width() as usize;
     let mut sum = 0.0;
     for (i, p) in b.px.iter().enumerate() {
@@ -1462,7 +1475,10 @@ fn detail(d: &Document) -> f32 {
 /// Pixels of `d` at every `k`-th row and column: the document pixels a factor-`k` proxy
 /// samples, so a preview at `k` compares with them one to one.
 fn every_kth(d: &Document, k: u32) -> Vec<[f32; 4]> {
-    let b = photocraft_compose::flatten(d);
+    sample_every_kth(&photocraft_compose::flatten(d), k)
+}
+
+fn sample_every_kth(b: &Buffer, k: u32) -> Vec<[f32; 4]> {
     let w = b.rect.width() as usize;
     let k = k as usize;
     let h = b.px.len() / w.max(1);
@@ -1481,7 +1497,8 @@ fn preview_error(doc: &Document, command: &str, p: &Value, k: u32) -> Option<Pre
     let bg = doc.layers[0].id;
     let applied = preview_document(doc, Some(bg), command, p, 1)?;
     let shown = preview_document(doc, Some(bg), command, p, k).unwrap_or_else(|| panic!("{command} {p}: the k = {k} preview failed"));
-    let (a, s) = (every_kth(&applied, k), every_kth(&shown, 1));
+    let (applied, shown) = (photocraft_compose::flatten(&applied), photocraft_compose::flatten(&shown));
+    let (a, s) = (sample_every_kth(&applied, k), sample_every_kth(&shown, 1));
     let (src, src_k) = (every_kth(doc, k), every_kth(&crate::proxy::proxy_document(doc, k), 1));
     let applied_change = mean_abs(&a, &src);
     Some(PreviewError {
@@ -1786,10 +1803,15 @@ fn replace_color_localized_color_clusters() {
     set(&mut app, id, "localized", json!(true));
     set(&mut app, id, "range", json!(10));
     set(&mut app, id, "hue", json!(120));
-    let f = params_json(&fields_of(&app, id));
-    assert_eq!((f["localized"].clone(), f["points"].clone()), (json!(true), json!([[2.0, 5.0]])));
-    // The command with the dialog's fields, small range and a hue shift: only near (2, 5).
-    app.run(REPLACE_COLOR, f).unwrap();
+    let fields = fields_of(&app, id);
+    assert_eq!(fields.text(rows::SAMPLE_TOOL), Some("sample"));
+    let params = command_params(REPLACE_COLOR, &fields);
+    assert!(params.get(rows::SAMPLE_TOOL).is_none(), "the armed eyedropper is dialog state");
+    assert_eq!((params["localized"].clone(), params["points"].clone()), (json!(true), json!([[2.0, 5.0]])));
+    // OK applies the localized hue shift only near (2, 5).
+    let before = history(&app);
+    assert!(ok(&mut app, id));
+    assert_eq!(history(&app), before + 1);
     let doc = &app.session.active().unwrap().doc;
     let px = |x: i32| doc.layers[0].surface().unwrap().read_region(photocraft_geom::Rect::new(x, 5, x + 1, 6));
     assert!(px(2)[1] > 0.5, "near the point: shifted to green {:?}", px(2));
