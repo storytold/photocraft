@@ -142,7 +142,7 @@ fn the_ten_stay_unchecked_without_a_document_or_an_active_layer() {
     assert_eq!(marks(&app), vec![Some(false); EFFECTS.len()], "no document open");
     let (mut app, _) = doc_with_layer();
     app.run("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
-    app.session.active_mut().unwrap().active_layer = None;
+    app.session.set_active_layer(None);
     assert_eq!(marks(&app), vec![Some(false); EFFECTS.len()], "a document with no active layer");
 }
 
