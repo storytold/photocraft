@@ -11,7 +11,7 @@ use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{
     Adjustment, ClippingPath, Effect, Fill, GlobalLight, Guides, LabelColor, LiveShape, Locks, Path, ShapeStroke, SmartFilter, VectorMask, text,
 };
-use photocraft_geom::{Affine, Size};
+use photocraft_geom::{Affine, Interpolation, Size};
 use serde::{Deserialize, Serialize};
 
 pub use craft_pcraft_format::{FORMAT_VERSION, Hash, TileRef};
@@ -344,6 +344,8 @@ pub enum ContentM {
         warp: Option<photocraft_geom::warp::Warp>,
         #[serde(default)]
         stack_mode: Option<photocraft_doc::StackMode>,
+        #[serde(default, skip_serializing_if = "Interpolation::is_default")]
+        interpolation: Interpolation,
         /// Distort / Perspective placement (row-major 3×3); absent for affine placements.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         perspective: Option<[f64; 9]>,

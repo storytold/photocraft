@@ -785,7 +785,8 @@ impl Ex<'_> {
             let bounds = sm.cache.as_ref().map_or(self.canvas, |c| c.content_bounds().union(&self.canvas));
             // Shared placements receive distinct IDs, but an unchanged cache needs no source
             // pixels to be decoded or rendered again (the linked source may be missing).
-            let preserved = same_source.filter(|_| unchanged).and_then(|t| self.smart.old_fx.iter().find(|i| i.id == t.placed)).cloned();
+            let preserved =
+                same_source.filter(|_| unchanged && sm.interpolation.is_default()).and_then(|t| self.smart.old_fx.iter().find(|i| i.id == t.placed)).cloned();
             let item = if let Some(mut item) = preserved {
                 item.id = placed.clone();
                 if masked(sm)
@@ -798,10 +799,14 @@ impl Ex<'_> {
                 match (sm.stack_mode, self.source_composite(&src.uuid)) {
                     (None, Some((img, img_bounds))) => {
                         let unfiltered = match &sm.perspective {
-                            Some(p) => {
-                                photocraft_algo::warp::place_source_projective(&img, img_bounds, &photocraft_algo::transform::Homography(*p), sm.warp.as_ref())
-                            }
-                            None => photocraft_algo::warp::place_source(&img, img_bounds, &sm.transform, sm.warp.as_ref()),
+                            Some(p) => photocraft_algo::warp::place_source_projective_sampled(
+                                &img,
+                                img_bounds,
+                                &photocraft_algo::transform::Homography(*p),
+                                sm.warp.as_ref(),
+                                sm.interpolation,
+                            ),
+                            None => photocraft_algo::warp::place_source_sampled(&img, img_bounds, &sm.transform, sm.warp.as_ref(), sm.interpolation),
                         };
                         match unfiltered {
                             Ok(unfiltered) => {

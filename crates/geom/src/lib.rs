@@ -9,6 +9,30 @@ use serde::{Deserialize, Serialize};
 
 pub mod warp;
 
+/// Resampling used by transforms (Photoshop's interpolation menu).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum Interpolation {
+    Nearest,
+    Bilinear,
+    #[default]
+    Bicubic,
+}
+
+impl Interpolation {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "nearest" | "nearestNeighbor" => Self::Nearest,
+            "bilinear" => Self::Bilinear,
+            _ => Self::Bicubic,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Edge length of a raster tile in pixels.
 pub const TILE_SIZE: i32 = 256;
 

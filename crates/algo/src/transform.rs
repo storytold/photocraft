@@ -8,9 +8,9 @@
 //! so shrinking a layer doesn't alias.
 
 use photocraft_color::PixelFormat;
+pub use photocraft_geom::Interpolation as Interp;
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
-use serde::{Deserialize, Serialize};
 
 use crate::resample::{Resample, resize_surface};
 
@@ -131,26 +131,6 @@ impl Homography {
         let (c, d) = (self.apply(x, y - e), self.apply(x, y + e));
         let (jx, jy) = ((b.0 - a.0, b.1 - a.1), (d.0 - c.0, d.1 - c.1));
         (jx.0 * jy.1 - jx.1 * jy.0).abs().sqrt()
-    }
-}
-
-/// Resampling used by transforms (Photoshop's interpolation menu).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum Interp {
-    Nearest,
-    Bilinear,
-    #[default]
-    Bicubic,
-}
-
-impl Interp {
-    pub fn parse(s: &str) -> Self {
-        match s {
-            "nearest" | "nearestNeighbor" => Interp::Nearest,
-            "bilinear" => Interp::Bilinear,
-            _ => Interp::Bicubic,
-        }
     }
 }
 

@@ -519,19 +519,18 @@ fn transform_layer_with(
 struct LayerInterpolation {
     pixels: Interp,
     other: Interp,
+    smart_placement: Option<Interp>,
 }
 
 impl LayerInterpolation {
     fn uniform(interp: Interp) -> Self {
-        Self { pixels: interp, other: interp }
+        Self { pixels: interp, other: interp, smart_placement: None }
     }
 
-    fn free_transform(doc: &Document, requested: Interp) -> Self {
-        if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && requested != Interp::Nearest {
-            Self { pixels: Interp::Bilinear, other: requested }
-        } else {
-            Self::uniform(requested)
-        }
+    fn free_transform(doc: &Document, requested: Option<Interp>) -> Self {
+        let other = requested.unwrap_or_default();
+        let pixels = if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && other != Interp::Nearest { Interp::Bilinear } else { other };
+        Self { pixels, other, smart_placement: requested }
     }
 }
 
@@ -594,6 +593,9 @@ fn apply_transform(
             match affine {
                 Some(a) => crate::smart_cmds::transform_placement(sm, &a),
                 None => crate::smart_cmds::set_placement(sm, h.mul(&crate::smart_cmds::placement(sm))),
+            }
+            if let Some(sampling) = interp.smart_placement {
+                sm.interpolation = sampling;
             }
             // Fallback appearance for sources that can't be re-rendered.
             if let Some(c) = &mut sm.cache {
@@ -1010,7 +1012,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     let m = h.0;
     let affine =
         (m[6].abs() < 1e-12 && m[7].abs() < 1e-12).then(|| Affine { m: [m[0] / m[8], m[3] / m[8], m[1] / m[8], m[4] / m[8], m[2] / m[8], m[5] / m[8]] });
-    let interp = Interp::parse(p.get("interpolation").and_then(Value::as_str).unwrap_or("bicubic"));
+    let interp = p.get("interpolation").and_then(Value::as_str).map(Interp::parse);
     let lone = lone.is_some();
     let layers: Vec<u64> = ids.iter().map(|id| id.0).collect();
     let p = p.clone();
@@ -1035,7 +1037,7 @@ fn transform_doc(
     lone: bool,
     h: &Homography,
     affine: Option<Affine>,
-    interp: Interp,
+    interp: Option<Interp>,
     ctl: &Interrupt,
 ) -> Result<()> {
     let sampling = LayerInterpolation::free_transform(doc, interp);

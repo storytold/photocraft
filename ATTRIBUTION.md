@@ -89,6 +89,10 @@ Artwork shown in the screenshots (all public domain, via Wikimedia Commons; deta
 
 ## Test data (not committed, not shipped)
 
+The [Smart Object interpolation regression](crates/engine-core/src/cmd/smart_cmds/tests.rs)
+generates its own 8 × 8 black-and-white edge PNG in Rust from constant pixels. It is
+original work by PhotoCraft contributors, licensed MIT OR Apache-2.0.
+
 `corpus/` is gitignored and no test fixtures are committed to the repository, except the small
 synthetic parser fixtures listed under *Synthetic parser test fixtures* below.
 `cargo xtask corpus --all` fetches every corpus at the pinned commits in `xtask/src/corpus_pins.rs`
