@@ -44,7 +44,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "layer.new.artboard",
     "layer.select",
     "layer.videoLayers.newVideoLayerFromFile",
-    "layer.videoLayers.replaceFootage",
     "path.stroke",
     "path.transform",
     "plugin.run",
