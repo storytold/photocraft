@@ -93,7 +93,7 @@ fn a_file_that_cant_be_written_is_reported_and_the_other_raws_are_still_written(
     ui(&mut app, &ctx, json!({"set": {"saveImagesSave": true}})).expect("Save saves");
     assert_eq!(std::fs::read(dir.path().join("one_007.png")).unwrap(), b"not ours", "a file that is there is never replaced");
     assert!(dir.path().join("two_008.png").is_file(), "the other raw is written");
-    assert!(app.ui.status.contains("could not be saved"), "the failure is in the summary: {}", app.ui.status);
+    assert!(app.ui.status.contains("Could not be saved: 1"), "the failure is in the summary: {}", app.ui.status);
 }
 
 #[test]

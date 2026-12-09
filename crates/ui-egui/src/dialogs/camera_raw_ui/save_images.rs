@@ -198,13 +198,13 @@ fn finish(app: &mut PhotocraftApp, count: usize, outcome: Result<Value, Option<S
             }
             let (written_text, count_text) = (written.to_string(), count.to_string());
             if report.get("stopped").and_then(Value::as_bool) == Some(true) {
-                crate::i18n::fmt(tl!("Stopped after saving {written} of {count} images"), &[("written", &written_text), ("count", &count_text)])
+                crate::i18n::fmt(tl!("Save Images stopped. Images saved: {written} of {count}"), &[("written", &written_text), ("count", &count_text)])
             } else if failures.is_empty() {
-                crate::i18n::fmt(tl!("Saved {written} images"), &[("written", &written_text)])
+                crate::i18n::fmt(tl!("Images saved: {written}"), &[("written", &written_text)])
             } else {
                 let failed = failures.len().to_string();
                 crate::i18n::fmt(
-                    tl!("Saved {written} of {count} images; {failed} could not be saved"),
+                    tl!("Images saved: {written} of {count}. Could not be saved: {failed}"),
                     &[("written", &written_text), ("count", &count_text), ("failed", &failed)],
                 )
             }
