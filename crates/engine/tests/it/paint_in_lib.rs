@@ -410,6 +410,30 @@ fn a_copy_may_land_inside_its_own_source() {
     s.execute("layer.moveTo", json!({"layer": board, "target": board, "position": "above", "copy": true})).unwrap();
 }
 
+/// A frame holds one image: its copy goes beside the frame, never into it or beside its image,
+/// where it would be a second child.
+#[test]
+fn a_frame_is_copied_only_beside_itself() {
+    let mut s = session_with_doc();
+    let pixels = s.execute("layer.new.layer", json!({"name": "Photo"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
+    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    let frame = s.execute("layer.new.frameFromLayers", json!({"layer": pixels})).unwrap()["layer"].as_u64().unwrap();
+    let held =
+        |s: &Session| s.active().unwrap().doc.layer(photocraft_doc::LayerId(frame)).and_then(photocraft_doc::Layer::children).map(<[_]>::to_vec).unwrap();
+    let image = held(&s).first().map(|l| l.id.0).expect("the frame holds its image");
+    let past = s.active().unwrap().history.past_len();
+    for (name, target, position) in [("into", frame, "into"), ("beside its image", image, "above")] {
+        let p = json!({"layer": frame, "target": target, "position": position, "copy": true});
+        assert!(photocraft_engine::layer_multi_cmds::preview_move(&s.active().unwrap().doc, &p, true).is_none(), "{name}: no preview");
+        assert!(s.execute("layer.moveTo", p).is_err(), "{name}");
+        assert_eq!(held(&s).len(), 1, "{name}: the frame still holds one layer");
+    }
+    assert_eq!(s.active().unwrap().history.past_len(), past, "a refused copy records nothing");
+    s.execute("layer.moveTo", json!({"layer": frame, "target": frame, "position": "above", "copy": true})).unwrap();
+}
+
 /// #2259: the commands behind the arrow-key nudges take the `coalesce` key, so a run of them is
 /// one step an agent can drive too, and one Undo takes the whole run back.
 #[test]
