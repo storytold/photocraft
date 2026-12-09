@@ -1473,7 +1473,7 @@ fn droplet_reports_export_warnings_for_each_same_named_input() {
         .stderr
         .lines()
         .filter_map(|line| {
-            let (file, source) = line.strip_prefix("warning: ")?.split_once(": transparency composited over white (source: ")?;
+            let (file, source) = line.strip_prefix("warning: ")?.split_once(": transparency composited over white for Jpeg (source: ")?;
             Some((Path::new(file), Path::new(source.strip_suffix(')')?)))
         })
         .collect();
