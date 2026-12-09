@@ -443,7 +443,11 @@ fn a_frame_is_copied_only_beside_itself() {
     assert!(s.execute("layer.moveTo", json!({"layer": group, "target": empty, "position": "into", "copy": true})).is_err(), "a group");
     assert_eq!(s.active().unwrap().doc.layer(LayerId(empty)).and_then(photocraft_doc::Layer::children).map(<[_]>::len), Some(0), "the frame stays empty");
     let source = s.execute("layer.new.layer", json!({"name": "Fill"})).unwrap()["layer"].as_u64().unwrap();
+    // Linked, so the copy (one layer copied alone) keeps the link through its conversion.
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(LayerId(source)).unwrap().link_group = Some(7);
     s.execute("layer.moveTo", json!({"layer": source, "target": empty, "position": "into", "copy": true})).unwrap();
+    let linked = s.active().unwrap().doc.layer(LayerId(empty)).and_then(photocraft_doc::Layer::children).map(|c| c[0].link_group);
+    assert_eq!(linked, Some(Some(7)), "the copy keeps its link group");
     let image = |s: &Session, frame: u64| {
         let children = s.active().unwrap().doc.layer(LayerId(frame)).and_then(photocraft_doc::Layer::children).map(<[_]>::to_vec).unwrap();
         assert_eq!(children.len(), 1, "the empty frame took the copy");

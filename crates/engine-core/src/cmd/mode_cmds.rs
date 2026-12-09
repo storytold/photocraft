@@ -403,8 +403,9 @@ fn with_released_movement_locks<R>(l: &mut Layer, f: impl FnOnce(&mut Layer) -> 
 fn composite(doc: &Document, opaque: bool, cmd: &str) -> Result<Vec<[f32; 4]>> {
     crate::file_cmds::check_flattenable(doc, cmd)?;
     // The flattened image (four floats a pixel), the layer's pixels made from it (its channels
-    // as floats, up to four) while it is still held, and the 8-bit surface they are written to.
-    crate::allocation::check_dense(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + 4, "Indexed Color")?;
+    // as floats, up to four) while it is still held, the 8-bit surface they are written to and
+    // the palette index of each pixel.
+    crate::allocation::check_dense(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + 4 + 1, "Indexed Color")?;
     let mut px = crate::image_cmds::flatten_whole(doc, cmd)?.into_px();
     // Over white in place: a composited copy beside the flatten would double the budget charged.
     if opaque {
