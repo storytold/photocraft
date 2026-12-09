@@ -5,7 +5,10 @@
 //! before delegating all CPU math, tone mapping, spatial filters, and per-pixel parameter packing
 //! to `craft_develop::camera_raw`.
 
-pub use craft::imaging::raw::{GradeWheel as Wheel, MAX_CURVE_POINTS, RawDevelopSettings as CameraRaw, VignetteStyle as StoredVignetteStyle, validate_curve};
+pub use craft::imaging::raw::{
+    GradeWheel as Wheel, MAX_CURVE_POINTS, MAX_POINT_COLORS, PointColorSample, RawDevelopSettings as CameraRaw, VignetteStyle as StoredVignetteStyle,
+    validate_curve,
+};
 pub use craft_develop::camera_raw::{
     CURVE_LUT, Clarity, Dehaze, DevelopInputs, Grade, Grain, HSL_BANDS, LocalTone, PerPixel, Texture, ToneKind, TonePass, Vignette, VignetteStyle, WB_STEPS,
     WhitesBlacks, WhitesBlacksModel, band_weights, calibration_weights, curve_lut, local_tone, migrate_to_develop_settings, quantile_rank, white_balance_gains,
@@ -38,6 +41,30 @@ fn from_shared_style(s: craft_develop::camera_raw::StoredVignetteStyle) -> Store
         craft_develop::camera_raw::StoredVignetteStyle::PaintOverlay => StoredVignetteStyle::PaintOverlay,
         craft_develop::camera_raw::StoredVignetteStyle::HighlightPriority => StoredVignetteStyle::HighlightPriority,
     }
+}
+
+/// A Point Color sample as the shared develop model keeps it (the same fields).
+fn to_shared_point(p: &PointColorSample) -> craft_develop_model::PointColor {
+    craft_develop_model::PointColor {
+        lum: p.lum,
+        chroma: p.chroma,
+        hue: p.hue,
+        hue_shift: p.hue_shift,
+        sat_shift: p.sat_shift,
+        lum_shift: p.lum_shift,
+        variance: p.variance,
+        range: p.range,
+        hue_range: p.hue_range,
+        sat_range: p.sat_range,
+        lum_range: p.lum_range,
+    }
+}
+
+fn from_shared_point(s: &craft_develop_model::PointColor) -> PointColorSample {
+    let mut p = PointColorSample::new(s.lum, s.chroma, s.hue);
+    (p.hue_shift, p.sat_shift, p.lum_shift, p.variance) = (s.hue_shift, s.sat_shift, s.lum_shift, s.variance);
+    (p.range, p.hue_range, p.sat_range, p.lum_range) = (s.range, s.hue_range, s.sat_range, s.lum_range);
+    p
 }
 
 fn to_shared(p: &CameraRaw) -> craft_develop::camera_raw::CameraRaw {
@@ -93,6 +120,7 @@ fn to_shared(p: &CameraRaw) -> craft_develop::camera_raw::CameraRaw {
     s.shadow_tint = p.shadow_tint;
     s.calibration_hue = p.calibration_hue;
     s.calibration_sat = p.calibration_sat;
+    s.point_colors = p.point_colors.iter().take(MAX_POINT_COLORS).map(to_shared_point).collect();
     s
 }
 
@@ -148,6 +176,7 @@ fn copy_from_shared(s: &craft_develop::camera_raw::CameraRaw, p: &mut CameraRaw)
     p.shadow_tint = s.shadow_tint;
     p.calibration_hue = s.calibration_hue;
     p.calibration_sat = s.calibration_sat;
+    p.point_colors = s.point_colors.iter().take(MAX_POINT_COLORS).map(from_shared_point).collect();
 }
 
 /// Fills in an automatic tone adjustment from the image's percentiles (`px` in sRGB).

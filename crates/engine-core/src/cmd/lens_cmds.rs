@@ -273,6 +273,17 @@ pub fn raw_params(cmd: &str, p: &Value) -> Result<CameraRaw> {
     // `exposure` becomes `2^exposure`, which overflows f32 to infinity from 128 up (and then
     // writes inf/NaN into 32-bit layers). Clamp to the documented -5..5.
     cr.exposure = cr.exposure.clamp(-5.0, 5.0);
+    // Point Color: at most MAX_POINT_COLORS samples, each value in its documented range (a non-finite one at rest).
+    cr.point_colors.truncate(camera_raw::MAX_POINT_COLORS);
+    for s in &mut cr.point_colors {
+        let fit = |v: f64, lo: f64, hi: f64, rest: f64| if v.is_finite() { v.clamp(lo, hi) } else { rest };
+        (s.lum, s.chroma, s.hue) = (fit(s.lum, 0.0, 1.0, 0.5), fit(s.chroma, 0.0, 0.5, 0.1), fit(s.hue, -360.0, 360.0, 0.0));
+        (s.hue_shift, s.sat_shift, s.lum_shift) =
+            (fit(s.hue_shift, -100.0, 100.0, 0.0), fit(s.sat_shift, -100.0, 100.0, 0.0), fit(s.lum_shift, -100.0, 100.0, 0.0));
+        s.variance = fit(s.variance, -100.0, 100.0, 0.0);
+        (s.range, s.hue_range, s.sat_range, s.lum_range) =
+            (fit(s.range, 0.0, 100.0, 50.0), fit(s.hue_range, 0.0, 100.0, 50.0), fit(s.sat_range, 0.0, 100.0, 50.0), fit(s.lum_range, 0.0, 100.0, 50.0));
+    }
     Ok(cr)
 }
 
@@ -638,7 +649,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "RAW Develop Filter…",
             menu: &["Filter"],
             shortcut: Some("Cmd+Shift+A"),
-            params: r##"{"temperature":-100..100=0,"tint":-100..100=0,"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0,"texture":-100..100=0,"clarity":-100..100=0,"dehaze":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=0,"curveHighlights":-100..100=0,"curveLights":-100..100=0,"curveDarks":-100..100=0,"curveShadows":-100..100=0,"curveSplits":[25,50,75],"pointCurve":[[in,out]],"pointCurveRed":[[in,out]],"pointCurveGreen":[[in,out]],"pointCurveBlue":[[in,out]],"hslHue":[8],"hslSat":[8],"hslLum":[8],"gradeShadows":{"hue":deg,"sat":0..100,"lum":-100..100},"gradeMidtones":{},"gradeHighlights":{},"gradeGlobal":{},"gradeBlending":0..100=50,"gradeBalance":-100..100=0,"shadowTint":-100..100=0,"calibrationHue":[red,green,blue] -100..100,"calibrationSat":[red,green,blue] -100..100 (the Calibration panel: Shadows tint and the primaries' hue and saturation),"sharpenAmount":0..150=0,"sharpenRadius":0.5..3=1,"sharpenDetail":0..100=25,"sharpenMasking":0..100=0,"noiseLuminance":0..100=0,"noiseLuminanceDetail":0..100=50,"noiseColor":0..100=0,"noiseColorDetail":0..100=50,"grainAmount":0..100=0,"grainSize":0..100=25,"grainRoughness":0..100=50,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vignetteRoundness":-100..100=0,"vignetteFeather":0..100=50,"vignetteHighlights":0..100=0,"vignetteStyle":"highlightPriority|colorPriority|paintOverlay","seed":u32=0,"encodingGamma":number? (the transfer curve of the document it was set on; filled in from the active document)}"##,
+            params: r##"{"temperature":-100..100=0,"tint":-100..100=0,"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0,"texture":-100..100=0,"clarity":-100..100=0,"dehaze":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=0,"curveHighlights":-100..100=0,"curveLights":-100..100=0,"curveDarks":-100..100=0,"curveShadows":-100..100=0,"curveSplits":[25,50,75],"pointCurve":[[in,out]],"pointCurveRed":[[in,out]],"pointCurveGreen":[[in,out]],"pointCurveBlue":[[in,out]],"hslHue":[8],"hslSat":[8],"hslLum":[8],"gradeShadows":{"hue":deg,"sat":0..100,"lum":-100..100},"gradeMidtones":{},"gradeHighlights":{},"gradeGlobal":{},"gradeBlending":0..100=50,"gradeBalance":-100..100=0,"shadowTint":-100..100=0,"calibrationHue":[red,green,blue] -100..100,"calibrationSat":[red,green,blue] -100..100 (the Calibration panel: Shadows tint and the primaries' hue and saturation),"pointColors":[{"lum":0..1,"chroma":0..0.5,"hue":deg,"hue_shift":-100..100,"sat_shift":-100..100,"lum_shift":-100..100,"variance":-100..100,"range":0..100=50,"hue_range":0..100=50,"sat_range":0..100=50,"lum_range":0..100=50}] (Point Color: up to 8 colours, OkLCh in linear light on sRGB's primaries, and how the colours near each change),"sharpenAmount":0..150=0,"sharpenRadius":0.5..3=1,"sharpenDetail":0..100=25,"sharpenMasking":0..100=0,"noiseLuminance":0..100=0,"noiseLuminanceDetail":0..100=50,"noiseColor":0..100=0,"noiseColorDetail":0..100=50,"grainAmount":0..100=0,"grainSize":0..100=25,"grainRoughness":0..100=50,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vignetteRoundness":-100..100=0,"vignetteFeather":0..100=50,"vignetteHighlights":0..100=0,"vignetteStyle":"highlightPriority|colorPriority|paintOverlay","seed":u32=0,"encodingGamma":number? (the transfer curve of the document it was set on; filled in from the active document)}"##,
             enabled: raw_enabled,
             run: camera_raw_cmd,
             journal: true,
