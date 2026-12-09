@@ -9,6 +9,7 @@ use craft::theme::Srgba;
 use craft::ui::buttons::IconButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, DropZone, Entry, MemoProps, PlainData, Props as _, Revision, Show as _, Tracked, Trigger};
+use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, PanelRow};
 use craft::ui::patterns::presets::{
@@ -16,7 +17,7 @@ use craft::ui::patterns::presets::{
     PresetFooterOptions, PresetMenuAction, PresetPanelMenu, PresetPicker, PresetReorder, PresetRow, PresetSource, PresetState, PresetView, ThumbFn, ThumbInfo,
 };
 use craft::ui::primitives::textures::TextureCache;
-use craft::ui::primitives::{ContentPainterCx, FacePaint};
+use craft::ui::primitives::{ContentPainterCx, FacePaint, IconSpec};
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::{CommandSet as _, CommandState};
 use craft::ui::runtime::env::Env;
@@ -26,12 +27,13 @@ use photocraft_engine::pattern_cmds::PatternLibrary;
 use photocraft_engine::presets::PresetsExt;
 use photocraft_engine::presets::shapes::ShapePreset;
 use photocraft_engine::presets::styles::StylePreset;
+use photocraft_engine::presets::tools::ToolPreset;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
-use super::preset_panels::{PresetUi, run, tool_presets};
+use super::preset_panels::{PresetUi, current_tool_only, remember_current_tool_only, run, tool_presets};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -349,21 +351,85 @@ fn swatch_thumb(inputs: &PanelInputs<Vec<Swatch>>, cx: &ContentPainterCx, rect: 
 
 // ------------------------------------------------------------------ Gradients
 
-/// A gradient chip over `stops`, resolved against the current colours.
-fn paint_gradient(cx: &ContentPainterCx, rect: Rect, stops: &[(f32, [f32; 4])]) {
+/// A horizontal gradient chip for the preset popup and list rows.
+fn paint_gradient_strip(cx: &ContentPainterCx, rect: Rect, stops: &[(f32, [f32; 4])]) {
     let colors: Vec<(f32, Srgba)> = stops.iter().map(|&(at, c)| (at, Srgba::new(c[0], c[1], c[2], c[3]))).collect();
     let (radius, edge) = GradientRamp::chip_look(&cx.style_cx());
     GradientRamp::paint_chip(cx, rect, radius, &colors, edge);
 }
 
-/// Window › Gradients: a click selects the gradient for the Gradient tool, a double click or a drop on the canvas
-/// applies it.
+/// Reorients the existing ramp's premultiplied vertex colours along the square's main diagonal.
+fn diagonal_gradient_mesh(rect: Rect, colors: &[(f32, Srgba)]) -> Option<egui::Mesh> {
+    use craft::behavior::Axis;
+    use craft::ui::primitives::ramp;
+    use craft::ui::style::DataColor;
+
+    if !rect.is_finite() || !(rect.width() > 0.0 && rect.height() > 0.0) {
+        return None;
+    }
+    let stops: Vec<_> = colors.iter().map(|&(at, color)| (at, DataColor::new(Color32::from(color)))).collect();
+    let strip = ramp(Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), egui::CornerRadius::ZERO, &stops, Axis::X).into_iter().find_map(|shape| match shape {
+        egui::Shape::Mesh(mesh) => Some(mesh),
+        _ => None,
+    })?;
+    // The ramp's vertices are pairs; leave an incomplete final pair out of the contour marks.
+    let (pairs, _) = strip.vertices.as_chunks::<2>();
+    let mut marks: Vec<_> = pairs.iter().map(|[first, _]| (first.pos.x, first.color)).collect();
+    let original = marks.clone();
+    // Include the contour's turn at 1/2, and enough edge samples for mesh_in's rounded corners.
+    // Interpolate premultiplied sRGB vertex values just as the shared ramp does.
+    for sample in 1..64 {
+        let at = sample as f32 / 64.0;
+        let between = original.windows(2).find_map(|pair| {
+            let [a, b] = pair else { return None };
+            (a.0 < at && b.0 > at).then_some((*a, *b))
+        });
+        if let Some((a, b)) = between {
+            let color = a.1.lerp_to_gamma(b.1, (at - a.0) / (b.0 - a.0));
+            marks.push((at, color));
+        }
+    }
+    marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut mesh = egui::Mesh::default();
+    for (at, color) in marks {
+        let (a, b) = if at <= 0.5 { (pos2(2.0 * at, 0.0), pos2(0.0, 2.0 * at)) } else { (pos2(1.0, 2.0 * at - 1.0), pos2(2.0 * at - 1.0, 1.0)) };
+        let base = u32::try_from(mesh.vertices.len()).ok()?;
+        let second = base.checked_add(1)?;
+        let point = |p: Pos2| pos2(rect.left() + p.x * rect.width(), rect.top() + p.y * rect.height());
+        mesh.colored_vertex(point(a), color);
+        mesh.colored_vertex(point(b), color);
+        if base >= 2 {
+            mesh.add_triangle(base - 2, base - 1, base);
+            mesh.add_triangle(base - 1, second, base);
+        }
+    }
+    Some(mesh)
+}
+
+/// A square panel thumbnail over the theme checkerboard, with the shared chip's corners and edge.
+fn paint_gradient(cx: &ContentPainterCx, rect: Rect, stops: &[(f32, [f32; 4])]) {
+    use craft::ui::primitives::{Checker, PaintShape, StrokeWidth};
+
+    let colors: Vec<_> = stops.iter().map(|&(at, c)| (at, Srgba::new(c[0], c[1], c[2], c[3]))).collect();
+    let (radius, edge) = GradientRamp::chip_look(&cx.style_cx());
+    if let Some(mesh) = diagonal_gradient_mesh(rect, &colors) {
+        if colors.iter().any(|(_, color)| color.a < 1.0) {
+            cx.checker_with(&Checker::new(), rect, radius);
+        }
+        cx.mesh_in(rect, radius, mesh);
+    }
+    cx.with_draw(|draw| draw.stroke(&PaintShape::Rect(rect, radius), StrokeWidth::Thin, edge));
+}
+
+/// Window › Gradients: a click selects the gradient for the Gradient tool, a double click opens its inline rename,
+/// and a drop on the canvas applies it.
 pub fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // PLAN: the current-gradient strip above the browser needs a painter component; the browser's selected row shows it.
     let (names, inputs) = gradient_inputs(app);
-    let source = panel_source(inputs, gradient_thumb);
+    let grid = app.ui.presets_ui.browsers.get(GRADIENTS.id).is_none_or(|state| state.view == PresetView::Grid);
+    let source = if grid { panel_source(inputs, gradient_diagonal_thumb) } else { panel_source(inputs, gradient_thumb) };
     let zone = canvas_zone(app);
-    let look = Look { cell: Some(CellShape::ratio(32, 18)), ..Look::default() };
+    let look = Look { cell: Some(if grid { CellShape::Square } else { CellShape::ratio(32, 18) }), ..Look::default() };
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, GRADIENTS, &source, look);
     apply(app, ui.ctx(), GRADIENTS, &names, &keys, events);
 }
@@ -387,6 +453,14 @@ type ResolvedGradient = (String, Vec<(f32, [f32; 4])>);
 
 /// A gradient panel thumbnail: the preset's stops, resolved against the current colours.
 fn gradient_thumb(inputs: &PanelInputs<Vec<ResolvedGradient>>, cx: &ContentPainterCx, rect: Rect, info: ThumbInfo<'_, PresetKey>) {
+    if let PresetKey::Item(name) = info.key
+        && let Some((_, stops)) = inputs.thumbs.iter().find(|(preset, _)| preset == name)
+    {
+        paint_gradient_strip(cx, rect, stops);
+    }
+}
+
+fn gradient_diagonal_thumb(inputs: &PanelInputs<Vec<ResolvedGradient>>, cx: &ContentPainterCx, rect: Rect, info: ThumbInfo<'_, PresetKey>) {
     if let PresetKey::Item(name) = info.key
         && let Some((_, stops)) = inputs.thumbs.iter().find(|(preset, _)| preset == name)
     {
@@ -740,11 +814,7 @@ fn keep_picker_state(presets: &mut PresetUi, id: &str, state: PresetState<String
 /// Options-bar shape picker for the Custom Shape tool.
 pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     const ID: &str = "shapePicker";
-    let groups: Vec<(String, Vec<Swatch>)> = photocraft_engine::presets::shapes::all_groups(&app.session)
-        .into_iter()
-        .map(|group| (group.name, group.items.into_iter().map(shape_swatch).collect()))
-        .collect();
-    let source = PresetSource::new(groups, PresetFns::new(shape_rows));
+    let source = PresetSource::new(shape_picker_data(&app.session), PresetFns::new(shape_rows));
     let mut value = Some(app.ui.presets_ui.shape().to_string());
     let before = value.clone();
     let mut state = picker_state(&app.ui.presets_ui, ID);
@@ -759,14 +829,27 @@ pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 const SHAPE_GROUP: &str = "group:";
 
 /// The shape picker's rows: each group, then its shapes with their rasters, named in their tooltips.
-fn shape_rows(groups: &Vec<(String, Vec<Swatch>)>, _: &Env) -> Vec<PresetRow<String>> {
+/// What the Shape picker lists: the library's groups with their swatches, and the Define Custom Shape results, which sit
+/// at the top level after the last group, as in the reference application (#14296). They come from their own list, not
+/// from a group's name, so a library group named like them keeps its folder.
+fn shape_picker_data(session: &photocraft_engine::Session) -> (Vec<(String, Vec<Swatch>)>, Vec<Swatch>) {
+    let swatches = |group: &photocraft_engine::presets::Group<ShapePreset>| (group.name.clone(), group.items.iter().cloned().map(shape_swatch).collect());
+    let groups = session.presets().shapes.iter().map(swatches).collect();
+    let top = photocraft_engine::presets::shapes::custom_shapes(session).into_iter().map(shape_swatch).collect();
+    (groups, top)
+}
+
+/// The Shape picker's rows: each library group with its shapes, then the defined shapes at the top level.
+fn shape_rows((groups, top): &(Vec<(String, Vec<Swatch>)>, Vec<Swatch>), _: &Env) -> Vec<PresetRow<String>> {
+    let row = |shape: &Swatch, depth| {
+        PresetRow::item(shape.key.clone(), shape.name.clone(), depth).tooltip(shape.name.clone()).preview_face(ThumbAspect::SQUARE, shape.face(2.0))
+    };
     let mut rows = Vec::new();
     for (group, shapes) in groups {
         rows.push(PresetRow::group(format!("{SHAPE_GROUP}{group}"), group.clone(), 0));
-        for shape in shapes {
-            rows.push(PresetRow::item(shape.key.clone(), shape.name.clone(), 1).tooltip(shape.name.clone()).preview_face(ThumbAspect::SQUARE, shape.face(2.0)));
-        }
+        rows.extend(shapes.iter().map(|shape| row(shape, 1)));
     }
+    rows.extend(top.iter().map(|shape| row(shape, 0)));
     rows
 }
 
@@ -798,16 +881,8 @@ pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, 
 /// Window › Tool Presets: a click applies the preset's tool and options. Current Tool Only lists the current tool's
 /// presets.
 pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let only = app.ui.presets_ui.current_tool_only;
-    let current = app.ui.tool;
-    let presets: Vec<(String, String)> = app
-        .session
-        .presets()
-        .tool_presets
-        .iter()
-        .filter(|preset| !only || Tool::from_name(&preset.tool) == Some(current))
-        .map(|preset| (preset.name.clone(), preset.tool.clone()))
-        .collect();
+    let only = current_tool_only(app);
+    let presets = tool_presets::listed(app);
     let source = PresetSource::new(presets.as_slice(), PresetFns::new(tool_preset_rows));
     // The footer's closure is `Fn`, so the check box's value goes through a cell.
     let flag = std::cell::Cell::new(only);
@@ -820,24 +895,67 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let look = Look {
         list: true,
         flat: true,
-        empty: Some(if only { tl!("No presets for the current tool.") } else { tl!("No tool presets.") }),
+        empty: Some(if only { tl!("No tool presets are defined for the current tool.") } else { tl!("No tool presets.") }),
         leading: Some(Box::new(leading)),
         ..Look::default()
     };
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, TOOL_PRESETS, &source, look);
-    app.ui.presets_ui.current_tool_only = flag.get();
+    remember_current_tool_only(app, flag.get());
     apply(app, ui.ctx(), TOOL_PRESETS, &[], &keys, events);
 }
 
-/// The Tool Presets rows: each preset, as (name, tool name), with its tool's icon.
-fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<PresetRow<PresetKey>> {
+/// The Tool Presets rows: each preset, as (name, tool name), with its tool's icon. The options bar's tool preset picker
+/// shows the same rows.
+pub(super) fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<PresetRow<PresetKey>> {
     presets
         .iter()
         .map(|(name, tool)| {
-            let icon = Tool::from_name(tool).map_or_else(|| craft::behavior::IconId::new("settings"), crate::icons::tool_icon);
-            PresetRow::item(PresetKey::Item(name.clone()), name.clone(), 0).icon(icon)
+            let tool = Tool::from_name(tool);
+            let icon = tool.map_or_else(|| IconId::new("settings"), crate::icons::tool_icon);
+            let mut key = DefaultHasher::new();
+            icon.hash(&mut key);
+            let face = FacePaint::new(key.finish(), move |cx, rect| {
+                cx.with_draw(|draw| draw.icon(rect.shrink(rect.height() * 0.18), &IconSpec::svg(icon.clone())));
+            });
+            // The preset browser draws list thumbnails from their preview face.
+            let row = PresetRow::item(PresetKey::Item(name.clone()), name.clone(), 0).preview_face(ThumbAspect::SQUARE, face);
+            match tool {
+                Some(tool) => row.accessible_name(crate::i18n::fmt(tl!("{preset}, {tool}"), &[("preset", name), ("tool", tl!(tool.label()))])),
+                None => row,
+            }
+            .tooltip(name.clone())
         })
         .collect()
+}
+
+struct PendingToolPresetDelete(ToolPreset);
+
+fn ask_to_delete_tool_preset(app: &mut PhotocraftApp, name: &str) {
+    let Some(preset) = app.session.presets().tool_presets.iter().find(|preset| preset.name == name).cloned() else { return };
+    let question = crate::i18n::fmt(tl!("Delete the tool preset \"{name}\"?"), &[("name", name)]);
+    let prompt = StandardPrompt::custom(question)
+        .title(tl!("Delete Tool Preset").to_owned())
+        .icon(craft::behavior::IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(PendingToolPresetDelete(preset));
+    // One question at a time: with another one open, say why nothing happened rather than drop the request.
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then delete the tool preset again."));
+    }
+}
+
+/// Handles the hosted prompt even if the Tool Presets panel is no longer being drawn.
+pub(crate) fn answer_tool_preset_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(PendingToolPresetDelete(preset)) = answer.take_tag::<PendingToolPresetDelete>() else { return false };
+    if answer.choice == PromptChoice::Proceed {
+        if !app.session.presets().tool_presets.contains(&preset) {
+            crate::dialogs::alerts::report_error(app, tl!("The tool preset changed. Select it again to delete it."));
+        } else if run(app, "tool.presets.edit", json!({"action": "delete", "preset": preset.name})).is_some() {
+            app.ui.presets_ui.selected.remove(TOOL_PRESETS.id);
+        }
+    }
+    true
 }
 
 // ------------------------------------------------------------------ events
@@ -855,6 +973,9 @@ pub(crate) enum Act {
     CustomShapeTool,
     /// Apply the tool preset of this name.
     ToolPreset(String),
+    ConfirmToolPresetDelete(String),
+    /// Open the rename of the preset of this name.
+    Rename(String),
 }
 
 /// The command `panel` runs for `event`, `None` for the events the browser keeps (open state) or that change nothing.
@@ -863,15 +984,18 @@ pub(crate) enum Act {
 pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[PresetKey], selected: Option<&str>) -> Option<Act> {
     let edit = format!("{}.edit", panel.prefix);
     let run = |params: Value| Some(Act::Run(edit.clone(), params));
+    let delete = |key: &str| {
+        if panel.id == TOOL_PRESETS.id { Some(Act::ConfirmToolPresetDelete(key.to_owned())) } else { run(json!({"action": "delete", "preset": key})) }
+    };
     match event {
         PresetEvent::Rename { key: PresetKey::Item(key), text, .. } => run(json!({"action": "rename", "preset": key, "name": text})),
         PresetEvent::Rename { key: PresetKey::Group(group), text, .. } => run(json!({"action": "renameGroup", "group": group, "name": text})),
-        PresetEvent::Delete(PresetKey::Item(key)) => run(json!({"action": "delete", "preset": key})),
+        PresetEvent::Delete(PresetKey::Item(key)) => delete(key),
         PresetEvent::Delete(PresetKey::Group(group)) => run(json!({"action": "deleteGroup", "group": group})),
         PresetEvent::MoveTo { key: PresetKey::Item(key), group: PresetKey::Group(group), .. } => run(json!({"action": "move", "preset": key, "to": group})),
         PresetEvent::Footer(PresetFooterEvent::NewGroup) => run(json!({"action": "newGroup", "name": "Group"})),
         PresetEvent::Footer(PresetFooterEvent::New) => Some(Act::Run(format!("{}.new", panel.prefix), (panel.new_params)())),
-        PresetEvent::Footer(PresetFooterEvent::Delete) => selected.and_then(|key| run(json!({"action": "delete", "preset": key}))),
+        PresetEvent::Footer(PresetFooterEvent::Delete) => selected.and_then(delete),
         PresetEvent::Reorder(edit) if matches!(edit.phase(), Some(craft::behavior::GesturePhase::Commit) | None) => {
             let mv = edit.value()?;
             // `to` counts the rows left once the moved ones, with a moved folder's presets, are taken out.
@@ -908,7 +1032,8 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
 }
 
 /// `panel`'s own handling of the events that use a preset (and, for Tool Presets, of New): Patterns select and fill,
-/// Styles apply, Gradients select and apply, Shapes pick and place, Tool Presets apply.
+/// Styles apply, Gradients select, rename on a double click and apply on a drop, Shapes pick and place, Tool Presets
+/// apply.
 fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<PresetKey>) -> Option<Act> {
     if panel.id == TOOL_PRESETS.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New)) {
         return Some(Act::Run(format!("{}.new", panel.prefix), tool_presets::new_params(app, app.ui.tool)));
@@ -923,6 +1048,8 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
         "patterns" if select => Act::Run("pattern.presets.select".into(), json!({"pattern": key})),
         "patterns" => Act::Run("pattern.presets.apply".into(), json!({"pattern": key})),
         "gradients" if select => Act::Run("gradient.presets.select".into(), json!({"preset": key})),
+        // A double click's first click has selected the gradient; the second opens its rename (#17724).
+        "gradients" if at.is_none() => Act::Rename(key.clone()),
         "gradients" => Act::Run("gradient.presets.apply".into(), json!({"preset": key})),
         "shapes" if select => Act::CustomShapeTool,
         "shapes" => Act::Run("shape.presets.place".into(), shape_place(app, key, at)),
@@ -952,8 +1079,10 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
         }
         match act {
             Act::MoveFolder { from, before } => app.ui.presets_ui.move_group(panel.id, names, &from, before.as_deref()),
-            Act::CustomShapeTool => app.ui.tool = Tool::CustomShape,
+            Act::CustomShapeTool => crate::tool_memory::select(app, Tool::CustomShape),
             Act::ToolPreset(name) => tool_presets::select(app, &name),
+            Act::ConfirmToolPresetDelete(name) => ask_to_delete_tool_preset(app, &name),
+            Act::Rename(name) => PresetBrowser::request_rename(ctx, browser_id(panel), &PresetKey::Item(name)),
             Act::Run(command, params) => {
                 let Some(reply) = run(app, &command, params) else { continue };
                 after(app, ctx, panel, &event, &reply);
@@ -1141,3 +1270,31 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "shape_picker_groups_tests.rs"]
+mod shape_picker_groups_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_delete_confirm_tests.rs"]
+mod tool_presets_delete_confirm_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_row_tooltip_tests.rs"]
+mod tool_presets_row_tooltip_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_row_icon_tests.rs"]
+mod tool_presets_row_icon_tests;
+
+#[cfg(test)]
+#[path = "preset_panels/tool_presets_highlight_tests.rs"]
+mod tool_presets_highlight_tests;
+
+#[cfg(test)]
+#[path = "gradients_panel_thumbnail_tests.rs"]
+mod gradients_panel_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "gradients_panel_double_click_tests.rs"]
+mod gradients_panel_double_click_tests;

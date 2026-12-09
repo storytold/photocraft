@@ -97,7 +97,7 @@ jobs:
     if: github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     timeout-minutes: 10
     name: select platforms
-    runs-on: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'artcraft-k8s-main' || 'ubuntu-latest' }}
+    runs-on: ubuntu-24.04
     outputs:
       windows: ${{ steps.pick.outputs.windows }}
       windows_gpu: ${{ steps.pick.outputs.windows_gpu }}
@@ -164,15 +164,16 @@ jobs:
   # (`cargo xtask ci archive`, `shard-archives`), each with only the test binaries that shard runs,
   # balanced by .config/ci-test-times.tsv (xtask/src/shards.rs); it uploads them and then runs the
   # doctests. Each of the four test shards downloads its own archive and runs it
-  # (scripts/ci-test-shard.sh). Shard 1 runs nextest's `gpu` group alone, on lavapipe, and
-  # fails on a skipped GPU comparison (scripts/ci-gpu-lavapipe.py); shards 2-4 split the other
-  # tests. The `gpu` group is ~840 test-seconds on 4 slots (~3.5 min); the other ~6900
-  # test-seconds over 3 shards are ~8.5-10.5 min each.
+  # (scripts/ci-test-shard.sh). Shard 1 runs nextest's `gpu` group first, on lavapipe, and
+  # fails on a skipped GPU comparison (scripts/ci-gpu-lavapipe.py); then it runs a share of the
+  # other tests made smaller by the group's ~550 test-seconds, and shards 2-4 split the rest. On
+  # the hosted runners a pull request that tests every package runs ~9,800 test-seconds, ~10-11 min
+  # per shard on 4 slots.
   # The build keeps the compiled workspace crates between runs (`cache-workspace-crates`), so a
   # pull request rebuilds only the crates its changes reach. Each main run's build job saves a
   # rolling entry of its own, which `test (without heif)` restores too; `cache-prune` keeps
-  # the newest one. The lint legs keep no cache (`lint-cache: false`): a cold lint leg costs
-  # minutes, and their entries (~1 GB per OS) would not fit the 10 GB cache budget.
+  # the newest one. The Linux lint leg keeps no cache (`lint-cache: false`): its entry (~1 GB)
+  # would not fit the 10 GB cache budget beside the Windows lint leg's.
   gate:
     # `platforms` is skipped on the nightly run, which tests everything. When it fails, its outputs
     # are empty (`linux_skip` included), so the gate still runs and tests everything.
@@ -209,6 +210,11 @@ jobs:
         RAYON_NUM_THREADS=4
       timeout-minutes: 100
       cache-workspace-crates: true
+      # These three depend on nearly the whole workspace, so nearly every change rebuilds their
+      # test executables anyway: of 192 merged PRs that touched Rust code, at most 1 could have
+      # reused them. Leaving them out of the saved entry takes it from about 2.9 to 2.4 GB
+      # compressed (storytold/craft-common-actions#509). Their libraries stay.
+      cache-drop-executables: photocraft-ui-egui photocraft photocraft-web
       lint-cache: false
       cold-build: ${{ github.event_name == 'schedule' }}
       # fmt, egui-fork, clippy, layers, panel-commands, scorecard, the wasm32 check and the
@@ -232,8 +238,11 @@ jobs:
   # would not shorten the slowest one while its slowest test alone takes ~9.6 min (the
   # shortcut-dispatch UI test). The browser apps are wasm targets, so their native tests are left
   # out; pull requests also leave out photocraft-gpu and the platform-neutral packages nothing they
-  # change reaches (`windows_gpu`, `windows_skip`). Windows keeps a dependency-only cache entry:
-  # its workspace crates would not fit the repository's cache budget beside Linux's.
+  # change reaches (`windows_gpu`, `windows_skip`). The build keeps the compiled workspace crates
+  # between runs (`cache-workspace-crates`), as on Linux: a main run rebuilds only the crates its
+  # changes reach instead of all 31, and a pull request restores main's entry. The entry is about
+  # 3.5 GB (1.6 GB without the workspace crates), and saving it adds 4-5 minutes to a main build.
+  # The nightly run skips this job, so `cold-cache-clear` leaves the Windows entry alone.
   windows:
     needs: platforms
     if: needs.platforms.outputs.windows == 'true'
@@ -241,7 +250,10 @@ jobs:
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       os: '["windows-latest"]'
-      lint-cache: false
+      # Clippy restores a dependency entry of its own (`lint`), so it checks only the workspace
+      # crates instead of every dependency.
+      lint-cache: true
+      cache-workspace-crates: true
       # The all-language UI tests shape real Japanese, Chinese, Korean and Devanagari labels with
       # kittest's strict `MissingGlyphPolicy::Panic`, and a hosted Windows image has no guaranteed
       # Japanese or Simplified Chinese system font. Same pinned central fonts as Linux and release.
@@ -267,7 +279,7 @@ jobs:
         CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE
         PHOTOCRAFT_CI_EXCLUDE=photocraft-web photocraft-web-boot ${{ needs.platforms.outputs.windows_gpu == 'false' && 'photocraft-gpu' || '' }} ${{ needs.platforms.outputs.windows_skip }}
       timeout-minutes: 100
-      lint-command: cargo xtask ci clippy
+      lint-command: cargo xtask-gate clippy
       archive-command: cargo xtask-gate archive
       after-archive-command: cargo xtask-gate doctest
       test-shards: 6
@@ -277,10 +289,10 @@ jobs:
   # Keeps one Actions cache entry per family on main, so the repository stays within its 10 GB
   # budget and GitHub never evicts an entry a run still needs (an evicted Windows entry makes the
   # Windows build cold, about 60 instead of 21 minutes). It runs beside the run's jobs and prunes
-  # each time a job that saves an entry finishes: the gate's build jobs (the Linux rolling entry,
-  # about 4 GB, and the Windows dependency entry) and web. A skipped job is listed under its
-  # own name (a skipped reusable-workflow call under the caller job's), so a run that skips one
-  # still ends. No `needs`: the gate is one reusable call, and waiting for it would leave the
+  # each time a job that saves an entry finishes: the gate's build jobs (the Linux and Windows
+  # rolling entries, about 3.4 and 3.5 GB), the Windows lint leg (about 1 GB) and web. A skipped
+  # job is listed under its own name (a skipped reusable-workflow call under the caller job's), so
+  # a run that skips one still ends. No `needs`: the gate is one reusable call, and waiting for it would leave the
   # replaced entry in place until every shard has run. A failed prune warns instead of failing the
   # run, and cache-prune.yml prunes again after every attempt, re-runs of failed jobs included.
   cache-prune:
@@ -289,7 +301,7 @@ jobs:
     # A cold Windows build takes about an hour, and the watch ends when it does; `watch-minutes`
     # ends it before this limit.
     timeout-minutes: 120
-    runs-on: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'artcraft-k8s-main' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     permissions:
       actions: write
     steps:
@@ -305,10 +317,10 @@ jobs:
           watch-minutes: 110
           saving-jobs: |
             ^gate( / build \(.*\))?$
-            ^windows( / build \(.*\))?$
+            ^windows( / (build|lint) \(.*\))?$
             ^web build and wasm size gate$
 
-  # The nightly cold run never restores the rolling crates entry, so the old entry is only overlap
+  # The nightly cold run never restores Linux's rolling crates entry, so the old entry is only overlap
   # while the cold run saves its own: two entries of about 4 GB, which with the others go over the
   # 10 GB cache limit and get the Windows, web and corpus entries evicted. This deletes the old
   # entries when the build job starts saving (scripts/ci-clear-rolling-cache.py).
@@ -333,13 +345,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci-clear-rolling-cache.py
 
+  # The gate's main CI turn for this workflow's own cluster jobs (test-without-heif, web): on a
+  # push to main they wait for the turn and skip when a newer commit supersedes the run. Other
+  # events skip the turn, so those jobs run as before.
+  turn:
+    uses: storytold/craft-common-actions/.github/workflows/main-ci-turn.yml@main
+
   # The same codecs without the optional decoder: HEIC must stay a clear "not in this build" error
   # for distributors who leave it out. Runs beside the gate and restores the gate's newest rolling
   # cache entry without saving one: the dependencies are the same, and the 10 GB cache budget is
   # tight (#2688). Its sources keep their checkout mtimes, so the workspace crates it builds are
   # rebuilt.
   test-without-heif:
-    if: github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
+    needs: turn
+    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') }}
     timeout-minutes: 60
     name: test (without heif)
     # The gate's runner: its cache entry is keyed on the OS.
@@ -400,8 +419,8 @@ jobs:
     timeout-minutes: 60
     name: web build and wasm size gate
     # PRs run it only when web-relevant files change (see `platforms`); main always does.
-    needs: platforms
-    if: needs.platforms.outputs.web == 'true'
+    needs: [platforms, turn]
+    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && needs.platforms.outputs.web == 'true' }}
     runs-on: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'artcraft-k8s-main' || 'ubuntu-latest' }}
     env:
       # Match release.yml so PR results reflect what would actually ship.
@@ -427,12 +446,11 @@ jobs:
           toolchain: ${{ steps.rust.outputs.toolchain }}
           targets: ${{ steps.rust.outputs.targets }}
           components: ${{ steps.rust.outputs.components }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: storytold/craft-common-actions/actions/rust-cache@main
         with:
-          prefix-key: v1-rust
-          key: ci-web
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
+          cache-version: v2
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+          align-environment: "true"
       # Checksum-verified, as in release.yml's web build.
       - name: Install trunk
         uses: storytold/craft-common-actions/actions/install-trunk@main
@@ -683,11 +701,11 @@ jobs:
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: audit
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           path: after
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ inputs.brush_tip_base }}
@@ -715,7 +733,7 @@ jobs:
               done
             done
           done
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: brush-tip-performance

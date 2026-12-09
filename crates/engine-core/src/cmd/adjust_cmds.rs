@@ -421,6 +421,9 @@ fn has_pixels(s: &Session) -> std::result::Result<(), String> {
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
     }
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
+    }
     let d = s.active().ok_or("no document open")?;
     let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
     if matches!(l.content, LayerContent::Raster(_)) {
@@ -435,6 +438,9 @@ fn has_pixels(s: &Session) -> std::result::Result<(), String> {
 pub(crate) fn has_adjustable(s: &Session) -> std::result::Result<(), String> {
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
+    }
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
     }
     let d = s.active().ok_or("no document open")?;
     let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
@@ -479,6 +485,46 @@ pub(crate) fn brightness_contrast_enabled_with(s: &Session, p: &Value) -> Option
     }
 }
 
+/// Image › Adjustments › Channel Mixer's id.
+pub(crate) const CHANNEL_MIXER_ID: &str = "image.adjustments.channelMixer";
+/// The reference application's alert for Channel Mixer on a document or target it refuses.
+pub(crate) const CHANNEL_MIXER_UNAVAILABLE: &str = "The command \"Channel Mixer\" is not currently available.";
+/// The reference application's alert for Channel Mixer on an empty pixel layer.
+pub(crate) const CHANNEL_MIXER_EMPTY: &str = "Could not complete the Channel Mixer command because the active layer is empty.";
+
+/// Channel Mixer's precondition with no params: the Channels panel's target, as
+/// [`channel_mixer_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn channel_mixer_target_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, CHANNEL_MIXER_ID, Value::Null);
+    channel_mixer_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Channel Mixer's precondition for a call with `p`, its target filled in from the Channels panel,
+/// as the reference application has it (#14406): greyed in Grayscale, Lab, Indexed and
+/// Multichannel documents, on a layer mask (a pixel layer's or a fill layer's), on a hidden pixel
+/// layer and on a fill layer; otherwise [`has_adjustable`]'s. An alpha channel or Quick Mask target
+/// in an RGB or CMYK document keeps [`has_adjustable`] alone, as before. `None` for a smart
+/// object's filter mask, which keeps its own check. A layer inside a hidden group and a hidden
+/// smart object keep today's behaviour (not measured).
+pub(crate) fn channel_mixer_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::ColorMode;
+    let d = s.active()?;
+    if matches!(d.doc.mode, ColorMode::Grayscale | ColorMode::Lab | ColorMode::Indexed | ColorMode::Multichannel) {
+        return Some(Err(CHANNEL_MIXER_UNAVAILABLE.into()));
+    }
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask => Some(Err(CHANNEL_MIXER_UNAVAILABLE.into())),
+        Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));
+            let refused = layer.is_some_and(|l| matches!(l.content, LayerContent::Fill(_)) || (!l.visible && matches!(l.content, LayerContent::Raster(_))));
+            Some(if refused { Err(CHANNEL_MIXER_UNAVAILABLE.into()) } else { has_adjustable(s) })
+        }
+    }
+}
+
 /// Brightness/Contrast with `p` (its target filled in) stops on an empty pixel layer before it
 /// edits anything (#14359). Its other refusals are the precondition's, which `execute` checks
 /// first.
@@ -493,6 +539,64 @@ pub(crate) fn brightness_contrast_empty_refusal(s: &Session, p: &Value) -> Resul
         return Err(EngineError::Other(BRIGHTNESS_CONTRAST_EMPTY.into()));
     }
     Ok(())
+}
+
+/// Why Channel Mixer with `p` (its target filled in) must stop before it edits anything (#14406):
+/// [`channel_mixer_enabled_with`]'s refusals, or an empty pixel layer. `Ok` for every target
+/// Channel Mixer works on.
+pub(crate) fn channel_mixer_refusal(s: &Session, p: &Value) -> Result<()> {
+    if let Some(Err(why)) = channel_mixer_enabled_with(s, p) {
+        return Err(EngineError::Disabled(CHANNEL_MIXER_ID.into(), why));
+    }
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(CHANNEL_MIXER_EMPTY.into()));
+    }
+    Ok(())
+}
+
+/// Whether `s` has a pixel the layer shows, as the reference application's "the active layer is
+/// empty" counts it: alpha above 0, so pixels the Eraser cleared (it keeps their colour bytes) are
+/// empty. A tile that can't be read from scratch storage is an error, not an empty layer.
+fn has_visible_pixels(s: &Surface, canvas: Rect) -> Result<bool> {
+    let fmt = s.format();
+    if !fmt.alpha {
+        return Ok(!s.content_bounds().is_empty());
+    }
+    let (alpha, bpp) = (fmt.channels() - 1, fmt.bytes_per_pixel());
+    // An opaque default shows wherever the canvas holds no tile; a stored tile shows only its
+    // pixels with alpha above 0, which an erased one has none of.
+    if s.default_pixel().last().is_some_and(|a| *a > 0.0) {
+        let side = photocraft_geom::TILE_SIZE;
+        for tc in canvas.tiles() {
+            let Some(tile) = s.tile(tc) else { return Ok(true) };
+            let bytes = tile.try_bytes().map_err(photocraft_raster::AllocationError::ScratchRead)?;
+            let (at, inside) = (tc.rect(), tc.rect().intersect(&canvas));
+            for y in inside.y0..inside.y1 {
+                for x in inside.x0..inside.x1 {
+                    let i = ((y - at.y0) * side + (x - at.x0)) as usize * bpp;
+                    if bytes.get(i..i + bpp).is_some_and(|px| photocraft_color::read_sample(px, fmt.sample, alpha) > 0.0) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        return Ok(false);
+    }
+    for (_, tile) in s.tiles() {
+        let bytes = tile.try_bytes().map_err(photocraft_raster::AllocationError::ScratchRead)?;
+        if bytes.chunks_exact(bpp).any(|px| photocraft_color::read_sample(px, fmt.sample, alpha) > 0.0) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The smart object an adjustment's pixels would go to: the layer the params resolve to (the
@@ -537,6 +641,33 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
+/// HDR Toning is greyed with an active selection and in CMYK, Lab and Indexed Color documents
+/// (#14735). RGB and Grayscale keep it; Duotone and Multichannel were not measured and keep
+/// today's behaviour (`Session::precondition` refuses Bitmap for every adjustment but Invert).
+fn hdr_toning_enabled(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    // The mode comes first: deselecting can't fix it.
+    if let Some(reason) = hdr_toning_mode_refusal(d.doc.mode) {
+        return Err(reason);
+    }
+    if d.doc.selection.is_some() {
+        return Err("HDR Toning works on the whole image: deselect first".into());
+    }
+    Ok(())
+}
+
+/// A document mode that excludes HDR Toning even when the composite channel is targeted.
+pub(crate) fn hdr_toning_mode_refusal(mode: photocraft_color::ColorMode) -> Option<String> {
+    use photocraft_color::ColorMode;
+    let label = match mode {
+        ColorMode::Cmyk => "CMYK Color",
+        ColorMode::Lab => "Lab Color",
+        ColorMode::Indexed => "Indexed Color",
+        _ => return None,
+    };
+    Some(format!("HDR Toning needs an RGB or Grayscale document (this one is {label})"))
+}
+
 // ---------- commands ----------
 
 /// Image › Adjustments run as a smart filter (`image.adjustments.<kind>` recorded on a smart
@@ -578,7 +709,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
         process_surface(&mut out, None, &mut |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))?;
     } else {
         let mode = surf.format().mode;
-        let Ok(adj) = crate::adjust_params::from_params(kind, p, None, mode) else { return Ok(None) };
+        let Ok(adj) = crate::adjust_params::from_params(kind, p, None, mode).map(crate::adjust_params::image_adjustment) else { return Ok(None) };
         if crate::pixels::adjust_surface(&mut out, &adj, None, mode).is_err() {
             return Ok(None);
         }
@@ -790,7 +921,7 @@ fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
     let h = HdrToning {
         radius: num(p, "radius", d.radius).clamp(1.0, 500.0),
         strength: num(p, "strength", d.strength).clamp(0.1, 4.0),
-        gamma: num(p, "gamma", d.gamma).clamp(0.1, 2.0),
+        gamma: num(p, "gamma", d.gamma).clamp(0.01, 9.99),
         exposure: num(p, "exposure", d.exposure).clamp(-5.0, 5.0),
         detail: num(p, "detail", d.detail).clamp(-100.0, 300.0),
         shadow: num(p, "shadow", d.shadow).clamp(-100.0, 100.0),
@@ -860,8 +991,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.adjustments.hdrToning",
             "HDR Toning…",
             ["Image", "Adjustments"],
-            r##"{"radius":1..500=30,"strength":0.1..4=0.5,"gamma":0.1..2=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[in,out],…] 0..255} (flattens the image)"##,
-            has_doc,
+            r##"{"radius":1..500=7.68,"strength":0.1..4=0.5296,"gamma":0.01..9.99=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[in,out],…] 0..255} (flattens the image)"##,
+            hdr_toning_enabled,
             hdr_toning
         ),
         CommandSpec {
@@ -1012,6 +1143,8 @@ fn black_white_auto(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 #[cfg(test)]
+mod hdr_toning_enabled_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -1021,6 +1154,9 @@ mod color_lookup_order_tests;
 #[cfg(test)]
 #[path = "color_lookup_defaults_tests.rs"]
 mod color_lookup_defaults_tests;
+
+#[cfg(test)]
+mod hdr_toning_defaults_tests;
 
 #[cfg(test)]
 #[path = "color_lookup_layer_order_tests.rs"]

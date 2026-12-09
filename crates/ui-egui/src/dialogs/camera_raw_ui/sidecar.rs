@@ -40,6 +40,12 @@ pub(super) fn read_sidecar(_: &str) -> Option<(CameraRaw, photocraft_io::camera_
     None
 }
 
+/// Read a sidecar for the app's automatic open and filmstrip paths, unless the user chose to
+/// ignore adjacent XMP files. Explicit Load Settings remains a separate file-picker action.
+pub(super) fn read_configured_sidecar(app: &PhotocraftApp, path: &str) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
+    if app.session.prefs().raw_defaults.ignore_xmp_sidecars { None } else { read_sidecar(path) }
+}
+
 /// Keep the develop settings beside the raw file (Camera Raw Defaults › Write xmp sidecars):
 /// written when the settings aren't the defaults or PhotoCraft's own sidecar is there, so a
 /// file reopens as it was developed. `loaded` are the settings the open started from: nothing
@@ -48,7 +54,8 @@ pub(super) fn read_sidecar(_: &str) -> Option<(CameraRaw, photocraft_io::camera_
 /// never for a control or MCP request (it has no authority to write beside the user's files), and
 /// never fatal: a folder that can't be written to is reported in a notice.
 pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw, loaded: Option<&CameraRaw>) {
-    if !app.session.prefs().raw_defaults.write_xmp_sidecars || loaded == Some(params) {
+    let defaults = &app.session.prefs().raw_defaults;
+    if defaults.ignore_xmp_sidecars || !defaults.write_xmp_sidecars || loaded == Some(params) {
         return;
     }
     store_sidecar(app, raw, params);
@@ -59,7 +66,7 @@ pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
 pub(super) enum Stored {
     /// Written: the sidecar's name.
     Written(String),
-    /// Nothing to keep: default settings and no sidecar of ours to update.
+    /// Nothing to keep: default settings, no rating or label, and no sidecar of ours to update.
     Defaults,
     /// This raw can't keep a sidecar here: an automation request, a DNG or a raw without a path,
     /// another application's sidecar, or no file writer.
@@ -68,11 +75,15 @@ pub(super) enum Stored {
     Failed,
 }
 
-/// Writes `params` to `raw`'s sidecar under [`write_sidecar`]'s rules, whatever the preference
-/// (Done asks for it).
+/// Writes `params`, with `raw`'s rating and label, to `raw`'s sidecar for the explicit Done action, even when automatic writing is
+/// off. Automation and Ignore remain hard stops.
 pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw) -> Stored {
     if app.automation_input || app.session.authorize.is_some() {
         log::info!("{}: sidecar not written for an automation request", raw.name);
+        return Stored::Skipped;
+    }
+    if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
+        log::info!("{}: sidecar not written because sidecars are ignored", raw.name);
         return Stored::Skipped;
     }
     let Some(path) = raw.path.as_deref().filter(|p| !is_dng(p)) else { return Stored::Skipped };
@@ -84,11 +95,12 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
             crate::notices::post(app, kept, Vec::new(), craft::theme::variant::Tone::Neutral, None);
             return Stored::Skipped;
         }
-        None if params.is_identity() => return Stored::Defaults,
+        None if params.is_identity() && raw.marks.is_empty() => return Stored::Defaults,
         _ => {}
     }
-    // The crop it opened with stays in the file, though the dialog has no control for it.
-    let bytes = photocraft_io::camera_raw_xmp::save_with_crop(params, raw.crop).into_bytes();
+    // The crop it opened with stays in the file, though the dialog has no control for it; the rating and label go
+    // beside the settings.
+    let bytes = photocraft_io::camera_raw_xmp::save_sidecar(params, raw.crop, &raw.marks).into_bytes();
     let Some(write) = app.services.write.as_mut() else { return Stored::Skipped };
     if let Err(e) = write(&sidecar, &bytes) {
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", &e)]));

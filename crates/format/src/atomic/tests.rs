@@ -409,6 +409,68 @@ fn read_only_target_is_refused_before_anything_is_written() {
     assert_no_temp(&d.0);
 }
 
+/// The real file system as the document portal serves it: every step succeeds, and the portal
+/// reports the target's host file as itself (a granted name) or as a hidden staging file.
+struct Portal {
+    granted: bool,
+}
+
+impl AtomicFs for Portal {
+    fn write_new(&self, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
+        RealFs.write_new(tmp, bytes)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.rename(from, to)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        RealFs.remove(path)
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        RealFs.sync_dir(dir)
+    }
+    fn copy_metadata(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.copy_metadata(from, to)
+    }
+    fn portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+        let name = path.file_name()?.to_string_lossy();
+        Some(if self.granted { path.to_path_buf() } else { path.with_file_name(format!(".xdp-{name}.1-0.pcsave.tmp-AbCdEf")) })
+    }
+}
+
+/// #20872: a save into the document portal under a name it did not grant fails and leaves no
+/// file, instead of succeeding into a staging file the user never sees; a granted name saves.
+#[test]
+fn a_portal_name_that_was_not_granted_fails_and_leaves_nothing() {
+    let d = TempDir::new("portal");
+    let p = d.0.join("Document Name.png");
+    let e = atomic_write_with(&Portal { granted: false }, NO_RETRY, &p, b"new").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    assert!(e.to_string().contains("Document Name.png") && e.to_string().contains("document portal"), "{e}");
+    let left: Vec<_> = std::fs::read_dir(&d.0).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "nothing is left in the folder: {left:?}");
+
+    atomic_write_with(&Portal { granted: true }, NO_RETRY, &p, b"new").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    assert_no_temp(&d.0);
+}
+
+#[test]
+fn document_portal_paths_are_recognised() {
+    for inside in ["/run/user/1000/doc/a1B2/Document Name.png", "/run/flatpak/doc/a1B2/x.psd", "/run/user/0/doc/by-app/app.id/a1B2/x.psd"] {
+        assert!(in_document_portal(Path::new(inside)), "{inside}");
+    }
+    for outside in [
+        "/home/me/Downloads/x.png",
+        "/run/user/1000/x.png",
+        "/run/user/me/doc/a1B2/x.png",
+        "run/user/1000/doc/a1B2/x.png",
+        "/var/run/user/1000/doc/x",
+        "/run/user/1000/doc/../../../../tmp/x.png",
+    ] {
+        assert!(!in_document_portal(Path::new(outside)), "{outside}");
+    }
+}
+
 /// #6600 on the real file system: a file marked read-only (`chmod 444`, or the Windows read-only
 /// attribute) keeps its bytes and the save says why; a writable one still saves.
 #[test]

@@ -1,8 +1,10 @@
+use craft::behavior::geometry::TransformMode;
 use craft::behavior::{RulerUnits, Ticks};
-use craft::draw::ui::transform::{BarSlot, TransformBar, TransformGroups, TransformRequest};
+use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformRequest};
 use craft::imaging::ui::warp::{CylinderValues, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput, WarpGridChoice, WarpStyleEntry};
 use craft::ui::canvas::RulerText;
-use craft::ui::contract::{Bind, Entry};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
 use craft::ui::runtime::env::{Label, UnitKind};
 use photocraft_engine::prefs::Unit;
 
@@ -14,8 +16,8 @@ use crate::state::SessionWarp;
 
 /// Free Transform's options bar: the framework's [`TransformBar`] over the open session. The bar
 /// reports edits and the app applies them in the order they came; the persisted choices (unit,
-/// aspect link, interpolation, relative position, reference point) are written by the bar to
-/// `tool_options.transform`.
+/// aspect link, interpolation and relative position) go to `tool_options.transform`. The
+/// reference point's visibility is shared with Preferences › Tools.
 ///
 /// Content-Aware Scale shows the reference point, position and size groups and its own Amount and
 /// Protect group. The Warp phase shows the warp group in place of the fields. Each pass applies
@@ -23,17 +25,25 @@ use crate::state::SessionWarp;
 /// reports none.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The bar reads a copy of the session; its edits are applied to the open one after `show`.
-    let Some(t) = app.ui.transform.clone() else { return };
+    let Some(t) = app.ui.transform.as_mut() else { return };
+    let reference_point = app.session.prefs().tools.show_reference_point;
+    let now = ui.input(|i| i.time);
+    if t.session.reference_point() != reference_point {
+        t.session.apply(TransformEdit::ReferencePoint(reference_point), now);
+    }
+    let t = t.clone();
     let ctx = ui.ctx().clone();
     let (x_text, y_text) = ruler_texts(app);
     let units = size_unit_entries();
     // A copy too, so the Content-Aware Scale group can borrow the app while the bar holds it.
     let mut settings = app.ui.tool_options.transform.clone();
+    settings.show_reference_point = reference_point;
     let styles = style_entries();
     let split = app.transform_preview.as_ref().and_then(|pv| pv.split);
     let mut warp_out = WarpFieldsOutput::default();
     // Held outside the bar's block: the warp slot borrows them for as long as the bar lives.
     let warp = t.session.warp().map(|w| (warp_values(w), w.on_type));
+    let smart_object = transforms_smart_object(app, &t);
     let out = {
         let mut bar =
             TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings)).units(x_text, y_text).size_units(&units);
@@ -44,6 +54,16 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             groups.position = true;
             groups.size = true;
             bar = bar.groups(groups).extra(BarSlot::new(|ui| crate::cas_transform::fields(app, ui, &t)));
+        }
+        if smart_object && t.session.current_mode() == TransformMode::Free {
+            // A smart object has no skew fields and no Interpolation menu; a greyed Anti-alias box follows the angle
+            // instead (#17883). The handles still skew it.
+            let mut groups = TransformGroups::ALL;
+            groups.skew = false;
+            groups.interpolation = false;
+            bar = bar.groups(groups).after_fields(BarSlot::new(|ui| {
+                Checkbox::new(Bind::given(false)).label(tl!("Anti-alias").to_owned()).enabled(false).show(ui);
+            }));
         }
         if let Some((values, on_type)) = &warp {
             bar = bar.warp_fields(BarSlot::new(|ui| {
@@ -59,11 +79,18 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         bar.show(ui)
     };
+    // The framework returns the checkbox through a session edit as well as its settings.
+    settings.show_reference_point = app.ui.tool_options.transform.show_reference_point;
     if settings != app.ui.tool_options.transform {
         app.ui.tool_options.transform = settings;
     }
-    let now = ui.input(|i| i.time);
     for edit in out.edits {
+        if let TransformEdit::ReferencePoint(show) = edit {
+            if app.run("prefs.set", json!({"path": "tools.showReferencePoint", "value": show})).is_err() {
+                continue;
+            }
+            ctx.request_repaint();
+        }
         let request = app.ui.transform.as_mut().and_then(|open| open.session.apply(edit, now));
         if let Some(TransformRequest::NeedWarp { .. }) = request {
             enter_warp(app, &ctx);
@@ -103,6 +130,23 @@ pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<u64> {
     Some(hasher.finish())
 }
 
+/// What decides how the bar lays out, of what [`bar_key`] holds: the phase, the interpolation, the reference point,
+/// what the session allows, the Warp group's choices and the armed split. Not the values its number fields show (the
+/// box, its skew, the Warp group's amounts), which a drag changes in every frame (#21698).
+pub(crate) fn bar_layout_key(app: &PhotocraftApp) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let t = app.ui.transform.as_ref()?;
+    let s = &t.session;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (s.phase(), s.interpolation(), s.reference_point(), s.allows()).hash(&mut hasher);
+    if let Some(w) = s.warp() {
+        let v = warp_values(w);
+        (v.style, v.vertical, v.grid, w.on_type).hash(&mut hasher);
+    }
+    app.transform_preview.as_ref().and_then(|pv| pv.split).hash(&mut hasher);
+    Some(hasher.finish())
+}
+
 /// The units of the W and H menu, in Photoshop's order.
 fn size_unit_entries() -> Vec<Entry<UnitKind>> {
     let name = |name: &str| Label::from(name.to_string());
@@ -120,6 +164,19 @@ fn size_unit_entries() -> Vec<Entry<UnitKind>> {
 // PLAN: the `RulerText` construction below repeats `panels/layer_props_ui.rs` `ruler_text` (private there); panels-w36 owns the file and should expose one helper for both callers.
 /// The rulers' text for X and Y: the Units & Rulers unit at the document's resolution, with
 /// Percent measured against the document's width and height.
+fn transforms_smart_object(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
+    t.layers.is_empty()
+        && !t.selection
+        && t.target.is_none()
+        && t.path.is_none()
+        && t.content_aware.is_none()
+        && app
+            .session
+            .active()
+            .and_then(|st| st.doc.layer(photocraft_doc::LayerId(t.layer)))
+            .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Smart(_)))
+}
+
 fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
     let ur = &app.session.prefs().units_and_rulers;
     let dpi = app.session.active().map_or(72.0, |s| f64::from(s.doc.resolution_dpi));

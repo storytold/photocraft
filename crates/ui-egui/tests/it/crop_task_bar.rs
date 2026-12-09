@@ -116,8 +116,9 @@ fn shows_only_with_the_crop_tool() {
     let mut h = harness();
     assert!(bar(&h).is_some());
     control(&mut h, "ui.set", json!({"tool": "brush"}));
-    assert!(bar(&h).is_none(), "another tool hides the bar");
-    assert!(!has(&h, "More options"));
+    // Another tool hides the Crop bar; on the white Background the image layer's bar takes its place (#16482).
+    assert!(!has(&h, "Straighten"), "another tool hides the Crop bar");
+    assert!(has(&h, "Remove background"), "the image bar shows instead");
     // No document: no canvas, no bar (and `ui.inspect` doesn't report the last one drawn).
     control(&mut h, "ui.set", json!({"tool": "crop"}));
     assert!(bar(&h).is_some());
@@ -309,9 +310,12 @@ fn done_fits_the_cropped_document() {
     assert!((zoom(&h) - 1.0).abs() < 1e-4, "Done fits the cropped document: zoom {}", zoom(&h));
     let app = h.state();
     let v = app.session.active_index().and_then(|i| app.ui.views.get(i)).expect("a view");
+    // Centred in the part of the canvas the scroll bars leave: the canvas's centre shows a point right of and below the
+    // cropped document's centre (110, 85) by the same amount.
+    let [dx, dy] = [v.center[0] - 110.0, v.center[1] - 85.0];
     assert!(
-        !v.asks(craft::ui::canvas::ViewCommands::FitOnScreen) && (v.center[0] - 110.0).abs() < 0.5 && (v.center[1] - 85.0).abs() < 0.5,
-        "fitted and centred: {:?}",
+        !v.asks(craft::ui::canvas::ViewCommands::FitOnScreen) && dx > 0.0 && (dx - dy).abs() < 0.5,
+        "fitted and centred clear of the scroll bars: {:?}",
         v.center
     );
 }

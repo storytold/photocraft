@@ -57,7 +57,14 @@ fn destructive_adjustments_all_depths_and_modes_one_undo_step() {
     for (id, params) in &cases {
         for depth in DEPTHS {
             for mode in MODES {
+                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests).
                 let mut s = session(depth, mode);
+                if id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab") {
+                    let steps = s.active().unwrap().history.past_len();
+                    assert!(s.execute(id, params.clone()).is_err(), "{id} {depth} {mode}: refused");
+                    assert_eq!(s.active().unwrap().history.past_len(), steps, "{id} {depth} {mode}: no history step");
+                    continue;
+                }
                 let before = rgba(&s, 3, 3);
                 let steps = s.active().unwrap().history.past_len();
                 s.execute(id, params.clone()).unwrap_or_else(|e| panic!("{id} {depth} {mode}: {e}"));
@@ -72,6 +79,27 @@ fn destructive_adjustments_all_depths_and_modes_one_undo_step() {
             }
         }
     }
+}
+
+#[test]
+fn shadows_highlights_rejects_unknown_keys_before_editing_pixels() {
+    let mut s = session(8, "rgb");
+    let adjusted_layer = s.active().unwrap().active_layer.unwrap();
+    let other_layer = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let pixel = |s: &Session| doc(s).layer(adjusted_layer).unwrap().surface().unwrap().rgba(3, 3);
+    let before = pixel(&s);
+
+    let id = "image.adjustments.shadowsHighlights";
+    let error = s.execute(id, json!({"layer": adjusted_layer.0, "shadowAmuont": 100})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `shadowAmuont`"), "{error}");
+    assert_eq!(pixel(&s), before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+
+    s.execute(id, json!({"layer": adjusted_layer.0, "shadowAmount": 100, "blackClip": 0, "whiteClip": 0})).unwrap();
+    assert!(changed(before, pixel(&s)) > 1e-3);
+    assert_eq!(s.active().unwrap().active_layer.unwrap().0, other_layer);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
 }
 
 #[test]
@@ -114,6 +142,27 @@ fn match_color_from_another_document() {
 }
 
 #[test]
+fn hdr_toning_rejects_unknown_keys_before_flattening() {
+    let mut s = session(16, "rgb");
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    assert_eq!(before.layers.len(), 2);
+    let history = s.active().unwrap().history.past_len();
+    let command = "image.adjustments.hdrToning";
+
+    for (params, key) in [(json!({"expsoure": 1, "gamma": 1.1}), "expsoure"), (json!({"list": true}), "list")] {
+        let error = s.execute(command, params).unwrap_err().to_string();
+        assert!(error.contains(&format!("unknown parameter `{key}`")), "{error}");
+        assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+        assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+
+    s.execute(command, json!({"exposure": 1, "curve": [[0, 0], [255, 255]]})).unwrap();
+    assert_eq!(doc(&s).layers.len(), 1);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+}
+
+#[test]
 fn hdr_toning_flattens() {
     let mut s = session(16, "rgb");
     s.execute("layer.new.layer", json!({})).unwrap();
@@ -132,6 +181,28 @@ fn disabled_without_pixels() {
     }
     assert!(s.is_enabled("image.adjustments.hdrToning"));
     assert!(!crate::session().is_enabled("image.adjustments.hdrToning"));
+}
+
+#[test]
+fn selective_color_rejects_a_misspelled_channel_before_editing() {
+    let red = |_, _| [0.9, 0.1, 0.1, 1.0];
+    let mut s = session(8, "rgb");
+    paint(&mut s, red);
+    let cmd = "image.adjustments.selectiveColor";
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.past_len();
+    let input = rgba(&s, 1, 1);
+    let err = s.execute(cmd, json!({"colors":"reds","magetna":40,"black":60})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `magetna`"));
+    assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
+    s.execute(cmd, json!({"method":"absolute","reds":[0,40,0,60]})).unwrap();
+    assert!(changed(input, rgba(&s, 1, 1)) > 0.05);
+    let mut legacy = session(8, "rgb");
+    paint(&mut legacy, red);
+    legacy.execute(cmd, json!({"relative":false,"colors":"reds","magenta":40,"black":60})).unwrap();
+    assert_eq!(rgba(&s, 1, 1), rgba(&legacy, 1, 1));
 }
 
 #[test]
@@ -529,7 +600,14 @@ fn adjustment_smart_filters_take_a_selection_as_their_mask() {
     let mut s = smart_session();
     let original = flatten(&s);
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 24, "height": 32})).unwrap();
-    s.execute("image.adjustments.shadowsHighlights", json!({"shadowAmount": 100, "blackClip": 0, "whiteClip": 0})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let id = "image.adjustments.shadowsHighlights";
+    let error = s.execute(id, json!({"shadowAmuont": 100})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `shadowAmuont`"), "{error}");
+    assert!(smart_filters_of(&s).is_empty());
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+
+    s.execute(id, json!({"shadowAmount": 100, "blackClip": 0, "whiteClip": 0})).unwrap();
     let d = s.active().unwrap();
     let LayerContent::Smart(sm) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content else { panic!("not smart") };
     assert_eq!(sm.smart_filters.len(), 1);
@@ -1128,6 +1206,38 @@ fn replace_color_null_records_foreground_and_bad_color_does_not_edit() {
             assert!(smart.execute("image.adjustments.replaceColor", json!({"color": color})).is_err());
             assert!(std::sync::Arc::ptr_eq(&smart.active().unwrap().doc, &before));
             assert_eq!(smart.active().unwrap().history.past_len(), steps);
+        }
+    }
+}
+
+#[test]
+fn replace_color_rejects_unknown_keys_before_editing_pixels_or_smart_filters() {
+    for smart in [false, true] {
+        let mut s = session(8, "rgb");
+        if smart {
+            s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        }
+        let doc = s.active().unwrap().doc.clone();
+        let steps = s.active().unwrap().history.past_len();
+        let before = flatten(&s);
+        let id = "image.adjustments.replaceColor";
+
+        let error = s.execute(id, json!({"color": "#4d66cc", "fuzziness": 200, "lighntess": 65})).unwrap_err();
+        assert!(error.to_string().contains("unknown parameter `lighntess`"), "{error}");
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc));
+        assert_eq!(max_diff(&before, &flatten(&s)), 0.0);
+        assert_eq!(s.active().unwrap().history.past_len(), steps);
+        if smart {
+            assert!(smart_filters_of(&s).is_empty());
+        }
+
+        // An older Replace Color recording can include the dialog's UI-only fields.
+        let recorded = json!({"color": "#4d66cc", "fuzziness": 200, "lightness": 65, "sampleTool": "sample", "resultPicked": "#aabbcc"});
+        s.execute(id, recorded).unwrap();
+        assert!(max_diff(&before, &flatten(&s)) > 1e-3);
+        assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+        if smart {
+            assert_eq!(smart_filters_of(&s).len(), 1);
         }
     }
 }

@@ -12,7 +12,9 @@ use crate::Buffer;
 
 mod channels;
 mod color;
+pub mod temperature_tint;
 mod tone;
+pub mod vibrance_modern;
 
 #[cfg(test)]
 use channels::lab_denorm;
@@ -191,15 +193,25 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                     }
                     None => (0.0, 0.0, 0.0),
                 };
-                let sat = colorize_saturation((*saturation / 100.0 + ds).clamp(-1.0, 1.0), *lightness / 100.0, *colorize, depth);
-                let out = hue_saturation_in(c, *hue + dh, sat, (*lightness / 100.0).clamp(-1.0, 1.0), *colorize, depth);
+                let sat = colorize_saturation((*saturation / 100.0).clamp(-1.0, 1.0), *lightness / 100.0, *colorize, depth);
+                let out = hue_saturation_in(c, *hue + dh, sat, ds.clamp(-1.0, 1.0), (*lightness / 100.0).clamp(-1.0, 1.0), *colorize, depth);
                 range_lightness(out, dl)
             })
         }
-        Adjustment::Vibrance { vibrance, saturation } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }
+            if vibrance_modern::applies(*vibrance, *saturation, *use_legacy, depth, mode)
+                && let Some(table) = vibrance_modern::rows(*temperature, *tint, *vibrance, *saturation) =>
+        {
+            // The current method (#18837): Temperature, Tint and the one slider in a measured table.
+            map_rgb(buf, |c| temperature_tint::sample(&table, c));
+        }
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
             let (v, s) = (*vibrance / 100.0, *saturation / 100.0);
             let hi = if depth == Some(SampleType::F32) { f32::INFINITY } else { 1.0 };
-            map_rgb(buf, |c| vibrance_px(c, v, s, transfer, hi))
+            // Temperature and Tint (#18836) first, on the encoded samples; at 0 (and where they
+            // weren't measured) they leave the colour alone, so such a Vibrance renders as before.
+            let tt = if temperature_tint::applies(*temperature, *tint, depth, mode) { temperature_tint::rows(*temperature, *tint) } else { None };
+            map_rgb(buf, |c| vibrance_px(tt.as_ref().map_or(c, |t| temperature_tint::sample(t, c)), v, s, transfer, hi))
         }
         Adjustment::ChannelMixer { cmyk: Some(rows), monochrome, .. } => {
             // A CMYK mixer outside a CMYK document: on the screen colour's separation.
@@ -433,6 +445,9 @@ mod curves_channel_composite_tests;
 mod gradient_map_grayscale_tests;
 #[cfg(test)]
 mod tone_tests;
+
+#[cfg(test)]
+mod hue_saturation_range_multiply_tests;
 
 /// Legacy Brightness/Contrast scales contrast around 128 of 255 (contrast 80 keeps 128 at 128,
 /// measured on Photoshop 27.11; a 0.5 pivot moved it to 130).

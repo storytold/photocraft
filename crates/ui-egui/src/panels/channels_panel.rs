@@ -144,8 +144,8 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
     let doc = &st.doc;
     let view = &st.channel_view;
     let mask_view = photocraft_engine::mask_view_cmds::current(st).map(|v| v.mode);
-    let mode = doc.pixel_format().mode;
-    let colors = mode.color_channels();
+    let mode = channel_cmds::display_mode(doc);
+    let colors = doc.pixel_format().mode.color_channels();
     let quick = doc.quick_mask.is_some();
     let masked = st.active_layer.and_then(|id| doc.layer(id)).filter(|l| l.mask.is_some());
     let mask_targeted = mask_row_targeted(masked.is_some(), app.ui.mask_target, view.target, quick);
@@ -153,8 +153,9 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
     // Multichannel images are their ink channels only (no composite or colour rows).
     let multichannel = doc.mode == photocraft_doc::ColorMode::Multichannel;
     let mut keys = if multichannel { Vec::new() } else { vec![Row::Composite] };
-    if colors > 1 && !multichannel {
-        keys.extend((0..colors).map(Row::Color));
+    let names = channel_cmds::color_names(mode);
+    if names.len() > 1 && !multichannel {
+        keys.extend((0..names.len()).map(Row::Color));
     }
     if masked.is_some() {
         keys.push(Row::LayerMask);
@@ -330,7 +331,9 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
     match (on, row) {
         (ChannelsFooterButton::Delete, Row::Alpha(i)) => Some(("channel.delete".into(), json!({ "channel": i }))),
         // `PhotocraftApp::run` asks "Apply mask to layer before removing?", like dropping the mask's Layers thumbnail.
-        (ChannelsFooterButton::Delete, Row::LayerMask) => Some(crate::mask_trash_prompt::drop_action(mask_layer?, crate::mask_thumbs_ui::MaskKind::Pixel)),
+        (ChannelsFooterButton::Delete, Row::LayerMask) => {
+            Some(crate::mask_trash_prompt::drop_action(mask_layer?, crate::mask_thumbs_ui::MaskKind::Pixel, false))
+        }
         (ChannelsFooterButton::Delete, _) => None,
         // The engine would name a mask's copy after the composite; Photoshop says "Layer 1 Mask copy".
         (ChannelsFooterButton::New, Row::LayerMask) => Some(("channel.duplicate".into(), json!({ "channel": "mask", "name": format!("{name} copy") }))),
@@ -494,3 +497,11 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "channels_indexed_rows_tests.rs"]
+mod channels_indexed_rows_tests;
+
+#[cfg(test)]
+#[path = "channels_multichannel_thumbnail_tests.rs"]
+mod channels_multichannel_thumbnail_tests;
