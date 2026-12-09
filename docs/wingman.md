@@ -1,6 +1,8 @@
 # Wingman in PhotoCraft
 
-Save as .pcraft projects to retain chats, drafts, earlier threads and context summaries. **Threads** reopens or deletes them; save afterward. Sharing a project also shares its chat text and tool receipts. Credentials, provider configuration, approvals and Wingman-approved preview pixels are not automatically embedded, and reopening never runs an action. Rendered or lossy exports do not retain conversations.
+Desktop chats, drafts, earlier threads, context summaries and tool receipts are saved as `<project filename>-wingman.json` beside the project, not inside it. The session loads when Wingman first opens; Save As follows the new project filename. Untitled projects retain chats in this window until saved. Browser builds use **Threads → Session JSON** to export or import chats explicitly. Session files contain private chat text, not credentials, provider configuration, approvals or preview pixels; reopening never runs an action.
+
+New chats leave the native project format unchanged, so stock apps can open and save the project without touching its separate session. Older embedded chats migrate to the session file before their embedded copy is removed; save the project afterward to finish migration.
 
 Initially added in [PR#226](https://github.com/storytold/craft-ai-integrations/pull/226), so long as `../craft-ai-integrations/integrations/wingman/.cargo/editor.toml` exists, the build includes the wingman bridge, similar to how `craft-fonts` works when the adjacent folder is present for craft-related fonts' inclusion in the build, the ai-integrations layer must be cloned adjacently, the build will automatically include this layer thereafter.
 
@@ -14,4 +16,4 @@ Enable **Preferences → Interface → Show Wingman pane**, then select **Wingma
 
 Plain `cargo build --release` automatically includes Wingman when the adjacent checkout is present. The application’s default-enabled `wingman` feature forwards through its internal dependencies; `--features wingman` selects it explicitly and `--all-features` includes it. `--no-default-features` disables it for the selected application package. Without the adjacent checkout, Cargo reports that Wingman was skipped and builds the stock application. No Wingman implementation is fetched as a substitute; the declared official `craft-ai-agents` permissions dependency and ordinary native dependencies can still require Cargo’s normal Git/registry fetches.
 
-The native thumbnail and full/composite image previews still follow PhotoCraft’s save options. A `.pcraft` containing opaque extension data declares a private capability version: stock builds refuse it rather than silently discard its conversations on save. Reopen it with the adjacent integration and Wingman enabled; ordinary image exports and projects without extensions keep the native format version.
+The native thumbnail and full/composite image previews still follow PhotoCraft’s save options. Legacy `.pcraft` files with embedded conversations need an enabled open/save to migrate them into the adjacent session; new sidecar-only projects keep the native format version.
