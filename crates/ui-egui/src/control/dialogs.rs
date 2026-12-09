@@ -217,7 +217,9 @@ fn merge_documents(_: &Value, v: &Value) -> Vec<(String, Value)> {
 
 fn center_with(current: &Value, v: &Value, axis: usize) -> Vec<(String, Value)> {
     let mut center = current.get("center").and_then(|c| serde_json::from_value::<[f64; 2]>(c.clone()).ok()).unwrap_or([50.0, 50.0]);
-    center[axis] = v.as_f64().unwrap_or(center[axis]);
+    if let Some(fraction) = v.as_f64() {
+        center[axis] = fraction * 100.0;
+    }
     vec![pair("center", json!(center))]
 }
 

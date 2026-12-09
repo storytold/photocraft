@@ -19,6 +19,26 @@ fn fields_of(app: &PhotocraftApp, id: DialogId) -> DialogFields {
     app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog").fields().clone()
 }
 
+#[test]
+fn recorded_radial_blur_dialogs_keep_the_saved_center() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let command = rows::RADIAL_BLUR;
+    let recorded = json!({"method": "zoom", "centerX": 0.125});
+    let saved = recorded.as_object().unwrap();
+
+    let smart = open_smart_edit(&mut app, command, saved, Value::Null).unwrap();
+    let smart_params = command_params(command, &fields_of(&app, smart));
+    assert_eq!(smart_params["centerX"], recorded["centerX"]);
+    assert_eq!(smart_params["centerY"], 0.5);
+
+    cancel(&mut app, smart);
+    let action = crate::panels::actions::open_recorded_editor(&mut app, command, &recorded).unwrap();
+    let action_params = command_params(command, &fields_of(&app, action));
+    assert_eq!(action_params["centerX"], recorded["centerX"]);
+    assert_eq!(action_params["centerY"], 0.5);
+}
+
 /// The dialog's values as the command's JSON params.
 fn params_json(fields: &DialogFields) -> Value {
     serde_json::to_value(fields).expect("fields serialize")

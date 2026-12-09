@@ -44,7 +44,7 @@ pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
-const RADIAL_BLUR: &str = "filter.blur.radialBlur";
+pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
 
 /// Where Indexed Color's custom matte colour is kept; `matte` is `custom` while it applies.
 pub(crate) const MATTE_COLOR: &str = "matteColor";
@@ -637,8 +637,7 @@ pub(crate) fn replace_color_sample(app: &mut PhotocraftApp, id: DialogId, at: [f
 fn radial_blur(params: &mut Vec<Param>) {
     let at = params.iter().position(|p| p.key == "centerX").unwrap_or(params.len());
     params.retain(|p| !matches!(p.key.as_str(), "centerX" | "centerY"));
-    // PLAN: a point row is in percent of the image (param.rs `ParamKind::Point`), the sheet's default [0.5, 0.5]
-    // is a fraction: the row opens at the middle, [50, 50], and `centerX`/`centerY` are fractions (dialogs-w24 scales).
+    // Point rows store percentages. The command uses fractions, with the same midpoint.
     let centre = Param::new("center", Label::from(tl!("Center")), ParamKind::point([50.0, 50.0])).visible_when("method", "zoom");
     params.insert(at.min(params.len()), centre);
 }

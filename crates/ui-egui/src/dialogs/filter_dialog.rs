@@ -943,6 +943,13 @@ pub fn open_with_spec(app: &mut PhotocraftApp, command: &str, label: &str, spec:
     crate::dialogs::params::open_param_unsaved(app, command, fields, Value::Null, build)
 }
 
+/// Convert stored command fractions to the center picker's percentage coordinates.
+pub(crate) fn radial_center_percent(recorded: &Map<String, Value>) -> Option<[f64; 2]> {
+    let x = recorded.get("centerX").and_then(Value::as_f64);
+    let y = recorded.get("centerY").and_then(Value::as_f64);
+    (x.is_some() || y.is_some()).then(|| [x.unwrap_or(0.5) * 100.0, y.unwrap_or(0.5) * 100.0])
+}
+
 /// Opens `command`'s dialog to edit a smart filter: the schema defaults overlaid by the `recorded`
 /// parameters (a key the filter never recorded keeps its default), with the smart-filter `target`
 /// `{layer, index, guard}` as the dialog's captured value. It remembers nothing.
@@ -962,6 +969,11 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         recorded
     };
     overlay(&params, recorded, &mut opening);
+    if command == rows::RADIAL_BLUR
+        && let Some(center) = radial_center_percent(recorded)
+    {
+        opening.set("center", FieldValue::Point(center));
+    }
     crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command));
     // PLAN: assumed `open_param_unsaved`, as in `open_with_spec`.
@@ -1032,13 +1044,12 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("depthMap".into(), json!("channel"));
         map.insert("depthChannel".into(), json!(index));
     }
-    if command == "filter.blur.radialBlur"
+    if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
-        // PLAN: assumed the centre Point (dialogs-w25) is in the engine's fractions of the image.
         map.remove("center");
-        map.insert("centerX".into(), json!(x));
-        map.insert("centerY".into(), json!(y));
+        map.insert("centerX".into(), json!(x / 100.0));
+        map.insert("centerY".into(), json!(y / 100.0));
     }
     if command == crate::dialogs::contact_sheet_ui::COMMAND {
         crate::dialogs::contact_sheet_ui::command_params(&mut map);
