@@ -196,6 +196,10 @@ fn the_commands_accept_the_new_names_and_refuse_others() {
     let id = app.run("shape.create", json!({"kind": "rect", "rect": [550, 50, 200, 150]})).unwrap()["layer"].as_u64().unwrap();
     app.run("shape.edit", json!({"layer": id, "move": [1, 1], "stepName": "Drag Paths"})).unwrap();
     assert_eq!(last_step(&app).as_deref(), Some("Drag Paths"));
+    // A null `stepName` is the default name, an edit's own included.
+    let line = app.run("shape.create", json!({"kind": "line", "from": [10, 10], "to": [100, 10], "weight": 4})).unwrap()["layer"].as_u64().unwrap();
+    app.run("shape.edit", json!({"layer": line, "arrowEnd": true, "stepName": null})).unwrap();
+    assert_eq!(last_step(&app).as_deref(), Some("Change Arrowhead End"));
     app.run("path.moveAnchors", json!({"name": "Path 1", "anchors": [[0, 0]], "move": [1, 1], "stepName": "Drag Paths"})).unwrap();
     assert_eq!(last_step(&app).as_deref(), Some("Drag Paths"));
 
