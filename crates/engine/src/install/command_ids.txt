@@ -521,6 +521,9 @@ type.openType.titlingAlternates
 type.openType.ornaments
 type.openType.ordinals
 type.openType.fractions
+type.openType.proportionalMetrics
+type.openType.kana
+type.openType.romanItalics
 type.openType.numerals.default
 type.openType.numerals.lining
 type.openType.numerals.oldstyle

@@ -993,3 +993,66 @@ fn rotate_view_params_set_add_reset_and_reject() {
     run(&mut app, json!({"angle": 1.0e20})).unwrap();
     assert!(angle(&app).is_finite() && angle(&app).abs() <= 180.0);
 }
+
+/// #18312: the Japanese OpenType rows read the characters the menu would write.
+#[test]
+fn japanese_opentype_rows_follow_the_edit_range() {
+    let (mut app, ctx) = app_with(1);
+    let id = "type.openType.kana";
+    assert!(!crate::menus::is_enabled(&app, id), "no type layer");
+    let r = app.run("type.create", json!({"x": 10, "y": 50, "text": "abc kana", "size": 24, "language": "en-US"})).unwrap();
+    let layer = r["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": layer, "range": [4, 8], "language": "ja"})).unwrap();
+    app.ui.text_edit = Some(crate::state::TextEdit { layer, document: None, caret: 3, anchor: 0, session: "s".into(), created: false, mask: false });
+    assert!(!crate::menus::is_enabled(&app, id), "the selection is the English run");
+    assert_eq!(checked(&app, id), Some(false));
+    app.ui.text_edit = Some(crate::state::TextEdit { layer, document: None, caret: 8, anchor: 4, session: "s".into(), created: false, mask: false });
+    assert!(crate::menus::is_enabled(&app, id), "the selection is the Japanese run");
+    menu(&mut app, &ctx, id, json!({})).unwrap();
+    assert_eq!(checked(&app, id), Some(true), "the checkmark follows the edit range");
+    assert_eq!(checked(&app, "type.openType.romanItalics"), Some(false), "the other row is untouched");
+    app.ui.text_edit = Some(crate::state::TextEdit { layer, document: None, caret: 3, anchor: 0, session: "s".into(), created: false, mask: false });
+    assert_eq!(checked(&app, id), Some(false), "the English run was not written");
+}
+
+/// #18312: Proportional Metrics is greyed and checked in the menu, in every state measured.
+#[test]
+fn proportional_metrics_row_is_greyed_and_checked() {
+    let (mut app, _ctx) = app_with(1);
+    let id = "type.openType.proportionalMetrics";
+    assert!(!crate::menus::is_enabled(&app, id), "greyed without a document target");
+    assert_eq!(checked(&app, id), Some(true), "checked with no type layer");
+    app.run("type.create", json!({"x": 10, "y": 50, "text": "kana", "size": 24, "language": "ja"})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, id), "greyed with a Japanese type layer");
+    assert_eq!(checked(&app, id), Some(true));
+    assert!(crate::menus::is_enabled(&app, "type.openType.kana"), "the neighbour is enabled here");
+    assert_eq!(checked(&app, "type.openType.kana"), Some(false));
+    assert_eq!(checked(&app, "type.openType.romanItalics"), Some(false));
+}
+
+/// #18312 review: the Kana and Roman Italics checkmarks read the SAME run the command writes: the
+/// first Japanese run, not the selection start or the layer's first run. A mixed selection that
+/// starts on Latin characters, and a target whose first run is English with a bare caret, both
+/// show the Japanese run's state, so a click turns the feature off where the row shows checked.
+#[test]
+fn japanese_opentype_checkmark_matches_the_toggle_run() {
+    let (mut app, ctx) = app_with(1);
+    let kana = "type.openType.kana";
+    let italics = "type.openType.romanItalics";
+    // "abcdef": characters 2..5 are Japanese, so the selection 1..4 starts in the English run.
+    let r = app.run("type.create", json!({"x": 10, "y": 50, "text": "abcdef", "size": 24, "language": "en-US"})).unwrap();
+    let layer = r["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": layer, "range": [2, 5], "language": "ja"})).unwrap();
+    app.run("type.openType.kana", json!({"layer": layer, "on": true})).unwrap();
+    let edit = |caret: usize, anchor: usize| crate::state::TextEdit { layer, document: None, caret, anchor, session: "s".into(), created: false, mask: false };
+    app.ui.text_edit = Some(edit(4, 1));
+    assert!(crate::menus::is_enabled(&app, kana), "the selection holds a Japanese run");
+    assert_eq!(checked(&app, kana), Some(true), "checked: the selection's first Japanese run has Kana on, even though it starts on Latin characters");
+    assert_eq!(checked(&app, italics), Some(false), "the other row is off in the same run");
+    menu(&mut app, &ctx, kana, json!({})).unwrap();
+    assert_eq!(checked(&app, kana), Some(false), "the click turned the Japanese run off, as the checked row announced");
+    app.ui.text_edit = Some(edit(0, 0));
+    assert!(crate::menus::is_enabled(&app, kana), "a bare caret keeps the engine's layer rule");
+    menu(&mut app, &ctx, kana, json!({})).unwrap();
+    assert_eq!(checked(&app, kana), Some(true), "bare caret on a target whose first run is English: the checkmark reads the first Japanese run");
+}

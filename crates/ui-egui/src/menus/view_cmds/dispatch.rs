@@ -93,8 +93,28 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     is_enabled_with_engine(app, id, || app.session.is_enabled(id))
 }
 
+/// The Japanese OpenType rows while an inline edit is open: the menu writes that edit's layer and
+/// selection, so the row is only enabled when the selection itself holds a Japanese run (#18312).
+/// Outside an edit, and for a bare caret, the engine's parameterless rule over the selected layers
+/// stands.
+fn japanese_rows_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    if !matches!(id, "type.openType.kana" | "type.openType.romanItalics") {
+        return None;
+    }
+    let (_, range) = crate::type_tool::target(app)?;
+    let [a, b] = range?;
+    if a >= b {
+        return None;
+    }
+    let t = crate::type_tool::target_text(app)?;
+    Some(photocraft_engine::type_extra_cmds::any_japanese_run(t, a, b))
+}
+
 /// Keep picker enablement testable with the engine's native filesystem check disabled.
 pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabled: impl FnOnce() -> bool) -> Option<bool> {
+    if let Some(on) = japanese_rows_enabled(app, id) {
+        return Some(on);
+    }
     if !handles(id) && !wraps(id) {
         return None;
     }
@@ -209,6 +229,11 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if let Some(k) = id.strip_prefix("type.orientation.") {
         return Some(t.is_some_and(|t| (t.orientation == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
     }
+    // Proportional Metrics reads checked in every state measured, with no document open too: the
+    // text is always set proportionally, and the row is greyed (#18312).
+    if id == photocraft_engine::type_extra_cmds::PROPORTIONAL_METRICS_COMMAND {
+        return Some(true);
+    }
     let t = t?;
     // The style where the menu reads: the selection start while editing a range (as the Character
     // panel shows it), else the layer's first run.
@@ -228,8 +253,18 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "ornaments" => "ornm",
         "ordinals" => "ordn",
         "fractions" => "frac",
+        "kana" => photocraft_engine::type_extra_cmds::KANA_FEATURE_TAG,
+        "romanItalics" => photocraft_engine::type_extra_cmds::ROMAN_ITALIC_FEATURE_TAG,
         set => stylistic_set_tag(set.strip_prefix("stylisticSets.set")?)?,
     };
+    // Kana and Roman Italics write only Japanese runs, and the command's direction reads the first
+    // Japanese run of the range it writes. The row reads that same run, so a mixed-language
+    // selection, or a bare caret on a layer whose first run is English, can't show a state the
+    // click then contradicts (#18312 review).
+    if matches!(id, "type.openType.kana" | "type.openType.romanItalics") {
+        let [a, b] = crate::type_tool::target(app).and_then(|(_, range)| range).unwrap_or([0, t.text.chars().count()]);
+        return Some(photocraft_engine::type_extra_cmds::japanese_feature_state(t, a, b, tag).unwrap_or(false));
+    }
     Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
 }
 
