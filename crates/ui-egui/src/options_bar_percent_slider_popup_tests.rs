@@ -84,12 +84,14 @@ fn every_painting_tool_percent_field_has_the_slider_chevron() {
 }
 
 /// From Opacity 50: the ▾ opens the slider, a click near the track's end raises Opacity and leaves the slider open;
-/// `close` then closes it, and the brush holds the slider's value (Enter) or 50 again (Escape). No history state.
-fn opacity_slider_then(close: Key) -> (f32, f32) {
+/// `close` then closes it, and the brush holds the slider's value (Enter) or the value from before it opened (Escape).
+/// Returns that value from before, the value the click set, and the value after closing. No history state.
+fn opacity_slider_then(close: Key) -> (f32, f32, f32) {
     let mut h = bar(Tool::Brush);
     h.state_mut().session.tools.brush.opacity = 0.5;
     h.run_steps(3);
     let before = history_len(&h);
+    let opened_with = h.state().session.tools.brush.opacity;
     let at = chevron(&h, "Opacity").expect("Opacity has the slider ▾");
     click(&mut h, at.center());
     let track = slider(&h).expect("the ▾ opened the slider");
@@ -100,19 +102,19 @@ fn opacity_slider_then(close: Key) -> (f32, f32) {
     h.run_steps(3);
     assert!(slider(&h).is_none(), "{close:?} closes the slider");
     assert_eq!(history_len(&h), before, "a tool option set through the slider adds no history state");
-    (set, h.state().session.tools.brush.opacity)
+    (opened_with, set, h.state().session.tools.brush.opacity)
 }
 
 #[test]
 fn a_track_click_sets_the_value_and_enter_keeps_it() {
-    let (set, after) = opacity_slider_then(Key::Enter);
-    assert!(set > 0.5, "the track click raised Opacity: {set}");
+    let (opened_with, set, after) = opacity_slider_then(Key::Enter);
+    assert!(set > opened_with, "the track click raised Opacity: {set}");
     assert_eq!(after, set, "Enter keeps the slider's value");
 }
 
 #[test]
 fn escape_puts_back_the_value_from_before_the_slider_opened() {
-    let (set, after) = opacity_slider_then(Key::Escape);
-    assert!(set > 0.5, "the track click raised Opacity: {set}");
-    assert_eq!(after, 0.5, "Escape restores Opacity 50");
+    let (opened_with, set, after) = opacity_slider_then(Key::Escape);
+    assert!(set > opened_with, "the track click raised Opacity: {set}");
+    assert_eq!(after, opened_with, "Escape restores the Opacity from before the slider opened");
 }
