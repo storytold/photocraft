@@ -223,6 +223,7 @@ fn span(i: f32, n: f32, m: f32) -> array<f32, 5> {
     return w;
 }
 
+// One texel of the next mip level: the area average of the source texels it covers.
 @fragment
 fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let m = vec2<f32>(textureDimensions(src, 0));
@@ -249,5 +250,11 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
     return base + diff / max(total, 1e-6);
+}
+
+// Writes a scratch level into the canvas texture texel for texel (`separate_mip_targets`).
+@fragment
+fn fs_copy(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(src, vec2<i32>(pos.xy), 0);
 }
 "#;
