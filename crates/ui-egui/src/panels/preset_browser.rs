@@ -1272,6 +1272,10 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
 mod tests;
 
 #[cfg(test)]
+#[path = "shape_picker_groups_tests.rs"]
+mod shape_picker_groups_tests;
+
+#[cfg(test)]
 #[path = "tool_presets_delete_confirm_tests.rs"]
 mod tool_presets_delete_confirm_tests;
 
