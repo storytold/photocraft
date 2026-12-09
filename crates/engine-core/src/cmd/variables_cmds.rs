@@ -477,10 +477,13 @@ fn export_as_files(s: &mut Session, p: &Value) -> Result<Value> {
     // fails at once and writes nothing.
     let export = DataSetExport::plan(s, p)?;
     let label = "Export Data Sets as Files";
+    // The document is held while the sets are written, as the reference does with its Progress window: the export
+    // works from the document as it was planned, so an edit meanwhile would not reach the files. Holding it is also
+    // what shows the app's progress window, with the set being written and Cancel (Esc).
     crate::jobs::run(
         s,
         label,
-        false,
+        true,
         move |ctx| {
             ctx.progress(0.0, label);
             let n = export.len();

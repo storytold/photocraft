@@ -1428,11 +1428,50 @@ pub(crate) fn data_sets_run(app: &mut PhotocraftApp, ctx: &egui::Context, mut re
     let params = crate::dialogs::filter_dialog::command_params(DATA_SETS, &result.fields);
     let journal = app.session.journal.len();
     let outcome = crate::dialogs::filter_dialog::run_command(app, ctx, DATA_SETS, result);
-    keep_prompt_params_out_of_the_journal(app, journal, false);
+    data_sets_ran(app, outcome, DataSetsRun { doc, params, skipped: Vec::new(), journal, resumed: false });
+}
+
+/// One run of the export, from the form or from Yes: what its end needs to go on. The document it ran on, its
+/// parameters, the sets skipped so far, where the journal stood when it started, and whether it resumed an export.
+pub(crate) struct DataSetsRun {
+    doc: Option<photocraft_doc::DocId>,
+    params: Value,
+    skipped: Vec<String>,
+    journal: usize,
+    resumed: bool,
+}
+
+/// After a run was started: run in the background (the app's own runs), its reply is pending, so the run waits for the
+/// job's end ([`data_sets_job_ended`]); run inline, it goes on at once.
+fn data_sets_ran(app: &mut PhotocraftApp, outcome: Result<Value, String>, run: DataSetsRun) {
+    if outcome.as_ref().is_ok_and(|reply| reply.get("pending") == Some(&Value::Bool(true)))
+        && let Some(job) = app.jobs.last_started
+    {
+        app.jobs.data_sets = Some((job, run));
+        return;
+    }
+    keep_prompt_params_out_of_the_journal(app, run.journal, run.resumed);
     match outcome {
-        Ok(reply) => data_sets_went_on(app, doc, params, Vec::new(), &reply),
+        Ok(reply) => data_sets_went_on(app, run.doc, run.params, run.skipped, &reply),
         Err(error) => crate::notices::error(app, error),
     }
+}
+
+/// The end of the export job a run waits on ([`data_sets_ran`]): its step, journaled as the job ended, leaves out the
+/// question's parameters, and a set it stopped at asks Yes / No, as after an inline run. `false` for any other job, and
+/// for a failed or cancelled export, which ends as any job does.
+pub(crate) fn data_sets_job_ended(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) -> bool {
+    if !app.jobs.data_sets.as_ref().is_some_and(|(job, _)| *job == e.id) {
+        return false;
+    }
+    let Some((_, run)) = app.jobs.data_sets.take() else { return false };
+    keep_prompt_params_out_of_the_journal(app, run.journal, run.resumed);
+    let photocraft_engine::jobs::JobOutcome::Done(reply) = &e.outcome else { return false };
+    app.sync_views();
+    app.ui.status.clone_from(&e.label);
+    app.ui.status_error = false;
+    data_sets_went_on(app, run.doc, run.params, run.skipped, reply);
+    true
 }
 
 /// `missingImage` and `start` belong to the question this form asks, not to the export: a recorded step
@@ -1572,11 +1611,7 @@ pub(crate) fn data_sets_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, an
         Some(doc) => app.with_document(doc, run),
         None => run(app),
     };
-    keep_prompt_params_out_of_the_journal(app, journal, true);
-    match outcome {
-        Ok(reply) => data_sets_went_on(app, pending.doc, pending.params, pending.skipped, &reply),
-        Err(error) => crate::notices::error(app, error),
-    }
+    data_sets_ran(app, outcome, DataSetsRun { doc: pending.doc, params: pending.params, skipped: pending.skipped, journal, resumed: true });
     true
 }
 

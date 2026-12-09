@@ -54,3 +54,57 @@ fn a_batch_whose_names_collide_fails_before_the_job_starts() {
     assert!(s.start("file.export.dataSetsAsFiles", json!({"dir": never.to_string_lossy(), "naming": "same"})).is_err());
     assert!(!never.exists(), "nothing is written and no folder made");
 }
+
+/// #13768 review: run from the form in the background, the export still asks about a missing replacement image when its
+/// job ends (it asked at once when the export ran inline), and its recorded step leaves the question's `missingImage` and
+/// `start` out.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_form_in_the_background_asks_about_a_missing_image_when_the_job_ends() {
+    const EXPORT: &str = "file.export.dataSetsAsFiles";
+    let dir = tempfile::tempdir().unwrap();
+    let ok = dir.path().join("ok.png");
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    std::fs::write(&ok, photocraft_io::export(&s.active().unwrap().doc, "png", &Default::default()).unwrap().bytes).unwrap();
+    let out = dir.path().join("out");
+
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({"name": "photo"})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("image.variables.define", json!({"defs": [{"name": "photo", "layer": layer, "type": "pixelReplacement"}]})).unwrap();
+    let sets: Vec<serde_json::Value> = [Some(&ok), None, Some(&ok)]
+        .iter()
+        .enumerate()
+        .map(|(i, file)| {
+            let file = file.cloned().unwrap_or_else(|| dir.path().join("missing.png"));
+            json!({"name": format!("Data Set {}", i + 1), "values": [{"variable": "photo", "kind": "pixels", "value": file}]})
+        })
+        .collect();
+    app.run("image.variables.dataSets", json!({"dataSets": sets})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+
+    let reply = crate::menus::invoke(&mut app, &ctx, EXPORT, json!({})).unwrap();
+    let want = reply["dialog"].as_str().unwrap().to_owned();
+    let dialog = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|d| d.value().to_string() == want).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, dialog, "dir", json!(out)).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
+
+    let started = std::time::Instant::now();
+    while !app.session.jobs().is_empty() {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "the export did not end");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert!(
+        crate::dialogs::alerts::prompt_tagged::<crate::view_cmds::dialogs::DataSetsMissingImage>(&app).is_some(),
+        "Data Set 2's missing image asks whether to go on; status: {}",
+        app.ui.status
+    );
+    let (_, step) = app.session.journal.iter().rev().find(|(id, _)| id == EXPORT).expect("the export's step is recorded");
+    assert!(step.get("missingImage").is_none() && step.get("start").is_none(), "the question's parameters stay out: {step}");
+}
