@@ -1,6 +1,6 @@
 # PhotoCraft adapter to RFC-0020 — plan and first increment
 
-- Дата: 2026-11-25 (обновлено 2026-12-08: hook, свойства слоя, structural-конверт,
+- Дата: 2026-11-25 (обновлено 2026-12-09: hook, свойства слоя, structural-конверт,
   кадр тайловых дельт, серверный снапшот, presence, конверт, WebSocket и панель
   участников реализованы)
 - Ветка: `collab/adapter` (PR #16985 стоит на `fork/main` 13520900d0; дрейф
@@ -362,10 +362,12 @@
 - для затронутого движка (если понадобится) — `cargo test -p photocraft-engine`
 
 - Форк-CI (агентский хост недоступен): ветка `gate/rfc0020-adapter` от
-  `origin/main` `3652a9103a` + merge `951f60a707`, `.github` закреплён на
-  зарегистрированных файлах; прогон `48131994256` — **success**: Linux
-  build/lint/test 1–4/4 + gate, web/wasm, git-sources; Windows build/lint и
-  test 1–6/6. Первый прогон на этой базе (`48119380924`) упал только на
+  `origin/main` `2cab7a8ca1` + merge `89be90f240`, `.github` закреплён на
+  `fork/main`; прогон `48182306762` на `fb65daed73` — **success**: Linux
+  build/lint/test + gate, web/wasm, git-sources; Windows build/lint и test.
+  Предыдущий прогон `48131994256` (`3652a9103a` + `951f60a707`) также был
+  success; первый прогон той базы `48119380924` падал только на производных
+  `Cargo.lock`/`docs/scorecard.md` merge-результата. Первый прогон на этой базе (`48119380924`) упал только на
   производных файлах merge-результата: `Cargo.lock` называл адаптер версией
   0.23.1 при workspace 0.24.3, scorecard — 28 корней из 28; проверки кода
   (fmt, clippy, layers, panel-commands, test-binaries, script-hosts) прошли и
