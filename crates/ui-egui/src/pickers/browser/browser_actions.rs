@@ -3,7 +3,11 @@
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::pickers::browser::action_plan::{PreparedAction, PreparedAfterCommand, PreparedCommand};
+use crate::pickers::browser::action_transitions;
 use crate::pickers::browser::asset_browser::BrowserAction;
+use crate::pickers::browser::group_creation;
+pub(crate) use crate::pickers::browser::hierarchy_actions::{FolderNodePath, expand_creation_destination, folder_creation_plan};
 pub(crate) fn run(app: &mut PhotocraftApp, id: &str, p: Value) -> Option<Value> {
     match app.run(id, p) {
         Ok(v) => Some(v),
@@ -16,9 +20,16 @@ pub(crate) fn run(app: &mut PhotocraftApp, id: &str, p: Value) -> Option<Value> 
 }
 
 /// Shared handling of the generic events through `<prefix>.edit` / `.new`.
-pub(crate) fn generic(app: &mut PhotocraftApp, panel: &str, prefix: &str, e: &BrowserAction, new_params: Value) -> bool {
+pub(crate) fn generic(
+    app: &mut PhotocraftApp,
+    panel: &str,
+    prefix: &str,
+    action_adapter: crate::pickers::adapters::GenericBrowserAdapter,
+    e: &BrowserAction,
+    new_params: Value,
+) -> bool {
     let mut state = std::mem::take(&mut app.ui.presets_ui);
-    let handled = generic_with_state(app, &mut state, panel, prefix, e, new_params);
+    let handled = generic_with_state(app, &mut state, panel, prefix, action_adapter, e, new_params);
     app.ui.presets_ui = state;
     handled
 }
@@ -29,32 +40,42 @@ pub(crate) fn generic_with_state(
     state: &mut crate::pickers::state::PresetUi,
     panel: &str,
     prefix: &str,
+    action_adapter: crate::pickers::adapters::GenericBrowserAdapter,
     e: &BrowserAction,
     new_params: Value,
 ) -> bool {
     let edit = format!("{prefix}.edit");
-    match e {
-        BrowserAction::RenameItem { group, group_path, key, text } => {
-            let (command, params) = if prefix == "swatches" {
-                ("swatches.rename".to_owned(), json!({"swatch": key, "name": text}))
-            } else {
-                (edit.clone(), json!({"action": "rename", "preset": key, "group": group, "name": text}))
-            };
-            if run(app, &command, params).is_some() {
-                if prefix != "pattern.presets" && state.is_selected_item(panel, group, group_path, key) {
-                    state.set_selected_item(panel, group, group_path, text);
-                }
-                // Pattern keys are stable library IDs rather than display names. Keep their
-                // hierarchy identity unchanged; other adapters rename the exact folder occurrence.
-                if prefix != "pattern.presets" {
-                    state.layout.rename_hierarchy_item_at_path(panel, group, group_path, key, text);
-                }
-                state.clear_browser_selection(panel);
-                true
-            } else {
-                false
-            }
+    if let Some(prepared) = prepare_domain_action(state, panel, action_adapter, e, &edit) {
+        return execute_prepared_action(app, state, panel, prepared);
+    }
+    if let BrowserAction::CreateGroup(name) = e {
+        let selection = state
+            .browser_selection_snapshot
+            .get(panel)
+            .filter(|selection| !selection.targets.is_empty())
+            .cloned()
+            .unwrap_or_else(|| action_transitions::generic_active_selection(app, state, panel, action_adapter));
+        if !selection.targets.is_empty() {
+            state.browser_selection_snapshot.insert(panel.to_owned(), selection.clone());
         }
+        let (command, params) = action_adapter.group_command(&edit, crate::pickers::adapters::GenericGroupAction::Create, None, Some(name));
+        return execute_prepared_action(
+            app,
+            state,
+            panel,
+            PreparedAction {
+                commands: vec![PreparedCommand {
+                    id: Some(command),
+                    params,
+                    transition: None,
+                    after: Some(PreparedAfterCommand::CreatedGroup { adapter: action_adapter, prefix: prefix.to_owned(), selection }),
+                    failure_remaining_targets: None,
+                }],
+                clear_deleted_group_selection: None,
+            },
+        );
+    }
+    match e {
         BrowserAction::BeginInlineRenameItem(group, item) => {
             state.renaming = None;
             state.group_rename_queue.clear();
@@ -96,143 +117,14 @@ pub(crate) fn generic_with_state(
         // The shared popup layer consumes this combined request and presents group renames
         // before card renames; it should not reach domain dispatch.
         BrowserAction::BeginRenameSelection { .. } => true,
-        BrowserAction::DeleteItem { group, group_path, key } => {
-            let (command, params) = if prefix == "swatches" {
-                ("swatches.delete".to_owned(), json!({"swatch": key}))
-            } else {
-                (edit.clone(), json!({"action": "delete", "preset": key, "group": group}))
-            };
-            if run(app, &command, params).is_some() {
-                if state.is_selected_item(panel, group, group_path, key) {
-                    state.clear_selected(panel);
-                }
-                if prefix == "swatches" {
-                    state.layout.delete_hierarchy_item_in_group(panel, group, key);
-                } else {
-                    state.layout.delete_hierarchy_item_at_path(panel, group, group_path, key);
-                }
-                state.clear_browser_selection(panel);
-                true
-            } else {
-                false
-            }
-        }
-        BrowserAction::Move(k, g) => {
-            if prefix == "swatches" {
-                run(app, "swatches.move", json!({"swatch": k, "to": g})).is_some()
-            } else {
-                run(app, &edit, json!({"action": "move", "preset": k, "to": g})).is_some()
-            }
-        }
-        BrowserAction::RenameGroup(g, n) => {
-            let (command, params) = if prefix == "swatches" {
-                ("swatches.renameGroup".to_owned(), json!({"group": g, "name": n}))
-            } else {
-                (edit.clone(), json!({"action": "renameGroup", "group": g, "name": n}))
-            };
-            if run(app, &command, params).is_some() {
-                state.layout.rename_group(panel, g, n);
-                state.clear_browser_selection(panel);
-                true
-            } else {
-                false
-            }
-        }
-        BrowserAction::RenameNestedGroup { group_path, text, .. } => {
-            let Some(group) = group_path.last() else { return false };
-            let group = group.clone();
-            let (command, params) = if prefix == "swatches" {
-                ("swatches.renameGroup".to_owned(), json!({"group": group, "name": text}))
-            } else {
-                (edit.clone(), json!({"action": "renameGroup", "group": group, "name": text}))
-            };
-            if run(app, &command, params).is_some() {
-                state.layout.rename_group(panel, &group, text);
-                state.clear_browser_selection(panel);
-                true
-            } else {
-                false
-            }
-        }
-        BrowserAction::DeleteGroup(g) => {
-            let deletion_order = state.layout.group_deletion_order(panel, g);
-            for group in &deletion_order {
-                let (command, params) = if prefix == "swatches" {
-                    ("swatches.deleteGroup".to_owned(), json!({"group": group}))
-                } else {
-                    (edit.clone(), json!({"action": "deleteGroup", "group": group}))
-                };
-                if run(app, &command, params).is_none() {
-                    return false;
-                }
-                state.layout.delete_group(panel, group);
-            }
-            if state.selected_group.get(panel).is_some_and(|selected| deletion_order.contains(selected)) {
-                state.clear_selected(panel);
-            }
-            state.clear_browser_selection(panel);
-            true
-        }
-        BrowserAction::DeleteNestedGroup { group_path, .. } => {
-            let Some(group) = group_path.last() else { return false };
-            let deletion_order = state.layout.group_deletion_order(panel, group);
-            for name in &deletion_order {
-                let (command, params) = if prefix == "swatches" {
-                    ("swatches.deleteGroup".to_owned(), json!({"group": name}))
-                } else {
-                    (edit.clone(), json!({"action": "deleteGroup", "group": name}))
-                };
-                if run(app, &command, params).is_none() {
-                    return false;
-                }
-                state.layout.delete_group(panel, name);
-            }
-            if state.selected_group.get(panel).is_some_and(|selected| deletion_order.contains(selected)) {
-                state.clear_selected(panel);
-            }
-            state.clear_browser_selection(panel);
-            true
-        }
         BrowserAction::NewGroup => false,
-        BrowserAction::CreateGroup(name) => {
-            let (command, params) = if prefix == "swatches" {
-                ("swatches.newGroup".to_owned(), json!({"name": name}))
-            } else {
-                (edit.clone(), json!({"action": "newGroup", "name": name}))
-            };
-            if let Some(r) = run(app, &command, params) {
-                let g = r["group"].as_str().unwrap_or_default().to_string();
-                // The browser snapshot represents an explicit multi-selection. A single
-                // selection made by clicking a card or by creating a new container lives in
-                // the same active-selection fields used by the rest of the picker. Treat an
-                // absent/empty snapshot as that active selection, not as "nothing selected".
-                let selection = state
-                    .browser_selection_snapshot
-                    .get(panel)
-                    .filter(|selection| !selection.targets.is_empty())
-                    .cloned()
-                    .unwrap_or_else(|| generic_active_selection(app, state, panel, prefix));
-                if !g.is_empty() {
-                    if let Err(error) = move_selection_into_new_group(app, state, panel, prefix, &g, &selection) {
-                        app.ui.status = error;
-                        app.ui.status_error = true;
-                    }
-                    expand_creation_destination(state, panel, &g, &[]);
-                    state.clear_browser_selection(panel);
-                    state.clear_selected(panel);
-                    state.selected_group.insert(panel.to_owned(), g.clone());
-                    state.selected_group_path.insert(panel.to_owned(), Vec::new());
-                }
-                state.renaming = Some((panel.into(), format!("group:{g}"), g));
-                true
-            } else {
-                false
-            }
-        }
+        // Creation is normally handled by the prepared-action path above. Keep this arm
+        // defensive: an unexpected future routing change must not turn a UI action into a panic.
+        BrowserAction::CreateGroup(_) => false,
         BrowserAction::NewNamed(name) => {
             let mut params = new_params;
             params["name"] = json!(name);
-            generic_with_state(app, state, panel, prefix, &BrowserAction::New, params)
+            generic_with_state(app, state, panel, prefix, action_adapter, &BrowserAction::New, params)
         }
         BrowserAction::New => {
             // Selection order is authoritative: the final selected node determines the insertion
@@ -242,609 +134,281 @@ pub(crate) fn generic_with_state(
                 .get(panel)
                 .filter(|selection| !selection.targets.is_empty())
                 .and_then(|selection| selection.targets.last().cloned())
-                .or_else(|| generic_active_selection(app, state, panel, prefix).targets.into_iter().last());
+                .or_else(|| action_transitions::generic_active_selection(app, state, panel, action_adapter).targets.into_iter().last());
             let destination_item = match &destination {
                 Some(crate::pickers::browser::selection::SelectionTarget::Item { group, key, path }) => Some((group.clone(), key.clone(), path.clone())),
                 _ => None,
             };
             let root_destination = destination.is_none();
-            let selected_root_item = destination_item.as_ref().filter(|(group, key, path)| {
+            let selected_root_item = destination_item.as_ref().is_some_and(|(group, key, path)| {
                 path.is_empty()
                     && state.layout.hierarchy_order.get(panel).and_then(|orders| orders.get("")).is_some_and(|entries| {
                         entries.contains(&crate::pickers::state::HierarchyOrderEntry::RootItem { group: group.clone(), key: key.clone() })
                     })
             });
-            let root_owner = root_destination.then(|| generic_root_item_group(app, prefix)).flatten();
+            let root_owner = root_destination.then(|| action_adapter.root_item_group(app)).flatten();
             let (destination_group, destination_folder, insertion_index) = if let Some(owner) = root_owner.clone() {
-                let len = generic_group_len(app, prefix, &owner);
+                let len = action_adapter.group_len(app, &owner);
                 (Some(owner), Vec::new(), Some(len))
             } else {
                 match destination {
                     Some(crate::pickers::browser::selection::SelectionTarget::Group(group)) => {
-                        let len = generic_group_len(app, prefix, &group);
+                        let len = action_adapter.group_len(app, &group);
                         (Some(group), Vec::new(), Some(len))
                     }
                     Some(crate::pickers::browser::selection::SelectionTarget::Folder { group, path }) => {
-                        let len = generic_group_len(app, prefix, &group);
+                        let len = action_adapter.group_len(app, &group);
                         (Some(group), path, Some(len))
                     }
                     Some(crate::pickers::browser::selection::SelectionTarget::Item { group, key, path }) => {
-                        let index = generic_item_index(app, prefix, &group, &key).map(|index| index + 1);
+                        let index = action_adapter.item_index(app, &group, &key).map(|index| index + 1);
                         (Some(group), path, index)
                     }
                     None => (None, Vec::new(), None),
                 }
             };
-            let (command, params) = if prefix == "swatches" {
-                let empty = app.session.presets.swatches.iter().all(|group| group.items.is_empty());
-                let mut params = if empty { json!({"name": "Swatch 1", "color": {"model": "rgb", "values": [255, 0, 0]}}) } else { json!({}) };
-                if let Some(name) = new_params.get("name").and_then(Value::as_str) {
-                    params["name"] = json!(name);
-                }
-                if let Some(group) = destination_group.clone().or_else(|| state.selected_group.get(panel).cloned()) {
-                    params["group"] = json!(group);
-                }
-                if let Some(index) = insertion_index {
-                    params["index"] = json!(index);
-                }
-                ("swatches.add".to_owned(), params)
-            } else {
-                let mut params = new_params;
-                if let Some(group) = destination_group.clone() {
-                    params["group"] = json!(group);
-                }
-                (format!("{prefix}.new"), params)
-            };
-            if let Some(r) = run(app, &command, params) {
-                let name = r.get("name").or(r.get("pattern")).and_then(Value::as_str).unwrap_or_default().to_string();
-                let group = r.get("group").and_then(Value::as_str).map(str::to_owned).or(destination_group).or_else(|| generic_item_group(app, prefix, &name));
-                // Non-swatch domain commands append when creating. Move the new card to the
-                // requested sibling position after creation; swatches accept an index directly.
-                if prefix != "swatches"
-                    && let (Some(group), Some(index)) = (group.as_deref(), insertion_index)
-                {
-                    let _ = run(app, &edit, json!({"action":"move", "preset":name, "group":group, "to":group, "index":index}));
-                }
-                state.clear_browser_selection(panel);
-                // Creation replaces the previous selection rather than adding to it. Keep the
-                // new card as the sole legacy/active selection, just as CreateGroup selects its
-                // newly-created group after clearing the old card and browser selections.
-                state.clear_selected(panel);
-                if let Some(group) = group.as_deref() {
-                    state.set_selected_item(panel, group, &destination_folder, &name);
-                    if root_destination || selected_root_item.is_some() {
-                        let after = selected_root_item.map(|(_, key, _)| key.as_str());
-                        insert_generic_root_item(state, panel, &generic_group_names(app, prefix), group, &name, after);
-                    } else if destination_folder.is_empty() {
-                        let after = destination_item.as_ref().and_then(|(anchor_group, anchor_key, anchor_path)| {
-                            (anchor_group == group && anchor_path.is_empty()).then_some(anchor_key.as_str())
-                        });
-                        insert_generic_group_item(app, state, panel, prefix, group, &name, after);
-                    } else if let Some(folder) = destination_folder.last() {
-                        let mut entries = state.layout.hierarchy_order.get(panel).and_then(|orders| orders.get(folder)).cloned().unwrap_or_default();
-                        let entry = crate::pickers::state::HierarchyOrderEntry::Item(name.clone());
-                        entries.retain(|existing| existing != &entry);
-                        let after = destination_item.as_ref().and_then(|(anchor_group, anchor_key, anchor_path)| {
-                            (anchor_group == group && anchor_path == &destination_folder).then_some(anchor_key)
-                        });
-                        let at = after
-                            .and_then(|key| entries.iter().position(|existing| existing == &crate::pickers::state::HierarchyOrderEntry::Item(key.clone())))
-                            .map(|index| index + 1)
-                            .unwrap_or(entries.len());
-                        entries.insert(at, entry);
-                        state.layout.set_hierarchy_order(panel, folder, entries);
-                    }
-                } else {
-                    state.set_selected(panel, &name);
-                }
-                if prefix != "pattern.presets" {
-                    state.renaming = Some((panel.into(), name.clone(), name));
-                }
-                if let Some(group) = group.as_deref()
-                    && !root_destination
-                    && selected_root_item.is_none()
-                {
-                    expand_creation_destination(state, panel, group, &destination_folder);
-                }
-                true
-            } else {
-                false
-            }
+            let empty_library = action_adapter.empty_library(app);
+            let new_group = action_adapter.creation_group(destination_group.clone(), state.selected_group.get(panel).cloned());
+            let (command, params) = action_adapter.new_item_command(prefix, new_params, empty_library, new_group.as_deref(), insertion_index);
+            execute_prepared_action(
+                app,
+                state,
+                panel,
+                PreparedAction {
+                    commands: vec![PreparedCommand {
+                        id: Some(command),
+                        params,
+                        transition: None,
+                        after: Some(PreparedAfterCommand::CreatedItem {
+                            adapter: action_adapter,
+                            prefix: prefix.to_owned(),
+                            destination_group,
+                            destination_folder,
+                            insertion_index,
+                            insertion_anchor: destination_item,
+                            root_destination,
+                            selected_root_item,
+                        }),
+                        failure_remaining_targets: None,
+                    }],
+                    clear_deleted_group_selection: None,
+                },
+            )
         }
-        BrowserAction::AppendDefault if prefix == "style.presets" || prefix == "shape.presets" => {
-            run(app, &format!("{prefix}.reset"), json!({"append": true})).is_some()
-        }
+        BrowserAction::AppendDefault => action_adapter.append_default_command(prefix).is_some_and(|(command, params)| run(app, &command, params).is_some()),
         BrowserAction::SelectItem { .. }
         | BrowserAction::CreateStyle { .. }
         | BrowserAction::Drop(_, _)
-        | BrowserAction::AppendDefault
         | BrowserAction::Import
         | BrowserAction::ExportSelected(_)
         | BrowserAction::ExportAll(_)
         | BrowserAction::CopyItem { .. } => false,
+        _ => false,
     }
 }
 
-fn generic_active_selection(
-    app: &PhotocraftApp,
+fn prepare_domain_action(
     state: &crate::pickers::state::PresetUi,
     panel: &str,
-    prefix: &str,
-) -> crate::pickers::browser::selection::BrowserSelection {
-    use crate::pickers::browser::selection::{BrowserSelection, SelectionTarget};
+    adapter: crate::pickers::adapters::GenericBrowserAdapter,
+    action: &BrowserAction,
+    edit: &str,
+) -> Option<PreparedAction> {
+    use crate::pickers::adapters::GenericGroupAction;
 
-    if let Some(key) = state.selected.get(panel)
-        && let Some(group) = state.selected_group.get(panel).cloned().or_else(|| generic_item_group(app, prefix, key))
-    {
-        return BrowserSelection {
-            targets: vec![SelectionTarget::Item { group, path: state.selected_group_path.get(panel).cloned().unwrap_or_default(), key: key.clone() }],
-            ..Default::default()
+    let mut commands = Vec::new();
+    let mut clear_deleted_group_selection = None;
+    match action {
+        BrowserAction::RenameItem { group, group_path, key, text } => {
+            let (id, params) = adapter.rename_item_command(edit, group, key, text);
+            commands.push(PreparedCommand {
+                id: Some(id),
+                params,
+                transition: Some(action_transitions::PickerTransition::RenameItem {
+                    adapter,
+                    group: group.clone(),
+                    group_path: group_path.clone(),
+                    key: key.clone(),
+                    new_name: text.clone(),
+                }),
+                after: None,
+                failure_remaining_targets: None,
+            });
+        }
+        BrowserAction::DeleteItem { group, group_path, key } => {
+            let (id, params) = adapter.delete_item_command(edit, group, key);
+            commands.push(PreparedCommand {
+                id: Some(id),
+                params,
+                transition: Some(action_transitions::PickerTransition::DeleteItem {
+                    adapter,
+                    group: group.clone(),
+                    group_path: group_path.clone(),
+                    key: key.clone(),
+                }),
+                after: None,
+                failure_remaining_targets: None,
+            });
+        }
+        BrowserAction::Move(key, destination) => {
+            let (id, params) = adapter.move_item_command(edit, key, None, destination, None);
+            commands.push(PreparedCommand { id: Some(id), params, transition: None, after: None, failure_remaining_targets: None });
+        }
+        BrowserAction::RenameGroup(group, name) => {
+            let (id, params) = adapter.group_command(edit, GenericGroupAction::Rename, Some(group), Some(name));
+            commands.push(PreparedCommand {
+                id: Some(id),
+                params,
+                transition: Some(action_transitions::PickerTransition::RenameGroup { old_name: group.clone(), new_name: name.clone() }),
+                after: None,
+                failure_remaining_targets: None,
+            });
+        }
+        BrowserAction::RenameNestedGroup { group_path, text, .. } => {
+            let group = group_path.last()?.clone();
+            let (id, params) = adapter.group_command(edit, GenericGroupAction::Rename, Some(&group), Some(text));
+            commands.push(PreparedCommand {
+                id: Some(id),
+                params,
+                transition: Some(action_transitions::PickerTransition::RenameGroup { old_name: group, new_name: text.clone() }),
+                after: None,
+                failure_remaining_targets: None,
+            });
+        }
+        BrowserAction::DeleteGroup(group) => {
+            let deletion_order = state.layout.group_deletion_order(panel, group);
+            for name in &deletion_order {
+                let (id, params) = adapter.group_command(edit, GenericGroupAction::Delete, Some(name), None);
+                commands.push(PreparedCommand {
+                    id: Some(id),
+                    params,
+                    transition: Some(action_transitions::PickerTransition::DeleteGroup { group: name.clone() }),
+                    after: None,
+                    failure_remaining_targets: None,
+                });
+            }
+            clear_deleted_group_selection = Some(deletion_order);
+        }
+        BrowserAction::DeleteNestedGroup { group_path, .. } => {
+            let group = group_path.last()?;
+            let deletion_order = state.layout.group_deletion_order(panel, group);
+            for name in &deletion_order {
+                let (id, params) = adapter.group_command(edit, GenericGroupAction::Delete, Some(name), None);
+                commands.push(PreparedCommand {
+                    id: Some(id),
+                    params,
+                    transition: Some(action_transitions::PickerTransition::DeleteGroup { group: name.clone() }),
+                    after: None,
+                    failure_remaining_targets: None,
+                });
+            }
+            clear_deleted_group_selection = Some(deletion_order);
+        }
+        _ => return None,
+    }
+    Some(PreparedAction { commands, clear_deleted_group_selection })
+}
+
+/// Execute prepared commands in order, applying each generic state transition only
+/// after its corresponding command succeeds. Earlier successful steps remain applied
+/// if a later command in a multi-command action fails.
+fn execute_prepared_action(app: &mut PhotocraftApp, state: &mut crate::pickers::state::PresetUi, panel: &str, prepared: PreparedAction) -> bool {
+    let mut successfully_deleted_groups = Vec::new();
+    for command in prepared.commands {
+        let result = if let Some(id) = command.id.as_deref() { run(app, id, command.params) } else { Some(Value::Null) };
+        let Some(result) = result else {
+            if let Some(remaining) = command.failure_remaining_targets {
+                app.ui.status_error = true;
+                state.pending_error_dialogs.insert(panel.to_owned(), format!("There was an error while creating the group. {}", app.ui.status));
+                action_transitions::retain_browser_selection_targets(state, panel, &remaining);
+                return true;
+            }
+            if let Some(PreparedAfterCommand::CreatedGroup { selection, .. }) = command.after.as_ref() {
+                state.pending_error_dialogs.insert(panel.to_owned(), format!("There was an error while creating the group. {}", app.ui.status));
+                if !selection.targets.is_empty() {
+                    state.browser_selection_snapshot.insert(panel.to_owned(), selection.clone());
+                }
+            }
+            action_transitions::clear_deleted_group_selection(state, panel, &successfully_deleted_groups);
+            return false;
         };
-    }
-    match state.selected_group.get(panel) {
-        Some(group) => {
-            let path = state.selected_group_path.get(panel).cloned().unwrap_or_default();
-            BrowserSelection {
-                targets: vec![if path.is_empty() { SelectionTarget::Group(group.clone()) } else { SelectionTarget::Folder { group: group.clone(), path } }],
-                ..Default::default()
+        if let Some(transition) = command.transition {
+            if let action_transitions::PickerTransition::DeleteGroup { group } = &transition {
+                successfully_deleted_groups.push(group.clone());
             }
+            action_transitions::apply_picker_transition(state, panel, transition);
         }
-        None => BrowserSelection::default(),
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct FolderNodePath {
-    pub(crate) full: Vec<String>,
-    pub(crate) parent: Vec<String>,
-    pub(crate) entry: crate::pickers::state::HierarchyOrderEntry,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct FolderCreationPlan {
-    pub(crate) parent: Vec<String>,
-    pub(crate) before: Option<crate::pickers::state::HierarchyOrderEntry>,
-    pub(crate) after: bool,
-    pub(crate) selected: Vec<(crate::pickers::browser::selection::SelectionTarget, FolderNodePath)>,
-}
-
-fn folder_node_path(
-    state: &crate::pickers::state::PresetUi,
-    panel: &str,
-    target: &crate::pickers::browser::selection::SelectionTarget,
-    root_item_group: Option<&str>,
-) -> Option<FolderNodePath> {
-    use crate::pickers::browser::selection::SelectionTarget;
-    use crate::pickers::state::HierarchyOrderEntry as Entry;
-
-    let parents = state.layout.group_parents(panel);
-    let ancestors = |group: &str| {
-        let mut path = Vec::new();
-        let mut current = group;
-        let mut seen = std::collections::BTreeSet::new();
-        while let Some(parent) = parents.get(current) {
-            if !seen.insert(parent.clone()) {
-                break;
-            }
-            path.push(parent.clone());
-            current = parent;
-        }
-        path.reverse();
-        path
-    };
-
-    let (full, entry) = match target {
-        SelectionTarget::Group(group) => {
-            let mut full = ancestors(group);
-            full.push(group.clone());
-            (full, Entry::Group(group.clone()))
-        }
-        SelectionTarget::Folder { group, path } => {
-            if path.is_empty() {
-                return None;
-            }
-            let mut full = ancestors(group);
-            full.push(group.clone());
-            full.extend(path.iter().cloned());
-            let name = path.last()?.clone();
-            (full, Entry::Group(name))
-        }
-        SelectionTarget::Item { group, path, key } => {
-            let is_root_item =
-                path.is_empty() && (group.is_empty() || root_item_group == Some(group.as_str()) && is_lifted_root_item(state, panel, group, key));
-            let mut full = if is_root_item { Vec::new() } else { ancestors(group) };
-            if !is_root_item {
-                full.push(group.clone());
-            }
-            full.extend(path.iter().cloned());
-            full.push(key.clone());
-            (full, Entry::Item(key.clone()))
-        }
-    };
-    if let SelectionTarget::Item { key, group, path } = target {
-        let is_root_item = path.is_empty() && (group.is_empty() || root_item_group == Some(group.as_str()) && is_lifted_root_item(state, panel, group, key));
-        if is_root_item {
-            return Some(FolderNodePath { parent: Vec::new(), full: vec![key.clone()], entry: Entry::RootItem { group: group.clone(), key: key.clone() } });
-        }
-    }
-    let parent = full[..full.len().saturating_sub(1)].to_vec();
-    Some(FolderNodePath { full, parent, entry })
-}
-
-fn is_lifted_root_item(state: &crate::pickers::state::PresetUi, panel: &str, group: &str, key: &str) -> bool {
-    state
-        .layout
-        .hierarchy_order
-        .get(panel)
-        .and_then(|orders| orders.get(""))
-        .is_some_and(|entries| entries.contains(&crate::pickers::state::HierarchyOrderEntry::RootItem { group: group.to_owned(), key: key.to_owned() }))
-}
-
-pub(crate) fn folder_creation_plan(
-    state: &crate::pickers::state::PresetUi,
-    panel: &str,
-    selection: &crate::pickers::browser::selection::BrowserSelection,
-    root_item_group: Option<&str>,
-) -> Option<FolderCreationPlan> {
-    use crate::pickers::browser::selection::SelectionTarget;
-
-    let mut nodes = selection
-        .targets
-        .iter()
-        .filter_map(|target| folder_node_path(state, panel, target, root_item_group).map(|path| (target.clone(), path)))
-        .collect::<Vec<_>>();
-    if nodes.is_empty() {
-        return None;
-    }
-    if nodes.len() == 1 {
-        let (_target, node) = nodes.remove(0);
-        return Some(FolderCreationPlan { parent: node.parent.clone(), before: Some(node.entry.clone()), after: true, selected: Vec::new() });
-    }
-    let mut common = nodes[0].1.parent.clone();
-    for (_, node) in nodes.iter().skip(1) {
-        let shared = common.iter().zip(&node.parent).take_while(|(a, b)| a == b).count();
-        common.truncate(shared);
-    }
-    // The shallowest named common ancestor is the first shared container below the browser root.
-    // This intentionally lifts a deeper first selection out of every intervening parent.
-    let parent = common.first().cloned().into_iter().collect::<Vec<_>>();
-    let first = &nodes[0].1;
-    let branch = first.full.get(parent.len()).cloned();
-    let before = branch.map(|branch| {
-        if !matches!(nodes[0].0, SelectionTarget::Item { .. }) || first.full.len() > parent.len() + 1 {
-            crate::pickers::state::HierarchyOrderEntry::Group(branch)
-        } else {
-            first.entry.clone()
-        }
-    });
-
-    // A selected ancestor already carries its descendants into the new folder. Avoid trying to
-    // move a descendant again after its selected parent has been reparented.
-    let selected_paths = nodes.iter().map(|(_, node)| node.full.clone()).collect::<Vec<_>>();
-    nodes.retain(|(_, node)| !selected_paths.iter().any(|other| other.len() < node.full.len() && node.full.starts_with(other)));
-    Some(FolderCreationPlan { parent, before, after: false, selected: nodes })
-}
-
-fn generic_group_names(app: &PhotocraftApp, prefix: &str) -> Vec<String> {
-    match prefix {
-        "gradient.presets" => app.session.presets.gradients.iter().map(|group| group.name.clone()).filter(|name| name != "__photocraft_root_items__").collect(),
-        "pattern.presets" => app.session.presets.pattern_groups.iter().map(|group| group.name.clone()).collect(),
-        "style.presets" => app.session.presets.styles.iter().map(|group| group.name.clone()).collect(),
-        "shape.presets" => app.session.presets.shapes.iter().map(|group| group.name.clone()).collect(),
-        "swatches" => app.session.presets.swatches.iter().map(|group| group.name.clone()).collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn generic_root_item_group(app: &PhotocraftApp, prefix: &str) -> Option<String> {
-    if prefix == "gradient.presets" { Some("__photocraft_root_items__".into()) } else { generic_group_names(app, prefix).into_iter().next() }
-}
-
-fn insert_generic_root_item(state: &mut crate::pickers::state::PresetUi, panel: &str, group_names: &[String], owner: &str, key: &str, after: Option<&str>) {
-    use crate::pickers::state::HierarchyOrderEntry as Entry;
-
-    let mut root = state.layout.hierarchy_order.get(panel).and_then(|orders| orders.get("")).cloned().unwrap_or_default();
-    let mut represented_groups: std::collections::BTreeSet<String> = root
-        .iter()
-        .filter_map(|entry| match entry {
-            Entry::Group(name) => Some(name.clone()),
-            _ => None,
-        })
-        .collect();
-    for (group_index, depth) in state.layout.nested_display_order(panel, group_names) {
-        let Some(group_name) = group_names.get(group_index) else { continue };
-        if depth == 0 && represented_groups.insert(group_name.clone()) {
-            root.push(Entry::Group(group_name.clone()));
-        }
-    }
-    let entry = Entry::RootItem { group: owner.to_owned(), key: key.to_owned() };
-    root.retain(|existing| existing != &entry);
-    let at = after
-        .and_then(|anchor| root.iter().position(|existing| existing == &Entry::RootItem { group: owner.to_owned(), key: anchor.to_owned() }))
-        .map(|index| index + 1)
-        .unwrap_or(root.len());
-    root.insert(at, entry);
-    state.layout.set_hierarchy_order(panel, "", root);
-}
-
-fn insert_generic_group_item(
-    app: &PhotocraftApp,
-    state: &mut crate::pickers::state::PresetUi,
-    panel: &str,
-    prefix: &str,
-    group: &str,
-    key: &str,
-    after: Option<&str>,
-) {
-    use crate::pickers::state::HierarchyOrderEntry as Entry;
-
-    // Resolve the complete live sibling sequence first. A partial or absent saved order must not
-    // make the new card jump ahead of existing cards when the browser next projects the hierarchy.
-    let mut entries = sibling_entries(app, state, panel, prefix, group);
-    let entry = Entry::Item(key.to_owned());
-    entries.retain(|existing| existing != &entry);
-    let at = after
-        .and_then(|anchor| entries.iter().position(|existing| existing == &Entry::Item(anchor.to_owned())))
-        .map(|index| index + 1)
-        .unwrap_or(entries.len());
-    entries.insert(at, entry);
-    state.layout.set_hierarchy_order(panel, group, entries);
-}
-
-fn generic_group_item_keys(app: &PhotocraftApp, prefix: &str, group: &str) -> Vec<String> {
-    match prefix {
-        "gradient.presets" => app
-            .session
-            .presets
-            .gradients
-            .iter()
-            .find(|value| value.name == group)
-            .map(|value| value.items.iter().map(|item| item.name.clone()).collect())
-            .unwrap_or_default(),
-        "pattern.presets" => app.session.presets.pattern_groups.iter().find(|value| value.name == group).map(|value| value.items.clone()).unwrap_or_default(),
-        "style.presets" => app
-            .session
-            .presets
-            .styles
-            .iter()
-            .find(|value| value.name == group)
-            .map(|value| value.items.iter().map(|item| item.name.clone()).collect())
-            .unwrap_or_default(),
-        "shape.presets" => app
-            .session
-            .presets
-            .shapes
-            .iter()
-            .find(|value| value.name == group)
-            .map(|value| value.items.iter().map(|item| item.name.clone()).collect())
-            .unwrap_or_default(),
-        "swatches" => app
-            .session
-            .presets
-            .swatches
-            .iter()
-            .find(|value| value.name == group)
-            .map(|value| value.items.iter().map(|item| item.name.clone()).collect())
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    }
-}
-
-fn sibling_entries(
-    app: &PhotocraftApp,
-    state: &crate::pickers::state::PresetUi,
-    panel: &str,
-    prefix: &str,
-    parent: &str,
-) -> Vec<crate::pickers::state::HierarchyOrderEntry> {
-    let names = generic_group_names(app, prefix);
-    let parents = state.layout.group_parents(panel);
-    let child_groups = names.iter().filter(|name| parents.get(*name).map(String::as_str).unwrap_or("") == parent).cloned().collect::<Vec<_>>();
-    let item_keys = if parent.is_empty() { Vec::new() } else { generic_group_item_keys(app, prefix, parent) };
-    let mut entries = state.layout.ordered_hierarchy_entries(panel, parent, &item_keys, &child_groups);
-    if parent.is_empty()
-        && prefix == "gradient.presets"
-        && let Some(root) = app.session.presets.gradients.iter().find(|group| group.name == "__photocraft_root_items__")
-    {
-        for item in &root.items {
-            let entry = crate::pickers::state::HierarchyOrderEntry::RootItem { group: root.name.clone(), key: item.name.clone() };
-            if !entries.contains(&entry) {
-                entries.push(entry);
-            }
-        }
-    }
-    entries
-}
-
-fn move_selection_into_new_group(
-    app: &mut PhotocraftApp,
-    state: &mut crate::pickers::state::PresetUi,
-    panel: &str,
-    prefix: &str,
-    new_group: &str,
-    selection: &crate::pickers::browser::selection::BrowserSelection,
-) -> Result<(), String> {
-    use crate::pickers::browser::selection::SelectionTarget;
-    use crate::pickers::state::HierarchyOrderEntry as Entry;
-
-    let root_item_group = generic_root_item_group(app, prefix);
-    let Some(plan) = folder_creation_plan(state, panel, selection, root_item_group.as_deref()) else {
-        if selection.targets.is_empty() {
-            let mut root = sibling_entries(app, state, panel, prefix, "");
-            let entry = Entry::Group(new_group.to_owned());
-            root.retain(|existing| existing != &entry);
-            root.push(entry);
-            state.layout.set_hierarchy_order(panel, "", root);
-        }
-        return Ok(());
-    };
-    let parent_name = plan.parent.last().map(String::as_str).unwrap_or("");
-    // Preserve explicitly persisted folder tokens (including empty folders) while inserting the
-    // new group. The domain-derived projection only knows real preset groups and cards, so using
-    // it alone would silently discard virtual folder siblings.
-    let mut parent_entries = state
-        .layout
-        .hierarchy_order
-        .get(panel)
-        .and_then(|orders| orders.get(parent_name))
-        .cloned()
-        .unwrap_or_else(|| sibling_entries(app, state, panel, prefix, parent_name));
-    let mut insertion_at = plan
-        .before
-        .as_ref()
-        .and_then(|before| parent_entries.iter().position(|entry| entry == before))
-        .map(|index| index + usize::from(plan.after))
-        .unwrap_or(parent_entries.len());
-    let mut new_children = Vec::new();
-
-    for (target, node) in &plan.selected {
-        match target {
-            SelectionTarget::Group(group) => {
-                let old_parent = node.parent.last().map(String::as_str).unwrap_or("");
-                let mut old_entries = sibling_entries(app, state, panel, prefix, old_parent);
-                old_entries.retain(|entry| entry != &Entry::Group(group.clone()));
-                state.layout.set_hierarchy_order(panel, old_parent, old_entries);
-                if old_parent == parent_name
-                    && let Some(position) = parent_entries.iter().position(|entry| entry == &Entry::Group(group.clone()))
-                {
-                    if position < insertion_at {
-                        insertion_at -= 1;
+        if let Some(after) = command.after {
+            match after {
+                PreparedAfterCommand::CreatedItem {
+                    adapter,
+                    prefix,
+                    destination_group,
+                    destination_folder,
+                    insertion_index,
+                    mut insertion_anchor,
+                    root_destination,
+                    selected_root_item,
+                } => {
+                    let name = result.get("name").or(result.get("pattern")).and_then(Value::as_str).unwrap_or_default().to_owned();
+                    let group = result.get("group").and_then(Value::as_str).map(str::to_owned).or(destination_group).or_else(|| adapter.item_group(app, &name));
+                    if adapter.moves_created_item()
+                        && let (Some(group), Some(index)) = (group.as_deref(), insertion_index)
+                        && let Some((id, params)) = adapter.move_created_item_command(&format!("{prefix}.edit"), &name, group, index)
+                        && run(app, &id, params).is_none()
+                    {
+                        insertion_anchor = None;
                     }
-                    parent_entries.remove(position);
+                    action_transitions::apply_created_item_transition(
+                        app,
+                        state,
+                        panel,
+                        adapter,
+                        &name,
+                        group.as_deref(),
+                        &destination_folder,
+                        insertion_anchor.as_ref(),
+                        root_destination,
+                        selected_root_item,
+                    );
                 }
-                new_children.push(Entry::Group(group.clone()));
-            }
-            SelectionTarget::Folder { path, .. } => {
-                let Some(folder_name) = path.last() else { continue };
-                let old_parent = node.parent.last().map(String::as_str).unwrap_or("");
-                let entry = Entry::Group(folder_name.clone());
-                // Nested folders are virtual hierarchy entries, not engine preset groups. Resolve
-                // their old sibling list from the canonical saved sequence so normalization does
-                // not replace the folder token with its backing cards.
-                let mut old_entries = state
-                    .layout
-                    .hierarchy_order
-                    .get(panel)
-                    .and_then(|parents| parents.get(old_parent))
-                    .cloned()
-                    .unwrap_or_else(|| sibling_entries(app, state, panel, prefix, old_parent));
-                old_entries.retain(|existing| existing != &entry);
-                state.layout.set_hierarchy_order(panel, old_parent, old_entries);
-                if old_parent == parent_name
-                    && let Some(position) = parent_entries.iter().position(|existing| existing == &entry)
-                {
-                    if position < insertion_at {
-                        insertion_at -= 1;
+                PreparedAfterCommand::CreatedGroup { adapter, prefix, selection } => {
+                    let group = result.get("group").and_then(Value::as_str).unwrap_or_default().to_owned();
+                    if group.is_empty() {
+                        continue;
                     }
-                    parent_entries.remove(position);
-                }
-                new_children.push(entry);
-            }
-            SelectionTarget::Item { group, path, key } => {
-                let source_parent = node.parent.last().map(String::as_str).unwrap_or("");
-                let item_index = new_children.iter().filter(|entry| matches!(entry, Entry::Item(_))).count();
-                let (command, params) = if prefix == "swatches" {
-                    ("swatches.move".to_owned(), json!({"swatch": key, "group": group, "to": new_group, "position": item_index}))
-                } else {
-                    (format!("{prefix}.edit"), json!({"action":"move", "preset":key, "group":group, "to":new_group, "index":item_index}))
-                };
-                run(app, &command, params).ok_or_else(|| app.ui.status.clone())?;
-                let mut old_entries = sibling_entries(app, state, panel, prefix, source_parent);
-                let old_entry = if root_item_group.as_deref() == Some(group.as_str()) && path.is_empty() && is_lifted_root_item(state, panel, group, key) {
-                    Entry::RootItem { group: group.clone(), key: key.clone() }
-                } else {
-                    Entry::Item(key.clone())
-                };
-                old_entries.retain(|entry| entry != &old_entry);
-                state.layout.set_hierarchy_order(panel, source_parent, old_entries);
-                if source_parent == parent_name
-                    && let Some(position) = parent_entries.iter().position(|entry| entry == &old_entry)
-                {
-                    if position < insertion_at {
-                        insertion_at -= 1;
+                    app.ui.status_error = false;
+                    let moves = group_creation::prepare_group_creation_moves(app, state, panel, &prefix, adapter, &group, &selection);
+                    if !execute_prepared_action(app, state, panel, moves) {
+                        let error = app.ui.status.clone();
+                        app.ui.status_error = true;
+                        state.pending_error_dialogs.insert(panel.to_owned(), format!("There was an error while creating the group. {error}"));
+                        return true;
                     }
-                    parent_entries.remove(position);
+                    if app.ui.status_error {
+                        continue;
+                    }
+                    state.clear_browser_selection(panel);
+                    state.clear_selected(panel);
+                    state.selected_group.insert(panel.to_owned(), group.clone());
+                    state.selected_group_path.insert(panel.to_owned(), Vec::new());
+                    expand_creation_destination(state, panel, adapter, &group, &[]);
+                    state.renaming = Some((panel.to_owned(), format!("group:{group}"), group));
                 }
-                new_children.push(Entry::Item(key.clone()));
             }
         }
     }
-
-    parent_entries.retain(|entry| entry != &Entry::Group(new_group.to_owned()));
-    parent_entries.insert(insertion_at.min(parent_entries.len()), Entry::Group(new_group.to_owned()));
-    state.layout.set_hierarchy_order(panel, parent_name, parent_entries);
-    state.layout.set_hierarchy_order(panel, new_group, new_children);
-    Ok(())
-}
-
-fn generic_group_len(app: &PhotocraftApp, prefix: &str, group: &str) -> usize {
-    match prefix {
-        "gradient.presets" => app.session.presets.gradients.iter().find(|g| g.name == group).map_or(0, |g| g.items.len()),
-        "pattern.presets" => app.session.presets.pattern_groups.iter().find(|g| g.name == group).map_or(0, |g| g.items.len()),
-        "style.presets" => app.session.presets.styles.iter().find(|g| g.name == group).map_or(0, |g| g.items.len()),
-        "shape.presets" => app.session.presets.shapes.iter().find(|g| g.name == group).map_or(0, |g| g.items.len()),
-        "swatches" => app.session.presets.swatches.iter().find(|g| g.name == group).map_or(0, |g| g.items.len()),
-        "tool.presets" if group.is_empty() => app.session.presets.tool_presets.len(),
-        _ => 0,
+    if prepared.clear_deleted_group_selection.is_some() {
+        action_transitions::clear_deleted_group_selection(state, panel, &successfully_deleted_groups);
     }
-}
-
-/// Expand the complete hierarchy path containing a newly-created card. Group openness is an
-/// explicit persisted set; folder openness is the absence of a collapsed-folder key. Only the
-/// destination and its ancestors change, leaving every unrelated disclosure untouched.
-pub(crate) fn expand_creation_destination(state: &mut crate::pickers::state::PresetUi, panel: &str, group: &str, folder: &[String]) {
-    if panel == "gradients" && group == "__photocraft_root_items__" {
-        return;
-    }
-    let parents = state.layout.group_parents(panel);
-    let mut ancestors = Vec::new();
-    let mut current = group.to_owned();
-    let mut seen = std::collections::BTreeSet::new();
-    while seen.insert(current.clone()) {
-        ancestors.push(current.clone());
-        let Some(parent) = parents.get(&current) else { break };
-        current = parent.clone();
-    }
-    for ancestor in ancestors.iter().rev() {
-        let key = format!("{panel}/{}", crate::pickers::state::escape_hierarchy_key_part(ancestor));
-        state.layout.expanded_groups.insert(key);
-    }
-
-    let group_key = crate::pickers::state::escape_hierarchy_key_part(group);
-    for depth in 1..=folder.len() {
-        let path = folder[..depth].iter().map(|part| crate::pickers::state::escape_hierarchy_key_part(part)).collect::<Vec<_>>().join("/");
-        state.layout.toggled.remove(&format!("{panel}/{group_key}/{path}"));
-    }
-}
-
-fn generic_item_group(app: &PhotocraftApp, prefix: &str, key: &str) -> Option<String> {
-    match prefix {
-        "gradient.presets" => app.session.presets.gradients.iter().find(|g| g.items.iter().any(|item| item.name == key)).map(|g| g.name.clone()),
-        "pattern.presets" => app.session.presets.pattern_groups.iter().find(|g| g.items.iter().any(|item| item == key)).map(|g| g.name.clone()),
-        "style.presets" => app.session.presets.styles.iter().find(|g| g.items.iter().any(|item| item.name == key)).map(|g| g.name.clone()),
-        "shape.presets" => app.session.presets.shapes.iter().find(|g| g.items.iter().any(|item| item.name == key)).map(|g| g.name.clone()),
-        "swatches" => app.session.presets.swatches.iter().find(|g| g.items.iter().any(|item| item.name == key)).map(|g| g.name.clone()),
-        "tool.presets" => app.session.presets.tool_presets.iter().any(|preset| preset.name == key).then(String::new),
-        _ => None,
-    }
-}
-
-fn generic_item_index(app: &PhotocraftApp, prefix: &str, group: &str, key: &str) -> Option<usize> {
-    match prefix {
-        "gradient.presets" => app.session.presets.gradients.iter().find(|g| g.name == group)?.items.iter().position(|i| i.name == key),
-        "pattern.presets" => app.session.presets.pattern_groups.iter().find(|g| g.name == group)?.items.iter().position(|i| i == key),
-        "style.presets" => app.session.presets.styles.iter().find(|g| g.name == group)?.items.iter().position(|i| i.name == key),
-        "shape.presets" => app.session.presets.shapes.iter().find(|g| g.name == group)?.items.iter().position(|i| i.name == key),
-        "swatches" => app.session.presets.swatches.iter().find(|g| g.name == group)?.items.iter().position(|i| i.name == key),
-        "tool.presets" if group.is_empty() => app.session.presets.tool_presets.iter().position(|preset| preset.name == key),
-        _ => None,
-    }
+    true
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{expand_creation_destination, folder_node_path, generic};
+    use super::{expand_creation_destination, generic};
     use crate::PhotocraftApp;
+    use crate::pickers::browser::hierarchy_actions::folder_node_path;
     use crate::pickers::browser::{
         asset_browser::BrowserAction,
         selection::{BrowserSelection, SelectionTarget},
@@ -868,7 +432,7 @@ mod tests {
             state.layout.expanded_groups.insert(format!("{panel}/Sibling"));
             state.layout.toggled.insert(format!("{panel}/Destination/Folder"));
 
-            expand_creation_destination(&mut state, panel, "Destination", &["Folder".into()]);
+            expand_creation_destination(&mut state, panel, crate::pickers::adapters::GenericBrowserAdapter::Gradients, "Destination", &["Folder".into()]);
 
             assert!(crate::pickers::browser::groups::group_open(&state, panel, "Parent"), "the destination's ancestor must open for {panel}");
             assert!(crate::pickers::browser::groups::group_open(&state, panel, "Destination"), "the destination group must open for {panel}");
@@ -918,7 +482,7 @@ mod tests {
             BrowserSelection { targets: vec![SelectionTarget::Item { group: group.clone(), path: Vec::new(), key: "Anchor".into() }], ..Default::default() },
         );
 
-        assert!(generic(&mut app, "swatches", "swatches", &BrowserAction::New, json!({})));
+        assert!(generic(&mut app, "swatches", "swatches", crate::pickers::adapters::GenericBrowserAdapter::Swatches, &BrowserAction::New, json!({})));
 
         let created = app.ui.presets_ui.selected["swatches"].clone();
         let siblings = &app.ui.presets_ui.layout.hierarchy_order["swatches"][&group];
@@ -933,7 +497,7 @@ mod tests {
         let first_group = app.session.presets.swatches.first().map(|group| group.name.clone()).unwrap_or_default();
         let root_groups =
             app.session.presets.swatches.iter().map(|group| crate::pickers::state::HierarchyOrderEntry::Group(group.name.clone())).collect::<Vec<_>>();
-        assert!(generic(&mut app, "swatches", "swatches", &BrowserAction::New, json!({})));
+        assert!(generic(&mut app, "swatches", "swatches", crate::pickers::adapters::GenericBrowserAdapter::Swatches, &BrowserAction::New, json!({})));
 
         let created = app.ui.presets_ui.selected.get("swatches").cloned().expect("the new swatch becomes selected");
         let group = app.ui.presets_ui.selected_group.get("swatches").cloned().expect("the new swatch retains its backing group");
@@ -947,9 +511,9 @@ mod tests {
     #[test]
     fn generic_creation_after_a_root_card_stays_at_root_and_inserts_immediately_after_it() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        assert!(generic(&mut app, "swatches", "swatches", &BrowserAction::New, json!({})));
+        assert!(generic(&mut app, "swatches", "swatches", crate::pickers::adapters::GenericBrowserAdapter::Swatches, &BrowserAction::New, json!({})));
         let first = app.ui.presets_ui.selected["swatches"].clone();
-        assert!(generic(&mut app, "swatches", "swatches", &BrowserAction::New, json!({})));
+        assert!(generic(&mut app, "swatches", "swatches", crate::pickers::adapters::GenericBrowserAdapter::Swatches, &BrowserAction::New, json!({})));
         let second = app.ui.presets_ui.selected["swatches"].clone();
         let owner = app.ui.presets_ui.selected_group["swatches"].clone();
         app.ui.presets_ui.browser_selection_snapshot.insert(
@@ -957,7 +521,7 @@ mod tests {
             BrowserSelection { targets: vec![SelectionTarget::Item { group: owner.clone(), path: Vec::new(), key: first.clone() }], ..Default::default() },
         );
 
-        assert!(generic(&mut app, "swatches", "swatches", &BrowserAction::New, json!({})));
+        assert!(generic(&mut app, "swatches", "swatches", crate::pickers::adapters::GenericBrowserAdapter::Swatches, &BrowserAction::New, json!({})));
 
         let created = app.ui.presets_ui.selected["swatches"].clone();
         let root = &app.ui.presets_ui.layout.hierarchy_order["swatches"][""];
@@ -976,7 +540,14 @@ mod tests {
             BrowserSelection { targets: vec![SelectionTarget::Item { group: String::new(), path: Vec::new(), key: "First".into() }], ..Default::default() },
         );
 
-        assert!(generic(&mut app, "toolPresets", "tool.presets", &BrowserAction::New, json!({"name":"Second", "tool":"brush", "options":{}})));
+        assert!(generic(
+            &mut app,
+            "toolPresets",
+            "tool.presets",
+            crate::pickers::adapters::GenericBrowserAdapter::ToolPresets,
+            &BrowserAction::New,
+            json!({"name":"Second", "tool":"brush", "options":{}})
+        ));
 
         let presets = &app.session.presets.tool_presets;
         let first = presets.iter().position(|preset| preset.name == "First").unwrap();
@@ -1006,7 +577,14 @@ mod tests {
             },
         );
 
-        assert!(generic(&mut app, "toolPresets", "tool.presets", &BrowserAction::New, json!({"name":"Created", "tool":"brush", "options":{}})));
+        assert!(generic(
+            &mut app,
+            "toolPresets",
+            "tool.presets",
+            crate::pickers::adapters::GenericBrowserAdapter::ToolPresets,
+            &BrowserAction::New,
+            json!({"name":"Created", "tool":"brush", "options":{}})
+        ));
 
         let names = app.session.presets.tool_presets.iter().map(|preset| preset.name.as_str()).collect::<Vec<_>>();
         assert_eq!(names, ["First", "Second", "Created", "Third"]);
@@ -1031,7 +609,14 @@ mod tests {
             },
         );
 
-        assert!(generic(&mut app, "gradients", "gradient.presets", &BrowserAction::NewNamed("Created".into()), json!({}),));
+        assert!(generic(
+            &mut app,
+            "gradients",
+            "gradient.presets",
+            crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+            &BrowserAction::NewNamed("Created".into()),
+            json!({}),
+        ));
 
         let group_a = app.session.presets.gradients.iter().find(|group| group.name == "A").unwrap();
         let group_b = app.session.presets.gradients.iter().find(|group| group.name == "B").unwrap();
@@ -1067,7 +652,15 @@ mod tests {
         let mut state = crate::pickers::state::PresetUi::default();
         state.layout.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("Existing".into())]);
 
-        assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
+        assert!(super::generic_with_state(
+            &mut app,
+            &mut state,
+            "gradients",
+            "gradient.presets",
+            crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+            &BrowserAction::CreateGroup("New".into()),
+            json!({})
+        ));
 
         assert_eq!(
             state.layout.hierarchy_order["gradients"][""],
@@ -1085,7 +678,15 @@ mod tests {
         state.select_browser_node("gradients", crate::pickers::browser::path_identity_model::PickerId::from("old-b"), true);
         state.browser_selection_snapshot.insert("gradients".into(), BrowserSelection::default());
 
-        assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
+        assert!(super::generic_with_state(
+            &mut app,
+            &mut state,
+            "gradients",
+            "gradient.presets",
+            crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+            &BrowserAction::CreateGroup("New".into()),
+            json!({})
+        ));
 
         assert!(!state.browser_node_selected("gradients", &crate::pickers::browser::path_identity_model::PickerId::from("old-a")));
         assert!(!state.browser_node_selected("gradients", &crate::pickers::browser::path_identity_model::PickerId::from("old-b")));
@@ -1111,11 +712,27 @@ mod tests {
         state.selected_group.insert("gradients".into(), "A".into());
         state.selected_group_path.insert("gradients".into(), Vec::new());
 
-        assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("First".into()), json!({})));
+        assert!(super::generic_with_state(
+            &mut app,
+            &mut state,
+            "gradients",
+            "gradient.presets",
+            crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+            &BrowserAction::CreateGroup("First".into()),
+            json!({})
+        ));
         assert_eq!(state.selected_group.get("gradients").map(String::as_str), Some("First"));
         assert!(!state.browser_selection_snapshot.contains_key("gradients"));
 
-        assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("Second".into()), json!({})));
+        assert!(super::generic_with_state(
+            &mut app,
+            &mut state,
+            "gradients",
+            "gradient.presets",
+            crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+            &BrowserAction::CreateGroup("Second".into()),
+            json!({})
+        ));
 
         assert_eq!(
             state.layout.hierarchy_order["gradients"][""],
@@ -1145,7 +762,15 @@ mod tests {
             .browser_selection_snapshot
             .insert("gradients".into(), BrowserSelection { targets: vec![SelectionTarget::Group("A".into())], ..Default::default() });
 
-        assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
+        assert!(super::generic_with_state(
+            &mut app,
+            &mut state,
+            "gradients",
+            "gradient.presets",
+            crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+            &BrowserAction::CreateGroup("New".into()),
+            json!({})
+        ));
 
         assert_eq!(
             state.layout.hierarchy_order["gradients"][""],
@@ -1176,7 +801,15 @@ mod tests {
             BrowserSelection { targets: vec![SelectionTarget::Item { group: "A".into(), path: Vec::new(), key: "First".into() }], ..Default::default() },
         );
 
-        assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
+        assert!(super::generic_with_state(
+            &mut app,
+            &mut state,
+            "gradients",
+            "gradient.presets",
+            crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+            &BrowserAction::CreateGroup("New".into()),
+            json!({})
+        ));
 
         assert_eq!(
             state.layout.hierarchy_order["gradients"]["A"],
@@ -1218,7 +851,15 @@ mod tests {
             },
         );
 
-        assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
+        assert!(super::generic_with_state(
+            &mut app,
+            &mut state,
+            "gradients",
+            "gradient.presets",
+            crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+            &BrowserAction::CreateGroup("New".into()),
+            json!({})
+        ));
 
         assert_eq!(
             state.layout.hierarchy_order["gradients"]["A"],
@@ -1268,7 +909,15 @@ mod tests {
             },
         );
 
-        assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
+        assert!(super::generic_with_state(
+            &mut app,
+            &mut state,
+            "gradients",
+            "gradient.presets",
+            crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+            &BrowserAction::CreateGroup("New".into()),
+            json!({})
+        ));
 
         assert_eq!(
             state.layout.hierarchy_order["gradients"][""],
@@ -1307,7 +956,15 @@ mod tests {
             },
         );
 
-        assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
+        assert!(super::generic_with_state(
+            &mut app,
+            &mut state,
+            "gradients",
+            "gradient.presets",
+            crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+            &BrowserAction::CreateGroup("New".into()),
+            json!({})
+        ));
 
         assert_eq!(state.layout.hierarchy_order["gradients"]["A"], [crate::pickers::state::HierarchyOrderEntry::Group("New".into())]);
         assert_eq!(state.layout.hierarchy_order["gradients"]["New"], [crate::pickers::state::HierarchyOrderEntry::Group("Nested".into())]);
@@ -1331,7 +988,15 @@ mod tests {
             BrowserSelection { targets: vec![SelectionTarget::Folder { group: "A".into(), path: vec!["Empty".into()] }], ..Default::default() },
         );
 
-        assert!(super::generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::CreateGroup("New".into()), json!({})));
+        assert!(super::generic_with_state(
+            &mut app,
+            &mut state,
+            "gradients",
+            "gradient.presets",
+            crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+            &BrowserAction::CreateGroup("New".into()),
+            json!({})
+        ));
 
         assert_eq!(
             state.layout.hierarchy_order["gradients"]["A"],

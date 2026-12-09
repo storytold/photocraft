@@ -14,11 +14,27 @@ fn append_default_is_dispatched_for_styles_and_shapes() {
     let mut state = crate::pickers::state::PresetUi::default();
 
     let styles_before = app.session.presets.styles.len();
-    assert!(generic_with_state(&mut app, &mut state, "styles", "style.presets", &BrowserAction::AppendDefault, serde_json::json!({})));
+    assert!(generic_with_state(
+        &mut app,
+        &mut state,
+        "styles",
+        "style.presets",
+        crate::pickers::adapters::GenericBrowserAdapter::Styles,
+        &BrowserAction::AppendDefault,
+        serde_json::json!({})
+    ));
     assert!(app.session.presets.styles.len() > styles_before);
 
     let shapes_before = app.session.presets.shapes.len();
-    assert!(generic_with_state(&mut app, &mut state, "shapes", "shape.presets", &BrowserAction::AppendDefault, serde_json::json!({})));
+    assert!(generic_with_state(
+        &mut app,
+        &mut state,
+        "shapes",
+        "shape.presets",
+        crate::pickers::adapters::GenericBrowserAdapter::Shapes,
+        &BrowserAction::AppendDefault,
+        serde_json::json!({})
+    ));
     assert!(app.session.presets.shapes.len() > shapes_before);
 }
 
@@ -235,7 +251,15 @@ fn deleting_a_group_action_deletes_its_nested_groups_in_the_generic_picker() {
     state.layout.set_hierarchy_order("gradients", "A", vec![crate::pickers::state::HierarchyOrderEntry::Group("B".into())]);
     state.layout.set_hierarchy_order("gradients", "B", vec![crate::pickers::state::HierarchyOrderEntry::Group("C".into())]);
 
-    assert!(generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::DeleteGroup("A".into()), serde_json::json!({}),));
+    assert!(generic_with_state(
+        &mut app,
+        &mut state,
+        "gradients",
+        "gradient.presets",
+        crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+        &BrowserAction::DeleteGroup("A".into()),
+        serde_json::json!({}),
+    ));
 
     let remaining = app.session.presets.gradients.iter().map(|group| group.name.as_str()).collect::<Vec<_>>();
     assert_eq!(remaining, ["Sibling"]);
@@ -262,6 +286,7 @@ fn renaming_a_nested_gradient_header_renames_that_group_not_its_parent() {
         &mut state,
         "gradients",
         "gradient.presets",
+        crate::pickers::adapters::GenericBrowserAdapter::Gradients,
         &BrowserAction::RenameNestedGroup { group: "Parent".into(), group_path: vec!["Folder".into()], text: "Renamed Folder".into() },
         serde_json::json!({}),
     ));
@@ -297,6 +322,7 @@ fn deleting_a_nested_gradient_header_recursively_deletes_its_subtree() {
         &mut state,
         "gradients",
         "gradient.presets",
+        crate::pickers::adapters::GenericBrowserAdapter::Gradients,
         &BrowserAction::DeleteNestedGroup { group: "Parent".into(), group_path: vec!["Folder".into()] },
         serde_json::json!({}),
     ));
@@ -325,12 +351,21 @@ fn mixed_gradient_deletion_removes_selected_group_and_uncovered_card_once() {
     }
 
     let mut state = crate::pickers::state::PresetUi::default();
-    assert!(generic_with_state(&mut app, &mut state, "gradients", "gradient.presets", &BrowserAction::DeleteGroup("B".into()), serde_json::json!({}),));
     assert!(generic_with_state(
         &mut app,
         &mut state,
         "gradients",
         "gradient.presets",
+        crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+        &BrowserAction::DeleteGroup("B".into()),
+        serde_json::json!({}),
+    ));
+    assert!(generic_with_state(
+        &mut app,
+        &mut state,
+        "gradients",
+        "gradient.presets",
+        crate::pickers::adapters::GenericBrowserAdapter::Gradients,
         &BrowserAction::DeleteItem { group: "A".into(), group_path: Vec::new(), key: "Gradient A".into() },
         serde_json::json!({}),
     ));
@@ -352,4 +387,128 @@ fn mixed_gradient_deletion_removes_selected_group_and_uncovered_card_once() {
     assert_eq!(deleted_group_b, 1, "the selected group is deleted exactly once");
     assert_eq!(deleted_gradient_a, 1, "the uncovered card is deleted exactly once");
     assert!(app.session.presets.gradients.iter().all(|group| group.items.iter().all(|item| item.name != "Gradient A" && item.name != "Gradient B")));
+}
+
+#[test]
+fn failed_group_rename_does_not_apply_picker_hierarchy_transition() {
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let mut state = crate::pickers::state::PresetUi::default();
+    state.layout.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("Missing".into())]);
+    state.selected_group.insert("gradients".into(), "Missing".into());
+
+    assert!(!generic_with_state(
+        &mut app,
+        &mut state,
+        "gradients",
+        "gradient.presets",
+        crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+        &BrowserAction::RenameGroup("Missing".into(), "Renamed".into()),
+        serde_json::json!({}),
+    ));
+
+    assert_eq!(state.layout.hierarchy_order["gradients"][""], [crate::pickers::state::HierarchyOrderEntry::Group("Missing".into())]);
+    assert_eq!(state.selected_group.get("gradients").map(String::as_str), Some("Missing"));
+    assert!(!app.session.presets.gradients.iter().any(|group| group.name == "Renamed"));
+}
+
+#[test]
+fn partial_group_delete_keeps_only_successful_command_transitions() {
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("gradient.presets.edit", serde_json::json!({"action":"newGroup", "name":"Child"})).unwrap();
+    let mut state = crate::pickers::state::PresetUi::default();
+    state.layout.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("Parent".into())]);
+    state.layout.set_hierarchy_order("gradients", "Parent", vec![crate::pickers::state::HierarchyOrderEntry::Group("Child".into())]);
+    state.selected_group.insert("gradients".into(), "Child".into());
+    let child_id = PickerId::group("Child");
+    state.browser_selection.insert("gradients".into(), BTreeSet::from([child_id.clone()]));
+    state.browser_selection_anchor.insert("gradients".into(), child_id.clone());
+    state.browser_selection_snapshot.insert(
+        "gradients".into(),
+        crate::pickers::browser::selection::BrowserSelection {
+            groups: vec!["Child".into()],
+            targets: vec![crate::pickers::browser::selection::SelectionTarget::Group("Child".into())],
+            contains_group: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(!generic_with_state(
+        &mut app,
+        &mut state,
+        "gradients",
+        "gradient.presets",
+        crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+        &BrowserAction::DeleteGroup("Parent".into()),
+        serde_json::json!({}),
+    ));
+
+    assert!(!app.session.presets.gradients.iter().any(|group| group.name == "Child"));
+    assert_eq!(state.layout.hierarchy_order["gradients"][""], [crate::pickers::state::HierarchyOrderEntry::Group("Parent".into())]);
+    assert!(state.layout.hierarchy_order["gradients"].get("Parent").is_none_or(Vec::is_empty));
+    assert!(!state.selected_group.contains_key("gradients"), "the successfully deleted child cannot remain the active group");
+    assert!(state.browser_selection["gradients"].is_empty(), "opaque IDs are invalidated after a group deletion");
+    assert!(!state.browser_selection_snapshot.contains_key("gradients"), "the derived snapshot is invalidated with its source IDs");
+    assert!(!state.browser_selection_anchor.contains_key("gradients"), "the range-selection anchor cannot point into the deleted subtree");
+}
+
+#[test]
+fn failed_group_creation_move_keeps_the_unmoved_source_hierarchy_intact() {
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("gradient.presets.edit", serde_json::json!({"action":"newGroup", "name":"Source"})).unwrap();
+    app.run("gradient.presets.new", serde_json::json!({"group":"Source", "name":"Existing"})).unwrap();
+    let mut state = crate::pickers::state::PresetUi::default();
+    state.layout.set_hierarchy_order("gradients", "", vec![crate::pickers::state::HierarchyOrderEntry::Group("Source".into())]);
+    state.layout.set_hierarchy_order(
+        "gradients",
+        "Source",
+        vec![crate::pickers::state::HierarchyOrderEntry::Item("Existing".into()), crate::pickers::state::HierarchyOrderEntry::Item("Missing".into())],
+    );
+    state.browser_selection_snapshot.insert(
+        "gradients".into(),
+        crate::pickers::browser::selection::BrowserSelection {
+            targets: vec![
+                crate::pickers::browser::selection::SelectionTarget::Item { group: "Source".into(), path: Vec::new(), key: "Existing".into() },
+                crate::pickers::browser::selection::SelectionTarget::Item { group: "Source".into(), path: Vec::new(), key: "Missing".into() },
+            ],
+            target_ids: vec![
+                (PickerId::item("Source", "Existing"), crate::pickers::browser::selection::SelectionTarget::Item { group: "Source".into(), path: Vec::new(), key: "Existing".into() }),
+                (PickerId::item("Source", "Missing"), crate::pickers::browser::selection::SelectionTarget::Item { group: "Source".into(), path: Vec::new(), key: "Missing".into() }),
+            ],
+            ..Default::default()
+        },
+    );
+    let existing_id = PickerId::item("Source", "Existing");
+    let missing_id = PickerId::item("Source", "Missing");
+    state.browser_selection.insert("gradients".into(), BTreeSet::from([existing_id.clone(), missing_id.clone()]));
+    state.browser_selection_anchor.insert("gradients".into(), existing_id);
+
+    assert!(generic_with_state(
+        &mut app,
+        &mut state,
+        "gradients",
+        "gradient.presets",
+        crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+        &BrowserAction::CreateGroup("Destination".into()),
+        serde_json::json!({}),
+    ));
+
+    assert!(app.session.presets.gradients.iter().any(|group| group.name == "Destination"));
+    assert!(app.ui.status_error, "the failed domain move should be reported");
+    assert!(state.pending_error_dialogs["gradients"].contains("There was an error while creating the group"));
+    assert_eq!(
+        state.browser_selection_snapshot["gradients"].targets,
+        [crate::pickers::browser::selection::SelectionTarget::Item { group: "Source".into(), path: Vec::new(), key: "Missing".into() }],
+        "the target whose move failed remains selected for retry",
+    );
+    assert_eq!(state.browser_selection["gradients"], BTreeSet::from([missing_id.clone()]));
+    assert_eq!(state.browser_selection_anchor.get("gradients"), Some(&missing_id));
+    assert_eq!(
+        state.layout.hierarchy_order["gradients"]["Source"],
+        [
+            crate::pickers::state::HierarchyOrderEntry::Group("Destination".into()),
+            crate::pickers::state::HierarchyOrderEntry::Item("Missing".into()),
+        ],
+        "the newly created destination remains under the common source parent, alongside the failed target",
+    );
+    assert_eq!(state.layout.hierarchy_order["gradients"]["Destination"], [crate::pickers::state::HierarchyOrderEntry::Item("Existing".into())]);
 }

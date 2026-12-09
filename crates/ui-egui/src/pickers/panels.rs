@@ -206,7 +206,7 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 run(app, "style.presets.new", json!({"name": name, "layer": layer.0, "includeEffects": include_effects, "includeBlending": include_blending}));
             }
             _ => {
-                generic(app, "styles", "style.presets", &e, json!({"name": "Style"}));
+                generic(app, "styles", "style.presets", crate::pickers::adapters::GenericBrowserAdapter::Styles, &e, json!({"name": "Style"}));
             }
         }
     }
@@ -292,7 +292,7 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 run(app, "shape.presets.place", p);
             }
             _ => {
-                generic(app, "shapes", "shape.presets", &e, json!({"name": "Shape"}));
+                generic(app, "shapes", "shape.presets", crate::pickers::adapters::GenericBrowserAdapter::Shapes, &e, json!({"name": "Shape"}));
             }
         }
     }
@@ -1096,7 +1096,14 @@ mod tests {
                 domain_hierarchy_actions: false,
                 root_item_group: None,
             },
-            capabilities: BrowserCapabilities { item_drag: false, item_drop: false, group_drag: false, selection: false, activation: false },
+            capabilities: BrowserCapabilities {
+                item_drag: false,
+                item_drop: false,
+                group_drag: false,
+                selection: false,
+                activation: false,
+                ..Default::default()
+            },
             item_context_menu: None,
             group_context_menu: None,
             nested_group_context_menu: None,

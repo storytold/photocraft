@@ -135,21 +135,20 @@ pub(crate) fn project_brush_browser<'a>(presets: &'a [BrushPreset], state: &mut 
             }
         }
     }
-    for (group, path) in folder_paths {
-        let mut parent_path = path[..path.len() - 1].to_vec();
+    for (group, path) in &folder_paths {
+        let parent_path = path[..path.len() - 1].to_vec();
         let parent_key = if parent_path.is_empty() {
-            root_group_keys.get(&group).cloned().unwrap_or_else(|| root_group_key(&group))
+            root_group_keys.get(group).cloned().unwrap_or_else(|| root_group_key(group))
         } else {
             containers
                 .values()
-                .find(|container| container.engine_group == group && container.folder == parent_path)
+                .find(|container| container.engine_group == *group && container.folder == parent_path)
                 .map(|container| container.key.clone())
-                .unwrap_or_else(|| folder_key(&group, &parent_path))
+                .unwrap_or_else(|| folder_key(group, &parent_path))
         };
         let leaf = path.last().cloned().unwrap_or_default();
-        let key = saved_child_key(state, panel, &parent_key, &leaf).unwrap_or_else(|| folder_key(&group, &path));
-        add_container(&mut containers, BrushContainer { key, engine_group: group, folder: path, label: leaf, root_group: false, root_items: false });
-        parent_path.clear();
+        let key = saved_child_key(state, panel, &parent_key, &leaf).unwrap_or_else(|| folder_key(group, path));
+        add_container(&mut containers, BrushContainer { key, engine_group: group.clone(), folder: path.clone(), label: leaf, root_group: false, root_items: false });
     }
 
     // Materialize layout-only groups/folders recursively. These entries are the durable source of
@@ -203,7 +202,15 @@ pub(crate) fn project_brush_browser<'a>(presets: &'a [BrushPreset], state: &mut 
 
     // Infer missing parent links for folders created from engine presets before using the shared
     // layout's parent map. Otherwise a first-run folder would be appended to the root sequence.
-    for container in containers.values().filter(|container| !container.root_items && !container.folder.is_empty()) {
+    // Preserve first-seen engine order for new folder siblings. `containers` is a BTreeMap,
+    // whose key order is unrelated to the flat preset order and can reorder folders by ID.
+    for (group, path) in &folder_paths {
+        let Some(container) = containers.values().find(|container| container.engine_group == *group && container.folder == *path) else {
+            continue;
+        };
+        if container.root_items || container.folder.is_empty() {
+            continue;
+        }
         if state.layout.group_parents(panel).contains_key(&container.key) {
             continue;
         }
@@ -438,9 +445,11 @@ pub enum Action {
     Rename(Renaming),
     RenameItem { panel: String, name: String, text: String },
     RenameGroup { panel: String, group: String, text: String },
+    RenameNestedGroup { panel: String, group: String, folder: Vec<String>, text: String },
     Delete(String),
     DeleteOccurrence { name: String, group: String, folder: Vec<String> },
     DeleteGroup { panel: String, group: String },
+    DeleteNestedGroup { panel: String, group: String, folder: Vec<String> },
     MoveItem { panel: String, name: String, destination: BrushContainer, before: Option<String> },
     MoveItemToKey { panel: String, name: String, destination: String, before: Option<String> },
     MoveGroup { panel: String, source: BrushContainer, destination: Option<BrushContainer>, before: Option<BrushContainer>, reorder: bool },
@@ -451,7 +460,7 @@ pub enum Action {
     Import,
     ExportSelected(Vec<String>),
     CreateGroup { group: String, targets: Vec<crate::pickers::browser::selection::SelectionTarget> },
-    CreateGroupInPanel { panel: String, group: String, targets: Vec<crate::pickers::browser::selection::SelectionTarget> },
+    CreateGroupInPanel { panel: String, group: String, selection: crate::pickers::browser::selection::BrowserSelection },
 }
 
 pub fn preview_identity(preset: &BrushPreset) -> String {
@@ -558,21 +567,21 @@ pub fn browser_actions_to_actions_for_panel(
             BrowserAction::SelectItem { key, .. } => Some(Action::Select(key)),
             BrowserAction::RenameItem { key, text, .. } => Some(Action::RenameItem { panel: panel.to_owned(), name: key, text }),
             BrowserAction::RenameGroup(group, text) => Some(Action::RenameGroup { panel: panel.to_owned(), group, text }),
-            BrowserAction::RenameNestedGroup { group, text, .. } => Some(Action::RenameGroup { panel: panel.to_owned(), group, text }),
+            BrowserAction::RenameNestedGroup { group, group_path, text } => Some(Action::RenameNestedGroup { panel: panel.to_owned(), group, folder: group_path, text }),
             BrowserAction::DeleteItem { key, .. } => preset_by_identity(presets, &key).map(|preset| Action::DeleteOccurrence {
                 name: preset.name.clone(),
                 group: preset.group.clone(),
                 folder: preset.folder.clone(),
             }),
             BrowserAction::DeleteGroup(group) => Some(Action::DeleteGroup { panel: panel.to_owned(), group }),
-            BrowserAction::DeleteNestedGroup { group, .. } => Some(Action::DeleteGroup { panel: panel.to_owned(), group }),
+            BrowserAction::DeleteNestedGroup { group, group_path } => Some(Action::DeleteNestedGroup { panel: panel.to_owned(), group, folder: group_path }),
             BrowserAction::Move(key, destination) => Some(Action::MoveItemToKey { panel: panel.to_owned(), name: key, destination, before: None }),
             BrowserAction::New => Some(Action::NewAtSelection { panel: panel.to_owned(), selection: selection.cloned() }),
             BrowserAction::NewNamed(name) => Some(Action::NewNamed { panel: panel.to_owned(), name, selection: selection.cloned() }),
             BrowserAction::CreateGroup(group) => Some(Action::CreateGroupInPanel {
                 panel: panel.to_owned(),
                 group,
-                targets: selection.map(|selection| selection.targets.clone()).unwrap_or_default(),
+                selection: selection.cloned().unwrap_or_default(),
             }),
             BrowserAction::AppendDefault => Some(Action::AppendDefault),
             BrowserAction::Import => Some(Action::Import),
@@ -653,6 +662,30 @@ fn delete_container(app: &mut PhotocraftApp, panel: &str, key: &str) {
     app.ui.status_error = false;
 }
 
+fn rename_nested_container(app: &mut PhotocraftApp, panel: &str, group: &str, folder: &[String], text: &str) {
+    let presets = app.session.tools.presets.clone();
+    let projection = project_brush_browser(&presets, &mut app.ui.presets_ui, panel);
+    let key = projection.containers.values().find(|container| container.engine_group == group && container.folder == folder).map(|container| container.key.clone());
+    if let Some(key) = key {
+        rename_container(app, panel, &key, text);
+    } else {
+        app.ui.status = "The brush folder no longer exists.".into();
+        app.ui.status_error = true;
+    }
+}
+
+fn delete_nested_container(app: &mut PhotocraftApp, panel: &str, group: &str, folder: &[String]) {
+    let presets = app.session.tools.presets.clone();
+    let projection = project_brush_browser(&presets, &mut app.ui.presets_ui, panel);
+    let key = projection.containers.values().find(|container| container.engine_group == group && container.folder == folder).map(|container| container.key.clone());
+    if let Some(key) = key {
+        delete_container(app, panel, &key);
+    } else {
+        app.ui.status = "The brush folder no longer exists.".into();
+        app.ui.status_error = true;
+    }
+}
+
 fn move_item(app: &mut PhotocraftApp, name: &str, target: &BrushContainer, before: Option<&str>) {
     let mut params = json!({ "name": name, "group": target.engine_group, "folder": target.folder });
     if let Some(before) = before {
@@ -731,6 +764,7 @@ pub fn apply(app: &mut PhotocraftApp, actions: Vec<Action>) {
             Action::Rename(rename) => rename_item(app, &rename.name, &rename.text),
             Action::RenameItem { name, text, .. } => rename_item(app, &name, &text),
             Action::RenameGroup { panel, group, text } => rename_container(app, &panel, &group, &text),
+            Action::RenameNestedGroup { panel, group, folder, text } => rename_nested_container(app, &panel, &group, &folder, &text),
             Action::Delete(name) => {
                 if run_or_status(app, "brush.presets.delete", json!({ "name": name })) {
                     app.ui.presets_ui.delete_item_key(&name);
@@ -742,6 +776,7 @@ pub fn apply(app: &mut PhotocraftApp, actions: Vec<Action>) {
                 }
             }
             Action::DeleteGroup { panel, group } => delete_container(app, &panel, &group),
+            Action::DeleteNestedGroup { panel, group, folder } => delete_nested_container(app, &panel, &group, &folder),
             Action::MoveItem { name, destination, before, .. } => move_item(app, &name, &destination, before.as_deref()),
             Action::MoveItemToKey { panel, name, destination, before } => {
                 let presets = app.session.tools.presets.clone();
@@ -787,18 +822,27 @@ pub fn apply(app: &mut PhotocraftApp, actions: Vec<Action>) {
                 }
             }
             Action::CreateGroup { group, targets } => create_brush_group(app, "brushes", &group, &targets),
-            Action::CreateGroupInPanel { panel, group, targets } => create_brush_group(app, &panel, &group, &targets),
+            Action::CreateGroupInPanel { panel, group, selection } => create_brush_group_with_selection(app, &panel, &group, &selection),
         }
     }
 }
 
 fn create_brush_group(app: &mut PhotocraftApp, panel: &str, name: &str, targets: &[crate::pickers::browser::selection::SelectionTarget]) {
+    let selection = crate::pickers::browser::selection::BrowserSelection { targets: targets.to_vec(), ..Default::default() };
+    create_brush_group_with_selection(app, panel, name, &selection);
+}
+
+fn create_brush_group_with_selection(
+    app: &mut PhotocraftApp,
+    panel: &str,
+    name: &str,
+    selection: &crate::pickers::browser::selection::BrowserSelection,
+) {
     let presets = app.session.tools.presets.clone();
     let projection = project_brush_browser(&presets, &mut app.ui.presets_ui, panel);
     let name = name.trim();
     if name.is_empty() || name == UNGROUPED {
-        app.ui.status = "Enter a valid brush group name.".into();
-        app.ui.status_error = true;
+        brush_group_creation_error(app, panel, "Enter a valid brush group name.");
         return;
     }
     use crate::pickers::browser::selection::BrowserSelection;
@@ -806,31 +850,29 @@ fn create_brush_group(app: &mut PhotocraftApp, panel: &str, name: &str, targets:
 
     // The shared creation planner works with hierarchy-node identities. Brush folder targets
     // arrive in engine coordinates, so normalize them to the projected folder keys first.
-    let normalized_targets = targets
+    let normalized_targets = selection.targets
         .iter()
         .map(|target| match target {
             crate::pickers::browser::selection::SelectionTarget::Folder { group, path } => {
                 crate::pickers::browser::selection::SelectionTarget::Group(folder_key(group, path))
             }
-            other => other.clone(),
+            other => (*other).clone(),
         })
         .collect::<Vec<_>>();
-    let selection = BrowserSelection { targets: normalized_targets, ..Default::default() };
-    let plan = crate::pickers::browser::browser_actions::folder_creation_plan(&app.ui.presets_ui, panel, &selection, Some(ROOT_ITEMS_GROUP));
+    let normalized_selection = BrowserSelection { targets: normalized_targets, ..Default::default() };
+    let plan = crate::pickers::browser::browser_actions::folder_creation_plan(&app.ui.presets_ui, panel, &normalized_selection, Some(ROOT_ITEMS_GROUP));
     let parent_key = plan.as_ref().and_then(|plan| plan.parent.last()).cloned();
     let parent = parent_key.as_ref().and_then(|key| projection.containers.get(key)).cloned();
     let nested = parent.as_ref().is_some_and(|parent| !parent.root_items);
     if nested && parent.as_ref().is_some_and(|parent| saved_child_key(&app.ui.presets_ui, panel, &parent.key, name).is_some()) {
-        app.ui.status = format!("A brush folder named `{name}` already exists in this location.");
-        app.ui.status_error = true;
+        brush_group_creation_error(app, panel, &format!("A brush folder named `{name}` already exists in this location."));
         return;
     }
     if !nested
         && (presets.iter().any(|preset| preset.group == name)
             || projection.containers.values().any(|container| container.root_group && container.label == name))
     {
-        app.ui.status = format!("A brush group named `{name}` already exists.");
-        app.ui.status_error = true;
+        brush_group_creation_error(app, panel, &format!("A brush group named `{name}` already exists."));
         return;
     }
     let destination_folder = parent
@@ -839,8 +881,7 @@ fn create_brush_group(app: &mut PhotocraftApp, panel: &str, name: &str, targets:
         .map(|parent| parent.folder.iter().cloned().chain(std::iter::once(name.to_owned())).collect::<Vec<_>>())
         .unwrap_or_default();
     if destination_folder.len() > crate::pickers::browser::hierarchy::MAX_HIERARCHY_DEPTH {
-        app.ui.status = format!("Brush folders can be nested at most {} levels deep.", crate::pickers::browser::hierarchy::MAX_HIERARCHY_DEPTH);
-        app.ui.status_error = true;
+        brush_group_creation_error(app, panel, &format!("Brush folders can be nested at most {} levels deep.", crate::pickers::browser::hierarchy::MAX_HIERARCHY_DEPTH));
         return;
     }
     let destination_group = parent.as_ref().filter(|_| nested).map(|parent| parent.engine_group.clone()).unwrap_or_else(|| name.to_owned());
@@ -854,31 +895,8 @@ fn create_brush_group(app: &mut PhotocraftApp, panel: &str, name: &str, targets:
         root_items: false,
     };
 
-    let selected = plan.as_ref().map(|plan| plan.selected.as_slice()).unwrap_or_default();
-    // Validate every source before the first command: the main engine has no batch transaction.
-    for (target, _) in selected {
-        match target {
-            crate::pickers::browser::selection::SelectionTarget::Item { key, .. } if preset_by_identity(&presets, key).is_none() => {
-                app.ui.status = "A selected brush no longer exists; no brushes were moved.".into();
-                app.ui.status_error = true;
-                return;
-            }
-            crate::pickers::browser::selection::SelectionTarget::Group(group) => {
-                if !projection.containers.contains_key(group) {
-                    app.ui.status = "A selected brush group no longer exists; no brushes were moved.".into();
-                    app.ui.status_error = true;
-                    return;
-                }
-            }
-            crate::pickers::browser::selection::SelectionTarget::Folder { group, path } if !projection.containers.contains_key(&folder_key(group, path)) => {
-                app.ui.status = "A selected brush folder no longer exists; no brushes were moved.".into();
-                app.ui.status_error = true;
-                return;
-            }
-            _ => {}
-        }
-    }
-
+    // Brush groups are layout-backed because the engine has no empty-group command. Commit the
+    // newly-created container before attempting moves so a later move failure does not erase it.
     let parent_sequence = parent_key.as_deref().unwrap_or("");
     let mut parent_entries = app.ui.presets_ui.layout.hierarchy_order.get(panel).and_then(|orders| orders.get(parent_sequence)).cloned().unwrap_or_default();
     let mut insertion_at = plan
@@ -887,8 +905,34 @@ fn create_brush_group(app: &mut PhotocraftApp, panel: &str, name: &str, targets:
         .and_then(|before| parent_entries.iter().position(|entry| entry == before))
         .map(|index| index + usize::from(plan.as_ref().is_some_and(|plan| plan.after)))
         .unwrap_or(parent_entries.len());
+    let group_entry = Entry::Group(key.clone());
+    parent_entries.retain(|entry| entry != &group_entry);
+    parent_entries.insert(insertion_at.min(parent_entries.len()), group_entry);
+    app.ui.presets_ui.layout.set_hierarchy_order(panel, parent_sequence, parent_entries.clone());
+    app.ui.presets_ui.layout.set_hierarchy_order(panel, &key, Vec::new());
+
+    let selected = plan.as_ref().map(|plan| plan.selected.as_slice()).unwrap_or_default();
+    // Validate virtual containers before the first command. Item occurrences are checked by each
+    // move command in sequence so a later failure preserves earlier successful moves.
+    for (target, _) in selected {
+        match target {
+            crate::pickers::browser::selection::SelectionTarget::Group(group) => {
+                if !projection.containers.contains_key(group) {
+                    brush_group_creation_error(app, panel, "A selected brush group no longer exists; no brushes were moved.");
+                    return;
+                }
+            }
+            crate::pickers::browser::selection::SelectionTarget::Folder { group, path } if !projection.containers.contains_key(&folder_key(group, path)) => {
+                brush_group_creation_error(app, panel, "A selected brush folder no longer exists; no brushes were moved.");
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    app.ui.status_error = false;
     let mut new_children = Vec::new();
-    for (target, node) in selected {
+    for (index, (target, node)) in selected.iter().enumerate() {
         let source_key = match target {
             crate::pickers::browser::selection::SelectionTarget::Group(group) => group.clone(),
             crate::pickers::browser::selection::SelectionTarget::Folder { group, path } => folder_key(group, path),
@@ -896,6 +940,35 @@ fn create_brush_group(app: &mut PhotocraftApp, panel: &str, name: &str, targets:
         };
         let old_entry = node.entry.clone();
         let old_parent = node.parent.last().map(String::as_str).unwrap_or("");
+        match target {
+            crate::pickers::browser::selection::SelectionTarget::Item { key, .. } => {
+                if let Err(error) = app.run("brush.presets.move", json!({ "name": key, "group": destination_group, "folder": destination_folder })) {
+                    brush_group_creation_error(app, panel, &error);
+                    retain_failed_brush_group_targets(&mut app.ui.presets_ui, panel, selection, selected, index);
+                    return;
+                }
+                new_children.push(Entry::Item(key.clone()));
+            }
+            crate::pickers::browser::selection::SelectionTarget::Group(_) | crate::pickers::browser::selection::SelectionTarget::Folder { .. } => {
+                if let Some(source) = projection.containers.get(&source_key) {
+                    move_group(app, source, Some(&destination), None, false);
+                    if app.ui.status_error {
+                        let error = app.ui.status.clone();
+                        // `move_group` can fall back to a sequence of item moves when the new
+                        // destination is empty. Reproject the actual engine result so any earlier
+                        // successful moves are reflected before the failed source stays selected.
+                        let current_presets = app.session.tools.presets.clone();
+                        project_brush_browser(&current_presets, &mut app.ui.presets_ui, panel);
+                        brush_group_creation_error(app, panel, &error);
+                        retain_failed_brush_group_targets(&mut app.ui.presets_ui, panel, selection, selected, index);
+                        return;
+                    }
+                }
+                // The old key is the stable picker identity. Projection will associate it with
+                // the new engine path through the destination's saved child entry.
+                new_children.push(Entry::Group(source_key));
+            }
+        }
         let mut old_entries = app.ui.presets_ui.layout.hierarchy_order.get(panel).and_then(|orders| orders.get(old_parent)).cloned().unwrap_or_default();
         old_entries.retain(|entry| entry != &old_entry);
         app.ui.presets_ui.layout.set_hierarchy_order(panel, old_parent, old_entries);
@@ -907,35 +980,75 @@ fn create_brush_group(app: &mut PhotocraftApp, panel: &str, name: &str, targets:
             }
             parent_entries.remove(position);
         }
-        match target {
-            crate::pickers::browser::selection::SelectionTarget::Item { key, .. } => {
-                if let Err(error) = app.run("brush.presets.move", json!({ "name": key, "group": destination_group, "folder": destination_folder })) {
-                    app.ui.status = error;
-                    app.ui.status_error = true;
-                    return;
-                }
-                new_children.push(Entry::Item(key.clone()));
-            }
-            crate::pickers::browser::selection::SelectionTarget::Group(_) | crate::pickers::browser::selection::SelectionTarget::Folder { .. } => {
-                if let Some(source) = projection.containers.get(&source_key) {
-                    move_group(app, source, Some(&destination), None, false);
-                    if app.ui.status_error {
-                        return;
-                    }
-                }
-                new_children.push(Entry::Group(source_key));
-            }
-        }
+        app.ui.presets_ui.layout.set_hierarchy_order(panel, parent_sequence, parent_entries.clone());
+        app.ui.presets_ui.layout.set_hierarchy_order(panel, &key, new_children.clone());
     }
-    parent_entries.retain(|entry| entry != &Entry::Group(key.clone()));
-    parent_entries.insert(insertion_at.min(parent_entries.len()), Entry::Group(key.clone()));
-    app.ui.presets_ui.layout.set_hierarchy_order(panel, parent_sequence, parent_entries);
-    app.ui.presets_ui.layout.set_hierarchy_order(panel, &key, new_children);
     app.ui.presets_ui.selected.remove(panel);
     app.ui.presets_ui.selected_group.insert(panel.to_owned(), key);
     app.ui.presets_ui.selected_group_path.insert(panel.to_owned(), Vec::new());
     app.ui.presets_ui.clear_browser_selection(panel);
     app.ui.status_error = false;
+}
+
+fn retain_failed_brush_group_targets(
+    state: &mut PresetUi,
+    panel: &str,
+    selection: &crate::pickers::browser::selection::BrowserSelection,
+    selected: &[(crate::pickers::browser::selection::SelectionTarget, crate::pickers::browser::browser_actions::FolderNodePath)],
+    failed_index: usize,
+) {
+    use crate::pickers::browser::selection::SelectionTarget;
+
+    let previous_anchor = state.browser_selection_anchor.get(panel).cloned();
+    let failed_normalized = selected[failed_index..].iter().map(|(target, _)| target).collect::<Vec<_>>();
+    let failed_targets = selection.targets.iter().filter(|target| {
+        let normalized = match target {
+            SelectionTarget::Folder { group, path } => SelectionTarget::Group(folder_key(group, path)),
+            other => (*other).clone(),
+        };
+        failed_normalized.iter().any(|failed| **failed == normalized)
+    }).cloned().collect::<Vec<_>>();
+    let mut remaining = selection.clone();
+    remaining.retain_targets(&failed_targets);
+    let ids = remaining.target_ids.iter().map(|(id, _)| id.clone()).collect::<BTreeSet<_>>();
+    if ids.is_empty() {
+        state.browser_selection.remove(panel);
+        state.browser_selection_anchor.remove(panel);
+    } else {
+        state.browser_selection.insert(panel.to_owned(), ids.clone());
+        if let Some(anchor) = previous_anchor.filter(|id| ids.contains(id)) {
+            state.browser_selection_anchor.insert(panel.to_owned(), anchor);
+        } else if let Some((anchor, _)) = remaining.target_ids.first() {
+            state.browser_selection_anchor.insert(panel.to_owned(), anchor.clone());
+        } else {
+            state.browser_selection_anchor.remove(panel);
+        }
+    }
+    state.clear_selected(panel);
+    if ids.is_empty() && let Some(target) = remaining.targets.first() {
+        match target {
+            SelectionTarget::Item { group, path, key } => state.set_selected_item(panel, group, path, key),
+            SelectionTarget::Group(group) => {
+                state.selected_group.insert(panel.to_owned(), group.clone());
+                state.selected_group_path.insert(panel.to_owned(), Vec::new());
+            }
+            SelectionTarget::Folder { group, path } => {
+                state.selected_group.insert(panel.to_owned(), group.clone());
+                state.selected_group_path.insert(panel.to_owned(), path.clone());
+            }
+        }
+    }
+    if remaining.targets.is_empty() {
+        state.browser_selection_snapshot.remove(panel);
+    } else {
+        state.browser_selection_snapshot.insert(panel.to_owned(), remaining);
+    }
+}
+
+fn brush_group_creation_error(app: &mut PhotocraftApp, panel: &str, message: &str) {
+    app.ui.status = message.to_owned();
+    app.ui.status_error = true;
+    app.ui.presets_ui.pending_error_dialogs.insert(panel.to_owned(), format!("There was an error while creating the group. {message}"));
 }
 
 fn group_key_for_id(id: &PickerId, identities: &BTreeMap<PickerId, PickerNodeIdentity>) -> Option<String> {
@@ -1055,8 +1168,10 @@ pub(crate) fn expand_brush_destination(app: &mut PhotocraftApp, panel: &str, gro
 
 #[cfg(test)]
 mod group_creation_tests {
-    use super::{create_brush_group, folder_key, project_brush_browser, root_group_key};
-    use crate::pickers::browser::selection::SelectionTarget;
+    use super::{apply, browser_actions_to_actions_for_panel, create_brush_group, create_brush_group_with_selection, folder_key, project_brush_browser, root_group_key};
+    use crate::pickers::browser::asset_browser::BrowserAction;
+    use crate::pickers::browser::selection::{BrowserSelection, SelectionTarget};
+    use crate::pickers::browser::path_identity_model::PickerId;
     use crate::pickers::state::HierarchyOrderEntry as Entry;
     use photocraft_engine::paint::BrushPreset;
 
@@ -1122,11 +1237,141 @@ mod group_creation_tests {
         assert_eq!(
             app.ui.presets_ui.layout.hierarchy_order["brushes"][&parent],
             [
-                Entry::Group(folder_key("Pens", &["Coarse".into()])),
                 Entry::Group(folder_key("Pens", &["Fine".into()])),
                 Entry::Group(folder_key("Pens", &["New".into()])),
+                Entry::Group(folder_key("Pens", &["Coarse".into()])),
             ]
         );
+    }
+
+    #[test]
+    fn creating_a_group_from_a_deep_folder_keeps_the_complete_folder_path() {
+        let mut ink = preset("Ink", "Pens");
+        ink.folder = vec!["Fine".into(), "Pencil".into()];
+        let mut marker = preset("Marker", "Pens");
+        marker.folder = vec!["Fine".into(), "Marker".into()];
+        let mut app = app_with(vec![ink, marker]);
+        project_brush_browser(&app.session.tools.presets.clone(), &mut app.ui.presets_ui, "brushes");
+        let selection = [SelectionTarget::Folder { group: "Pens".into(), path: vec!["Fine".into(), "Pencil".into()] }];
+
+        create_brush_group(&mut app, "brushes", "New", &selection);
+
+        assert!(app.session.tools.presets.iter().any(|preset| preset.name == "Ink" && preset.folder == ["Fine", "Pencil"]));
+        assert_eq!(
+            app.ui.presets_ui.layout.hierarchy_order["brushes"][&folder_key("Pens", &["Fine".into()])],
+            [
+                Entry::Group(folder_key("Pens", &["Fine".into(), "Pencil".into()])),
+                Entry::Group(folder_key("Pens", &["Fine".into(), "New".into()])),
+                Entry::Group(folder_key("Pens", &["Fine".into(), "Marker".into()])),
+            ]
+        );
+    }
+
+    #[test]
+    fn moving_multiple_deep_folders_into_a_new_group_preserves_each_folder_leaf() {
+        let mut pencil = preset("Ink", "Pens");
+        pencil.folder = vec!["Fine".into(), "Pencil".into()];
+        let mut marker = preset("Marker Tip", "Pens");
+        marker.folder = vec!["Fine".into(), "Marker".into()];
+        let mut app = app_with(vec![pencil, marker]);
+        project_brush_browser(&app.session.tools.presets.clone(), &mut app.ui.presets_ui, "brushes");
+        let selection = [
+            SelectionTarget::Folder { group: "Pens".into(), path: vec!["Fine".into(), "Pencil".into()] },
+            SelectionTarget::Folder { group: "Pens".into(), path: vec!["Fine".into(), "Marker".into()] },
+        ];
+
+        create_brush_group(&mut app, "brushes", "New", &selection);
+
+        assert!(app.session.tools.presets.iter().any(|preset| preset.name == "Ink" && preset.folder == ["New", "Pencil"]));
+        assert!(app.session.tools.presets.iter().any(|preset| preset.name == "Marker Tip" && preset.folder == ["New", "Marker"]));
+        assert_eq!(
+            app.ui.presets_ui.layout.hierarchy_order["brushes"][&folder_key("Pens", &["New".into()])],
+            [
+                Entry::Group(folder_key("Pens", &["Fine".into(), "Pencil".into()])),
+                Entry::Group(folder_key("Pens", &["Fine".into(), "Marker".into()])),
+            ]
+        );
+        let current_presets = app.session.tools.presets.clone();
+        let projected = project_brush_browser(&current_presets, &mut app.ui.presets_ui, "brushes");
+        assert_eq!(projected.containers[&folder_key("Pens", &["Fine".into(), "Pencil".into()])].folder, ["New", "Pencil"]);
+        assert_eq!(projected.containers[&folder_key("Pens", &["Fine".into(), "Marker".into()])].folder, ["New", "Marker"]);
+    }
+
+    #[test]
+    fn failed_brush_group_move_keeps_the_created_group_and_opens_an_error_dialog() {
+        let mut app = app_with(vec![preset("Pen", "Pens")]);
+        project_brush_browser(&app.session.tools.presets.clone(), &mut app.ui.presets_ui, "brushes");
+        let group = root_group_key("Pens");
+        let pen = SelectionTarget::Item { group: group.clone(), path: Vec::new(), key: "Pen".into() };
+        let missing = SelectionTarget::Item { group: group.clone(), path: Vec::new(), key: "Missing".into() };
+        let pen_id = PickerId::item(group.clone(), "Pen");
+        let missing_id = PickerId::item(group, "Missing");
+        let selection = BrowserSelection {
+            targets: vec![pen.clone(), missing.clone()],
+            target_ids: vec![(pen_id.clone(), pen), (missing_id.clone(), missing)],
+            ..Default::default()
+        };
+        app.ui.presets_ui.browser_selection.insert("brushes".into(), std::collections::BTreeSet::from([pen_id, missing_id.clone()]));
+        app.ui.presets_ui.browser_selection_anchor.insert("brushes".into(), missing_id.clone());
+        app.ui.presets_ui.browser_selection_snapshot.insert("brushes".into(), selection.clone());
+
+        create_brush_group_with_selection(&mut app, "brushes", "New", &selection);
+
+        let created = folder_key("Pens", &["New".into()]);
+        assert!(app.ui.presets_ui.layout.hierarchy_order["brushes"][&root_group_key("Pens")].contains(&Entry::Group(created.clone())));
+        assert_eq!(app.ui.presets_ui.layout.hierarchy_order["brushes"][&created], [Entry::Item("Pen".into())]);
+        assert!(app.ui.status_error);
+        assert!(app.ui.presets_ui.pending_error_dialogs["brushes"].contains("There was an error while creating the group"));
+        assert_eq!(app.ui.presets_ui.browser_selection["brushes"], std::collections::BTreeSet::from([missing_id.clone()]));
+        assert_eq!(app.ui.presets_ui.browser_selection_anchor.get("brushes"), Some(&missing_id));
+        assert_eq!(app.ui.presets_ui.browser_selection_snapshot["brushes"].targets, [SelectionTarget::Item {
+            group: root_group_key("Pens"), path: Vec::new(), key: "Missing".into()
+        }]);
+        assert!(app.session.tools.presets.iter().any(|preset| preset.name == "Pen" && preset.group == "Pens" && preset.folder == ["New"]), "the successful move remains committed");
+    }
+
+    #[test]
+    fn nested_folder_rename_targets_the_requested_engine_folder_only() {
+        let mut pencil = preset("Ink", "Pens");
+        pencil.folder = vec!["Fine".into(), "Pencil".into()];
+        let mut marker = preset("Marker Tip", "Pens");
+        marker.folder = vec!["Fine".into(), "Marker".into()];
+        let mut app = app_with(vec![pencil, marker]);
+        let actions = browser_actions_to_actions_for_panel(
+            &app.session.tools.presets,
+            "brushes",
+            vec![BrowserAction::RenameNestedGroup {
+                group: "Pens".into(),
+                group_path: vec!["Fine".into(), "Pencil".into()],
+                text: "Graphite".into(),
+            }],
+            None,
+        );
+
+        apply(&mut app, actions);
+
+        assert!(app.session.tools.presets.iter().any(|preset| preset.name == "Ink" && preset.group == "Pens" && preset.folder == ["Fine", "Graphite"]));
+        assert!(app.session.tools.presets.iter().any(|preset| preset.name == "Marker Tip" && preset.group == "Pens" && preset.folder == ["Fine", "Marker"]));
+    }
+
+    #[test]
+    fn nested_folder_delete_targets_the_requested_engine_folder_only() {
+        let mut pencil = preset("Ink", "Pens");
+        pencil.folder = vec!["Fine".into(), "Pencil".into()];
+        let mut marker = preset("Marker Tip", "Pens");
+        marker.folder = vec!["Fine".into(), "Marker".into()];
+        let mut app = app_with(vec![pencil, marker]);
+        let actions = browser_actions_to_actions_for_panel(
+            &app.session.tools.presets,
+            "brushes",
+            vec![BrowserAction::DeleteNestedGroup { group: "Pens".into(), group_path: vec!["Fine".into(), "Pencil".into()] }],
+            None,
+        );
+
+        apply(&mut app, actions);
+
+        assert!(!app.session.tools.presets.iter().any(|preset| preset.name == "Ink"));
+        assert!(app.session.tools.presets.iter().any(|preset| preset.name == "Marker Tip" && preset.group == "Pens" && preset.folder == ["Fine", "Marker"]));
     }
 
     #[test]

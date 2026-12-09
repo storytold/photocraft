@@ -6,7 +6,13 @@ use crate::pickers::browser::context_menu::SelectionMenuModel;
 use crate::pickers::browser::labels::{PickerAction, PickerAsset, label, menu_labels};
 use crate::pickers::state::PresetUi;
 
-fn browser_actions_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut PresetUi, panel: &str) {
+fn browser_actions_menu(
+    app: &mut PhotocraftApp,
+    ui: &mut egui::Ui,
+    state: &mut PresetUi,
+    panel: &str,
+    action_adapter: crate::pickers::adapters::GenericBrowserAdapter,
+) {
     let Some(asset_kind) = PickerAsset::from_panel(panel) else {
         return;
     };
@@ -60,7 +66,7 @@ fn browser_actions_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut 
     let confirmed = crate::pickers::browser::popup_dialogs::confirm_deletions(ui, panel, &[], requested_deletions);
     if !confirmed.is_empty() {
         for action in &confirmed {
-            crate::pickers::browser::browser_actions::generic_with_state(app, state, panel, prefix, action, serde_json::json!({}));
+            crate::pickers::browser::browser_actions::generic_with_state(app, state, panel, prefix, action_adapter, action, serde_json::json!({}));
         }
         ui.close();
     }
@@ -86,10 +92,22 @@ pub(crate) fn shared_picker_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, pan
     if !crate::pickers::panels::shared_docking(&format!("window.panel.{panel}")) {
         return false;
     }
+    // The panel boundary chooses the domain adapter. The shared executor receives that choice
+    // explicitly and does not infer it from the command prefix.
+    let action_adapter = match panel {
+        "swatches" => crate::pickers::adapters::GenericBrowserAdapter::Swatches,
+        "gradients" => crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+        "patterns" => crate::pickers::adapters::GenericBrowserAdapter::Patterns,
+        "styles" => crate::pickers::adapters::GenericBrowserAdapter::Styles,
+        "shapes" => crate::pickers::adapters::GenericBrowserAdapter::Shapes,
+        "toolPresets" => crate::pickers::adapters::GenericBrowserAdapter::ToolPresets,
+        "cloneSource" => crate::pickers::adapters::GenericBrowserAdapter::OtherPresets,
+        _ => return false,
+    };
     let mut state = std::mem::take(&mut app.ui.presets_ui);
     let app_cell = std::cell::RefCell::new(app);
     let mut leading = |ui: &mut egui::Ui, state: &mut crate::pickers::state::PresetUi, _panel: &str| {
-        browser_actions_menu(&mut app_cell.borrow_mut(), ui, state, panel);
+        browser_actions_menu(&mut app_cell.borrow_mut(), ui, state, panel, action_adapter);
     };
     let mut trailing = |ui: &mut egui::Ui, state: &mut crate::pickers::state::PresetUi, _panel: &str| {
         let mut app = app_cell.borrow_mut();
@@ -394,7 +412,7 @@ mod tests {
         let mut harness = Harness::builder().with_size(vec2(520.0, 520.0)).build_ui_state(
             |ui, (app, state): &mut (PhotocraftApp, PresetUi)| {
                 crate::pickers::shell::picker_menu_popup(ui, "Panel menu", egui::Vec2::ZERO, |ui| {
-                    browser_actions_menu(app, ui, state, "gradients");
+                    browser_actions_menu(app, ui, state, "gradients", crate::pickers::adapters::GenericBrowserAdapter::Gradients);
                 });
             },
             (app, state),
@@ -416,7 +434,7 @@ mod tests {
         let mut harness = Harness::builder().with_size(vec2(420.0, 360.0)).build_ui_state(
             |ui, (app, state): &mut (PhotocraftApp, PresetUi)| {
                 crate::pickers::shell::picker_menu_popup(ui, "Panel menu", egui::Vec2::ZERO, |ui| {
-                    super::browser_actions_menu(app, ui, state, "gradients");
+                    super::browser_actions_menu(app, ui, state, "gradients", crate::pickers::adapters::GenericBrowserAdapter::Gradients);
                 });
                 let _ = crate::pickers::browser::popup_dialogs::show_new_gradient_preset_dialog(ui);
             },
@@ -536,7 +554,7 @@ mod tests {
         let mut harness = Harness::builder().with_size(vec2(420.0, 360.0)).build_ui_state(
             |ui, (app, state): &mut (PhotocraftApp, PresetUi)| {
                 crate::pickers::shell::picker_menu_popup(ui, "Panel menu", egui::Vec2::ZERO, |ui| {
-                    browser_actions_menu(app, ui, state, "gradients");
+                    browser_actions_menu(app, ui, state, "gradients", crate::pickers::adapters::GenericBrowserAdapter::Gradients);
                 });
                 let mut actions = Vec::new();
                 let mut paint = |_: &egui::Ui, _: egui::Rect, _: usize, _: usize, _: crate::pickers::browser::asset_browser::ItemPaintState| {};
@@ -577,7 +595,7 @@ mod tests {
         let mut harness = Harness::builder().with_size(vec2(420.0, 360.0)).build_ui_state(
             |ui, (app, state): &mut (PhotocraftApp, PresetUi)| {
                 crate::pickers::shell::picker_menu_popup(ui, "Panel menu", egui::Vec2::ZERO, |ui| {
-                    browser_actions_menu(app, ui, state, "gradients");
+                    browser_actions_menu(app, ui, state, "gradients", crate::pickers::adapters::GenericBrowserAdapter::Gradients);
                 });
             },
             (app, state),

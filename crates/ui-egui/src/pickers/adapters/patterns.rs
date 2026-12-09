@@ -213,7 +213,7 @@ pub(crate) fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 run(app, "pattern.presets.reset", json!({"append": true}));
             }
             _ => {
-                generic(app, "patterns", "pattern.presets", &event, json!({}));
+                generic(app, "patterns", "pattern.presets", crate::pickers::adapters::GenericBrowserAdapter::Patterns, &event, json!({}));
             }
         }
     }
@@ -357,7 +357,7 @@ pub(crate) fn compact_pattern_browser(
         // Compact pickers have no domain-command context for committing item or group moves.
         // Keep selection/activation available, but do not expose drag semantics that could only
         // mutate this popup's transient PresetUi projection.
-        capabilities: BrowserCapabilities { item_drag: false, item_drop: false, group_drag: false, selection: true, activation: true },
+        capabilities: BrowserCapabilities { item_drag: false, item_drop: false, group_drag: false, selection: true, activation: true, ..Default::default() },
         item_context_menu: Some(compact_item_context_menu),
         group_context_menu: Some(compact_group_context_menu),
         nested_group_context_menu: None,
@@ -418,7 +418,7 @@ pub(crate) fn apply_compact_pattern_actions(app: &mut PhotocraftApp, panel: &'st
             _ => None,
         };
         let selected_before = deleted_key.and_then(|_| app.ui.presets_ui.selected.get(panel).cloned());
-        if generic(app, panel, "pattern.presets", &event, json!({}))
+        if generic(app, panel, "pattern.presets", crate::pickers::adapters::GenericBrowserAdapter::Patterns, &event, json!({}))
             && let (Some(key), Some(selected)) = (deleted_key, selected_before)
             && selected != key
         {

@@ -687,6 +687,32 @@ pub(crate) fn confirm_deletions(ui: &mut egui::Ui, panel: &str, groups: &[GroupV
     }
 }
 
+/// Display a one-shot error produced by a picker action after its domain operation partially
+/// succeeded. Kept in shared picker state so every picker adapter uses the same modal.
+pub(crate) fn show_picker_error_dialog(ui: &mut egui::Ui, state: &mut crate::pickers::state::PresetUi, panel: &str) {
+    let Some(message) = state.pending_error_dialogs.get(panel).cloned() else { return };
+    let ctx = ui.ctx().clone();
+    let id = egui::Id::new(("picker-operation-error", panel));
+    let mut acknowledged = false;
+    show_popup_dialog(&ctx, id, "PhotoCraft", egui::vec2(300.0, 76.0), |ui| {
+        ui.vertical(|ui| {
+            ui.label(message);
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() - 75.0) * 0.5);
+                let ok = ui.add_sized(egui::vec2(75.0, 20.0), egui::Button::new(tl!("OK")));
+                acknowledged = ok.clicked();
+                let mut decision = acknowledged.then_some(true);
+                apply_dialog_keyboard(&ctx, &mut decision, &ok, &ok);
+                acknowledged = decision.is_some();
+            });
+        });
+    });
+    if acknowledged {
+        state.pending_error_dialogs.remove(panel);
+    }
+}
+
 /// Show a compact, draggable popup with the standard card frame and title band.
 fn show_popup_dialog<T>(ctx: &egui::Context, id: egui::Id, title: &str, content_size: egui::Vec2, contents: impl FnOnce(&mut egui::Ui) -> T) -> T {
     const MARGIN: f32 = 12.0;

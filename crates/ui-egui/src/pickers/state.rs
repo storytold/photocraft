@@ -8,6 +8,7 @@ pub(crate) use super::browser::data::HierarchyOrderEntry;
 use super::browser::data::PickerBrowserData;
 pub(crate) use super::browser::data::escape_hierarchy_key_part;
 pub(crate) use super::browser::inline_rename::{InlineGroupRenameState, ItemRenameState};
+#[cfg(test)]
 pub(crate) use super::browser::path_identity_model::MAX_GROUP_DEPTH;
 
 /// Shared asset-picker presentation. Dimensions include the two-pixel card border.
@@ -64,8 +65,10 @@ pub(crate) struct NestedGroupRenameState {
     pub(crate) text: String,
 }
 
-/// Compatibility name for the browser-derived snapshot. The canonical selected IDs remain in
-/// `browser_selection`; this value is rebuilt from them and is never edited independently.
+/// Compatibility name for the browser-selection projection. Canonical opaque IDs live in
+/// `browser_selection`; this cache is rebuilt from the current hierarchy and may temporarily hold
+/// a context-menu fallback for an unselected hit target. It is invalidated when item identities
+/// change rather than being patched independently.
 pub(crate) type BrowserSelectionSnapshot = super::browser::selection::BrowserSelection;
 
 /// Panel state (serde, so the control channel can read and drive it).
@@ -115,6 +118,8 @@ pub struct PresetUi {
     /// the active preset used by commands; these identities describe only the visible UI selection.
     #[serde(skip)]
     pub(crate) browser_selection: BTreeMap<String, std::collections::BTreeSet<crate::pickers::browser::path_identity_model::PickerId>>,
+    /// Derived domain-facing view for menus and batch operations. Never persisted; browser IDs
+    /// remain the canonical selection and this projection is rebuilt against the live hierarchy.
     #[serde(skip)]
     pub(crate) browser_selection_snapshot: BTreeMap<String, BrowserSelectionSnapshot>,
     #[serde(skip)]
@@ -157,6 +162,9 @@ pub struct PresetUi {
     /// Active inline group rename shared by root and nested group headers.
     #[serde(skip)]
     pub(crate) inline_group_renaming: Option<InlineGroupRenameState>,
+    /// One-shot picker operation errors shown in the shared modal layer.
+    #[serde(skip)]
+    pub(crate) pending_error_dialogs: BTreeMap<String, String>,
 }
 
 /// Asset-neutral identity retained by the shared recent-items strip.
@@ -187,28 +195,6 @@ impl PresetUi {
                 }
             }
         }
-        for selection in self.browser_selection_snapshot.values_mut() {
-            for (_, item) in &mut selection.selected_items {
-                if item.key.as_str() == from {
-                    item.key = to.to_owned();
-                }
-                if item.name.as_str() == from {
-                    item.name = to.to_owned();
-                }
-            }
-            for (_, key) in selection.cards.iter_mut().chain(selection.selected_cards.iter_mut()) {
-                if key.as_str() == from {
-                    *key = to.to_owned();
-                }
-            }
-            for target in &mut selection.targets {
-                if let super::browser::selection::SelectionTarget::Item { key, .. } = target
-                    && key.as_str() == from
-                {
-                    *key = to.to_owned();
-                }
-            }
-        }
         if let Some(rename) = &mut self.item_renaming
             && rename.key == from
         {
@@ -231,12 +217,6 @@ impl PresetUi {
         self.selected.retain(|_, selected| selected.as_str() != key);
         for recent in self.recent_items.values_mut() {
             recent.retain(|item| item.key != key);
-        }
-        for selection in self.browser_selection_snapshot.values_mut() {
-            selection.selected_items.retain(|(_, item)| item.key != key);
-            selection.cards.retain(|(_, item)| item != key);
-            selection.selected_cards.retain(|(_, item)| item != key);
-            selection.targets.retain(|target| !matches!(target, super::browser::selection::SelectionTarget::Item { key: item, .. } if item == key));
         }
         if self.item_renaming.as_ref().is_some_and(|rename| rename.key == key) {
             self.item_renaming = None;
@@ -751,6 +731,13 @@ mod tests {
     #[test]
     fn brush_item_rename_preserves_saved_positions_and_selection_keys() {
         let mut state = PresetUi::default();
+        state.browser_selection_snapshot.insert(
+            "brushes".into(),
+            super::BrowserSelectionSnapshot {
+                targets: vec![super::super::browser::selection::SelectionTarget::Item { group: "Pens".into(), path: Vec::new(), key: "Old".into() }],
+                ..Default::default()
+            },
+        );
         state.layout.set_hierarchy_order("brushes", "", vec![HierarchyOrderEntry::RootItem { group: "__photocraft_root_items__".into(), key: "Old".into() }]);
         state.layout.set_hierarchy_order("brushes", "Pens", vec![HierarchyOrderEntry::Item("Old".into())]);
         state.selected.insert("brushes".into(), "Old".into());
@@ -765,16 +752,25 @@ mod tests {
         assert_eq!(state.layout.hierarchy_order["brushes"]["Pens"], vec![HierarchyOrderEntry::Item("Renamed".into())]);
         assert_eq!(state.selected["brushes"], "Renamed");
         assert_eq!(state.recent_items["brushes"][0].key, "Renamed");
+        assert!(!state.browser_selection_snapshot.contains_key("brushes"), "the derived projection is invalidated instead of patched independently");
     }
 
     #[test]
     fn brush_item_delete_removes_saved_positions_and_recents() {
         let mut state = PresetUi::default();
+        state.browser_selection_snapshot.insert(
+            "brushes".into(),
+            super::BrowserSelectionSnapshot {
+                targets: vec![super::super::browser::selection::SelectionTarget::Item { group: "Pens".into(), path: Vec::new(), key: "Gone".into() }],
+                ..Default::default()
+            },
+        );
         state.layout.set_hierarchy_order("brushes", "Pens", vec![HierarchyOrderEntry::Item("Gone".into())]);
         state.record_recent_item("brushes", "Pens", &[], "Gone");
         state.delete_item_key("Gone");
         assert!(state.layout.hierarchy_order["brushes"]["Pens"].is_empty());
         assert!(state.recent_items["brushes"].is_empty());
+        assert!(!state.browser_selection_snapshot.contains_key("brushes"), "the derived projection is invalidated instead of patched independently");
     }
 
     #[test]

@@ -63,7 +63,14 @@ fn harness_with_state_layout(groups: Vec<GroupView>, size: Vec2, mut initial_sta
                     domain_hierarchy_actions: false,
                     root_item_group: None,
                 },
-                capabilities: BrowserCapabilities { item_drag: true, item_drop: true, group_drag: true, selection: true, activation: true },
+                capabilities: BrowserCapabilities {
+                    item_drag: true,
+                    item_drop: true,
+                    group_drag: true,
+                    selection: true,
+                    activation: true,
+                    ..Default::default()
+                },
                 item_context_menu: None,
                 group_context_menu: None,
                 nested_group_context_menu: None,
@@ -121,7 +128,14 @@ fn harness_with_intent_capture(
                     domain_hierarchy_actions: false,
                     root_item_group: None,
                 },
-                capabilities: BrowserCapabilities { item_drag: true, item_drop: true, group_drag: true, selection: true, activation: true },
+                capabilities: BrowserCapabilities {
+                    item_drag: true,
+                    item_drop: true,
+                    group_drag: true,
+                    selection: true,
+                    activation: true,
+                    ..Default::default()
+                },
                 item_context_menu: None,
                 group_context_menu: None,
                 nested_group_context_menu: None,
@@ -895,7 +909,14 @@ fn item_drag_preview_presses_against_asset_browser_viewport_edge() {
                     domain_hierarchy_actions: false,
                     root_item_group: None,
                 },
-                capabilities: BrowserCapabilities { item_drag: true, item_drop: false, group_drag: false, selection: false, activation: false },
+                capabilities: BrowserCapabilities {
+                    item_drag: true,
+                    item_drop: false,
+                    group_drag: false,
+                    selection: false,
+                    activation: false,
+                    ..Default::default()
+                },
                 item_context_menu: None,
                 group_context_menu: None,
                 nested_group_context_menu: None,
@@ -984,7 +1005,14 @@ fn item_drag_preview_follows_cursor_with_original_pickup_offset_after_leaving_as
                     domain_hierarchy_actions: false,
                     root_item_group: None,
                 },
-                capabilities: BrowserCapabilities { item_drag: true, item_drop: false, group_drag: false, selection: false, activation: false },
+                capabilities: BrowserCapabilities {
+                    item_drag: true,
+                    item_drop: false,
+                    group_drag: false,
+                    selection: false,
+                    activation: false,
+                    ..Default::default()
+                },
                 item_context_menu: None,
                 group_context_menu: None,
                 nested_group_context_menu: None,
@@ -1478,7 +1506,14 @@ fn domain_active_item_does_not_select_a_card_in_a_fresh_browser() {
                     domain_hierarchy_actions: false,
                     root_item_group: None,
                 },
-                capabilities: BrowserCapabilities { item_drag: false, item_drop: false, group_drag: false, selection: true, activation: true },
+                capabilities: BrowserCapabilities {
+                    item_drag: false,
+                    item_drop: false,
+                    group_drag: false,
+                    selection: true,
+                    activation: true,
+                    ..Default::default()
+                },
                 item_context_menu: None,
                 group_context_menu: None,
                 nested_group_context_menu: None,
@@ -1531,7 +1566,14 @@ fn browser_selection_clears_only_when_empty_browser_space_is_clicked() {
                     domain_hierarchy_actions: false,
                     root_item_group: None,
                 },
-                capabilities: BrowserCapabilities { item_drag: false, item_drop: false, group_drag: false, selection: true, activation: true },
+                capabilities: BrowserCapabilities {
+                    item_drag: false,
+                    item_drop: false,
+                    group_drag: false,
+                    selection: true,
+                    activation: true,
+                    ..Default::default()
+                },
                 item_context_menu: None,
                 group_context_menu: None,
                 nested_group_context_menu: None,
@@ -1632,7 +1674,14 @@ fn root_cards_from_different_backing_groups_share_one_grid_and_keep_owner_identi
                     domain_hierarchy_actions: false,
                     root_item_group: None,
                 },
-                capabilities: super::BrowserCapabilities { item_drag: true, item_drop: true, group_drag: true, selection: true, activation: true },
+                capabilities: super::BrowserCapabilities {
+                    item_drag: true,
+                    item_drop: true,
+                    group_drag: true,
+                    selection: true,
+                    activation: true,
+                    ..Default::default()
+                },
                 item_context_menu: None,
                 group_context_menu: None,
                 nested_group_context_menu: None,
@@ -1911,7 +1960,14 @@ fn earlier_unrelated_browser_does_not_consume_another_browsers_release_payload()
                         domain_hierarchy_actions: false,
                         root_item_group: None,
                     },
-                    capabilities: BrowserCapabilities { item_drag: true, item_drop: true, group_drag: true, selection: true, activation: true },
+                    capabilities: BrowserCapabilities {
+                        item_drag: true,
+                        item_drop: true,
+                        group_drag: true,
+                        selection: true,
+                        activation: true,
+                        ..Default::default()
+                    },
                     item_context_menu: None,
                     group_context_menu: None,
                     nested_group_context_menu: None,
@@ -1942,7 +1998,14 @@ fn earlier_unrelated_browser_does_not_consume_another_browsers_release_payload()
                         domain_hierarchy_actions: false,
                         root_item_group: None,
                     },
-                    capabilities: BrowserCapabilities { item_drag: true, item_drop: true, group_drag: true, selection: true, activation: true },
+                    capabilities: BrowserCapabilities {
+                        item_drag: true,
+                        item_drop: true,
+                        group_drag: true,
+                        selection: true,
+                        activation: true,
+                        ..Default::default()
+                    },
                     item_context_menu: None,
                     group_context_menu: None,
                     nested_group_context_menu: None,
@@ -3080,7 +3143,14 @@ mod filter_tests {
                         domain_hierarchy_actions: true,
                         root_item_group: None,
                     },
-                    capabilities: BrowserCapabilities { item_drag: false, item_drop: false, group_drag: true, selection: false, activation: false },
+                    capabilities: BrowserCapabilities {
+                        item_drag: false,
+                        item_drop: false,
+                        group_drag: true,
+                        selection: false,
+                        activation: false,
+                        ..Default::default()
+                    },
                     item_context_menu: None,
                     group_context_menu: None,
                     nested_group_context_menu: None,
@@ -3595,7 +3665,8 @@ mod moved_unit_tests {
     }
     #[cfg(test)]
     mod display_layout_tests {
-        use super::{canvas_drop_target, item_grid_position, list_layout_geometry};
+        use super::canvas_drop_target;
+        use crate::pickers::browser::items::{item_grid_position, list_layout_geometry};
         use crate::pickers::browser::path_identity_model::PickerId;
         use crate::pickers::state::{PickerDisplayMode, PresetUi};
 

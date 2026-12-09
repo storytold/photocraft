@@ -31,6 +31,24 @@ use crate::pickers::state::{PickerDisplayMode, PresetUi};
 pub const PANEL: &str = "swatches";
 /// Default cell size: Photoshop's small swatches.
 const DEFAULT_SIZE: f32 = 22.0;
+
+/// Translate the shared browser's group operations into the Swatches command vocabulary.
+pub(crate) fn generic_group_command(action: super::GenericGroupAction, group: Option<&str>, name: Option<&str>) -> (String, Value) {
+    let command = match action {
+        super::GenericGroupAction::Rename => "swatches.renameGroup",
+        super::GenericGroupAction::Delete => "swatches.deleteGroup",
+        super::GenericGroupAction::Create => "swatches.newGroup",
+    };
+    let mut params = json!({});
+    if let Some(group) = group {
+        params["group"] = json!(group);
+    }
+    if let Some(name) = name {
+        params["name"] = json!(name);
+    }
+    (command.to_owned(), params)
+}
+
 type SwatchColorTable = Vec<Vec<Color32>>;
 type SharedSwatchColorTable = Arc<SwatchColorTable>;
 
@@ -140,7 +158,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             },
             // Cross-group membership uses the Swatches domain command; sibling/group order is saved
             // in the canonical picker layout state.
-            capabilities: BrowserCapabilities::default(),
+            capabilities: BrowserCapabilities { tiny_thumbnail_border: false, ..Default::default() },
             item_context_menu: Some(standard_item_context_menu),
             group_context_menu: Some(standard_group_context_menu),
             nested_group_context_menu: None,
@@ -240,7 +258,14 @@ fn handle(app: &mut PhotocraftApp, e: BrowserAction, background: bool) {
             }
         }
         action => {
-            crate::pickers::browser::browser_actions::generic(app, PANEL, "swatches", &action, json!({}));
+            crate::pickers::browser::browser_actions::generic(
+                app,
+                PANEL,
+                "swatches",
+                crate::pickers::adapters::GenericBrowserAdapter::Swatches,
+                &action,
+                json!({}),
+            );
         }
     }
 }
@@ -574,7 +599,14 @@ mod tests {
     fn shared_browser_action_dispatch_creates_a_swatch_in_the_selected_group() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.ui.presets_ui.selected.insert(PANEL.into(), "Dark Red".into());
-        let handled = crate::pickers::browser::browser_actions::generic(&mut app, PANEL, "swatches", &BrowserAction::New, json!({}));
+        let handled = crate::pickers::browser::browser_actions::generic(
+            &mut app,
+            PANEL,
+            "swatches",
+            crate::pickers::adapters::GenericBrowserAdapter::Swatches,
+            &BrowserAction::New,
+            json!({}),
+        );
 
         assert!(handled);
         let group = app.session.presets.swatches.iter().find(|group| group.name == "Dark").unwrap();
@@ -582,6 +614,53 @@ mod tests {
         assert_eq!(group.items.get(selected + 1).map(|item| item.name.as_str()), Some("Color Swatch 1"));
         assert_eq!(app.ui.presets_ui.selected.get(PANEL).map(String::as_str), Some("Color Swatch 1"));
         assert!(app.ui.presets_ui.renaming.is_some());
+    }
+
+    #[test]
+    fn shared_group_actions_use_the_swatches_adapter_command_contract() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut state = app.ui.presets_ui.clone();
+
+        assert!(crate::pickers::browser::browser_actions::generic_with_state(
+            &mut app,
+            &mut state,
+            PANEL,
+            "swatches",
+            crate::pickers::adapters::GenericBrowserAdapter::Swatches,
+            &BrowserAction::CreateGroup("Adapter Group".into()),
+            json!({}),
+        ));
+        assert!(app.session.presets.swatches.iter().any(|group| group.name == "Adapter Group"));
+
+        assert!(crate::pickers::browser::browser_actions::generic_with_state(
+            &mut app,
+            &mut state,
+            PANEL,
+            "swatches",
+            crate::pickers::adapters::GenericBrowserAdapter::Swatches,
+            &BrowserAction::RenameGroup("Adapter Group".into(), "Renamed Group".into()),
+            json!({}),
+        ));
+        assert!(app.session.presets.swatches.iter().any(|group| group.name == "Renamed Group"));
+
+        assert!(crate::pickers::browser::browser_actions::generic_with_state(
+            &mut app,
+            &mut state,
+            PANEL,
+            "swatches",
+            crate::pickers::adapters::GenericBrowserAdapter::Swatches,
+            &BrowserAction::DeleteGroup("Renamed Group".into()),
+            json!({}),
+        ));
+        assert!(!app.session.presets.swatches.iter().any(|group| group.name == "Renamed Group"));
+        assert!(app.session.journal.iter().any(|(command, params)| command == "swatches.newGroup" && params == &json!({"name":"Adapter Group"})));
+        assert!(
+            app.session
+                .journal
+                .iter()
+                .any(|(command, params)| command == "swatches.renameGroup" && params == &json!({"group":"Adapter Group", "name":"Renamed Group"}))
+        );
+        assert!(app.session.journal.iter().any(|(command, params)| command == "swatches.deleteGroup" && params == &json!({"group":"Renamed Group"})));
     }
 
     #[test]
@@ -596,7 +675,14 @@ mod tests {
         );
         let previous_len = app.session.presets.swatches.iter().find(|group| group.name == "Dark").unwrap().items.len();
 
-        assert!(crate::pickers::browser::browser_actions::generic(&mut app, PANEL, "swatches", &BrowserAction::New, json!({})));
+        assert!(crate::pickers::browser::browser_actions::generic(
+            &mut app,
+            PANEL,
+            "swatches",
+            crate::pickers::adapters::GenericBrowserAdapter::Swatches,
+            &BrowserAction::New,
+            json!({})
+        ));
 
         let group = app.session.presets.swatches.iter().find(|group| group.name == "Dark").unwrap();
         assert_eq!(group.items.len(), previous_len + 1);
@@ -621,6 +707,7 @@ mod tests {
             &mut state,
             PANEL,
             "swatches",
+            crate::pickers::adapters::GenericBrowserAdapter::Swatches,
             &BrowserAction::NewNamed("Named Palette Entry".into()),
             json!({}),
         ));

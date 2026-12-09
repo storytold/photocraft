@@ -226,7 +226,7 @@ pub(crate) fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             },
             // Cross-group membership uses the Gradient domain command; sibling/group order is saved
             // in the canonical picker layout state.
-            capabilities: BrowserCapabilities::default(),
+            capabilities: BrowserCapabilities { empty_area_context_menu: false, pointing_hand_cursor: true, ..Default::default() },
             item_context_menu: Some(standard_item_context_menu),
             group_context_menu: Some(standard_group_context_menu),
             nested_group_context_menu: None,
@@ -276,7 +276,7 @@ pub(crate) fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             BrowserAction::Import => crate::preset_files_ui::import_gradients_dialog(app),
             BrowserAction::ExportSelected(names) => export_selected_gradients_dialog(app, names),
             _ => {
-                generic(app, "gradients", "gradient.presets", &event, json!({"name": "Custom"}));
+                generic(app, "gradients", "gradient.presets", crate::pickers::adapters::GenericBrowserAdapter::Gradients, &event, json!({"name": "Custom"}));
             }
         }
     }
@@ -399,7 +399,13 @@ pub(crate) fn new_gradient(app: &mut PhotocraftApp, state: &mut crate::pickers::
             } else {
                 insert_group_gradient_after(state, &destination_group, root_anchor.as_ref(), &group_items, &name);
             }
-            expand_creation_destination(state, "gradients", &destination_group, &destination_folder);
+            expand_creation_destination(
+                state,
+                "gradients",
+                crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+                &destination_group,
+                &destination_folder,
+            );
             state.item_renaming = Some(ItemRenameState {
                 panel: "gradients".into(),
                 group: destination_group,
@@ -475,7 +481,13 @@ fn create_named_gradient(app: &mut PhotocraftApp, state: &mut crate::pickers::st
             } else {
                 insert_group_gradient_after(state, &destination_group, root_anchor.as_ref(), &group_items, &created_name);
             }
-            expand_creation_destination(state, "gradients", &destination_group, &destination_folder);
+            expand_creation_destination(
+                state,
+                "gradients",
+                crate::pickers::adapters::GenericBrowserAdapter::Gradients,
+                &destination_group,
+                &destination_folder,
+            );
         }
     }
 }
@@ -536,7 +548,7 @@ mod tests {
         state.layout.expanded_groups.insert("gradients/Sibling".into());
         state.layout.toggled.insert("gradients/Child/Folder%2FName".into());
 
-        expand_creation_destination(&mut state, "gradients", "Child", &["Folder/Name".into()]);
+        expand_creation_destination(&mut state, "gradients", crate::pickers::adapters::GenericBrowserAdapter::Gradients, "Child", &["Folder/Name".into()]);
 
         assert!(state.layout.expanded_groups.contains("gradients/Parent"));
         assert!(state.layout.expanded_groups.contains("gradients/Child"));

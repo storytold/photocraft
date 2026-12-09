@@ -140,7 +140,9 @@ pub(crate) fn picker_shell(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut B
     }
     crate::pickers::browser::popup_dialogs::show_new_group_dialog(ui, &panel, adapter.groups, &mut events);
     crate::pickers::browser::popup_dialogs::show_rename_selection_dialog(ui, &panel, adapter.groups, &mut events, adapter.paint_item);
-    crate::pickers::browser::popup_dialogs::confirm_deletions(ui, &panel, adapter.groups, events)
+    let events = crate::pickers::browser::popup_dialogs::confirm_deletions(ui, &panel, adapter.groups, events);
+    crate::pickers::browser::popup_dialogs::show_picker_error_dialog(ui, st, &panel);
+    events
 }
 
 /// Shared shell layout for consumers with a specialised browser renderer.

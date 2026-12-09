@@ -853,6 +853,7 @@ mod tests {
                 crate::pickers::browser::selection::SelectionTarget::Group("B".into()),
                 crate::pickers::browser::selection::SelectionTarget::Item { group: "A".into(), path: Vec::new(), key: "one".into() },
             ],
+            ..Default::default()
         };
         let mut harness = Harness::builder().with_size(vec2(520.0, 420.0)).build_ui(|ui| {
             ui.menu_button("Picker", |ui| {
