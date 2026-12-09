@@ -611,6 +611,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut return_facts = ReturnWindowFacts { windows_ready: true, ..Default::default() };
     let windows: Vec<(u64, Rect)> = app.ui.document_windows.floating.iter().map(|(g, rect)| (g.id, *rect)).collect();
     let mut closed = Vec::new();
+    // The windows whose close button closed their document's last view, and whether each held the keyboard.
+    let mut closed_documents: Vec<(u64, bool)> = Vec::new();
     let mut docked = Vec::new();
     let dock_target = app.dock_drop_rect;
     // Which view each window shows and which container shows it this pass, so the window of the active view can be
@@ -800,6 +802,11 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // until it is answered (#16415). The window goes with the document.
                 let doc_id = app.session.documents()[doc].doc.id;
                 super::tabs::close_document(app, ui.ctx(), doc_id);
+                // A window of tabs that outlives the close shows another view, which becomes the active one after
+                // this pass's closes ([`activate_shown`]), as after the tab's × (#21700 review).
+                if super::tabs::document_index(app, doc_id).is_none() {
+                    closed_documents.push((id, output.focused));
+                }
             }
         }
         // Whether the app has already seen this window standing without the keyboard: from then on its keyboard came
@@ -864,6 +871,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     // Second views closed this pass go first, so none of them is picked as the minimised window's successor.
     close_views(app, ui.ctx(), closed, activated_by);
+    for (window, focused) in closed_documents {
+        activate_shown(app, window, focused, activated_by);
+    }
     if let Some((window, minimized)) = minimized_active
         && active_key(app) == Some(minimized)
         && let Some(next) = frontmost_visible(app, ui.ctx(), window)
@@ -935,21 +945,26 @@ fn close_views(app: &mut PhotocraftApp, ctx: &egui::Context, closed: Vec<ClosedV
         // another document's view, which the document closed last may not have left active (#21700 review).
         let removed = tab && open && super::tabs::document_index(app, key.doc).is_none();
         if alone || removed {
-            // A window of tabs that held the keyboard stays with its other tabs and keeps the keyboard, and no focus
-            // gain follows: the view it shows now is the active one, as a focus gain on it would make it (#16893).
-            // Another window that took the keyboard in this pass keeps the view its focus gain activated.
-            if focused
-                && activated_by.is_none_or(|by| by == window)
-                && let Some(shown) = window_shows(app, window)
-                && active_key(app) != Some(shown)
-            {
-                activate_view(app, shown);
-            }
+            activate_shown(app, window, focused, activated_by);
         } else if !tab && views_of(app, key.doc) == [key] {
             // Both views of a document closed in one pass: the second is its last view by now, and closing it closes
             // the document through the guarded close.
             super::tabs::close_document(app, ctx, key.doc);
         }
+    }
+}
+
+/// After a close in the floating window `window`, which held the keyboard when `focused`: a window of tabs stays with
+/// its other tabs and keeps the keyboard, and no focus gain follows, so the view it shows now is the active one, as a
+/// focus gain on it would make it (#16893). Another window that took the keyboard in this pass (`activated_by`) keeps
+/// the view its focus gain activated; a window that is gone activates nothing.
+fn activate_shown(app: &mut PhotocraftApp, window: u64, focused: bool, activated_by: Option<u64>) {
+    if focused
+        && activated_by.is_none_or(|by| by == window)
+        && let Some(shown) = window_shows(app, window)
+        && active_key(app) != Some(shown)
+    {
+        activate_view(app, shown);
     }
 }
 
