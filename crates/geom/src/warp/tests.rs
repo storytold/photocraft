@@ -507,3 +507,15 @@ fn the_bend_handle_sits_and_follows_as_the_reference_measured() {
         assert!(near(at, want), "{style:?} 50: {at:?} against {want:?}");
     }
 }
+
+/// #22370: where the handle sits still for every bend (Arch with V 100 folds its top edge to one point), a drag keeps
+/// the current bend instead of jumping to an end of the range.
+#[test]
+fn a_handle_that_does_not_move_keeps_the_bend() {
+    let w = Warp { v_distort: 100.0, ..Warp::preset(WarpStyle::Arch, 50.0, [200.0, 150.0, 600.0, 450.0]) };
+    let at = w.bend_handle().unwrap();
+    assert_eq!(Warp { bend: -80.0, ..w.clone() }.bend_handle(), Some(at), "the handle sits still for every bend");
+    for target in [at, [at[0], at[1] - 40.0], [at[0] + 25.0, at[1] + 10.0]] {
+        assert_eq!(w.bend_for_handle(target), 50.0, "a drag to {target:?} keeps Bend 50");
+    }
+}

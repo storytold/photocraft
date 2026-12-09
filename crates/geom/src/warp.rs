@@ -1174,7 +1174,9 @@ impl Warp {
 
     /// The bend (-100..100) that puts the bend handle nearest to `target`, the other values kept: the handle follows
     /// the pointer along its path. A scan in steps of 0.5 finds the nearest stretch, a ternary search refines it. The
-    /// current bend for a warp that is no preset or a target that is not a point.
+    /// current bend stays unless another lies strictly nearer, so a handle that sits still for every bend (Arch with
+    /// V 100 folds its top edge to one point) changes nothing; also for a warp that is no preset or a target that is
+    /// not a point.
     pub fn bend_for_handle(&self, target: [f64; 2]) -> f64 {
         let distance = |bend: f64| match (Warp { bend, ..self.clone() }).bend_handle() {
             Some([x, y]) => (x - target[0]).hypot(y - target[1]),
@@ -1184,11 +1186,14 @@ impl Warp {
             return self.bend;
         }
         const STEP: f64 = 0.5;
-        let (mut best, mut best_d) = (self.bend.clamp(-100.0, 100.0), f64::INFINITY);
+        // Nearer by less than this is a tie, which the current bend wins.
+        const NEARER: f64 = 1e-9;
+        let current = self.bend.clamp(-100.0, 100.0);
+        let (mut best, mut best_d) = (current, distance(current));
         for i in 0..=400 {
             let bend = -100.0 + STEP * f64::from(i);
             let d = distance(bend);
-            if d < best_d {
+            if d < best_d - NEARER {
                 (best, best_d) = (bend, d);
             }
         }
@@ -1202,7 +1207,7 @@ impl Warp {
             }
         }
         let refined = (lo + hi) / 2.0;
-        if distance(refined) <= best_d { refined } else { best }
+        if distance(refined) < best_d - NEARER { refined } else { best }
     }
 
     /// Maps a source point (inside the box) to output space.
