@@ -182,17 +182,21 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
 /// thumbnail shows them when `thumbnail` says so.
 pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraRaw, demosaic: Option<FrameworkDemosaic>, thumbnail: bool) {
     let Some(held) = app.raw_shelf.get(index) else { return };
-    let original = match &held.kept {
-        Some((_, original)) => original.clone(),
+    // The first edit of a raw reads its sidecar here, and Open and Done read it no more: the
+    // sidecar's crop goes on the held raw with it (`first_settings` keeps the Ignore preference).
+    let (original, crop) = match &held.kept {
+        Some((_, original)) => (original.clone(), held.raw.crop),
         None => {
             let mut raw = held.raw.clone();
-            first_settings(app, &mut raw).1.unwrap_or_default()
+            let original = first_settings(app, &mut raw).1.unwrap_or_default();
+            (original, raw.crop)
         }
     };
     let document = held.raw.document;
     let thumb = held.thumb_px.clone().filter(|_| thumbnail).and_then(|base| synced_thumb(app, document, &base, &settings));
     let Some(held) = app.raw_shelf.get_mut(index) else { return };
     held.kept = Some((settings, original));
+    held.raw.crop = crop;
     if let Some(demosaic) = demosaic {
         held.raw.demosaic = from_framework(demosaic);
     }
@@ -327,6 +331,8 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
     let first = commit_open_raw(app, params, raw, Some(original));
     if let Ok(v) = &first {
         return_on_failure(app, v, original);
+        // Only a shown raw that opened gives Apply Previous Settings its settings.
+        super::open::remember_on_success(app, params, v);
         app.raw_shelf.retain(|h| h.raw.document != raw.document);
     }
     if others.is_empty() {

@@ -809,20 +809,20 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
             filmstrip::keep(app, settings, raw.demosaic, false);
             // An edit of this request may have changed other selected raws after the last pass reported them.
             filmstrip::take_workspace_items(app);
-            let reply = if result.finish == RawFinish::Done {
+            // Apply Previous Settings, in this window and the next, gives a raw the settings of the raw
+            // shown at a Done, or at an Open once that raw has opened (`open_all`).
+            if result.finish == RawFinish::Done {
                 let reply = filmstrip::done(app, settings);
                 // A failed write keeps the workspace and every raw open, so no edit is lost.
                 if reply.get("done").and_then(Value::as_bool) == Some(false) {
                     return Err(app.ui.status.clone());
                 }
+                RawDevelopWorkspace::remember_previous(app.ctx(), settings);
                 reply
             } else {
                 let tiles = hosted(app).map_or(0, |h| h.workspace().filmstrip().len());
                 filmstrip::open_all(app, settings, &raw, &original, (&result.selected, tiles))?
-            };
-            // Apply Previous Settings, in this window and the next, gives a raw the shown raw's settings.
-            RawDevelopWorkspace::remember_previous(app.ctx(), settings);
-            reply
+            }
         }
         (_, Target::NewFilter) => {
             let mut p = command_params(settings);
