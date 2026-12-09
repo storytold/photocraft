@@ -1570,35 +1570,6 @@ fn parse_pointer_event(i: usize, e: &Value) -> std::result::Result<PointerStep, 
     Ok(PointerStep { kind, x, y, pressure, tilt, rotation, wait })
 }
 
-#[cfg(test)]
-mod pointer_rotation_tests {
-    use super::*;
-
-    #[test]
-    fn simulated_pointer_distinguishes_omitted_rotation_from_explicit_zero() {
-        let view = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0)), Point::ZERO, 1.0);
-        for (event, expected) in [(json!({"pressure": 0.6}), Some(false)), (json!({"pressure": 0.6, "rotation": 0}), Some(true))] {
-            let step = parse_pointer_event(0, &event).unwrap();
-            let ToolInput::Move { sample: Some(sample), .. } = tool_input(&view, &step, PointerButton::Primary, Mods::NONE) else {
-                panic!("expected a simulated pointer move");
-            };
-            assert_eq!(sample.rotation, 0.0);
-            assert_eq!(sample.rotation_available, expected);
-            assert_eq!(sample.pressure, 0.6);
-        }
-    }
-
-    #[test]
-    fn simulated_pointer_wait_keeps_rotation_availability_and_duration() {
-        for (rotation, expected) in [(Value::Null, Some(false)), (json!(0.0), Some(true)), (json!(90.0), Some(true))] {
-            let step = parse_pointer_event(0, &json!({"kind":"wait", "wait":0.25, "pressure":0.6, "rotation":rotation})).unwrap();
-            assert!(matches!(step.kind, PointerKind::Wait));
-            assert_eq!(step.wait, 0.25);
-            assert_eq!(pen_sample(&step).rotation_available, expected);
-        }
-    }
-}
-
 // ---- the application: open, save, quit ----
 
 /// The application-level control methods: open, save and quit.
@@ -1690,5 +1661,34 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
         }
         Ok(None) => None, // a regular file: the bytes path reads the zip form
         Err(e) => Some(err(e)),
+    }
+}
+
+#[cfg(test)]
+mod pointer_rotation_tests {
+    use super::*;
+
+    #[test]
+    fn simulated_pointer_distinguishes_omitted_rotation_from_explicit_zero() {
+        let view = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0)), Point::ZERO, 1.0);
+        for (event, expected) in [(json!({"pressure": 0.6}), Some(false)), (json!({"pressure": 0.6, "rotation": 0}), Some(true))] {
+            let step = parse_pointer_event(0, &event).unwrap();
+            let ToolInput::Move { sample: Some(sample), .. } = tool_input(&view, &step, PointerButton::Primary, Mods::NONE) else {
+                panic!("expected a simulated pointer move");
+            };
+            assert_eq!(sample.rotation, 0.0);
+            assert_eq!(sample.rotation_available, expected);
+            assert_eq!(sample.pressure, 0.6);
+        }
+    }
+
+    #[test]
+    fn simulated_pointer_wait_keeps_rotation_availability_and_duration() {
+        for (rotation, expected) in [(Value::Null, Some(false)), (json!(0.0), Some(true)), (json!(90.0), Some(true))] {
+            let step = parse_pointer_event(0, &json!({"kind":"wait", "wait":0.25, "pressure":0.6, "rotation":rotation})).unwrap();
+            assert!(matches!(step.kind, PointerKind::Wait));
+            assert_eq!(step.wait, 0.25);
+            assert_eq!(pen_sample(&step).rotation_available, expected);
+        }
     }
 }
