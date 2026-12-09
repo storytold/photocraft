@@ -166,6 +166,9 @@ mod arrange_menu_icons_tests;
 #[cfg(test)]
 mod bar_cursor_tests;
 
+#[cfg(test)]
+mod press_drag_release_tests;
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod zoom_out_at_minimum_tests;
 
