@@ -221,6 +221,11 @@ pub(crate) fn check_into(doc: &Document, group: LayerId, layer: &Layer) -> std::
     if target.frame.is_some() {
         return Err(format!("layer {} is a frame, which holds only its image", group.0));
     }
+    // A group inside a frame (an imported one) is placed into the frame itself
+    // (`Document::insertion_path` stops at a frame), not into the group asked for.
+    if (1..path.len()).any(|n| doc.layer_at(&path[..n]).is_some_and(|l| l.frame.is_some())) {
+        return Err(format!("layer {} is inside a frame, which holds only its image", group.0));
+    }
     if layer.artboard().is_some() {
         return Err("an artboard can't go inside a group".into());
     }

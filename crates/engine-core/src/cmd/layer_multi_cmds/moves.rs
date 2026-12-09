@@ -893,8 +893,8 @@ fn apply_move(doc: &mut Document, moved_ids: &[LayerId], target: LayerId, pos: &
 }
 
 /// Why the layers can't go to `target` (at `target_path`, `position`) when it is one of them or
-/// inside one: a move can't, and neither can a copy of an artboard, except beside itself
-/// (boards stay at the top level). A copy of anything else is a new layer, made before it is
+/// inside one: a move can't, and neither can a copy of an artboard or a frame, except beside
+/// itself (boards stay at the top level; a frame holds one image). A copy of anything else is a new layer, made before it is
 /// placed, so it may land beside its own source or inside it.
 fn inside_a_source(
     doc: &Document,
@@ -915,6 +915,10 @@ fn inside_a_source(
         let beside_itself = id == target && position != "into";
         if !beside_itself && doc.layer(id).is_some_and(|l| l.artboard().is_some()) {
             return Err("an artboard can't be copied into itself");
+        }
+        // A frame holds one image: its copy inside it would be a second child (a nested frame).
+        if !beside_itself && doc.layer(id).is_some_and(|l| l.frame.is_some()) {
+            return Err("a frame can't be copied into itself");
         }
     }
     Ok(())
