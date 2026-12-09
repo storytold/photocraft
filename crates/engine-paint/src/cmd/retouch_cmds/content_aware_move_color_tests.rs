@@ -280,3 +280,16 @@ fn the_band_colour_of_a_resampled_edge_ignores_the_hidden_rgb_of_transparent_nei
     let same = resample(&src(1.0), &halfway, one);
     assert!(opaque.data.iter().zip(&same.data).all(|(a, b)| (a - b).abs() < 1e-5), "{:?} vs {:?}", opaque.data, same.data);
 }
+
+#[test]
+fn the_band_colour_keeps_float_values_above_one_like_the_plain_resample() {
+    // A 32-bit float document holds values over 1.0: the band colour must match the core's, not clip to 1.0.
+    let rect = Rect::new(0, 0, 2, 1);
+    let src = Region { rect, ch: 4, data: vec![3.0, 2.0, 1.5, 1.0, 3.0, 2.0, 1.5, 1.0] };
+    let halfway = shift(0.5, 0.0);
+    let one = Rect::new(0, 0, 1, 1);
+    let band = resample_straight(&src, &halfway, one, Some(3));
+    let plain = resample(&src, &halfway, one);
+    assert!(band.data[..3].iter().zip(&plain.data[..3]).all(|(a, b)| (a - b).abs() < 1e-5), "{:?} vs {:?}", band.data, plain.data);
+    assert!(band.data[0] > 1.0, "{:?}", band.data);
+}

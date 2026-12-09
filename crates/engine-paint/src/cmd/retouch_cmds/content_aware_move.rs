@@ -206,7 +206,7 @@ fn resample_straight(src: &Region, inv: &Homography, rect: Rect, alpha: Option<u
         let k = px[a];
         for (c, v) in px.iter_mut().enumerate() {
             if c != a {
-                *v = if k > 0.0 { (*v / k).clamp(0.0, 1.0) } else { 0.0 };
+                *v = if k > 0.0 { (*v / k).max(0.0) } else { 0.0 };
             }
         }
     }
