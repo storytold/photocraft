@@ -9,13 +9,13 @@ use craft::draw::ui::pen::{AnchorsShown, BezierOverlay, BezierTool, EditPath, Ed
 use craft::draw::ui::transform::{ApplyBy, Interpolation, TransformEdit, TransformOverlay, TransformPhase, TransformRequest};
 use craft::imaging::ui::selection::PointMap;
 use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, TransformPreview};
-use craft::imaging::ui::warp::{CylinderValues, CylinderWarp, WarpEdit, WarpGrid, WarpMesh};
+use craft::imaging::ui::warp::{CylinderValues, CylinderWarp, WarpBend, WarpEdit, WarpGrid, WarpMesh};
 use craft::ui::canvas::RasterDisplay;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::primitives::PaintSlot;
 use craft::ui::runtime::env::{Word, WordRows, WordsOverride, with_env};
 use photocraft_doc::{DocId, Document, LayerContent, LayerId};
-use photocraft_geom::warp::WarpStyle;
+use photocraft_geom::warp::{Warp, WarpStyle};
 
 use super::{OpenPreview, begin, cancel, commit, warp};
 use crate::PhotocraftApp;
@@ -39,6 +39,8 @@ struct Shown {
     mesh: Option<(EditEvents<WarpMesh>, bool)>,
     picked: Option<usize>,
     cylinder: Option<EditEvents<CylinderValues>>,
+    /// A preset style's bend handle's events.
+    bend: Option<EditEvents<f64>>,
     /// A warp control has the pointer button down on it.
     busy: bool,
     /// The preview's shapes, for the canvas's picture slot after the document ([`SessionShown::picture`]).
@@ -66,7 +68,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return SessionShown::default() };
         show_session(app, t, pv, ui, rect)
     };
-    let Shown { edits, snapped, apply, discard, mesh, picked, cylinder, busy, picture } = shown;
+    let Shown { edits, snapped, apply, discard, mesh, picked, cylinder, bend, busy, picture } = shown;
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.picked = picked;
     }
@@ -82,6 +84,9 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     }
     if let Some(events) = &cylinder {
         warp::cylinder_edit(app, events);
+    }
+    if let Some(events) = &bend {
+        warp::bend_edit(app, events);
     }
     match apply {
         Some(ApplyBy::Key | ApplyBy::DoubleClick) => commit(app),
@@ -284,6 +289,15 @@ fn show_warp(t: &FreeTransform, pv: &OpenPreview, w: &SessionWarp, ui: &mut egui
     out.busy |= gesture_open(&shown.mesh.events);
     out.picked = shown.picked;
     out.mesh = Some((shown.mesh.events, matches!(shown.edit, Some(WarpEdit::Split { .. }))));
+    // A preset style's one square, over the grid so it takes the press first (#22370).
+    if let Some((at, per_unit)) = warp::bend_handle(&w.warp) {
+        // The handle stays under the pointer: the bend whose handle lies nearest to where the drag took it.
+        let pressed = w.warp.clone();
+        let rule = move |bend: f64, to: Point| Warp { bend, ..pressed.clone() }.bend_for_handle([to.x, to.y]);
+        let shown = WarpBend::new("Bend", Bind::given(w.warp.bend), at, per_unit).rule(rule).show_at(ui, rect);
+        out.busy |= gesture_open(&shown.bend.events);
+        out.bend = Some(shown.bend.events);
+    }
 }
 
 /// Whether a control's events of this pass leave an edit gesture open: its latest event is a

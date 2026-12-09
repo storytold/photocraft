@@ -12,7 +12,7 @@ use photocraft_geom::Rect;
 /// Vibrance of an 8-bit sRGB colour through the CPU path (0-255 in and out).
 fn vibrance_255(c: [f32; 3], vibrance: f32, saturation: f32, temperature: f32, tint: f32) -> [f32; 3] {
     let mut buf = Buffer::filled(Rect::new(0, 0, 1, 1), [c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, 1.0]);
-    adjust::apply(&Adjustment::Vibrance { vibrance, saturation, temperature, tint }, &mut buf);
+    adjust::apply(&Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy: true }, &mut buf);
     let p = buf.px[0];
     [p[0] * 255.0, p[1] * 255.0, p[2] * 255.0]
 }
