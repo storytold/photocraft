@@ -830,9 +830,10 @@ pub fn print_pdf(page: &PrintPage) -> Vec<u8> {
 
 /// The flattened, colour-handled document as 8-bit samples in its print colour space.
 fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Value)> {
-    // The composite (16 B a pixel) and the 8-bit print image (up to 4 B) over the whole canvas:
-    // refused past the working budget before anything is rendered.
-    crate::allocation::check_dense(doc.bounds(), 20, "printing")?;
+    // The composite (16 B a pixel), its copy over the paper (16 B; a CMYK separation's five
+    // floats and 8-bit output fit within it) over the whole canvas: refused past the working
+    // budget before anything is rendered.
+    crate::allocation::check_dense(doc.bounds(), 32, "printing")?;
     let mut t = Session::new();
     t.add_document(doc.clone(), None);
     let handling = p.get("colorHandling").and_then(Value::as_str).unwrap_or("printerManages");
@@ -1302,10 +1303,10 @@ fn native_rgb_compatible(page: &PrintPage, handling: &str) -> bool {
         && page.label.as_deref().is_none_or(str::is_empty)
 }
 
-/// The `run_params` hook: the journal (recorded actions, Batch) keeps a print without the label text the dialog
+/// The `run_params` hook: the journal (recorded actions, Batch) keeps a print without the label text the desktop
 /// passed. That is the title of the document printed then; played on another document, the label is its own.
 pub(crate) fn journal_params(_: &Session, id: &str, p: &mut Value) {
-    if id == "file.print"
+    if matches!(id, "file.print" | "file.printOneCopy")
         && let Some(o) = p.as_object_mut()
     {
         o.remove("labelText");

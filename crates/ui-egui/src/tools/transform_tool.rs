@@ -420,3 +420,6 @@ mod tests;
 
 #[cfg(test)]
 mod reference_point_pref_tests;
+
+#[cfg(test)]
+mod smart_object_bar_tests;

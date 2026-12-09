@@ -67,12 +67,16 @@ pub(super) fn dodge_burn(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<R
 
 /// The options of Sponge.
 pub(super) fn sponge(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let (sponge_mode, sponge_flow, vibrance) = bind_tracked!(app.ui.tool_options => sponge_mode, sponge_flow, vibrance);
+    let (sponge_mode, sponge_flow) = bind_tracked!(app.ui.tool_options => sponge_mode, sponge_flow);
     let modes = string_entries(&[("desaturate", tl!("Desaturate")), ("saturate", tl!("Saturate"))]);
     choose(ui, tl!("Mode"), sponge_mode, &modes, true, None);
     let flow = number(tl!("Flow"), sponge_flow, 1.0..=100.0).whole().unit("%").popup_slider().show(ui).out_of_range;
+    // Angle and Pressure for Size edit the Sponge's own brush, like the Brush Settings panel (#13026).
+    let angle = brush_angle(ui, app);
+    let vibrance = bind_tracked!(app.ui.tool_options => vibrance);
     check(ui, tl!("Vibrance"), vibrance, true, None);
-    flow
+    brush_pressure_size(ui, app);
+    flow.or(angle)
 }
 
 /// Smudge and Color Replacement keep the original Angle field's truncation of typed fractions.
