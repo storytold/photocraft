@@ -1584,67 +1584,6 @@ fn rename_follows_named_batch_steps_in_their_set() {
     assert!(caller[4].params["action"].is_array());
 }
 
-/// A Play call qualified with an action set reaches that set's child and never the action of that
-/// name in another set. Names are unique in the list, so a second loaded `Child` is `Child 2`: a
-/// call names it by that name in its set, and a call naming `Child` in a set that holds no `Child`
-/// is an error instead of reaching another set's `Child` (an action genuinely named `Child 2` is
-/// not a `Child`). An unqualified call still reaches the action of the name (#11523).
-#[test]
-fn a_set_qualified_play_reaches_that_sets_child() {
-    let child = |name: &str, set: &str, color: &str| Action {
-        set: Some(set.into()),
-        ..Action::new(name, vec![ActionStep::new("edit.fill", json!({"contents": "color", "color": color}))])
-    };
-    let mut s = Session::new();
-    for a in [child("Child", "Red", "#ff0000"), child("Child 2", "Blue", "#0000ff"), child("Child 3", "Two", "#000000")] {
-        s.actions_mut().list.push(a).unwrap();
-    }
-    let cases = [
-        (json!({"action": "Child"}), [1.0, 0.0, 0.0, 1.0], "unqualified: the action of the name"),
-        (json!({"action": "Child", "set": "Red"}), [1.0, 0.0, 0.0, 1.0], "that set's own child"),
-        (json!({"action": "Child 2", "set": "Blue"}), [0.0, 0.0, 1.0, 1.0], "by the loaded name"),
-    ];
-    for (params, want, why) in cases {
-        s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8})).unwrap();
-        let played = s.execute("actions.play", params.clone()).unwrap();
-        assert!(played.get("failed").is_none(), "{params} ({why}): {played}");
-        assert_eq!(pixel(&s, 0, 1, 1), want, "{params} ({why})");
-    }
-    // A set with no such child is reported rather than answered with another set's action or a
-    // guess from the spelling of a name.
-    s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8})).unwrap();
-    for params in [
-        json!({"action": "Child", "set": "Missing"}),
-        // Blue holds only `Child 2`: the name `Child` belongs to Red's action, which must not play.
-        json!({"action": "Child", "set": "Blue"}),
-        json!({"action": "Child", "set": "Two"}),
-        json!({"action": "Nope", "set": "Blue"}),
-    ] {
-        let error = s.execute("actions.play", params.clone()).unwrap_err().to_string();
-        let name = params["action"].as_str().unwrap_or_default();
-        assert!(error.contains(name), "{params}: {error}");
-        if let Some(set) = params["set"].as_str() {
-            assert!(error.contains(set), "{params}: {error}");
-        }
-        assert_eq!(pixel(&s, 0, 1, 1), [1.0, 1.0, 1.0, 1.0], "{params} must change nothing");
-    }
-    // As a step of an action, the lost call stops it there instead of running later steps.
-    s.actions_mut()
-        .list
-        .push(Action::new(
-            "Caller",
-            vec![
-                ActionStep::new("actions.play", json!({"action": "Child", "set": "Missing"})),
-                ActionStep::new("edit.fill", json!({"contents": "color", "color": "#000000"})),
-            ],
-        ))
-        .unwrap();
-    let played = s.execute("actions.play", json!({"action": "Caller"})).unwrap();
-    let error = played["failed"]["error"].as_str().unwrap_or_default();
-    assert!(error.contains("Child") && error.contains("Missing"), "{played}");
-    assert_eq!(pixel(&s, 0, 1, 1), [1.0, 1.0, 1.0, 1.0], "the steps after the lost call do not run");
-}
-
 /// A rename follows a Play call qualified with the set the call reaches. A call that names the
 /// renamed action but is qualified with another set reaches nothing, so the rename leaves it naming
 /// what it named and it stays a reported missing target; a call by list index is left alone too

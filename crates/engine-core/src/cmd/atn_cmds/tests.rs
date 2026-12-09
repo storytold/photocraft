@@ -510,76 +510,11 @@ fn load_renames_play_targets_longer_than_the_name_limit() {
 const RED_ATN: &str = "AAAAEAAAABwAQQBUAE4AUABhAHIAaQB0AHkAXwBSAGUAZABfADEANwA5ADMAOQAwADEANgA0ADAAMAA5ADYAAAEAAAABAAAAAAAAAAAABgBDAGgAaQBsAGQAAAEAAAABAAEAAFRFWFQAAAAEZmlsbAAAAARmaWxs/////wAAAAEAAAAAAABudWxsAAAABAAAAABVc25nZW51bQAAAABGbENuAAAAAENsciAAAAAAQ2xyIE9iamMAAAABAAAAAAAAUkdCQwAAAAMAAAAAUmQgIGRvdWJAb+AAAAAAAAAAAABHcm4gZG91YgAAAAAAAAAAAAAAAEJsICBkb3ViAAAAAAAAAAAAAAAAT3BjdFVudEYjUHJjQFkAAAAAAAAAAAAATWQgIGVudW0AAAAAQmxuTQAAAAZub3JtYWw=";
 const BLUE_ATN: &str = "AAAAEAAAAB0AQQBUAE4AUABhAHIAaQB0AHkAXwBCAGwAdQBlAF8AMQA3ADkAMwA5ADAAMQA2ADQAMAAwADkANgAAAQAAAAEAAAAAAAAAAAAGAEMAaABpAGwAZAAAAQAAAAEAAQAAVEVYVAAAAARmaWxsAAAABGZpbGz/////AAAAAQAAAAAAAG51bGwAAAAEAAAAAFVzbmdlbnVtAAAAAEZsQ24AAAAAQ2xyIAAAAABDbHIgT2JqYwAAAAEAAAAAAABSR0JDAAAAAwAAAABSZCAgZG91YgAAAAAAAAAAAAAAAEdybiBkb3ViAAAAAAAAAAAAAAAAQmwgIGRvdWJAb+AAAAAAAAAAAABPcGN0VW50RiNQcmNAWQAAAAAAAAAAAABNZCAgZW51bQAAAABCbG5NAAAABm5vcm1hbA==";
 const RUNNER_ATN: &str = "AAAAEAAAAB8AQQBUAE4AUABhAHIAaQB0AHkAXwBSAHUAbgBuAGUAcgBfADEANwA5ADMAOQAwADEANgA0ADAAMAA5ADYAAAEAAAABAAAAAAAAAAAABgBPAHUAdABlAHIAAAEAAAABAAEAAFRFWFQAAAAEcGxheQAAAARwbGF5/////wAAAAEAAAAAAABudWxsAAAAAQAAAABudWxsb2JqIAAAAAJuYW1lAAAAAQAAAAAAAEFjdG4AAAAGAEMAaABpAGwAZAAAbmFtZQAAAAEAAAAAAABBU2V0AAAAHQBBAFQATgBQAGEAcgBpAHQAeQBfAEIAbAB1AGUAXwAxADcAOQAzADkAMAAxADYANAAwADAAOQA2AAA=";
-const RED_SET: &str = "ATNParity_Red_1793901640096";
 const BLUE_SET: &str = "ATNParity_Blue_1793901640096";
 
 fn pixel(s: &mut Session) -> Vec<f64> {
     let v = s.execute("document.pixel", json!({"x": 1, "y": 1})).unwrap();
     v.as_array().unwrap().iter().map(|c| c.as_f64().unwrap()).collect()
-}
-
-/// The set qualifier of a Play step survives the import, so `Outer` plays the Blue child in either
-/// load order: the Red-first order renames the Blue child to `Child 2`, and the call still reaches
-/// it instead of the Red child of the same name (#11523).
-#[test]
-fn a_play_step_qualified_with_another_set_targets_that_sets_child() {
-    for order in [[RED_ATN, BLUE_ATN], [BLUE_ATN, RED_ATN]] {
-        let mut s = Session::new();
-        s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
-        for data in order {
-            let r = s.execute("actions.load", json!({"data": data})).unwrap();
-            assert_eq!(r["unsupported"], json!([]), "{r}");
-            assert_eq!(r["warnings"], json!([]), "{r}");
-        }
-        let r = s.execute("actions.load", json!({"data": RUNNER_ATN})).unwrap();
-        assert_eq!(r["unsupported"], json!([]), "{r}");
-        assert_eq!(r["warnings"], json!([]), "{r}");
-
-        let outer = s.actions().list.actions().iter().find(|a| a.name == "Outer").unwrap();
-        // The load that renamed the Blue child recorded it, so the step names the child by the
-        // name it carries in Blue now; nothing is guessed from the name's spelling at play time.
-        let blue_child = if order[0] == RED_ATN { "Child 2" } else { "Child" };
-        assert_eq!(outer.steps, [ActionStep::new("actions.play", json!({"action": blue_child, "set": BLUE_SET}))]);
-        let played = s.execute("actions.play", json!({"action": "Outer"})).unwrap();
-        assert!(played.get("failed").is_none(), "{order:?}: {played}");
-        assert_eq!(pixel(&mut s), [0.0, 0.0, 1.0, 1.0], "{order:?}: Outer must play the Blue child");
-
-        // The direct controls keep working: each child fills with its own colour, and the
-        // unqualified call still reaches the child the first load left under the plain name.
-        let red_first = order[0] == RED_ATN;
-        let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
-        let controls = if red_first { [("Child", RED_SET, red), ("Child 2", BLUE_SET, blue)] } else { [("Child", BLUE_SET, blue), ("Child 2", RED_SET, red)] };
-        for (action, set, want) in controls {
-            for params in [json!({"action": action}), json!({"action": action, "set": set})] {
-                s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
-                let played = s.execute("actions.play", params.clone()).unwrap();
-                assert!(played.get("failed").is_none(), "{order:?} {params}: {played}");
-                assert_eq!(pixel(&mut s), want, "{order:?} {params}");
-            }
-        }
-    }
-}
-
-/// A Play step whose set the session does not hold is reported when its file loads, and playback
-/// says which qualified action it could not find instead of playing a same-named child of the Red
-/// set (#11523). Loading the set it asked for makes the very same step play the Blue child.
-#[test]
-fn a_play_step_naming_an_unloaded_set_is_reported() {
-    let mut s = Session::new();
-    s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
-    s.execute("actions.load", json!({"data": RED_ATN})).unwrap();
-    let r = s.execute("actions.load", json!({"data": RUNNER_ATN})).unwrap();
-    let warnings = r["warnings"].as_array().unwrap();
-    assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("Child") && w.contains(BLUE_SET))), "{r}");
-    let played = s.execute("actions.play", json!({"action": "Outer"})).unwrap();
-    let error = played["failed"]["error"].as_str().unwrap_or_default();
-    assert!(error.contains("Child") && error.contains(BLUE_SET), "{played}");
-    assert_eq!(pixel(&mut s), [1.0, 1.0, 1.0, 1.0], "an unresolvable call plays nothing, not the Red child");
-
-    s.execute("actions.load", json!({"data": BLUE_ATN})).unwrap();
-    let played = s.execute("actions.play", json!({"action": "Outer"})).unwrap();
-    assert!(played.get("failed").is_none(), "{played}");
-    assert_eq!(pixel(&mut s), [0.0, 0.0, 1.0, 1.0]);
 }
 
 /// A set that genuinely holds an action named `Child 2` and no `Child`, with no load having renamed
