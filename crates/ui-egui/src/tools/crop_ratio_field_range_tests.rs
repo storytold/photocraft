@@ -62,7 +62,8 @@ fn an_out_of_range_ratio_alerts_once_and_keeps_a_value_in_range() {
         let open = crate::dialogs::alerts::alerts(h.state());
         assert_eq!(open.len(), 1, "{typed}: one alert for one typed commit");
         crate::dialogs::testing::confirm(h.state_mut(), open[0]).unwrap();
-        assert!(crate::dialogs::alerts::alerts(h.state()).is_empty(), "{typed}: OK closes the alert");
+        h.run_steps(5);
+        assert!(crate::dialogs::alerts::alerts(h.state()).is_empty(), "{typed}: OK closes the alert and later passes don't reopen it");
         assert_eq!(ratio_width(&h), kept, "{typed}: the closest value stays after OK");
     }
 }
@@ -71,6 +72,6 @@ fn an_out_of_range_ratio_alerts_once_and_keeps_a_value_in_range() {
 fn an_in_range_ratio_is_kept_without_an_alert() {
     let mut h = harness();
     type_ratio_width(&mut h, "1.5");
-    assert!(ratio_width(&h) > RATIO_MIN && ratio_width(&h) < 2.0, "1.5 is kept as typed");
+    assert_eq!(ratio_width(&h), 1.5, "1.5 is kept as typed");
     assert!(crate::dialogs::alerts::alerts(h.state()).is_empty());
 }
