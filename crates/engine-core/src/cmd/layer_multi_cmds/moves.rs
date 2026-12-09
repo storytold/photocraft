@@ -905,15 +905,21 @@ fn inside_a_source(
     copy: bool,
 ) -> std::result::Result<(), &'static str> {
     // A frame holds one image: a copy landing inside one (into it, or beside its image) is
-    // refused when the frame holds one already, or when it would be more than one layer or a
-    // frame itself. One layer copied into an empty frame fills it.
+    // refused when the frame holds one already, or when it is not one layer a frame takes as its
+    // image. One such layer copied into an empty frame fills it.
     let parent = if position == "into" { target_path } else { target_path.split_last().map_or(&[][..], |(_, p)| p) };
     if copy
         && !parent.is_empty()
         && let Some(frame) = doc.layer_at(parent).filter(|l| l.frame.is_some())
     {
         let holds = frame.children().is_some_and(|c| !c.is_empty());
-        let one_image = moved_ids.len() == 1 && doc.layer(moved_ids[0]).is_some_and(|l| l.frame.is_none());
+        // What a frame takes as its image (`frame_cmds::set_content`): a pixel, type, shape or
+        // smart object layer other than the Background.
+        let one_image = moved_ids.len() == 1
+            && !doc.is_background(moved_ids[0])
+            && doc.layer(moved_ids[0]).is_some_and(|l| {
+                l.frame.is_none() && matches!(l.content, LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
+            });
         if holds || !one_image {
             return Err("a copy can't go inside a frame that holds an image, and a frame holds one image");
         }
