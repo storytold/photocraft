@@ -45,7 +45,10 @@ photocraft-engine-paint = { path = "crates/engine-paint" }
 photocraft-engine-vector = { path = "crates/engine-vector" }
 photocraft-ui-egui = { path = "crates/ui-egui" }
 photocraft-testkit = { path = "crates/testkit" }
-photocraft-tablet = { path = "crates/tablet" }
+# Pen tablet input on every desktop (craft-libs `craft-tablet`; its `unsafe` platform calls live in craft-appkit,
+# craft-win32 and craft-wayland; `egui` is its egui adapter).
+# At the workspace's one craft-libs rev.
+craft-tablet = { git = "https://github.com/storytold/craft-libs", rev = "f5f2714cc8e821b9dd8f298f61b80e19dc00047d", features = ["egui", "wayland", "wintab"] }
 photocraft-ipp = { path = "crates/ipp" }
 
 # external
@@ -129,7 +132,7 @@ todo = "warn"
 # builds a second copy of egui, photocraft-io or craft-affinity and of everything above them.
 selection = [
     "photocraft-ui-egui", "photocraft-engine", "photocraft-engine-core", "photocraft-engine-paint", "photocraft-engine-vector", "photocraft", "photocraft-algo", "photocraft-automation",
-    "photocraft-text", "photocraft-tablet", "photocraft-cli", "photocraft-paint", "photocraft-io", "photocraft-gpu",
+    "photocraft-text", "photocraft-cli", "photocraft-paint", "photocraft-io", "photocraft-gpu",
 ]
 # Crates whose new builds cl names after a command, besides the framework's.
 tracked = ["egui", "eframe", "photocraft-ui-egui", "photocraft-io", "craft-affinity"]

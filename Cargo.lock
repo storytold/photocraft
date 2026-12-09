@@ -2343,6 +2343,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-tablet"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=f5f2714cc8e821b9dd8f298f61b80e19dc00047d#f5f2714cc8e821b9dd8f298f61b80e19dc00047d"
+dependencies = [
+ "craft-appkit",
+ "craft-wayland",
+ "craft-win32",
+ "egui",
+ "log",
+ "raw-window-handle",
+ "windows 0.62.2",
+ "wintab",
+ "wintab-sys",
+ "x11rb",
+]
+
+[[package]]
 name = "craft-testkit"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=f5f2714cc8e821b9dd8f298f61b80e19dc00047d#f5f2714cc8e821b9dd8f298f61b80e19dc00047d"
@@ -2651,6 +2668,18 @@ dependencies = [
  "winreg",
  "winsafe",
  "zip",
+]
+
+[[package]]
+name = "craft-wayland"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=f5f2714cc8e821b9dd8f298f61b80e19dc00047d#f5f2714cc8e821b9dd8f298f61b80e19dc00047d"
+dependencies = [
+ "raw-window-handle",
+ "rustix 1.1.6",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]
@@ -6379,7 +6408,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.45.0",
 ]
 
 [[package]]
@@ -6601,6 +6630,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-nightly",
  "craft-svg",
+ "craft-tablet",
  "craft-update",
  "craft-win32",
  "craft-xml",
@@ -6624,7 +6654,6 @@ dependencies = [
  "photocraft-geom",
  "photocraft-io",
  "photocraft-raster",
- "photocraft-tablet",
  "photocraft-ui-egui",
  "plist",
  "rfd",
@@ -6634,6 +6663,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "wayland-backend",
  "winit",
  "winresource",
  "winsafe",
@@ -7087,27 +7117,6 @@ dependencies = [
  "rayon",
  "zune-core",
  "zune-jpegxl",
-]
-
-[[package]]
-name = "photocraft-tablet"
-version = "0.24.4"
-dependencies = [
- "block2 0.6.2",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-graphics",
- "objc2-foundation 0.3.2",
- "raw-window-handle",
- "rustix 1.1.6",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "windows 0.62.2",
- "wintab",
- "wintab-sys",
- "x11rb",
 ]
 
 [[package]]
