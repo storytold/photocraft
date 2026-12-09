@@ -91,3 +91,24 @@ fn mean(doc: &photocraft_doc::Document) -> f32 {
     }
     sum / n.max(1.0)
 }
+
+/// An Open where every selected raw fails closes nothing: the raw not selected stays, and each tile still names the raw
+/// at its place in the filmstrip, so a retry opens and keeps the same raws.
+#[test]
+fn an_open_where_every_selected_raw_fails_keeps_the_others_in_place() {
+    let (mut app, ctx) = three_raws();
+    let ids: Vec<_> = app.raw_shelf.iter().map(|held| held.raw.document).collect();
+    ui(&mut app, &ctx, json!({"set": {"select": [2]}}));
+    ui(&mut app, &ctx, json!({"set": {"exposure": 1.0}}));
+    let bad = Some(std::sync::Arc::new(b"not a raw file".to_vec()));
+    app.raw_shelf[2].raw.bytes = bad.clone();
+    if let Some(raw) = app.raw.as_mut().and_then(|session| session.raw_open.as_mut()) {
+        raw.bytes = bad;
+    }
+    let refused = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).expect("RAW Develop answers");
+    assert!(refused.is_err(), "both selected raws fail: {refused:?}");
+    let left: Vec<_> = app.raw_shelf.iter().map(|held| held.raw.document).collect();
+    assert_eq!(left, ids, "every raw stays at its place, the one not selected too");
+    assert_eq!(app.session.documents().len(), 3, "nothing is closed");
+    assert!(app.raw.is_some(), "the dialog stays open");
+}
