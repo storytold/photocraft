@@ -247,17 +247,6 @@ mod gradient_bar_mask_target_tests;
 #[path = "../../gradient_opacity_text_filter_tests.rs"]
 mod gradient_opacity_text_filter_tests;
 
-/// The Classic Opacity field's reading of typed text (#18642): every character but the ASCII digits, `-` and the
-/// locale's decimal separator `decimal` is dropped first, so "a7" is 7, "1e2" is 12 and, with a decimal comma, "33.6"
-/// is 336. `None` when no digit is typed or what is left is not one number.
-pub(crate) fn opacity_typed(text: &str, decimal: char) -> Option<f64> {
-    if !text.chars().any(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let kept: String = text.chars().filter(|&c| c.is_ascii_digit() || c == '-' || c == decimal).map(|c| if c == decimal { '.' } else { c }).collect();
-    kept.parse::<f64>().ok().filter(|v| v.is_finite())
-}
-
 #[cfg(test)]
 mod bitmap_threshold_label_tests {
     use egui::accesskit::Role;
