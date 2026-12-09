@@ -19,11 +19,11 @@ pub(crate) mod dialogs;
 mod dispatch;
 mod options;
 
-pub(crate) use arrange::document_is_floating;
+pub(crate) use arrange::{document_area_laid_out, document_is_floating};
 pub(crate) use dialogs::{nest_artboard_export_options, strip_artboard_name_options, write_copy};
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
-pub use dispatch::{checked, handles, invoke, is_enabled, leave_full_screen_without_document};
+pub use dispatch::{checked, handles, invoke, is_enabled, leave_full_screen_without_document, needs_document};
 pub use options::{persist, pixel_aspect_ratio, restore};
 
 /// View › Show flags (Photoshop defaults).
@@ -54,9 +54,9 @@ impl Default for Show {
             pixel_grid: true,
             smart_guides: true,
             brush_preview: true,
-            slices: true,
+            slices: false,
             notes: true,
-            mesh: false,
+            mesh: true,
             edit_pins: true,
             count: true,
             canvas_guides: true,
@@ -216,6 +216,10 @@ const LANGUAGE: [&str; 3] = ["defaultFeatures", "eastAsianFeatures", "middleEast
 mod tests;
 
 #[cfg(test)]
+#[path = "view_cmds/calculations_remember_tests.rs"]
+mod calculations_remember_tests;
+
+#[cfg(test)]
 #[path = "view_cmds/fit_image_sticky_tests.rs"]
 mod fit_image_sticky_tests;
 
@@ -226,6 +230,10 @@ mod save_a_copy_name_tests;
 #[cfg(test)]
 #[path = "view_cmds/file_info_title_labels_tests.rs"]
 mod file_info_title_labels_tests;
+
+#[cfg(test)]
+#[path = "view_show_slices_default_tests.rs"]
+mod view_show_slices_default_tests;
 
 #[cfg(test)]
 #[path = "view_cmds/actual_size_tests.rs"]
