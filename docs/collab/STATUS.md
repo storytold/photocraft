@@ -9,9 +9,8 @@
   клиент и кадровый цикл применяют доставки одним и тем же `delta::apply`;
   публичный API `DocSession` не менялся.
 - `ws::browser::BrowserClient` — автомат над `BrowserSocket`: один запрос в
-  полёте, id назначает клиент, чужой ответ — `BadRequest`, повторный запрос
-  ждёт. `on_close` различает кадр, который цикл ещё не отдал JS (Offline,
-  «resend»), и отданный (Offline, «may be sequenced» — rejoin+sync, не resend).
+  полёте, id назначает клиент, чужой ответ — `BadRequest`. `on_close` различает
+  «кадр не отдан JS» (resend) и «мог уйти» (rejoin+sync, не resend).
 - `ws::browser_session::BrowserSession` ведёт join → presence, submit →
   accepted → receive, undo/redo, presence и reconnect через тот же core.
   Механизм B, роль, incremental join и per-user undo те же; шаг undo
@@ -24,8 +23,9 @@
   presence, undo, оба случая обрыва, rejoin с хвостом. Нативно тот же пример
   и 10 интеграционных кейсов `tests/it/browser.rs` зелёные.
 - Граница честная: один wasm-инстанс, реальный WebSocket/TLS и два разных
-  профиля браузера не задействованы (RFC 6455-кадры закрыты native TCP-эхо);
-  полный гейт — форк-CI на гейт-ветке.
+  профиля браузера не задействованы (RFC 6455-кадры закрыты native TCP-эхо).
+  Гейт `48182306762` на `fb65daed73` (origin/main `2cab7a8ca1` + merge
+  `89be90f240`, `.github` = `fork/main`) — success.
 - Тесты крейта 96 (84 it + 12 unit). Локально: `cargo test`, `clippy
   --all-targets -- -D warnings`, `fmt --all --check` — чисто; wasm-сборка
   примера прошла. `.github` не тронут.
@@ -441,7 +441,7 @@
 
 0. Инкремент 8 закрыт: `BrowserClient`/`BrowserSession` на `collab/adapter`
    `89be90f240`, PR #16985; конформанс двух пиров прогнан в headless Chromium,
-   гейт форк-CI на новой гейт-ветке (результат — в шине).
+   гейт `48182306762` на `fb65daed73` — success.
 1. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
    и join из компактного журнала (`Document`). Сейчас они отвергаются
    `WireError::Unsupported`; нужен общий `craft-crdt`/`craft-libs#160`, чтобы

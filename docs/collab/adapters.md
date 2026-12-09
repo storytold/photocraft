@@ -342,7 +342,9 @@
   зависимостей нет, `Cargo.lock` не менялся, `.github` не тронут.
 - Локально: `cargo test -p photocraft-collab-adapter` 96/96, `clippy
   --all-targets -- -D warnings` и `fmt --all --check` чисто; wasm-сборка примера
-  прошла. Полный гейт — форк-CI на гейт-ветке от `origin/main`.
+  прошла. Полный гейт — форк-CI `48182306762` на гейт-ветке `fb65daed73`
+  (`origin/main` `2cab7a8ca1` + merge `89be90f240`): **success**, Linux
+  build/lint/test, gate, web/wasm, git-sources; Windows build/lint и тесты.
 
 ## Что осталось до Phase 1 (по возрастанию цены)
 
