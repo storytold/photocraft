@@ -318,7 +318,6 @@ fn bands_end_at_the_coordinate_ceiling() {
     assert_eq!((bands[0].y0, bands[0].y1, bands[1].y1), (i32::MAX - 100, i32::MAX - 36, i32::MAX));
     assert_eq!(super::bands(Rect::new(0, 0, 8, 10), 0).len(), 10, "a zero step still makes progress");
 }
-}
 
 /// #14951: the GPU's Outer Glow program takes the same sub-pixel source offset as the CPU's
 /// `glow_map` - without a device, by asking what stages the effect builds. Only the measured gate
@@ -447,7 +446,7 @@ fn anti_aliased_outer_glow_stage_follows_the_measured_geometry() {
     }
     // Away from the degeneracies the rule is in the inputs: Size 1.5 and Size 20 take the offset
     // exactly as the measured Size 10 does, and so does a Spread that dilates nothing.
-    for size in [1.5, 2.0, 3.0, 20.0] {
+    for size in [1.2, 1.5, 2.0, 3.0, 20.0] {
         let (p0, _) = shifts_key(&Effect::OuterGlow(glow(size, 0.0, true)));
         assert_eq!(p0, vec![[-1.0 / 3.0, -1.0 / 3.0, 0.0, 0.0]], "Size {size} at Spread 0 must carry the CPU's sub-pixel offset");
     }
@@ -456,6 +455,7 @@ fn anti_aliased_outer_glow_stage_follows_the_measured_geometry() {
     let thin_off = shifts_key(&Effect::OuterGlow(glow(10.0, 0.04, false)));
     assert_eq!(thin_off.0.len(), 0, "and that program has no shift stage with the flag off");
     assert_ne!(thin.1, thin_off.1, "the flag still invalidates that program's key");
+}
 
 #[test]
 fn group_key_tracks_uncached_shape_alignment() {

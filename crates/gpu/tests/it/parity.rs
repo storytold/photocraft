@@ -4283,7 +4283,7 @@ fn anti_aliased_outer_glow_matches_the_cpu_ramps() {
     let gpu_on = render_to_vec(&mut g.comp, &g.device, &g.queue, &on, on.bounds()).expect("gpu render, Anti-aliased");
     let gpu_off = render_to_vec(&mut g.comp, &g.device, &g.queue, &off, off.bounds()).expect("gpu render, Anti-aliased off");
     let tl: &[f32] = &[2.0, 17.0, 51.0, 108.0, 175.0, 223.0, 245.0, 252.0, 254.0, 255.0];
-    let br: &[f32] = &[11.0, 37.0, 86.0, 153.0, 210.0, 240.0, 251.0, 254.0];
+    let br: &[f32] = &[11.0, 37.0, 86.0, 153.0, 210.0, 240.0, 251.0, 254.0, 255.0];
     // Accepted outliers (#15302): measured at this head the GPU sits 3.1 (top / left, 2 px out:
     // 47.7 against 51), 3.2 (top / left, 4 px out: 171.8 against 175), 4.1 (bottom / right, 2 px
     // out: 81.9 against 86) and 4.5 levels (bottom / right, 3 px out: 148.5 against 153) off - the
@@ -4327,7 +4327,8 @@ fn anti_aliased_outer_glow_matches_the_cpu_ramps() {
 /// Size 1 and Size 2 / Spread 50 % rows are the other neighbours the review names: there the blur
 /// has width 1, the identity, so the offset would be the whole map. #14951 measured Spread 0 with a
 /// wider blur, so the offset is gated off at all of them and this check pins the two compositors
-/// stay equal - while Spread 4 %, which dilates nothing, keeps the offset and still has to agree.
+/// stay equal - while Spread 4 % and fractional Sizes just above 1, which keep the offset, still
+/// have to agree.
 #[test]
 fn anti_aliased_outer_glow_gated_neighbours_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
@@ -4338,6 +4339,11 @@ fn anti_aliased_outer_glow_gated_neighbours_match_the_cpu() {
         (1.0, 0.0, "Size 1"),
         (2.0, 0.0, "Size 2 Spread 0 (offset on: both compositors shift the map the same way)"),
         (10.0, 0.04, "Size 10 Spread 4 % (dilates nothing, offset on)"),
+        // Fractional Sizes just above 1 (Image Size scales effects without rounding): the blur is
+        // barely wider than the identity, so the offset carries most of the map on both sides.
+        (1.01, 0.0, "Size 1.01 (offset on)"),
+        (1.2, 0.0, "Size 1.2 (offset on)"),
+        (1.5, 0.0, "Size 1.5 (offset on)"),
     ] {
         check(&mut g, &outer_glow_doc(size, spread, true), &format!("#14951 outer glow, {what}, Anti-aliased"));
     }

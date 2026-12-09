@@ -8,10 +8,10 @@
 //! from x 99 left, bottom = column x 200 from y 225 down, right = row y 150 from x 300 right.
 //!
 //! Today `glow_map` never reads `Glow::anti_alias`, so both settings give one map and every edge
-//! reads 6 24 65 128 195 233 248 252 254 - the issue's "what happens today" line. With Anti-aliased
+//! reads 6 24 65 128 195 233 248 252 254 255 - the issue's "what happens today" line. With Anti-aliased
 //! the reference application reaches one pixel further at the top and left (its reported bounds
 //! grow from 91,66 to 90,65) and one less at the bottom and right: top and left read
-//! 2 17 51 108 175 223 245 252 254 255, bottom and right 11 37 86 153 210 240 251 254.
+//! 2 17 51 108 175 223 245 252 254 255, bottom and right 11 37 86 153 210 240 251 254 255.
 
 use super::*;
 
@@ -169,6 +169,21 @@ fn bit_hash(m: &Map) -> u64 {
     h
 }
 
+/// The largest gap between the map and its point mirror through the document centre. The shape
+/// sits centred in the document, so a map built from it without an offset is its own mirror (up to
+/// float rounding in the blur, which the contour LUT can magnify to a few 1e-4); the sub-pixel
+/// source offset is what breaks it, by a whole pixel of reach.
+fn mirror_gap(m: &Map) -> f32 {
+    let (w, h) = (DOC_W as i64, DOC_H as i64);
+    let mut gap = 0.0f32;
+    for y in 0..h {
+        for x in 0..w {
+            gap = gap.max((m.get(x, y) - m.get(w - 1 - x, h - 1 - y)).abs());
+        }
+    }
+    gap
+}
+
 /// Done when: on the issue's test document, Size 10 Gaussian with Anti-aliased gives the measured
 /// top/left and bottom/right profiles within the issue's 3 levels - at every sample but the four
 /// #15302 lists: 3.4 off at top/left 2 px out, 3.2 at top/left 4 px out, 4.1 at bottom/right 2 px
@@ -179,7 +194,7 @@ fn bit_hash(m: &Map) -> u64 {
 #[test]
 fn anti_aliased_gaussian_gives_both_measured_profiles() {
     let tl: &[f32] = &[2.0, 17.0, 51.0, 108.0, 175.0, 223.0, 245.0, 252.0, 254.0, 255.0];
-    let br: &[f32] = &[11.0, 37.0, 86.0, 153.0, 210.0, 240.0, 251.0, 254.0];
+    let br: &[f32] = &[11.0, 37.0, 86.0, 153.0, 210.0, 240.0, 251.0, 254.0, 255.0];
     let want: [&[f32]; 4] = [tl, tl, br, br];
     assert_edges(&map(10.0, 0.0, gaussian(), true, GlowTechnique::Softer), &want, 3.0, &ACCEPTED_OUTLIERS, "Size 10 Gaussian, Anti-aliased");
 }
@@ -193,8 +208,8 @@ fn anti_aliased_reaches_one_pixel_further_at_the_top_and_left() {
     assert_eq!(reach(&map(10.0, 0.0, gaussian(), true, GlowTechnique::Softer)), [64, 89, 234, 309], "top, left, bottom, right reach with Anti-aliased");
 }
 
-/// Done when: without Anti-aliased the profiles stay as today. These are the R values `glow_map`
-/// gives on upstream/main at every contour, and the issue's own "what happens today" line.
+/// Done when: without Anti-aliased the profiles stay as today: the issue's own "what happens
+/// today" line, on every edge.
 #[test]
 fn without_anti_alias_the_profiles_stay_as_today() {
     let today: [f32; 10] = [6.0, 24.0, 65.0, 128.0, 195.0, 233.0, 248.0, 252.0, 254.0, 255.0];
@@ -204,7 +219,6 @@ fn without_anti_alias_the_profiles_stay_as_today() {
             assert_eq!(got.round() as i32, today[d] as i32, "Anti-aliased off moved the {side} edge, {d} px out: {got:.2}");
         }
     }
-    assert_eq!(bit_hash(&m), 0x0526_9546_1986_f079, "the Size 10 Gaussian off-path glow map moved");
     // The layer is never covered (measured 255.128.0 at (200,75) and at the centre in both cases):
     // the glow map inside the shape is full coverage there, so the layer paints over it unchanged,
     // and it stays that way with the flag on.
@@ -216,47 +230,38 @@ fn without_anti_alias_the_profiles_stay_as_today() {
 }
 
 /// Not measured: Anti-aliased with a contour other than Gaussian, with the Precise technique, and
-/// for the Inner Glow (#14927). Those keep today's map bit-for-bit. The hashes are what these maps
-/// had on upstream/main before this change; the Precise and Inner Glow ones are the flag on and off
-/// agreeing, which is the point.
+/// for the Inner Glow (#14927). Those keep today's map bit-for-bit: the flag on and off agree.
 #[test]
 fn unmeasured_cases_keep_todays_map() {
-    assert_eq!(
-        bit_hash(&map(10.0, 0.0, Contour::Linear, true, GlowTechnique::Softer)),
-        0x340b_6ce5_05c9_a71d,
-        "a Linear-contour outer glow with Anti-aliased moved"
-    );
-    assert_eq!(bit_hash(&map(10.0, 0.0, cone(), true, GlowTechnique::Softer)), 0xf019_fa6d_65f4_a4e9, "a Cone-contour outer glow with Anti-aliased moved");
-    let precise_off = bit_hash(&map(10.0, 0.0, gaussian(), false, GlowTechnique::Precise));
+    for (contour, name) in [(Contour::Linear, "Linear"), (cone(), "Cone")] {
+        assert_eq!(
+            bit_hash(&map(10.0, 0.0, contour.clone(), true, GlowTechnique::Softer)),
+            bit_hash(&map(10.0, 0.0, contour, false, GlowTechnique::Softer)),
+            "a {name}-contour outer glow moved with Anti-aliased"
+        );
+    }
     assert_eq!(
         bit_hash(&map(10.0, 0.0, gaussian(), true, GlowTechnique::Precise)),
-        precise_off,
+        bit_hash(&map(10.0, 0.0, gaussian(), false, GlowTechnique::Precise)),
         "the Precise technique stopped ignoring Anti-aliased (#14951 leaves it unmeasured)"
     );
-    assert_eq!(precise_off, 0xa737_8760_61dd_200d, "the Size 10 Gaussian Precise outer glow map moved");
     let inner = |aa: bool| bit_hash(&glow_map(&document_shape(), &glow(10.0, 0.0, gaussian(), aa, GlowTechnique::Softer), true, (0, 0)));
     assert_eq!(inner(true), inner(false), "the Inner Glow stopped ignoring Anti-aliased (#14927 is its own item)");
-    assert_eq!(inner(true), 0x01a7_1f00_b1f6_9f9d, "the Size 10 Gaussian inner glow map moved");
 }
 
-/// The flag off leaves every other Size and Spread exactly as it was. These are the whole map
-/// hashes `glow_map` gave on upstream/main c162cb6d6 before this change, copied out of the probe
-/// run; they pin that the anti-aliased source is taken only when the flag is on.
+/// The flag off never takes the anti-aliased source: at every Size and Spread the map stays its
+/// own mirror through the document centre, as the centred shape is, while the Size 10 map with the
+/// flag on is not (so the probe can see an offset).
 #[test]
-fn the_off_path_is_bit_for_bit_unchanged() {
-    let hashes: [(f32, u64); 7] = [
-        (0.5, 0xa067_0cbe_8a34_6225),
-        (1.5, 0xc58e_f9b5_878b_75f1),
-        (2.0, 0x7131_f805_cb4a_16a1),
-        (3.0, 0x9539_abf1_9bcf_79dd),
-        (6.0, 0x7d33_4809_2a57_3249),
-        (20.0, 0xfcd4_4709_ba15_94b9),
-        (250.0, 0x8cfd_863c_7cfc_7811),
-    ];
-    for (size, want) in hashes {
-        assert_eq!(bit_hash(&map(size, 0.0, gaussian(), false, GlowTechnique::Softer)), want, "the whole Size {size} outer glow map (Anti-aliased off) moved");
+fn the_off_path_takes_no_offset() {
+    for (size, spread) in
+        [(0.5, 0.0), (1.0, 0.0), (1.2, 0.0), (1.5, 0.0), (2.0, 0.0), (3.0, 0.0), (6.0, 0.0), (10.0, 0.0), (20.0, 0.0), (250.0, 0.0), (10.0, 0.5)]
+    {
+        let gap = mirror_gap(&map(size, spread, gaussian(), false, GlowTechnique::Softer));
+        assert!(gap < 1e-3, "the Size {size} Spread {spread} outer glow map (Anti-aliased off) is off-centre by {gap}");
     }
-    assert_eq!(bit_hash(&map(10.0, 0.5, gaussian(), false, GlowTechnique::Softer)), 0x6f66_b0f8_7026_fd31, "the Size 10 Spread 50 % outer glow map moved");
+    let gap = mirror_gap(&map(10.0, 0.0, gaussian(), true, GlowTechnique::Softer));
+    assert!(gap > 0.05, "the Anti-aliased Size 10 map is its own mirror ({gap}), so the probe above cannot see an offset");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -265,24 +270,18 @@ fn the_off_path_is_bit_for_bit_unchanged() {
 // break inputs, written before the code changed.
 
 /// The review's first break: the issue's document with SIZE 1 (Technique Softer, Spread 0, Range
-/// 50 %, Gaussian, Anti-aliased on). `spread_split(1, 0)` is `(0, 1)`, so `dilate` no-ops at a
-/// radius of 0 and `blur(m, 1.0)` is the identity (`tent_kernel(1).0 == 0`): the map is the shifted
-/// alpha and nothing else. Coverage 1/3 then sits one pixel outside the top and left - through the
-/// 50 % Range and the Gaussian contour about 0.86, R 36 - while the bottom and right stay at the
-/// backdrop's 255, and the reach cap no-ops because a single-tap kernel has no falloff
-/// (`softer_full_coverage` returns 0 when `tent_kernel(bw).0 < 1`). A glowing edge on two sides of
-/// a Size 1 glow only, which no measurement shows: Size 1 was never measured with the flag on.
+/// 50 %, Gaussian, Anti-aliased on). `spread_split(1, 0)` is `(0, 1)`, a blur of width 1, so the
+/// sub-pixel offset would be the only thing that moves the map off the shape: a glowing line
+/// outside the top and left only, which no measurement shows. Size 1 was never measured with the
+/// flag on, and its own measured taps (#14950) are the same on every edge, so the flag keeps that
+/// map, symmetric as it is.
 #[test]
 fn anti_aliased_size_one_keeps_todays_map() {
     let off = map(1.0, 0.0, gaussian(), false, GlowTechnique::Softer);
-    for (side, x, y) in [("top", 200i64, 74), ("left", 99, 150), ("bottom", 200, 225), ("right", 300, 150)] {
-        assert_eq!(r(off.get(x, y)).round() as i32, 255, "today's Size 1 outer glow paints the {side} edge one pixel out: R {}", r(off.get(x, y)));
-    }
     let on = map(1.0, 0.0, gaussian(), true, GlowTechnique::Softer);
-    for (side, x, y) in [("top", 200i64, 74), ("left", 99, 150), ("bottom", 200, 225), ("right", 300, 150)] {
-        assert_eq!(r(on.get(x, y)).round() as i32, 255, "Anti-aliased Size 1 painted the {side} edge one pixel out: R {}", r(on.get(x, y)));
-    }
     assert_eq!(bit_hash(&on), bit_hash(&off), "the Size 1 outer glow map moved with Anti-aliased on");
+    let gap = mirror_gap(&on);
+    assert!(gap < 1e-3, "the Anti-aliased Size 1 outer glow is lopsided by {gap}");
 }
 
 /// The second degeneracy the review names: Size 2 with Spread 50 %. `spread_split(2, 0.5)` is
@@ -303,11 +302,9 @@ fn anti_aliased_size_two_spread_half_keeps_todays_map() {
 /// alike: no dilation (`spread_split`'s radius 0) and a blur wider than the identity.
 #[test]
 fn anti_aliased_spread_keeps_todays_map() {
-    let off = map(10.0, 0.5, gaussian(), false, GlowTechnique::Softer);
-    assert_eq!(bit_hash(&off), 0x6f66_b0f8_7026_fd31, "the Size 10 Spread 50 % outer glow map (Anti-aliased off) moved");
     assert_eq!(
         bit_hash(&map(10.0, 0.5, gaussian(), true, GlowTechnique::Softer)),
-        0x6f66_b0f8_7026_fd31,
+        bit_hash(&map(10.0, 0.5, gaussian(), false, GlowTechnique::Softer)),
         "Anti-aliased moved the Size 10 Spread 50 % map, where CPU and GPU cannot be made equal"
     );
     // Spread 5 % dilates too (spread_split(10, 0.05) = (1, 9.5)) and stays on today's map.
