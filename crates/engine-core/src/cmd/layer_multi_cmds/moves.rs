@@ -860,18 +860,6 @@ fn apply_move(doc: &mut Document, moved_ids: &[LayerId], target: LayerId, pos: &
     let copies: Vec<LayerId> = if copy { moved.iter().map(|l| l.id).collect() } else { Vec::new() };
     // Look up the destination AFTER removing every source: its indices may have shifted.
     let path = doc.path_of(target).ok_or(EngineError::NoLayer(target))?;
-    // A frame's image is a smart object (`frame_cmds`): a copy filling an empty frame becomes one,
-    // keeping its id. An empty pixel layer becomes an empty one, as Frame from Layers makes.
-    if copy && pos == "into" && doc.layer_at(&path).is_some_and(|l| l.frame.is_some()) {
-        for l in &mut moved {
-            if !matches!(l.content, LayerContent::Smart(_)) {
-                let empty = matches!(&l.content, LayerContent::Raster(s) if s.content_bounds().is_empty());
-                let mut smart = if empty { crate::smart_cmds::empty_layer_to_smart(doc, l)? } else { crate::smart_cmds::layer_to_smart(doc, l)? };
-                smart.id = l.id;
-                *l = smart;
-            }
-        }
-    }
     if pos == "into" {
         let children = doc.layer_at_mut(&path).and_then(Layer::children_mut).ok_or_else(|| bad(CMD, "target is not a group"))?;
         children.extend(moved);
@@ -1059,6 +1047,15 @@ pub fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
     let add_copy = crate::commands::layer_panel_option(s, "addCopyToCopiedLayersAndGroups", true);
     let (count, copies) = s.edit(if copy { "Duplicate Layer" } else { "Reorder Layers" }, |doc, active| {
         let copies = apply_move(doc, &moved_ids, target, pos, copy, add_copy)?;
+        // A frame's image is a smart object, as every frame command makes it: a copy filling an
+        // empty frame becomes one, keeping its id. (Not in `apply_move`: a preview shows where the
+        // copy goes without converting it.)
+        if copy && pos == "into" && doc.layer(target).is_some_and(|l| l.frame.is_some()) {
+            for &id in &copies {
+                let image = crate::frame_cmds::as_frame_image(doc, doc.layer(id).ok_or(EngineError::NoLayer(id))?)?;
+                *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = image;
+            }
+        }
         *active = if copy {
             copies.last().copied()
         } else if batch.is_some() {
