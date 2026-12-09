@@ -646,6 +646,24 @@ fn the_fixed_mode_path_commands_combine_as_their_mode() {
 }
 
 #[test]
+fn fixed_mode_path_commands_reject_a_misspelled_path_without_editing_selection() {
+    let mut s = session(80, 80, 8);
+    let square = |x: f64| path_json(&vector::shapes::rect(x, 20.0, 30.0, 30.0));
+    s.execute("path.set", json!({"path": square(30.0)})).unwrap();
+    s.execute("path.set", json!({"name": "Sq", "path": square(40.0)})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 20, "width": 30, "height": 30})).unwrap();
+
+    let before = doc(&s).clone();
+    let history = s.active().unwrap().history.past_len();
+    for id in ["path.addToSelection", "path.subtractFromSelection", "path.intersectWithSelection"] {
+        let err = s.execute(id, json!({"nmae": "Sq"})).unwrap_err();
+        assert!(matches!(err, EngineError::BadParams { cmd, msg } if cmd == id && msg.contains("unknown parameter") && msg.contains("nmae")));
+        assert_eq!(*doc(&s), before, "{id}: the document changed");
+        assert_eq!(s.active().unwrap().history.past_len(), history, "{id}: history changed");
+    }
+}
+
+#[test]
 fn selection_to_work_path_roundtrip_iou() {
     let mut s = session(240, 180, 8);
     // An anti-aliased donut plus a rectangle, from a path, as the selection.
@@ -781,6 +799,24 @@ fn fill_path_stays_inside_the_selection() {
     s.execute("path.set", json!({"path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [90, 90], [10, 90]]}]}})).unwrap();
     s.execute("path.fill", json!({"color": "#ff0000"})).unwrap();
     assert!(alpha(&s, 30, 50) > 0.99 && alpha(&s, 70, 50) > 0.99);
+}
+
+#[test]
+fn fill_path_keeps_the_gaussian_tail_that_make_selection_trims() {
+    let mut s = session(64, 64, 32);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("path.set", json!({"path": {"subpaths": [{"closed": true, "knots": [[16, 16], [48, 16], [48, 48], [16, 48]]}]}})).unwrap();
+    s.execute("path.fill", json!({"color": "#ff0000", "feather": 2, "antiAlias": false})).unwrap();
+    let layer = doc(&s).layer(s.active().unwrap().active_layer.unwrap()).unwrap();
+    let pixels = layer.surface().unwrap();
+    let tail = pixels.rgba(10, 32)[3];
+    assert!(tail > 0.5 / 255.0 && tail < 0.96 / 255.0, "the last Gaussian sample survives as float paint: {tail}");
+    assert_eq!(pixels.rgba(9, 32)[3], 0.0, "outside the kernel reach");
+
+    s.execute("path.toSelection", json!({"feather": 2, "antiAlias": false})).unwrap();
+    let selection = doc(&s).selection.as_ref().unwrap();
+    assert_eq!(selection.sample_channel(10, 32, 0), 0.0, "the same shape still trims its selection tail");
+    assert!(selection.sample_channel(11, 32, 0) > 0.0);
 }
 
 #[test]

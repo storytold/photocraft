@@ -1039,7 +1039,8 @@ fn restart_cases() -> Vec<Case> {
             name: "View Show items",
             seed: None,
             set: Box::new(|app, ctx| {
-                // The menu commands, as a user toggles them (#3762: Pixel Grid off).
+                // The menu commands, as a user toggles them (#3762: Pixel Grid off). Extras needs an open document (#19551).
+                app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
                 for id in ["view.show.pixelGrid", "view.show.grid", "view.snapTo.layers", "view.extras"] {
                     crate::menus::invoke(app, ctx, id, json!({})).unwrap();
                 }
