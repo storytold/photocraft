@@ -345,7 +345,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1201,7 +1201,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "117725a109d387c937a1533ce01b450cbde6b88abceea8473c4d7a85853cda3c"
 dependencies = [
  "lazy_static",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1438,7 +1438,7 @@ dependencies = [
 [[package]]
 name = "craft-appkit"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=d24a0aa49b04104647e9124d4803e85a067cccf7#d24a0aa49b04104647e9124d4803e85a067cccf7"
+source = "git+https://github.com/storytold/craft-libs?rev=ee27755c611b25c4ff7087a386780a3e27d31989#ee27755c611b25c4ff7087a386780a3e27d31989"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
@@ -2362,11 +2362,11 @@ dependencies = [
 [[package]]
 name = "craft-tablet"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=d24a0aa49b04104647e9124d4803e85a067cccf7#d24a0aa49b04104647e9124d4803e85a067cccf7"
+source = "git+https://github.com/storytold/craft-libs?rev=ee27755c611b25c4ff7087a386780a3e27d31989#ee27755c611b25c4ff7087a386780a3e27d31989"
 dependencies = [
- "craft-appkit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=d24a0aa49b04104647e9124d4803e85a067cccf7)",
+ "craft-appkit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=ee27755c611b25c4ff7087a386780a3e27d31989)",
  "craft-wayland",
- "craft-win32 0.1.0 (git+https://github.com/storytold/craft-libs?rev=d24a0aa49b04104647e9124d4803e85a067cccf7)",
+ "craft-win32 0.1.0 (git+https://github.com/storytold/craft-libs?rev=ee27755c611b25c4ff7087a386780a3e27d31989)",
  "egui",
  "log",
  "raw-window-handle",
@@ -2690,7 +2690,7 @@ dependencies = [
 [[package]]
 name = "craft-wayland"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=d24a0aa49b04104647e9124d4803e85a067cccf7#d24a0aa49b04104647e9124d4803e85a067cccf7"
+source = "git+https://github.com/storytold/craft-libs?rev=ee27755c611b25c4ff7087a386780a3e27d31989#ee27755c611b25c4ff7087a386780a3e27d31989"
 dependencies = [
  "raw-window-handle",
  "rustix 1.1.6",
@@ -2719,7 +2719,7 @@ dependencies = [
 [[package]]
 name = "craft-win32"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=d24a0aa49b04104647e9124d4803e85a067cccf7#d24a0aa49b04104647e9124d4803e85a067cccf7"
+source = "git+https://github.com/storytold/craft-libs?rev=ee27755c611b25c4ff7087a386780a3e27d31989#ee27755c611b25c4ff7087a386780a3e27d31989"
 dependencies = [
  "windows-sys 0.61.2",
  "winsafe",
@@ -3030,7 +3030,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -3500,7 +3500,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3812,7 +3812,7 @@ checksum = "94e7099f6313ecacbe1256e8ff9d617b75d1bcb16a6fddef94866d225a01a14a"
 dependencies = [
  "io-lifetimes 2.0.4",
  "rustix 1.1.6",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4164,7 +4164,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.62.2",
+ "windows 0.56.0",
 ]
 
 [[package]]
@@ -8136,7 +8136,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8149,7 +8149,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8216,7 +8216,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8929,7 +8929,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10200,7 +10200,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10741,7 +10741,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f3fd376f71958b862e7afb20cfe5a22830e1963462f3a17f49d82a6c1d1f42d"
 dependencies = [
  "bitflags 2.13.2",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

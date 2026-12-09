@@ -29,10 +29,10 @@ pub fn sink(feed: StylusFeed) -> impl Fn(Option<Sample>) + Send + Sync + 'static
 }
 
 /// Starts the pen reader for the main window, writing into `feed`; `wintab` is the WinTab preference (Windows).
-/// The canvas reads pressure from the feed, so none goes into the frame's touch force. Keep the result until the
+/// The canvas reads pressure from the feed, so the adapter hands the frame none. Keep the result until the
 /// event loop returns and call its `raw_input_hook` before each frame's input is processed.
 pub fn start(cc: &eframe::CreationContext<'_>, feed: &StylusFeed, wintab: bool) -> craft_tablet::egui::Tablet {
-    let options = craft_tablet::egui::Options::new("photocraft").touch_force(false).wintab(wintab).sink(sink(feed.clone()));
+    let options = craft_tablet::egui::Options::new("photocraft").frame_force(false).wintab(wintab).sink(sink(feed.clone()));
     craft_tablet::egui::Tablet::start(&cc.egui_ctx, cc.winit_window().cloned(), options)
 }
 
@@ -159,8 +159,13 @@ mod tests {
     fn appkit_tablet_pressure_drives_stroke_width_and_opacity() {
         let mut st = appkit::State::default();
         let (light_dark, light_w, heavy_dark, heavy_w) = pressure_stroke(|p| {
-            let e =
-                appkit::RawEvent { kind: appkit::event_type::LEFT_MOUSE_DRAGGED, subtype: appkit::subtype::TABLET_POINT, pressure: p, ..Default::default() };
+            let e = {
+                let mut e = appkit::RawEvent::default();
+                e.kind = appkit::event_type::LEFT_MOUSE_DRAGGED;
+                e.subtype = appkit::subtype::TABLET_POINT;
+                e.pressure = p;
+                e
+            };
             match st.handle(&e) {
                 Update::Set(s) => s,
                 Update::Keep => None,
@@ -173,7 +178,13 @@ mod tests {
         // A mouse (non-tablet subtype) through the same path: full size and opacity throughout.
         let mut st = appkit::State::default();
         let (m_dark, m_w, _, _) = pressure_stroke(|p| {
-            let e = appkit::RawEvent { kind: appkit::event_type::LEFT_MOUSE_DRAGGED, subtype: appkit::subtype::MOUSE, pressure: p, ..Default::default() };
+            let e = {
+                let mut e = appkit::RawEvent::default();
+                e.kind = appkit::event_type::LEFT_MOUSE_DRAGGED;
+                e.subtype = appkit::subtype::MOUSE;
+                e.pressure = p;
+                e
+            };
             match st.handle(&e) {
                 Update::Set(s) => s,
                 Update::Keep => None,
@@ -330,12 +341,12 @@ mod tests {
                             let pos = last.expect("a press after a move");
                             h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
                         }
-                        Action::Button { .. } => {}
                         Action::Leave => {
                             sink(None);
                             last = None;
                             h.event(egui::Event::PointerGone);
                         }
+                        _ => {}
                     }
                 }
             }
@@ -382,7 +393,13 @@ mod tests {
                 sink(s);
             }
         };
-        let prox = |device, entering| appkit::RawEvent { kind: appkit::event_type::TABLET_PROXIMITY, device, entering, ..Default::default() };
+        let prox = |device, entering| {
+            let mut e = appkit::RawEvent::default();
+            e.kind = appkit::event_type::TABLET_PROXIMITY;
+            e.device = device;
+            e.entering = entering;
+            e
+        };
         app.ui.tool = Tool::Brush;
         send(prox(appkit::device::PEN, true));
         assert!(!photocraft_ui_egui::stylus::Stylus::sync_eraser_tool(&mut app));
@@ -392,7 +409,11 @@ mod tests {
         assert!(photocraft_ui_egui::stylus::Stylus::sync_eraser_tool(&mut app));
         assert_eq!(app.ui.tool, Tool::Eraser);
         // Mouse moves in between change nothing; the tip coming back restores the Brush.
-        send(appkit::RawEvent { kind: appkit::event_type::MOUSE_MOVED, ..Default::default() });
+        send({
+            let mut e = appkit::RawEvent::default();
+            e.kind = appkit::event_type::MOUSE_MOVED;
+            e
+        });
         assert!(!photocraft_ui_egui::stylus::Stylus::sync_eraser_tool(&mut app));
         send(prox(appkit::device::PEN, true));
         assert!(photocraft_ui_egui::stylus::Stylus::sync_eraser_tool(&mut app));
