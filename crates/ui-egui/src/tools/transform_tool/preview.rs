@@ -1,11 +1,316 @@
 use craft::behavior::PixelSize;
 use craft::behavior::geometry::Homography;
 use craft::behavior::kurbo::Point;
-use craft::imaging::ui::transform_preview::{PreviewMask, PreviewPixels};
+use craft::imaging::ui::transform_preview::{PreviewMask, PreviewPixels, PreviewTextures, StyledPreview};
 use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::primitives::Revision;
 
-use super::{Color32, Document, LayerContent, LayerId};
+use super::begin::{Entry, selected_now};
+use super::{Arc, Color32, Document, Follow, LayerContent, LayerId, OpenPreview, PhotocraftApp, Several, cancel, json};
+use crate::state::FreeTransform;
+
+/// The two halves of the same snapshot: display the document without the moving pixels only
+/// once the texture to draw in their place is ready.
+pub(crate) struct Prepared {
+    doc: Arc<Document>,
+    pixels: PreviewPixels,
+    above: Option<Above>,
+    several: Option<Several>,
+    hidden: Vec<LayerId>,
+    area: Option<photocraft_geom::Rect>,
+    opacity: f32,
+    styled: bool,
+}
+
+impl Prepared {
+    pub(super) fn install(self, app: &mut PhotocraftApp, session: u64, revision: u64, selected: Option<Vec<LayerId>>) {
+        app.transform_area = self.area.map(|area| super::OpenArea { doc: self.doc.id, key: super::preview_key(session), revision, area });
+        let textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), self.pixels);
+        let mut preview = match app.transform_preview.take().filter(|p| p.session == session) {
+            Some(mut preview) => {
+                preview.doc = self.doc;
+                preview.textures = textures;
+                preview.preparation = Preparation::Ready;
+                preview
+            }
+            None => OpenPreview::new(session, self.doc, textures, app.ui.tool),
+        };
+        preview.opacity = self.opacity;
+        preview.above = self.above;
+        preview.several = self.several;
+        preview.styled = self.styled.then(|| StyledPreview::new(format!("transform-{session}-styled")));
+        preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids) });
+        app.transform_preview = Some(preview);
+    }
+}
+
+type PreviewResult = Result<Prepared, String>;
+
+pub(super) enum Preparation {
+    Pending(PendingPreview),
+    Ready,
+    Failed,
+}
+
+/// The session owns both its cancellation flag and its result. A result from a closed
+/// box therefore cannot be installed in the next one, even on the same document and layer.
+pub(super) struct PendingPreview {
+    result: std::sync::mpsc::Receiver<PreviewResult>,
+    inline: Option<Box<dyn FnOnce() + Send>>,
+    cancel: craft::host::queue::Cancel,
+    frame: u64,
+    revision: u64,
+}
+
+impl PendingPreview {
+    fn new(app: &PhotocraftApp, ctx: &egui::Context, revision: u64, prepare: impl FnOnce(&dyn Fn() -> bool) -> PreviewResult + Send + 'static) -> Self {
+        let (tx, result) = std::sync::mpsc::sync_channel(1);
+        let cancel = craft::host::queue::Cancel::new();
+        let token = cancel.clone();
+        let repaint = ctx.clone();
+        let build: Box<dyn FnOnce() + Send> = Box::new(move || {
+            if !token.is_cancelled() {
+                let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare(&|| token.is_cancelled())))
+                    .unwrap_or_else(|_| Err("Free Transform preview failed".into()));
+                let _ = tx.send(prepared);
+                repaint.request_repaint();
+            }
+        });
+        let inline = if app.session.cooperative_jobs() || cfg!(target_arch = "wasm32") {
+            Some(build)
+        } else {
+            app.framework.host().jobs().spawn("transform-preview", build);
+            None
+        };
+        ctx.request_repaint();
+        Self { result, inline, cancel, revision, frame: ctx.cumulative_frame_nr() }
+    }
+
+    fn take(&mut self, ctx: &egui::Context, wait: bool) -> Option<PreviewResult> {
+        let frame = ctx.cumulative_frame_nr();
+        if !wait && self.frame == frame {
+            return None;
+        }
+        self.frame = frame;
+        if let Some(build) = self.inline.take() {
+            build();
+        }
+        if wait {
+            return Some(self.result.recv().unwrap_or_else(|_| Err("Free Transform preview stopped".into())));
+        }
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("Free Transform preview stopped".into())),
+        }
+    }
+}
+
+impl Drop for PendingPreview {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+/// Open the controls' session before its first gesture update. Commands that need their
+/// prepared preview immediately use the same snapshot builder inline.
+pub(super) fn open_preview(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    entry: Entry,
+    transform: FreeTransform,
+    doc: Arc<Document>,
+    prepare: impl FnOnce(&dyn Fn() -> bool) -> PreviewResult + Send + 'static,
+) -> Result<(), String> {
+    let revision = app.session.active().ok_or("no document")?.revision;
+    let selected = if transform.target.is_none() || crate::frame_tool::frame_transform(&transform) { selected_now(app) } else { None };
+    let session = transform.id;
+    if entry == Entry::Command {
+        prepare(&|| false)?.install(app, session, revision, selected);
+    } else {
+        let pending = PendingPreview::new(app, ctx, revision, prepare);
+        let textures = PreviewTextures::new(
+            &mut app.texture_serials,
+            format!("transform-{session}-pending"),
+            PreviewPixels::new(egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]),
+        );
+        let mut preview = OpenPreview::new(session, doc, textures, app.ui.tool);
+        preview.preparation = Preparation::Pending(pending);
+        preview.follow = selected.map(|ids| Follow { revision, hidden: Vec::new(), selected: Some(ids) });
+        app.transform_preview = Some(preview);
+    }
+    app.ui.transform = Some(transform);
+    Ok(())
+}
+
+pub(crate) fn poll_preview(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    finish_preview(app, ctx, false);
+}
+
+/// Publish the prepared snapshot and its moving pixels together. An explicit switch to Warp
+/// needs the original texels before it can replace them with their unwarped version.
+pub(super) fn finish_preview(app: &mut PhotocraftApp, ctx: &egui::Context, wait: bool) {
+    let Some(pv) = app.transform_preview.as_mut() else { return };
+    let Preparation::Pending(pending) = &mut pv.preparation else { return };
+    let Some(result) = pending.take(ctx, wait) else { return };
+    let (revision, session) = (pending.revision, pv.session);
+    let selected = pv.follow.as_mut().and_then(|f| f.selected.take());
+    match result {
+        Ok(prepared) => prepared.install(app, session, revision, selected),
+        Err(error) => {
+            pv.preparation = Preparation::Failed;
+            if pv.committing.is_none() {
+                cancel(app);
+            }
+            crate::notices::error(app, error);
+        }
+    }
+}
+
+fn check_cancel(canceled: &dyn Fn() -> bool) -> Result<(), String> {
+    if canceled() { Err("Free Transform preview canceled".into()) } else { Ok(()) }
+}
+
+pub(super) fn prepare_layer(
+    doc: &Arc<Document>,
+    id: LayerId,
+    b: photocraft_geom::Rect,
+    max_side: usize,
+    frame_only: bool,
+    plan: AbovePlan,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Prepared, String> {
+    let layer = doc.layer(id).ok_or("no layer")?;
+    // Preview document: the moving pixels removed (layer hidden, or the selection lifted out).
+    let mut pd = (**doc).clone();
+    let mut lifted = None;
+    // Type, shapes and smart objects move whole, selection or not (#2630): only pixels are lifted.
+    if let Some(sel) = doc.selection.clone().filter(|_| !photocraft_engine::transform_cmds::moves_whole(layer) && layer.surface().is_some()) {
+        if let Some(surf) = pd.layer_mut(id).and_then(|l| l.surface_mut()) {
+            let (l, rest) = photocraft_engine::transform_cmds::split_selected(surf, &sel).map_err(|e| e.to_string())?;
+            *surf = rest;
+            lifted = Some(l);
+        }
+    } else if let Some(l) = pd.layer_mut(id) {
+        l.visible = false;
+    }
+    plan.hide_in(&mut pd.layers);
+    // What the preview document changes: the moving layer and the covering layers it leaves
+    // out, so the canvas redraws only there (`transform_tool::damage`), not the whole document.
+    let canvas = doc.bounds();
+    let area = std::iter::once(id)
+        .chain(plan.ids.iter().copied())
+        .map(|l| doc.layer(l).map_or(Some(canvas), |l| photocraft_compose::change_bounds(l, canvas)))
+        .try_fold(photocraft_geom::Rect::EMPTY, |r, b| {
+            let b = b?;
+            Some(if r.is_empty() {
+                b
+            } else if b.is_empty() {
+                r
+            } else {
+                r.union(&b)
+            })
+        });
+    let whole = lifted.is_none();
+    let styled = whole && photocraft_compose::effects::has_effects(layer);
+    check_cancel(canceled)?;
+    let above = plan.image(max_side);
+    check_cancel(canceled)?;
+    let (image, uv) = preview_image(doc, id, lifted.as_ref(), b, max_side, styled);
+    Ok(Prepared {
+        doc: if frame_only { doc.clone() } else { Arc::new(pd) },
+        pixels: PreviewPixels::new(image, uv),
+        above: (!frame_only).then(|| Above::from_plan(max_side, plan, above)),
+        hidden: (whole && !frame_only).then_some(id).into_iter().collect(),
+        area,
+        styled: styled && !frame_only,
+        opacity: layer.opacity * layer.fill_opacity,
+        several: None,
+    })
+}
+
+pub(super) fn prepare_several(
+    doc: &Document,
+    ids: Vec<LayerId>,
+    top: LayerId,
+    b: photocraft_geom::Rect,
+    session: u64,
+    max_side: usize,
+    canceled: &dyn Fn() -> bool,
+) -> PreviewResult {
+    use photocraft_engine::transform_cmds as tc;
+    // `under`: the canvas under the box, without the moving pixels. `moving`: those pixels alone.
+    let mut under = doc.clone();
+    let mut lifted = Vec::new();
+    let mut hidden = Vec::new();
+    for &id in &ids {
+        check_cancel(canceled)?;
+        let Some(l) = doc.layer(id) else { continue };
+        match (doc.selection.as_ref().filter(|_| !tc::moves_whole(l)), l.surface()) {
+            (Some(sel), Some(surf)) => {
+                let (part, rest) = tc::split_selected(surf, sel).map_err(|e| e.to_string())?;
+                if let Some(s) = under.layer_mut(id).and_then(|l| l.surface_mut()) {
+                    *s = rest;
+                }
+                lifted.push((id, part));
+            }
+            _ => {
+                if let Some(l) = under.layer_mut(id) {
+                    l.visible = false;
+                }
+                hidden.push(id);
+            }
+        }
+    }
+
+    check_cancel(canceled)?;
+    let above = Above::new(doc, top, max_side);
+    above.hide_in(&mut under.layers);
+    // Opacity, fill, masks and styles are in the composite already.
+    let mut several = Several { name: format!("transform-{session}"), max_side, moving: Several::shown(doc, &ids, &lifted), lifted, ids, frame: b, rect: b };
+    check_cancel(canceled)?;
+    let pixels = several.pixels();
+    Ok(Prepared { doc: Arc::new(under), pixels, above: Some(above), hidden, area: None, styled: false, opacity: 1.0, several: Some(several) })
+}
+
+pub(super) fn prepare_lone(
+    doc: &Document,
+    surf: &photocraft_raster::Surface,
+    target: &serde_json::Value,
+    layer: LayerId,
+    b: photocraft_geom::Rect,
+    max_side: usize,
+    canceled: &dyn Fn() -> bool,
+) -> PreviewResult {
+    use photocraft_engine::transform_cmds as tc;
+    let whole;
+    let sel = match &doc.selection {
+        Some(s) => s,
+        None => {
+            let mut s = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+            s.fill_rect(b, &[1.0]);
+            whole = s;
+            &whole
+        }
+    };
+    let (lifted, rest) = tc::split_gray_selected(surf, sel).map_err(|e| e.to_string())?.ok_or("this channel can't be transformed")?;
+    check_cancel(canceled)?;
+    let mut pd = doc.clone();
+    let tp = json!({ "target": target });
+    if let Ok(Some(s)) = tc::lone_target_mut(&mut pd, Some(layer), &tp) {
+        *s = rest;
+    }
+    Ok(Prepared {
+        doc: Arc::new(pd),
+        pixels: read_surface(&lifted, b, max_side),
+        above: None,
+        hidden: Vec::new(),
+        area: None,
+        styled: false,
+        opacity: 0.6,
+        several: None,
+    })
+}
 
 /// How a source rectangle is read into texels: the integer factor `k` that brings its long side
 /// within the GPU's texture limit, and the texel counts that follow. The pixels and a mask of the

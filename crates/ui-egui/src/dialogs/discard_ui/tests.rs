@@ -197,6 +197,10 @@ type Prompted = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 /// The unsaved-changes prompt for `command` over `app`'s dirty documents, as `os` draws it (with
 /// the file dialogs answered at the end of each frame, as the app does).
 fn prompt_for(app: Box<PhotocraftApp>, command: &str, os: craft::host::target::Os) -> Prompted {
+    prompt_for_params(app, command, &Value::Null, os)
+}
+
+fn prompt_for_params(app: Box<PhotocraftApp>, command: &str, params: &Value, os: craft::host::target::Os) -> Prompted {
     let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(800.0, 600.0)).build_ui_state(
         |ui, app| {
             // As `ui_frame` starts: a pass carrying injected input acts for the automation client.
@@ -208,7 +212,7 @@ fn prompt_for(app: Box<PhotocraftApp>, command: &str, os: craft::host::target::O
     );
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     craft::ui::testing::windows::set_os(&h.ctx, os);
-    assert!(intercept(h.state_mut(), command, &Value::Null));
+    assert!(intercept(h.state_mut(), command, params));
     // The first pass opens the question, the second draws it, the third shows it to the access tree.
     h.run_steps(3);
     h
@@ -228,7 +232,7 @@ fn docs_left(h: &Prompted) -> Option<usize> {
 
 /// Whether the question is on the dialog host.
 fn question_open(h: &Prompted) -> bool {
-    h.state().framework.dialogs.is_open::<UnsavedChangesDialog>()
+    h.state().framework.dialogs.is_open::<HostedUnsavedChangesDialog>()
 }
 
 /// The open question's host id.
@@ -268,6 +272,28 @@ fn control(h: &mut Prompted, method: &str, params: Value) -> Value {
 fn listed_id(h: &mut Prompted) -> Value {
     let listed = control(h, "ui.inspect", json!({}))["result"]["dialogs"].clone();
     listed.as_array().and_then(|dialogs| dialogs.last()).map(|d| d["id"].clone()).expect("ui.inspect lists the question")
+}
+
+#[test]
+fn unsaved_changes_buttons_name_the_actions() {
+    use craft::host::target::Os;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    for os in [Os::Linux, Os::Windows] {
+        for command in ["file.close", "file.closeAll", EXIT] {
+            let mut app = app_with_docs(2);
+            make_dirty(&mut app, 0);
+            make_dirty(&mut app, 1);
+            let h = prompt_for(app, command, os);
+            for label in ["Save", "Don't Save", "Cancel"] {
+                assert!(h.query_by_role_and_label(Role::Button, label).is_some(), "{os:?} {command}: missing {label}");
+            }
+            for label in ["Yes", "No"] {
+                assert!(h.query_by_role_and_label(Role::Button, label).is_none(), "{os:?} {command}: still shows {label}");
+            }
+        }
+    }
 }
 
 /// "Apply to All" (a checkbox, as in Photoshop) gives the answer to every document still to ask about.
@@ -601,7 +627,7 @@ fn saving_from_the_prompt_closes_after_an_unconfirmed_write() {
     assert!(h.state().session.documents().is_empty(), "closed after one write");
 }
 
-/// Synthetic input pressing the prompt's Save key (Y) reaches the hosted question and is judged
+/// Synthetic input pressing the prompt's Save key (S) reaches the hosted question and is judged
 /// as `file.save`: a policy that refuses it writes nothing, keeps the prompt and the document,
 /// and reports the refusal in the status bar.
 #[test]
@@ -620,10 +646,10 @@ fn a_synthetic_save_press_on_the_hosted_prompt_is_refused_and_reported() {
     app.services.automation_command =
         Some(Box::new(|id: &str, _: &Value| if id == "file.save" { Err(format!("automation command `{id}` is disabled")) } else { Ok(()) }));
     let mut h = prompt_for(app, "file.close", craft::host::target::Os::Windows);
-    // Y as synthetic input: the window host injects it, and the passes carrying it act for the
+    // S as synthetic input: the window host injects it, and the passes carrying it act for the
     // automation client.
     let ctx = h.ctx.clone();
-    let (req, _rx) = crate::control::ControlRequest::new("ui.key", serde_json::json!({"key": "Y"}));
+    let (req, _rx) = crate::control::ControlRequest::new("ui.key", serde_json::json!({"key": "S"}));
     assert!(matches!(crate::control::handle(h.state_mut(), &ctx, &req), crate::control::Reply::AfterInput));
     h.run_steps(4);
     assert!(written.borrow().is_empty(), "nothing is written: {:?}", written.borrow());
@@ -730,4 +756,152 @@ fn window_close_goes_through_when_nothing_is_unsaved_or_it_was_confirmed() {
     app.allow_close = true;
     assert!(!press_window_close(&mut app));
     assert!(app.discard.is_none());
+}
+
+/// A dirty single RGB/8 Background whose bucket shows Normal but retains Clear or Behind.
+fn dirty_bucket_background(behind: bool, files: Option<Arc<dyn Files>>) -> Box<PhotocraftApp> {
+    let mut app = app_with_docs_over(0, files);
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("fixture", |doc, _| {
+            doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.ui.tool = crate::state::Tool::PaintBucket;
+    app.ui.tool_options.bucket_clear = !behind;
+    app.ui.tool_options.bucket_behind = behind;
+    assert!(crate::panels::options_bar::fill::bucket_background_normal(&app));
+    app
+}
+
+#[test]
+fn prompted_bucket_background_close_keeps_the_mode_on_cancel_and_commits_it_on_discard() {
+    for behind in [false, true] {
+        let mut h = prompt_for(dirty_bucket_background(behind, None), "file.close", craft::host::target::Os::Windows);
+        answer(&mut h, "cancel", false);
+        assert_eq!(h.state().session.documents().len(), 1);
+        assert_eq!(h.state().ui.tool_options.bucket_clear, !behind);
+        assert_eq!(h.state().ui.tool_options.bucket_behind, behind);
+        assert!(intercept(h.state_mut(), "file.close", &Value::Null));
+        h.run_steps(3);
+        answer(&mut h, "dontSave", false);
+        assert!(h.state().session.documents().is_empty());
+        assert!(!h.state().ui.tool_options.bucket_clear && !h.state().ui.tool_options.bucket_behind);
+        assert_eq!(h.state().ui.tool_options.bucket_blend_mode, photocraft_doc::BlendMode::Normal);
+    }
+}
+
+#[test]
+fn prompted_bucket_background_close_waits_for_save_and_keeps_the_mode_when_save_is_cancelled() {
+    for behind in [false, true] {
+        let files = Arc::new(ScriptedFiles::held());
+        let mut app = dirty_bucket_background(behind, Some(files.clone()));
+        app.services.export = Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((b"out".to_vec(), Vec::new()))));
+        app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+        let mut h = prompt_for(app, "file.close", craft::host::target::Os::Windows);
+        answer(&mut h, "save", false);
+        h.run_steps(3);
+        assert!(h.state().file_dialog_open());
+        assert_eq!(h.state().session.documents().len(), 1);
+        assert_eq!(h.state().ui.tool_options.bucket_clear, !behind);
+        assert_eq!(h.state().ui.tool_options.bucket_behind, behind);
+        files.answer(Picked::Cancelled);
+        h.run_steps(3);
+        assert!(question_open(&h));
+        assert_eq!(h.state().ui.tool_options.bucket_clear, !behind);
+        assert_eq!(h.state().ui.tool_options.bucket_behind, behind);
+        answer(&mut h, "save", false);
+        h.run_steps(3);
+        files.answer(Picked::Paths(vec!["/pics/bucket.psd".into()]));
+        h.run_steps(3);
+        assert!(h.state().session.documents().is_empty());
+        assert!(!h.state().ui.tool_options.bucket_clear && !h.state().ui.tool_options.bucket_behind);
+        assert_eq!(h.state().ui.tool_options.bucket_blend_mode, photocraft_doc::BlendMode::Normal);
+    }
+}
+
+#[test]
+fn prompted_bucket_close_keeps_original_active_identity_after_save_or_discard() {
+    for behind in [false, true] {
+        for originally_active in [false, true] {
+            for choice in ["save", "dontSave"] {
+                let mut app = dirty_bucket_background(behind, None);
+                let closing = doc_id(&app, 0);
+                app.session.active_mut().unwrap().path = Some("/pics/bucket.psd".into());
+                app.services.export = Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((b"out".to_vec(), Vec::new()))));
+                app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+                app.background_jobs = false;
+                app.run("file.new", json!({"width": 8, "height": 8, "name": "Other"})).unwrap();
+                let other = doc_id(&app, 1);
+                if originally_active {
+                    app.session.set_active(0);
+                }
+                let mut h = prompt_for_params(app, "file.close", &json!({"document": 0}), craft::host::target::Os::Windows);
+                answer(&mut h, choice, false);
+                assert!(h.state().session.documents().iter().all(|state| state.doc.id != closing), "{choice}");
+                assert_eq!(h.state().session.active().map(|state| state.doc.id), Some(other));
+                assert_eq!(h.state().ui.tool_options.bucket_clear, !originally_active && !behind, "{choice}, active={originally_active}");
+                assert_eq!(h.state().ui.tool_options.bucket_behind, !originally_active && behind, "{choice}, active={originally_active}");
+                assert!(h.state().close_request_active.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_refused_prompt_close_restores_its_enclosing_origin_context() {
+    let mut app = dirty_bucket_background(false, None);
+    let origin = app.session.active().unwrap().doc.id;
+    let ctx = app.ctx().clone();
+    app.close_request_active = Some(None);
+    let result = invoke_after_prompt(&mut app, &ctx, "file.close", json!({"document": 99}), Some(origin));
+    assert!(result.is_err());
+    assert_eq!(app.close_request_active, Some(None));
+    assert_eq!(app.session.active().map(|state| state.doc.id), Some(origin));
+    assert!(app.ui.tool_options.bucket_clear);
+}
+
+#[test]
+fn close_all_qualifies_the_live_origin_after_prompting_another_tab() {
+    for behind in [false, true] {
+        for mask_on_c in [false, true] {
+            let mut app = app_with_docs_over(0, None);
+            app.run("file.new", json!({"width": 8, "height": 8, "background": "white", "name": "A"})).unwrap();
+            let origin = doc_id(&app, 0);
+            app.run("file.new", json!({"width": 8, "height": 8, "name": "B"})).unwrap();
+            make_dirty(&mut app, 1);
+            let prompted = doc_id(&app, 1);
+            app.run("file.new", json!({"width": 8, "height": 8, "name": "C"})).unwrap();
+            app.run("layer.new.layer", json!({})).unwrap();
+            if mask_on_c {
+                app.run("layer.layerMask.revealAll", json!({})).unwrap();
+                app.run("channel.target", json!({"channel": "mask"})).unwrap();
+            }
+            let revision = app.session.active().unwrap().revision;
+            app.session.active_mut().unwrap().saved_revision = revision;
+            assert!(app.session.documents()[2].doc.layers.len() > 1);
+            assert!(!app.session.documents()[0].is_dirty());
+            assert!(app.session.documents()[1].is_dirty());
+            assert!(!app.session.documents()[2].is_dirty());
+            app.session.set_active(0);
+            app.ui.tool = crate::state::Tool::PaintBucket;
+            app.ui.tool_options.bucket_clear = !behind;
+            app.ui.tool_options.bucket_behind = behind;
+            assert!(crate::panels::options_bar::fill::bucket_background_normal(&app));
+
+            let mut h = prompt_for(app, "file.closeAll", craft::host::target::Os::Windows);
+            assert!(asks_about(&h, prompted));
+            assert_eq!(h.state().session.active().map(|state| state.doc.id), Some(prompted), "the prompt activates B rather than its origin A");
+            assert_eq!(h.state().discard.as_ref().unwrap().original_active, Some(origin));
+            // Removing active B selects its following tab C before the final Close All runs.
+            answer(&mut h, "dontSave", false);
+            assert!(!h.state().ui.status_error, "the resumed Close All is valid: {}", h.state().ui.status);
+            assert!(h.state().session.documents().is_empty());
+            assert!(!h.state().ui.tool_options.bucket_clear && !h.state().ui.tool_options.bucket_behind, "A still qualifies with C active, mask={mask_on_c}");
+            assert_eq!(h.state().ui.tool_options.bucket_blend_mode, photocraft_doc::BlendMode::Normal);
+            assert!(h.state().close_request_active.is_none());
+        }
+    }
 }

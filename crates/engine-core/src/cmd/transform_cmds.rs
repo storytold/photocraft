@@ -1,9 +1,7 @@
 //! Edit › Free Transform / Transform: projective transforms of layers (and the selection).
 
 use photocraft_algo::transform::{Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_surface, warp_surface_with};
-use photocraft_color::PixelFormat;
-#[cfg(test)]
-use photocraft_color::{ColorMode, SampleType};
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
 use photocraft_geom::{Affine, Rect};
 use photocraft_raster::{Interrupt, Surface};
@@ -21,6 +19,13 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
 pub const TRANSFORM_PATH: &str = "Transform Path";
 pub(crate) const TRANSFORM_AGAIN: &str = "Transform Again";
 
+/// The History step names of Edit › Transform's flips and rotations (`edit.transform` `stepName`).
+pub const FLIP_HORIZONTAL: &str = "Flip Horizontal";
+pub const FLIP_VERTICAL: &str = "Flip Vertical";
+pub const ROTATE: &str = "Rotate";
+
+const STEP_NAMES: [&str; 5] = [TRANSFORM_PATH, TRANSFORM_AGAIN, FLIP_HORIZONTAL, FLIP_VERTICAL, ROTATE];
+
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: "edit.transform".into(), msg: msg.into() }
 }
@@ -30,6 +35,13 @@ fn bad(msg: impl Into<String>) -> EngineError {
 /// selected pixels.
 pub fn moves_whole(layer: &Layer) -> bool {
     matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
+}
+
+/// Does a transform of the layers `ids` take the selection outline along? Only when one of them
+/// moves just its selected pixels: layers that [move whole](moves_whole) leave the selection where
+/// it is, as the reference application's Free Transform of a shape does (#21860).
+pub fn carries_selection(doc: &Document, ids: &[LayerId]) -> bool {
+    ids.iter().any(|&id| doc.layer(id).is_some_and(|l| !moves_whole(l)))
 }
 
 /// Document-space bounds a transform of `layer` starts from (what Free Transform frames): the
@@ -97,19 +109,31 @@ pub fn warp_gray(s: &Surface, h: &Homography, interp: Interp) -> Result<Surface>
     }
     tmp.try_write_region(src, &lifted)?;
     let w = warp_surface(&tmp, src, h, interp)?;
+    // Certify the actual bilinear output of an integral move of a proven rectangle.
+    let preserve_proof = interp == Interp::Bilinear
+        && matches!(h.0, [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0] if dx.fract() == 0.0 && dy.fract() == 0.0)
+        && s.known_solid_selection().is_some()
+        && default == 0.0;
     // Clear the old content region, then composite the warped content over it. These are written as
     // two sparse regions rather than one dense `src ∪ warped` block: a transform that moves the
     // content far away (e.g. a huge translation) would otherwise allocate a buffer spanning both and
     // hang/OOM. `Surface` is tile-sparse, so distant regions cost only their own tiles.
-    let old_len = (src.width() as usize).checked_mul(src.height() as usize).ok_or_else(|| bad("the mask is too large to transform"))?;
-    let old = crate::allocation::filled(old_len, default, "transforming a mask or channel")?;
-    out.try_write_region(src, &old)?;
+    // The proof path starts with an empty zero-default surface, so it needs no old-area write.
+    if !preserve_proof {
+        let old_len = (src.width() as usize).checked_mul(src.height() as usize).ok_or_else(|| bad("the mask is too large to transform"))?;
+        let old = crate::allocation::filled(old_len, default, "transforming a mask or channel")?;
+        out.try_write_region(src, &old)?;
+    }
     let b = w.content_bounds();
     if !b.is_empty() {
         let px = crate::allocation::read_region(&w, b, "flattening a transformed mask or channel")?;
         let mut flat = crate::allocation::filled(px.len() / 2, 0.0, "flattening a transformed mask or channel")?;
         for (p, f) in px.as_chunks::<2>().0.iter().zip(&mut flat) {
             *f = p[0] * p[1] + default * (1.0 - p[1]);
+        }
+        // A certified solid output contains no all-default tiles to prune.
+        if preserve_proof && out.try_write_solid_selection(b, &flat)? {
+            return Ok(out);
         }
         out.try_write_region(b, &flat)?;
     }
@@ -299,6 +323,22 @@ pub fn background_among(doc: &Document, ids: &[LayerId]) -> Option<LayerId> {
     ids.iter().copied().find(|id| doc.is_background(*id))
 }
 
+/// Whether any of `ids`, or any layer inside a group among them (nested groups included), is a
+/// smart object with smart filters. A box over a group moves the layers in it, and a group selected
+/// with its children keeps only the group as a root, so the children count too. Free Transform's
+/// box says before it opens that the filters are applied again on commit (#17909). `edit.transform`
+/// has no box: it applies the filters to the result at once.
+pub fn smart_filtered_among(doc: &Document, ids: &[LayerId]) -> bool {
+    fn filtered(l: &Layer) -> bool {
+        match &l.content {
+            LayerContent::Smart(sm) => !sm.smart_filters.is_empty(),
+            LayerContent::Group(g) => g.children.iter().any(filtered),
+            _ => false,
+        }
+    }
+    ids.iter().filter_map(|id| doc.layer(*id)).any(filtered)
+}
+
 /// The layers one box over `targets` moves: `targets` with the layers linked to them, as the Move
 /// tool takes them along. In Photoshop transforming one linked layer transforms the whole link
 /// group (#11217). A linked Background joins only when it is a target itself: a link doesn't
@@ -417,6 +457,11 @@ fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography) -> R
     while let Some((l, sel)) = stack.pop() {
         match &l.content {
             LayerContent::Group(g) => stack.extend(g.children.iter().map(|c| (c, None))),
+            LayerContent::Text(t) if crate::canvas_geom::keeps_own_pixels(t) => {
+                if let Some(c) = &t.cache {
+                    check_budget(c.content_bounds(), h, &format!("layer \"{}\"", l.name), c.format())?;
+                }
+            }
             LayerContent::Text(_) | LayerContent::Shape(_) => {}
             LayerContent::Smart(sm) => {
                 if let Some(c) = &sm.cache {
@@ -470,7 +515,29 @@ fn transform_layer_with(
     ctl: &Interrupt,
 ) -> Result<()> {
     check_layer_budget(doc_sel, l, h)?;
-    apply_transform(doc_sel, group, l, h, affine, interp, ctl)
+    apply_transform(doc_sel, group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
+}
+
+/// Free Transform uses bilinear for smooth sampling of 32-bit RGB pixels and masks.
+/// Other layer content and callers such as canvas rotation keep their chosen interpolation.
+#[derive(Clone, Copy)]
+struct LayerInterpolation {
+    pixels: Interp,
+    other: Interp,
+}
+
+impl LayerInterpolation {
+    fn uniform(interp: Interp) -> Self {
+        Self { pixels: interp, other: interp }
+    }
+
+    fn free_transform(doc: &Document, requested: Interp) -> Self {
+        if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && requested != Interp::Nearest {
+            Self { pixels: Interp::Bilinear, other: requested }
+        } else {
+            Self::uniform(requested)
+        }
+    }
 }
 
 fn apply_transform(
@@ -479,7 +546,7 @@ fn apply_transform(
     l: &mut Layer,
     h: &Homography,
     affine: Option<Affine>,
-    interp: Interp,
+    interp: LayerInterpolation,
     ctl: &Interrupt,
 ) -> Result<()> {
     crate::allocation::checkpoint("transforming pixels")?;
@@ -519,6 +586,18 @@ fn apply_transform(
                 return Err(EngineError::Other("Distort and Perspective need rasterized type (Type › Rasterize Type Layer)".into()));
             };
             t.transform = a.mul(&t.transform);
+            // Without its font, a type layer keeps its look: Photoshop transforms the pixels it has
+            // (warning they may look fuzzy) instead of setting the text in a substitute (#7278).
+            if crate::canvas_geom::keeps_own_pixels(t) {
+                // Its saved record takes the change, not `t.transform`: import may have folded the
+                // record's `Txt2` frame into `t.transform`, and reopening applies that frame again.
+                // A record too short to hold a transform is rebuilt by `refresh_text`.
+                t.psd_raw = t.psd_raw.as_deref().and_then(|r| photocraft_text::psd::transform_tysh(r, &a)).map(std::sync::Arc::new);
+                if let Some(c) = &mut t.cache {
+                    let src = c.content_bounds();
+                    *c = warp_surface_with(c, src, h, interp.other, ctl)?.ok_or(EngineError::Cancelled)?;
+                }
+            }
         }
         LayerContent::Shape(sh) => match affine {
             Some(a) => crate::vector_cmds::transform_shape(sh, &a),
@@ -536,27 +615,29 @@ fn apply_transform(
             // Fallback appearance for sources that can't be re-rendered.
             if let Some(c) = &mut sm.cache {
                 let src = c.content_bounds();
-                *c = warp_surface(c, src, h, interp)?;
+                *c = warp_surface(c, src, h, interp.other)?;
             }
             if let Some(m) = &mut sm.filter_mask {
-                m.surface = warp_gray(&m.surface, h, interp)?;
+                m.surface = warp_gray(&m.surface, h, interp.other)?;
             }
         }
         _ => {
             if let Some(surf) = l.surface_mut() {
+                let format = surf.format();
+                let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
                 *surf = match doc_sel {
                     // Only the selected pixels move: lift them, clear them, warp and paste back. The
                     // lifted pixels' own bounds are the edge a stretch repeats (#3773).
                     Some(sel) => {
                         let (lifted, mut rest) = split_selected(surf, sel)?;
-                        let moved = warp_surface_with(&lifted, lifted.content_bounds(), h, interp, ctl)?.ok_or(EngineError::Cancelled)?;
+                        let moved = warp_surface_with(&lifted, lifted.content_bounds(), h, pixel_interp, ctl)?.ok_or(EngineError::Cancelled)?;
                         composite_over(&mut rest, &moved);
                         rest.prune();
                         rest
                     }
                     None => {
                         let src = surf.content_bounds();
-                        warp_surface_with(surf, src, h, interp, ctl)?.ok_or(EngineError::Cancelled)?
+                        warp_surface_with(surf, src, h, pixel_interp, ctl)?.ok_or(EngineError::Cancelled)?
                     }
                 };
             }
@@ -566,8 +647,8 @@ fn apply_transform(
         && m.linked
     {
         m.surface = match mask_sel {
-            Some(sel) => warp_gray_selected(&m.surface, sel, h, interp)?,
-            None => warp_gray(&m.surface, h, interp)?,
+            Some(sel) => warp_gray_selected(&m.surface, sel, h, interp.pixels)?,
+            None => warp_gray(&m.surface, h, interp.pixels)?,
         };
     }
     if let Some(vm) = l.vector_mask.as_mut()
@@ -646,7 +727,7 @@ pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, 
     // Price the smart object caches before they are taken: the fallback warp below isn't budgeted.
     check_layer_budget(None, l, h)?;
     let taken = crate::smart_cmds::take_caches(std::slice::from_mut(l));
-    apply_transform(None, group, l, h, affine, interp, &Interrupt::NONE)?;
+    apply_transform(None, group, l, h, affine, LayerInterpolation::uniform(interp), &Interrupt::NONE)?;
     let snapshot = doc.clone();
     if let Some(l) = doc.layer_mut(id) {
         refresh_text(&snapshot, l);
@@ -657,6 +738,8 @@ pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, 
 
 pub(crate) fn refresh_text(doc: &Document, l: &mut Layer) {
     match &mut l.content {
+        // Its pixels were transformed with it: only the saved type record follows.
+        LayerContent::Text(t) if crate::canvas_geom::keeps_own_pixels(t) => crate::type_cmds::refresh_record(doc, t),
         LayerContent::Text(t) => crate::type_cmds::refresh(doc, t),
         LayerContent::Shape(sh) => crate::vector_cmds::refresh_shape(doc, sh),
         LayerContent::Smart(_) => {
@@ -859,12 +942,14 @@ fn with_panel_target(s: &Session, p: &Value) -> Value {
 }
 
 fn transform(s: &mut Session, p: &Value) -> Result<Value> {
-    // Pass the history label to the edit job so it is used when the transform lands.
+    // The shape tools' bounding box, Transform Again and Edit › Transform's presets run this command and name the
+    // step as the reference does. Passed in, not renamed after: the edit may land later as a job.
     let step_name = match p.get("stepName") {
         None | Some(Value::Null) => "Free Transform",
-        Some(Value::String(n)) if n == TRANSFORM_PATH => TRANSFORM_PATH,
-        Some(Value::String(n)) if n == TRANSFORM_AGAIN => TRANSFORM_AGAIN,
-        Some(_) => return Err(bad("`stepName` must be \"Transform Path\" or \"Transform Again\"")),
+        Some(v) => STEP_NAMES
+            .into_iter()
+            .find(|name| v.as_str() == Some(name))
+            .ok_or_else(|| bad("`stepName` must be \"Transform Path\", \"Transform Again\", \"Flip Horizontal\", \"Flip Vertical\" or \"Rotate\""))?,
     };
     let p = &with_panel_target(s, p);
     let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -972,14 +1057,21 @@ fn transform_doc(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<()> {
+    let sampling = LayerInterpolation::free_transform(doc, interp);
     let sel = doc.selection.clone();
+    let carries = lone || carries_selection(doc, ids);
     // The selection outline moves too: price it before anything is built.
-    if let Some(sel) = sel.as_ref().filter(|_| !h.is_identity()) {
+    if let Some(sel) = sel.as_ref().filter(|_| carries && !h.is_identity()) {
         check_budget(sel.content_bounds(), h, "selection", sel.format())?;
     }
     if lone {
         // A targeted unlinked mask, alpha channel or Quick Mask transforms by itself.
         if !h.is_identity() {
+            use crate::channel_cmds::{Target, target_of};
+            let interp = match target_of(p) {
+                Target::Mask | Target::Alpha(_) => sampling.pixels,
+                _ => sampling.other,
+            };
             let (surf, _) = crate::channel_cmds::target_surface(doc, id, p)?;
             let src = sel.as_ref().map_or_else(|| surf.content_bounds(), Surface::content_bounds);
             check_budget(src, h, "mask or channel", surf.format())?;
@@ -1013,7 +1105,7 @@ fn transform_doc(
         if !h.is_identity() {
             taken.extend(crate::smart_cmds::take_caches(std::slice::from_mut(l)));
         }
-        apply_transform(doc_sel, group, l, h, affine, interp, ctl)?;
+        apply_transform(doc_sel, group, l, h, affine, sampling, ctl)?;
     }
     if !h.is_identity() {
         // Type layers re-render from their new transform.
@@ -1024,8 +1116,8 @@ fn transform_doc(
             }
         }
         crate::smart_cmds::restore_unrendered(doc, taken, |c| warp_surface(c, c.content_bounds(), h, interp))?;
-        // The selection outline moves with the pixels.
-        if let Some(sel) = &doc.selection {
+        // The selection outline moves with the pixels; layers that move whole leave it.
+        if let Some(sel) = doc.selection.as_ref().filter(|_| carries) {
             doc.selection = Some(warp_gray(sel, h, Interp::Bilinear)?).filter(|s| !s.content_bounds().is_empty());
         }
     }
@@ -1038,7 +1130,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bicubic" (Photoshop's bicubic variants render as Bicubic),"stepName":"Transform Path|Transform Again"? (History step name; default "Free Transform"),"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask moves with its layer)}"##,
+        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bicubic" (Photoshop's bicubic variants render as Bicubic),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask moves with its layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,
@@ -1053,3 +1145,7 @@ mod multi_tests;
 
 #[cfg(test)]
 mod reconciliation_tests;
+
+#[cfg(test)]
+#[path = "transform_cmds/transform_float_bilinear_tests.rs"]
+mod transform_float_bilinear_tests;

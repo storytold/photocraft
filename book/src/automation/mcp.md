@@ -1,18 +1,16 @@
 # MCP
 
-`photocraft-automation` implements an MCP server over stdio with three backends:
+`photocraft-automation` implements an MCP server over stdio with two backends:
 
 - **Headless:** an in-process `Headless` session owns the engine and performs file I/O.
 - **Bridge:** `BridgeClient` forwards tools to a desktop application started with `photocraft --control <port>`.
-- **The open window:** plain `photocraft-cli mcp` finds the desktop application through the connection file it publishes while the person lets agents use it (ArtCraft Launcher › Settings › AI agents), before every tool call; while the app is closed it starts it, serves a headless session, or reports an error, as chosen in Preferences › AI Integrations. Without that consent, or with `--headless`, it is the headless session above.
 
-The simplest setup needs no terminal: turn on ArtCraft Launcher › Settings › AI agents and click *Add* next to the AI app; that one entry reaches every Craft app. See [`docs/mcp.md`](../../../docs/mcp.md#connecting-the-desktop-app-no-terminal).
+To set up an agent, register `photocraft-cli mcp --headless` with both automation roots in your agent tool as a stdio MCP server; see [`docs/mcp.md`](../../../docs/mcp.md#set-up).
 
 For a source checkout, first [install the CLI on PATH and register the server](../../../docs/mcp.md#install-and-register).
 The installed binary survives `cargo clean`; a symlink into `target/release` does not.
 
-Start the headless server with (without `--headless`, `mcp` works in the open PhotoCraft window
-while the ArtCraft Launcher's agents switch is on):
+Start the headless server with:
 
 ```sh
 photocraft-cli mcp --headless --automation-read-root /work/project --automation-write-root /work/project
@@ -48,9 +46,9 @@ The release packages ship `photocraft-cli` alongside the desktop app, so no buil
 
 ```sh
 # Windows (PowerShell), default install folder
-claude mcp add photocraft -- "$env:LOCALAPPDATA\Programs\ArtCraft\PhotoCraft\photocraft-cli.exe" mcp --automation-read-root <dir> --automation-write-root <dir>
+claude mcp add photocraft -- "$env:LOCALAPPDATA\Programs\ArtCraft\PhotoCraft\photocraft-cli.exe" mcp --headless --automation-read-root <dir> --automation-write-root <dir>
 # Linux, or macOS with the CLI unzipped onto PATH
-claude mcp add photocraft -- photocraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>
+claude mcp add photocraft -- photocraft-cli mcp --headless --automation-read-root <dir> --automation-write-root <dir>
 ```
 
 ## Security notes

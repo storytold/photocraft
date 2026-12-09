@@ -12,9 +12,10 @@
 use photocraft_color::ColorMode;
 use photocraft_doc::Adjustment;
 use photocraft_doc::adjust::{CURVE_MAP_LEN, CurvePoint, HueRange, LevelsChannel, ToneSpace, curve_map, curve_map_outputs};
+use photocraft_io::gradient_bake::Method;
 use serde_json::{Map, Value, json};
 
-use crate::{EngineError, Result};
+use crate::{EngineError, Result, ToolState};
 
 /// Hue/Saturation and Black & White colour-range keys (storage order).
 pub const HUE_RANGES: [&str; 6] = ["reds", "yellows", "greens", "cyans", "blues", "magentas"];
@@ -69,6 +70,24 @@ pub fn default_for(kind: &str, mode: ColorMode) -> Result<Adjustment> {
     from_params(kind, &json!({}), None, mode)
 }
 
+/// The persistent pixel swatches used by destructive Gradient Map, even while a mask has its own colors.
+pub fn gradient_map_swatches(tools: &ToolState) -> [[f32; 3]; 2] {
+    let pair = if tools.mask_targeted { tools.other_colors } else { tools.outer_pair().0 };
+    pair.map(|[r, g, b, _]| [r, g, b])
+}
+
+/// The destructive Gradient Map default, stored as a fixed Classic source with Smoothness 100.
+pub fn gradient_map_default_source([foreground, background]: [[f32; 3]; 2]) -> Value {
+    json!({"stops": [[0, hex(foreground)], [1, hex(background)]], "midpoints": [0.5], "smoothness": 1.0, "method": "classic"})
+}
+
+/// Fills an omitted map without overriding explicit stops or an explicit source, including `source: null`.
+pub fn supply_gradient_map_source(params: &mut Value, source: impl FnOnce() -> Value) {
+    if (params.is_object() || params.is_null()) && params.get("source").is_none() && params.get("stops").is_none_or(Value::is_null) {
+        params["source"] = source();
+    }
+}
+
 /// Tone params for a gray plane target: drop RGB, CMYK and Lab component records so only the
 /// composite (or `gray` alias) can affect the plane. Hidden colour curves must stay neutral (#5335).
 pub fn gray_tone_params(p: &Value) -> Value {
@@ -83,6 +102,17 @@ pub fn gray_tone_params(p: &Value) -> Value {
             Value::Object(o)
         }
         other => other.clone(),
+    }
+}
+
+/// `adj` as Image › Adjustments applies it: its Vibrance has no Use Legacy control and keeps the
+/// older method (#18837), whatever the params say.
+pub fn image_adjustment(adj: Adjustment) -> Adjustment {
+    match adj {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
+            Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy: true }
+        }
+        other => other,
     }
 }
 
@@ -129,11 +159,20 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             Adjustment::Exposure { exposure: r.num("exposure", e, -20.0, 20.0)?, offset: r.num("offset", o, -0.5, 0.5)?, gamma: r.num("gamma", g, 0.01, 9.99)? }
         }
         "vibrance" => {
-            let (v, s) = match base {
-                Some(Adjustment::Vibrance { vibrance, saturation }) => (*vibrance, *saturation),
-                _ => (0.0, 0.0),
+            // A new Vibrance starts with Use Legacy off (#18837).
+            let (v, s, tp, tn, legacy) = match base {
+                Some(Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }) => {
+                    (*vibrance, *saturation, *temperature, *tint, *use_legacy)
+                }
+                _ => (0.0, 0.0, 0.0, 0.0, false),
             };
-            Adjustment::Vibrance { vibrance: r.num("vibrance", v, -100.0, 100.0)?, saturation: r.num("saturation", s, -100.0, 100.0)? }
+            Adjustment::Vibrance {
+                vibrance: r.num("vibrance", v, -100.0, 100.0)?,
+                saturation: r.num("saturation", s, -100.0, 100.0)?,
+                temperature: r.num("temperature", tp, -100.0, 100.0)?,
+                tint: r.num("tint", tn, -100.0, 100.0)?,
+                use_legacy: r.boolean("useLegacy", legacy)?,
+            }
         }
         "hueSaturation" => hue_saturation(&r, base)?,
         "levels" => levels(&r, base, mode)?,
@@ -199,20 +238,25 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             // Photoshop's gradient (#8351): unchanged, it keeps the stops already baked from it
             // (a Lab document's bake isn't reproduced from sRGB stops); changed, it is baked again.
             // Plain `stops` (or `"source": null`) replace it.
-            let (stops, source) = match (p.get("source"), p.get("stops")) {
+            let (mut stops, source) = match (p.get("source"), p.get("stops")) {
                 (Some(Value::Null), stops) => (stops.filter(|v| !v.is_null()).map_or(Ok(stops0), |v| gradient_stops(&cmd, v))?, None),
                 (Some(v), _) => {
                     let same = source0.as_ref().is_some_and(|s0| source_params(s0) == *v);
                     if same {
                         (stops0, source0)
                     } else {
-                        let src = gradient_source(&cmd, v)?;
-                        (photocraft_io::gradient_bake::bake_source(&src), Some(src))
+                        let mut src = gradient_source(&cmd, v)?;
+                        let baked = photocraft_io::gradient_bake::bake_source(&src);
+                        if expand_single_stop(&mut src.stops) {
+                            src.midpoints.push(0.5);
+                        }
+                        (baked, Some(src))
                     }
                 }
                 (None, None | Some(Value::Null)) => (stops0, source0),
                 (None, Some(v)) => (gradient_stops(&cmd, v)?, None),
             };
+            expand_single_stop(&mut stops);
             Adjustment::GradientMap { stops, reverse: r.boolean("reverse", rev0)?, dither: r.boolean("dither", dither0)?, source }
         }
         "selectiveColor" => crate::adjust_cmds::selective_from_params(p, base.filter(|b| matches!(b, Adjustment::SelectiveColor { .. })))?,
@@ -261,7 +305,9 @@ pub fn to_params(adj: &Adjustment) -> Value {
         Adjustment::Threshold { level } => json!({"level": (level * 255.0).round()}),
         Adjustment::Posterize { levels } => json!({"levels": levels}),
         Adjustment::Exposure { exposure, offset, gamma } => json!({"exposure": exposure, "offset": offset, "gamma": gamma}),
-        Adjustment::Vibrance { vibrance, saturation } => json!({"vibrance": vibrance, "saturation": saturation}),
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy } => {
+            json!({"vibrance": vibrance, "saturation": saturation, "temperature": temperature, "tint": tint, "useLegacy": use_legacy})
+        }
         Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges } => {
             let mut v = json!({"hue": hue, "saturation": saturation, "lightness": lightness, "colorize": colorize});
             for (key, r) in HUE_RANGES.iter().zip(ranges.iter()) {
@@ -1034,14 +1080,18 @@ pub fn layer_eyedropper(s: &crate::Session, layer: photocraft_doc::LayerId, p: &
     let Some(e) = p.get("eyedropper") else { return Ok(None) };
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let l = d.doc.layer(layer).ok_or(EngineError::NoLayer(layer))?;
-    let (kind, adj) = match &l.content {
-        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Curves { .. }) => ("curves", adj),
-        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Levels { .. }) => ("levels", adj),
-        _ => return Err(bad(EYEDROPPER, "`eyedropper` applies to Levels and Curves adjustment layers only")),
-    };
     let mut rest = p.clone();
     if let Some(o) = rest.as_object_mut() {
         o.remove("eyedropper");
+    }
+    let (kind, adj) = match &l.content {
+        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Curves { .. }) => ("curves", adj),
+        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Levels { .. }) => ("levels", adj),
+        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Vibrance { .. }) => return white_balance(&d.doc, layer, adj, &rest, e).map(Some),
+        _ => return Err(bad(EYEDROPPER, "`eyedropper` applies to Levels, Curves and Vibrance adjustment layers only")),
+    };
+    if e.get("point").and_then(Value::as_str) == Some(WHITE_BALANCE) {
+        return Err(bad(EYEDROPPER, "`eyedropper.point` \"whiteBalance\" applies to Vibrance layers only"));
     }
     let current = if user_keys(&rest).is_empty() { adj.clone() } else { from_params(kind, &rest, Some(adj), d.doc.mode)? };
     let (picker, sample) = eyedropper_sample(&d.doc, Some(layer), e, None)?;
@@ -1049,6 +1099,123 @@ pub fn layer_eyedropper(s: &crate::Session, layer: photocraft_doc::LayerId, p: &
 }
 
 const EYEDROPPER: &str = "eyedropper";
+
+/// The `eyedropper.point` of the Vibrance Properties' White balance button (#18838).
+pub const WHITE_BALANCE: &str = "whiteBalance";
+
+/// Whether `doc` takes the Vibrance White balance eyedropper (#18838): Temperature and Tint change its
+/// pixels (8- and 16-bit RGB).
+pub fn white_balance_applies(doc: &photocraft_doc::Document) -> bool {
+    photocraft_compose::adjust::temperature_tint::applies(1.0, 0.0, Some(doc.depth), doc.mode)
+}
+
+/// The White balance eyedropper of Vibrance layer `layer` (#18838): the Temperature and Tint that turn
+/// the sample (the image below the layer, as for Levels) neutral through the layer, with `rest` merged
+/// over the layer's Vibrance first; Vibrance and Saturation stay. Refused where Temperature and Tint do
+/// nothing: outside 8- and 16-bit RGB.
+fn white_balance(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId, adj: &Adjustment, rest: &Value, e: &Value) -> Result<Adjustment> {
+    if e.get("point").and_then(Value::as_str) != Some(WHITE_BALANCE) {
+        return Err(bad(EYEDROPPER, "`eyedropper.point` must be \"whiteBalance\" on a Vibrance layer"));
+    }
+    if !white_balance_applies(doc) {
+        return Err(bad(EYEDROPPER, "White balance needs an 8- or 16-bit RGB document"));
+    }
+    let current = if user_keys(rest).is_empty() { adj.clone() } else { from_params("vibrance", rest, Some(adj), doc.mode)? };
+    let Adjustment::Vibrance { vibrance, saturation, use_legacy, .. } = current else {
+        return Err(bad(EYEDROPPER, "expected a Vibrance adjustment"));
+    };
+    // The layer's own input: the layers below it only, not what is composited over it, and before the
+    // groups around it mix their result into the outside backdrop.
+    let input = layer_input_document(doc, layer);
+    let sample = eyedropper_color(&input, Some(layer), e, None, crate::sample_cmds::SampleLayers::CurrentAndBelow)?;
+    if sample.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)) {
+        return Err(bad(EYEDROPPER, "sample components must be finite and in 0..1"));
+    }
+    let (temperature, tint) = photocraft_compose::adjust::temperature_tint::white_balance(sample, vibrance, saturation, use_legacy, Some(doc.depth))
+        .ok_or_else(|| EngineError::Other("the Temperature and Tint responses are unavailable".into()))?;
+    Ok(Adjustment::Vibrance { vibrance, saturation, temperature: temperature as f32, tint: tint as f32, use_legacy })
+}
+
+/// `doc` with the groups around `layer` made neutral: full opacity and fill, no masks, effects or
+/// Blend If, and a group the compositor renders isolated blending Normal (a pass-through group that
+/// composites into its backdrop stays pass-through). The compositor applies those after the group's
+/// children, so with them gone the image at `layer` (the layers below it, see
+/// [`crate::sample_cmds::SampleLayers::CurrentAndBelow`]) is the buffer the layer receives rather than
+/// the group's mix of it with what lies outside. The innermost isolated group starts from
+/// transparency, so everything outside it is hidden too: a half-transparent child there is sampled
+/// as the layer receives it, not over the layers outside the group.
+fn layer_input_document(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId) -> photocraft_doc::Document {
+    let mut input = doc.clone();
+    let walk = doc.walk();
+    let Some(path) = walk.iter().find(|(_, _, l)| l.id == layer).map(|(p, _, _)| p.clone()) else { return input };
+    let mut innermost_isolated = None;
+    for depth in 1..path.len() {
+        let at = path.get(..depth).unwrap_or_default();
+        let Some(original) = doc.layer_at(at) else { continue };
+        let isolated = !passes_through(doc, &walk, at, original);
+        if let Some(group) = input.layer_at_mut(at) {
+            group.opacity = 1.0;
+            group.fill_opacity = 1.0;
+            group.mask = None;
+            group.vector_mask = None;
+            group.effects = Default::default();
+            group.blend_if = Default::default();
+            if isolated {
+                group.blend = photocraft_color::BlendMode::Normal;
+                innermost_isolated = Some(depth);
+            }
+        }
+    }
+    if let Some(depth) = innermost_isolated {
+        let scope = path.get(..depth).unwrap_or_default();
+        // Everything that is neither inside the isolated group nor one of the groups holding it.
+        for (p, _, _) in &walk {
+            if !p.starts_with(scope)
+                && !scope.starts_with(p)
+                && let Some(l) = input.layer_at_mut(p)
+            {
+                l.visible = false;
+            }
+        }
+        // The isolated group and the groups holding it no longer clip to a base outside: that base is
+        // hidden now, and a hidden base hides its whole clipped run. Clipping inside the group stays.
+        for k in 1..=depth {
+            if let Some(l) = input.layer_at_mut(path.get(..k).unwrap_or_default()) {
+                l.clipped = false;
+            }
+        }
+    }
+    input
+}
+
+/// Whether the compositor draws group `group` (at `path`) straight into its backdrop rather than
+/// isolated: the conditions of its pass-through path (`photocraft_compose`'s `composite_layer`):
+/// Pass Through, no frame, full fill, no effects, no Blend If, and not the base of a visible
+/// clipping group while it holds an adjustment layer.
+fn passes_through(
+    doc: &photocraft_doc::Document,
+    walk: &[(photocraft_doc::LayerPath, usize, &photocraft_doc::Layer)],
+    path: &[usize],
+    group: &photocraft_doc::Layer,
+) -> bool {
+    let photocraft_doc::LayerContent::Group(g) = &group.content else { return false };
+    let Some((&index, parent)) = path.split_last() else { return false };
+    // The layers clipped to the group: the siblings right after it with the clipping flag.
+    let mut siblings: Vec<(usize, &photocraft_doc::Layer)> = walk
+        .iter()
+        .filter(|(p, _, _)| p.len() == path.len() && p.starts_with(parent) && p.last().is_some_and(|&i| i > index))
+        .filter_map(|(p, _, l)| p.last().map(|&i| (i, *l)))
+        .collect();
+    siblings.sort_by_key(|(i, _)| *i);
+    let clipped_visible = siblings.iter().map(|(_, l)| l).take_while(|l| l.clipped).any(|l| l.visible);
+    let holds_adjustment = g.children.iter().any(|c| c.visible && matches!(c.content, photocraft_doc::LayerContent::Adjustment(_)));
+    group.frame.is_none()
+        && group.blend == photocraft_color::BlendMode::PassThrough
+        && group.fill_opacity >= 1.0
+        && !photocraft_compose::effects::has_effects(group)
+        && !(clipped_visible && holds_adjustment)
+        && !photocraft_compose::blend_if_active(group, doc.mode)
+}
 
 /// The picker and sample of an `eyedropper` param; `at` samples `doc` with layer `hide` hidden.
 fn eyedropper_sample(
@@ -1064,6 +1231,20 @@ fn eyedropper_sample(
         Some("white") => CurvesEyedropper::White,
         _ => return Err(bad(CMD, "`eyedropper.point` must be \"black\", \"gray\" or \"white\"")),
     };
+    Ok((picker, eyedropper_color(doc, hide, e, gray, crate::sample_cmds::SampleLayers::All)?))
+}
+
+/// The sample of an `eyedropper` param (its `color`, or the image at `at`), whatever its `point`; `at`
+/// samples `doc` with layer `hide` hidden, through `which` with `hide` as the active layer
+/// (`CurrentAndBelow`: only the layers below it).
+fn eyedropper_color(
+    doc: &photocraft_doc::Document,
+    hide: Option<photocraft_doc::LayerId>,
+    e: &Value,
+    gray: Option<&photocraft_raster::Surface>,
+    which: crate::sample_cmds::SampleLayers,
+) -> Result<[f32; 3]> {
+    const CMD: &str = EYEDROPPER;
     let triple = |v: &Value| -> Option<[f64; 3]> {
         let a = v.as_array().filter(|a| a.len() == 3)?;
         Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?])
@@ -1100,7 +1281,7 @@ fn eyedropper_sample(
             let mut encoded = [0u8; 4];
             photocraft_color::write_sample(&mut encoded, depth, 0, mean);
             let mean = photocraft_color::read_sample(&encoded, depth, 0);
-            return Ok((picker, [mean; 3]));
+            return Ok([mean; 3]);
         }
         let all = crate::sample_cmds::SampleLayers::All;
         let [r, g, b, a] = match hide {
@@ -1109,7 +1290,7 @@ fn eyedropper_sample(
                 if let Some(l) = below.layer_mut(id) {
                     l.visible = false;
                 }
-                crate::sample_cmds::sample_color(&below, None, x, y, size, all)
+                crate::sample_cmds::sample_color(&below, Some(id), x, y, size, which)
             }
             None => crate::sample_cmds::sample_color(doc, None, x, y, size, all),
         };
@@ -1120,7 +1301,7 @@ fn eyedropper_sample(
     } else {
         return Err(bad(CMD, "`eyedropper` needs `at` [x, y] or `color` [r, g, b]"));
     };
-    Ok((picker, sample))
+    Ok(sample)
 }
 
 /// `[[in, out], …]` in 0..255: sorted by input, duplicates collapsed, 2..=19 points.
@@ -1232,8 +1413,8 @@ fn levels_obj(c: &LevelsChannel) -> Value {
 
 /// `[[location 0..1, colour], …]` (colour as for `color`), sorted by location.
 fn gradient_stops(cmd: &str, v: &Value) -> Result<Vec<(f32, [f32; 3])>> {
-    let err = || bad(cmd, "`stops` must be an array of 2..=64 [location 0..1, colour] pairs");
-    let a = v.as_array().filter(|a| (2..=64).contains(&a.len())).ok_or_else(err)?;
+    let err = || bad(cmd, "`stops` must be an array of 1..=64 [location 0..1, colour] pairs");
+    let a = v.as_array().filter(|a| (1..=64).contains(&a.len())).ok_or_else(err)?;
     let mut out = Vec::with_capacity(a.len());
     for s in a {
         let (t, c) = match s {
@@ -1249,6 +1430,13 @@ fn gradient_stops(cmd: &str, v: &Value) -> Result<Vec<(f32, [f32; 3])>> {
     Ok(out)
 }
 
+/// Keep a flat ramp editable and writable in formats that require at least two stops.
+fn expand_single_stop(stops: &mut Vec<(f32, [f32; 3])>) -> bool {
+    let [(_, color)] = stops.as_slice() else { return false };
+    *stops = vec![(0.0, *color), (1.0, *color)];
+    true
+}
+
 /// A Gradient Map's Photoshop gradient as params: `{"stops": [[location, "#rrggbb"], …],
 /// "midpoints": [0.05..0.95 per segment], "smoothness": 0..1, "method": name}`.
 pub fn source_params(src: &photocraft_doc::adjust::GradientSource) -> Value {
@@ -1260,8 +1448,35 @@ pub fn source_params(src: &photocraft_doc::adjust::GradientSource) -> Value {
     })
 }
 
-/// [`source_params`] read back, checked: 2..=64 stops (sorted), one midpoint (0.05..0.95) per
-/// segment (default halfway), Smoothness 0..1 (default 0), a known method (default classic).
+/// What an adjustment command has to say about params [`from_params`] takes another way than they
+/// read: a Gradient Map `source.method` that names no method draws Classic, as in the reference
+/// application (#14704), and the command's result says so in `warnings`.
+pub fn warnings(kind: &str, p: &Value) -> Vec<String> {
+    if kind != "gradientMap" {
+        return Vec::new();
+    }
+    let method = p.get("source").and_then(|s| s.get("method")).filter(|m| !m.is_null());
+    method
+        .filter(|m| m.as_str().and_then(Method::from_name).is_none())
+        .map(|m| format!("unknown `source.method` {m}: the gradient uses classic (the methods are classic, perceptual, linear and smooth)"))
+        .into_iter()
+        .collect()
+}
+
+/// An adjustment command's `result` with its [`warnings`], unchanged when there are none.
+pub(crate) fn with_warnings(mut result: Value, warnings: Vec<String>) -> Value {
+    if !warnings.is_empty() {
+        if !result.is_object() {
+            result = json!({});
+        }
+        result["warnings"] = json!(warnings);
+    }
+    result
+}
+
+/// [`source_params`] read back, checked: 1..=64 stops (sorted), one midpoint (0.05..0.95) per
+/// segment (default halfway), Smoothness 0..1 (default 0). Omitted methods use Classic, and so do
+/// unknown ones, which [`warnings`] reports.
 fn gradient_source(cmd: &str, v: &Value) -> Result<photocraft_doc::adjust::GradientSource> {
     let o = v.as_object().ok_or_else(|| bad(cmd, "`source` must be {stops, midpoints?, smoothness?, method?}"))?;
     let stops = gradient_stops(cmd, o.get("stops").ok_or_else(|| bad(cmd, "`source.stops` is missing"))?)?;
@@ -1279,12 +1494,7 @@ fn gradient_source(cmd: &str, v: &Value) -> Result<photocraft_doc::adjust::Gradi
         None | Some(Value::Null) => 0.0,
         Some(s) => s.as_f64().filter(|s| s.is_finite() && (0.0..=1.0).contains(s)).ok_or_else(|| bad(cmd, "`source.smoothness` must be 0..1"))? as f32,
     };
-    let method = match o.get("method").and_then(Value::as_str) {
-        None => "classic".to_string(),
-        Some(m) => photocraft_io::gradient_bake::Method::from_name(m)
-            .map(|m| m.name().to_string())
-            .ok_or_else(|| bad(cmd, "`source.method` must be classic, perceptual, linear or smooth"))?,
-    };
+    let method = o.get("method").and_then(Value::as_str).and_then(Method::from_name).unwrap_or(Method::Classic).name().to_string();
     Ok(photocraft_doc::adjust::GradientSource { stops, midpoints, smoothness, method })
 }
 
@@ -1301,7 +1511,12 @@ pub fn user_keys(p: &Value) -> Map<String, Value> {
 }
 
 #[cfg(test)]
+mod gradient_map_script_params_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod brightness_contrast_limits_tests;
+
+#[cfg(test)]
+mod gradient_map_default_gradient_tests;
