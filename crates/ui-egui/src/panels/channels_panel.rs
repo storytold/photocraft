@@ -352,7 +352,8 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
 fn run_drop(app: &mut PhotocraftApp, key: Row, button: ChannelsFooterButton) {
     let name = rows(app).into_iter().find(|r| r.key == key).map(|r| r.name).unwrap_or_default();
     if let Some((cmd, params)) = drop_action(key, &name, masked_layer(app), button) {
-        let _ = app.run(&cmd, params);
+        // Leaving Quick Mask goes where the Quick Mask button goes, so an empty mask warns "No pixels are selected.".
+        let _ = if cmd == super::QUICK_MASK { super::run_quick_mask(app, params) } else { app.run(&cmd, params) };
     }
 }
 

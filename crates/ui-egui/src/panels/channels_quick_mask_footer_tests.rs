@@ -70,3 +70,15 @@ fn delete_on_the_quick_mask_row_leaves_quick_mask_like_its_button() {
     assert_eq!(h.state_mut().run("document.inspect", json!({})).unwrap()["selectionBounds"], before, "the selection is back, as with the button");
     assert!(enabled(&h, SAVE) && !enabled(&h, DELETE), "the footer is back to its states out of Quick Mask");
 }
+
+#[test]
+fn delete_with_an_all_black_mask_warns_that_no_pixels_are_selected() {
+    let mut h = harness();
+    h.state_mut().run(QUICK_MASK, json!({})).unwrap();
+    h.state_mut().run("edit.fill", json!({"color": "#000000"})).unwrap();
+    h.run_steps(4);
+    h.get_by_label(DELETE).click();
+    h.run_steps(4);
+    assert!(!quick_mask_on(&h), "Delete left Quick Mask");
+    assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 1, "the alert, as with the Quick Mask button");
+}
