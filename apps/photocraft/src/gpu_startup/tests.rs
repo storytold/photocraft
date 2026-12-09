@@ -1,7 +1,6 @@
 use super::*;
 use GpuBackend::*;
 
-const NVIDIA: u32 = 0x10de;
 const AMD: u32 = 0x1002;
 const WARP: u32 = 0x1414;
 
@@ -146,7 +145,124 @@ fn safe_gpu_forces_the_cpu_for_one_launch() {
 }
 
 fn cand(vendor: u32, device_type: wgpu::DeviceType, backend: wgpu::Backend) -> Candidate {
-    Candidate { vendor, device_type, backend, surface_ok: true, wanted: false }
+    Candidate { vendor, device: 0, device_type, backend, surface_ok: true, wanted: false, nvk_gm108: false }
+}
+
+#[test]
+fn nvk_gm108_detection_is_specific_to_the_nvk_vulkan_device() {
+    use wgpu::Backend as B;
+    assert!(nvk_gm108(NVIDIA, B::Vulkan, "NVIDIA GeForce 840M (NVK GM108)", "NVK", ""));
+    assert!(nvk_gm108(NVIDIA, B::Vulkan, "NVIDIA GeForce 840M (GM108)", "Mesa", "NVK 26.1.6"));
+    assert!(!nvk_gm108(NVIDIA, B::Gl, "NVIDIA GeForce 840M (NVK GM108)", "NVK", ""));
+    assert!(!nvk_gm108(INTEL, B::Vulkan, "Intel GM108 (NVK)", "NVK", ""));
+    assert!(!nvk_gm108(NVIDIA, B::Vulkan, "NVIDIA GeForce 840M (GM108)", "NVIDIA", ""));
+    assert!(!nvk_gm108(NVIDIA, B::Vulkan, "NVIDIA GeForce GTX 1060 (NVK GP106)", "NVK", ""));
+}
+
+#[test]
+fn linux_auto_nvk_workaround_probes_only_eligible_launches_and_requires_detection() {
+    let auto = plan(Auto, None, None, false, Os::Other);
+    assert!(linux_auto_nvk_workaround(&auto, Os::Other, None, true, || true));
+    assert!(!linux_auto_nvk_workaround(&auto, Os::Other, None, true, || false));
+    for (p, os, wanted, linux) in [
+        (plan(Auto, None, Some("vulkan"), false, Os::Other), Os::Other, None, true),
+        (plan(Auto, None, None, false, Os::Other), Os::Other, Some("nvidia"), true),
+        (plan(Auto, None, None, false, Os::Windows), Os::Windows, None, true),
+        (plan(Auto, None, None, false, Os::Other), Os::Other, None, false),
+        (plan(Vulkan, None, None, false, Os::Other), Os::Other, None, true),
+        (plan(Auto, None, None, true, Os::Other), Os::Other, None, true),
+    ] {
+        assert!(!linux_auto_nvk_workaround(&p, os, wanted, linux, || panic!("ineligible launch must not probe Vulkan")));
+    }
+}
+
+#[test]
+fn linux_auto_nvk_fallback_avoids_the_same_nvidia_gpu_across_backends() {
+    use wgpu::{Backend as B, DeviceType as T, PowerPreference as P};
+    let mut nvk = cand(NVIDIA, T::DiscreteGpu, B::Vulkan);
+    nvk.device = 0x1340;
+    nvk.nvk_gm108 = true;
+    let mut same_nvidia_gl = cand(NVIDIA, T::DiscreteGpu, B::Gl);
+    same_nvidia_gl.device = 0x1340;
+    let intel_gl = cand(INTEL, T::IntegratedGpu, B::Gl);
+    let adapters = [nvk, same_nvidia_gl, intel_gl];
+    assert_eq!(
+        pick_with_nvk_workaround(&adapters, true, P::HighPerformance),
+        Some((2, true)),
+        "do not fall back to Nouveau/OpenGL on the same physical GM108"
+    );
+
+    let mut other_nvidia = cand(NVIDIA, T::DiscreteGpu, B::Gl);
+    other_nvidia.device = 0x1f08;
+    assert_eq!(
+        pick_with_nvk_workaround(&[nvk, other_nvidia, intel_gl], true, P::HighPerformance),
+        Some((1, true)),
+        "a distinct NVIDIA device is a valid fallback"
+    );
+
+    let mut unknown_nvk = nvk;
+    unknown_nvk.device = 0;
+    let mut unknown_nvidia_gl = same_nvidia_gl;
+    unknown_nvidia_gl.device = 0;
+    assert_eq!(
+        pick_with_nvk_workaround(&[unknown_nvk, unknown_nvidia_gl, intel_gl], true, P::HighPerformance),
+        Some((2, true)),
+        "unknown PCI identity must not select another NVIDIA backend"
+    );
+
+    assert_eq!(
+        pick_with_nvk_workaround(&[nvk, same_nvidia_gl], true, P::HighPerformance),
+        Some((0, false)),
+        "if no different physical adapter can present, keep NVK"
+    );
+}
+
+#[test]
+fn linux_auto_honors_power_preference_without_changing_unaffected_selection() {
+    use wgpu::{Backend as B, DeviceType as T, PowerPreference as P};
+    let intel = cand(INTEL, T::IntegratedGpu, B::Gl);
+    let nvidia = cand(NVIDIA, T::DiscreteGpu, B::Vulkan);
+    let adapters = [intel, nvidia];
+    assert_eq!(pick(&adapters, Auto, Os::Other), Some(1), "public default remains high-performance");
+    assert_eq!(pick_with_power(&adapters, P::LowPower), Some(0));
+    assert_eq!(pick_with_power(&adapters, P::HighPerformance), Some(1));
+    assert_eq!(pick_with_power(&adapters, P::None), Some(0), "none preserves adapter enumeration order");
+
+    let mut affected = nvidia;
+    affected.nvk_gm108 = true;
+    let affected_adapters = [intel, affected];
+    assert_eq!(
+        pick_with_nvk_workaround(&affected_adapters, true, P::HighPerformance),
+        Some((0, true))
+    );
+    assert_eq!(
+        pick_with_nvk_workaround(&affected_adapters, true, P::LowPower),
+        Some((0, false)),
+        "low-power preference already chooses Intel; no workaround is needed"
+    );
+    assert_eq!(
+        pick_with_nvk_workaround(&[affected, intel], true, P::None),
+        Some((1, true)),
+        "none starts from the first enumerated adapter"
+    );
+}
+
+#[test]
+fn power_order_matches_wgpu_native_ordering() {
+    use wgpu::{DeviceType as T, PowerPreference as P};
+    assert_eq!(power_order(T::DiscreteGpu, P::HighPerformance), 1);
+    assert_eq!(power_order(T::IntegratedGpu, P::HighPerformance), 2);
+    assert_eq!(power_order(T::Other, P::HighPerformance), 3);
+    assert_eq!(power_order(T::VirtualGpu, P::HighPerformance), 4);
+    assert_eq!(power_order(T::Cpu, P::HighPerformance), 5);
+    assert_eq!(power_order(T::IntegratedGpu, P::LowPower), 1);
+    assert_eq!(power_order(T::DiscreteGpu, P::LowPower), 2);
+    assert_eq!(power_order(T::Other, P::LowPower), 3);
+    assert_eq!(power_order(T::VirtualGpu, P::LowPower), 4);
+    assert_eq!(power_order(T::Cpu, P::LowPower), 5);
+    for ty in [T::DiscreteGpu, T::IntegratedGpu, T::Other, T::VirtualGpu, T::Cpu] {
+        assert_eq!(power_order(ty, P::None), 0);
+    }
 }
 
 #[test]
@@ -710,11 +826,16 @@ fn intel_macs_skip_the_indirect_validation_shaders() {
     for (os, intel) in [(Os::Mac, false), (Os::Windows, true), (Os::Other, true), (Os::Other, false)] {
         assert!(!skips_indirect_validation(os, intel), "{os:?} intel={intel}");
     }
-    for (os, safe_gpu) in [(Os::Windows, false), (Os::Other, true), (Os::Other, false)] {
+    for (os, launch_plan) in [
+        (Os::Windows, plan(Auto, None, None, false, Os::Windows)),
+        (Os::Other, plan(Auto, None, None, true, Os::Other)),
+        // Avoid a real Vulkan hardware probe in this flags-only test.
+        (Os::Other, plan(Gl, None, None, false, Os::Other)),
+    ] {
         let mut setup = egui_wgpu::WgpuSetup::without_display_handle();
         let egui_wgpu::WgpuSetup::CreateNew(before) = &setup else { panic!("a new instance") };
         let before = before.instance_descriptor.flags;
-        configure(&mut setup, &plan(Auto, None, None, safe_gpu, os), os, None, Arc::new(Mutex::new(None)), Arc::default());
+        configure(&mut setup, &launch_plan, os, None, Arc::new(Mutex::new(None)), Arc::default());
         let egui_wgpu::WgpuSetup::CreateNew(create) = &setup else { panic!("a new instance") };
         assert_eq!(create.instance_descriptor.flags, before, "{os:?}: flags untouched");
     }

@@ -36,6 +36,8 @@ use serde_json::{Value, json};
 pub const MARKER_FILE: &str = "gpu-starting.json";
 /// PCI vendor id of Intel.
 pub const INTEL: u32 = 0x8086;
+/// PCI vendor id of NVIDIA.
+pub const NVIDIA: u32 = 0x10de;
 /// Qualcomm's vendor id as its Vulkan driver reports it.
 pub const QUALCOMM: u32 = 0x5143;
 /// Qualcomm's vendor id as DXGI (DX12) reports it: "QCOM".
@@ -322,12 +324,39 @@ fn dx12_first_on_windows(vendor: u32) -> Option<&'static str> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub vendor: u32,
+    /// PCI device id, used to avoid selecting the same physical GPU through another backend.
+    pub device: u32,
     pub device_type: wgpu::DeviceType,
     pub backend: wgpu::Backend,
     /// Can present to the window.
     pub surface_ok: bool,
     /// Its name matches the adapter the user asked for ([`adapter_matches`]).
     pub wanted: bool,
+    /// This Vulkan adapter uses NVK on the GM108 GPU family, which can corrupt egui UI textures.
+    pub nvk_gm108: bool,
+}
+
+/// Narrow compatibility detection for the reproducible NVIDIA NVK/GM108 rendering corruption.
+fn nvk_gm108(vendor: u32, backend: wgpu::Backend, name: &str, driver: &str, driver_info: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    vendor == NVIDIA
+        && backend == wgpu::Backend::Vulkan
+        && name.contains("gm108")
+        && (name.contains("nvk") || driver.to_ascii_lowercase().contains("nvk") || driver_info.to_ascii_lowercase().contains("nvk"))
+}
+
+/// When a backend exposes the same physical NVIDIA GPU, do not treat it as a safe fallback.
+/// If PCI device ids are unavailable, conservatively exclude NVIDIA adapters rather than risk
+/// selecting the affected device through Nouveau/OpenGL.
+fn same_physical_adapter(a: &Candidate, b: &Candidate) -> bool {
+    if a.vendor != b.vendor {
+        return false;
+    }
+    let nvidia = a.vendor == NVIDIA;
+    match (a.device, b.device) {
+        (left, right) if left != 0 && right != 0 => left == right,
+        _ => nvidia,
+    }
 }
 
 /// Rank of an adapter (lower is better): high-performance device types first (egui's power
@@ -367,6 +396,84 @@ pub fn pick(adapters: &[Candidate], backend: GpuBackend, os: Os) -> Option<usize
     let usable = |a: &&Candidate| a.surface_ok;
     let any_wanted = adapters.iter().filter(usable).any(|a| a.wanted);
     adapters.iter().enumerate().filter(|(_, a)| a.surface_ok && (a.wanted || !any_wanted)).min_by_key(|(i, a)| (rank(a, backend, os), *i)).map(|(i, _)| i)
+}
+
+/// wgpu 30's native adapter request uses this stable device-type ordering. For `None`, it
+/// preserves enumeration order; the Linux workaround must not silently turn that into a
+/// high-performance request.
+fn power_order(device_type: wgpu::DeviceType, power: wgpu::PowerPreference) -> u8 {
+    match (power, device_type) {
+        (wgpu::PowerPreference::LowPower, wgpu::DeviceType::IntegratedGpu) => 1,
+        (wgpu::PowerPreference::LowPower, wgpu::DeviceType::DiscreteGpu) => 2,
+        (wgpu::PowerPreference::HighPerformance, wgpu::DeviceType::DiscreteGpu) => 1,
+        (wgpu::PowerPreference::HighPerformance, wgpu::DeviceType::IntegratedGpu) => 2,
+        (wgpu::PowerPreference::None, _) => 0,
+        (_, wgpu::DeviceType::Other) => 3,
+        (_, wgpu::DeviceType::VirtualGpu) => 4,
+        (_, wgpu::DeviceType::Cpu) => 5,
+    }
+}
+
+/// Use the configured preference and wgpu's stable enumeration ordering when the NVK workaround
+/// needs a custom selector.
+fn pick_with_power(adapters: &[Candidate], power: wgpu::PowerPreference) -> Option<usize> {
+    let usable = |a: &&Candidate| a.surface_ok;
+    let any_wanted = adapters.iter().filter(usable).any(|a| a.wanted);
+    adapters
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.surface_ok && (a.wanted || !any_wanted))
+        .min_by_key(|(i, a)| (power_order(a.device_type, power), *i))
+        .map(|(i, _)| i)
+}
+
+/// The workaround is considered only for automatic Linux launches without an explicit adapter
+/// or backend override. The detection closure is lazy so ordinary systems do not probe Vulkan.
+fn linux_auto_nvk_workaround(
+    plan: &Plan,
+    os: Os,
+    wanted: Option<&str>,
+    linux: bool,
+    detect: impl FnOnce() -> bool,
+) -> bool {
+    linux && os == Os::Other && plan.backend == GpuBackend::Auto && plan.env.is_none() && wanted.is_none() && detect()
+}
+
+/// Probe Vulkan before changing the real instance's backend set. GL is enabled only on machines
+/// where the affected NVK/GM108 adapter is actually present.
+fn linux_vulkan_has_nvk_gm108_adapter(desc: &wgpu::InstanceDescriptor) -> bool {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        flags: desc.flags,
+        backend_options: desc.backend_options.clone(),
+        memory_budget_thresholds: desc.memory_budget_thresholds,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    instance.enumerate_adapters(wgpu::Backends::VULKAN).iter().any(|adapter| {
+        let info = adapter.get_info();
+        nvk_gm108(info.vendor, info.backend, &info.name, &info.driver, &info.driver_info)
+    })
+}
+
+/// Select a different surface-compatible physical adapter only when the normal power-ranked
+/// choice is the affected NVK/GM108 device. If no safe alternative exists, keep the original.
+fn pick_with_nvk_workaround(
+    adapters: &[Candidate],
+    enabled: bool,
+    power: wgpu::PowerPreference,
+) -> Option<(usize, bool)> {
+    let first = pick_with_power(adapters, power)?;
+    if !enabled || !adapters[first].nvk_gm108 {
+        return Some((first, false));
+    }
+    let affected = &adapters[first];
+    adapters
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| candidate.surface_ok && !candidate.nvk_gm108 && !same_physical_adapter(affected, candidate))
+        .min_by_key(|(i, candidate)| (power_order(candidate.device_type, power), *i))
+        .map(|(i, _)| (i, true))
+        .or(Some((first, false)))
 }
 
 /// Whether an adapter called `name` is the one the user asked for: `wanted` is a case-insensitive
@@ -448,9 +555,18 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetup, plan: &Plan, os: Os, wanted: 
         }
         let vulkan_left_out = without_vulkan.is_some();
         let wanted = applicable_adapter(wanted, plan.backend, ADAPTER_CHOICE);
-        let select = wanted.is_some() || (plan.env.is_none() && (plan.backend == GpuBackend::Cpu || (plan.backend == GpuBackend::Auto && os == Os::Windows)));
+        let linux_auto_nvk = linux_auto_nvk_workaround(plan, os, wanted.as_deref(), ADAPTER_CHOICE, || {
+            linux_vulkan_has_nvk_gm108_adapter(&create.instance_descriptor)
+        });
+        // Keep ordinary Linux automatic launches on wgpu's native adapter selection. Only expose
+        // GL and install a selector when the preflight found the affected NVK/GM108 Vulkan adapter.
+        if linux_auto_nvk {
+            create.instance_descriptor.backends |= wgpu::Backends::GL;
+        }
+        let select = wanted.is_some() || linux_auto_nvk || (plan.env.is_none() && (plan.backend == GpuBackend::Cpu || (plan.backend == GpuBackend::Auto && os == Os::Windows)));
         if select {
             let backend = plan.backend;
+            let power = create.power_preference;
             create.native_adapter_selector = Some(Arc::new(move |adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
                 let cands: Vec<Candidate> = adapters
                     .iter()
@@ -458,14 +574,26 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetup, plan: &Plan, os: Os, wanted: 
                         let i = a.get_info();
                         Candidate {
                             vendor: i.vendor,
+                            device: i.device,
                             device_type: i.device_type,
                             backend: i.backend,
                             surface_ok: surface.is_none_or(|s| a.is_surface_supported(s)),
                             wanted: wanted.as_deref().is_some_and(|w| adapter_matches(&i.name, w)),
+                            nvk_gm108: nvk_gm108(i.vendor, i.backend, &i.name, &i.driver, &i.driver_info),
                         }
                     })
                     .collect();
-                let i = pick(&cands, backend, os).ok_or_else(|| "no graphics adapter found".to_string())?;
+                let (i, nvk_avoided) = pick_with_nvk_workaround(&cands, linux_auto_nvk, power)
+                    .ok_or_else(|| "no graphics adapter found".to_string())?;
+                if nvk_avoided {
+                    let selected = adapters[i].get_info();
+                    let message = format!(
+                        "NVK GM108 Vulkan compatibility: automatically using {} ({:?}) instead; select Vulkan or an adapter explicitly to override",
+                        selected.name, selected.backend
+                    );
+                    log::warn!("{message}");
+                    *note.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
+                }
                 if let Some(w) = wanted.as_deref().filter(|_| wanted_missed(&cands, wanted.as_deref())) {
                     *note.lock().unwrap_or_else(PoisonError::into_inner) =
                         Some(format!("No graphics adapter named \"{w}\" can draw the window; using the automatic choice"));
