@@ -103,6 +103,23 @@ pub fn check_layer(area: photocraft_geom::Rect, bytes_per_px: u64, purpose: &str
     check_budget(area, bytes_per_px, MAX_LAYER_BYTES, purpose)
 }
 
+/// Refuses, before anything is rendered, a layer whose whole tiles over `area` would take past
+/// [`MAX_LAYER_BYTES`]: a render writes every tile the area crosses before it prunes, and a thin
+/// area (one row across a wide reach) crosses far more tile storage than its own pixels.
+pub fn check_layer_tiles(area: photocraft_geom::Rect, format: &photocraft_color::PixelFormat, purpose: &str) -> Result<()> {
+    let bytes = photocraft_raster::tile_storage_bytes(area, format);
+    if bytes <= MAX_LAYER_BYTES {
+        return Ok(());
+    }
+    Err(EngineError::Other(format!(
+        "{purpose} would need {} MB of tiles for a {} x {} px area (limit {} MB); the document was not changed",
+        bytes >> 20,
+        area.width(),
+        area.height(),
+        MAX_LAYER_BYTES >> 20
+    )))
+}
+
 fn check_budget(area: photocraft_geom::Rect, bytes_per_px: u64, limit: u64, purpose: &str) -> Result<()> {
     let px = u64::from(area.width()).saturating_mul(u64::from(area.height()));
     let bytes = px.saturating_mul(bytes_per_px);

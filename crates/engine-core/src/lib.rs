@@ -165,7 +165,7 @@ pub use cmd::vp_cmds;
 pub use cmd::warp_cmds;
 pub use cmd::web_cmds;
 pub use cmd::wia_cmds;
-pub use doc_state::{CopiedStyle, DocState, DocStateInputs, PRECHECKED, RoleModel, ToolState, selected_in};
+pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, PRECHECKED, RoleModel, ToolState, selected_in};
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;
@@ -266,6 +266,8 @@ pub struct Session {
     pub path_fill_clipboard: Option<photocraft_doc::Fill>,
     /// Complete stroke and the source layer's Align Edges setting.
     pub path_stroke_clipboard: Option<(photocraft_doc::ShapeStroke, bool)>,
+    /// Layers panel row menu › Copy Shape Attributes (#18487).
+    pub shape_attributes_clipboard: Option<CopiedShapeAttributes>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
     /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
@@ -362,6 +364,8 @@ mod bitmap_quick_mask_tests;
 mod embed_all_linked_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;
+#[cfg(test)]
+mod group_layers_starts_open_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
