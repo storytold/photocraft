@@ -98,7 +98,7 @@ fn plan_color_passes(
         let sub = if per_colour {
             let mut bounds = Bounds::default();
             draw(layout, &xf, &mut bounds, Some(pass), warp);
-            bounds.rect.map(rect_from_bounds).unwrap_or(Rect::EMPTY).intersect(&whole)
+            bounds.rect.map_or(Ok(Rect::EMPTY), rect_from_bounds).ok()?.intersect(&whole)
         } else {
             whole
         };
@@ -113,7 +113,7 @@ fn plan_color_passes(
 
 /// Refuses an ink rectangle or coverage plan that exceeds the renderer's limits.
 pub(crate) fn check_raster_limits(layout: &TextLayout, transform: &Affine, format: PixelFormat, warp: Option<&Warp>) -> Result<(), Rect> {
-    let rect = ink_rect_warped(layout, transform, warp);
+    let rect = checked_ink_rect(layout, transform, warp)?;
     if !fits_pixel_budget(rect) {
         return Err(rect);
     }
@@ -612,20 +612,20 @@ pub fn ink_rect(layout: &TextLayout, transform: &Affine) -> Rect {
     ink_rect_warped(layout, transform, None)
 }
 
-fn rect_from_bounds([x0, y0, x1, y1]: [f64; 4]) -> Rect {
+fn rect_from_bounds([x0, y0, x1, y1]: [f64; 4]) -> Result<Rect, Rect> {
     if ![x0, y0, x1, y1].into_iter().all(f64::is_finite) {
-        return Rect::EMPTY;
+        return Err(Rect::EMPTY);
     }
 
     let min = f64::from(i32::MIN);
     let max = f64::from(i32::MAX);
     let (x0, y0, x1, y1) =
         ((x0.floor() - 1.0).clamp(min, max), (y0.floor() - 1.0).clamp(min, max), (x1.ceil() + 1.0).clamp(min, max), (y1.ceil() + 1.0).clamp(min, max));
-    if x1 <= x0 || y1 <= y0 || x1 - x0 > MAX_PIXELS as f64 || y1 - y0 > MAX_PIXELS as f64 {
-        return Rect::EMPTY;
+    let rect = Rect::new(x0 as i32, y0 as i32, x1 as i32, y1 as i32);
+    if rect.is_empty() || u64::from(rect.width()) > MAX_PIXELS || u64::from(rect.height()) > MAX_PIXELS {
+        return Err(rect);
     }
-
-    Rect::new(x0 as i32, y0 as i32, x1 as i32, y1 as i32)
+    Ok(rect)
 }
 
 /// Text-space bounds of the drawn glyph outlines and decorations, unrounded (`[x0, y0, x1, y1]`),
@@ -638,9 +638,14 @@ pub fn ink_bounds(layout: &TextLayout) -> Option<[f64; 4]> {
 
 /// [`ink_rect`] of warped text.
 pub fn ink_rect_warped(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>) -> Rect {
+    checked_ink_rect(layout, transform, warp).unwrap_or(Rect::EMPTY)
+}
+
+/// Missing ink has an empty rectangle. Ink outside the supported span is a refusal.
+fn checked_ink_rect(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>) -> Result<Rect, Rect> {
     let mut b = Bounds::default();
     draw(layout, &Xform(transform.m), &mut b, None, warp);
-    b.rect.map(rect_from_bounds).unwrap_or(Rect::EMPTY)
+    b.rect.map_or(Ok(Rect::EMPTY), rect_from_bounds)
 }
 
 /// Rasterizes `layout` through `transform` (text space → document pixels). The result always
@@ -676,7 +681,7 @@ pub(crate) fn rasterize_passes(
     max_pass_pixels: u64,
 ) -> Result<Rendered, Rect> {
     let format = PixelFormat { alpha: true, ..format };
-    let rect = ink_rect_warped(layout, transform, warp);
+    let rect = checked_ink_rect(layout, transform, warp)?;
     let (w, h) = (rect.width() as usize, rect.height() as usize);
     if !fits_pixel_budget(rect) {
         return Err(rect);
@@ -970,11 +975,11 @@ mod tests {
         let min = f64::from(i32::MIN);
         let max = f64::from(i32::MAX);
         let cases = [
-            ([min, 0.0, min + 8.0, 8.0], Rect::new(i32::MIN, -1, i32::MIN + 9, 9)),
-            ([max - 8.0, 0.0, max, 8.0], Rect::new(i32::MAX - 9, -1, i32::MAX, 9)),
-            ([-f64::MAX, 0.0, f64::MAX, 8.0], Rect::EMPTY),
-            ([0.0, 0.0, MAX_PIXELS as f64, 8.0], Rect::EMPTY),
-            ([0.25, -3.25, 10.1, 8.8], Rect::new(-1, -5, 12, 10)),
+            ([min, 0.0, min + 8.0, 8.0], Ok(Rect::new(i32::MIN, -1, i32::MIN + 9, 9))),
+            ([max - 8.0, 0.0, max, 8.0], Ok(Rect::new(i32::MAX - 9, -1, i32::MAX, 9))),
+            ([-f64::MAX, 0.0, f64::MAX, 8.0], Err(Rect::new(i32::MIN, -1, i32::MAX, 9))),
+            ([0.0, 0.0, MAX_PIXELS as f64, 8.0], Err(Rect::new(-1, -1, MAX_PIXELS as i32 + 1, 9))),
+            ([0.25, -3.25, 10.1, 8.8], Ok(Rect::new(-1, -5, 12, 10))),
         ];
 
         for (bounds, expected) in cases {
@@ -982,6 +987,29 @@ mod tests {
             assert_eq!(first, expected, "bounds: {bounds:?}");
             assert_eq!(rect_from_bounds(bounds), first, "bounds: {bounds:?}");
         }
+    }
+
+    #[test]
+    fn checked_redraw_rejects_oversized_ink_and_accepts_blank_text() {
+        use super::{DecorationRect, TextLayout, check_raster_limits, rasterize_checked};
+        use photocraft_doc::text::{AntiAlias, CharStyle};
+        use photocraft_geom::Affine;
+
+        let mut layout = TextLayout {
+            decorations: vec![DecorationRect { x0: 0.0, y0: 0.0, x1: 4.0, y1: 1.0, style: 0 }],
+            styles: vec![CharStyle::default()],
+            ..Default::default()
+        };
+        let format = PixelFormat::RGBA8;
+        let transform = Affine { m: [MAX_PIXELS as f64, 0.0, 0.0, 1.0, 0.0, 0.0] };
+        let result = check_raster_limits(&layout, &transform, format, None);
+        let refused = Rect::new(-1, -1, MAX_PIXELS as i32 * 4 + 1, 2);
+        assert_eq!(result, Err(refused));
+        assert_eq!(rasterize_checked(&layout, &transform, format, AntiAlias::Sharp, None).err(), Some(refused));
+
+        layout.decorations.clear();
+        assert_eq!(check_raster_limits(&layout, &transform, format, None), Ok(()));
+        assert!(rasterize_checked(&layout, &transform, format, AntiAlias::Sharp, None).unwrap().rect.is_empty());
     }
 
     /// #4979: the pixel cap says nothing about bytes, so the peak is admitted from the channel
