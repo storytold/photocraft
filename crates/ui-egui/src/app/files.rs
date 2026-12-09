@@ -564,7 +564,8 @@ impl PhotocraftApp {
         // so the editable document isn't marked saved after losing them (#3806).
         let st = self.session.active().ok_or("no document")?;
         let tiff = |p: &str| matches!(photocraft_engine::file_cmds::extension(p).as_deref(), Some("tif" | "tiff"));
-        let holds = photocraft_engine::file_cmds::holds_at(&st.doc, path) || tiff(path);
+        // A TIFF holds the layers, except those of a Lab or Multichannel document, which it saves flat.
+        let holds = photocraft_engine::file_cmds::holds_at(&st.doc, path) || (tiff(path) && photocraft_io::tiff_layers::keeps_layers(&st.doc));
         let lives_layered = st.path.as_deref().is_some_and(|p| photocraft_engine::file_cmds::saves_in_place(p) || tiff(p));
         Ok(tiff_layers == Some(false) || (!holds && (plain_raster(&st.doc).is_none() || lives_layered)))
     }

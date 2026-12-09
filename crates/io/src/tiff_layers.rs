@@ -32,6 +32,14 @@ pub fn would_write_layers(doc: &Document) -> bool {
     !(single_layer(doc).is_some() && doc.layers.first().is_some_and(|l| l.locks.transparency))
 }
 
+/// `true` when a TIFF of `doc` keeps all of its layers: it has none, or nothing beyond a
+/// Background ([`would_write_layers`]), or its colour mode is one a layered TIFF holds. A Lab or
+/// Multichannel document with layers is saved as a flat TIFF (see `export_layered`), so the TIFF
+/// can't be that document's own file.
+pub fn keeps_layers(doc: &Document) -> bool {
+    doc.layers.is_empty() || !would_write_layers(doc) || layered_mode(doc)
+}
+
 /// Documents a layered TIFF can hold: the TIFF composite must be in the document's model so
 /// that the layer channels inside the tag match it (Lab TIFFs are not decoded or encoded by
 /// `photocraft-codecs`), and there must be layers to keep (a Multichannel document has none:
