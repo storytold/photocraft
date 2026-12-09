@@ -72,6 +72,20 @@ mkdir -p "$WORK/$NAME/app"
 cp -R "$BOOT/." "$WORK/$NAME/"
 # The boot module imports the app's glue by this name (it can't know Trunk's content hash).
 cp "$GLUE" "$WORK/$NAME/app/photocraft-web.js"
+# The glue imports wasm-bindgen's snippets relative to itself (./snippets/<crate>-<hash>/...), so they go
+# next to it. The site root's snippets/ are the boot page's own (#22387).
+if [[ -d "$APP/snippets" ]]; then
+  cp -R "$APP/snippets" "$WORK/$NAME/app/"
+fi
+# Every module the glue imports by a relative path must be where the glue's own URL resolves it: one
+# missing stops the module graph, and the page waits on "Loading PhotoCraft…" with no error (#22387).
+{ grep -oE "from ['\"]\./[^'\"]+['\"]" "$WORK/$NAME/app/photocraft-web.js" || true; } | sed -E "s/^from ['\"]\.\/(.*)['\"]$/\1/" | sort -u |
+  while IFS= read -r module; do
+    [[ -f "$WORK/$NAME/app/$module" ]] || {
+      echo "error: app/photocraft-web.js imports ./$module, which the site doesn't have at app/$module" >&2
+      exit 1
+    }
+  done
 # The parts keep the content hash, so they can be cached forever. Their extension is one no
 # server knows: a server that recognised gzip might decode it or label it, and the page inflates
 # the parts itself.
