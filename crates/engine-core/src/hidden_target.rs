@@ -4,7 +4,7 @@
 //! alpha channel or Quick Mask target has no layer. An Eraser stroke checks an ordinary alpha
 //! channel's own visibility instead.
 
-use photocraft_doc::{Document, LayerId};
+use photocraft_doc::{Document, LayerContent, LayerId};
 use serde_json::Value;
 
 use crate::Session;
@@ -16,6 +16,10 @@ pub const HIDDEN: &str = "Could not complete your request because the target lay
 
 /// The Art History Brush's own alert text (#12638).
 pub const ART_HISTORY_HIDDEN: &str = "Could not use the art history brush because the target layer is hidden.";
+/// The Art History Brush's 16-bit alert. In the cases [`art_history_bits16_first`] names it replaces the
+/// hidden, Lock All and group alerts (#18505).
+pub const ART_HISTORY_BITS16: &str =
+    "Could not use the art history brush because it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).";
 
 /// The Background Eraser's layer alert (#18095).
 pub const BACKGROUND_ERASER_HIDDEN: &str = "Could not use the background eraser because the target layer is hidden.";
@@ -63,6 +67,26 @@ const GATED: &[&str] = &[
     "paint.artHistoryBrush",
     "layer.translate",
 ];
+
+/// Whether the Art History Brush answers a layer's pixels with its 16-bit alert (`ART_HISTORY_BITS16`) in place
+/// of the layer's own alert (#18505). Only the cases measured in the reference application: an RGB, 16-bit document
+/// with more than one layer, and a top-level target that is a pixel layer, hidden with no pixel lock, or shown with
+/// Lock All, or an empty shown group. Other modes, Smart Object, type and shape layers, nested layers and other
+/// lock combinations keep their own alerts (not measured).
+pub fn art_history_bits16_first(doc: &Document, id: LayerId) -> bool {
+    use photocraft_color::{ColorMode, SampleType};
+    let (Some(layer), Some(path)) = (doc.layer(id), doc.path_of(id)) else { return false };
+    if doc.depth != SampleType::U16 || doc.mode != ColorMode::Rgb || doc.layer_count() < 2 || path.len() != 1 {
+        return false;
+    }
+    let locks = doc.effective_locks(id);
+    match &layer.content {
+        LayerContent::Group(g) => g.children.is_empty() && layer.visible,
+        LayerContent::Raster(_) if !layer.visible => !(locks.all || locks.pixels || locks.transparency),
+        LayerContent::Raster(_) => locks.all,
+        _ => false,
+    }
+}
 
 /// Is the layer shown: it and every group around it visible.
 fn shown(doc: &Document, id: LayerId) -> bool {
@@ -121,7 +145,13 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     }
     // The Art History Brush's text was measured on a layer's pixels only.
     Some(match id {
-        "paint.artHistoryBrush" if target == Target::Pixels => ART_HISTORY_HIDDEN,
+        "paint.artHistoryBrush" if target == Target::Pixels => {
+            if art_history_bits16_first(&st.doc, layer.id) {
+                ART_HISTORY_BITS16
+            } else {
+                ART_HISTORY_HIDDEN
+            }
+        }
         "paint.backgroundEraser" if background_eraser_hidden_is_measured(&st.doc, layer, target) => BACKGROUND_ERASER_HIDDEN,
         _ => HIDDEN,
     })
