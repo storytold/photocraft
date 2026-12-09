@@ -357,6 +357,43 @@ fn develop_region(frame: Rect, part: Rect) -> Option<camera_raw::DevelopRegion> 
     })
 }
 
+/// The develop's output and input regions for `part` of `frame`, and the input as document pixels: `None` when the part
+/// can't be developed on its own (see [`camera_raw_region_until`]).
+fn region_read(
+    frame: Rect,
+    part: Rect,
+    p: &CameraRaw,
+    inputs: &camera_raw::DevelopInputs,
+    prepared: Option<&camera_raw::PreparedRegion>,
+) -> Option<(camera_raw::DevelopRegion, camera_raw::DevelopRegion, Rect)> {
+    let output = develop_region(frame, part)?;
+    let input = match prepared {
+        Some(prepared) => prepared.required_input(output),
+        None if camera_raw::region_needs_frame(p) => None,
+        None => camera_raw::region_input(output, p, inputs),
+    }?;
+    // The region's offsets are within the frame, so they fit its i32 corners.
+    let read = Rect::new(
+        frame.x0 + input.origin[0] as i32,
+        frame.y0 + input.origin[1] as i32,
+        frame.x0 + (input.origin[0] + input.size[0]) as i32,
+        frame.y0 + (input.origin[1] + input.size[1]) as i32,
+    );
+    read.contains_rect(&part).then_some((output, input, read))
+}
+
+/// The pixels [`camera_raw_region_until`] reads to develop `part` of `frame`: the part and the reach of the filters
+/// around it. `None` when the part can't be developed on its own and the caller develops the whole frame.
+pub fn camera_raw_region_read(
+    frame: Rect,
+    part: Rect,
+    p: &CameraRaw,
+    inputs: &camera_raw::DevelopInputs,
+    prepared: Option<&camera_raw::PreparedRegion>,
+) -> Option<Rect> {
+    region_read(frame, part, p, inputs, prepared).map(|(_, _, read)| read)
+}
+
 /// The measurements of `frame` of `surf` that parts of it developed with `p` need ([`camera_raw_region_until`]), as
 /// the whole develop of `frame` takes them: `None` when the settings need none, the frame is too large, or `stop`
 /// ended it.
@@ -390,21 +427,8 @@ pub fn camera_raw_region_until(
     if p.is_identity() {
         return RegionDevelop::Done(surf.clone());
     }
-    let Some(output) = develop_region(frame, part) else { return RegionDevelop::Unsupported };
-    let input = match prepared {
-        Some(prepared) => prepared.required_input(output),
-        None if camera_raw::region_needs_frame(p) => None,
-        None => camera_raw::region_input(output, p, inputs),
-    };
-    let Some(input) = input else { return RegionDevelop::Unsupported };
-    // The region's offsets are within the frame, so they fit its i32 corners.
-    let read = Rect::new(
-        frame.x0 + input.origin[0] as i32,
-        frame.y0 + input.origin[1] as i32,
-        frame.x0 + (input.origin[0] + input.size[0]) as i32,
-        frame.y0 + (input.origin[1] + input.size[1]) as i32,
-    );
-    let Some(len) = raw_pixels(read).filter(|_| read.contains_rect(&part)) else { return RegionDevelop::Unsupported };
+    let Some((output, input, read)) = region_read(frame, part, p, inputs, prepared) else { return RegionDevelop::Unsupported };
+    let Some(len) = raw_pixels(read) else { return RegionDevelop::Unsupported };
     let fmt = surf.format();
     let float = fmt.sample == SampleType::F32;
     let mut px = rgba_region(surf, read, len);

@@ -296,14 +296,16 @@ impl DetailPreview {
         self.mask = None;
         self.error = None;
         // The engine's full-image pipeline needs multiple temporary float buffers. Never start
-        // an unbounded allocation just because a huge sparse document was zoomed into. The open-time
-        // re-tone and the frame's measurements read the whole area whatever part is developed. A
-        // refusal is this part's: a smaller part of the same settings may still start.
+        // an unbounded allocation just because a huge sparse document was zoomed into. The develop reads
+        // the part and its filters' reach ([`develop_read`]); the open-time re-tone and the frame's
+        // measurements read the whole area whatever part is developed. A refusal is this part's: a
+        // smaller part of the same settings may still start.
         let pixels = |r: PixelRect| u64::from(r.width()) * u64::from(r.height());
         let retones = self.raw_curve.is_some() && !raw_tone(params).is_neutral();
         let rest = if self.raw_curve.is_some() { without_raw_tone(params) } else { params.clone() };
         let whole = retones || photocraft_algo::camera_raw::region_needs_frame(&rest);
-        if pixels(rect) > MAX_DEVELOP_PIXELS || (whole && pixels(self.area) > MAX_DEVELOP_PIXELS) {
+        let read = develop_read(self.area, rect, &rest, &DevelopInputs { pixel_scale: 1.0, ..*inputs });
+        if pixels(read) > MAX_DEVELOP_PIXELS || (whole && pixels(self.area) > MAX_DEVELOP_PIXELS) {
             self.error = Some("Full-resolution RAW Develop preview is limited to 64 megapixels; the proxy remains available".into());
             return;
         }
@@ -668,6 +670,15 @@ fn prepared(
         *kept = Some((key, frame.clone()));
     }
     Ok(frame)
+}
+
+/// The pixels a develop of `params` over `rect` of `area` reads at most ([`develop_part`]): the part and its filters'
+/// reach, or the whole area when the part can't be developed on its own. The frame's measurements add no reach
+/// (the Clarity guide they may keep only takes some away), so this is the reach without them.
+fn develop_read(area: PixelRect, rect: PixelRect, params: &CameraRaw, inputs: &DevelopInputs) -> PixelRect {
+    let mut reach = params.clone();
+    (reach.dehaze, reach.shadows, reach.highlights, reach.whites, reach.blacks) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    photocraft_engine::lens_cmds::camera_raw_region_read(area, rect, &reach, inputs, None).unwrap_or(area)
 }
 
 /// The develop of `params` over `rect` of `base` with the whole develop of `area`'s pixels there, and the part it

@@ -124,3 +124,21 @@ fn a_pan_reuses_the_frames_measurements() {
     let new = preview.prepared.lock().unwrap().as_ref().map(|(_, frame)| frame.clone()).expect("the new settings are measured");
     assert!(!Arc::ptr_eq(&measured, &new));
 }
+
+/// The 64-megapixel guard counts what the develop reads, the part and its filters' reach: a part within the limit
+/// whose Clarity reach takes the read past it keeps the proxy; without Clarity the same part reads only itself.
+#[test]
+fn the_size_guard_counts_the_filters_reach() {
+    let area = PixelRect::new(0, 0, 40_000, 20_000);
+    let part = PixelRect::new(16_000, 6_000, 23_900, 14_000);
+    let pixels = |r: PixelRect| u64::from(r.width()) * u64::from(r.height());
+    assert!(pixels(part) <= MAX_DEVELOP_PIXELS, "the part alone is within the limit");
+    let clarity = settings(|s| s.clarity = 60.0);
+    let read = photocraft_engine::lens_cmds::camera_raw_region_read(area, part, &clarity, &inputs(), None).expect("the part develops on its own");
+    assert!(pixels(read) > MAX_DEVELOP_PIXELS, "with its reach it is not: {read:?}");
+    let mut preview = DetailPreview::new(Surface::new(PixelFormat::RGBA8), area, Coverage::None);
+    preview.request(&Context::default(), 1, &clarity, &inputs(), part);
+    assert!(!preview.pending() && preview.error.as_deref().is_some_and(|e| e.contains("64 megapixels")), "{:?}", preview.error);
+    // Without Clarity the read is the part itself, within the limit (not started here: it would develop 63 MP).
+    assert_eq!(develop_read(area, part, &settings(|_| {}), &inputs()), part);
+}
