@@ -108,3 +108,16 @@ fn other_brushes_keep_their_alt_cursor() {
         assert_ne!(cursor(&mut h, Modifiers::ALT), Some(sample_target()), "{tool:?}: ⌥ is not the target");
     }
 }
+
+/// The resize chord's exclusion itself, on every platform: off macOS the keyboard never reports Ctrl+⌥ as the resize
+/// chord, so the canvas test above can't reach it there.
+#[test]
+fn the_resize_chord_keeps_the_tip_for_the_clone_stamp_and_the_spot_healing_brush() {
+    use super::source_target;
+    use photocraft_engine::prefs::PaintingCursor;
+    for tool in [Tool::CloneStamp, Tool::SpotHealing] {
+        assert!(source_target(tool, true, false, PaintingCursor::NormalTip, false), "{tool:?}: ⌥ shows the target");
+        assert!(!source_target(tool, true, true, PaintingCursor::NormalTip, false), "{tool:?}: Ctrl+⌥ keeps the tip");
+    }
+    assert!(source_target(Tool::Healing, true, true, PaintingCursor::NormalTip, false), "the Healing Brush keeps its target");
+}
