@@ -581,7 +581,7 @@ fn block_brush(b: BrushSettings, p: &Value) -> Result<BrushSettings> {
         // sweeps the square with straight edges (#17666); a 4 px step steps the edges. The walker's `end_step`
         // (#17667) puts the last dab on the segment's end, so the full square is there. Squares over 100 px
         // (zoomed far out) step by distance instead, at 1 % of their size.
-        spacing: (1.0 / size).max(0.01),
+        spacing: (1.0 / size).clamp(0.01, 0.25),
         color: b.color,
         color_cmyk: b.color_cmyk,
         background: b.background,

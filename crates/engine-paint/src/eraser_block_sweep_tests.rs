@@ -187,3 +187,35 @@ fn a_zoomed_out_square_over_a_hundred_pixels_still_ends_on_its_full_square() {
         }
     }
 }
+
+/// The pixels the squares of `size` cover at every `step` along the segment from `a` to `b`, worked out from the
+/// geometry alone.
+fn swept_cells(a: [f64; 2], b: [f64; 2], size: f32, step: f64) -> std::collections::HashSet<(i32, i32)> {
+    let mut cells = std::collections::HashSet::new();
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let n = (dx.hypot(dy) / step).ceil() as u32;
+    for i in 0..=n {
+        let f = f64::from(i) / f64::from(n.max(1));
+        let [x0, y0, x1, y1] = photocraft_paint::block_square(a[0] + dx * f, a[1] + dy * f, size);
+        for cy in y0 as i32..y1 as i32 {
+            cells.extend((x0 as i32..x1 as i32).map(|cx| (cx, cy)));
+        }
+    }
+    cells
+}
+
+/// Zoomed far in, the Block square is only a few pixels: a sweep of it must keep every pixel a finer walk covers,
+/// not only the ones a one-pixel walk does.
+#[test]
+fn a_small_square_at_high_zoom_covers_what_a_fine_walk_covers() {
+    let zoom = 8.0;
+    let size = crate::brush_cmds::block_size(zoom);
+    assert!(size <= 2.0, "the square is the case under test: {size}");
+    let mut s = doc();
+    s.execute("paint.pencil", json!({"erase": true, "block": true, "zoom": zoom, "points": [[100, 100], [110, 105]]})).unwrap();
+    let want = swept_cells([100.0, 100.0], [110.0, 105.0], size, 0.05);
+    let got: std::collections::HashSet<(i32, i32)> = (0..400).flat_map(|y| (0..500).map(move |x| (x, y))).filter(|&(x, y)| alpha(&s, x, y) < 1.0).collect();
+    let missing: Vec<_> = want.difference(&got).collect();
+    assert!(missing.is_empty(), "zoom {zoom}: pixels a finer walk erases are left: {missing:?}");
+    assert!(alpha(&s, 101, 99) < 1.0, "zoom {zoom}: the pixel the first half-pixel dab covers is erased");
+}
