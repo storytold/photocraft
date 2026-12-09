@@ -63,17 +63,21 @@ pub struct Inbox {
     flooded: bool,
 }
 
+/// The raw bytes `incoming` holds.
+fn incoming_len(incoming: &Incoming) -> usize {
+    match incoming {
+        Incoming::Message(text, _) | Incoming::Error(text) | Incoming::Unavailable(text) => text.len(),
+        Incoming::Flood => 0,
+    }
+}
+
 impl Inbox {
     /// Keep `incoming`. `false` when the Worker sent too much: stop it.
     pub fn push(&mut self, incoming: Incoming) -> bool {
         if self.flooded {
             return false;
         }
-        let len = match &incoming {
-            Incoming::Message(text, _) | Incoming::Error(text) | Incoming::Unavailable(text) => text.len(),
-            Incoming::Flood => 0,
-        };
-        self.bytes = self.bytes.saturating_add(len);
+        self.bytes = self.bytes.saturating_add(incoming_len(&incoming));
         if self.items.len() >= INBOX_MESSAGES || self.bytes > INBOX_BYTES {
             self.flooded = true;
             self.items = vec![Incoming::Flood];
@@ -166,6 +170,11 @@ pub struct WebJob<T: Transport> {
     /// [`CHECKS_PER_POLL`], for at most [`CHECK_TIME`], so a large batch is spread over the page's
     /// polls (and frames) rather than parsed in one. Each keeps its arrival time.
     backlog: VecDeque<Incoming>,
+    /// The raw bytes `backlog` holds, and the most it may: a Worker that keeps to its bounds
+    /// never sends more in all ([`INBOX_BYTES`]), so past it the run is ended, however the
+    /// Worker spreads its messages over the page's reads.
+    backlog_bytes: usize,
+    backlog_limit: usize,
     /// Time computed before the current stretch, and since when it computes (`None` while it
     /// waits for an answer).
     spent: Duration,
@@ -201,6 +210,8 @@ impl<T: Transport> WebJob<T> {
             options,
             events: VecDeque::new(),
             backlog: VecDeque::new(),
+            backlog_bytes: 0,
+            backlog_limit: INBOX_BYTES,
             spent: Duration::ZERO,
             since: Some(Instant::now()),
             waiting: None,
@@ -234,7 +245,7 @@ impl<T: Transport> WebJob<T> {
             // Output and windows already checked still show, as on the desktop: the last lines
             // before a stop are the ones that say why. A request is not carried out.
             self.events.retain(|e| matches!(e, WebEvent::Output(_) | WebEvent::Window { .. }));
-            self.backlog.clear();
+            self.clear_backlog();
             self.stop(result);
         }
     }
@@ -247,6 +258,11 @@ impl<T: Transport> WebJob<T> {
             self.pause();
             self.ending = Some(result);
         }
+    }
+
+    fn clear_backlog(&mut self) {
+        self.backlog.clear();
+        self.backlog_bytes = 0;
     }
 
     fn violation(&mut self, why: &str) {
@@ -271,12 +287,18 @@ impl<T: Transport> WebJob<T> {
         // What arrived is taken first: a request that came in time stopped the clock when it
         // came, however late this poll is.
         if self.ending.is_none() {
-            self.backlog.extend(self.transport.take());
+            for incoming in self.transport.take() {
+                self.backlog_bytes = self.backlog_bytes.saturating_add(incoming_len(&incoming));
+                self.backlog.push_back(incoming);
+            }
             // Every message but the last (the run's end) is a host call: more than the run may
             // make is refused at once, which bounds the backlog and how far it lags.
             if self.calls.saturating_add(self.backlog.len()) > MAX_CALLS + 1 {
-                self.backlog.clear();
+                self.clear_backlog();
                 self.violation(&format!("more than {MAX_CALLS} commands, dialogs, output lines and window updates"));
+            } else if self.backlog_bytes > self.backlog_limit {
+                self.clear_backlog();
+                self.violation(&format!("more than {} MiB of messages", self.backlog_limit >> 20));
             }
             // Bounded by count and by time, checked between messages: a few large window
             // updates stop a poll as surely as many small lines (one message is always checked,
@@ -287,6 +309,7 @@ impl<T: Transport> WebJob<T> {
                     break;
                 }
                 let Some(incoming) = self.backlog.pop_front() else { break };
+                self.backlog_bytes = self.backlog_bytes.saturating_sub(incoming_len(&incoming));
                 if let Some(event) = self.handle(incoming) {
                     self.events.push_back(event);
                 }
@@ -306,7 +329,7 @@ impl<T: Transport> WebJob<T> {
             && let (Some(since), Some(last)) = (self.since, newest)
             && self.spent + last.saturating_duration_since(since) > self.options.time_limit
         {
-            self.backlog.clear();
+            self.clear_backlog();
             self.over_time();
         }
         if let Some(event) = self.events.pop_front() {
@@ -454,7 +477,14 @@ impl<T: Transport> WebJob<T> {
         // the run on the first one). A message still on its way to the page can't be told from
         // one sent after the answer; the order is the Worker's to keep, and every message is
         // checked and bounded either way.
-        if let Some(early) = self.backlog.pop_front().or_else(|| self.transport.take().into_iter().next()) {
+        let early = match self.backlog.pop_front() {
+            Some(m) => {
+                self.backlog_bytes = self.backlog_bytes.saturating_sub(incoming_len(&m));
+                Some(m)
+            }
+            None => self.transport.take().into_iter().next(),
+        };
+        if let Some(early) = early {
             let _ = self.handle(early);
         }
         if self.ending.is_some() {
@@ -693,6 +723,28 @@ mod tests {
         assert!(handed <= MAX_OUTPUT_BYTES, "{handed}");
         assert!(*fake.terminated.borrow());
         assert!(j.events.is_empty() && j.backlog.is_empty());
+    }
+
+    /// Messages held past the backlog's byte limit end the run at once, however few of them a
+    /// poll has checked yet: what the page holds unchecked is bounded too.
+    #[test]
+    fn a_backlog_past_its_byte_limit_ends_the_run() {
+        let fake = Fake::default();
+        let mut j = job(&fake, options());
+        j.backlog_limit = 1 << 20;
+        // More short lines than one poll checks, then a line that takes the backlog past the limit.
+        for _ in 0..CHECKS_PER_POLL * 2 {
+            fake.send(&FromHost::Output { line: "x".into() });
+        }
+        fake.send(&FromHost::Output { line: "x".repeat(1 << 20) });
+        let first = j.poll();
+        assert!(j.backlog.is_empty() && j.backlog_bytes == 0, "nothing is held unchecked");
+        let end = match first {
+            Some(WebEvent::Finished(r)) => r,
+            _ => until_end(&mut j),
+        };
+        assert!(matches!(&end, Err(m) if m.contains("MiB of messages")), "{end:?}");
+        assert!(*fake.terminated.borrow());
     }
 
     /// Output sent just before the end still comes before it.
