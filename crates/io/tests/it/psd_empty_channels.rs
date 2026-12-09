@@ -21,7 +21,9 @@ fn empty_layer_and_mask_channels_use_raw_without_a_payload() {
                 feather: 0.0,
             });
             let empty = Layer::new("Empty raster", LayerContent::Raster(Surface::new(format)));
-            doc.layers = vec![masked, Layer::group("Group", vec![empty]), Layer::new("Invert", LayerContent::Adjustment(Adjustment::Invert))];
+            doc.layers.push(masked);
+            doc.layers.push(Layer::group("Group", vec![empty]));
+            doc.layers.push(Layer::new("Invert", LayerContent::Adjustment(Adjustment::Invert)));
 
             for ext in ["out.psd", "out.psb"] {
                 let bytes = export(&doc, ext, &ExportOptions::default()).unwrap().bytes;
