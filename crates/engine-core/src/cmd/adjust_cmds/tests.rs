@@ -82,6 +82,27 @@ fn destructive_adjustments_all_depths_and_modes_one_undo_step() {
 }
 
 #[test]
+fn shadows_highlights_rejects_unknown_keys_before_editing_pixels() {
+    let mut s = session(8, "rgb");
+    let adjusted_layer = s.active().unwrap().active_layer.unwrap();
+    let other_layer = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let pixel = |s: &Session| doc(s).layer(adjusted_layer).unwrap().surface().unwrap().rgba(3, 3);
+    let before = pixel(&s);
+
+    let id = "image.adjustments.shadowsHighlights";
+    let error = s.execute(id, json!({"layer": adjusted_layer.0, "shadowAmuont": 100})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `shadowAmuont`"), "{error}");
+    assert_eq!(pixel(&s), before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+
+    s.execute(id, json!({"layer": adjusted_layer.0, "shadowAmount": 100, "blackClip": 0, "whiteClip": 0})).unwrap();
+    assert!(changed(before, pixel(&s)) > 1e-3);
+    assert_eq!(s.active().unwrap().active_layer.unwrap().0, other_layer);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+}
+
+#[test]
 fn destructive_adjustments_respect_selection() {
     let mut s = session(8, "rgb");
     s.execute("select.all", json!({})).ok();
@@ -536,7 +557,14 @@ fn adjustment_smart_filters_take_a_selection_as_their_mask() {
     let mut s = smart_session();
     let original = flatten(&s);
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 24, "height": 32})).unwrap();
-    s.execute("image.adjustments.shadowsHighlights", json!({"shadowAmount": 100, "blackClip": 0, "whiteClip": 0})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let id = "image.adjustments.shadowsHighlights";
+    let error = s.execute(id, json!({"shadowAmuont": 100})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `shadowAmuont`"), "{error}");
+    assert!(smart_filters_of(&s).is_empty());
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+
+    s.execute(id, json!({"shadowAmount": 100, "blackClip": 0, "whiteClip": 0})).unwrap();
     let d = s.active().unwrap();
     let LayerContent::Smart(sm) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content else { panic!("not smart") };
     assert_eq!(sm.smart_filters.len(), 1);
@@ -1135,6 +1163,38 @@ fn replace_color_null_records_foreground_and_bad_color_does_not_edit() {
             assert!(smart.execute("image.adjustments.replaceColor", json!({"color": color})).is_err());
             assert!(std::sync::Arc::ptr_eq(&smart.active().unwrap().doc, &before));
             assert_eq!(smart.active().unwrap().history.past_len(), steps);
+        }
+    }
+}
+
+#[test]
+fn replace_color_rejects_unknown_keys_before_editing_pixels_or_smart_filters() {
+    for smart in [false, true] {
+        let mut s = session(8, "rgb");
+        if smart {
+            s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        }
+        let doc = s.active().unwrap().doc.clone();
+        let steps = s.active().unwrap().history.past_len();
+        let before = flatten(&s);
+        let id = "image.adjustments.replaceColor";
+
+        let error = s.execute(id, json!({"color": "#4d66cc", "fuzziness": 200, "lighntess": 65})).unwrap_err();
+        assert!(error.to_string().contains("unknown parameter `lighntess`"), "{error}");
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc));
+        assert_eq!(max_diff(&before, &flatten(&s)), 0.0);
+        assert_eq!(s.active().unwrap().history.past_len(), steps);
+        if smart {
+            assert!(smart_filters_of(&s).is_empty());
+        }
+
+        // An older Replace Color recording can include the dialog's UI-only fields.
+        let recorded = json!({"color": "#4d66cc", "fuzziness": 200, "lightness": 65, "sampleTool": "sample", "resultPicked": "#aabbcc"});
+        s.execute(id, recorded).unwrap();
+        assert!(max_diff(&before, &flatten(&s)) > 1e-3);
+        assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+        if smart {
+            assert_eq!(smart_filters_of(&s).len(), 1);
         }
     }
 }

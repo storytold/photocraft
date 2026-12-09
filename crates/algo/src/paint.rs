@@ -227,6 +227,8 @@ pub fn paint_gradient(
         && fmt.mode == photocraft_color::ColorMode::Rgb
         && fmt.sample == photocraft_color::SampleType::U8
         && !dither;
+    // 32-bit RGB keeps the blend's values outside 0..1 (#18661).
+    let float_rgb = fmt.sample == photocraft_color::SampleType::F32 && fmt.mode == photocraft_color::ColorMode::Rgb;
     composite_area(
         s,
         area,
@@ -248,6 +250,8 @@ pub fn paint_gradient(
         |mode, backdrop, source, coverage, locked| {
             if hard_mix_rgb8 {
                 composite_hard_mix_gradient(backdrop, source, coverage, locked)
+            } else if float_rgb && let Some(b) = blend_unclamped(mode, rgb(backdrop), rgb(source)) {
+                composite_blended(b, backdrop, source, coverage, locked)
             } else {
                 composite_blend(mode, backdrop, source, coverage, locked)
             }
@@ -257,6 +261,83 @@ pub fn paint_gradient(
         None,
         fmt.mode == photocraft_color::ColorMode::Cmyk,
     );
+}
+
+fn rgb(c: [f32; 4]) -> [f32; 3] {
+    [c[0], c[1], c[2]]
+}
+
+/// The 32-bit RGB gradient's blend (#18661): the plain formulas on the stored floats, nothing clamped. Divide by a source of
+/// exactly 0 gives `b × 2^39` (a base of 0 stays 0); Hue, Saturation, Color and Luminosity are SetLum / SetSat without
+/// ClipColor. `None` for the modes that weren't measured, which keep [`blend::composite`].
+fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 3]> {
+    fn lum(c: [f32; 3]) -> f32 {
+        0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+    }
+    fn set_lum(c: [f32; 3], l: f32) -> [f32; 3] {
+        let d = l - lum(c);
+        c.map(|v| v + d)
+    }
+    fn sat(c: [f32; 3]) -> f32 {
+        c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
+    }
+    fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
+        let mut i = [0, 1, 2];
+        i.sort_by(|&a, &b| c[a].total_cmp(&c[b]));
+        let (lo, mid, hi) = (i[0], i[1], i[2]);
+        let mut out = [0.0; 3];
+        if c[hi] > c[lo] {
+            out[mid] = (c[mid] - c[lo]) * s / (c[hi] - c[lo]);
+            out[hi] = s;
+        }
+        out
+    }
+    let each = |f: fn(f32, f32) -> f32| Some(std::array::from_fn(|i| f(cb[i], cs[i])));
+    match mode {
+        BlendMode::Darken => each(f32::min),
+        BlendMode::Lighten => each(f32::max),
+        BlendMode::Multiply => each(|b, s| b * s),
+        BlendMode::Difference => each(|b, s| (b - s).abs()),
+        BlendMode::LinearDodge => each(|b, s| b + s),
+        BlendMode::Subtract => each(|b, s| b - s),
+        BlendMode::Divide => each(|b, s| {
+            if s != 0.0 {
+                b / s
+            } else if b == 0.0 {
+                0.0
+            } else {
+                b * 2f32.powi(39)
+            }
+        }),
+        BlendMode::Hue => Some(set_lum(set_sat(cs, sat(cb)), lum(cb))),
+        BlendMode::Saturation => Some(set_lum(set_sat(cb, sat(cs)), lum(cb))),
+        BlendMode::Color => Some(set_lum(cs, lum(cb))),
+        BlendMode::Luminosity => Some(set_lum(cb, lum(cs))),
+        _ => None,
+    }
+}
+
+/// [`blend::composite`] (or [`blend::composite_atop`] when `locked`) with the blend result `b` already worked out.
+fn composite_blended(b: [f32; 3], backdrop: [f32; 4], source: [f32; 4], coverage: f32, locked: bool) -> [f32; 4] {
+    let (ab, a_s) = (backdrop[3], source[3] * coverage);
+    if a_s <= 0.0 {
+        return backdrop;
+    }
+    if locked {
+        // As below, a fully transparent backdrop's hidden colour does not reach the blend: it could be huge, and `b`
+        // inf, which would stay stored in a pixel that keeps alpha 0 and turn into NaN when flattened.
+        let b = if ab <= 0.0 { [source[0], source[1], source[2]] } else { b };
+        return [0, 1, 2, 3].map(|i| if i == 3 { ab } else { (1.0 - a_s) * backdrop[i] + a_s * b[i] });
+    }
+    let ao = a_s + ab * (1.0 - a_s);
+    if ao <= 0.0 {
+        return [0.0; 4];
+    }
+    // Over a transparent pixel the result is the source; its hidden colour must not reach `b`'s term as inf × 0.
+    if ab <= 0.0 {
+        return [source[0], source[1], source[2], ao];
+    }
+    [0, 1, 2, 3].map(|i| if i == 3 { ao } else { ((1.0 - a_s) * ab * backdrop[i] + (1.0 - ab) * a_s * source[i] + a_s * ab * b[i]) / ao })
 }
 
 fn composite_hard_mix_gradient(backdrop: [f32; 4], mut source: [f32; 4], coverage: f32, locked: bool) -> [f32; 4] {
@@ -334,11 +415,14 @@ pub fn bucket_fill_inks(
     }
     let img = crate::selection::rgba8_image(s, area);
     // #17733 measured unlocked RGB at 8 bits and at exact 8-bit alpha steps in 16 bits.
-    // Keep the previous alpha band for every other mode, depth and locked-transparency fill.
+    // Keep the previous alpha band for every other mode and depth, and for the semi-transparent
+    // seeds and pixels of a locked fill, which were not measured either.
     let alpha = match (s.format().mode, s.format().sample, lock_transparency) {
         (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8, false) => crate::selection::BucketAlpha::Visible,
         (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U16, false) if s.format().alpha => crate::selection::BucketAlpha::Stepped16(s),
         (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U16, false) => crate::selection::BucketAlpha::Visible,
+        // Two opaque colours of a locked fill match as they do unlocked (#17739).
+        (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8 | photocraft_color::SampleType::U16, true) => crate::selection::BucketAlpha::Locked,
         _ => crate::selection::BucketAlpha::Band,
     };
     let Some(region) = crate::selection::wand_region_bucket(&img, area, seed, tolerance, contiguous, anti_alias, alpha) else { return false };
@@ -452,8 +536,13 @@ mod gradient_hard_mix_tie_tests;
 mod gradient_hard_mix_rounded_source_tests;
 
 #[cfg(test)]
+#[cfg(test)]
 #[path = "gradient_cmyk_ink_blend_tests.rs"]
 mod gradient_cmyk_ink_blend_tests;
+
+#[cfg(test)]
+#[path = "gradient_32bit_unclamped_tests.rs"]
+mod gradient_32bit_unclamped_tests;
 
 #[cfg(test)]
 mod tests {

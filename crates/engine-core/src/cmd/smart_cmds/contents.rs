@@ -55,6 +55,45 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
     Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }
 
+/// Embed Linked: every linked smart object that shares this layer's file path becomes embedded in
+/// one history step (#18182). Copies that share `contents_id` are included because they share the
+/// path; other spellings of the same file are not measured and stay as they are.
+pub(super) fn convert_to_embedded(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let src = &smart(doc, id)?.source;
+    let path = match src {
+        SmartSource::Linked { path } => path.clone(),
+        SmartSource::Embedded { .. } => return Err(other("the smart object is not linked")),
+    };
+    let (file_name, bytes) = source_bytes(&doc.metadata, src).ok_or_else(|| other("the linked file can't be read"))?;
+    let new = SmartSource::Embedded { file_name, bytes };
+    let changed: Vec<LayerId> = doc
+        .walk()
+        .into_iter()
+        .filter_map(|(_, _, l)| match &l.content {
+            LayerContent::Smart(sm) => match &sm.source {
+                SmartSource::Linked { path: linked } if linked == &path => Some(l.id),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let contents: Vec<SmartContentsId> = changed.iter().map(|layer| smart(doc, *layer).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
+    let (parent, warnings) = s.edit("Convert to Embedded", |doc, _| {
+        let mut warnings = std::collections::BTreeSet::new();
+        for &instance in &changed {
+            smart_mut(doc, instance)?.source = new.clone();
+            warnings
+                .extend(unapplied_filters(smart(doc, instance)?).into_iter().map(|n| format!("the {n} smart filter is not supported, so it was not applied")));
+            refresh_or_fail(doc, instance)?;
+        }
+        Ok((doc.id, warnings))
+    })?;
+    s.smart_links.retain(|l| l.parent != parent || !contents.contains(&l.contents_id));
+    Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
+}
+
 pub(super) fn replace_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_param("layer.smartObjects.replaceContents", p)?.to_string();
     let bytes = photocraft_format::read_file(std::path::Path::new(&path)).map_err(|e| other(format!("can't read {path}: {e}")))?;
@@ -186,13 +225,12 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
     Ok(true)
 }
 
-/// Called before a document closes: an edited Edit Contents document updates its parent.
+/// Called before a document closes: drops its Edit Contents links. Closing an Edit Contents
+/// document discards its unsaved edits, as `file.close` does for any document (#17250); saving it
+/// ([`commit_child`]) is what updates the smart object.
 pub(crate) fn on_close(s: &mut Session, index: usize) {
     let Some(st) = s.docs.get(index) else { return };
     let id = st.doc.id;
-    if st.is_dirty() && s.smart_links.iter().any(|l| l.child == id) {
-        let _ = commit_child(s, index);
-    }
     s.smart_links.retain(|l| l.child != id && l.parent != id);
     // Decoded sources are shared by content hash across documents, so the closing document's
     // can't be told apart: drop them all. Other documents decode again on their next re-render.
@@ -231,3 +269,6 @@ pub(super) fn update_all(s: &mut Session) -> Result<Value> {
 #[cfg(test)]
 #[path = "edit_contents_topmost_tests.rs"]
 mod edit_contents_topmost_tests;
+#[cfg(test)]
+#[path = "embed_linked_same_file_tests.rs"]
+mod embed_linked_same_file_tests;

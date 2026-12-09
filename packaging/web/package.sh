@@ -124,6 +124,6 @@ while IFS= read -r file; do
 done < <(find "$WORK/$NAME" -type f)
 echo "largest file in the site: $largest bytes (limit $MAX_FILE_BYTES)"
 rm -f "$DIST/$NAME.zip"
-(cd "$WORK" && zip -qr9 "$DIST/$NAME.zip" "$NAME")
+(cd "$WORK" && zip -qr9 "$DIST/$NAME.zip" "$NAME" -x "$NAME/app/*.part-*" && zip -q0 "$DIST/$NAME.zip" "$NAME/app"/*.part-*)
 echo "wrote $DIST/$NAME.zip"
 ls -lh "$DIST/$NAME.zip"
