@@ -215,6 +215,8 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         gradients: if kind == "gradientMap" { gradient_presets(app) } else { Vec::new() },
         swatches: swatches(app),
         tone: record.tone,
+        white_balance: (kind == "vibrance" && app.session.active().is_some_and(|st| adjust_params::white_balance_applies(&st.doc)))
+            .then(|| crate::layer_picker::white_balance_armed(app) == Some(id)),
         ..Default::default()
     };
     let armed = crate::layer_picker::armed(app).filter(|(layer, _)| *layer == id).map(|(_, picker)| picker);
@@ -268,6 +270,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
             Err(err) => app.ui.status = err,
         },
         Some(AdjustAsk::ImportGradients) => crate::preset_files_ui::import_gradients_dialog(app),
+        Some(AdjustAsk::WhiteBalance(on)) => crate::layer_picker::arm_white_balance(app, id, on),
         Some(AdjustAsk::PickColor(request)) if record.pick.is_none() => {
             let (key, opened) = (request.key.clone(), request.color);
             // Properties has no parent dialog for `open_for_request`: the panel holds its picker itself.
