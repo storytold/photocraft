@@ -386,6 +386,8 @@ pub struct PhotocraftApp {
     pub(crate) preset_art: panels::preset_browser::PresetArt,
     /// Move tool drag shown live (`move_ui`).
     pub(crate) move_preview: Option<move_ui::MovePreview>,
+    /// The last Move drag's release, to redraw only what differs from its previews (`move_ui::MoveDrop`).
+    pub(crate) move_drop: Option<move_ui::MoveDrop>,
     /// Move tool › Show Highlight on Rollover: the last hover answer (`move_hover`).
     pub(crate) move_hover: Option<move_hover::Hover>,
     /// Move tool › Show Previous / Next Layer Boundary: where the keys left the outline (`move_hover`).
@@ -514,6 +516,8 @@ pub struct PhotocraftApp {
     pub(crate) color_targets: HashMap<craft::ui::dialog::DialogId, color_picker_ui::PickTarget>,
     /// Colours a Color Picker answered with OK, waiting for their owner: (dialog, field, colour).
     pub(crate) color_answers: Vec<(craft::ui::dialog::DialogId, String, craft::theme::Srgba)>,
+    /// The operating system's colour dialogs open in place of a Color Picker (`system_color_picker`).
+    pub(crate) system_picks: dialogs::system_color_picker::SystemPicks,
     /// The screen-colour pick in progress (`screen_picker`).
     pub(crate) screen_pick: craft::color_ui::ui::ScreenPick,
     /// Select and Mask / Content-Aware Fill / Liquify / Gallery / Vanishing Point sessions.
@@ -538,8 +542,8 @@ pub struct PhotocraftApp {
     filter_preview_worker: crate::dialogs::filter_preview_worker::Worker,
     /// Full CPU canvas redraws running in the background, by document (#4024).
     pub(crate) redraws: std::collections::HashMap<photocraft_doc::DocId, background_redraw::Redraw>,
-    /// How many redraw blocks have landed (`background_redraw::poll`): they reach the GPU canvas between the document
-    /// area's runs, so the area's version holds the count (`region_versions::canvas`).
+    /// How many redraw blocks and reduced first pictures have landed (`background_redraw::poll`): they reach the GPU
+    /// canvas between the document area's runs, so the area's version holds the count (`region_versions::canvas`).
     pub(crate) redraw_landed: u64,
     /// The last finished background redraws, for going back to a state drawn a moment ago (#6528).
     pub(crate) kept: background_redraw::KeptComposites,
@@ -621,6 +625,8 @@ pub struct PhotocraftApp {
     /// The open-time re-develops (or their Camera Raw steps) running in the background, one per
     /// raw being opened.
     pub(crate) raw_redevelop: Vec<camera_raw_ui::Redevelop>,
+    /// RAW Develop's Save Images while its job runs.
+    pub(crate) raw_save: Option<camera_raw_ui::RawSave>,
     /// Filter › Adaptive Wide Angle dialog (wide_angle_ui).
     pub(crate) wide_angle: Option<wide_angle_ui::WideAngleApp>,
     /// What each open Color Picker's live target was when it opened, to put back on Cancel
@@ -637,6 +643,12 @@ pub struct PhotocraftApp {
     /// The session copy, if any, need not track the OS clipboard. An older OS signature is kept
     /// to recognize unchanged system contents when exporting a newer copy failed or was disabled.
     clip_unmirrored: bool,
+    /// The session clipboard's RGBA8 pixels, being converted on a worker for the OS clipboard
+    /// (see `export_os_clipboard`); `None` when no conversion is running.
+    os_clip_export: Option<std::sync::mpsc::Receiver<(u32, u32, Vec<u8>)>>,
+    /// A newer copy arrived while `os_clip_export` was converting: when that conversion lands it
+    /// is dropped and the current clip exported instead, so at most one conversion runs.
+    os_clip_export_again: bool,
     /// The session clipboard currently holds an image imported from the OS clipboard: it has no
     /// original position, so Paste centres it (see `menus` "edit.paste").
     pub(crate) clip_external: bool,
@@ -654,6 +666,15 @@ pub struct PhotocraftApp {
     /// A layer whose row the Layers panel opens for renaming in its next pass (Layer › Rename
     /// Layer, the row menu's Rename Layer…).
     pub(crate) layers_rename: Option<photocraft_doc::LayerId>,
+    /// The Layers panel's rows hold key focus that a click gave them (not Tab): their arrow keys go to the tool, as on
+    /// the canvas (`panels::layers_arrows_to_tool`).
+    pub(crate) layers_rows_clicked: bool,
+    /// The widget holding key focus while it was the Layers panel's rows, as the panel's last drawn pass saw it:
+    /// `panels::layers_arrows_to_tool` routes arrows only while it still has the focus.
+    pub(crate) layers_rows_focus: Option<egui::Id>,
+    /// Arrow keys that came after a press on the Layers panel in one input batch, held until the panel has taken the
+    /// press (`panels::layers_arrows_to_tool`).
+    pub(crate) layers_held_arrows: crate::panels::LayersHeldArrows,
     /// The Smart Filter row selected on its own, per document ([`crate::smart_ui::selected`]).
     pub(crate) smart_filter_picks: crate::smart_ui::FilterPicks,
     /// Select › Find Layers: the Layers panel's Name filter takes the focus in its next pass.
@@ -684,6 +705,9 @@ pub struct PhotocraftApp {
     pub(crate) color_picker_preview: Option<color_picker_preview::Preview>,
     /// The brush tip last drawn for the cursor, with the key it was built for (`brush_cursor`).
     pub(crate) brush_tip: Option<(brush_cursor::TipKey, craft::ui::canvas_controls::brush::BrushTip)>,
+    /// The pixel cell of the Pencil, or the Eraser in Pencil or Block mode, when this pass's cursor hides the pointer
+    /// for it: the canvas shows it in the pointer's place (`brush_feedback::show_tip_cell`).
+    pub(crate) tip_cell: Option<tools::brush_feedback::TipCellOutline>,
     /// What the brush ring last read under the pointer and the look it gave, and the read still running
     /// (`brush_cursor::ring_tone`).
     pub(crate) ring_backdrop: brush_cursor::RingBackdrop,
@@ -733,6 +757,8 @@ pub struct PhotocraftApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// Close, Revert or Exit parked behind the unsaved-changes prompt (see `discard_ui`).
     pub(crate) discard: Option<discard_ui::Prompt>,
+    /// Original active document while an answered close resumes; outer None means no override.
+    pub(crate) close_request_active: Option<Option<photocraft_doc::DocId>>,
     /// A save parked behind a format's options prompt (TIFF, Targa, JPEG, DDS), run when the
     /// prompt closes (`format_prompts`).
     pub(crate) parked_save: Option<format_prompts::ParkedSave>,
@@ -822,17 +848,23 @@ mod paint_bucket_options_fields_tests;
 #[cfg(test)]
 mod panel_layers_missing_font_badge_tests;
 #[cfg(test)]
+mod patch_click_deselects_tests;
+#[cfg(test)]
 mod patch_rasterize_prompt_tests;
 #[cfg(test)]
 mod patch_shift_constrain_tests;
 #[cfg(test)]
 mod paths_scroll_tests;
 #[cfg(test)]
+mod pattern_stamp_bar_controls_tests;
+#[cfg(test)]
 mod pencil_pressure_toggles_tests;
 #[cfg(test)]
 mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
 mod smudge_alt_finger_tests;
+#[cfg(test)]
+mod sponge_bar_angle_pressure_tests;
 #[cfg(test)]
 mod wand_no_pixels_warning_tests;
 
@@ -920,6 +952,8 @@ mod navigator_gpu_tests;
 #[cfg(test)]
 mod color_picker_drag_tests;
 #[cfg(test)]
+mod color_picker_position_memory_tests;
+#[cfg(test)]
 mod color_swatch_tests;
 #[cfg(test)]
 mod dialog_title_ellipsis_tests;
@@ -985,6 +1019,8 @@ mod pixel_aspect_tests;
 
 #[cfg(test)]
 mod edit_paste_no_document_tests;
+#[cfg(test)]
+mod paste_shortcut_copied_files_tests;
 #[cfg(test)]
 mod transform_controls_pointer_tests;
 #[cfg(test)]
@@ -1062,11 +1098,25 @@ mod move_shift_diagonal_tests;
 #[cfg(test)]
 mod layer_reveal_automation_tests;
 #[cfg(test)]
+mod layers_active_thumbnail_frame_tests;
+#[cfg(test)]
+mod layers_artboard_child_thumbnail_tests;
+#[cfg(test)]
 mod layers_artboard_row_ctrl_click_tests;
 #[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
+mod layers_hidden_eye_box_tests;
+#[cfg(test)]
+mod layers_lock_icon_tests;
+#[cfg(test)]
 mod layers_rows_tests;
+#[cfg(test)]
+mod layers_thumbnail_checker_tests;
+#[cfg(test)]
+mod layers_thumbnail_layer_bounds_box_tests;
+#[cfg(test)]
+mod layers_thumbnail_sizes_tests;
 #[cfg(test)]
 mod layers_thumbnail_tests;
 
@@ -1083,6 +1133,9 @@ mod smart_filter_rows_tests;
 
 #[cfg(test)]
 mod blur_pins_tests;
+
+#[cfg(test)]
+mod blur_pins_click_tests;
 
 #[cfg(test)]
 mod filter_preview_locator_tests;
@@ -1133,6 +1186,9 @@ mod options_bar_lead_centred_tests;
 
 #[cfg(test)]
 mod options_bar_mode_wheel_tests;
+
+#[cfg(test)]
+mod options_bar_preset_picker_tests;
 
 #[cfg(test)]
 mod gradient_behind_mode_bar_tests;
@@ -1186,6 +1242,8 @@ mod stroke_timing_tests;
 mod patch_reset_tool_tests;
 #[cfg(test)]
 mod patch_tool_history_names_tests;
+#[cfg(test)]
+mod polygon_lasso_alt_freehand_cursor_tests;
 #[cfg(test)]
 mod polygon_lasso_close_cursor_tests;
 
@@ -1279,6 +1337,8 @@ mod window_options_toggle_tests;
 #[cfg(test)]
 mod zoom_keys_floating_active_document_tests;
 #[cfg(test)]
+mod zoom_min_toggle_tests;
+#[cfg(test)]
 mod zoom_mode_tests;
 
 #[cfg(test)]
@@ -1303,6 +1363,18 @@ mod place_visible_centre_tests;
 mod screen_mode_tab_standard_tests;
 
 #[cfg(test)]
+mod screen_mode_reveal_overlay_tests;
+
+#[cfg(test)]
+mod screen_mode_shift_tab_edge_reveal_tests;
+
+#[cfg(test)]
+mod screen_mode_shift_tab_full_screen_tests;
+
+#[cfg(test)]
+mod screen_mode_tab_reveal_layout_tests;
+
+#[cfg(test)]
 mod file_info_categories_tests;
 
 #[cfg(test)]
@@ -1315,3 +1387,6 @@ mod brush_transfer_control_entries_tests;
 mod background_eraser_shift_line_spacing_tests;
 #[cfg(test)]
 mod shape_stroke_width_alert_title_tests;
+
+#[cfg(test)]
+mod view_menu_no_document_tests;

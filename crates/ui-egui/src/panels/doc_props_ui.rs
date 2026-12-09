@@ -99,11 +99,12 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     // The fields keep pixels and show the ruler unit, so showing commits nothing (#5661).
     let lengths = LengthUnits::new(UnitKind::Pixels, kind, f.ppi);
     let shown = extent.map(|px| Mixed::Same(Some(px)));
-    // W and H stacked with their link, the greyed X and Y in the second column, each half the row.
+    // W and H stacked with their link in the gutter before the captions, so the fields start in the control
+    // column; the greyed X and Y in the second column, each half the row.
     Row::new().fill_width().show(ui, |ui, _| {
         let out = LinkedFields::new(tl!("Canvas Size"), Bind::given(shown), Bind::kept())
             .captions([tl!("W"), tl!("H")])
-            .layout(LinkedLayout::Column)
+            .layout(LinkedLayout::Gutter)
             // A control keeps its measured width in a row unless it fills; this one takes its half.
             .sizing(Sizing::FillWidth)
             .lengths(lengths)
@@ -277,7 +278,8 @@ mod tests {
     }
 
     /// #20811: the Canvas rows share one control column and fill the row: Mode, the bit depth and
-    /// Fill line up on both edges after the label column, and the second column (X, Y) ends where they end.
+    /// Fill line up on both edges after the label column, the W and H fields start there too (#20808),
+    /// and the second column (X, Y) ends where they end.
     #[test]
     fn canvas_rows_share_the_control_column_and_fill_the_row() {
         use egui::accesskit::Role;
@@ -291,6 +293,11 @@ mod tests {
         }
         let fact = h.get_by_label("Resolution: 72 pixels/inch").rect();
         assert!(mode.left() > fact.left(), "Mode starts at the inset ({}), with no label column before it", mode.left());
+        // #20808: W and H join the label column too, so their fields start where Mode does.
+        for name in ["W", "H"] {
+            let field = h.get_all_by_label(name).map(|n| n.rect()).max_by(|a, b| a.left().total_cmp(&b.left())).expect("the field");
+            assert!((field.left() - mode.left()).abs() < 0.5, "{name} starts at {} but Mode at {}", field.left(), mode.left());
+        }
         let y = h.get_all_by_label("Y").map(|n| n.rect()).max_by(|a, b| a.right().total_cmp(&b.right())).expect("the Y field");
         assert!((y.right() - mode.right()).abs() < 0.5, "Y ends at {} but Mode at {}", y.right(), mode.right());
         // A wider panel widens the rows instead of leaving room after them.
