@@ -1179,13 +1179,17 @@ fn rasterize_tree(tree: &usvg::Tree, scale: f32) -> Result<photocraft_compose::B
 /// [`MAX_RASTER_PIXELS`] in all: its width, height and straight-alpha RGBA8 pixels. Paste uses it
 /// for a drawing copied as SVG markup.
 pub fn rasterize_rgba8(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), IoError> {
+    rasterize_rgba8_with_pixel_limit(bytes, MAX_RASTER_PIXELS)
+}
+
+fn rasterize_rgba8_with_pixel_limit(bytes: &[u8], max_pixels: u64) -> Result<(u32, u32, Vec<u8>), IoError> {
     on_svg_stack(|| {
         let tree = complete_raster_tree(parse(bytes)?)?;
         let cv = canvas(&tree, &mut Vec::new());
         let (w, h) = (f64::from(tree.size().width() * cv.scale), f64::from(tree.size().height() * cv.scale));
         // The largest k ≤ 1 with (w·k + 2)(h·k + 2) ≤ the limit: `render` rounds each side up, and
         // f32 rounding can add one more pixel.
-        let max = MAX_RASTER_PIXELS as f64;
+        let max = max_pixels as f64;
         let fit = if (w + 2.0) * (h + 2.0) <= max {
             1.0
         } else {
