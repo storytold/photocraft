@@ -781,7 +781,11 @@ fn lanczos3_weights_are_unchanged() {
         for o in -3..40 {
             for edge in [None, Some((0, 31)), Some((5, 5))] {
                 let content = (0, 63);
-                assert_eq!(weights(o, scale, Kernel::Window(Shape::Lanczos(3.0)), edge, content), old(o, scale, edge, content), "scale {scale}, o {o}, edge {edge:?}");
+                assert_eq!(
+                    weights(o, scale, Kernel::Window(Shape::Lanczos(3.0)), edge, content),
+                    old(o, scale, edge, content),
+                    "scale {scale}, o {o}, edge {edge:?}"
+                );
             }
         }
     }
@@ -812,7 +816,17 @@ fn saved_method_names_and_default_are_unchanged() {
 /// depth or scale (both stay Preserve Details' own).
 #[test]
 fn extra_filters_are_not_sharpened_or_deringed() {
-    for f in [Resample::Lanczos2, Resample::Lanczos4, Resample::Mitchell, Resample::CatmullRom, Resample::BSpline, Resample::Gaussian, Resample::Hermite, Resample::Spline16, Resample::Spline36] {
+    for f in [
+        Resample::Lanczos2,
+        Resample::Lanczos4,
+        Resample::Mitchell,
+        Resample::CatmullRom,
+        Resample::BSpline,
+        Resample::Gaussian,
+        Resample::Hermite,
+        Resample::Spline16,
+        Resample::Spline36,
+    ] {
         for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
             let fmt = PixelFormat::new(ColorMode::Rgb, sample, true);
             assert!(!sharpens(f, 2.0, 2.0) && !derings(fmt, f, 2.0, 2.0), "{f:?} {sample:?}");
