@@ -89,3 +89,24 @@ fn an_invalid_date_or_urgency_is_an_error_that_writes_nothing() {
     assert_eq!(after.history.past_len(), before.1);
     assert_eq!(info(&mut s, json!({})).unwrap()["city"], "Lisbon");
 }
+
+#[test]
+fn a_date_with_mixed_separators_is_not_a_date() {
+    for text in ["2024/05-06 07:08:09", "2024-05/06 07:08:09", "2024/05-06T07:08:09"] {
+        assert_eq!(normalize_date_created(text), None, "{text}");
+    }
+    assert!(normalize_date_created("2024/05/06T07:08:09").is_some());
+    assert!(normalize_date_created("2024-05-06 07:08:09").is_some());
+}
+
+#[test]
+fn a_whole_number_urgency_is_accepted_however_the_number_is_written() {
+    let mut s = session();
+    for (value, stored) in [(json!(5), "5"), (json!(5.0), "5"), (json!(1.0), "1"), (json!(8.0), "8"), (json!("5"), "5")] {
+        assert_eq!(info(&mut s, json!({"urgency": value})).unwrap()["urgency"], stored, "{value}");
+    }
+    for value in [json!(5.5), json!(0.0), json!(9.0), json!(-1), json!(f64::MAX)] {
+        let error = info(&mut s, json!({"urgency": value, "city": "Porto"})).expect_err("invalid");
+        assert!(matches!(error, crate::EngineError::BadParams { .. }), "{value}: {error}");
+    }
+}

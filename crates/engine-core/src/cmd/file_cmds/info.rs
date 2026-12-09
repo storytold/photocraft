@@ -56,7 +56,8 @@ pub fn normalize_date_created(text: &str) -> Option<String> {
     }
     let b = text.as_bytes();
     let shaped = b.len() == 19
-        && [4, 7].iter().all(|&i| matches!(b[i], b'/' | b'-'))
+        && matches!(b[4], b'/' | b'-')
+        && b[7] == b[4]
         && matches!(b[10], b' ' | b'T')
         && [13, 16].iter().all(|&i| b[i] == b':')
         && b.iter().enumerate().all(|(i, c)| [4, 7, 10, 13, 16].contains(&i) || c.is_ascii_digit());
@@ -71,7 +72,11 @@ pub fn normalize_date_created(text: &str) -> Option<String> {
 /// Urgency as stored: `1` (high) to `8` (low), or empty for no value (the dialog's `(Select value)`).
 fn normalize_urgency(value: &Value) -> Option<String> {
     let text = match value {
-        Value::Number(n) => n.to_string(),
+        // A whole number written as a float (`5.0`) is the number it names; a fraction is not an urgency.
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => i.to_string(),
+            None => n.as_f64().filter(|f| f.fract() == 0.0 && (1.0..=8.0).contains(f)).map(|f| (f as i64).to_string())?,
+        },
         Value::String(s) => s.trim().to_owned(),
         Value::Null => String::new(),
         _ => return None,
