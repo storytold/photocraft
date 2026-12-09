@@ -139,8 +139,13 @@ fn is_arrow(event: &egui::Event) -> bool {
 /// The rows must still hold the focus the panel's last drawn pass saw, so another control that took the focus keeps
 /// its keys. An open Free Transform or symmetry box leaves the rows their arrows: the box's own keys belong to the
 /// canvas, and a nudge would move the layer outside the box. Arrows after a press on the panel in the same batch wait,
-/// in order, until the panel has taken the press: it may select another row, whose layers they then move.
+/// in order, until the panel has taken the press: it may select another row, whose layers they then move. While the
+/// rows take the arrows, so do arrows after a press anywhere else (a canvas click may select other layers first).
 pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let rows_focus = app.layers_rows_focus;
+    let focused = rows_focus.is_some() && ctx.memory(|m| m.focused()) == rows_focus;
+    let canvas_box = app.ui.transform.is_some() || app.ui.symmetry_transform.is_some();
+    let routed = app.layers_rows_clicked && focused && !canvas_box && !ctx.text_edit_focused();
     let held = &mut app.layers_held_arrows;
     if !held.events.is_empty() {
         held.frames += 1;
@@ -157,8 +162,8 @@ pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: 
             return;
         }
     }
-    let on_panel = |e: &egui::Event| matches!(e, egui::Event::PointerButton { pressed: true, pos, .. } if held.panel.is_some_and(|r| r.contains(*pos)));
-    if let Some(press) = raw.events.iter().position(on_panel) {
+    let holds = |e: &egui::Event| matches!(e, egui::Event::PointerButton { pressed: true, pos, .. } if routed || held.panel.is_some_and(|r| r.contains(*pos)));
+    if let Some(press) = raw.events.iter().position(holds) {
         let (arrows, rest): (Vec<_>, Vec<_>) = raw.events.split_off(press + 1).into_iter().partition(is_arrow);
         raw.events.extend(rest);
         if !arrows.is_empty() {
@@ -166,10 +171,7 @@ pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: 
             ctx.request_repaint();
         }
     }
-    let rows_focus = app.layers_rows_focus;
-    let focused = rows_focus.is_some() && ctx.memory(|m| m.focused()) == rows_focus;
-    let canvas_box = app.ui.transform.is_some() || app.ui.symmetry_transform.is_some();
-    if !(app.layers_rows_clicked && focused) || canvas_box || ctx.text_edit_focused() {
+    if !routed {
         return;
     }
     let platform = craft::keymap::Platform::current();

@@ -107,3 +107,32 @@ fn an_arrow_after_a_row_click_does_not_move_the_layer_under_an_open_transform() 
     press_right(&mut w);
     assert_eq!(left(&w, "A"), before, "the arrow does not commit a nudge under the box");
 }
+
+/// With the rows focused by a click on A, a canvas click on B (Auto-Select) and an arrow in one input batch: the canvas
+/// click selects B first, and the arrow nudges B, not A, which the click deselects.
+#[test]
+fn an_arrow_in_the_same_batch_as_a_canvas_click_nudges_the_layer_it_selects() {
+    let mut w = window();
+    w.state_mut().ui.tool_options.move_auto_select = true;
+    let a = crate::layers_panel_nodes::name_point(&w, "A");
+    crate::layers_panel_nodes::click(&mut w, a, Modifiers::NONE);
+    let view = crate::canvas::document_display::active_view(w.state()).expect("a canvas view");
+    let at = view.to_screen(craft::behavior::kurbo::Point::new(220.0, 40.0));
+    let b = egui::pos2(at.x, at.y);
+    w.event(Event::PointerMoved(b));
+    w.step();
+    let before: Vec<i32> = ["A", "B"].iter().map(|n| left(&w, n)).collect();
+    for pressed in [true, false] {
+        w.input_mut().events.push(Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    for pressed in [true, false] {
+        w.input_mut().events.push(Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+    }
+    w.step();
+    w.run_steps(12);
+    let st = w.state().session.active().unwrap();
+    let picked: Vec<&str> = st.selected_layers().iter().filter_map(|id| st.doc.layer(*id)).map(|l| l.name.as_str()).collect();
+    assert_eq!(picked, ["B"], "the canvas click selects B");
+    assert_eq!(left(&w, "A"), before[0], "the layer the canvas click deselects stays put");
+    assert!(left(&w, "B") > before[1], "the clicked layer takes the nudge");
+}
