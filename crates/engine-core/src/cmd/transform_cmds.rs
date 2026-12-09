@@ -448,7 +448,7 @@ fn check_budget_with_limit(src: Rect, h: &Homography, what: &str, format: PixelF
 /// [`check_budget`] for every warp [`transform_layer`] would make of `l` (for a group, of every
 /// layer inside it), so a transform that doesn't fit is refused before any layer is built and a
 /// group that partly fits isn't half-transformed.
-fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography) -> Result<()> {
+fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redraw: Option<(Affine, f32, PixelFormat)>) -> Result<()> {
     if h.is_identity() {
         return Ok(());
     }
@@ -458,12 +458,26 @@ fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography) -> R
         match &l.content {
             LayerContent::Group(g) => stack.extend(g.children.iter().map(|c| (c, None))),
             LayerContent::Text(t) => {
-                // Missing-font text still needs its transformed bounds checked when its local
-                // fallback pixels will be redrawn instead of warped.
                 if let Some(c) = &t.cache
                     && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
                 {
                     check_budget(c.content_bounds(), h, &format!("layer \"{}\"", l.name), c.format())?;
+                    // Locally drawn fallback text gets fresh glyphs. Its actual ink and the
+                    // renderer's working allocations can exceed the cached-pixel estimate.
+                    if t.cache_from_file == Some(false)
+                        && let Some((affine, dpi, format)) = redraw
+                        && let Err(ink) = photocraft_text::shared()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .check_render_limits(t, dpi, format, &affine.mul(&t.transform))
+                    {
+                        return Err(EngineError::Other(format!(
+                            "too large to transform: the transformed layer \"{}\" would be {} x {} px, beyond the text rendering limit; the document was not changed",
+                            l.name,
+                            ink.width(),
+                            ink.height()
+                        )));
+                    }
                 }
             }
             LayerContent::Shape(_) => {}
@@ -518,7 +532,7 @@ fn transform_layer_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<()> {
-    check_layer_budget(doc_sel, l, h)?;
+    check_layer_budget(doc_sel, l, h, None)?;
     apply_transform(doc_sel, group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
 }
 
@@ -727,9 +741,10 @@ pub(crate) fn transform_by(doc: &mut Document, id: LayerId, affine: Affine, inte
 /// Perspective results aren't: their smart object keeps the full projective placement).
 pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, affine: Option<Affine>, interp: Interp) -> Result<()> {
     let group = group_locks(doc, id);
+    let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     // Price the smart object caches before they are taken: the fallback warp below isn't budgeted.
-    check_layer_budget(None, l, h)?;
+    check_layer_budget(None, l, h, redraw)?;
     let taken = crate::smart_cmds::take_caches(std::slice::from_mut(l));
     apply_transform(None, group, l, h, affine, LayerInterpolation::uniform(interp), &Interrupt::NONE)?;
     let snapshot = doc.clone();
@@ -1095,9 +1110,10 @@ fn transform_doc(
     // A group moves whole: the selection doesn't limit what is inside it.
     let layer_sel = |l: &Layer| if l.is_group() { None } else { sel.as_ref() };
     // Every layer is priced before any is built, so one that doesn't fit leaves all as they were.
+    let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     for &id in ids {
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        check_layer_budget(layer_sel(l), l, h)?;
+        check_layer_budget(layer_sel(l), l, h, redraw)?;
     }
     let mut taken = Vec::new();
     for &id in ids {

@@ -452,6 +452,35 @@ fn native_fallback_text_redraws_at_its_transformed_size() {
     assert_eq!(t.cache, rerendered.cache);
 }
 
+#[test]
+fn a_fallback_text_redraw_past_the_renderer_limit_does_not_change_the_document() {
+    let mut s = session();
+    let r = s.execute("type.create", json!({"x": 8, "y": 24, "text": "SALE", "size": 30, "font": "NoSuchFamily22433"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let mut scales = [0.0; 2];
+    s.edit("use a smaller fallback cache", |doc, _| {
+        let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("still type") };
+        let cached = t.cache.as_mut().unwrap();
+        let bounds = cached.content_bounds();
+        assert_eq!(t.cache_from_file, Some(false));
+        // Retain a small cache whose warp fits the command budget, while the actual laid-out
+        // text's proposed redraw exceeds the renderer's 256 Mi pixel cap.
+        scales = [20_000.0 / f64::from(bounds.width()), 20_000.0 / f64::from(bounds.height())];
+        let mut small = Surface::new(cached.format());
+        small.fill_rect(Rect::new(0, 0, 1, 1), &[0.0, 0.0, 0.0, 1.0]);
+        *cached = small;
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let (before, revision, steps) = (st.doc.clone(), st.revision, st.history.past_len());
+    let err = s.execute("edit.transform", json!({"layer": id.0, "matrix": [scales[0], 0, 0, scales[1], 0, 0]})).unwrap_err().to_string();
+    assert!(err.contains("beyond the text rendering limit") && err.contains("the document was not changed"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before);
+    assert_eq!((st.revision, st.history.past_len()), (revision, steps));
+}
+
 /// A `Txt2` block whose one text object, `text`, is drawn in a frame anchored at `point` with
 /// the frame-to-text-space `matrix` (as Photoshop keeps a point text's position, #1317).
 fn txt2_with_point_frame(text: &str, point: [f64; 2], matrix: [f64; 6]) -> Vec<u8> {

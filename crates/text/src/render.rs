@@ -65,6 +65,36 @@ fn fits_tile_budget(rect: Rect, format: PixelFormat, held: u64, max_bytes: u64) 
         .is_some_and(|b| b <= max_bytes)
 }
 
+/// Bounds the whole raster before either pass preparation or allocation.
+fn fits_pixel_budget(rect: Rect) -> bool {
+    rect.width() as u64 * rect.height() as u64 <= MAX_PIXELS
+}
+
+/// The byte budget left after the row flags, if the accumulator, coverage and output tiles fit.
+fn raster_budget(rect: Rect, format: PixelFormat, any_bold: bool) -> Option<u64> {
+    let (w, h) = (rect.width() as usize, rect.height() as usize);
+    let stride = format.channels();
+    let acc_bytes = (w as u64).checked_mul(h as u64)?.checked_mul((stride * size_of::<f32>()) as u64)?;
+    let budget = MAX_RASTER_BYTES.saturating_sub(h as u64);
+    (fits_raster_budget(w, h, stride, format.sample, any_bold, budget) && fits_tile_budget(rect, format, acc_bytes, budget)).then_some(budget)
+}
+
+/// Refuses an ink rectangle that exceeds the renderer's pixel, working-byte or tile limits.
+pub(crate) fn check_raster_limits(layout: &TextLayout, transform: &Affine, format: PixelFormat, warp: Option<&Warp>) -> Result<(), Rect> {
+    let rect = ink_rect_warped(layout, transform, warp);
+    if !fits_pixel_budget(rect) {
+        return Err(rect);
+    }
+    if !rect.is_empty() {
+        let colors = visible_color_passes(layout, warp);
+        let format = PixelFormat { alpha: true, ..format };
+        if !colors.is_empty() && raster_budget(rect, format, colors.iter().any(|(_, bold, _)| *bold)).is_none() {
+            return Err(rect);
+        }
+    }
+    Ok(())
+}
+
 /// A zeroed buffer, or `None` when its bytes cannot be reserved.
 fn zeroed(len: usize) -> Option<Vec<f32>> {
     let mut v = Vec::new();
@@ -603,7 +633,7 @@ pub(crate) fn rasterize_passes(
     let rect = ink_rect_warped(layout, transform, warp);
     let (w, h) = (rect.width() as usize, rect.height() as usize);
     let mut surface = Surface::new(format);
-    if w == 0 || h == 0 || (w as u64) * (h as u64) > MAX_PIXELS {
+    if rect.is_empty() || !fits_pixel_budget(rect) {
         return Rendered { surface, rect: Rect::new(0, 0, 0, 0) };
     }
     let colors = visible_color_passes(layout, warp);
@@ -613,15 +643,9 @@ pub(crate) fn rasterize_passes(
     let n = format.mode.color_channels();
     let stride = n + 1;
     let any_bold = colors.iter().any(|(_, b, _)| *b);
-    // The accumulator (f32 per sample) is live while the output tiles are allocated.
-    // u64 arithmetic: on a 32-bit target the usize product overflows before the budget check.
-    let Some(acc_bytes) = (w as u64).checked_mul(h as u64).and_then(|n| n.checked_mul((stride * size_of::<f32>()) as u64)) else {
+    let Some(budget) = raster_budget(rect, format, any_bold) else {
         return nothing(format);
     };
-    let budget = MAX_RASTER_BYTES.saturating_sub(h as u64);
-    if !fits_raster_budget(w, h, stride, format.sample, any_bold, budget) || !fits_tile_budget(rect, format, acc_bytes, budget) {
-        return nothing(format);
-    }
     // Premultiplied accumulation.
     let Some(mut acc) = zeroed(w * h * stride) else {
         return nothing(format);

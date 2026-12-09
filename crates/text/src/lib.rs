@@ -141,6 +141,14 @@ impl TextEngine {
         (l, r)
     }
 
+    /// Checks the text redraw at a proposed placement without allocating its raster.
+    /// An error carries the ink rectangle that exceeded the renderer's limits.
+    pub fn check_render_limits(&mut self, layer: &TextLayer, dpi: f32, format: PixelFormat, transform: &photocraft_geom::Affine) -> Result<(), photocraft_geom::Rect> {
+        let layout = self.layout(layer, dpi);
+        let warp = render::layout_deform(&layout, layer);
+        render::check_raster_limits(&layout, transform, format, warp.as_ref())
+    }
+
     /// Re-renders `layer.cache` from its model. Returns the document-space rectangle drawn.
     pub fn render_layer(&mut self, layer: &mut TextLayer, dpi: f32, format: PixelFormat) -> photocraft_geom::Rect {
         let (_, r) = self.render(layer, dpi, format);
