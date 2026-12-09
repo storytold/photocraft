@@ -438,6 +438,8 @@ pub struct UiState {
     pub extras: Extras,
     #[serde(skip)]
     pub(crate) document_snap: DocumentSnap,
+    #[serde(skip)]
+    pub(crate) document_show: crate::view_cmds::DocumentShow,
     /// View / Window / Type preferences: screen mode, Extras, Show and Snap To, flip, arrangement.
     #[serde(default)]
     pub view: crate::view_cmds::ViewOptions,
@@ -611,6 +613,7 @@ impl Default for UiState {
             pattern_stamp_phase: None,
             extras: Extras::default(),
             document_snap: Default::default(),
+            document_show: Default::default(),
             view: Default::default(),
             actions: Default::default(),
             layer_comp_selected: None,

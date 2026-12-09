@@ -144,10 +144,12 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let o = &app.ui.view;
     // Guides is checked when any guide kind's Show flag is on (#18533).
     if id == "view.show.guides" {
-        return Some(o.show.canvas_guides || o.show.artboard_guides);
+        let show = app.active_show();
+        return Some(show.canvas_guides || show.artboard_guides);
     }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
+        app.active_show().apply_to_show(&mut s);
         return show_slot(&mut s, k).map(|b| *b);
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
@@ -350,29 +352,43 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         app.ui.panels.options_bar = show;
         return Ok(json!(show));
     }
-    let o = &mut app.ui.view;
     if let Some(k) = id.strip_prefix("view.show.") {
+        app.sync_document_show();
         if k == "all" {
-            o.show = Show { layer_edges: true, mesh: true, ..Show::default() };
-            o.extras = true;
+            app.ui.view.show = Show { layer_edges: true, mesh: true, ..Show::default() };
+            app.ui.view.extras = true;
             app.ui.extras.grid = true;
             app.ui.extras.guides = true;
+            app.ui.document_show.defaults.grid = true;
+            app.ui.document_show.defaults.smart_guides = true;
+            app.ui.document_show.defaults.canvas_guides = true;
+            app.ui.document_show.defaults.artboard_guides = true;
             app.session.prefs.edit(|prefs| prefs.artboard_names_hidden = false);
             return Ok(json!(true));
         }
-        let slot = show_slot(&mut o.show, k).ok_or("unknown Show item")?;
+        let slot = show_slot(&mut app.ui.view.show, k).ok_or("unknown Show item")?;
         *slot = flag_param(p, *slot);
         let v = *slot;
         if v {
             // Showing an item turns Extras back on, as in Photoshop.
-            o.extras = true;
+            app.ui.view.extras = true;
         }
-        if k == "canvasGuides" || k == "artboardGuides" {
-            // Guides follows its two kinds, so guide selection and snapping agree with what is drawn (#18533).
-            app.ui.extras.guides = o.show.canvas_guides || o.show.artboard_guides;
+        match k {
+            "smartGuides" => app.ui.document_show.defaults.smart_guides = v,
+            "canvasGuides" => {
+                app.ui.document_show.defaults.canvas_guides = v;
+                // Guides follows its two kinds, so guide selection and snapping agree with what is drawn (#18533).
+                app.ui.extras.guides = app.ui.view.show.canvas_guides || app.ui.view.show.artboard_guides;
+            }
+            "artboardGuides" => {
+                app.ui.document_show.defaults.artboard_guides = v;
+                app.ui.extras.guides = app.ui.view.show.canvas_guides || app.ui.view.show.artboard_guides;
+            }
+            _ => {}
         }
         return Ok(json!(v));
     }
+    let o = &mut app.ui.view;
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         if k == "all" || k == "none" {
             let on = k == "all";

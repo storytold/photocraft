@@ -24,6 +24,7 @@ pub(crate) use dialogs::{nest_artboard_export_options, strip_artboard_name_optio
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
 pub use dispatch::{checked, handles, invoke, is_enabled, leave_full_screen_without_document};
+pub(crate) use options::{DocumentShow, PerDocShow};
 pub use options::{persist, pixel_aspect_ratio, restore};
 
 /// View › Show flags (Photoshop defaults).

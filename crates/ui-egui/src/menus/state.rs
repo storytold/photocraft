@@ -312,8 +312,8 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let e = &app.ui.extras;
     match id {
         "view.rulers" => return Some(e.rulers),
-        "view.show.grid" => return Some(e.grid),
-        "view.show.guides" => return Some(e.guides),
+        "view.show.grid" => return Some(app.active_show().grid),
+        "view.show.guides" => return Some(app.active_show().guides),
         "view.snap" => return Some(app.active_snap()),
         "view.lockGuides" => return Some(e.lock_guides),
         _ => {}

@@ -375,3 +375,6 @@ mod perspective_crop_menu_states_tests;
 
 #[cfg(test)]
 mod view_snap_per_document_tests;
+
+#[cfg(test)]
+mod view_show_per_document_tests;

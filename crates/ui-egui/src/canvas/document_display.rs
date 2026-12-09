@@ -145,7 +145,8 @@ pub(crate) fn doc_point_at(app: &PhotocraftApp, pos: Pos2) -> Option<Point> {
 /// (which replaces it on the active document, never a floating piece), and Content-Aware Move's Transform On Drop
 /// box, which draws them where it puts them.
 pub(crate) fn ants_shown(app: &PhotocraftApp, idx: usize) -> Option<(i32, i32)> {
-    if !app.ui.view.shows(app.ui.view.show.selection_edges) || app.canvas_tools.selection.replaces_selection() || crate::cam_transform::active(app) {
+    let doc = app.session.documents().get(idx).map(|st| st.doc.id);
+    if !app.ui.view.shows(app.document_show(doc).selection_edges) || app.canvas_tools.selection.replaces_selection() || crate::cam_transform::active(app) {
         return None;
     }
     let active = app.session.active_index() == Some(idx);
@@ -617,7 +618,8 @@ pub(crate) fn selection_look(app: &PhotocraftApp, idx: usize) -> (Option<(i32, i
 fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usize, label: &str) {
     let color = app.ui.tool_options.selection_brush_overlay;
     // Selection Edges off hides the preview as it hides the tint the stroke leaves.
-    let edges = app.ui.view.shows(app.ui.view.show.selection_edges);
+    let doc = app.session.documents().get(idx).map(|st| st.doc.id);
+    let edges = app.ui.view.shows(app.document_show(doc).selection_edges);
     if edges && let Some(preview) = app.session.documents().get(idx).and_then(|st| crate::selection_brush_preview::live(app, st.doc.id)) {
         RasterDisplay::new(format!("{label} Selection Brush preview"), &preview.source(color) as &dyn RasterSource).show_at(ui, rect);
         return;

@@ -309,6 +309,7 @@ pub fn start_open(
     let name = &app.open_name(source_name);
     let error_source = (path.is_none() && name.as_str() != source_name).then(|| source_name.to_string());
     app.sync_document_snap();
+    app.sync_document_show();
     // A pathless open (drop, paste) of a raw has nothing to read again: keep its bytes until the job
     // ends so Camera Raw can re-develop it (#12415). Any other file holds no second copy.
     let kept = match (&source, &path) {
@@ -532,6 +533,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // The active document can have changed since the frame began. Finished
     // opens inherit its Snap state at the point they attach.
     app.sync_document_snap();
+    app.sync_document_show();
     for e in app.session.poll_jobs() {
         on_event(app, ctx, e);
     }

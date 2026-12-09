@@ -107,7 +107,7 @@ fn arc_length_to(sub: &photocraft_doc::Subpath, seg: usize, t: f64) -> f64 {
 /// click into area type. None while View › Show › Target Path (or Extras) hides paths.
 pub(crate) fn path_target(app: &PhotocraftApp, x: f64, y: f64) -> Option<PathClick> {
     use photocraft_vector::edit::{Hit, hit};
-    if !app.ui.view.shows(app.ui.view.show.target_path) {
+    if !app.ui.view.shows(app.active_show().target_path) {
         return None;
     }
     let shape_path = crate::vector_ui::active_shape_path(app);

@@ -109,6 +109,7 @@ impl PhotocraftApp {
 
     fn run_command_at_depth(&mut self, id: &str, params: Value) -> Result<Value, String> {
         self.sync_document_snap();
+        self.sync_document_show();
         // Commands never see Apply Data Set's Preview: it is not the document (a Save would write
         // it). The dialog shows it again on the next frame.
         crate::panels::apply_data_set_ui::end_preview(self);
@@ -474,9 +475,69 @@ impl PhotocraftApp {
         }
     }
 
+    /// Reconciles per-document View › Show flags and initialises newly attached documents (#18534).
+    pub(crate) fn sync_document_show(&mut self) {
+        let active = self.session.active().map(|st| st.doc.id);
+        let generation = self.session.documents_generation();
+        if self.ui.document_show.active == active && self.ui.document_show.generation == generation {
+            return;
+        }
+        if let Some(previous) = self.ui.document_show.active {
+            let live = crate::view_cmds::PerDocShow::from_ui(&self.ui);
+            self.ui.document_show.values.insert(previous, live);
+        }
+        let docs = self.session.documents();
+        self.ui.document_show.values.retain(|id, _| docs.iter().any(|st| st.doc.id == *id));
+        let defaults = self.ui.document_show.defaults;
+        for st in docs {
+            self.ui.document_show.values.entry(st.doc.id).or_insert_with(|| crate::view_cmds::PerDocShow::for_new(defaults));
+        }
+        let next = active.and_then(|id| self.ui.document_show.values.get(&id).copied()).unwrap_or_else(|| crate::view_cmds::PerDocShow::for_new(defaults));
+        next.apply_to_ui(&mut self.ui);
+        self.ui.document_show.active = active;
+        self.ui.document_show.generation = generation;
+    }
+
+    pub(crate) fn document_show(&self, document: Option<DocId>) -> crate::view_cmds::PerDocShow {
+        let ds = &self.ui.document_show;
+        match document {
+            Some(id) if ds.active == Some(id) => crate::view_cmds::PerDocShow::from_ui(&self.ui),
+            Some(id) => ds.values.get(&id).copied().unwrap_or_else(|| crate::view_cmds::PerDocShow::for_new(ds.defaults)),
+            None if ds.active.is_none() => crate::view_cmds::PerDocShow::from_ui(&self.ui),
+            None => crate::view_cmds::PerDocShow::for_new(ds.defaults),
+        }
+    }
+
+    pub(crate) fn active_show(&self) -> crate::view_cmds::PerDocShow {
+        self.document_show(self.session.active().map(|st| st.doc.id))
+    }
+
+    pub(crate) fn set_show_grid(&mut self, on: bool) {
+        self.sync_document_show();
+        self.ui.extras.grid = on;
+        self.ui.document_show.defaults.grid = on;
+    }
+
+    pub(crate) fn set_show_guide_kinds(&mut self, canvas: bool, artboard: bool) {
+        self.sync_document_show();
+        self.ui.view.show.canvas_guides = canvas;
+        self.ui.view.show.artboard_guides = artboard;
+        self.ui.extras.guides = canvas || artboard;
+        self.ui.document_show.defaults.canvas_guides = canvas;
+        self.ui.document_show.defaults.artboard_guides = artboard;
+    }
+
+    pub(crate) fn set_show_canvas_guides(&mut self, on: bool) {
+        self.sync_document_show();
+        self.ui.view.show.canvas_guides = on;
+        self.ui.extras.guides = self.ui.view.show.canvas_guides || self.ui.view.show.artboard_guides;
+        self.ui.document_show.defaults.canvas_guides = on;
+    }
+
     /// Reconciles canvas view state with open documents in the session.
     pub fn sync_views(&mut self) {
         self.sync_document_snap();
+        self.sync_document_show();
         // The Paths panel selection and canvas context menu belong to the active document.
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot
         // without a newer revision is a reopened document, even with the same ID.
