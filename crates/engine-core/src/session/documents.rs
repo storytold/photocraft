@@ -244,6 +244,11 @@ impl Session {
         let mut st = DocState::new(doc, path);
         self.doc_serial = self.doc_serial.saturating_add(1);
         st.serial = self.doc_serial;
+        // A new document, or a file without its own, takes the Layer Mask Display Options last
+        // confirmed in any document.
+        if !st.mask_overlay_own {
+            st.mask_overlay = self.prefs.get().layer_mask_overlay.overlay();
+        }
         st.history.max_states = self.prefs.get().performance.history_states.max(1) as usize;
         st.history.max_bytes = self.prefs.get().performance.history_cap_bytes();
         st.history.non_linear = self.prefs.get().history_options.allow_non_linear_history;
@@ -263,6 +268,47 @@ impl Session {
         // A new document opens outside Quick Mask (#17490).
         self.sync_tools_quick_mask();
         i
+    }
+
+    /// Every open document holds its Layer Mask Display Options from now on
+    /// ([`DocState::mask_overlay_own`]): before the value last confirmed changes.
+    pub(crate) fn own_mask_overlays(&mut self) {
+        for st in &mut self.docs {
+            if !st.mask_overlay_own {
+                st.mask_overlay_own = true;
+            }
+        }
+    }
+
+    /// Before a save: the document at `index` holds its Layer Mask Display Options from now on
+    /// ([`DocState::mask_overlay_own`]) and gets them written in, so its file keeps the value it
+    /// shows, as the reference application stores it in every file, also one it inherited and never
+    /// set. Not a history step; the document's clean state is unchanged.
+    pub fn own_mask_overlay(&mut self, index: usize) {
+        let Some(st) = self.docs.get_mut(index) else { return };
+        if !st.mask_overlay_own {
+            st.mask_overlay_own = true;
+        }
+        self.sync_mask_overlays();
+    }
+
+    /// Writes the Layer Mask Display Options of each document that holds its own
+    /// ([`DocState::mask_overlay_own`]) into its current document, also where undo or a history step
+    /// brought back an older value, so a save keeps the live one. Runs before and after every
+    /// command; a comparison per document when nothing changed.
+    pub(crate) fn sync_mask_overlays(&mut self) {
+        for i in 0..self.docs.len() {
+            // A running job applies only to the document it started on: a write here would make it
+            // discard its result (a finished save would report a failure). It syncs when it ends.
+            if self.job_locks(self.docs[i].doc.id) {
+                continue;
+            }
+            let st = &mut self.docs[i];
+            let o = st.mask_overlay;
+            if st.mask_overlay_own && st.doc.mask_overlay != Some(o) {
+                std::sync::Arc::make_mut(st.doc_mut()).mask_overlay = Some(o);
+            }
+        }
     }
 
     /// Holds a decoded document back from opening (see `held_opens`); returns its id.

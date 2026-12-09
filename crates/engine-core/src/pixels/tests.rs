@@ -572,3 +572,14 @@ fn remap_surface_of_distant_tiles_does_not_densify_the_gap() {
     assert_eq!(out.pixel(499_999, 3), from_rgba(&fmt, a));
     assert_eq!(out.pixel(-500_001, 9), from_rgba(&fmt, b));
 }
+
+/// A merge area one row tall but far wide (two small layers far apart) crosses whole tiles all
+/// along it, which a render writes before it prunes: refused by their storage, not admitted by
+/// its few pixels.
+#[test]
+fn a_thin_far_reaching_merge_area_is_refused_by_its_tiles() {
+    let fmt = PixelFormat::RGBA8;
+    assert!(super::check_render_area(Rect::new(0, 0, 4096, 4096), fmt).is_ok(), "an ordinary area renders");
+    let err = super::check_render_area(Rect::new(0, 0, 100_000_001, 1), fmt).unwrap_err();
+    assert!(err.to_string().contains("tiles"), "{err}");
+}

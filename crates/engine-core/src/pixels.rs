@@ -46,7 +46,8 @@ fn check_render_area(area: Rect, format: photocraft_color::PixelFormat) -> crate
             photocraft_compose::MAX_RENDER_PIXELS
         )));
     }
-    crate::allocation::check_layer(area, format.bytes_per_pixel() as u64, "Merging the layers")
+    crate::allocation::check_layer(area, format.bytes_per_pixel() as u64, "Merging the layers")?;
+    crate::allocation::check_layer_tiles(area, &format, "Merging the layers")
 }
 
 /// [`composite_layers`] without cropping to the canvas: pixels of the layers that lie outside it are kept
