@@ -73,9 +73,9 @@ pub(crate) fn choices() -> Vec<((Option<BlendMode>, bool), &'static str)> {
     choices
 }
 
-/// The Pattern Stamp's Mode list in the options bar's order: [`choices`] without Clear, which the
-/// reference application's list doesn't have (#12879).
-pub(crate) fn pattern_stamp_choices() -> Vec<((Option<BlendMode>, bool), &'static str)> {
+/// The Pattern and Clone Stamps' Mode list in the options bar's order: [`choices`] without Clear,
+/// which the reference application's list doesn't have (#12879, #12602).
+pub(crate) fn stamp_choices() -> Vec<((Option<BlendMode>, bool), &'static str)> {
     choices().into_iter().filter(|c| c.0 != (None, false)).collect()
 }
 
@@ -102,14 +102,15 @@ fn blend_items(behind: bool, clear: bool) -> Vec<Item> {
 
 /// `tool`'s menu, top to bottom. Empty for a tool without one (its Shift+right-click keeps its
 /// other route). Only what the tool's options bar offers is listed: the reference application's
-/// Behind for the Clone Stamp, History Brush, Gradient and Paint Bucket, the Blur, Sharpen and
-/// Smudge modes, the Spot Healing modes and the Healing Brush's source have no setting here.
+/// Behind for the Brush, Pencil and both stamps, the History Brush, Gradient and Paint Bucket,
+/// the Blur, Sharpen and Smudge modes, the Spot Healing modes and the Healing Brush's source have
+/// no setting here.
 pub(crate) fn items(tool: Tool) -> Vec<Item> {
     let with_brush = |rest: Vec<Item>| std::iter::once(Item::EditBrush).chain(std::iter::once(Item::Separator)).chain(rest).collect::<Vec<_>>();
     match tool {
         Tool::Brush | Tool::Pencil => with_brush(blend_items(true, true)),
-        Tool::PatternStamp => with_brush(blend_items(true, false)),
-        Tool::CloneStamp | Tool::HistoryBrush => with_brush(blend_items(false, false)),
+        Tool::PatternStamp | Tool::CloneStamp => with_brush(blend_items(true, false)),
+        Tool::HistoryBrush => with_brush(blend_items(false, false)),
         Tool::MixerBrush | Tool::ColorReplacement | Tool::BackgroundEraser | Tool::Blur | Tool::Sharpen | Tool::Smudge => vec![Item::EditBrush],
         Tool::Eraser => ["brush", "pencil", "block"].into_iter().map(Item::Eraser).collect(),
         Tool::Dodge | Tool::Burn => with_brush(["shadows", "midtones", "highlights"].into_iter().map(Item::Range).collect()),
@@ -311,8 +312,8 @@ pub(crate) fn current(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
     let item = match tool {
         Tool::Brush => painting(o.brush_clear),
         Tool::Pencil => painting(o.pencil_clear),
-        Tool::PatternStamp => painting(false),
-        Tool::CloneStamp | Tool::HistoryBrush => Item::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode)),
+        Tool::PatternStamp | Tool::CloneStamp => painting(false),
+        Tool::HistoryBrush => Item::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode)),
         // Replace wins over the brush's blend mode: it is the row the tool option selects (#12101).
         Tool::Healing => {
             if o.healing_replace {
@@ -367,14 +368,14 @@ pub(crate) fn opens_on(app: &PhotocraftApp, tool: Tool, mods: Mods, doc: Option<
 }
 
 /// The engine command a row runs, if any: a brush-based tool's mode goes through
-/// `tools.setBrush`, as its options-bar dropdown does. The Brush, Pencil and Pattern Stamp also
-/// set or clear Behind (Clear keeps the underlying mode, as the options bar does).
+/// `tools.setBrush`, as its options-bar dropdown does. The Brush, Pencil and both stamps also set
+/// or clear Behind (Clear keeps the underlying mode, as the options bar does).
 pub(crate) fn engine_call(app: &PhotocraftApp, tool: Tool, item: Item) -> Option<(&'static str, Value)> {
     let brush = match (tool, item) {
-        (Tool::Brush | Tool::Pencil | Tool::PatternStamp, Item::Blend(m)) => json!({"mode": m, "behind": false}),
-        (Tool::Brush | Tool::Pencil | Tool::PatternStamp, Item::Behind) => json!({"mode": BlendMode::Normal, "behind": true}),
+        (Tool::Brush | Tool::Pencil | Tool::PatternStamp | Tool::CloneStamp, Item::Blend(m)) => json!({"mode": m, "behind": false}),
+        (Tool::Brush | Tool::Pencil | Tool::PatternStamp | Tool::CloneStamp, Item::Behind) => json!({"mode": BlendMode::Normal, "behind": true}),
         (Tool::Brush | Tool::Pencil, Item::Clear) => json!({"mode": app.session.tools.brush.mode, "behind": false}),
-        (Tool::CloneStamp | Tool::HistoryBrush | Tool::Healing, Item::Blend(m)) => json!({"mode": m}),
+        (Tool::HistoryBrush | Tool::Healing, Item::Blend(m)) => json!({"mode": m}),
         _ => return None,
     };
     Some(("tools.setBrush", json!({ "brush": brush })))
@@ -486,6 +487,10 @@ mod gradient_shift_mode_list_tests;
 #[cfg(test)]
 #[path = "pattern_stamp_behind_tests.rs"]
 mod pattern_stamp_behind_tests;
+
+#[cfg(test)]
+#[path = "clone_stamp_behind_tests.rs"]
+mod clone_stamp_behind_tests;
 
 #[cfg(test)]
 #[path = "paint_bucket_right_click_menu_tests.rs"]

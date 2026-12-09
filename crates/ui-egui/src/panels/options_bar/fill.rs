@@ -22,10 +22,10 @@ fn label_of(mode: PaintMode) -> String {
     }
 }
 
-/// The Mode list of `tool` in Photoshop's order, with a rule above each blend group and none first. Behind (Pattern
-/// Stamp) is listed always and enabled by `behind_enabled` (it is greyed on the Background). `threshold` names Normal
-/// "Threshold", as the reference does for the stamps in an Indexed Color document. Empty for a tool without a blend
-/// mode control.
+/// The Mode list of `tool` in Photoshop's order, with a rule above each blend group and none first. Behind (the Pattern
+/// and Clone Stamps) is listed always and enabled by `behind_enabled` (it is greyed on the Background). `threshold`
+/// names Normal "Threshold", as the reference does for the stamps in an Indexed Color document. Empty for a tool without
+/// a blend mode control.
 pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) -> Vec<Entry<PaintMode>> {
     static CACHE: crate::i18n::LangCache<(Tool, bool, bool), Vec<Entry<PaintMode>>> = crate::i18n::LangCache::new();
     CACHE.get_or_build((tool, behind_enabled, threshold), || {
@@ -48,8 +48,9 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
                 blend(BlendMode::Luminosity),
             ];
         }
-        let keyed: Vec<BlendKeyEntry<PaintMode>> = if tool == Tool::PatternStamp || tool == Tool::PaintBucket {
-            let choices = if tool == Tool::PatternStamp { crate::brush_mode_menu::pattern_stamp_choices() } else { crate::brush_mode_menu::choices() };
+        let keyed: Vec<BlendKeyEntry<PaintMode>> = if matches!(tool, Tool::PatternStamp | Tool::CloneStamp | Tool::PaintBucket) {
+            let choices =
+                if matches!(tool, Tool::PatternStamp | Tool::CloneStamp) { crate::brush_mode_menu::stamp_choices() } else { crate::brush_mode_menu::choices() };
             choices
                 .into_iter()
                 .filter_map(|((mode, behind), _)| match (mode, behind) {
@@ -236,6 +237,10 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let _ = crate::dialogs::alerts::alert(app, tl!(PAINT_BUCKET_TOLERANCE_ALERT));
     }
 }
+
+#[cfg(test)]
+#[path = "clone_stamp_behind_bar_tests.rs"]
+mod clone_stamp_behind_bar_tests;
 
 #[cfg(test)]
 #[path = "fill_bucket_clear_background_tests.rs"]
