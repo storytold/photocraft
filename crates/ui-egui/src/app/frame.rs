@@ -78,6 +78,10 @@ impl PhotocraftApp {
         if self.ui.tool != crate::state::Tool::SelectionBrush {
             self.ui.focus_selection_brush_opacity = false;
         }
+        // The Brush's Enter lapses the same way (#17611).
+        if self.ui.tool != crate::state::Tool::Brush {
+            self.ui.focus_brush_opacity = false;
+        }
         crate::memory_warning::tick(self, now);
         self.check_gpu(ctx);
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
@@ -95,7 +99,7 @@ impl PhotocraftApp {
         // So does selecting another layer or document by any route (#6483).
         type_tool::end_if_left(self);
         transform_tool::end_if_left(self);
-        prefs_ui::tick(self, ctx, std::time::Instant::now());
+        prefs_ui::tick(self, ctx, web_time::Instant::now());
         updates_ui::tick(self);
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::tick(self, ctx);
@@ -231,6 +235,7 @@ impl PhotocraftApp {
         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
         let shell_status = status_bar && !home && panels::status_bar::uses_shell_slot(self);
         let window_title = panels::title_bar::window_title(self);
+        let auto_show_hidden_panels = self.session.prefs().workspace.auto_show_hidden_panels;
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
         // to the view after the pass.
         let mut mode = self.ui.view.screen_mode;
@@ -245,8 +250,13 @@ impl PhotocraftApp {
         AppShell::new(WindowKey::main())
             .window_title(window_title)
             .screen_mode(Bind::bound(&mut mode))
+            // Auto-Show Hidden Panels: the pointer at the start or end edge shows the hidden toolbar or dock after a
+            // short pause, and hides it a moment after the pointer leaves.
+            .edge_reveal(auto_show_hidden_panels)
+            .delay_side_reveal(true)
             .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
             .options_bar(options_bar && !home, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
+            .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
             .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
@@ -279,7 +289,7 @@ impl PhotocraftApp {
         screen_picker::show(self, ui);
         smart_svg_ui::poll(self, &ctx);
         // Esc and the view keys read the window's intents last, once every UI above had its chance at Esc.
-        if !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked) {
+        if !crate::dialogs::find_replace_ui::escape(self, &ctx) && !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked) {
             crate::shortcuts::escape_keys(self, &ctx);
         }
         // A device lost while drawing this frame: switch to the CPU canvas before the next one.

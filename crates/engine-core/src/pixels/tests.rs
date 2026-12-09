@@ -71,6 +71,35 @@ fn benchmark_large_group_merge() {
 }
 
 #[test]
+fn curves_preserve_shared_tiles_and_respect_local_coverage() {
+    use photocraft_geom::TileCoord;
+    use std::sync::Arc;
+
+    let a = TileCoord::containing(0, 0);
+    let b = TileCoord::containing(TILE_SIZE, 0);
+    let canvas = Rect::new(-3, -2, 2 * TILE_SIZE + 7, TILE_SIZE + 5);
+    for (mode, depth) in [(ColorMode::Cmyk, SampleType::U8), (ColorMode::Cmyk, SampleType::U16), (ColorMode::Rgb, SampleType::F32)] {
+        let fmt = PixelFormat::new(mode, depth, true);
+        let adj = crate::adjust_params::from_params("curves", &json!({"points": [[0, 0], [128, 176], [255, 248]]}), None, mode).unwrap();
+        let mut source = Surface::new(fmt);
+        source.fill_rect(canvas, &from_rgba(&fmt, [0.24, 0.65, 0.51, 0.75]));
+        assert!(Arc::ptr_eq(source.tile(a).unwrap(), source.tile(b).unwrap()));
+        // A nonuniform shared tile must preserve its pattern as well as its solid background.
+        source.write_region(Rect::new(2, 3, 3, 4), &from_rgba(&fmt, [0.72, 0.3, 0.82, 0.25]));
+        source.put_tiles([(b, source.tile(a).unwrap().clone())]);
+        let mut mask = Surface::new(PixelFormat::GRAY8);
+        mask.fill_rect(Rect::new(1, 1, TILE_SIZE, TILE_SIZE - 1), &[0.4]);
+        for selection in [None, Some(&mask)] {
+            let expected = one_pass(&source, &adj, selection, mode);
+            let mut result = source.clone();
+            adjust_surface(&mut result, &adj, selection, mode).unwrap();
+            assert_eq!(result, expected);
+            assert_eq!(Arc::ptr_eq(result.tile(a).unwrap(), result.tile(b).unwrap()), selection.is_none());
+        }
+    }
+}
+
+#[test]
 fn tiled_adjustment_matches_one_pass_over_the_content() {
     let adjustments = [
         ("invert", json!({})),
