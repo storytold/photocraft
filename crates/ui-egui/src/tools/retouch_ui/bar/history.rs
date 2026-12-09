@@ -4,7 +4,7 @@
 use craft::behavior::IconId;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
@@ -28,15 +28,27 @@ pub(crate) enum SourceCaption {
 
 /// The History Brush's source as the bar names it.
 pub(crate) fn source_caption(app: &PhotocraftApp) -> SourceCaption {
-    use photocraft_engine::history_source_cmds::{HistorySource, source};
+    use photocraft_engine::history_source_cmds::{HistorySource, is_open_snapshot, source};
     let Some(st) = app.session.active() else { return SourceCaption::Deleted };
     let named = || match source(st)? {
-        HistorySource::Snapshot(id) => st.snapshots().iter().find(|s| s.id == id).map(|s| SourceCaption::Named(s.name.clone())),
+        // The default source, the open snapshot (#12845), keeps the bar's opening-state wording;
+        // any other snapshot is named.
+        src @ HistorySource::Snapshot(id) => {
+            if is_open_snapshot(st, src) {
+                Some(SourceCaption::Opening)
+            } else {
+                st.snapshots().iter().find(|s| s.id == id).map(|s| SourceCaption::Named(s.name.clone()))
+            }
+        }
         HistorySource::State(idx) => {
             let entries = st.history.entries();
             let name = if idx < entries.len() { entries.get(idx).cloned() } else { st.history.redo_labels().nth(idx - entries.len()).map(str::to_string) }?;
             // The opening state is "Open" for a file and "New" for a new document (#14029).
-            Some(if idx == 0 && matches!(name.as_str(), "Open" | "New") { SourceCaption::Opening } else { SourceCaption::Named(name) })
+            Some(if idx == 0 && matches!(name.as_str(), "Open" | "New") {
+                SourceCaption::Opening
+            } else {
+                SourceCaption::Named(crate::panels::history::step_text(&name))
+            })
         }
     };
     named().unwrap_or(SourceCaption::Deleted)
@@ -68,14 +80,21 @@ pub(super) fn art_history(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<
     .into_iter()
     .map(|(k, l)| Entry::new(k.to_string(), l.to_string()))
     .collect();
-    let o = &mut app.ui.tool_options;
-    Field::new(tl!("Style")).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
-        Select::new(tl!("Style"), Bind::bound(&mut o.art_history_style), &styles).show(ui);
-    });
+    {
+        let mut style = bind_tracked!(app.ui.tool_options => art_history_style);
+        Field::new(tl!("Style")).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
+            Select::new(tl!("Style"), style.reborrowed(), &styles).show(ui);
+        });
+    }
     // Area: whole pixels 0..500, no slider; Tolerance: whole percents 0..100 with a slider. A value
     // typed past either range becomes the closest one with the reference's own alert (#12630).
-    let area = number(tl!("Area"), &mut o.art_history_area, 0.0..=500.0).whole().unit("px").tooltip(tl!("Painting area diameter")).show(ui).out_of_range;
-    let tolerance = number(tl!("Tolerance"), &mut o.art_history_tolerance, 0.0..=100.0)
+    let area = number(tl!("Area"), bind_tracked!(app.ui.tool_options => art_history_area), 0.0..=500.0)
+        .whole()
+        .unit("px")
+        .tooltip(tl!("Painting area diameter"))
+        .show(ui)
+        .out_of_range;
+    let tolerance = number(tl!("Tolerance"), bind_tracked!(app.ui.tool_options => art_history_tolerance), 0.0..=100.0)
         .whole()
         .unit("%")
         .popup_slider()
@@ -96,10 +115,10 @@ pub(super) fn art_history(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<
 /// The Art History Brush's Angle and Pressure for Size, after Tolerance (#12629). They edit the
 /// tool's own brush, as the Background Eraser's do.
 fn art_history_angle_pressure(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let before = app.session.tools.brush.clone();
+    let before = (*app.session.tools.brush).clone();
     let mut brush = before.clone();
     let mut angle = brush.angle;
-    let angle_out = number(tl!("Angle"), &mut angle, -180.0..=180.0)
+    let angle_out = number(tl!("Angle"), Bind::bound(&mut angle), -180.0..=180.0)
         .whole()
         .unit("°")
         .icon(IconSpec::svg(IconId::new("rotate_cw")))
@@ -132,9 +151,9 @@ pub(super) fn pattern_stamp(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Optio
     let patterns: Vec<Entry<String>> = app.session.patterns.items.iter().map(|p| Entry::new(p.id.clone(), p.display_name().to_string())).collect();
     let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first()).map(|p| p.id.clone());
     let mut picked = held.clone().unwrap_or_default();
-    let o = &mut app.ui.tool_options;
-    Checkbox::new(Bind::bound(&mut o.pattern_stamp_aligned)).label(tl!("Aligned")).show(ui);
-    Checkbox::new(Bind::bound(&mut o.pattern_stamp_impressionist)).label(tl!("Impressionist")).show(ui);
+    let (aligned, impressionist) = bind_tracked!(app.ui.tool_options => pattern_stamp_aligned, pattern_stamp_impressionist);
+    Checkbox::new(aligned).label(tl!("Aligned")).show(ui);
+    Checkbox::new(impressionist).label(tl!("Impressionist")).show(ui);
     Divider::vertical().show(ui);
     if patterns.is_empty() {
         Text::new(tl!("No patterns")).shade(Shade::Faint).show(ui);
@@ -143,19 +162,76 @@ pub(super) fn pattern_stamp(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Optio
             Select::new(tl!("Pattern"), Bind::bound(&mut picked), &patterns).show(ui);
         });
     }
-    let scale = number(tl!("Scale"), &mut o.pattern_stamp_scale, 1.0..=1000.0).unit("%").show(ui).out_of_range;
-    let angle = number(tl!("Angle"), &mut o.pattern_stamp_angle, -180.0..=180.0).unit("°").show(ui).out_of_range;
+    let scale = number(tl!("Scale"), bind_tracked!(app.ui.tool_options => pattern_stamp_scale), 1.0..=1000.0).unit("%").show(ui).out_of_range;
+    let angle = number(tl!("Pattern Angle"), bind_tracked!(app.ui.tool_options => pattern_stamp_angle), -180.0..=180.0).unit("°").show(ui).out_of_range;
+    // Pressure for Size closes the bar (#12878).
+    brush_toggle(ui, app, BrushToggle::PressureSize);
     if !patterns.is_empty() && held.as_deref() != Some(picked.as_str()) {
         let _ = app.run("pattern.presets.select", json!({"pattern": picked}));
     }
     scale.or(angle)
 }
 
+/// The brush toggles the Pattern Stamp's bar carries (#12878): each edits the tool's own brush.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BrushToggle {
+    /// Always use pressure for opacity.
+    PressureOpacity,
+    /// Airbrush-style build-up.
+    Airbrush,
+    /// Always use pressure for size.
+    PressureSize,
+}
+
+/// One icon toggle over the tool's brush, a flip being one history step.
+pub(crate) fn brush_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp, which: BrushToggle) {
+    let brush = (*app.session.tools.brush).clone();
+    let (label, icon, tip, now) = match which {
+        BrushToggle::PressureOpacity => (
+            tl!("Always use pressure for opacity"),
+            "target",
+            tl!("Always use Pressure for Opacity. When off, Brush Preset controls pressure"),
+            brush.pressure_opacity,
+        ),
+        BrushToggle::Airbrush => (tl!("Enable airbrush-style build-up effects"), "sparkles", tl!("Enable airbrush-style build-up effects"), brush.build_up),
+        BrushToggle::PressureSize => {
+            (tl!("Always use pressure for size"), "target", tl!("Always use Pressure for Size. When off, Brush Preset controls pressure"), brush.pressure_size)
+        }
+    };
+    let shown = ToggleButton::new(label, Bind::given(now)).icon(IconId::new(icon)).icon_only().tooltip(tip.to_owned()).show(ui);
+    if let Some(on) = shown.value().copied() {
+        let mut after = brush.clone();
+        match which {
+            BrushToggle::PressureOpacity => after.pressure_opacity = on,
+            BrushToggle::Airbrush => after.build_up = on,
+            BrushToggle::PressureSize => after.pressure_size = on,
+        }
+        let key = shown.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
+        crate::brush_panel::commit_keyed(app, &brush, &after, key);
+    }
+}
+
+/// The brush tip's Angle field (whole degrees, -180 to 180) over the tool's own brush; a scrub is one history step.
+pub(crate) fn brush_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    let before = (*app.session.tools.brush).clone();
+    let mut angle = before.angle;
+    let out = number(tl!("Angle"), Bind::bound(&mut angle), -180.0..=180.0)
+        .whole()
+        .unit("°")
+        .icon(IconSpec::svg(IconId::new("rotate_cw")))
+        .tooltip(tl!("Set the brush angle"))
+        .show(ui);
+    let key = out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
+    let mut after = before.clone();
+    after.angle = angle;
+    crate::brush_panel::commit_keyed(app, &before, &after, key);
+}
+
 /// Red Eye: Pupil Size and Darken Amount.
 pub(super) fn red_eye(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let o = &mut app.ui.tool_options;
-    let pupil = number(tl!("Pupil Size"), &mut o.red_eye_pupil_size, 1.0..=100.0).show(ui).out_of_range;
-    let darken = number(tl!("Darken Amount"), &mut o.red_eye_darken, 0.0..=100.0).show(ui).out_of_range;
+    let (pupil_size, darken_amount) = bind_tracked!(app.ui.tool_options => red_eye_pupil_size, red_eye_darken);
+    let pupil = number(tl!("Pupil Size"), pupil_size, 1.0..=100.0).show(ui).out_of_range;
+    let darken = number(tl!("Darken Amount"), darken_amount, 0.0..=100.0).show(ui).out_of_range;
     Divider::vertical().show(ui);
     hint(ui, tl!("Click a red pupil to neutralize it"));
     pupil.or(darken)
