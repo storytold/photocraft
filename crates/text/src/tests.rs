@@ -2719,6 +2719,8 @@ fn transform_tysh_composes_only_the_transform() {
     assert_eq!(turned.len(), tysh.len());
     assert_eq!((&turned[..2], &turned[50..]), (&tysh[..2], &tysh[50..]));
     assert!(crate::psd::transform_tysh(&tysh[..40], &a).is_none(), "a truncated block is refused");
+    let blown = Affine { m: [f64::MAX, 0.0, 0.0, f64::MAX, 0.0, 0.0] };
+    assert!(crate::psd::transform_tysh(&tysh, &blown).is_none(), "a transform past i32 is refused, as translate_tysh's");
 }
 
 #[test]
