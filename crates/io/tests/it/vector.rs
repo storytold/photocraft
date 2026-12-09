@@ -1,9 +1,8 @@
 //! Vector data ⇄ PSD: synthetic round trips of paths, shape layers and vector masks, plus a
-//! corpus check (`corpus/psd`, feature `corpus`) that compares our rasterization
-//! of every plain shape layer with the pixels Photoshop stored for it.
+//! corpus check (`corpus/psd`: its sample in `photocraft_testkit::corpus`, every file with
+//! `PHOTOCRAFT_FULL_SWEEP=1`; feature `corpus`) that compares our rasterization of every plain
+//! shape layer with the pixels Photoshop stored for it.
 
-#[cfg(feature = "corpus")]
-use std::path::{Path as FsPath, PathBuf};
 #[cfg(feature = "corpus")]
 use std::sync::Arc;
 
@@ -52,10 +51,10 @@ fn shape_layer(sh: ShapeLayer) -> Layer {
 #[test]
 fn saved_paths_work_path_and_clipping_roundtrip() {
     let mut d = doc();
-    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None });
+    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None, symmetry: None });
     let mut inv = path();
     inv.inverted = true;
-    d.paths.push(NamedPath { name: "Inverted".into(), path: inv, psd_raw: None });
+    d.paths.push(NamedPath { name: "Inverted".into(), path: inv, psd_raw: None, symmetry: None });
     d.work_path = Some(Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (128.0, 0.0), (128.0, 128.0)])]));
     d.clipping_path = Some(photocraft_doc::ClippingPath { name: "Outline".into(), flatness: 0.0 });
     let b = roundtrip(&d);
@@ -81,7 +80,7 @@ fn saved_paths_work_path_and_clipping_roundtrip() {
 #[test]
 fn clipping_path_resource_2999_unchanged_flatness_only_and_new_export() {
     let mut d = doc();
-    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None });
+    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None, symmetry: None });
     d.clipping_path = Some(photocraft_doc::ClippingPath { name: "Outline".into(), flatness: 2.5 });
 
     // New export: writes Pascal name + 16.16 fixed flatness.
@@ -130,8 +129,8 @@ fn clipping_path_resource_2999_unchanged_flatness_only_and_new_export() {
 #[test]
 fn clipping_path_resource_2999_duplicate_and_rename_parity() {
     let mut d = doc();
-    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None });
-    d.paths.push(NamedPath { name: "Other".into(), path: path(), psd_raw: None });
+    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None, symmetry: None });
+    d.paths.push(NamedPath { name: "Other".into(), path: path(), psd_raw: None, symmetry: None });
     d.clipping_path = Some(photocraft_doc::ClippingPath { name: "Outline".into(), flatness: 1.0 });
 
     let fresh_bytes = export(&d, "x.psd", &ExportOptions::default()).unwrap().bytes;
@@ -358,29 +357,13 @@ fn vector_mask_roundtrip_and_removal() {
     assert!(roundtrip(&g).layers[1].vector_mask.is_some());
 }
 
-#[cfg(feature = "corpus")]
-fn collect(dir: &FsPath, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            collect(&p, out);
-        } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb")) {
-            out.push(p);
-        }
-    }
-}
-
 /// Every plain shape layer in the corpus (solid fill, no stroke, no effects, visible fill):
 /// our fill coverage vs the alpha of Photoshop's pixels. Reported; asserted loosely.
 #[cfg(feature = "corpus")]
 #[test]
 fn corpus_shape_coverage_matches_photoshop() {
-    let root = FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd");
-    assert!(root.is_dir(), "{} is missing: run `cargo xtask corpus --all`", root.display());
-    let mut files = Vec::new();
-    collect(&root, &mut files);
-    files.sort();
+    let root = photocraft_testkit::corpus::root().join("psd");
+    let files = photocraft_testkit::corpus::psd_files("psd");
     let (mut n, mut good) = (0, 0);
     for p in &files {
         let name = p.strip_prefix(&root).unwrap_or(p).display().to_string();
@@ -416,7 +399,8 @@ fn corpus_shape_coverage_matches_photoshop() {
         }
     }
     eprintln!("vector corpus: {good}/{n} plain shape layers with IoU > 0.97");
-    assert!(n == 0 || good * 10 >= n * 9, "{good}/{n}");
+    assert!(n > 0, "no plain shape layers in the corpus files of this run");
+    assert!(good * 10 >= n * 9, "{good}/{n}");
 }
 
 /// (layer name, block key, data).
@@ -427,11 +411,7 @@ type NamedBlock = (String, [u8; 4], Arc<Vec<u8>>);
 #[cfg(feature = "corpus")]
 #[test]
 fn corpus_vector_blocks_survive_roundtrip() {
-    let root = FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd");
-    assert!(root.is_dir(), "{} is missing: run `cargo xtask corpus --all`", root.display());
-    let mut files = Vec::new();
-    collect(&root, &mut files);
-    files.sort();
+    let files = photocraft_testkit::corpus::psd_files("psd");
     let keys: [&[u8; 4]; 6] = [b"vmsk", b"vsms", b"vogk", b"vstk", b"vscg", b"SoCo"];
     let mut checked = 0;
     for p in &files {
@@ -469,4 +449,5 @@ fn corpus_vector_blocks_survive_roundtrip() {
         }
     }
     eprintln!("vector corpus: {checked} vector blocks byte-identical after round trip");
+    assert!(checked > 0, "no vector blocks in the corpus files of this run");
 }
