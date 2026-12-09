@@ -444,6 +444,98 @@ pub fn tone_map(px: &mut [[f32; 4]], w: usize, h: usize, method: &ToneMethod) {
     }
 }
 
+/// Image › Adjustments › HDR Toning's Method (#14725): tones a document's display-encoded pixels
+/// in place, without Merge to HDR Pro's scene scaling ([`tone_map`]). Fitted to the reference
+/// application's samples on an 8-bit sRGB test document:
+///
+/// * Local Adaptation is [`crate::tone::hdr_toning`].
+/// * Exposure and Gamma works per channel on linear values: `(in · 2^exposure)^gamma`.
+/// * Highlight Compression divides linear RGB by `1 + Y` (Y the linear Rec. 709 luminance), so
+///   white becomes half-intensity white and the colour ratios stay.
+/// * Equalize Histogram equalizes the log luminance (floored at [`EQUALIZE_FLOOR`]) through a
+///   histogram whose bins are capped at a quarter of the mean count (a contrast-limiting ceiling,
+///   after Ward Larson et al.), keeps the darkest tone black and the brightest white, and keeps
+///   the colour ratios in linear light. Only the test document was measured; the constants fit it.
+pub fn tone_document(px: &mut [[f32; 4]], w: usize, h: usize, method: &ToneMethod) {
+    match method {
+        ToneMethod::LocalAdaptation(p) => crate::tone::hdr_toning(px, w, h, p),
+        ToneMethod::ExposureGamma { exposure, gamma } => {
+            let k = 2f32.powf(*exposure);
+            let g = if gamma.is_finite() { gamma.clamp(0.01, 9.99) } else { 1.0 };
+            par_rows(px, w, 1, |_, row| {
+                for q in row.iter_mut().filter(|q| q[3] > 0.0) {
+                    for c in 0..3 {
+                        q[c] = linear_to_srgb((srgb_to_linear(q[c].max(0.0)) * k).clamp(0.0, 1.0).powf(g));
+                    }
+                }
+            });
+        }
+        ToneMethod::HighlightCompression => par_rows(px, w, 1, |_, row| {
+            for q in row.iter_mut().filter(|q| q[3] > 0.0) {
+                let lin = [0, 1, 2].map(|c| srgb_to_linear(q[c].max(0.0)));
+                let y = luma([lin[0], lin[1], lin[2], 1.0]).max(0.0);
+                for c in 0..3 {
+                    q[c] = linear_to_srgb((lin[c] / (1.0 + y)).clamp(0.0, 1.0));
+                }
+            }
+        }),
+        ToneMethod::EqualizeHistogram => equalize_document(px),
+    }
+}
+
+/// The linear luminance below which Equalize Histogram treats every tone as black (about sRGB
+/// level 10 of 255).
+pub const EQUALIZE_FLOOR: f32 = 0.003;
+/// Equalize Histogram's log-luminance bins over the image's range.
+const EQUALIZE_BINS: usize = 272;
+
+fn equalize_document(px: &mut [[f32; 4]]) {
+    let log_luma = |q: &[f32; 4]| {
+        let lin = [0, 1, 2].map(|c| srgb_to_linear(q[c].max(0.0)));
+        luma([lin[0], lin[1], lin[2], 1.0]).max(EQUALIZE_FLOOR).ln()
+    };
+    let (lo, hi) = px.iter().filter(|q| q[3] > 0.0).map(log_luma).filter(|v| v.is_finite()).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+    // One tone (or nothing visible): nothing to spread.
+    if hi - lo <= 1e-6 {
+        return;
+    }
+    let span = hi - lo;
+    let bin = |v: f32| ((((v - lo) / span).clamp(0.0, 1.0) * (EQUALIZE_BINS - 1) as f32) as usize).min(EQUALIZE_BINS - 1);
+    let mut hist = vec![0f64; EQUALIZE_BINS];
+    let mut total = 0f64;
+    for q in px.iter().filter(|q| q[3] > 0.0) {
+        let v = log_luma(q);
+        if v.is_finite()
+            && let Some(b) = hist.get_mut(bin(v))
+        {
+            *b += 1.0;
+            total += 1.0;
+        }
+    }
+    let ceiling = total / EQUALIZE_BINS as f64 / 4.0;
+    let mut cdf = vec![0f64; EQUALIZE_BINS];
+    let mut acc = 0.0;
+    for (c, h) in cdf.iter_mut().zip(&hist) {
+        acc += h.min(ceiling);
+        *c = acc;
+    }
+    let first = cdf.first().copied().unwrap_or(0.0);
+    let range = acc - first;
+    if range <= 0.0 {
+        return;
+    }
+    let table: Vec<f32> = cdf.iter().map(|c| srgb_to_linear(((c - first) / range).clamp(0.0, 1.0) as f32)).collect();
+    for q in px.iter_mut().filter(|q| q[3] > 0.0) {
+        let v = log_luma(q);
+        let Some(&target) = table.get(if v.is_finite() { bin(v) } else { 0 }) else { continue };
+        let lin = [0, 1, 2].map(|c| srgb_to_linear(q[c].max(0.0)));
+        let y = luma([lin[0], lin[1], lin[2], 1.0]);
+        for c in 0..3 {
+            q[c] = if y > 1e-7 { linear_to_srgb((lin[c] / y * target).clamp(0.0, 1.0)) } else { linear_to_srgb(target) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
