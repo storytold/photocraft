@@ -130,6 +130,23 @@ pub struct CanvasToolMenu {
     /// row (#19575). `None` for other menus.
     #[serde(default)]
     pub edit_shape: Option<TypeShape>,
+    /// What a type layer or crop menu was opened on (#13057): its rows act on that target only, so
+    /// the menu closes once it changes, as `point` expires with its document revision. `None`
+    /// (other menus, or saved UI state from before this field) checks nothing.
+    #[serde(default)]
+    pub target: Option<MenuTarget>,
+}
+
+/// The target a type layer or crop menu was opened on (#13057).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MenuTarget {
+    /// The right-clicked type layer (its id): the menu closes once it is gone or no longer the
+    /// active layer, e.g. after an Undo removed it.
+    Layer(u64),
+    /// The pending crop frame (its rect `x0, y0, x1, y1` and angle): the menu closes once another
+    /// frame replaces it.
+    CropFrame([f64; 5]),
 }
 
 /// A misspelled word in the type layer being edited (`edit.checkSpelling`'s `list` entry).
@@ -1153,6 +1170,24 @@ pub(crate) fn opened_here(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
     menu.doc.is_none_or(|doc| app.session.active().is_some_and(|st| st.doc.id == doc))
 }
 
+/// Is the target `menu` was opened on still there (#13057): its type layer still the active
+/// layer, its crop frame not replaced by another? A menu without a target checks nothing.
+pub(crate) fn target_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
+    match menu.target {
+        None => true,
+        Some(MenuTarget::Layer(id)) => app.session.active().is_some_and(|st| {
+            let id = photocraft_doc::LayerId(id);
+            st.active_layer == Some(id) && st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Text(_)))
+        }),
+        Some(target @ MenuTarget::CropFrame(_)) => crop_target(app) == Some(target),
+    }
+}
+
+/// The crop frame the crop menu is bound to: the current frame's rect and angle.
+fn crop_target(app: &PhotocraftApp) -> Option<MenuTarget> {
+    crate::crop_ui::frame(app).map(|f| MenuTarget::CropFrame([f.rect.x0, f.rect.y0, f.rect.x1, f.rect.y1, f.angle]))
+}
+
 /// Does the Color Sampler menu's index still name the sampler it opened on, in the same document?
 /// `true` off a sampler, where there is nothing to go stale.
 fn sampler_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
@@ -1425,8 +1460,8 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
 
 /// Is `command` one of the open menu's rows, and enabled?
 pub fn available(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> bool {
-    // A row never acts on another document than the menu's (#12359).
-    if !opened_here(app, menu) {
+    // A row never acts on another document than the menu's (#12359), nor on another target (#13057).
+    if !opened_here(app, menu) || !target_current(app, menu) {
         return false;
     }
     (is_point(menu, command) && point_current(app, menu))
@@ -1665,8 +1700,9 @@ fn choose_pasteboard(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &s
 }
 
 pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> bool {
-    // Rows of a menu opened on another document list greyed until it closes (#12359).
-    if !opened_here(app, menu) {
+    // Rows of a menu opened on another document (#12359) or whose target changed (#13057) list
+    // greyed until it closes.
+    if !opened_here(app, menu) || !target_current(app, menu) {
         return false;
     }
     match &menu.kind {
@@ -1876,6 +1912,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
         pixel_layer: false,
         point: None,
         edit_shape: None,
+        target: None,
     };
     match kind {
         MenuKind::BrushMode { .. } if crate::brush_mode_menu::items(tool).is_empty() => {
@@ -1907,6 +1944,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
             }
             let presets = crate::crop_presets::user_presets(app).into_iter().map(|p| p.name).collect(); // PLAN: assumed `CropUserPreset { name, .. }` (tools-w46)
             menu.kind = MenuKind::Crop { presets };
+            menu.target = crop_target(app);
         }
         MenuKind::Layers { .. } => {
             let layers = crate::layer_pick_ui::layers_at(app, doc[0], doc[1]);
@@ -1933,6 +1971,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
             }
             // The clicked layer is the menu's target; its shape picks the Convert row (#12043).
             menu.kind = MenuKind::TypeLayer { shape: active_type_shape(app) };
+            menu.target = Some(MenuTarget::Layer(id.0));
             capture(app, &mut menu, doc, None);
         }
         MenuKind::Tool => {
@@ -2205,6 +2244,7 @@ pub fn close_stale(app: &mut PhotocraftApp) {
     let Some(menu) = app.ui.canvas_tool_menu.as_ref() else { return };
     let stale = app.ui.tool != menu.under.unwrap_or(menu.tool)
         || !opened_here(app, menu)
+        || !target_current(app, menu)
         || match &menu.kind {
             MenuKind::TypeEdit { .. } => app.ui.text_edit.is_none(),
             MenuKind::TypeLayer { .. } => app.ui.text_edit.is_some(),
@@ -2489,6 +2529,8 @@ mod quick_selection_menu_tests;
 
 #[cfg(test)]
 mod document_switch_tests;
+#[cfg(test)]
+mod stale_target_tests;
 
 #[cfg(test)]
 mod zoom_menu_entries_tests;
