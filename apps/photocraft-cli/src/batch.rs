@@ -219,7 +219,11 @@ pub(crate) fn droplet(a: &DropletArgs, out: &mut dyn Write, err: &mut dyn Write)
     for notice in r["notices"].as_array().into_iter().flatten() {
         if let Some(file) = notice["file"].as_str() {
             for warning in notice["warnings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
-                let _ = writeln!(err, "warning: {file}: {warning}");
+                if let Some(source) = notice["source"].as_str() {
+                    let _ = writeln!(err, "warning: {file}: {warning} (source: {source})");
+                } else {
+                    let _ = writeln!(err, "warning: {file}: {warning}");
+                }
             }
         }
     }

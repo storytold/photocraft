@@ -448,6 +448,14 @@ fn write_shim(_: &str) -> Result<String> {
     Err(EngineError::Other("no file system on the web".into()))
 }
 
+#[derive(Default)]
+struct DropletExportNoticeSources(bool);
+
+/// The Batch invocation made by a Folder droplet can add source paths to its export notices.
+pub(crate) fn take_droplet_export_notice_sources(s: &mut Session) -> bool {
+    s.slot_mut::<DropletExportNoticeSources>().is_ok_and(|slot| std::mem::take(&mut slot.0))
+}
+
 /// Runs a droplet file on inputs (files and/or folders).
 fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.automate.runDroplet";
@@ -540,7 +548,10 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(called) = v.get("calledActions") {
         bp["calledActions"] = called.clone();
     }
-    let r = s.execute("file.automate.batch", bp)?;
+    let prior = std::mem::replace(&mut s.slot_or_default_mut::<DropletExportNoticeSources>().0, destination == "folder");
+    let batch = s.execute("file.automate.batch", bp);
+    s.slot_or_default_mut::<DropletExportNoticeSources>().0 = prior;
+    let r = batch?;
     let mut result = json!({"droplet": path, "output": output, "files": r["files"], "errors": r["errors"]});
     if let Some(notices) = r.get("notices") {
         result["notices"] = notices.clone();

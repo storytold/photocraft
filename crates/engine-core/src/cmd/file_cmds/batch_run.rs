@@ -390,6 +390,7 @@ pub(super) fn process_document_copies(
 struct InputPolicy<'a> {
     prepare: PrepareInput<'a>,
     notices: &'a std::cell::RefCell<Vec<Value>>,
+    export_notice_sources: bool,
 }
 
 struct ProcessOptions<'a> {
@@ -414,6 +415,7 @@ fn process_one(
         written.check(out).map_err(EngineError::Other)?;
     }
     let mut scratch = Session::new();
+    let source = options.input.is_some_and(|input| input.export_notice_sources).then_some(path);
     let result = (|| -> std::result::Result<Option<PublishedOutput>, FileFailure> {
         if let Some(input) = options.input {
             (input.prepare)(&mut scratch, path)?;
@@ -441,7 +443,7 @@ fn process_one(
         if options.unique {
             let (bytes, warnings) = encode(&d.doc, out, save)?;
             let actual = save_unique_output(out, &bytes)?;
-            record_export_warnings(&mut scratch, &actual.path, warnings);
+            record_export_warnings(&mut scratch, &actual.path, source, warnings);
             return Ok(Some(actual));
         }
         let warnings = if let Some(format) = options.format {
@@ -450,7 +452,7 @@ fn process_one(
         } else {
             save_doc(&d.doc, out, save)?
         };
-        record_export_warnings(&mut scratch, out, warnings);
+        record_export_warnings(&mut scratch, out, source, warnings);
         Ok(None)
     })();
     if let Some(input) = options.input {
@@ -510,9 +512,13 @@ fn save_batch_doc(doc: &Document, out: &str, format: &str, save: SaveOpts, ctx: 
 }
 
 /// Keep encoder diagnostics beside the existing per-file opening notices, including snapshots.
-fn record_export_warnings(scratch: &mut Session, out: &str, warnings: Vec<String>) {
+fn record_export_warnings(scratch: &mut Session, out: &str, source: Option<&str>, warnings: Vec<String>) {
     if !warnings.is_empty() {
-        scratch.batch_open_notices.get_or_insert_with(Vec::new).push(json!({"file": out, "warnings": warnings}));
+        let mut notice = json!({"file": out, "warnings": warnings});
+        if let Some(source) = source {
+            notice["source"] = json!(source);
+        }
+        scratch.batch_open_notices.get_or_insert_with(Vec::new).push(notice);
     }
 }
 
@@ -826,6 +832,7 @@ pub(crate) fn batch_action(list: &[crate::actions_cmds::Action], p: &Value) -> R
 /// Named actions carry their recursion context and both routes normalize recorded parameters.
 pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.automate.batch";
+    let export_notice_sources = crate::automate_cmds::take_droplet_export_notice_sources(s);
     check_batch_depth(s, cmd)?;
     let quiet_raw = match p.get("suppressOpenOptions") {
         None | Some(Value::Null) => false,
@@ -1121,7 +1128,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Ok(())
             };
-            let input = InputPolicy { prepare: &prepare, notices: &notices };
+            let input = InputPolicy { prepare: &prepare, notices: &notices, export_notice_sources };
             let run = |scratch: &mut Session, out: &str| -> std::result::Result<bool, FileFailure> {
                 let source_id = scratch.active().map(|state| state.doc.id);
                 let source_path = scratch
@@ -1241,7 +1248,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                         Some(doc) if scratch.active().is_none_or(|d| d.doc.id != doc.id) => {
                             validate_result(scratch, &doc)?;
                             let warnings = save_batch_doc(&doc, out, &encode_format, save, ctx)?;
-                            record_export_warnings(scratch, out, warnings);
+                            record_export_warnings(scratch, out, export_notice_sources.then_some(source_path.as_str()), warnings);
                             Ok(true)
                         }
                         _ => {
@@ -1281,7 +1288,13 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             let mut result = result;
             mark_script_limit(s, &mut result);
             if let (Some(notices), Some(imports)) = (&mut s.batch_open_notices, result.get("notices").and_then(Value::as_array)) {
-                notices.extend(imports.iter().cloned());
+                notices.extend(imports.iter().cloned().map(|mut notice| {
+                    // A nested Folder droplet retains the source in its own result only.
+                    if export_notice_sources && let Some(fields) = notice.as_object_mut() {
+                        fields.remove("source");
+                    }
+                    notice
+                }));
             }
             Ok(result)
         },
