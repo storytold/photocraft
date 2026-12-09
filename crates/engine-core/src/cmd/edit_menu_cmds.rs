@@ -330,7 +330,9 @@ pub use content_aware_scale::ContentAwareScalePreview;
 use content_aware_scale::content_aware_scale;
 pub use fade::{FadePreview, fade_preview, fade_surface};
 use fade::{can_fade, fade};
-pub use find_replace::find_matches;
+pub use find_replace::{
+    BlockedTextLayer, FIELD_MAX_CHARS as FIND_REPLACE_MAX_CHARS, FindReplaceWarning, find_matches, find_matches_with, find_replace_warning,
+};
 use find_replace::{can_find_replace, find_replace};
 pub(crate) use presets::current_path;
 pub use presets::{PRESET_FORMAT, PresetFile, custom_shape_path};
@@ -397,7 +399,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Find and Replace Text…",
             ["Edit"],
             None,
-            r##"{"find":text,"replace":text,"action":"changeAll|find|change|changeFind","caseSensitive":bool=false,"wholeWord":bool=false,"forward":bool=true,"allLayers":bool=true}"##,
+            r##"{"find":text,"replace":text,"action":"changeAll|find|nextLayer|change|changeFind","caseSensitive":bool=false,"wholeWord":bool=false,"ignoreAccents":bool=false,"forward":bool=true,"allLayers":bool=true,"layer":id?,"layers":[id]? (with allLayers false: these layers instead of the selected ones),"caret":n?,"anchor":n?}"##,
             can_find_replace,
             find_replace
         ),
@@ -445,9 +447,28 @@ mod caf_select_all_tests;
 mod caf_new_layer_name_tests;
 
 #[cfg(test)]
+#[path = "edit_menu_cmds/caf_locked_layer_tests.rs"]
+mod caf_locked_layer_tests;
+
+#[cfg(test)]
 #[path = "edit_menu_cmds/find_replace_change_tests.rs"]
 mod find_replace_change_tests;
+#[cfg(test)]
+#[path = "edit_menu_cmds/find_replace_field_length_tests.rs"]
+mod find_replace_field_length_tests;
 
 #[cfg(test)]
 #[path = "edit_menu_cmds/find_replace_order_tests.rs"]
 mod find_replace_order_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/find_replace_accents_tests.rs"]
+mod find_replace_accents_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/find_replace_history_tests.rs"]
+mod find_replace_history_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/find_replace_document_tests.rs"]
+mod find_replace_document_tests;

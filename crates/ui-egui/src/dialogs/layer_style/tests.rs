@@ -335,6 +335,43 @@ fn gradient_strokes_survive_the_dialog() {
 }
 
 #[test]
+fn the_preview_cache_follows_the_document_and_layer() {
+    let mut app = app_with_layer(16);
+    let revision = app.session.active().unwrap().revision;
+    let first_dialog = open(&mut app, Some("colorOverlay")).unwrap();
+    let style_hash = draft(&app, first_dialog).style.render_hash();
+    let (first, first_key) = display_doc(&mut app, 0).unwrap();
+    assert_eq!(first.size.width, 16);
+    let (reused, _) = display_doc(&mut app, 0).unwrap();
+    assert!(Arc::ptr_eq(&first, &reused), "an unchanged target reuses its preview");
+
+    app.run("file.new", json!({"width": 24, "height": 24})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().revision, revision);
+    let second_dialog = open(&mut app, Some("colorOverlay")).unwrap();
+    assert_eq!(draft(&app, second_dialog).style.render_hash(), style_hash);
+    let (second, second_key) = display_doc(&mut app, 1).unwrap();
+    assert_ne!(second_key, first_key);
+    assert_ne!(second.id, first.id);
+    assert_eq!(second.size.width, 24);
+
+    let lower = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let upper = app.session.active().unwrap().active_layer.unwrap();
+    let upper_dialog = open(&mut app, Some("colorOverlay")).unwrap();
+    let style_hash = draft(&app, upper_dialog).style.render_hash();
+    let (shown_upper, upper_key) = display_doc(&mut app, 1).unwrap();
+    assert_eq!(shown_upper.layer(upper).unwrap().effects.items.len(), 1);
+
+    let lower_dialog = open_for_layer(&mut app, lower, Some("colorOverlay")).unwrap();
+    assert_eq!(draft(&app, lower_dialog).style.render_hash(), style_hash);
+    let (shown_lower, lower_key) = display_doc(&mut app, 1).unwrap();
+    assert_ne!(lower_key, upper_key);
+    assert!(shown_lower.layer(upper).unwrap().effects.items.is_empty());
+    assert_eq!(shown_lower.layer(lower).unwrap().effects.items.len(), 1);
+}
+
+#[test]
 fn preview_applies_the_style_without_touching_the_document() {
     let mut app = app_with_layer(32);
     let layer = app.session.active().unwrap().active_layer.unwrap();

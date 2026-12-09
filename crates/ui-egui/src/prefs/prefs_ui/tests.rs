@@ -96,22 +96,19 @@ fn app_with_json_at(saved: &Value, version: Option<u32>) -> (Box<PhotocraftApp>,
 /// file the settings store imports on its first run, before it has a `config.toml`. Only the import reads values one by
 /// one and migrates a file by its version; a `config.toml` section that does not fit resets as a whole.
 fn app_with_legacy_json(saved: &Value, version: Option<u32>) -> (Box<PhotocraftApp>, Arc<MemoryFiles>) {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let mut saved = saved.clone();
     if let (Some(map), Some(version)) = (saved.as_object_mut(), version) {
         map.insert("version".into(), json!(version));
     }
-    let dir = std::env::temp_dir().join(format!("photocraft-legacy-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("preferences.json");
-    std::fs::write(&path, saved.to_string()).unwrap();
+    let path = std::path::Path::new(DIR).join(prefs::LEGACY_PREFS_FILE);
     let files = Arc::new(MemoryFiles::new());
-    let legacy = vec![craft::settings::LegacyFile { paths: vec![path], parse: prefs::parse_legacy_slots }];
+    files.put_bytes(path.clone(), serde_json::to_vec(&saved).unwrap());
+    let legacy = vec![craft::settings::LegacyFile { paths: vec![path.clone()], parse: prefs::parse_legacy_slots }];
     let options = OpenOptions::new(Location::Dir(DIR.into())).debounce(Duration::ZERO).files(files.clone()).legacy(legacy);
-    let services = crate::Services { settings: Some(SettingsStore::<prefs::SavedPrefs>::open_with(options)), ..Default::default() };
-    let app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
-    std::fs::remove_dir_all(&dir).ok();
-    (app, files)
+    let settings = SettingsStore::<prefs::SavedPrefs>::open_with(options);
+    assert_eq!(settings.1.source, craft::settings::Source::Legacy(path));
+    let services = crate::Services { settings: Some(settings), ..Default::default() };
+    (PhotocraftApp::new(photocraft_engine::Session::new(), services), files)
 }
 
 /// Writes the settings file as TOML, which has no null: nulls are left out.
@@ -158,7 +155,7 @@ fn edit(app: &mut PhotocraftApp, key: &str, value: PrefValue) {
 }
 
 /// A kittest harness on an app (built inside it, on the harness's context) with Preferences open on `section`.
-fn prefs_harness(
+pub(super) fn prefs_harness(
     files: &Arc<MemoryFiles>,
     section: &'static str,
     size: egui::Vec2,
@@ -570,6 +567,29 @@ fn a_wrongly_typed_value_resets_only_itself_and_is_repaired_on_disk() {
     assert_eq!(next.session.prefs().file_handling.autosave_minutes, 5);
 }
 
+/// Another instance saves a change after this one opened a spelled-out file (#20819) with a
+/// wrongly typed value; the repair of that value saves this instance's settings, and the other
+/// instance's change survives it and comes back into the session.
+#[test]
+fn a_repair_after_launch_keeps_another_instances_change() {
+    use photocraft_engine::presets::PresetsExt;
+    let fresh = photocraft_engine::Session::new();
+    let spelled_out = fresh.presets().to_json(&fresh)["tool_presets"].clone();
+    let files = Arc::new(MemoryFiles::new());
+    let saved = json!({"fileHandling": {"recentFileCount": "ten"}, "presets": {"tool_presets": spelled_out}});
+    seed(&files, &saved, Some(<prefs::SavedPrefs as Settings>::SCHEMA_VERSION));
+    let services = services_on(&files);
+    let other = OpenOptions::new(Location::Dir(DIR.into())).debounce(Duration::ZERO).files(files.clone());
+    let mut other = SettingsStore::<prefs::SavedPrefs>::open_with(other).0;
+    other.update(|p| p.prefs.performance.history_states = 33);
+    other.flush().unwrap();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    tick(&mut app, &egui::Context::default());
+    assert_eq!(stored(&files)["performance"]["historyStates"], 33, "the repair's save keeps the other instance's change");
+    assert_eq!(stored(&files)["fileHandling"]["recentFileCount"], 20, "and repairs the bad value");
+    assert_eq!(app.session.prefs().performance.history_states, 33, "the session takes the merged change in");
+}
+
 #[test]
 fn an_old_files_shift_tool_switch_migration_is_saved_with_the_new_version() {
     // #5647: a file before version 2 loads with Use Shift Key for Tool Switch on. Saving
@@ -591,6 +611,56 @@ fn an_old_files_shift_tool_switch_migration_is_saved_with_the_new_version() {
         let mut next = app_on(&store);
         tick(&mut next, &ctx);
         assert!(!next.session.prefs().tools.use_shift_key_for_tool_switch, "{version:?}: turned off, it stays off");
+    }
+}
+
+#[test]
+fn legacy_floating_panel_ids_allow_preferences_and_workspaces_to_save() {
+    // 0.23.1 gave the floating Properties pane this ID, outside TOML's integer range.
+    const PROPERTIES_ID: u64 = (1 << 63) | 0x5052_4f50;
+    let layout = json!({"docking": {"version": 2, "layout": {"root": {"Tabs": {"panels": ["canvas"], "active": 0}}, "floating": [
+        {"id": 1, "panels": ["history"], "active": 0, "rect": [40.0, 50.0, 220.0, 350.0]},
+        {"id": PROPERTIES_ID, "panels": ["properties"], "active": 0, "rect": [240.0, 50.0, 420.0, 350.0]}
+    ]}}});
+    let mut named = layout.clone();
+    named["docking"]["saved"] = layout["docking"]["layout"].clone();
+    let saved = json!({"panelLayout": layout, "workspaces": {"Retouch": named}});
+
+    // Check stored identities before Workspace::replace can assign fresh runtime IDs.
+    let (parsed, errors) = prefs::parse_legacy_prefs(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    let parsed_workspace = &parsed.prefs.workspaces["Retouch"]["docking"];
+    let ids = |layout: &Value| {
+        let windows = layout["floating"].as_array().unwrap();
+        assert_eq!(windows.len(), 2);
+        [windows[0]["id"].as_u64().unwrap(), windows[1]["id"].as_u64().unwrap()]
+    };
+    let imported = ids(&parsed.prefs.panel_layout["docking"]["layout"]);
+    assert_eq!(imported[0], 1, "legacy parsing preserves a valid ID");
+    assert_ne!(imported[1], imported[0]);
+    assert!(i64::try_from(imported[1]).is_ok());
+    assert_eq!(ids(&parsed_workspace["layout"]), imported);
+    assert_eq!(ids(&parsed_workspace["saved"]), imported);
+
+    let (mut app, files) = app_with_legacy_json(&saved, Some(2));
+    assert!(app.workspaces.set.saved.iter().any(|workspace| workspace.name == "Retouch"), "the legacy workspace is available on first start");
+    let ctx = egui::Context::default();
+    app.run("prefs.set", json!({"values": {"performance.historyStates": 12}})).unwrap();
+    tick(&mut app, &ctx);
+    assert_eq!(stored(&files)["performance"]["historyStates"], 12, "the imported layout must allow other settings to save");
+
+    let reopened = app_on(&files);
+    assert_eq!(reopened.session.prefs().performance.history_states, 12);
+    let original = &reopened.ui.docking;
+    let retouch = reopened.workspaces.set.saved.iter().find(|workspace| workspace.name == "Retouch").expect("the migrated named workspace survives restart");
+    for layout in [original.layout(), retouch.layout.layout()] {
+        let find = |name: &str| layout.floating.iter().find(|window| window.contains(name)).unwrap();
+        let history = find("history");
+        let properties = find("properties");
+        assert_ne!(properties.id, history.id, "floating windows must keep distinct IDs");
+        assert!(i64::try_from(history.id).is_ok() && i64::try_from(properties.id).is_ok());
+        assert_eq!(history.rect, egui::Rect::from_min_size(egui::pos2(40.0, 50.0), egui::vec2(220.0, 350.0)));
+        assert_eq!(properties.rect, egui::Rect::from_min_size(egui::pos2(240.0, 50.0), egui::vec2(420.0, 350.0)));
     }
 }
 
@@ -969,7 +1039,8 @@ fn restart_cases() -> Vec<Case> {
             name: "View Show items",
             seed: None,
             set: Box::new(|app, ctx| {
-                // The menu commands, as a user toggles them (#3762: Pixel Grid off).
+                // The menu commands, as a user toggles them (#3762: Pixel Grid off). Extras needs an open document (#19551).
+                app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
                 for id in ["view.show.pixelGrid", "view.show.grid", "view.snapTo.layers", "view.extras"] {
                     crate::menus::invoke(app, ctx, id, json!({})).unwrap();
                 }
@@ -1101,7 +1172,8 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
             let d = d();
             assert_eq!((o.feather, o.tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
             assert_eq!((o.crop.guide_orientation, o.fill_opacity, o.magnetic.width), (d.crop.guide_orientation, 1.0, 256.0));
-            assert_eq!((o.pattern_stamp_angle, o.marquee_width), (-180.0, 999.0));
+            let ratio_top = *craft::ui::bars::ConstraintFields::RATIO_RANGE.end() as f32;
+            assert_eq!((o.pattern_stamp_angle, o.marquee_width), (-180.0, ratio_top), "a ratio is cut to the Fixed Ratio top");
             assert_eq!(o.magic_wand_sample_size, d.magic_wand_sample_size, "a size the wand refuses takes the default");
             assert_eq!(o.shape_stroke, d.shape_stroke, "an invalid stroke style takes the default");
         },
@@ -1848,6 +1920,23 @@ fn scratch_disk_browse_sets_only_its_draft_entry_and_cancel_keeps_it() {
     assert_eq!(asked.iter().map(|r| r.kind).collect::<Vec<_>>(), [PickKind::Folder, PickKind::Folder]);
 }
 
+/// #17132: the system's temporary folder entry names the folder it resolves to, which on Linux is a disk-backed one
+/// in place of a /tmp kept in memory.
+#[test]
+fn scratch_disks_page_names_the_system_temp_folder() {
+    use egui_kittest::kittest::Queryable;
+    let store = Arc::new(MemoryFiles::new());
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services_on(&store));
+        open_prefs(&mut app, "scratchDisks");
+        app
+    });
+    h.run_steps(4);
+    let line = format!("System temp folder: {}", photocraft_engine::system_temp_dir().display());
+    assert!(h.query_by_label(&line).is_some(), "the page shows {line:?}");
+}
+
 /// The agent settings apply at once, so none of them says "Applies at next launch." (they did before the agent link
 /// followed the preferences live).
 #[test]
@@ -1992,6 +2081,31 @@ fn preferences_steps_pages_with_prev_and_next_and_has_no_apply() {
     h.run_steps(2);
     assert_ne!(shown_page(h.state()), next, "Prev on the first page wraps to the last, not the second");
     assert_ne!(shown_page(h.state()), "general");
+}
+
+#[test]
+fn null_tool_options_still_restores_colors_and_per_tool_brushes() {
+    use crate::Tool;
+    let (mut app, store) = app_with_store();
+    app.session.tools.foreground = [0.2, 0.4, 0.6, 1.0];
+    app.session.tools.background = [0.9, 0.7, 0.3, 1.0];
+    app.ui.tool = Tool::Eraser;
+    app.session.tools.brush.size = 77.0;
+    app.ui.tool_brushes.push((Tool::Eraser, (*app.session.tools.brush).clone()));
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+
+    let saved = stored(&store);
+    assert!(saved["toolOptions"].is_null(), "toolOptions stays null: {saved}");
+
+    let restored = app_on(&store);
+    assert!(restored.session.prefs().tool_options.is_null());
+    assert_eq!(restored.session.tools.foreground, [0.2, 0.4, 0.6, 1.0]);
+    assert_eq!(restored.session.tools.background, [0.9, 0.7, 0.3, 1.0]);
+    assert!(
+        restored.ui.tool_brushes.iter().any(|(tool, brush)| *tool == Tool::Eraser && (brush.size - 77.0).abs() < f32::EPSILON),
+        "per-tool brush restores even when tool_options is null: {:?}",
+        restored.ui.tool_brushes
+    );
 }
 
 /// #18833: Memory Usage Percent keeps its label whole, on one line, after the Preferences window is made wider. The

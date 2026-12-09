@@ -95,14 +95,17 @@ pub(super) fn import_result_for_open(name: &str, bytes: &[u8], opts: &photocraft
 
 // ---------- close / revert / save a copy / open as ----------
 
+/// `file.closeAll`: close every document, freeing each off the calling thread.
 pub(super) fn close_all(s: &mut Session) -> Result<Value> {
     let n = s.documents().len();
     while !s.documents().is_empty() {
-        s.close(s.documents().len() - 1);
+        s.close_and_release(s.documents().len() - 1);
     }
     Ok(json!({"closed": n}))
 }
 
+/// `file.closeOthers`: close every document but the one asked for (the active one by default),
+/// freeing each off the calling thread.
 pub(super) fn close_others(s: &mut Session, p: &Value) -> Result<Value> {
     let keep = p.get("document").and_then(Value::as_u64).map(|v| v as usize).or(s.active_index()).ok_or(EngineError::NoDocument)?;
     if keep >= s.documents().len() {
@@ -111,7 +114,7 @@ pub(super) fn close_others(s: &mut Session, p: &Value) -> Result<Value> {
     let n = s.documents().len() - 1;
     for i in (0..s.documents().len()).rev() {
         if i != keep {
-            s.close(i);
+            s.close_and_release(i);
         }
     }
     s.set_active(0);
@@ -231,12 +234,15 @@ pub fn open_bytes_as_with_options(
     if let Some(st) = s.active_mut() {
         st.source_read_only = r.source_read_only;
     }
-    if let Some(settings) = raw_settings {
-        super::raw_open::finish(s, settings)?;
+    let mut warnings = r.warnings;
+    if let Some(settings) = raw_settings
+        && let Some(notice) = super::raw_open::finish(s, settings)?
+    {
+        warnings.push(notice.into());
     }
-    batch_open_notice(s, name, &r.warnings, &color);
+    batch_open_notice(s, name, &warnings, &color);
     // Import notes (e.g. how a camera raw was developed, or that only its preview opened).
-    Ok(json!({"document": i, "color": color, "warnings": r.warnings}))
+    Ok(json!({"document": i, "color": color, "warnings": warnings}))
 }
 
 /// Extensions Open As reads besides the codec formats, the camera raw formats
