@@ -6,6 +6,7 @@ use craft::draw::ui::transform::{TransformChoice, TransformEdit, TransformMenuWo
 use craft::i18n::WordSet;
 use craft::imaging::trace::{MaskSource, outline};
 use craft::imaging::ui::warp::{CylinderValues, WarpMesh, WarpSplit};
+use photocraft_engine::color_cmds::ColorExt;
 
 use super::preview::AbovePlan;
 use super::warp::{cylinder_edit, cylinder_values, grid_edit};
@@ -207,6 +208,67 @@ fn moved_place() -> (Box<PhotocraftApp>, LayerId, photocraft_geom::Rect, usize) 
     (app, placed, frame, steps)
 }
 
+/// Supply a failing build through the same deferred preview path as a Move handle drag.
+fn defer_failing_preview(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let transform = app.ui.transform.take().unwrap();
+    let doc = app.session.active().unwrap().doc.clone();
+    let cooperative = app.session.cooperative_jobs();
+    app.session.set_cooperative_jobs(true);
+    preview::open_preview(app, ctx, begin::Entry::Controls, transform, doc, |_| Err("preview failed".into())).unwrap();
+    app.session.set_cooperative_jobs(cooperative);
+}
+
+#[test]
+fn a_failed_transform_preview_keeps_the_live_canvas_during_apply() {
+    let (mut app, layer, before, _) = moved_place();
+    let ctx = app.ctx().clone();
+    defer_failing_preview(&mut app, &ctx);
+    app.session
+        .edit("opacity", |doc, _| {
+            doc.layer_mut(layer).unwrap().opacity = 0.5;
+            Ok(())
+        })
+        .unwrap();
+
+    commit(&mut app);
+    let job = committing(&app).expect("the transform is applying in the background");
+    preview::finish_preview(&mut app, &ctx, true);
+    assert_eq!(committing(&app), Some(job), "preview failure leaves the Apply job running");
+    let idx = app.session.active_index().unwrap();
+    let live = app.session.active().unwrap().doc.clone();
+    let (shown, _) = crate::canvas::display_doc(&mut app, idx);
+    assert!(Arc::ptr_eq(&shown, &live), "the canvas keeps the current document");
+
+    land_jobs(&mut app);
+    assert_eq!(frame_of(&app, layer), Some(before.translate(8, 0)), "Apply still moves the layer");
+}
+
+#[test]
+fn a_refused_apply_closes_a_failed_preview() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
+    let live = app.session.active().unwrap().doc.clone();
+    let history = app.session.active().unwrap().history.past_len();
+    begin(&mut app, &ctx).unwrap();
+    scale_box(&mut app, 100_000.0, 100_000.0);
+    defer_failing_preview(&mut app, &ctx);
+    app.background_jobs = true;
+
+    commit(&mut app);
+    let job = committing(&app).expect("Apply starts a worker");
+    preview::finish_preview(&mut app, &ctx, true);
+    assert_eq!(committing(&app), Some(job), "the preview failure does not cancel Apply");
+    land_jobs(&mut app);
+
+    assert!(app.ui.transform.is_none() && app.transform_preview.is_none(), "the refused Apply leaves no failed box to edit");
+    assert!(app.ui.status.contains("too large to transform"), "{}", app.ui.status);
+    let state = app.session.active().unwrap();
+    assert!(Arc::ptr_eq(&state.doc, &live));
+    assert_eq!(state.history.past_len(), history);
+    begin(&mut app, &ctx).unwrap();
+    assert!(preview_ready(&app), "a new transform can display the live layer");
+}
+
 fn frame_of(app: &PhotocraftApp, layer: LayerId) -> Option<photocraft_geom::Rect> {
     let st = app.session.active()?;
     Some(photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(layer)?))
@@ -315,6 +377,37 @@ fn clicking_another_layer_row_applies_the_transform() {
     assert_ne!(h.state().session.active().unwrap().active_layer, Some(layer), "the click selected the Background");
     assert!(h.state().ui.transform.is_none(), "the box ended");
     assert_eq!(frame_of(h.state(), layer), Some(before.translate(8, 0)), "the move was applied");
+}
+
+#[test]
+fn transform_menu_keeps_the_requested_mode_when_a_large_preview_finishes() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 4097, "height": 4096, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint opposite corners", |doc, active| {
+            let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for pixel in [photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_geom::Rect::new(4096, 4095, 4097, 4096)] {
+                pixels.fill_rect(pixel, &[1.0, 0.0, 0.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    // The bounds trigger the worker with two painted tiles. Egui's font atlas needs a width of at least 1024.
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+    app.background_jobs = true;
+    crate::menus::invoke(&mut app, &ctx, "edit.transform.skew", json!({})).unwrap();
+    assert!(app.transform_preparing.is_some(), "the preview must be prepared asynchronously");
+    assert!(app.ui.transform.is_none());
+
+    land_jobs(&mut app);
+    let transform = open(&app);
+    assert_eq!(transform.session.current_mode(), TransformMode::Skew);
+    assert_eq!(transform.layer, app.session.active().unwrap().active_layer.unwrap().0);
 }
 
 // ---- Commit and cancel ----
@@ -469,6 +562,26 @@ fn save_for_web_is_off_under_a_pending_transform() {
     assert!(app.ui.transform.is_some(), "the box stays open");
     cancel(&mut app);
     assert!(crate::menus::is_enabled(&app, SAVE_FOR_WEB), "back after the box closes");
+}
+
+/// Share exports the committed document, so, like Save for Web (#6737), it is refused while a box
+/// is pending: the picture would leave out the move. Neither the menu id nor the engine command writes.
+/// `menus::is_enabled` also needs an export service, which this test app has none of, so the
+/// refusal is checked where it happens: `intercept`.
+#[test]
+fn share_is_refused_under_a_pending_transform() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
+    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg").is_none(), "not refused with no box");
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert!(matches!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg"), Some(Err(_))), "refused under the box");
+    assert!(crate::menus::invoke(&mut app, &ctx, "file.export.shareJpg", json!({})).is_err(), "Share doesn't run");
+    let path = std::env::temp_dir().join(format!("pc-share-{}.jpg", std::process::id())).to_string_lossy().into_owned();
+    let r = app.run("file.export.share", json!({"path": path}));
+    assert!(r.is_err() && !std::path::Path::new(&path).exists(), "nor does the engine command write");
+    assert!(app.ui.transform.is_some(), "the box stays open");
+    cancel(&mut app);
+    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg").is_none(), "not refused after the box closes");
 }
 
 /// Layer › Copy CSS reads the committed document, so, as Save for Web (#6737), it is off while a
@@ -1223,7 +1336,7 @@ fn nested_group_preview_excludes_its_siblings() {
 
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     let st = app.session.active_mut().unwrap();
-    let doc = Arc::make_mut(&mut st.doc);
+    let doc = Arc::make_mut(st.doc_mut());
     let target_pixels = doc.layers.pop().unwrap();
     let mut sibling = Layer::raster("sibling", PixelFormat::RGBA8);
     sibling.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(12, 12, 20, 20), &[0.0, 0.0, 1.0, 1.0]);
@@ -1239,7 +1352,7 @@ fn artboard_preview_app(background: photocraft_doc::ArtboardBackground) -> (Box<
     use photocraft_doc::{Artboard, Layer};
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     let st = app.session.active_mut().unwrap();
-    let doc = Arc::make_mut(&mut st.doc);
+    let doc = Arc::make_mut(st.doc_mut());
     let red = doc.layers.pop().unwrap();
     let red_id = red.id;
     let mut blue = Layer::raster("covering blue", photocraft_color::PixelFormat::RGBA8);
@@ -1318,7 +1431,7 @@ fn nested_group_preview_detaches_every_clipped_ancestor() {
 
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     let st = app.session.active_mut().unwrap();
-    let doc = Arc::make_mut(&mut st.doc);
+    let doc = Arc::make_mut(st.doc_mut());
     let target_pixels = doc.layers.pop().unwrap();
     let target = Layer::group("target", vec![target_pixels]);
     let target_id = target.id;
@@ -1340,7 +1453,7 @@ fn several_preview_detaches_clipped_ancestors() {
     use photocraft_doc::Layer;
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     let st = app.session.active_mut().unwrap();
-    let doc = Arc::make_mut(&mut st.doc);
+    let doc = Arc::make_mut(st.doc_mut());
     let first = doc.layers.pop().unwrap();
     let first_id = first.id;
     let mut second = Layer::raster("second", PixelFormat::RGBA8);
@@ -1634,9 +1747,9 @@ fn transform_preview_preserves_displayed_profile_colors() {
                 Ok(())
             })
             .unwrap();
-        app.session.color.settings.monitor_profile = monitor.into();
+        app.session.color_mut().settings.monitor_profile = monitor.into();
         let st = app.session.active().unwrap();
-        let display = app.session.color.canvas_display(&st.doc).unwrap();
+        let display = app.session.color().canvas_display(&st.doc).unwrap();
         assert_eq!(!display.is_identity(), wide_gamut || monitor != "srgb");
         let composite = photocraft_compose::render(&st.doc, bounds);
         let expected = crate::canvas::display_image(Some(&display), &composite);
@@ -1683,7 +1796,7 @@ fn preview_applies_the_linked_mask() {
 #[test]
 fn transform_selection_tint_is_not_document_color() {
     let mut app = app_with_square(8, photocraft_geom::Rect::new(0, 0, 8, 8));
-    app.session.color.settings.monitor_profile = "display-p3".into();
+    app.session.color_mut().settings.monitor_profile = "display-p3".into();
     app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
     let ctx = gpu_ctx();
     begin_selection(&mut app, &ctx).unwrap();
@@ -1708,9 +1821,9 @@ fn transform_covering_layer_uses_the_same_monitor_profile() {
             Ok(())
         })
         .unwrap();
-    app.session.color.settings.monitor_profile = "display-p3".into();
+    app.session.color_mut().settings.monitor_profile = "display-p3".into();
     let doc = app.session.active().unwrap().doc.clone();
-    let display = app.session.color.canvas_display(&doc).unwrap();
+    let display = app.session.color().canvas_display(&doc).unwrap();
     let expected = [lower, upper].map(|id| {
         let mut solo = (*doc).clone();
         for layer in &mut solo.layers {
@@ -1924,6 +2037,26 @@ fn free_transform_moves_the_selected_path_not_pixels() {
     assert!(crate::vector_ui::free_transform_path(&app).is_none());
 }
 
+#[test]
+fn warp_on_edited_type_discards_the_old_deferred_preview() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.sync_views();
+    app.run("type.create", json!({"x": 10, "y": 60, "text": "Hello"})).unwrap();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    defer_failing_preview(&mut app, &ctx);
+    let layer = LayerId(open(&app).layer);
+    let before = frame_of(&app, layer).unwrap();
+    move_box(&mut app, 12.0, 0.0);
+
+    crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).unwrap();
+
+    assert_eq!(frame_of(&app, layer), Some(before.translate(12, 0)), "Warp applies the edit first");
+    assert!(session_warp(&app).on_type, "Warp opens on the moved editable type");
+    assert!(preview_ready(&app), "Warp has a prepared preview of the moved layer");
+}
+
 /// Edit › Transform › Warp on editable type (#3004), as in Photoshop: no rasterize prompt, no
 /// mesh to drag, only the warp styles; the commit is the type's own Warp Text, one step, and
 /// the layer stays type.
@@ -1940,7 +2073,8 @@ fn warp_on_type_takes_a_style_and_keeps_the_type_editable() {
     assert!(!app.dialog_open(), "no prompt");
     let w0 = session_warp(&app).warp.clone();
     assert!(session_warp(&app).on_type, "type takes only the styles");
-    assert_eq!(w0.style, WarpStyle::None);
+    // Unwarped type opens as Arc at Bend 0 (#12499).
+    assert_eq!((w0.style, w0.bend), (WarpStyle::Arc, 0.0));
     // No grid to cut on type.
     assert!(split(&mut app, "edit.transform.splitWarpCrosswise", None).is_err());
     assert_eq!(session_warp(&app).warp, w0, "the refused split changed nothing");
@@ -1998,9 +2132,9 @@ fn warp_mode_drags_a_cylinders_handles_and_commits_it_as_a_cylinder() {
     settle(&mut app);
     // The wrap handle, dragged 3 px right: a quarter of the 12 px half axis further along.
     let mut wrapped = cylinder_of(&app);
-    wrapped[6] = 0.6;
+    wrapped[6] = v0[6] - 0.25;
     drag_cylinder(&mut app, 2, wrapped);
-    assert!((cylinder_of(&app)[6] - 0.6).abs() < 1e-9, "{:?}", cylinder_of(&app));
+    assert!((cylinder_of(&app)[6] - wrapped[6]).abs() < 1e-9, "{:?}", cylinder_of(&app));
     settle(&mut app);
     // A drag on the surface moves the whole cylinder.
     let before = cylinder_of(&app);
@@ -2015,9 +2149,9 @@ fn warp_mode_drags_a_cylinders_handles_and_commits_it_as_a_cylinder() {
     let _ = intercept(&mut app, "edit.undo");
     assert_eq!(cylinder_of(&app), before, "undo takes back the move");
     let _ = intercept(&mut app, "edit.undo");
-    assert!((cylinder_of(&app)[6] - 0.85).abs() < 1e-9, "undo takes back the wrap: {:?}", cylinder_of(&app));
+    assert!((cylinder_of(&app)[6] - v0[6]).abs() < 1e-9, "undo takes back the wrap: {:?}", cylinder_of(&app));
     let _ = intercept(&mut app, "edit.redo");
-    assert!((cylinder_of(&app)[6] - 0.6).abs() < 1e-9, "redo: {:?}", cylinder_of(&app));
+    assert!((cylinder_of(&app)[6] - wrapped[6]).abs() < 1e-9, "redo: {:?}", cylinder_of(&app));
     let v = cylinder_of(&app);
     let steps = app.session.active().unwrap().history.past_len();
     commit(&mut app);
@@ -2202,3 +2336,180 @@ fn ending_the_transform_brings_back_the_tools_options_bar() {
         assert!(h.query_by_label("Reverse").is_some(), "after {key:?} the Gradient members are back");
     }
 }
+
+/// #15548: Free Transform on an unturned, unskewed box shows the horizontal skew as "0", not "-0". The field's value
+/// reads the unit it draws after the number.
+#[test]
+fn an_unskewed_box_shows_its_horizontal_skew_as_zero() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = harness(app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24)), egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label("Horizontal skew").value().as_deref(), Some("0 °"));
+}
+
+#[path = "warp_remove_split_tests.rs"]
+mod warp_remove_split_tests;
+
+#[path = "group_warp_greyed_tests.rs"]
+mod group_warp_greyed_tests;
+
+// ---- A smart object's box keeps referencing its own bounds ----
+
+/// The smart object on the active layer.
+fn active_smart(app: &PhotocraftApp) -> photocraft_doc::SmartObject {
+    let st = app.session.active().unwrap();
+    match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
+        photocraft_doc::LayerContent::Smart(sm) => sm.clone(),
+        _ => panic!("not a smart object"),
+    }
+}
+
+/// A smart object scaled to half and turned 30 degrees by `edit.transform`.
+fn turned_smart_object() -> Box<PhotocraftApp> {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("edit.transform", json!({"scaleX": 50, "scaleY": 50, "rotate": 30})).unwrap();
+    app.sync_views();
+    app
+}
+
+/// The Free Transform of a smart object that was rotated and committed reopens on the object: its box is
+/// turned with it, its fields (read off the frame and the box) are relative to the original placement, and
+/// committing it untouched records the identity step without changing the placement.
+#[test]
+fn a_turned_smart_object_reopens_aligned_and_records_an_untouched_step() {
+    let mut app = turned_smart_object();
+    let (before, steps) = (active_smart(&app), app.session.active().unwrap().history.past_len());
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    let t = open(&app);
+    let q = quad_of(t);
+    let top = (q[1][1] - q[0][1]).atan2(q[1][0] - q[0][0]);
+    let turned = before.transform.m[1].atan2(before.transform.m[0]);
+    assert!(top.abs() > 1e-3 && (top - turned).abs() < 1e-6, "the box's top edge runs along the object's turned x axis: {top} vs {turned}");
+    let r = rect_of(t);
+    let scale = (q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1]) / (r[2] - r[0]);
+    assert!((scale - before.transform.m[0].hypot(before.transform.m[1])).abs() < 1e-6, "the width is the object's cumulative scale");
+    assert!(t.untouched() && t.doc_map().is_some(), "opened as the object is");
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert!(app.ui.transform.is_none(), "the box closed");
+    let history = &app.session.active().unwrap().history;
+    assert_eq!(history.past_len(), steps + 1, "the identity transform is recorded");
+    assert_eq!(history.undo_label(), Some("Free Transform"));
+    assert_eq!(active_smart(&app).transform, before.transform, "the placement is as it was");
+}
+
+/// Scaling the reopened box composes onto the placement once: the object ends where the box it showed was
+/// scaled to, with its rotation kept (not applied twice).
+#[test]
+fn scaling_a_reopened_smart_object_box_keeps_its_rotation() {
+    let mut app = turned_smart_object();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    let (opened, pivot) = (quad_of(open(&app)), open(&app).session.pivot());
+    let want = opened.map(|[x, y]| [pivot.x + 2.0 * (x - pivot.x), pivot.y + 2.0 * (y - pivot.y)]);
+    scale_box(&mut app, 2.0, 2.0);
+    assert!(!open(&app).untouched());
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let st = app.session.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    let (s, _) = photocraft_engine::smart_cmds::placed_box(&st.doc, layer).expect("still a smart object with a box");
+    let h = photocraft_engine::smart_cmds::placement(&active_smart(&app));
+    for (corner, want) in [(s[0], s[1]), (s[2], s[1]), (s[2], s[3]), (s[0], s[3])].into_iter().zip(want) {
+        let got = h.apply(corner.0, corner.1);
+        assert!((got.0 - want[0]).abs() < 1e-6 && (got.1 - want[1]).abs() < 1e-6, "{corner:?} lands on {got:?}, not {want:?}");
+    }
+}
+
+/// A placed object can be moved back to its source rectangle. The framework regards that quad
+/// as its own identity, but it is a real change from the object's opened placement.
+#[test]
+fn a_placed_smart_object_can_transform_back_to_its_source_rectangle() {
+    let mut app = turned_smart_object();
+    let ctx = app.ctx().clone();
+    let before = active_smart(&app);
+    let steps = app.session.active().unwrap().history.past_len();
+    begin(&mut app, &ctx).unwrap();
+    let rect = open(&app).session.rect();
+    let target = BoxState::from_rect(rect);
+    box_events(&mut app, 1, &[target]);
+    settle(&mut app);
+    assert!(!open(&app).untouched());
+    assert!(open(&app).session.is_untouched(), "the framework sees its source rectangle");
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert!(app.ui.transform.is_none());
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+    let after = active_smart(&app);
+    assert_ne!(after.transform, before.transform);
+    let h = photocraft_engine::smart_cmds::placement(&after);
+    for p in BoxState::from_rect(rect).quad {
+        let got = h.apply(p.x, p.y);
+        assert!((got.0 - p.x).abs() < 1e-6 && (got.1 - p.y).abs() < 1e-6, "source point {p:?} maps to {got:?}");
+    }
+}
+
+/// Entering Warp from a smart object's box keeps the session's undo steps: the mesh starts where the box had
+/// carried the layer, Undo leaves Warp for the box as it was and then takes back the scale made before it, and
+/// leaving Warp returns to that box too.
+#[test]
+fn entering_warp_keeps_a_smart_object_box_edits_to_undo() {
+    let mut app = turned_smart_object();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    let (source, opened) = (rect_of(open(&app)), quad_of(open(&app)));
+    // Scaled by a drag, its own undo step.
+    let target = open(&app).session.state().scaled_about_pivot(2.0, 2.0);
+    box_events(&mut app, 1, &[target]);
+    settle(&mut app);
+    let scaled = quad_of(open(&app));
+    assert_ne!(scaled, opened);
+    let (frame, map) = (open(&app).placed.unwrap().frame, open(&app).doc_map().unwrap());
+    enter_warp(&mut app, &ctx);
+    settle(&mut app);
+    for at in BoxState::from_rect(frame).quad {
+        let (got, want) = (session_warp(&app).warp.map(at.x, at.y), map.apply(at));
+        assert!((got.0 - want.x).abs() < 1e-6 && (got.1 - want.y).abs() < 1e-6, "the mesh follows the scaled box: {got:?} vs {want:?}");
+    }
+    let _ = intercept(&mut app, "edit.undo");
+    let t = open(&app);
+    assert!(t.session.warp().is_none(), "Undo left Warp");
+    assert_eq!((rect_of(t), quad_of(t)), (source, scaled), "the scaled box over the object");
+    let _ = intercept(&mut app, "edit.undo");
+    assert_eq!(quad_of(open(&app)), opened, "the scale is taken back");
+    assert!(open(&app).untouched());
+    let _ = intercept(&mut app, "edit.redo");
+    let _ = intercept(&mut app, "edit.redo");
+    assert!(open(&app).session.warp().is_some(), "Redo reaches Warp again");
+    leave_warp(&mut app);
+    let t = open(&app);
+    assert_eq!((rect_of(t), quad_of(t)), (source, scaled), "leaving Warp gives back the turned box");
+    assert!(t.doc_map().is_some());
+}
+
+/// Under a perspective placement the reopened box's reference point is where the contents' centre lands, not
+/// the average of the box's corners.
+#[test]
+fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("edit.transform", json!({"quad": [[8, 8], [40, 16], [40, 32], [8, 40]]})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    let t = open(&app);
+    let (s, pivot, q) = (rect_of(t), t.session.pivot(), quad_of(t));
+    let centre = photocraft_engine::smart_cmds::placement(&active_smart(&app)).apply((s[0] + s[2]) / 2.0, (s[1] + s[3]) / 2.0);
+    assert!((pivot.x - centre.0).abs() < 1e-6 && (pivot.y - centre.1).abs() < 1e-6, "{pivot:?} vs {centre:?}");
+    let average = q.iter().map(|p| p[0] / 4.0).sum::<f64>();
+    assert!((pivot.x - average).abs() > 1.0, "the placement is in perspective, so the corners' average is elsewhere");
+}
+
+#[cfg(test)]
+#[path = "warp_type_defaults_tests.rs"]
+mod warp_type_defaults_tests;

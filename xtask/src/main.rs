@@ -5,15 +5,19 @@
 
 mod cache_units;
 mod cargo_env;
+mod changed_test_candidates;
 mod corpus;
 mod corpus_pins;
+#[cfg(feature = "framework-checks")]
 mod i18n_report;
 mod ico;
 mod layers;
 mod panel_commands;
 mod perf;
 mod pinned;
+mod pr_test_priority;
 mod scorecard;
+mod script_hosts;
 mod shards;
 mod stats;
 mod test_binaries;
@@ -34,11 +38,13 @@ commands:
                   dispatching a command id (allowlist: xtask/src/panel_commands.rs)
   test-binaries   fail on a single-file test binary (crates/*/tests/*.rs): integration tests are modules of tests/it/main.rs
                   (allowlist: xtask/src/test_binaries.rs)
+  script-hosts    fail on app code that starts PowerShell, osascript or another script host, or compiles code with
+                  Add-Type/DllImport at run time (allowlist: xtask/src/script_hosts.rs)
   wasm            cargo check --target wasm32-unknown-unknown for the wasm-safe crates (one call, plus
                   one per optional web feature)
   test            workspace tests (cargo nextest when installed, else cargo test), then doctests
   ci [lint | archive [--gpu-shard] | build | tests [--from <dir> [--shard <k>]] [--gpu | --no-gpu] | <step>]
-                  the CI gate: fmt --check, egui-fork, clippy -D warnings, layers, panel-commands, scorecard --check,
+                  the CI gate: fmt --check, egui-fork, clippy -D warnings, layers, panel-commands, script-hosts, scorecard --check,
                   tests (nextest --profile ci), panic_hunt, doctests, wasm and the i18n-report, with --locked
                   --features heif (stops at first failure). The gate splits it over its jobs: `lint` runs the
                   steps that need no test build; `archive` builds the tests into the nextest archive at
@@ -88,6 +94,7 @@ fn main() -> ExitCode {
         Some("egui-fork") => cmd_egui_fork(),
         Some("panel-commands") => panel_commands::run(&root()),
         Some("test-binaries") => test_binaries::run(&root()),
+        Some("script-hosts") => script_hosts::run(&root()),
         Some("wasm") => cmd_wasm(),
         Some("test") => cmd_test().and_then(|()| cmd_doctest()),
         Some("ci") => ci_from_args(&rest, ci_exclude()).and_then(|(plan, options)| cmd_ci(&plan, &options)),
@@ -95,7 +102,7 @@ fn main() -> ExitCode {
         Some("test-corpus") => corpus::test_cmd(&rest),
         Some("stats") => stats::run(&root(), rest.contains(&"--exact")),
         Some("parity") => cmd_parity(),
-        Some("i18n-report") => i18n_report::run(&root()),
+        Some("i18n-report") => cmd_i18n_report(),
         Some("perf") => perf::run(&root(), &rest),
         Some("scorecard") => scorecard::run(&root(), &rest),
         Some("version") => version::run(&root(), &rest),
@@ -151,12 +158,36 @@ pub fn target_dir() -> Result<PathBuf, String> {
 
 /// Two egui revisions in one build give two incompatible `Ui` types, so the workspace's egui
 /// `[patch]` must name the revision the craft framework is built with.
+#[cfg(feature = "framework-checks")]
 fn cmd_egui_fork() -> Result<(), String> {
     let path = root().join("Cargo.lock");
     let lock = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     craft::egui_fork::check_lockfile(&lock)?;
     println!("OK: every egui package comes from {} at {}.", craft::egui_fork::GIT, craft::egui_fork::REV);
     Ok(())
+}
+
+#[cfg(feature = "framework-checks")]
+fn cmd_i18n_report() -> Result<(), String> {
+    i18n_report::run(&root())
+}
+
+// An explicitly minimal xtask can still run either check when asked for it.
+#[cfg(not(feature = "framework-checks"))]
+fn run_framework_check(name: &str) -> Result<(), String> {
+    let mut c = cargo();
+    c.args(["run", "--locked", "-p", "xtask", "--features", "framework-checks", "--", name]);
+    run(c, name)
+}
+
+#[cfg(not(feature = "framework-checks"))]
+fn cmd_egui_fork() -> Result<(), String> {
+    run_framework_check("egui-fork")
+}
+
+#[cfg(not(feature = "framework-checks"))]
+fn cmd_i18n_report() -> Result<(), String> {
+    run_framework_check("i18n-report")
 }
 
 fn cmd_layers() -> Result<(), String> {
@@ -265,10 +296,6 @@ fn cmd_test() -> Result<(), String> {
     run(c, &format!("cargo {tool} {}", TEST_TARGETS.join(" ")))
 }
 
-/// What the CI gate adds to every build: `--locked`, and the optional craft-heif decoder that
-/// official builds open HEIC photos with.
-const GATE_ARGS: [&str; 4] = ["--workspace", "--locked", "--features", "heif"];
-
 /// Where a `ci` step runs when the gate splits the work over its jobs. `cargo xtask ci` alone runs
 /// every step, in the order of [`CI_STEPS`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -308,6 +335,8 @@ struct CiOptions {
     selection: Selection,
     /// Workspace packages left out of the test build and the doctests ($PHOTOCRAFT_CI_EXCLUDE).
     exclude: Vec<String>,
+    /// Build the real-file corpus tests in ($PHOTOCRAFT_CORPUS_TESTS=1, the gate): see CORPUS_FEATURES.
+    corpus: bool,
 }
 
 /// The archives `ci archive` writes.
@@ -325,13 +354,14 @@ type StepFn = fn(&CiOptions) -> Result<(), String>;
 type CiPlan = Vec<(&'static str, StepFn)>;
 
 /// The CI gate's steps, in the order `cargo xtask ci` runs them.
-const CI_STEPS: [(&str, Part, StepFn); 12] = [
+const CI_STEPS: [(&str, Part, StepFn); 13] = [
     ("fmt", Part::Lint, step_fmt),
     ("egui-fork", Part::Lint, |_| cmd_egui_fork()),
     ("clippy", Part::Lint, step_clippy),
     ("layers", Part::Lint, |_| cmd_layers()),
     ("panel-commands", Part::Lint, |_| panel_commands::run(&root())),
     ("test-binaries", Part::Lint, |_| test_binaries::run(&root())),
+    ("script-hosts", Part::Lint, |_| script_hosts::run(&root())),
     ("scorecard", Part::Lint, |_| scorecard::run(&root(), &["--check"])),
     ("test", Part::Test, |o| step_tests(o, false)),
     ("panic_hunt", Part::Test, |o| step_tests(o, true)),
@@ -348,13 +378,13 @@ fn step_fmt(_: &CiOptions) -> Result<(), String> {
 
 fn step_clippy(_: &CiOptions) -> Result<(), String> {
     let mut c = cargo();
-    c.arg("clippy").args(GATE_ARGS).args(["--all-targets", "--keep-going", "--", "-D", "warnings"]);
+    c.arg("clippy").args(gate_args(&[], false)).args(["--all-targets", "--keep-going", "--", "-D", "warnings"]);
     run(c, "cargo clippy --workspace --locked --features heif --all-targets --keep-going -- -D warnings")
 }
 
 fn step_doctest(o: &CiOptions) -> Result<(), String> {
     let mut c = cargo();
-    c.arg("test").args(gate_args(&o.exclude)).arg("--doc");
+    c.arg("test").args(gate_args(&o.exclude, false)).arg("--doc");
     if cache_units::file().is_some() {
         c.args(["--message-format", "json-render-diagnostics"]);
     }
@@ -364,15 +394,32 @@ fn step_doctest(o: &CiOptions) -> Result<(), String> {
 
 fn step_i18n(_: &CiOptions) -> Result<(), String> {
     // Lists missing translations for the log; a missing string shows in English, so it never fails CI.
-    if let Err(e) = i18n_report::run(&root()) {
+    if let Err(e) = cmd_i18n_report() {
         eprintln!("warning: i18n report failed: {e}");
     }
     Ok(())
 }
 
-/// GATE_ARGS without the excluded packages.
-fn gate_args(exclude: &[String]) -> Vec<String> {
-    let mut args: Vec<String> = GATE_ARGS.iter().map(|a| a.to_string()).collect();
+/// Workspace packages that expose the optional decoder used by official builds.
+const HEIF_PACKAGES: [&str; 4] = ["photocraft", "photocraft-cli", "photocraft-io", "photocraft-web"];
+
+/// The archive's real-file tests require the corpus fetched by scripts/ci-test-shard.sh.
+const CORPUS_FEATURES: [(&str, &str); 2] = [("photocraft-io", "photocraft-io/corpus"), ("photocraft-engine", "photocraft-engine/corpus")];
+
+fn gate_args(exclude: &[String], corpus: bool) -> Vec<String> {
+    let selected = |package: &str| !exclude.iter().any(|excluded| excluded == package);
+    let mut features = Vec::new();
+    // Cargo rejects --features heif when all packages exposing it are excluded.
+    if HEIF_PACKAGES.into_iter().any(selected) {
+        features.push("heif");
+    }
+    if corpus {
+        features.extend(CORPUS_FEATURES.into_iter().filter_map(|(package, feature)| selected(package).then_some(feature)));
+    }
+    let mut args = vec!["--workspace".to_string(), "--locked".to_string()];
+    if !features.is_empty() {
+        args.extend(["--features".to_string(), features.join(",")]);
+    }
     for package in exclude {
         args.extend(["--exclude".to_string(), package.clone()]);
     }
@@ -380,8 +427,8 @@ fn gate_args(exclude: &[String]) -> Vec<String> {
 }
 
 /// The test build every test step shares: the gate's packages and features, TEST_TARGETS.
-fn test_build_args(exclude: &[String]) -> Vec<String> {
-    let mut args = gate_args(exclude);
+fn test_build_args(exclude: &[String], corpus: bool) -> Vec<String> {
+    let mut args = gate_args(exclude, corpus);
     args.extend(TEST_TARGETS[1..].iter().map(|a| a.to_string()));
     args
 }
@@ -437,7 +484,7 @@ fn nextest_args(o: &CiOptions, panic_hunt: bool, gpu: Option<&str>, shard: Optio
             path(root()),
         ]);
     } else {
-        args.extend(test_build_args(&o.exclude));
+        args.extend(test_build_args(&o.exclude, o.corpus));
     }
     if let Some(partition) = &o.partition {
         args.extend(["--partition".to_string(), partition.clone()]);
@@ -479,15 +526,25 @@ fn step_tests(o: &CiOptions, panic_hunt: bool) -> Result<(), String> {
             c.args(["test", "-p", "photocraft-engine", "--locked", "--features", "photocraft-io/heif", "--test", "panic_hunt", "--", "--ignored"]);
         } else {
             eprintln!("note: cargo-nextest is not installed, running cargo test (cargo install cargo-nextest --locked)");
-            c.arg("test").args(test_build_args(&o.exclude));
+            c.arg("test").args(test_build_args(&o.exclude, o.corpus));
         }
     } else {
         let gpu = if o.selection == Selection::All { None } else { Some(read_gpu_filter()?) };
         let shard = match (&o.from, o.shard) {
-            (Some(from), Some(k)) => read_shard_filter(from, k, o.selection)?,
+            (Some(from), Some(k)) => Some(read_shard(from, k, o.selection)?),
             _ => None,
         };
-        c.args(nextest_args(o, panic_hunt, gpu.as_deref(), shard.as_deref()));
+        let filter = shard.as_ref().and_then(shards::Shard::filter);
+        let mut args = nextest_args(o, panic_hunt, gpu.as_deref(), filter.as_deref());
+        if cfg!(target_os = "linux")
+            && !panic_hunt
+            && o.selection == Selection::NoGpu
+            && let (Some(from), Some(shard)) = (&o.from, &shard)
+            && let Some(config) = pr_test_priority::write_config(from, shard)
+        {
+            drop(args.splice(1..1, ["--tool-config-file".into(), config]));
+        }
+        c.args(args);
     }
     let what = shown(&c);
     run(c, &what)
@@ -508,14 +565,14 @@ fn build_tests(o: &CiOptions) -> Result<(), String> {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", plan.display())),
                 _ => {}
             }
-            c.args(["nextest", "archive", "--profile", "ci"]).args(test_build_args(&o.exclude)).arg("--archive-file").arg(file);
+            c.args(["nextest", "archive", "--profile", "ci"]).args(test_build_args(&o.exclude, o.corpus)).arg("--archive-file").arg(file);
             if recording {
                 c.args(["--cargo-message-format", "json-render-diagnostics"]);
             }
         }
         Some(Archive::Shards { dir, name, shards, gpu_shard }) => return build_shard_archives(o, dir, name, *shards, *gpu_shard),
         None => {
-            c.args(["test", "--no-run"]).args(test_build_args(&o.exclude));
+            c.args(["test", "--no-run"]).args(test_build_args(&o.exclude, o.corpus));
             if recording {
                 c.args(["--message-format", "json-render-diagnostics"]);
             }
@@ -526,16 +583,36 @@ fn build_tests(o: &CiOptions) -> Result<(), String> {
 }
 
 /// `cargo nextest list --profile ci --message-format json` of the test build, with `args`.
-fn nextest_list(o: &CiOptions, args: &[&str]) -> Result<serde_json::Value, String> {
+fn nextest_list(o: &CiOptions, args: &[&str], record: bool) -> Result<serde_json::Value, String> {
     let mut c = cargo();
-    c.args(["nextest", "list", "--profile", "ci", "--message-format", "json"]).args(test_build_args(&o.exclude)).args(args);
-    let what = shown(&c);
-    eprintln!("$ {what}");
-    let out = c.stderr(Stdio::inherit()).output().map_err(|e| format!("{what}: failed to spawn: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("{what}: exited with {}", out.status));
+    c.args(["nextest", "list", "--profile", "ci", "--message-format", "json"]).args(test_build_args(&o.exclude, o.corpus)).args(args);
+    let record = record.then(cache_units::file).flatten();
+    if record.is_some() {
+        c.args(["--cargo-message-format", "json-render-diagnostics"]);
     }
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("{what}: bad JSON: {e}"))
+    let what = shown(&c);
+    let out = if let Some(file) = record {
+        cache_units::capture_recorded(c, &what, &file)?
+    } else {
+        eprintln!("$ {what}");
+        let out = c.stderr(Stdio::inherit()).output().map_err(|e| format!("{what}: failed to spawn: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("{what}: exited with {}", out.status));
+        }
+        out.stdout
+    };
+    serde_json::from_slice(&out).map_err(|e| format!("{what}: bad JSON: {e}"))
+}
+
+/// Arguments for packing a single shard's nextest archive at fast zstd compression.
+fn shard_archive_args(o: &CiOptions, shard: &shards::Shard, file: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = ["nextest", "archive", "--profile", "ci", "--zstd-level", "1"].into_iter().map(Into::into).collect();
+    args.extend(test_build_args(&o.exclude, o.corpus).into_iter().map(Into::into));
+    args.push("-E".into());
+    args.push(shard.archive_filter().into());
+    args.push("--archive-file".into());
+    args.push(file.as_os_str().to_owned());
+    args
 }
 
 /// The gate's build job with per-shard archives: builds the tests, lists them, plans which binaries
@@ -550,7 +627,7 @@ fn build_shard_archives(o: &CiOptions, dir: &Path, name: &str, shards: usize, gp
     });
     let times = shards::Times::parse(&text, os)?;
     // The build itself, and every binary it made.
-    let built = nextest_list(o, &["--list-type", "binaries-only"])?;
+    let built = nextest_list(o, &["--list-type", "binaries-only"], true)?;
     let ids: Vec<String> = built.get("rust-binaries").and_then(serde_json::Value::as_object).ok_or("nextest list: no rust-binaries")?.keys().cloned().collect();
     // With a GPU shard every binary is listed against the gpu group; otherwise only the split ones.
     let filter = if gpu_shard {
@@ -559,31 +636,61 @@ fn build_shard_archives(o: &CiOptions, dir: &Path, name: &str, shards: usize, gp
         let split: Vec<String> = shards::binaries_to_list(&ids, &times, shards).iter().map(|b| format!("binary_id(={b})")).collect();
         if split.is_empty() { "none()".to_string() } else { split.join(" | ") }
     };
-    let listing = nextest_list(o, &["--run-ignored", "all", "-E", &filter])?;
+    let listing = nextest_list(o, &["--run-ignored", "all", "-E", &filter], false)?;
     let (binaries, target) = shards::parse_listing(&listing, gpu_shard)?;
-    let plan = shards::plan(&binaries, &times, shards, gpu_shard)?;
+    let mut plan = shards::plan(&binaries, &times, shards, gpu_shard)?;
+    if cfg!(target_os = "linux") && gpu_shard {
+        match pr_test_priority::select(&root(), &binaries, &listing) {
+            Ok(tests) => {
+                let mut count = 0;
+                for test in tests {
+                    let mut owners = plan.shards[1..].iter_mut().filter(|shard| shard.contains_test(&test));
+                    if let Some(owner) = owners.next()
+                        && owners.next().is_none()
+                    {
+                        owner.prioritized.push(test);
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    eprintln!("PR test priority: {count} exact changed tests in their existing shards");
+                }
+            }
+            Err(message) => eprintln!("note: PR test priority unavailable ({message}); using ordinary order"),
+        }
+    }
     eprint!("{}", plan.summary());
     let plan_path = target.join(shards::PLAN_FILE);
     let json = serde_json::to_string_pretty(&plan).map_err(|e| format!("shard plan: {e}"))?;
     std::fs::write(&plan_path, json).map_err(|e| format!("{}: {e}", plan_path.display()))?;
-    for (k, shard) in plan.shards.iter().enumerate() {
-        let file = dir.join((k + 1).to_string()).join(name);
+    for k in 0..plan.shards.len() {
         std::fs::create_dir_all(dir.join((k + 1).to_string())).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let mut c = cargo();
-        c.args(["nextest", "archive", "--profile", "ci"])
-            .args(test_build_args(&o.exclude))
-            .arg("-E")
-            .arg(shard.archive_filter())
-            .arg("--archive-file")
-            .arg(&file);
-        run(c, &format!("cargo nextest archive (shard {}: {} binaries) --archive-file {}", k + 1, shard.binaries.len(), file.display()))?;
+    }
+    let results: Vec<Result<(), String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = plan
+            .shards
+            .iter()
+            .enumerate()
+            .map(|(k, shard)| {
+                let file = dir.join((k + 1).to_string()).join(name);
+                s.spawn(move || {
+                    let mut c = cargo();
+                    c.args(shard_archive_args(o, shard, &file));
+                    run(c, &format!("cargo nextest archive (shard {}: {} binaries) --archive-file {}", k + 1, shard.binaries.len(), file.display()))
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("cargo nextest archive worker thread panicked".into()))).collect()
+    });
+    for result in results {
+        result?;
     }
     Ok(())
 }
 
 /// Shard `k`'s filterset from the plan its archive carries, extracted to `from`, once the plan is
 /// checked against the archive and the selection.
-fn read_shard_filter(from: &Path, k: usize, selection: Selection) -> Result<Option<String>, String> {
+fn read_shard(from: &Path, k: usize, selection: Selection) -> Result<shards::Shard, String> {
     let read = |path: PathBuf| -> Result<String, String> { std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display())) };
     let plan_path = from.join("target").join(shards::PLAN_FILE);
     let plan: shards::Plan = serde_json::from_str(&read(plan_path.clone())?).map_err(|e| format!("{}: {e}", plan_path.display()))?;
@@ -600,7 +707,7 @@ fn read_shard_filter(from: &Path, k: usize, selection: Selection) -> Result<Opti
         shard.binaries.len(),
         if shard.parts.is_empty() { String::new() } else { format!(", part of {}", shard.parts.keys().cloned().collect::<Vec<_>>().join(", ")) }
     );
-    Ok(shard.filter())
+    Ok(shard.clone())
 }
 
 /// nextest does not run doctests.
@@ -625,7 +732,16 @@ fn ci_exclude() -> Vec<String> {
 /// The steps `cargo xtask ci <args>` runs, and how: no argument runs every step; a part (`lint`,
 /// `build`, `tests`) runs the steps of one gate job; a step's name runs that step.
 fn ci_from_args(args: &[&str], exclude: Vec<String>) -> Result<(CiPlan, CiOptions), String> {
-    let mut options = CiOptions { build_only: false, partition: None, archive: None, from: None, shard: None, selection: Selection::All, exclude };
+    let mut options = CiOptions {
+        build_only: false,
+        partition: None,
+        archive: None,
+        from: None,
+        shard: None,
+        selection: Selection::All,
+        exclude,
+        corpus: std::env::var_os("PHOTOCRAFT_CORPUS_TESTS").is_some_and(|v| v == "1"),
+    };
     let mut gpu_shard = false;
     let mut what = None;
     let mut it = args.iter();
@@ -785,6 +901,7 @@ mod ci_tests {
             partition: Some("hash:2/3".into()),
             selection: Selection::NoGpu,
             exclude: vec!["photocraft-web".into()],
+            corpus: false,
         };
         let build = "--workspace --locked --features heif --exclude photocraft-web --lib --bins --tests";
         let args = nextest_args(&options, false, Some("package(g)"), None).join(" ");
@@ -796,7 +913,26 @@ mod ci_tests {
         // The whole run keeps nextest's default: a panic hunt that matches nothing fails.
         let here = CiOptions { partition: None, selection: Selection::All, ..options };
         assert!(!nextest_args(&here, true, None, None).join(" ").contains("--no-tests"));
-        assert_eq!(test_build_args(&here.exclude).join(" "), build);
+        assert_eq!(test_build_args(&here.exclude, false).join(" "), build);
+        assert_eq!(
+            test_build_args(&here.exclude, true).join(" "),
+            "--workspace --locked --features heif,photocraft-io/corpus,photocraft-engine/corpus --exclude photocraft-web --lib --bins --tests"
+        );
+        // A package the build leaves out cannot get a feature.
+        let args = test_build_args(&["photocraft-io".to_string()], true).join(" ");
+        assert!(args.contains("--features heif,photocraft-engine/corpus ") && !args.contains("photocraft-io/corpus"), "{args}");
+    }
+
+    #[test]
+    fn reduced_test_builds_only_request_features_of_selected_packages() {
+        let mut excluded = ["photocraft", "photocraft-cli", "photocraft-io", "photocraft-web", "photocraft-engine"].map(String::from).to_vec();
+        for args in [test_build_args(&excluded, true), gate_args(&excluded, false)] {
+            assert!(!args.iter().any(|arg| arg == "--features"), "{args:?}");
+            assert!(args.iter().any(|arg| arg == "--locked"), "{args:?}");
+        }
+        excluded.pop();
+        let args = test_build_args(&excluded, true).join(" ");
+        assert!(args.contains("--features photocraft-engine/corpus "), "{args}");
     }
 
     #[test]
@@ -852,5 +988,15 @@ mod ci_tests {
         assert!(gpu_filter(&toml::from_str("[profile.default]").unwrap()).is_err());
         // The workspace's own group exists and parses.
         assert!(read_gpu_filter().unwrap().contains("package(photocraft-gpu)"));
+    }
+
+    #[test]
+    fn shard_archive_args_use_fast_zstd_and_shard_filter() {
+        let o = ci_from_args(&[], vec!["photocraft-web".into()]).unwrap().1;
+        let shard = shards::Shard { binaries: ["photocraft-geom".into()].into_iter().collect(), seconds: 0.1, ..Default::default() };
+        let args: Vec<String> = shard_archive_args(&o, &shard, Path::new("/tmp/1/a.tar.zst")).into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|w| w == ["--zstd-level", "1"]));
+        assert!(args.windows(2).any(|w| w == ["--archive-file", "/tmp/1/a.tar.zst"]));
+        assert!(args.windows(2).any(|w| w == ["-E", "binary_id(=photocraft-geom)"]));
     }
 }

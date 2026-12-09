@@ -177,9 +177,16 @@ fn percent(x: f32, lo: f32, hi: f32) -> Value {
     Value::Integer(i32::from(clamp_i16(x.clamp(lo, hi))))
 }
 
-/// Vibrance payload.
-pub(super) fn vibrance(vibrance: f32, saturation: f32) -> Vec<u8> {
-    let d = Descriptor::new("null").with("vibrance", percent(vibrance, -100.0, 100.0)).with("Strt", percent(saturation, -100.0, 100.0));
+/// Vibrance payload. Photoshop omits a key whose value is 0, so the `temperature` and `tint`
+/// keys (#18836) are written only when non-zero: a layer without them keeps its old block bytes.
+pub(super) fn vibrance(vibrance: f32, saturation: f32, temperature: f32, tint: f32) -> Vec<u8> {
+    let mut d = Descriptor::new("null").with("vibrance", percent(vibrance, -100.0, 100.0)).with("Strt", percent(saturation, -100.0, 100.0));
+    if temperature != 0.0 {
+        d = d.with("temperature", percent(temperature, -100.0, 100.0));
+    }
+    if tint != 0.0 {
+        d = d.with("tint", percent(tint, -100.0, 100.0));
+    }
     VersionedDescriptor::new(d).to_bytes()
 }
 
@@ -234,6 +241,19 @@ pub(super) fn channel_mixer(matrix: &[[f32; 4]; 3], monochrome: bool) -> Vec<u8>
         }
         v.extend_from_slice(&[0, 0]);
         v.extend_from_slice(&pct(row[3]));
+    }
+    v
+}
+
+/// CMYK Channel Mixer payload: the cyan, magenta, yellow and black records (each C, M, Y, K and
+/// constant), 44 bytes as Photoshop writes them (photoshop corpus cmyk8 and cmyk16
+/// channel-mixer.psd). With `monochrome` the first record is the black ink's mix.
+pub(super) fn channel_mixer_cmyk(rows: &[[f32; 5]; 4], monochrome: bool) -> Vec<u8> {
+    let mut v = words(&[1, u16::from(monochrome)]);
+    for row in rows {
+        for x in row {
+            v.extend_from_slice(&clamp_i16((x * 100.0).clamp(-200.0, 200.0)).to_be_bytes());
+        }
     }
     v
 }
