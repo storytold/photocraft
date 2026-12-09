@@ -332,13 +332,14 @@ pub fn inject_target(s: &Session, id: &str, params: Value) -> Value {
 }
 
 /// The commands that run once per ink plate while every ink of a Multichannel document is
-/// targeted (#19850): the brush-style paint tools, which have no composite behaviour there. Every
+/// targeted (#19850): the brush-style paint tools, which have no composite behaviour there (the Art History Brush keeps its own refusal). Every
 /// other command keeps treating that target as the composite: Edit › Fill writes its grey into
 /// every ink itself (#17479, and refuses 16- and 32-bit), and the filters, adjustments and Clear
 /// stay refused on the empty Background row until a channel is picked
 /// (`pixel_edits_of_the_background_are_refused_and_the_inks_stay`).
 fn fans_out_over_inks(id: &str) -> bool {
-    PAINT_IDS.contains(&id)
+    // The Art History Brush paints only into one channel or all default channels and answers with its own alert while every ink is targeted (#18510).
+    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush"
 }
 
 /// The ink plates a pixel command runs on, one after the other, when every ink of a Multichannel
