@@ -887,8 +887,18 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         }
     }
     let method = photocraft_io::raw::Demosaic::Ahd;
-    let mut raw =
-        RawOpen { document, name: "pattern.dng".into(), path: None, bytes: None, decoded: None, developed_with: method, demosaic: method, crop: None };
+    let mut raw = RawOpen {
+        document,
+        name: "pattern.dng".into(),
+        path: None,
+        bytes: None,
+        decoded: None,
+        developed_with: method,
+        demosaic: method,
+        crop: None,
+        marks: Default::default(),
+        trash: false,
+    };
     let (unshown, _) = filmstrip::first_settings(&app, &mut raw);
     open_raw(&mut app, &ctx, raw).unwrap();
     let current = shown(&app);
@@ -930,7 +940,9 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 developed_with: Default::default(),
                 demosaic: Default::default(),
                 decoded: None,
-                crop: None
+                crop: None,
+                marks: Default::default(),
+                trash: false,
             }
         )
         .is_err()
@@ -1738,3 +1750,6 @@ fn a_pathless_png_keeps_no_bytes() {
 
 #[path = "sidecar_choice_tests.rs"]
 mod sidecar_choice_tests;
+
+#[path = "raw_ratings_tests.rs"]
+mod raw_ratings_tests;

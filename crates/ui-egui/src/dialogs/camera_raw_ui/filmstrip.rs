@@ -6,6 +6,7 @@
 use super::open::{Target, commit_open_raw, open_raw_with, return_on_failure};
 use super::sidecar::read_configured_sidecar;
 use super::{CameraRaw, PhotocraftApp, RawOpen, Rect, Value, hosted, image, json, workspace_demosaic};
+use craft::imaging::ui::raw_develop::{RawFilmItem, RawFilmMeta, RawLabel};
 use photocraft_engine::color_cmds::ColorExt;
 
 /// Long side of a filmstrip thumbnail, in pixels.
@@ -73,6 +74,60 @@ fn shrink(px: &[[f32; 4]], w: usize, h: usize) -> (Vec<[f32; 4]>, usize, usize) 
         }
     }
     (acc.iter().map(|a| if a[4] > 0.0 { [a[0] / a[4], a[1] / a[4], a[2] / a[4], a[3] / a[4]] } else { [0.0; 4] }).collect(), tw, th)
+}
+
+/// The filmstrip tile of `raw`: its name, its sidecar's rating and label, its deletion mark, and
+/// what its EXIF and its size tell the dialog's sort and filter (left out where the file has none).
+pub(super) fn film_item(app: &PhotocraftApp, raw: &RawOpen) -> RawFilmItem {
+    let mut item = RawFilmItem::new(raw.name.clone());
+    item.rating = raw.marks.rating.min(5);
+    item.label = raw.marks.label.as_deref().and_then(RawLabel::from_xmp);
+    item.delete = raw.trash;
+    let Some(doc) = super::open::document_index(app, raw.document).and_then(|i| app.session.documents().get(i)).map(|st| &st.doc) else {
+        return item;
+    };
+    let exif = doc.metadata.exif.as_deref().map(|e| photocraft_algo::exif::read(e)).unwrap_or_default();
+    let positive = |v: Option<f64>| v.filter(|v| v.is_finite() && *v > 0.0);
+    let text = |v: Option<String>| v.map(|v| v.trim().chars().take(200).collect::<String>()).filter(|v| !v.is_empty());
+    let camera = [exif.make.clone(), exif.model.clone()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let area = doc.bounds();
+    let mut meta = RawFilmMeta::default();
+    // EXIF writes `2024:02:17 12:40:19`; the dialog sorts ISO 8601 text and filters by its day.
+    meta.captured = exif
+        .date_taken
+        .as_deref()
+        .and_then(|d| chrono::NaiveDateTime::parse_from_str(d.trim(), "%Y:%m:%d %H:%M:%S").ok())
+        .map(|d| d.format("%Y-%m-%dT%H:%M:%S").to_string());
+    meta.camera = text(Some(camera));
+    meta.lens = text(exif.lens.clone());
+    meta.aperture = positive(exif.f_number);
+    meta.focal_length = positive(exif.focal_length);
+    meta.shutter = positive(exif.exposure_time);
+    meta.iso = positive(exif.iso);
+    meta.pixels = (area.width() > 0 && area.height() > 0).then(|| [area.width(), area.height()]);
+    item.meta = meta;
+    item
+}
+
+/// Copies the dialog's ratings, labels and deletion marks onto the raws they belong to: each
+/// tile is a raw of the shelf, in order, and a shown raw that isn't on the shelf is the tile after
+/// them. Open and Done write what this copied.
+pub(super) fn sync_marks(app: &mut PhotocraftApp) {
+    let Some(items) = hosted(app).map(|shown| shown.workspace().items().to_vec()) else { return };
+    let mark = |raw: &mut RawOpen, item: &RawFilmItem| {
+        raw.marks = photocraft_io::camera_raw_xmp::Marks { rating: item.rating.min(5), label: item.label.map(|label| label.xmp_name().to_owned()) };
+        raw.trash = item.delete;
+    };
+    for (held, item) in app.raw_shelf.iter_mut().zip(&items) {
+        mark(&mut held.raw, item);
+    }
+    let shelf = &app.raw_shelf;
+    if let Some(shown) = app.raw.as_mut().and_then(|s| s.raw_open.as_mut()) {
+        let index = shelf.iter().position(|h| h.raw.document == shown.document).unwrap_or(shelf.len());
+        if let Some(item) = items.get(index) {
+            mark(shown, item);
+        }
+    }
 }
 
 /// Hands each held raw's thumbnail to the workspace's tile, with whether the raw is edited.
@@ -219,8 +274,9 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
     Ok(json!({"opened": opened}))
 }
 
-/// Done: saves each raw's settings to its sidecar, as Camera Raw's Done does, and opens none of
-/// them (they close again). `settings` are the shown raw's.
+/// Done: saves each raw's settings, rating and label to its sidecar, as Camera Raw's Done does,
+/// opens none of them (they close again) and moves the raws marked for deletion to the system's
+/// trash. `settings` are the shown raw's.
 pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw) -> Value {
     use super::sidecar::Stored;
     let Some(raw) = app.raw.as_ref().and_then(|s| s.raw_open.clone()) else { return Value::Null };
@@ -233,7 +289,8 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw) -> Value {
         };
         raws.push((held_raw, p));
     }
-    let stored: Vec<Stored> = raws.iter().map(|(raw, p)| super::sidecar::store_sidecar(app, raw, p)).collect();
+    // A raw marked for deletion keeps no sidecar: it goes to the trash once the others are saved.
+    let stored: Vec<Stored> = raws.iter().filter(|(raw, _)| !raw.trash).map(|(raw, p)| super::sidecar::store_sidecar(app, raw, p)).collect();
     let saved: Vec<&String> = stored.iter().filter_map(|s| if let Stored::Written(name) = s { Some(name) } else { None }).collect();
     // A failed write (already in a notice) keeps the dialog and every raw open, so no edit is lost.
     if stored.contains(&Stored::Failed) {
@@ -257,5 +314,40 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw) -> Value {
         }
     }
     app.sync_views();
-    json!({"done": true, "saved": saved})
+    let marked: Vec<RawOpen> = raws.into_iter().map(|(raw, _)| raw).filter(|raw| raw.trash).collect();
+    let (trashed, kept) = trash_marked(app, &marked);
+    if !trashed.is_empty() {
+        let moved = crate::i18n::fmt(tl!("Moved {files} to the trash"), &[("files", &trashed.join(", "))]);
+        app.ui.status = if stored.is_empty() { moved } else { format!("{}; {moved}", app.ui.status) };
+    }
+    json!({"done": true, "saved": saved, "trashed": trashed, "notTrashed": kept})
+}
+
+/// Moves the files of `raws`, marked for deletion, to the system's trash, where the user can put
+/// them back. Never for an automation request (it has no authority over the user's files), and
+/// never deleted for good: a raw without a file, a system without a trash or a move that fails
+/// keeps the file, in a notice. The names moved, and the names kept.
+fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<String>) {
+    let (mut moved, mut kept) = (Vec::new(), Vec::new());
+    for raw in raws {
+        if app.automation_input || app.session.authorize.is_some() {
+            log::info!("{}: not moved to the trash for an automation request", raw.name);
+            kept.push(raw.name.clone());
+            continue;
+        }
+        let result = match (raw.path.as_deref(), app.services.trash.as_mut()) {
+            (Some(path), Some(trash)) => trash(path),
+            (None, _) => Err(tl!("it was not opened from a file").to_string()),
+            (_, None) => Err(tl!("this system has no trash").to_string()),
+        };
+        match result {
+            Ok(()) => moved.push(raw.name.clone()),
+            Err(error) => {
+                let message = crate::i18n::fmt(tl!("Kept {name}: it could not be moved to the trash ({error})"), &[("name", &raw.name), ("error", &error)]);
+                crate::notices::error(app, message);
+                kept.push(raw.name.clone());
+            }
+        }
+    }
+    (moved, kept)
 }

@@ -135,11 +135,11 @@ fn tone_curve(raw: &RawOpen) -> Option<Arc<Vec<[f32; 2]>>> {
 
 /// The filmstrip tiles of the open-time dialog (one per queued raw) and the one shown.
 fn film_items(app: &PhotocraftApp, raw: &RawOpen) -> (Vec<RawFilmItem>, usize) {
-    let mut items: Vec<RawFilmItem> = app.raw_shelf.iter().map(|h| RawFilmItem::new(h.raw.name.clone())).collect();
+    let mut items: Vec<RawFilmItem> = app.raw_shelf.iter().map(|h| super::filmstrip::film_item(app, &h.raw)).collect();
     let current = match app.raw_shelf.iter().position(|h| h.raw.document == raw.document) {
         Some(i) => i,
         None => {
-            items.push(RawFilmItem::new(raw.name.clone()));
+            items.push(super::filmstrip::film_item(app, raw));
             items.len() - 1
         }
     };
