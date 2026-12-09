@@ -618,7 +618,8 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
     // smart object names, and stored relative paths resolve as they do through the command.
     let _authorization = crate::jobs::render_authorization_scope(s.authorize);
     let _document = crate::doc_path::scope(st.path.as_deref().map(std::path::Path::new));
-    // Filename template: `{name}` (sanitised data-set name), `{index}` (1-based). Default `{name}`.
+    // Filename template: `{name}` (the data-set name, with only the characters illegal in file names replaced), `{index}`
+    // (1-based, three digits), `{number}`, `{paddedNumber}`, `{document}`. Default `{name}`.
     let template = p.get("naming").and_then(Value::as_str).unwrap_or("{name}");
     // A document name is not a path: a separator in it, or a stem of `.` / `..` before a `/` in
     // the template, must not leave `dir`.
@@ -804,7 +805,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.dataSetsAsFiles",
             "Data Sets as Files…",
             &["File", "Export"],
-            "{dir, format?:psd|png|jpg|tif|webp|psb|… (a bare format name), extension?:\".psd\"|\".PSD\" (PSD only), dataSets?[names], missingImage?:error|skip|stop, start?:n, naming?:\"{name}|{index}|{document}\"} → {files,count,warnings,skipped?,stopped?:{name,index,remaining,error}}: apply each data set and write it as a layered PSD (default) or in another `format`, as Save As writes that format; colliding filenames are rejected before writing (include {index} to disambiguate). Missing replacements error by default, or can be skipped or stop the batch; start resumes from its 0-based index without renumbering files",
+            "{dir, format?:psd|png|jpg|tif|webp|psb|… (a bare format name), extension?:\".psd\"|\".PSD\" (PSD only), dataSets?[names], missingImage?:error|skip|stop, start?:n, naming?:\"{name}|{index}|{number}|{paddedNumber}|{document}\"} → {files,count,warnings,skipped?,stopped?:{name,index,remaining,error}}: apply each data set and write it as a layered PSD (default) or in another `format`, as Save As writes that format; colliding filenames are rejected before writing (include {index} to disambiguate). Missing replacements error by default, or can be skipped or stop the batch; start resumes from its 0-based index without renumbering files",
             has_data_sets,
             |s, p| export_as_files(s, p)
         ),
