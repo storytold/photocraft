@@ -18,4 +18,4 @@ memory-stats = { version = "1.2", features = ["always_use_statm"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # One Vulkan instance kept for the whole test process (`gpu_lock`).
-wgpu = { version = "30", default-features = false, features = ["std", "vulkan"] }
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan"] }
