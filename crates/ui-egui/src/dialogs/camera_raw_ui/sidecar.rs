@@ -49,16 +49,25 @@ pub(super) fn read_configured_sidecar(app: &PhotocraftApp, path: &str) -> Option
 /// Keep the develop settings beside the raw file (Camera Raw Defaults › Write xmp sidecars):
 /// written when the settings aren't the defaults or PhotoCraft's own sidecar is there, so a
 /// file reopens as it was developed. `loaded` are the settings the open started from: nothing
-/// is written when they didn't change. Not for DNGs, never over a sidecar another application
+/// is written when they didn't change, nor the rating and label the sidecar holds. Not for DNGs, never over a sidecar another application
 /// wrote (Lightroom's and Bridge's hold crops, masks, ratings and keywords PhotoCraft can't keep),
 /// never for a control or MCP request (it has no authority to write beside the user's files), and
 /// never fatal: a folder that can't be written to is reported in a notice.
 pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw, loaded: Option<&CameraRaw>) {
     let defaults = &app.session.prefs().raw_defaults;
-    if defaults.ignore_xmp_sidecars || !defaults.write_xmp_sidecars || loaded == Some(params) {
+    if defaults.ignore_xmp_sidecars || !defaults.write_xmp_sidecars {
+        return;
+    }
+    // A rating or label given in the dialog is kept even when no setting moved.
+    if loaded == Some(params) && raw.marks == sidecar_marks(app, raw) {
         return;
     }
     store_sidecar(app, raw, params);
+}
+
+/// The rating and label of `raw`'s sidecar as the open reads it (none without one).
+fn sidecar_marks(app: &PhotocraftApp, raw: &RawOpen) -> photocraft_io::camera_raw_xmp::Marks {
+    raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)).map(|(_, report, _)| report.marks).unwrap_or_default()
 }
 
 /// What [`store_sidecar`] did.

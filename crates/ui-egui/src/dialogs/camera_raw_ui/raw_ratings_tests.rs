@@ -101,3 +101,16 @@ fn an_unmarked_raw_is_never_moved_and_open_keeps_the_marks_in_its_sidecar() {
     assert_eq!(marks_of(&bytes).rating, 2, "the sidecar Open writes keeps the rating");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn open_keeps_a_rating_given_without_changing_any_setting() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("open-rating-only", None);
+    let ctx = app.ctx().clone();
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    // Only a rating, no slider moved: Open still writes it beside the raw.
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 2}}})).unwrap().unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    let bytes = written.lock().unwrap().last().map(|(_, b)| b.clone()).expect("Open writes the sidecar for a new rating");
+    assert_eq!(marks_of(&bytes).rating, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
