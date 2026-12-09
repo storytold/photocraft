@@ -291,3 +291,7 @@ fn disabled_footer(ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "layers_no_document_tests.rs"]
 mod no_document_tests;
+
+#[cfg(test)]
+#[path = "layers_chain_icon_tests.rs"]
+mod chain_icon_tests;

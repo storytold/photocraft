@@ -193,6 +193,24 @@ impl Session {
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
         }
+        // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves
+        // the named layer itself, so an enablement query (no temporary activation) sees the same
+        // target as the call; the menu (no params) checks every selected layer (#18487).
+        if spec.id == "layer.pasteShapeAttributes" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            let target = commands::explicit_layer(self, params).map_err(|e| e.to_string())?;
+            return crate::vector_cmds::shape_attributes_paste_refusal(self, target.as_slice());
+        }
+        // Copy Shape Attributes naming its layer likewise copies that shape layer whatever is active
+        // or selected.
+        if spec.id == "layer.copyShapeAttributes" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            let target = commands::explicit_layer(self, params).map_err(|e| e.to_string())?;
+            let d = self.active().ok_or("no document open")?;
+            return match target.and_then(|id| d.doc.layer(id)) {
+                Some(l) if matches!(l.content, photocraft_doc::LayerContent::Shape(_)) => Ok(()),
+                Some(_) => Err("the named layer is not a shape layer".into()),
+                None => Err("no such layer".into()),
+            };
+        }
         channel_cmds::mask_target_enabled(self, spec.id, params).unwrap_or_else(|| (spec.enabled)(self))
     }
 

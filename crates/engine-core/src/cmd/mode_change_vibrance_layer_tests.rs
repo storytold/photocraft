@@ -6,7 +6,7 @@ const GRAYSCALE: &str = "image.mode.grayscale";
 const BITS_32: &str = "image.mode.bits32";
 
 fn adjustment() -> Layer {
-    Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 0.0, saturation: -100.0, temperature: 0.0, tint: 0.0 }))
+    Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 0.0, saturation: -100.0, temperature: 0.0, tint: 0.0, use_legacy: true }))
 }
 
 fn raster(name: &str, area: Rect, color: &[f32; 4]) -> Layer {

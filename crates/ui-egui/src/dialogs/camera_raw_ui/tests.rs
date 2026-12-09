@@ -467,7 +467,7 @@ std::thread_local! {
 /// that open raws take turns: a parallel test's open would otherwise evict the decode another
 /// test is about to take. The turn is held until the test's thread ends (nextest runs each test
 /// in its own process, where this costs nothing).
-fn raw_app() -> (Box<PhotocraftApp>, Vec<u8>) {
+pub(super) fn raw_app() -> (Box<PhotocraftApp>, Vec<u8>) {
     raw_app_with_files(None)
 }
 
@@ -735,7 +735,7 @@ fn several_raws_share_the_dialog_and_keep_their_own_settings() {
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 30}}})).unwrap().unwrap();
     filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
     assert_eq!(shown(&app).exposure, 1.0, "back to the first, as it was left");
-    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
     assert_eq!(r["opened"].as_array().map(Vec::len), Some(3), "{r}");
     assert!(app.raw_shelf.is_empty() && app.raw.is_none());
     assert_eq!(app.session.documents().len(), 3, "the never-shown third opens too");
@@ -766,7 +766,7 @@ fn a_raw_that_fails_to_open_stays_in_the_filmstrip_with_its_settings() {
     app.raw_shelf[1].kept = Some((kept.clone(), CameraRaw::default()));
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}}})).unwrap().unwrap();
-    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
     assert_eq!(r["opened"].as_array().map(Vec::len), Some(2), "one and three open: {r}");
     let left: Vec<_> = app.raw_shelf.iter().map(|h| h.raw.document).collect();
     assert_eq!(left, vec![ids[1]], "only the failed raw stays in the filmstrip");
@@ -779,7 +779,7 @@ fn a_raw_that_fails_to_open_stays_in_the_filmstrip_with_its_settings() {
     app.open_bytes("four.dng", &dng).unwrap();
     app.raw_shelf[1].raw.bytes = Some(std::sync::Arc::new(b"not a raw file either".to_vec()));
     app.raw_shelf[1].kept = Some((kept.clone(), CameraRaw::default()));
-    assert!(menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().is_err());
+    assert!(menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().is_err());
     assert_eq!(app.raw_shelf.len(), 2, "both raws stay in the filmstrip");
     assert!(app.raw.is_some(), "and the dialog stays open");
     // Cancel still closes every raw in it.
@@ -844,7 +844,7 @@ fn a_raw_whose_background_develop_fails_comes_back_to_the_filmstrip() {
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}}})).unwrap().unwrap();
     app.background_jobs = true;
-    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
     assert_eq!(r["opened"].as_array().map(Vec::len), Some(2), "both started: {r}");
     assert!(app.raw_shelf.is_empty());
     for _ in 0..3000 {
@@ -1239,7 +1239,7 @@ fn filmstrip_raws_open_with_their_sidecar_crops() {
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
     filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
-    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
     assert_eq!(r["opened"].as_array().map(Vec::len), Some(3), "{r}");
     let sizes: Vec<_> = app.session.documents().iter().map(|st| (st.doc.size.width, st.doc.size.height)).collect();
     assert_eq!(sizes, vec![(24, 16); 3], "shown, shown and left, and never shown: all cropped");
