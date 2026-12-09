@@ -1098,7 +1098,7 @@ fn transform_doc(
                 refresh_text(&snapshot, l);
             }
         }
-        crate::smart_cmds::restore_unrendered(doc, taken, |c| warp_surface(c, c.content_bounds(), h, interp))?;
+        crate::smart_cmds::restore_unrendered(doc, taken, |c| warp_surface(c, c.content_bounds(), h, sampling.other))?;
         // The selection outline moves with the pixels; layers that move whole leave it.
         if let Some(sel) = doc.selection.as_ref().filter(|_| carries) {
             doc.selection = Some(warp_gray(sel, h, Interp::Bilinear)?).filter(|s| !s.content_bounds().is_empty());
