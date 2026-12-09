@@ -42,7 +42,7 @@ fn photo() -> Session {
                 data.extend_from_slice(&if red { [1.0, 0.0, 0.0, 1.0] } else { [1.0, 1.0, 1.0, 1.0] });
             }
         }
-        surface.write_region(Rect::new(0, 0, w as i32, h as i32), &data);
+        surface.write_region(Rect::new(0, 0, w, h), &data);
         Ok(())
     })
     .unwrap();
