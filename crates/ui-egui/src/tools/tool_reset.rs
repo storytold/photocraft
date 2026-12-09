@@ -92,10 +92,6 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
     if tool == Tool::Zoom {
         app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
     }
-    // Patch and Content-Aware Move lasso in the shared selection mode their bars show (#11024).
-    if crate::tool_feedback::is_selection_tool(tool) || matches!(tool, Tool::Patch | Tool::ContentAwareMove) {
-        app.ui.selection_mode = 0;
-    }
     if crate::paint_mouse::has_brush_picker(tool) {
         // The session brush is the options bar's tool's: make sure it is `tool`'s before resetting.
         crate::paint_mouse::sync_tool_brush(app);
@@ -127,7 +123,6 @@ fn reset_all(app: &mut PhotocraftApp) {
     // Resize Windows to Fit (Preferences › Zoom Resizes Windows) goes back to off (#18192).
     app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
     app.ui.artboard_tool = Default::default();
-    app.ui.selection_mode = 0;
     // Toolbar slots show each group's default tool again (#18193).
     app.ui.group_tools.clear();
     app.prefs_rt.group_tools = Some(Vec::new());
@@ -138,10 +133,20 @@ fn reset_all(app: &mut PhotocraftApp) {
     // Every other painting tool gets its own starting brush. Left without one, it would take the
     // live brush when picked (`sync_tool_brush`), and the tools' starting tips differ (#11810).
     let (live, current) = (app.ui.brush_tool, (*app.session.tools.brush).clone());
+    let quick_selection = app.ui.tool_brushes.iter().find(|(tool, _)| *tool == Tool::QuickSelection).map(|(_, brush)| brush.clone());
     app.ui.tool_brushes = Tool::ALL
         .iter()
         .filter(|t| **t != live && crate::paint_mouse::has_brush_picker(**t))
-        .map(|t| (*t, crate::paint_mouse::fresh_brush(*t, &current)))
+        .map(|t| {
+            // Quick Selection keeps its own hardness, spacing and angle; never used, it gets its
+            // first-use tip (#12929).
+            let brush = match (*t, &quick_selection) {
+                (Tool::QuickSelection, Some(old)) => crate::paint_mouse::fresh_brush(*t, old),
+                (Tool::QuickSelection, None) => crate::paint_mouse::first_quick_selection_brush(&current),
+                _ => crate::paint_mouse::fresh_brush(*t, &current),
+            };
+            (*t, brush)
+        })
         .collect();
 }
 
@@ -162,6 +167,9 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
         Tool::Zoom => &["zoom_in"],
         Tool::Patch => &["patch_structure", "patch_color"],
         Tool::ContentAwareMove => &["cam_mode"],
+        // #12860 measured only that Reset Tool puts the Overlay Options Opacity back to 32 %. The
+        // other four are not measured, so they keep what they hold, which is what they do today.
+        Tool::ObjectSelection => &["object_overlay_color", "object_overlay_outline", "object_overlay_show", "object_show_all_objects"],
         // "Choose an object" stays as the user left it, as the reference application's does (#17619).
         Tool::AdjustmentBrush => &["adjustment_brush_choose_object"],
         _ => &[],
@@ -170,6 +178,9 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
 
 /// Put `tool`'s fields of `o` back to their defaults, except those Reset Tool keeps.
 pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
+    if ToolOptions::has_selection_mode(tool) {
+        o.set_selection_mode(tool, 0);
+    }
     let keys = option_keys(tool);
     let kept = kept_by_reset_tool(tool);
     if keys.is_empty() {
@@ -242,14 +253,32 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             move_show_layers_hover_bounds,
             transform
         ),
-        Tool::RectMarquee | Tool::EllipseMarquee => reset!(feather, anti_alias, marquee_style, marquee_width, marquee_height, marquee_unit),
+        Tool::RectMarquee | Tool::EllipseMarquee => {
+            reset!(feather, anti_alias, marquee_style, marquee_width, marquee_height, marquee_ratio, marquee_size, marquee_unit, marquee_height_unit)
+        }
         // The single-pixel marquees are never anti-aliased: Feather is their only option.
         Tool::SingleRowMarquee | Tool::SingleColumnMarquee => reset!(feather),
         Tool::Lasso | Tool::PolygonLasso => reset!(feather, anti_alias),
         Tool::MagneticLasso => reset!(feather, anti_alias, magnetic),
         Tool::MagicWand => reset!(tolerance, anti_alias, contiguous, magic_wand_sample_size),
-        Tool::QuickSelection => reset!(enhance_edge),
-        Tool::ObjectSelection => reset!(enhance_edge, object_finder, object_subtract, object_finder_mode, object_hard_edge),
+        Tool::QuickSelection => reset!(enhance_edge, quick_selection_mode),
+        // Reset Tool restoring the Overlay Options Opacity is measured (0 back to 32 %); whether it
+        // restores Color, Outline, the Show Overlay radios and Show all objects is not (#12860), so
+        // those keep the setting they have, as they do today.
+        Tool::ObjectSelection => {
+            reset!(
+                enhance_edge,
+                object_finder,
+                object_subtract,
+                object_finder_mode,
+                object_hard_edge,
+                object_overlay_color,
+                object_overlay_outline,
+                object_overlay_opacity,
+                object_overlay_show,
+                object_show_all_objects
+            )
+        }
         Tool::Crop => reset!(crop),
         Tool::PerspectiveCrop => reset!(perspective_crop, perspective_crop_grid),
         Tool::Eyedropper => reset!(eyedropper),
@@ -257,6 +286,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Pencil => reset!(pencil_auto_erase, pencil_clear),
         Tool::Eraser => reset!(eraser_mode, erase_to_history),
         Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract),
+        // Add and the Magenta overlay again; Size, Hardness and Opacity come back with its brush (#16848, #16849).
+        Tool::SelectionBrush => reset!(selection_brush_subtract, selection_brush_overlay),
         Tool::AdjustmentBrush => reset!(adjustment_brush_kind, adjustment_brush_subtract, adjustment_brush_overlay, adjustment_brush_choose_object),
         Tool::BackgroundEraser => reset!(bg_sampling, bg_limits, bg_tolerance, bg_protect_fg, bg_tolerance_control),
         Tool::ColorReplacement => reset!(cr_mode, cr_sampling, cr_limits, cr_tolerance, cr_anti_alias, cr_tolerance_control),
@@ -266,7 +297,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Type | Tool::VerticalType | Tool::HorizontalTypeMask | Tool::VerticalTypeMask => {
             reset!(type_font, type_style, type_size, type_aa, type_align, type_direction, type_style_defaults)
         }
-        Tool::Zoom => reset!(zoom_scrubby, zoom_in),
+        Tool::Zoom => reset!(zoom_scrubby, zoom_in, zoom_all_windows),
         Tool::Hand => reset!(hand_scroll_all),
         Tool::SpotHealing => reset!(spot_type),
         Tool::Healing => reset!(healing_aligned, clone_sample, healing_replace),
@@ -384,15 +415,23 @@ mod tests {
         PhotocraftApp::new(s, crate::Services::default())
     }
 
-    /// Every option belongs to a tool, so Reset Tool and tool presets (#7356) miss none, and every
-    /// listed name is a real serialized field. `sample_all` holds one Sample All Layers per tool,
-    /// which `reset_options` and `sample_all_key` handle tool by tool (#5524).
+    /// Every serialized option belongs to a tool. Flat fields use `option_keys`, and fields
+    /// with per-tool slots use their own ownership checks.
     #[test]
     fn every_option_belongs_to_a_tool() {
         let all = serde_json::to_value(ToolOptions::default()).unwrap();
         let all = all.as_object().unwrap();
-        let listed: std::collections::BTreeSet<&str> = Tool::ALL.iter().flat_map(|t| option_keys(*t).iter().copied()).collect();
-        for k in all.keys().filter(|k| *k != "sample_all") {
+        let listed: std::collections::BTreeSet<&str> = Tool::ALL
+            .iter()
+            .flat_map(|&tool| {
+                option_keys(tool)
+                    .iter()
+                    .copied()
+                    .chain(sample_all_key(tool).map(|_| "sample_all"))
+                    .chain(ToolOptions::has_selection_mode(tool).then_some("selection_modes"))
+            })
+            .collect();
+        for k in all.keys() {
             assert!(listed.contains(k.as_str()), "{k} is no tool's option");
         }
         for k in listed {

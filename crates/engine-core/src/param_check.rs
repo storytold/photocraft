@@ -39,48 +39,34 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "history.setSource",
     "image.adjustments.colorLookup",
     "image.adjustments.curves",
-    "image.adjustments.equalize",
     "image.adjustments.hdrToning",
     "image.adjustments.levels",
-    "image.adjustments.replaceColor",
     "image.adjustments.selectiveColor",
-    "image.adjustments.shadowsHighlights",
     "image.applyImage",
-    "layer.artboard.set",
     "layer.groupLayers",
     "layer.layerStyle.bevelEmboss",
-    "layer.layerStyle.colorOverlay",
     "layer.layerStyle.dropShadow",
     "layer.layerStyle.gradientOverlay",
-    "layer.layerStyle.innerGlow",
     "layer.layerStyle.innerShadow",
-    "layer.layerStyle.outerGlow",
     "layer.layerStyle.patternOverlay",
-    "layer.layerStyle.satin",
     "layer.layerStyle.stroke",
     "layer.mergeVisible",
-    "layer.moveTo",
     "layer.new.artboard",
     "layer.select",
-    "layer.videoLayers.interpretFootage",
     "layer.videoLayers.newVideoLayerFromFile",
     "layer.videoLayers.replaceFootage",
     "path.addToSelection",
     "path.intersectWithSelection",
-    "path.set",
     "path.stroke",
     "path.subtractFromSelection",
-    "path.toShape",
     "path.transform",
     "plugin.run",
     "prefs.reset",
     "prefs.set",
     "select.modify.border",
     "select.object",
-    "select.transformSelection",
     "shape.create",
     "shape.edit",
-    "style.presets.apply",
     "type.edit",
     "type.setStyle",
 ];
@@ -116,6 +102,8 @@ pub fn is_incomplete(id: &str) -> bool {
 fn implied(id: &str, key: &str) -> bool {
     (key == "layer" && id.starts_with("filter."))
         || (id.starts_with("image.adjustments.") && matches!(key, "layer" | "channel" | "targetChannel"))
+        // Older Replace Color dialogs could put these UI-only values in Actions and saved filters.
+        || (id == "image.adjustments.replaceColor" && matches!(key, "sampleTool" | "resultPicked"))
         || key.starts_with('_')
 }
 

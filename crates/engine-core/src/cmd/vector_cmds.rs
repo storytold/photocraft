@@ -164,7 +164,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Path",
             [],
             leak(format!(
-                r##"{{"name":str|"work"="work","path":{{…}},"op":"combine|subtract|intersect|exclude"? (append to the existing path with this op instead of replacing)}}. {PATH_FORM}"##
+                r##"{{"name":str|"work"="work","path":{{…}},"op":"combine|subtract|intersect|exclude"? (append to the existing path with this op instead of replacing),"historyName":str? (a Pen step or drawing tool label)}}. {PATH_FORM}"##
             )),
             has_doc,
             path_set
@@ -254,7 +254,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Make Shape from Path",
             [],
             leak(format!(
-                r##"{{"name":str|"work"|"layer"="work" (the Work Path becomes the shape's path; a saved path stays) | "path":{{subpaths}} (inline; not with name),"consumeWorkPath":bool=false (with path: it was drawn into the Work Path, which goes),{fill}=foreground,{stroke}=none,"useAlignedRendering":bool=false,"layerName":str?}} → shape.info"##
+                r##"{{"name":str|"work"|"layer"="work" (the Work Path becomes the shape's path; a saved path stays),"path":{{…}}? (inline; not with name),"consumeWorkPath":bool=false (with path: it was drawn into the Work Path, which goes),{fill}=foreground,{stroke}=none,"useAlignedRendering":bool=false,"layerName":str?}} → shape.info"##
             )),
             has_doc,
             path_to_shape

@@ -32,7 +32,7 @@ pub(crate) use color_settings_presets::reconcile as reconcile_color_settings;
 pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
-const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -305,6 +305,25 @@ fn document_derived(command: &str, key: &str) -> bool {
         || command == "view.proofSetup"
 }
 
+/// The values of a recorded step that `command`'s form has no row for but its answer must keep:
+/// New Artboard from Layers hides Background and Color, and a step recorded with another
+/// background still makes that artboard.
+pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
+    if command != "layer.new.artboardFromLayers" {
+        return Map::new();
+    }
+    ["background", "color"].into_iter().filter_map(|key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
+}
+
+/// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
+pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>) {
+    if let Some(object) = params.as_object_mut() {
+        for (key, value) in hidden {
+            object.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+}
+
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
@@ -323,6 +342,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             // These optional profile sources belong to scripting and the batch chooser. The
             // generic form cannot express an absent path/XML/boolean and would send invalid defaults.
             if command == photocraft_engine::lens_cmds::LENS && matches!(p.key.as_str(), "profilePath" | "profileXml" | "matchBestProfile") {
+                return false;
+            }
+            if command == "layer.new.artboardFromLayers" && matches!(p.key.as_str(), "background" | "color") {
                 return false;
             }
             !(matches!(
@@ -352,8 +374,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = Param::new(p.key, p.label, kind);
             }
             // Add Frame to Layer uses plain pixel fields without sliders (#17323).
-            if command == "layer.frame.convert" && matches!(p.key.as_str(), "width" | "height") {
+            if matches!(command, "layer.frame.convert" | "layer.new.frameFromLayers") && matches!(p.key.as_str(), "width" | "height") {
                 p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
+            }
+            if command == "layer.new.artboardFromLayers" && p.key == "name" {
+                p = p.select_on_focus();
             }
             // Artboard from Layers' Width and Height take 4 to 32000 px; a value typed outside is
             // clamped when the field is left (#14577).
@@ -685,6 +710,9 @@ pub(crate) fn title_of(label: &str) -> Label {
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
 /// gives it one (Arbitrary opens "Rotate Canvas", #14462).
 fn dialog_title(command: &str, label: &str) -> Label {
+    if command == "layer.new.artboardFromLayers" {
+        return Label::from(tl!("New Artboard from Layers"));
+    }
     if command == super::rotate_canvas_ui::COMMAND { super::rotate_canvas_ui::title() } else { title_of(label) }
 }
 
@@ -879,7 +907,12 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         dialog_title(command, spec.label)
     };
     let build = builder(app, command, title, params, reset, preview);
-    let id = crate::dialogs::params::open_param(app, command, fields, captured, build);
+    let id = if command == SCALE_EFFECTS {
+        // Its scale always opens at the schema default of 100 (#14994).
+        crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
+    } else {
+        crate::dialogs::params::open_param(app, command, fields, captured, build)
+    };
     if command == MATCH_COLOR {
         reconcile_match_color(app);
     }
@@ -1374,6 +1407,12 @@ fn finish(
     result: &ParamResult,
     token: Option<u64>,
 ) -> Result<Value, String> {
+    let mut params = params;
+    if let Err(error) = crate::view_cmds::dialogs::add_selected_comp(app, command, &mut params) {
+        app.filter_preview = None;
+        abandon(app, token);
+        return Err(error);
+    }
     let (cmd, params) = match crate::smart_ui::confirm_command(app, captured, command.to_owned(), params) {
         Ok(edit) => edit,
         Err(error) => {
@@ -1419,6 +1458,10 @@ fn finish(
     match app.filter_preview.as_mut() {
         Some(p) if outcome.is_ok() && running => p.committing = true,
         _ => app.filter_preview = None,
+    }
+    // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert.
+    if outcome.is_ok() && cmd == "file.export.layerCompsToFiles" {
+        crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
     }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
@@ -1770,6 +1813,9 @@ pub struct FilterPreviewKey {
     pub scratch: u64,
 }
 
+#[cfg(test)]
+#[path = "artboard_from_layers_fields_tests.rs"]
+mod artboard_from_layers_fields_tests;
 #[cfg(test)]
 mod artboard_from_layers_size_range_tests;
 #[cfg(test)]

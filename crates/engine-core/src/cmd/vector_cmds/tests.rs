@@ -394,6 +394,32 @@ fn paths_set_rename_delete_list() {
 }
 
 #[test]
+fn path_set_rejects_a_misspelled_append_operation_before_replacing_the_work_path() {
+    let mut s = session(100, 100, 8);
+    let outer = json!({"subpaths": [{"knots": [[10, 10], [80, 10], [80, 80], [10, 80]]}]});
+    let inner = json!({"subpaths": [{"knots": [[20, 20], [40, 20], [30, 40]]}]});
+    s.execute("path.set", json!({"path": outer})).unwrap();
+    let state = s.active().unwrap();
+    let before = state.doc.clone();
+    let history = state.history.past_len();
+
+    let error = s.execute("path.set", json!({"path": inner, "po": "subtract"})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `po`"), "{error}");
+    let state = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &before));
+    assert_eq!(state.history.past_len(), history);
+
+    s.execute("path.set", json!({"path": inner, "op": "subtract", "historyName": "New Path Component"})).unwrap();
+    let state = s.active().unwrap();
+    let subpaths = &state.doc.work_path.as_ref().unwrap().subpaths;
+    assert_eq!(subpaths.len(), 2);
+    assert_eq!(&subpaths[0], &before.work_path.as_ref().unwrap().subpaths[0]);
+    assert_eq!(subpaths[1].op, PathOp::Subtract);
+    assert_eq!(state.history.past_len(), history + 1);
+    assert_eq!(state.history.undo_label(), Some("New Path Component"));
+}
+
+#[test]
 fn path_to_selection_matches_analytic_shape() {
     let mut s = session(200, 200, 8);
     // Circle of radius 60 at (100, 100) as a work path.
@@ -461,9 +487,17 @@ fn path_to_shape_keeps_a_saved_path() {
 fn path_to_shape_rejects_bad_input_without_changing_history() {
     let mut s = session(80, 80, 8);
     assert!(s.execute("path.toShape", json!({})).is_err(), "no path");
-    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[12, 12], [60, 12], [60, 60]]}]}})).unwrap();
+    let path = json!({"subpaths": [{"knots": [[12, 12], [60, 12], [60, 60]]}]});
+    s.execute("path.set", json!({"path": path})).unwrap();
+    s.execute("path.set", json!({"name": "Saved", "path": path})).unwrap();
     let before = doc(&s).clone();
     let history = s.active().unwrap().history.past_len();
+
+    let err = s.execute("path.toShape", json!({"nmae": "Saved"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `nmae`"), "{err}");
+    assert_eq!(*doc(&s), before, "a misspelled selector must not consume the Work Path");
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
     for p in [
         json!({"name": "missing"}),
         json!({"name": 42}),
