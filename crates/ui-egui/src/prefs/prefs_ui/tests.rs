@@ -510,7 +510,9 @@ fn theme_star_marks_a_suite_wide_favorite_and_the_menu_lists_it() {
 /// Ticks `app` until the suite holds the adoption and the older keys are taken; the suite's reads and writes are
 /// answered by its watcher thread.
 fn tick_until_adopted(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    for _ in 0..400 {
+    for _ in 0..1000 {
+        // A frame takes the suite's news before upkeep runs.
+        app.framework.sync_theme();
         tick(app, ctx);
         if app.framework.adopted() && !app.session.prefs().interface.has_legacy() {
             break;
@@ -519,6 +521,7 @@ fn tick_until_adopted(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     assert!(app.framework.adopted(), "the suite holds the adoption");
     for _ in 0..3 {
+        app.framework.sync_theme();
         tick(app, ctx);
     }
 }
@@ -554,6 +557,14 @@ fn the_look_an_older_file_showed_is_pinned_over_another_apps_all_apps_pick() {
     assert_eq!(shown.theme.light.as_str(), "craft.adwaita", "an older name reads as its theme, not the other app's pick");
     assert_eq!(shown.size, craft::theme::Size::Comfortable);
     assert_eq!(shown.text_size, craft::theme::TextSize::Large);
+    // The favourite is a library write the suite answers a frame later.
+    for _ in 0..1000 {
+        if !app.framework.favorites().is_empty() {
+            break;
+        }
+        app.framework.sync_theme();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(app.framework.favorites(), vec![ThemeId::parse("craft.classic").unwrap()]);
     app.run("prefs.set", json!({"values": {"interface.language": "de"}})).unwrap();
     for _ in 0..2 {

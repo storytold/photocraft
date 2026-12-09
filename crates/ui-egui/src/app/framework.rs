@@ -190,6 +190,7 @@ impl ThemeUnavailable {
 }
 
 /// PhotoCraft's id in the suite: the key of its own choice in `selection.json`.
+#[allow(clippy::unreachable, reason = "a constant lowercase word always parses")]
 fn app_id() -> AppId {
     AppId::parse("photocraft").unwrap_or_else(|_| unreachable!("a lowercase word is an app id"))
 }
