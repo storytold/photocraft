@@ -559,6 +559,38 @@ fn fitting_content_moves_a_linked_vector_mask_with_the_image() {
 }
 
 #[test]
+fn fitting_content_uses_the_stored_sampler_when_a_smart_filter_cannot_render() {
+    let red = [1., 0., 0., 1.];
+    let blue = [0., 0., 1., 1.];
+    let (s, _, child) = fitted(|l| {
+        let LayerContent::Smart(sm) = &mut l.content else { panic!("smart") };
+        sm.interpolation = Some(photocraft_geom::Interpolation::Nearest);
+        sm.smart_filters.push(photocraft_doc::SmartFilter {
+            command: photocraft_io::smart_map::UNSUPPORTED_FILTER.into(),
+            params: json!({"name": "Unsupported test filter"}),
+            blend: photocraft_color::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        let cache = sm.cache.as_mut().unwrap();
+        let b = cache.content_bounds();
+        let right_half = Rect::new((b.x0 + b.x1) / 2, b.y0, b.x1, b.y1);
+        cache.fill_rect(right_half, &photocraft_raster::from_rgba(&cache.format(), blue));
+    });
+
+    let st = s.active().unwrap();
+    let LayerContent::Smart(sm) = &st.doc.layer(child).unwrap().content else { panic!("smart") };
+    assert_eq!(sm.interpolation, Some(photocraft_geom::Interpolation::Nearest));
+    assert!(crate::smart_cmds::source_box(&st.doc, sm).is_some(), "the source is still available");
+    let cache = sm.cache.as_ref().unwrap();
+    let b = cache.content_bounds();
+    let center_y = (b.y0 + b.y1) / 2;
+    let row: Vec<_> = (b.x0 + 2..b.x1 - 2).map(|x| cache.rgba(x, center_y)).collect();
+    assert!(row.contains(&red) && row.contains(&blue), "both halves of the cached image survive");
+    assert!(row.iter().all(|px| *px == red || *px == blue), "the cached edge stays sharp: {row:?}");
+}
+
+#[test]
 fn fitting_content_moves_the_smart_filter_mask_with_the_image() {
     let (mut s, _, child) = fitted(|l| {
         if let LayerContent::Smart(sm) = &mut l.content {
