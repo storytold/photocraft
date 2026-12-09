@@ -60,7 +60,14 @@ pub(super) fn replace_in_session(app: &mut PhotocraftApp, id: LayerId, key: &str
 /// Manage: no panel resolves the document's missing fonts, so the alert says which ones are missing and where the
 /// replacement is (Type > Replace All Missing Fonts), and nothing else happens.
 fn manage(app: &mut PhotocraftApp) {
-    let missing = app.session.active().map(|st| photocraft_engine::type_extra_cmds::missing_fonts(&st.doc)).unwrap_or_default();
+    // The engine's own query (no `map`: it lists the missing families and edits nothing).
+    let missing: Vec<String> = match app.run("type.resolveMissingFonts", json!({})) {
+        Ok(reply) => reply["missing"].as_array().into_iter().flatten().filter_map(|name| name.as_str().map(str::to_string)).collect(),
+        Err(error) => {
+            alerts::report_error(app, error);
+            return;
+        }
+    };
     let list = missing.join(", ");
     let message = if list.is_empty() {
         tl!("No fonts are missing from this document.").to_string()
@@ -81,7 +88,15 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
     let same_document = active_doc_id(app) == ask.document;
     let same = same_document && app.session.active().and_then(|st| text_layer(&st.doc, ask.layer)).is_some();
     match answer.choice {
-        PromptChoice::Proceed if same && app.ui.text_edit.is_none() => start_edit_at(app, ctx, ask.layer, ask.at.0, ask.at.1, true),
+        PromptChoice::Proceed if same && app.ui.text_edit.is_none() => {
+            // The layer may have been locked while the alert was up: refuse as a press on it does, before any editor state is set.
+            if app.session.active().is_some_and(|st| st.doc.effective_locks(ask.layer).all) {
+                let _ = app.session.select_layer(ask.layer);
+                alerts::alert(app, tl!("Could not use the type tool because the layer is locked."));
+            } else {
+                start_edit_at(app, ctx, ask.layer, ask.at.0, ask.at.1, true);
+            }
+        }
         // Manage names the clicked document's fonts: another active document's list would answer a different question.
         PromptChoice::Alternate if same_document => manage(app),
         _ => {}

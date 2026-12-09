@@ -212,3 +212,18 @@ fn manage_after_switching_documents_does_not_list_the_other_documents_fonts() {
     assert!(alerts::alerts(&app).is_empty(), "no list of the active document's fonts for the clicked document's question");
     assert!(app.ui.text_edit.is_none());
 }
+
+#[test]
+fn replace_on_a_layer_locked_meanwhile_starts_no_editor_even_when_nothing_is_missing_now() {
+    let (mut app, first, _) = app();
+    click(&mut app, ON_FIRST);
+    // While the alert is up the font is fixed elsewhere (nothing left to replace) and the layer is locked.
+    app.run("type.setStyle", json!({"layer": first.0, "font": photocraft_text::fonts::DEFAULT_FAMILY})).unwrap();
+    let _ = app.session.select_layer(first);
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let before = history(&app);
+    answer(&mut app, "proceed");
+    assert!(app.ui.text_edit.is_none(), "no editor over a locked layer");
+    assert_eq!(alerts::alerts(&app).len(), 1, "the Lock All alert says why");
+    assert_eq!(history(&app), before);
+}
