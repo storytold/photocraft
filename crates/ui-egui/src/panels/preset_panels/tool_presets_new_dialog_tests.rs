@@ -181,3 +181,42 @@ fn a_blank_name_is_refused_and_the_control_channel_adds_without_a_dialog() {
     assert!(preset_names(app).contains(&"Scripted".to_string()));
     assert!(hosted(app, new_tool_preset::owns).is_none() && alerts::prompt_tagged::<BrushPresetFirst>(app).is_none());
 }
+
+#[test]
+fn opening_the_dialog_twice_keeps_the_first_and_its_captured_tool() {
+    let mut app = app_with(Tool::RectMarquee);
+    let first = new_tool_preset::open(&mut app, Tool::RectMarquee);
+    let second = new_tool_preset::open(&mut app, Tool::RectMarquee);
+    assert_eq!(first, second, "the open dialog is returned");
+    let mut h = frames(app);
+    assert_eq!(hosted(h.state(), new_tool_preset::owns), Some(first), "never two");
+    let before = preset_names(h.state());
+    set(h.state_mut(), first, "name", json!("Opened twice")).unwrap();
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, first).unwrap();
+    h.run_steps(2);
+    assert_eq!(preset_names(h.state()).len(), before.len() + 1, "OK still knows its tool and adds the preset");
+    assert!(preset_names(h.state()).contains(&"Opened twice".to_string()));
+}
+
+#[test]
+fn a_suggested_name_stays_within_the_presets_name_limit() {
+    let limit = photocraft_engine::brush_preset_cmds::MAX_NAME;
+    let tip = "t".repeat(limit);
+    let first = new_tool_preset::suggested_name(&[], "Brush Tool", Some(&tip));
+    assert!(first.chars().count() <= limit, "{} characters", first.chars().count());
+    // A taken name moves on to the next number, still within the limit.
+    let second = new_tool_preset::suggested_name(std::slice::from_ref(&first), "Brush Tool", Some(&tip));
+    assert!(second.chars().count() <= limit && !second.eq_ignore_ascii_case(&first));
+    let mut app = app_with(Tool::Brush);
+    app.run("tool.presets.new", json!({"name": first, "tool": "brush"})).unwrap();
+}
+
+#[test]
+fn the_brush_preset_question_comes_back_after_reset_all_warning_dialogs() {
+    let mut app = app_with(Tool::Brush);
+    alerts::remember_skip(&mut app, new_tool_preset::PREF);
+    assert!(alerts::dismissed(&app, new_tool_preset::PREF));
+    app.run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    assert!(!alerts::dismissed(&app, new_tool_preset::PREF), "the question is asked again");
+}

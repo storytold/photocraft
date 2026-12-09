@@ -9,8 +9,8 @@
 //! `tool.presets.new` over the control channel and MCP still adds the preset at once, without a dialog or a question.
 
 use craft::ui::contract::Bind;
-use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
-use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StackDialog as _, StandardPrompt};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
@@ -46,7 +46,16 @@ pub fn suggested_name(taken: &[String], tool: &str, tip: Option<&str>) -> String
         Some(tip) => format!("{tool} {tip}"),
         None => tool.to_string(),
     };
-    (1..).map(|n| format!("{base} {n}")).find(|name| !taken.iter().any(|t| t.eq_ignore_ascii_case(name))).unwrap_or_else(|| base.clone())
+    // The name stays within the presets' limit: the tip's name gives way to the number, and the number is picked on
+    // the name as shortened.
+    let limit = photocraft_engine::brush_preset_cmds::MAX_NAME;
+    let named = |n: usize| {
+        let number = format!(" {n}");
+        let room = limit.saturating_sub(number.chars().count());
+        let kept: String = base.chars().take(room).collect();
+        format!("{}{number}", kept.trim_end())
+    };
+    (1..).map(named).find(|name| !taken.iter().any(|t| t.eq_ignore_ascii_case(name))).unwrap_or_else(|| base.chars().take(limit).collect())
 }
 
 /// The name of the brush tip a new preset of `tool` is named after: the current brush preset's, when it still exists.
@@ -111,6 +120,12 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 
 /// Opens the dialog for a new preset of `tool`.
 pub(crate) fn open(app: &mut PhotocraftApp, tool: Tool) -> DialogId {
+    // One dialog at a time: a second open (the control channel can ask again) returns the first, whose captured tool a
+    // replacement's cancel would otherwise clear.
+    let dialogs = &app.framework.dialogs;
+    if let Some(open) = dialogs.stack().ids().find(|id| dialogs.get_by_id::<HostedParamDialog>(*id).is_some_and(|d| d.key().is_some_and(owns))) {
+        return open;
+    }
     let suggested = default_name(app, tool);
     let with_color = brush_tool(tool);
     params::open_param_unsaved(app, KEY, DialogFields::new(), json!({"tool": tool.id()}), move |fields: &mut DialogFields| {
