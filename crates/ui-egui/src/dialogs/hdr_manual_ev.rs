@@ -306,7 +306,8 @@ fn preview(ui: &mut egui::Ui, shown: &Shown, index: usize) {
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let captured = params::captured(app, KEY);
     let paths: Vec<String> = captured["paths"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
-    let order: Vec<usize> = captured["order"].as_array().map(|a| a.iter().filter_map(Value::as_u64).filter_map(|i| usize::try_from(i).ok()).collect()).unwrap_or_default();
+    let order: Vec<usize> =
+        captured["order"].as_array().map(|a| a.iter().filter_map(Value::as_u64).filter_map(|i| usize::try_from(i).ok()).collect()).unwrap_or_default();
     let align = captured["align"].as_bool().unwrap_or(true);
     let Some(by_position) = evs_by_position(&result.fields, order.len()) else {
         crate::notices::error(app, tl!("Set an exposure for every image").to_string());

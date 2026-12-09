@@ -235,8 +235,9 @@ fn the_arrows_grey_at_the_ends_and_ev_greys_until_its_radio() {
     let _ = h.get_by_label("Image 1 of 3");
     let _ = h.get_by_label("c.png");
     assert!(disabled(&h, "<") && !disabled(&h, ">"), "image 1");
-    assert!(disabled(&h, "EV:") && disabled(&h, "OK"));
-    assert!(!disabled(&h, "Exposure Time:"));
+    assert!(h.query_all_by_label_contains("EV").any(|n| n.accesskit_node().is_disabled()), "the EV field is greyed");
+    assert!(disabled(&h, "OK"));
+    assert!(h.query_all_by_label_contains("Exposure Time").any(|n| !n.accesskit_node().is_disabled()));
     h.get_by_label(">").click();
     h.run_steps(3);
     let _ = h.get_by_label("Image 2 of 3");

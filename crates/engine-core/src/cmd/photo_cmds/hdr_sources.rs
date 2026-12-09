@@ -78,16 +78,7 @@ pub fn hdr_sources(s: &Session, paths: &[String], preview_side: usize) -> Result
                 }
             }
             let exif_ev = src.exif.exposure_factor().filter(|f| f.is_finite() && *f > 0.0).map(f64::log2);
-            HdrSource {
-                name: src.name,
-                width: w,
-                height: h,
-                exif_ev,
-                brightness: sum / (pw * ph) as f64,
-                preview,
-                preview_width: pw,
-                preview_height: ph,
-            }
+            HdrSource { name: src.name, width: w, height: h, exif_ev, brightness: sum / (pw * ph) as f64, preview, preview_width: pw, preview_height: ph }
         })
         .collect();
     Ok(out)
