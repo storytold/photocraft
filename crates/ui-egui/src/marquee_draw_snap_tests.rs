@@ -98,8 +98,11 @@ fn the_grid_still_pulls_the_corners() {
 fn a_centimetre_grid_pulls_the_corners_onto_whole_pixels() {
     let mut app = test_document();
     app.run("image.imageSize", json!({"resolution": 635, "resample": "none"})).unwrap();
-    app.run("prefs.set", json!({"values": {"guidesGridAndSlices.gridUnit": "cm", "guidesGridAndSlices.gridlineEvery": 1.0, "guidesGridAndSlices.subdivisions": 5}}))
-        .unwrap();
+    app.run(
+        "prefs.set",
+        json!({"values": {"guidesGridAndSlices.gridUnit": "cm", "guidesGridAndSlices.gridlineEvery": 1.0, "guidesGridAndSlices.subdivisions": 5}}),
+    )
+    .unwrap();
     app.ui.view.snap_to.grid = true;
     app.ui.extras.grid = true;
     let got = marquee(&mut app, [849.0, 649.0], [901.0, 701.0]).unwrap();
