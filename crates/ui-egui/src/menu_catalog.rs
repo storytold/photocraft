@@ -64,6 +64,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["File", "Scripts"], "Script Events Manager…", None, "file.scripts.scriptEventsManager"),
     (&["File", "Scripts"], "---", None, "---"),
     (&["File", "Scripts"], "Load Files into Stack…", None, "file.scripts.loadFilesIntoStack"),
+    (&["File", "Scripts"], "Load Multiple DICOM Files…", None, "file.scripts.loadMultipleDicomFiles"),
     (&["File", "Scripts"], "Statistics…", None, "file.scripts.statistics"),
     (&["File", "Scripts"], "---", None, "---"),
     (&["File", "Scripts"], "Browse…", None, "file.scripts.browse"),
@@ -175,6 +176,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit", "Preferences"], "Enhanced Controls…", None, "edit.preferences.enhancedControls"),
     (&["Edit", "Preferences"], "---", None, "---"),
     (&["Edit", "Preferences"], "RAW Defaults…", None, "edit.preferences.rawDefaults"),
+    (&["Edit"], "Customize Save Dialog File Formats…", None, photocraft_engine::prefs::save_formats::COMMAND),
     (&["Image", "Mode"], "Bitmap", None, "image.mode.bitmap"),
     (&["Image", "Mode"], "Grayscale", None, "image.mode.grayscale"),
     (&["Image", "Mode"], "Duotone", None, "image.mode.duotone"),
@@ -243,9 +245,9 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Image"], "---", None, "---"),
     (&["Image"], "Trap…", None, "image.trap"),
     (&["Image"], "---", None, "---"),
-    (&["Image", "Analysis"], "Set Measurement Scale…", None, "image.analysis.setMeasurementScale"),
+    (&["Image", "Analysis", "Set Measurement Scale"], "Default", None, crate::analysis::DEFAULT_SCALE),
+    (&["Image", "Analysis", "Set Measurement Scale"], "Custom…", None, crate::analysis::SET_SCALE),
     (&["Image", "Analysis", "Select Data Points"], "Custom…", None, "image.analysis.selectDataPoints"),
-    (&["Image", "Analysis"], "---", None, "---"),
     (&["Image", "Analysis"], "Record Measurements", None, "image.analysis.recordMeasurements"),
     (&["Image", "Analysis"], "---", None, "---"),
     (&["Image", "Analysis"], "Ruler Tool", None, "image.analysis.rulerTool"),
@@ -261,7 +263,8 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "New"], "Artboard…", None, "layer.new.artboard"),
     (&["Layer", "New"], "Artboard from Group", None, "layer.new.artboardFromGroup"),
     (&["Layer", "New"], "Artboard from Layers…", None, "layer.new.artboardFromLayers"),
-    (&["Layer", "New"], "Frame from Layers", None, "layer.new.frameFromLayers"),
+    (&["Layer", "New"], "Frame from Layers…", None, "layer.new.frameFromLayers"),
+    (&["Layer", "New"], "Convert to Frame", None, "layer.frame.convert"),
     (&["Layer", "New"], "---", None, "---"),
     (&["Layer", "New"], "Layer Via Copy", Some("Cmd+J"), "layer.new.layerViaCopy"),
     (&["Layer", "New"], "Layer Via Cut", Some("Cmd+Shift+J"), "layer.new.layerViaCut"),
@@ -734,6 +737,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View", "Snap To"], "Document Bounds", None, "view.snapTo.documentBounds"),
     (&["View", "Snap To"], "---", None, "---"),
     (&["View", "Snap To"], "All", None, "view.snapTo.all"),
+    (&["View", "Snap To"], "None", None, "view.snapTo.none"),
     (&["View"], "---", None, "---"),
     (&["View", "Guides"], "Edit Selected Guides", None, "view.editSelectedGuides"),
     (&["View", "Guides"], "Lock Guides", Some("Cmd+Alt+;"), "view.lockGuides"),
@@ -845,3 +849,7 @@ mod stack_mode_none_position_tests;
 #[cfg(test)]
 #[path = "menus/type_menu_groups_tests.rs"]
 mod type_menu_groups_tests;
+
+#[cfg(test)]
+#[path = "menu_catalog/convert_to_frame_entry_tests.rs"]
+mod convert_to_frame_entry_tests;

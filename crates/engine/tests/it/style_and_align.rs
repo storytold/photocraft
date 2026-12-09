@@ -113,3 +113,55 @@ fn a_groups_pass_through_pastes_onto_a_pixel_layer_as_normal() {
     s.execute("layer.layerStyle.pasteLayerStyle", json!({"layer": g2})).unwrap();
     assert_eq!(layer(&s, g2).blend, photocraft_color::BlendMode::PassThrough);
 }
+
+#[test]
+fn paste_layer_style_copies_opacity_in_one_undo_step() {
+    let mut s = Session::new();
+    let (source, target) = new_doc(&mut s, "rgb");
+    s.execute("layer.setProps", json!({"layer": source, "opacity": 0.95})).unwrap();
+    let before = layer(&s, target).opacity;
+    s.execute("layer.layerStyle.copyLayerStyle", json!({"layer": source})).unwrap();
+    let history = s.active().unwrap().history.past_len();
+    s.execute("layer.layerStyle.pasteLayerStyle", json!({"layer": target})).unwrap();
+    assert_ne!(before, layer(&s, source).opacity);
+    assert_eq!(layer(&s, target).opacity, layer(&s, source).opacity);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Paste Layer Style"));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(layer(&s, target).opacity, before);
+}
+
+#[test]
+fn paste_layer_style_onto_several_layers_sets_each_opacity() {
+    let mut s = Session::new();
+    let (source, first) = new_doc(&mut s, "rgb");
+    let second = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.setProps", json!({"layer": source, "opacity": 0.4})).unwrap();
+    s.execute("layer.layerStyle.copyLayerStyle", json!({"layer": source})).unwrap();
+    s.execute("layer.select", json!({"layer": first})).unwrap();
+    s.execute("layer.select", json!({"layer": second, "mode": "add"})).unwrap();
+    s.execute("layer.layerStyle.pasteLayerStyle", json!({})).unwrap();
+    for target in [first, second] {
+        assert_eq!(layer(&s, target).opacity, layer(&s, source).opacity, "layer {target}");
+    }
+}
+
+#[test]
+fn paste_layer_style_refuses_invalid_clipboard_opacities_before_editing() {
+    let mut s = Session::new();
+    let (source, target) = new_doc(&mut s, "rgb");
+    s.execute("layer.layerStyle.dropShadow", json!({"layer": source})).unwrap();
+    s.execute("layer.layerStyle.copyLayerStyle", json!({"layer": source})).unwrap();
+    let good = s.style_clipboard.as_ref().unwrap().clone();
+    let before = layer(&s, target);
+    let history = s.active().unwrap().history.past_len();
+    for (opacity, fill) in [(f32::NAN, 1.0), (1.5, 1.0), (-0.1, 1.0), (1.0, f32::NAN), (1.0, 2.0), (f32::INFINITY, 1.0)] {
+        let mut bad = good.clone();
+        bad.opacity = opacity;
+        bad.fill = fill;
+        *s.style_clipboard = Some(bad);
+        assert!(s.execute("layer.layerStyle.pasteLayerStyle", json!({"layer": target})).is_err(), "{opacity} / {fill}");
+        assert_eq!(layer(&s, target), before);
+        assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+}
