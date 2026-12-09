@@ -182,8 +182,8 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
 /// thumbnail shows them when `thumbnail` says so.
 pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraRaw, demosaic: Option<FrameworkDemosaic>, thumbnail: bool) {
     let Some(held) = app.raw_shelf.get(index) else { return };
-    // The first edit of a raw reads its sidecar here, and Open and Done read it no more: the
-    // sidecar's crop goes on the held raw with it (`first_settings` keeps the Ignore preference).
+    // A raw no edit reached yet starts from its sidecar: the crop that comes with it stays the raw's, as Open and
+    // Done read the raw's kept settings from now on and no longer load the sidecar.
     let (original, crop) = match &held.kept {
         Some((_, original)) => (original.clone(), held.raw.crop),
         None => {
@@ -306,7 +306,8 @@ pub(super) fn default_settings(app: &PhotocraftApp, raw: &RawOpen) -> CameraRaw 
 /// Open with raws in the filmstrip: the shown one as the dialog has it, then every other selected
 /// raw with its own settings. `selected` holds the selected filmstrip places and how many tiles the
 /// filmstrip has; a raw queued after the dialog opened has no tile and opens as well. The raws not
-/// selected close, as Cancel closes them. One reply for one raw, `{"opened": [...]}` for several. A
+/// selected close, as Cancel closes them, once a raw has opened; when none opens, every raw stays at
+/// its place in the filmstrip, so the dialog's tiles still name them. One reply for one raw, `{"opened": [...]}` for several. A
 /// raw leaves the filmstrip once it has opened or its background develop has started: one that
 /// fails stays or comes back there with its settings, so the dialog returns for it (or Cancel still
 /// closes it).
@@ -320,14 +321,7 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         .filter(|(at, h)| *at < tiles && !places.contains(at) && h.raw.document != raw.document)
         .map(|(_, h)| h.raw.document)
         .collect();
-    app.raw_shelf.retain(|h| !dropped.contains(&h.raw.document));
-    for id in dropped {
-        if let Some(index) = super::open::document_index(app, id) {
-            app.session.close(index);
-        }
-    }
-    app.sync_views();
-    let others: Vec<photocraft_doc::DocId> = app.raw_shelf.iter().map(|h| h.raw.document).filter(|id| *id != raw.document).collect();
+    let others: Vec<photocraft_doc::DocId> = app.raw_shelf.iter().map(|h| h.raw.document).filter(|id| *id != raw.document && !dropped.contains(id)).collect();
     let first = commit_open_raw(app, params, raw, Some(original));
     if let Ok(v) = &first {
         return_on_failure(app, v, original);
@@ -336,12 +330,16 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         app.raw_shelf.retain(|h| h.raw.document != raw.document);
     }
     if others.is_empty() {
-        return first;
+        let first = first.map(|v| tag_document(app, v));
+        if first.is_ok() {
+            close_raws(app, &dropped);
+        }
+        return first.map(|tagged| untag_document(app, tagged));
     }
     let mut opened = Vec::new();
     let mut failed = Vec::new();
     match first {
-        Ok(v) => opened.push(v),
+        Ok(v) => opened.push(tag_document(app, v)),
         Err(e) => failed.push(format!("{}: {e}", raw.name)),
     }
     for id in others {
@@ -354,7 +352,7 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         match commit_open_raw(app, &p, &held_raw, loaded.as_ref()) {
             Ok(v) => {
                 return_on_failure(app, &v, loaded.as_ref().unwrap_or(&CameraRaw::default()));
-                opened.push(v);
+                opened.push(tag_document(app, v));
                 app.raw_shelf.retain(|h| h.raw.document != id);
             }
             Err(e) => failed.push(format!("{}: {e}", held_raw.name)),
@@ -362,12 +360,44 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
     }
     if !failed.is_empty() {
         let e = failed.join("; ");
+        // Nothing opened: the dialog stays with every raw, its tiles still at their places in the shelf.
         if opened.is_empty() {
             return Err(e);
         }
         crate::notices::error(app, e);
     }
+    close_raws(app, &dropped);
+    let opened: Vec<Value> = opened.into_iter().map(|tagged| untag_document(app, tagged)).collect();
     Ok(json!({"opened": opened}))
+}
+
+/// An open's reply with the identity of the document its `document` index names now: closing the raws not selected
+/// afterwards moves the tabs, so the index is read again from it ([`untag_document`]).
+fn tag_document(app: &PhotocraftApp, reply: Value) -> (Value, Option<photocraft_doc::DocId>) {
+    let id = reply.get("document").and_then(Value::as_u64).and_then(|index| app.session.documents().get(index as usize)).map(|st| st.doc.id);
+    (reply, id)
+}
+
+/// The reply of [`tag_document`] with its document's index as it is now.
+fn untag_document(app: &PhotocraftApp, (mut reply, id): (Value, Option<photocraft_doc::DocId>)) -> Value {
+    if let Some(index) = id.and_then(|id| super::open::document_index(app, id)) {
+        reply["document"] = json!(index);
+    }
+    reply
+}
+
+/// Takes the raws `ids` off the filmstrip and closes them, as Cancel does: the ones Open was not asked to open.
+fn close_raws(app: &mut PhotocraftApp, ids: &[photocraft_doc::DocId]) {
+    if ids.is_empty() {
+        return;
+    }
+    app.raw_shelf.retain(|h| !ids.contains(&h.raw.document));
+    for id in ids {
+        if let Some(index) = super::open::document_index(app, *id) {
+            app.session.close(index);
+        }
+    }
+    app.sync_views();
 }
 
 /// Done: saves each raw's settings to its sidecar, as Camera Raw's Done does, and opens none of
