@@ -338,6 +338,8 @@ fn merged_surface(doc: &Document, area: Rect, what: &str) -> Result<Surface> {
     let fmt = PixelFormat::new(fmt.mode, fmt.sample, true);
     // The composite holds all of `area`: one past the budget can't be held.
     crate::allocation::check_layer(area, fmt.bytes_per_pixel() as u64, what)?;
+    // ... and every whole tile it crosses, which the render writes before it prunes.
+    crate::allocation::check_layer_tiles(area, &fmt, what)?;
     Ok(photocraft_compose::composite_to_surface(doc, area, fmt, None))
 }
 
