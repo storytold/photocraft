@@ -40,8 +40,14 @@ pub fn normalize_shortcut(s: &str) -> Option<String> {
     }
     let (mut cmd, mut ctrl, mut alt, mut shift) = (false, false, false, false);
     let mut key: Option<String> = None;
-    // A trailing "+" key is spelled "Cmd++".
-    let (body, plus_key) = if s.ends_with("++") || s == "+" { (s.trim_end_matches('+'), true) } else { (s, false) };
+    // A trailing "+" or "-" key is spelled "Cmd++" or "Cmd-".
+    let (body, plus_key, minus_key) = if s.ends_with("++") || s == "+" || s.ends_with('+') {
+        (s.trim_end_matches('+'), true, false)
+    } else if s.ends_with('-') {
+        (s.trim_end_matches('-'), false, true)
+    } else {
+        (s, false, false)
+    };
     for part in body.split('+').filter(|p| !p.is_empty()) {
         match part.to_ascii_lowercase().as_str() {
             "cmd" | "command" | "⌘" | "meta" | "super" => cmd = true,
@@ -62,6 +68,12 @@ pub fn normalize_shortcut(s: &str) -> Option<String> {
             return None;
         }
         key = Some("+".into());
+    }
+    if minus_key {
+        if key.is_some() {
+            return None;
+        }
+        key = Some("-".into());
     }
     let key = key?;
     let mut out = Vec::new();
@@ -331,5 +343,58 @@ impl ShortcutSet {
             alternate_keys(&json!(keys)).map_err(|e| format!("`{id}`: {e}"))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_shortcut_cmd_plus() {
+        // Cmd+ (single plus) and Cmd++ (double plus) both normalize to the + key.
+        assert_eq!(normalize_shortcut("Cmd++"), Some("Cmd++".to_string()));
+        assert_eq!(normalize_shortcut("Cmd+"), Some("Cmd++".to_string()));
+    }
+
+    #[test]
+    fn normalize_shortcut_cmd_minus() {
+        // Cmd- (single minus) normalizes to the - key.
+        assert_eq!(normalize_shortcut("Cmd-"), Some("Cmd+-".to_string()));
+    }
+
+    #[test]
+    fn normalize_shortcut_other_modifiers_plus_minus() {
+        // Other modifier combos also support + and - keys.
+        assert_eq!(normalize_shortcut("Shift+-"), Some("Shift+-".to_string()));
+        assert_eq!(normalize_shortcut("Cmd+Shift+-"), Some("Cmd+Shift+-".to_string()));
+    }
+
+    #[test]
+    fn normalize_shortcut_plus_only() {
+        // A bare "+" key alone.
+        assert_eq!(normalize_shortcut("+"), Some("+".to_string()));
+    }
+
+    #[test]
+    fn normalize_shortcut_minus_only() {
+        // A bare "-" key alone.
+        assert_eq!(normalize_shortcut("-"), Some("-".to_string()));
+    }
+
+    #[test]
+    fn normalize_shortcut_existing_still_works() {
+        // Ensure we didn't break existing shortcuts.
+        assert_eq!(normalize_shortcut("Cmd+Shift+N"), Some("Cmd+Shift+N".to_string()));
+        assert_eq!(normalize_shortcut("F7"), Some("F7".to_string()));
+        assert_eq!(normalize_shortcut("Cmd+Alt+Space"), Some("Cmd+Alt+Space".to_string()));
+        assert_eq!(normalize_shortcut("Cmd+="), Some("Cmd+=".to_string()));
+    }
+
+    #[test]
+    fn normalize_shortcut_invalid_still_fails() {
+        // Invalid shortcuts should still return None.
+        assert_eq!(normalize_shortcut(""), None);
+        assert_eq!(normalize_shortcut("Cmd+X+Y"), None); // duplicate key
     }
 }
