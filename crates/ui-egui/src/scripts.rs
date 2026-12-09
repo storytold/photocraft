@@ -352,12 +352,17 @@ struct Open {
 }
 
 impl Runtime {
-    /// Whether a script runs.
     /// The paused action playback the run resumes when it ends: it waits at a script step.
     pub(crate) fn resume_token(&self) -> Option<u64> {
         self.run.as_ref().and_then(|a| a.resume)
     }
 
+    /// Whether the app is running the script's own commands now.
+    pub(crate) fn pumping(&self) -> bool {
+        self.pumping
+    }
+
+    /// Whether a script runs.
     pub(crate) fn running(&self) -> bool {
         self.run.is_some() || self.pumping
     }

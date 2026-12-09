@@ -23,6 +23,7 @@ use crate::PhotocraftApp;
 pub(crate) fn play_targets(app: &mut PhotocraftApp, targets: &[usize], from: usize, before: u64) -> Result<Option<Value>, String> {
     // A new Play ends a Step by Step or Pause For playback that is waiting for its next step.
     playback::stop(app);
+    stop_waiting_script_step(app);
     let (mut last, mut ran) = (None, before);
     for (n, &i) in targets.iter().enumerate() {
         let name = app.session.actions().list.action(i).map(|a| a.name.clone());
@@ -86,7 +87,17 @@ pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> Result<Value, Str
     // A new Play ends a Step by Step or Pause For playback that is waiting for its next step (none
     // waits while a playback runs its steps, so a Play Action step never ends its own).
     playback::stop(app);
+    stop_waiting_script_step(app);
     play_owned(app, params, None, &[], &mut PlaybackBudget::new())
+}
+
+/// A new Play also ends a playback waiting at a script step, and its script, as the panel's Stop
+/// does: otherwise the script, ending later, would go on with the old playback over the new one.
+/// Not when the script itself plays an action: that playback runs inside the script's step.
+fn stop_waiting_script_step(app: &mut PhotocraftApp) {
+    if !app.scripts.pumping() {
+        playback::stop_script_step(app);
+    }
 }
 
 /// A Conditional step: test its condition as the engine does, then play the branch it picks

@@ -229,6 +229,11 @@ pub(crate) fn fold_keystroke(s: &mut Session, id: &str, params: &Value, previous
     if previous != s.active().map(|st| (st.doc.id, target)) {
         return Keystroke::None;
     }
+    // A script the app runs while recording is held out of it (Session::hold_recording): its
+    // keystrokes don't fold into an entry the user recorded before it.
+    if s.recording.held_from.is_some() {
+        return Keystroke::None;
+    }
     // A new recording starts at a journal boundary. Its first edit cannot change an entry
     // before that boundary, or actions.stop would miss the edit altogether.
     if s.recording.target.is_some_and(|(start, _)| s.journal.len() <= start) {

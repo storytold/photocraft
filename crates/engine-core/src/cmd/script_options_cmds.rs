@@ -109,6 +109,16 @@ fn get(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(s.script_options.get(k).or_else(|| s.prefs().scripts.custom_options.persistent.get(k)).cloned().unwrap_or(Value::Null))
 }
 
+/// Whether `v` holds a null anywhere.
+fn holds_null(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Array(items) => items.iter().any(holds_null),
+        Value::Object(m) => m.values().any(holds_null),
+        _ => false,
+    }
+}
+
 /// `scripts.customOptions.put`: keep `value` under `key`, replacing what was there.
 fn put(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "scripts.customOptions.put";
@@ -123,6 +133,11 @@ fn put(s: &mut Session, p: &Value) -> Result<Value> {
     let known = o.persistent.contains_key(&k) || s.script_options.contains_key(&k);
     if !known && o.persistent.len() + s.script_options.len() >= MAX_KEYS {
         return Err(bad(CMD, format!("at most {MAX_KEYS} custom options can be kept; erase some first")));
+    }
+    // The settings file has no null (it is written without them), so a kept value holding one
+    // would come back changed in a later session: refused, as a session-only value isn't.
+    if persistent && holds_null(&value) {
+        return Err(bad(CMD, "a persistent value can't hold null (the settings file has no null); leave the entry out, or keep it for this session only"));
     }
     if persistent {
         let others: usize = o.persistent.iter().filter(|(key, _)| **key != k).map(|(_, v)| size(v)).sum();
@@ -189,6 +204,19 @@ mod tests {
         assert!(s.prefs().scripts.custom_options.persistent.is_empty(), "moved to the session");
         assert_eq!(s.execute("scripts.customOptions.erase", json!({"key": "k"})).unwrap(), json!({"erased": true}));
         assert_eq!(s.execute("scripts.customOptions.get", json!({"key": "k"})).unwrap(), Value::Null);
+    }
+
+    /// The settings file has no null, so a kept value holding one would come back without it:
+    /// refused, while the same value for this session only is kept as given.
+    #[test]
+    fn a_persistent_value_holding_null_is_refused() {
+        let mut s = crate::session();
+        let value = json!({"a": null, "arr": [null, 1]});
+        let err = s.execute("scripts.customOptions.put", json!({"key": "k", "value": value, "persistent": true})).unwrap_err().to_string();
+        assert!(err.contains("null"), "{err}");
+        assert!(s.prefs().scripts.custom_options.persistent.is_empty());
+        s.execute("scripts.customOptions.put", json!({"key": "k", "value": value, "persistent": false})).unwrap();
+        assert_eq!(s.execute("scripts.customOptions.get", json!({"key": "k"})).unwrap(), value);
     }
 
     #[test]

@@ -199,7 +199,10 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
             if source.len() > MAX_STORED_SOURCE {
                 return Err(bad(cmd, format!("a script kept in the list can be at most {} KiB; load it from a file", MAX_STORED_SOURCE >> 10)));
             }
-            let kept: usize = s.prefs().scripts.entries.iter().filter_map(|e| e.source.as_ref()).map(String::len).sum();
+            // A text of the same name it replaces doesn't count.
+            let same = file_name(name);
+            let kept: usize =
+                s.prefs().scripts.entries.iter().filter(|e| e.path.is_some() || e.name != same).filter_map(|e| e.source.as_ref()).map(String::len).sum();
             if kept + source.len() > MAX_STORED_TOTAL {
                 return Err(bad(
                     cmd,
@@ -210,17 +213,26 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad(cmd, "give \"path\" (a .js or .jsx file), or \"name\" and \"source\"")),
     };
-    // Loading a file again keeps its place and its tags, unless new ones are given.
-    let existing = entry.path.as_ref().and_then(|path| s.prefs().scripts.entries.iter().position(|e| e.path.as_ref() == Some(path)));
+    // Loading a file again keeps its place and its tags, unless new ones are given. A text is
+    // known by its name (it has no path): one of the same name is replaced by the new text, so
+    // two rows never share a name and the window can't run one for the other.
+    let existing = match &entry.path {
+        Some(path) => s.prefs().scripts.entries.iter().position(|e| e.path.as_ref() == Some(path)),
+        None => s.prefs().scripts.entries.iter().position(|e| e.path.is_none() && e.name == entry.name),
+    };
     let at = match existing {
         Some(i) => {
-            if p.get("tags").is_some() {
-                s.edit_prefs(|pr| {
-                    if let Some(e) = pr.scripts.entries.get_mut(i) {
+            let tags = p.get("tags").is_some();
+            s.edit_prefs(|pr| {
+                if let Some(e) = pr.scripts.entries.get_mut(i) {
+                    if tags {
                         e.tags = entry.tags.clone();
                     }
-                });
-            }
+                    if entry.source.is_some() {
+                        e.source = entry.source.clone();
+                    }
+                }
+            });
             i
         }
         None => {
@@ -377,6 +389,20 @@ mod tests {
         assert_eq!(crate::script_cmds::resolve_in(&s, &json!({"index": 0})).unwrap().2, None, "no tag, no app.name");
         assert_eq!(s.execute("file.scripts.remove", json!({"index": 0})).unwrap(), json!({"scripts": []}));
         assert!(s.prefs().scripts.entries.is_empty());
+    }
+
+    /// A script's text is known by its name: loading another text of that name replaces it in
+    /// its place, so no two rows share a name (the window would run the first for either).
+    #[test]
+    fn a_text_of_a_listed_name_replaces_it() {
+        let mut s = session();
+        s.execute("file.scripts.load", json!({"name": "a.jsx", "source": "first", "tags": "One"})).unwrap();
+        s.execute("file.scripts.load", json!({"name": "b.jsx", "source": "other"})).unwrap();
+        let r = s.execute("file.scripts.load", json!({"name": "a.jsx", "source": "second"})).unwrap();
+        assert_eq!(r["index"], 0, "in its place");
+        assert_eq!(r["scripts"].as_array().map(Vec::len), Some(2), "one row per name");
+        let run = crate::script_cmds::resolve_in(&s, &json!({"index": 0})).unwrap();
+        assert_eq!(run, ("a.jsx".to_owned(), "second".to_owned(), Some("One".to_owned())), "the new text, the tags kept");
     }
 
     /// A script listed some other way than Load (a preferences file) runs only if Load would have
