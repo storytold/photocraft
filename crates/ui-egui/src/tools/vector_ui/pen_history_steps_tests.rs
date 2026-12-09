@@ -455,6 +455,29 @@ fn a_cmd_drag_of_the_last_anchors_handle_moves_it_as_one_step_and_drawing_goes_o
     assert_eq!(with_handles(&app)[0].len(), 4, "and drawing goes on from the last anchor");
 }
 
+/// Direct Selection picked with its key right after drawing, the path still open: the last anchor stays the selected
+/// one, as it is drawn, so the handle drawn on it takes the drag, as under ⌘. Before, Direct Selection showed no anchor
+/// selected and the press on that handle did nothing.
+#[test]
+fn direct_selection_after_the_pen_drags_the_last_anchors_handle() {
+    let mut app = self::app();
+    click(&mut app, TRIANGLE[0]);
+    click(&mut app, TRIANGLE[1]);
+    drag(&mut app, TRIANGLE[2], [160.0, 120.0], Modifiers::NONE);
+    app.ui.group_tools = vec![Tool::DirectSelection];
+    key(&mut app, Key::A);
+    assert_eq!(app.ui.tool, Tool::DirectSelection);
+    drag(&mut app, [160.0, 120.0], [160.0, 160.0], Modifiers::NONE);
+    assert_eq!(with_handles(&app)[0][2], ([120.0, 120.0], [160.0, 160.0]), "the handle moved in the path");
+    assert_eq!(app.ui.pen.as_ref().map(|p| [p.draft.knots[2].out_ctrl.x, p.draft.knots[2].out_ctrl.y]), Some([160.0, 160.0]), "in the draft too");
+
+    // Direct Selection's own selection wins over the draft's last anchor: a click on the first anchor selects it.
+    click(&mut app, TRIANGLE[0]);
+    let selection = crate::direct_select::selection(&app, craft::draw::ui::pen::BezierTool::Direct);
+    assert_eq!(selection.anchors.len(), 1, "{selection:?}");
+    assert!(selection.anchors[0].knot != 2, "the clicked anchor, not the last one: {selection:?}");
+}
+
 #[test]
 fn backspace_removes_the_last_anchor_as_one_step_and_cmd_z_puts_it_back() {
     let mut app = self::app();
