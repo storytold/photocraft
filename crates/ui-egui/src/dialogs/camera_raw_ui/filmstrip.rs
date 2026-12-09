@@ -264,13 +264,17 @@ fn synced_thumb(app: &PhotocraftApp, document: photocraft_doc::DocId, base: &Thu
 }
 
 /// The filmstrip tile of `held` for the workspace, with the settings and demosaic it opens with,
-/// so an edit made with it selected starts from them.
+/// so an edit made with it selected starts from them, and the defaults Reset to Default gives it.
 pub(super) fn film_item(app: &PhotocraftApp, held: &HeldRaw) -> RawFilmItem {
-    let settings = match &held.kept {
-        Some((settings, _)) => settings.clone(),
-        None => first_settings(app, &mut held.raw.clone()).0,
+    let (settings, defaults) = match &held.kept {
+        Some((settings, _)) => (settings.clone(), default_settings(app, &held.raw)),
+        None => match first_settings(app, &mut held.raw.clone()) {
+            // Without a sidecar the first settings are the defaults: no second Auto.
+            (settings, None) => (settings.clone(), settings),
+            (settings, Some(_)) => (settings, default_settings(app, &held.raw)),
+        },
     };
-    RawFilmItem::new(held.raw.name.clone()).settings(settings).demosaic(to_framework(held.raw.demosaic))
+    RawFilmItem::new(held.raw.name.clone()).settings(settings).defaults(defaults).demosaic(to_framework(held.raw.demosaic))
 }
 
 /// The settings Open develops a never-shown filmstrip raw with, and what they started from:
@@ -280,6 +284,12 @@ pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraR
         raw.crop = report.crop;
         return (loaded.clone(), Some(loaded));
     }
+    (default_settings(app, raw), None)
+}
+
+/// The settings Reset to Default gives `raw`: the Camera Raw Defaults' Auto when that is on, else
+/// the defaults. Its sidecar is not read.
+pub(super) fn default_settings(app: &PhotocraftApp, raw: &RawOpen) -> CameraRaw {
     let mut p = CameraRaw::default();
     // From the proxy the dialog would use, so showing a raw doesn't change what Auto gives it.
     if app.session.prefs().raw_defaults.apply_auto_tone
@@ -290,7 +300,7 @@ pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraR
         let (proxy, ..) = super::convert::box_proxy(surf, area, w, h);
         photocraft_algo::camera_raw::auto_tone(&proxy, &mut p);
     }
-    (p, None)
+    p
 }
 
 /// Open with raws in the filmstrip: the shown one as the dialog has it, then every other selected
@@ -315,6 +325,8 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
     let first = commit_open_raw(app, params, raw, Some(original));
     if let Ok(v) = &first {
         return_on_failure(app, v, original);
+        // Only a shown raw that opened gives Apply Previous Settings its settings.
+        super::open::remember_on_success(app, params, v);
         app.raw_shelf.retain(|h| h.raw.document != raw.document);
     }
     if others.is_empty() {
