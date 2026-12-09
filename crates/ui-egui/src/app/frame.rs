@@ -78,6 +78,10 @@ impl PhotocraftApp {
         if self.ui.tool != crate::state::Tool::SelectionBrush {
             self.ui.focus_selection_brush_opacity = false;
         }
+        // The Brush's Enter lapses the same way (#17611).
+        if self.ui.tool != crate::state::Tool::Brush {
+            self.ui.focus_brush_opacity = false;
+        }
         crate::memory_warning::tick(self, now);
         self.check_gpu(ctx);
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
@@ -229,8 +233,14 @@ impl PhotocraftApp {
         let home = self.home_screen_up();
         let panels_on = &self.ui.panels;
         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
+        // The tool preset picker hangs from the options bar's tool icon: with the bar not drawn nothing could show or
+        // close it, so it is closed rather than reopening unasked when the bar returns.
+        if home || !options_bar {
+            self.ui.tool_preset_picker = false;
+        }
         let shell_status = status_bar && !home && panels::status_bar::uses_shell_slot(self);
         let window_title = panels::title_bar::window_title(self);
+        let auto_show_hidden_panels = self.session.prefs().workspace.auto_show_hidden_panels;
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
         // to the view after the pass.
         let mut mode = self.ui.view.screen_mode;
@@ -245,6 +255,10 @@ impl PhotocraftApp {
         AppShell::new(WindowKey::main())
             .window_title(window_title)
             .screen_mode(Bind::bound(&mut mode))
+            // Auto-Show Hidden Panels: the pointer at the start or end edge shows the hidden toolbar or dock after a
+            // short pause, and hides it a moment after the pointer leaves.
+            .edge_reveal(auto_show_hidden_panels)
+            .delay_side_reveal(true)
             .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
             .options_bar(options_bar && !home, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
             .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))

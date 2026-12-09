@@ -208,7 +208,9 @@ pub(crate) fn stroke_seed(points: &[[f64; 3]]) -> u64 {
 }
 
 /// A Clone Stamp press with no source point yet: the reference application's alert, opened at
-/// the press (#12609) and once while it is up. Returns whether it refused the stroke.
+/// the press (#12609) and once while it is up. Returns whether it refused the stroke. After the
+/// desktop took an ⌥-click (`alt_grab`), the alert also says so and how to get ⌥-click back
+/// (#21421): the status bar's line is easy to miss behind the alert.
 pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) -> bool {
     if tool != Tool::CloneStamp || clone_params(app).is_some() {
         return false;
@@ -218,6 +220,9 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
     } else {
         tl!("Could not use the clone stamp tool because the area to clone has not been defined (Alt-click to define a source point).")
     };
+    // macOS doesn't move windows with Option-drag, so the hint can only be a false detection there.
+    let message =
+        if app.ui.alt_click_grabbed && !cfg!(target_os = "macos") { format!("{message}\n\n{}", crate::alt_grab::message()) } else { message.to_string() };
     let _ = crate::dialogs::alerts::alert(app, message);
     true
 }
@@ -294,6 +299,9 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                 "tolerance": o.art_history_tolerance,
                 "opacity": app.session.tools.brush.opacity * 100.0,
                 "pressureOpacity": app.session.tools.brush.pressure_opacity,
+                // The bar's override, or the preset's Size control on Pen Pressure (#18333).
+                "pressureSize": app.session.tools.brush.pressure_size
+                    || crate::bg_eraser_popup::size_control(&app.session.tools.brush) == crate::bg_eraser_popup::PEN_PRESSURE,
             }),
         ),
         Tool::Blur | Tool::Sharpen | Tool::Smudge | Tool::Dodge | Tool::Burn | Tool::Sponge => match dab_params(app, tool) {
@@ -1043,14 +1051,20 @@ fn healing_in_indexed(app: &PhotocraftApp, tool: Tool) -> bool {
     tool == Tool::Healing && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
 }
 
-/// ⌥-click with Clone Stamp / Healing Brush sets the source.
+/// ⌥-click with Clone Stamp / Healing Brush sets the source. A refused `cloneSource.set` keeps the
+/// source it had and says why in the status bar, not that the source was set.
 pub fn set_source(app: &mut PhotocraftApp, x: f64, y: f64) {
     if healing_refused(app, app.ui.tool) {
         return;
     }
+    if let Err(error) = app.run("cloneSource.set", json!({"source": [x.round(), y.round()]})) {
+        // `run` reports most refusals itself; one that returns early leaves the status as it was.
+        app.ui.status = crate::app::refusal_status(&error);
+        app.ui.status_error = true;
+        return;
+    }
     app.ui.clone_source = Some([x.round(), y.round()]);
     app.ui.clone_offset = None;
-    let _ = app.run("cloneSource.set", json!({"source": [x.round(), y.round()]}));
     let template = "Clone source set at {x}, {y}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("x", &format!("{x:.0}")), ("y", &format!("{y:.0}"))]);
     app.ui.status_error = false;
@@ -1131,3 +1145,7 @@ mod selection_brush_tool_tests;
 #[cfg(test)]
 #[path = "history_brush_mask_channel_alert_tests.rs"]
 mod history_brush_mask_channel_alert_tests;
+
+#[cfg(test)]
+#[path = "remove_generative_mode_tests.rs"]
+mod remove_generative_mode_tests;
