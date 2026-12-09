@@ -606,7 +606,8 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     if command == "edit.definePattern" {
         map.insert("name".into(), json!(photocraft_engine::pattern_cmds::default_name(&app.session)));
     }
-    // Define Brush Preset starts from the name the brush would get: the document's (#14278).
+    // Define Brush Preset starts from the name the brush would get: the document's, or "Sampled Brush N" for an
+    // Untitled document (#14278).
     if command == "edit.defineBrushPreset" {
         map.insert("name".into(), json!(photocraft_engine::edit_menu_cmds::brush_default_name(&app.session)));
     }

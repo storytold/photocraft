@@ -83,3 +83,22 @@ fn a_second_default_from_the_same_document_does_not_replace_the_first() {
     let names: Vec<&str> = s.tools.presets.iter().map(|b| b.name.as_str()).filter(|n| n.starts_with("BrushSrc")).collect();
     assert_eq!(names.len(), 3, "all three brushes are kept: {names:?}");
 }
+
+#[test]
+fn a_document_name_with_spaces_does_not_replace_a_preset() {
+    let mut s = session(Some("BrushSrc "));
+    assert_eq!(define(&mut s, json!({"name": "BrushSrc"})), "BrushSrc");
+    let shown = brush_default_name(&s);
+    assert_ne!(shown.trim(), "BrushSrc", "the default is a name no preset has");
+    assert_eq!(shown, shown.trim(), "the default is trimmed");
+    assert_eq!(define(&mut s, json!({})), shown);
+    let names: Vec<&str> = s.tools.presets.iter().map(|b| b.name.as_str()).filter(|n| n.starts_with("BrushSrc")).collect();
+    assert_eq!(names.len(), 2, "both brushes are kept: {names:?}");
+}
+
+#[test]
+fn a_document_named_like_the_sampled_default_does_not_raise_the_number() {
+    let mut s = session(Some("Sampled Brush 1"));
+    assert_eq!(define(&mut s, json!({})), "Sampled Brush 1");
+    assert_eq!(s.tools.sampled_brushes, 0, "the name came from the document, not the numbering");
+}

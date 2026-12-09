@@ -25,26 +25,32 @@ fn next_sampled(s: &Session) -> u32 {
 /// document name a preset already has becomes "<name> 2", "<name> 3"…, the first free one, since storing under a taken
 /// name would replace that preset; the store matches names ignoring ASCII case, so this does too.
 pub fn brush_default_name(s: &Session) -> String {
-    let Some(name) = s.active().map(|st| st.doc.name.as_str()).filter(|name| !name.trim().is_empty() && !untitled(name)) else {
-        return format!("Sampled Brush {}", next_sampled(s));
+    default_name(s).0
+}
+
+/// `brush_default_name` and whether it is the "Sampled Brush N" default of an "Untitled" document, not a document's name.
+fn default_name(s: &Session) -> (String, bool) {
+    // The command trims the name it stores, so the document's name is trimmed here, before the taken check.
+    let Some(name) = s.active().map(|st| st.doc.name.trim()).filter(|name| !name.is_empty() && !untitled(name)) else {
+        return (format!("Sampled Brush {}", next_sampled(s)), true);
     };
     let taken = |candidate: &str| s.tools.presets.iter().any(|b| b.name.eq_ignore_ascii_case(candidate));
     if !taken(name) {
-        return name.to_string();
+        return (name.to_string(), false);
     }
-    (2_u32..).map(|n| format!("{name} {n}")).find(|candidate| !taken(candidate)).unwrap_or_else(|| name.to_string())
+    ((2_u32..).map(|n| format!("{name} {n}")).find(|candidate| !taken(candidate)).unwrap_or_else(|| name.to_string()), false)
 }
 
 pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let typed = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
     let number = next_sampled(s);
     let sampled = format!("Sampled Brush {number}");
-    let default = brush_default_name(s);
+    let (default, is_sampled) = default_name(s);
     let name = typed.map_or_else(|| default.clone(), str::to_string);
     let defined = s.execute("brush.defineFromSelection", json!({"name": name}))?;
     // A default "Sampled Brush N" stored raises the count, also when the dialog sends it back unchanged; a name typed
-    // over it does not.
-    if default == sampled && name.eq_ignore_ascii_case(&sampled) {
+    // over it, or a document named like it, does not.
+    if is_sampled && name.eq_ignore_ascii_case(&sampled) {
         s.tools.sampled_brushes = number;
     }
     Ok(defined)
