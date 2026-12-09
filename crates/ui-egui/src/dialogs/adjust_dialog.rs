@@ -746,6 +746,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         stale: false,
         reported_clipping: Arc::new(Mutex::new(None)),
         curves_current: (kind == "curves").then(|| app.session.presets().curves_preset.clone()).flatten(),
+        white_balance: None,
     }
 }
 
@@ -994,6 +995,8 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
             AdjustAsk::PickColor(request) => {
                 crate::color_picker_ui::open_for_request(app, id, request);
             }
+            // The dialog shows no White balance button.
+            AdjustAsk::WhiteBalance(_) => {}
         }
     }
     while let Some((key, color)) = crate::color_picker_ui::answer_for(app, id) {
