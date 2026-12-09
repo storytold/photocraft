@@ -188,6 +188,23 @@ fn the_move_keeps_the_content_aware_fill_settings_and_never_replaces_the_workspa
     assert_eq!(prefs.dialogs.get(key), Some(&json!({"output": "new"})));
 }
 
+/// Layers to Files keeps its last quality in the preferences under the dialog's own key. The one-time move must leave
+/// it there and must not replace the format, visibility and other settings the dialog remembers (#13976).
+#[test]
+fn the_move_keeps_the_layers_to_files_quality_apart_from_the_dialogs_memory() {
+    let host = Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: "0" }).settings(Arc::new(MemorySections::default())).build();
+    let key = crate::view_cmds::dialogs::LAYERS_TO_FILES;
+    let memory = Remembered::<toml::Table>::new(params::memory_scope(key));
+    let mut saved = toml::Table::new();
+    saved.insert("format".into(), toml::Value::String("png".into()));
+    memory.store(&host, &saved);
+    let mut prefs = photocraft_engine::prefs::Preferences::default();
+    prefs.dialogs.insert(key.into(), json!({"quality": 7.0}));
+    move_memories(&mut prefs, &host);
+    assert_eq!(memory.recall(&host), Some(saved), "the dialog's saved settings stay");
+    assert_eq!(prefs.dialogs.get(key), Some(&json!({"quality": 7.0})), "the quality stays where the dialog reads it");
+}
+
 struct MarkA;
 struct MarkB;
 

@@ -208,7 +208,7 @@ fn kept_layers_quality(app: &PhotocraftApp) -> Option<f64> {
     app.session.prefs().dialogs.get(LAYERS_TO_FILES).and_then(|kept| kept.get("quality")).and_then(Value::as_f64).filter(|q| (0.0..=12.0).contains(q))
 }
 
-const LAYERS_TO_FILES: &str = "file.export.layersToFiles";
+pub(crate) const LAYERS_TO_FILES: &str = "file.export.layersToFiles";
 
 /// After a successful run of Layers to Files: keeps the quality it ran with, or that it ran without one, for the next
 /// open (#13976). Cancel and a failed run never get here.
