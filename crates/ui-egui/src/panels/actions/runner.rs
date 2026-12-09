@@ -4,7 +4,7 @@
 
 use craft::automation::actions::{ActionPlayer, ActionRunner, ActionStep, PlaybackBudget, PlaybackRefusal, PlaybackReport, StepOutcome};
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{HostedCanvasSize, HostedImageSize, HostedParamDialog};
+use craft::ui::patterns::form_dialogs::{FieldValue, HostedCanvasSize, HostedImageSize, HostedParamDialog};
 use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::{Value, json};
 use web_time::Duration;
@@ -182,11 +182,6 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if let Some(object) = values.as_object_mut() {
         // Private keys belong to the dialog, not the recorded Action step.
         object.retain(|key, _| !key.starts_with("__"));
-        if id == crate::filter_dialog::rows::RADIAL_BLUR
-            && let Some(center) = crate::filter_dialog::radial_center_percent(object)
-        {
-            object.insert("center".into(), json!(center));
-        }
     }
     match crate::adjust_dialog::open_with_params_checked(app, id, &values) {
         // Adjustment dialogs normalized their effective target already. Raw parameters here
@@ -203,6 +198,13 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     let dialog = open_step_editor(app, id, &values)?;
     if !crate::sizing::is_sizing(id) {
         fill_editor(app, dialog, &values);
+    }
+    // A saved center belongs to the action even when the current method hides its row.
+    if id == crate::filter_dialog::rows::RADIAL_BLUR
+        && let Some(center) = values.as_object().and_then(crate::filter_dialog::radial_center_percent)
+        && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+    {
+        form.set_field("center", FieldValue::Point(center));
     }
     Ok(dialog)
 }

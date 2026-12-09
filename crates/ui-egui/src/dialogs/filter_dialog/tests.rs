@@ -37,6 +37,14 @@ fn recorded_radial_blur_dialogs_keep_the_saved_center() {
     let action_params = command_params(command, &fields_of(&app, action));
     assert_eq!(action_params["centerX"], recorded["centerX"]);
     assert_eq!(action_params["centerY"], 0.5);
+
+    cancel(&mut app, action);
+    let spin = json!({"method": "spin", "centerX": 0.25, "centerY": 0.875});
+    let action = crate::panels::actions::open_recorded_editor(&mut app, command, &spin).unwrap();
+    let action_params = command_params(command, &fields_of(&app, action));
+    assert_eq!(action_params["method"], spin["method"]);
+    assert_eq!(action_params["centerX"], spin["centerX"]);
+    assert_eq!(action_params["centerY"], spin["centerY"]);
 }
 
 /// The dialog's values as the command's JSON params.
