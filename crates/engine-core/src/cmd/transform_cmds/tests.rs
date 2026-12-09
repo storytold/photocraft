@@ -137,7 +137,7 @@ fn a_scale_past_the_pixel_budget_is_refused_and_changes_nothing() {
 /// too, and one past the budget is refused before anything changes.
 #[test]
 fn a_missing_font_type_layer_past_the_pixel_budget_is_refused_and_changes_nothing() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
     let r = s.execute("type.create", json!({"x": 2, "y": 10, "text": "Hi", "size": 8, "font": "NoSuchFamily7278"})).unwrap();
     let id = LayerId(r["layer"].as_u64().unwrap());
