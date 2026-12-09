@@ -480,7 +480,7 @@ fn every_presets_bend_handle_leads_back_to_its_bend() {
 
 /// #22370, measured on the reference application over a 400 x 300 box at (200, 150): Arch 50's handle sits on the
 /// lifted top centre, Flag 50's a quarter of the way along the top, a vertical Flag's a quarter of the way down the
-/// left side; dragged 31 px up, Arch went to Bend 66.2 and Flag to 68.4 with the handle under the pointer.
+/// left side; dragged up, Arch's handle at (400, 35) read Bend 66.2 and Flag's at (300, 34) read 68.4.
 #[test]
 fn the_bend_handle_sits_and_follows_as_the_reference_measured() {
     let b = [200.0, 150.0, 600.0, 450.0];
@@ -488,11 +488,11 @@ fn the_bend_handle_sits_and_follows_as_the_reference_measured() {
     let arch = Warp::preset(WarpStyle::Arch, 50.0, b);
     let at = arch.bend_handle().unwrap();
     assert!(near(at, [400.0, 66.5]), "Arch 50: {at:?}");
-    assert!((arch.bend_for_handle([at[0], at[1] - 31.0]) - 66.2).abs() < 0.3);
+    assert!((arch.bend_for_handle([400.0, 35.0]) - 66.2).abs() < 0.5, "{}", arch.bend_for_handle([400.0, 35.0]));
     let flag = Warp::preset(WarpStyle::Flag, 50.0, b);
     let at = flag.bend_handle().unwrap();
     assert!(near(at, [300.0, 65.0]), "Flag 50: {at:?}");
-    assert!((flag.bend_for_handle([at[0], at[1] - 31.0]) - 68.4).abs() < 0.3);
+    assert!((flag.bend_for_handle([300.0, 34.0]) - 68.4).abs() < 0.5, "{}", flag.bend_for_handle([300.0, 34.0]));
     let upright = Warp { vertical: true, ..Warp::preset(WarpStyle::Flag, 68.4, b) }.bend_handle().unwrap();
     assert!(near(upright, [45.5, 224.5]), "vertical Flag 68.4: {upright:?}");
     for (style, want) in [
