@@ -1,7 +1,7 @@
 use serde_json::json;
 
-use super::ChannelTarget;
 use crate::Session;
+use crate::channel_cmds::ChannelTarget;
 
 fn document(mode: &str) -> Session {
     let mut session = crate::session();

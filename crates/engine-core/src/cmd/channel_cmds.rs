@@ -132,8 +132,6 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
-mod channels_multichannel_slot_keys_tests;
-#[cfg(test)]
 mod undo_channel_target_tests;
 
 use calc::{apply_image, calculations};
