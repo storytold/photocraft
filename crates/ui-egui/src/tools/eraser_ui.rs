@@ -71,14 +71,16 @@ pub fn click(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64) -> bool {
         return true;
     }
     let o = &app.ui.tool_options;
+    // Tolerance and Opacity are sent as the whole numbers the bar shows, so a fraction restored from
+    // tool memory erases the same as it reads.
     let p = json!({
         "x": x.floor(),
         "y": y.floor(),
-        "tolerance": o.tolerance,
+        "tolerance": o.tolerance.round(),
         "antiAlias": o.anti_alias,
         "contiguous": o.contiguous,
         "sampleAllLayers": o.sample_all.magic_eraser,
-        "opacity": o.magic_eraser_opacity,
+        "opacity": o.magic_eraser_opacity.round(),
     });
     let r = app.run("paint.magicEraser", p);
     if let Err(e) = &r

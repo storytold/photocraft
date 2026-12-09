@@ -90,9 +90,14 @@ fn tolerance_and_opacity_keep_the_closest_whole_value_with_one_alert() {
 fn a_typed_fraction_stores_a_whole_number() {
     for (field, typed) in [("Tolerance", "12.6"), ("Opacity", "40.4")] {
         let mut h = bar(Tool::MagicEraser);
+        let read = |h: &H| {
+            let o = &h.state().ui.tool_options;
+            if field == "Tolerance" { o.tolerance } else { o.magic_eraser_opacity }
+        };
+        let default = read(&h);
         type_into(&mut h, field, typed);
-        let o = &h.state().ui.tool_options;
-        let stored = if field == "Tolerance" { o.tolerance } else { o.magic_eraser_opacity };
+        let stored = read(&h);
+        assert_ne!(stored, default, "{field} {typed}: the typed value was committed");
         assert_eq!(stored, stored.round(), "{field} {typed}: a whole number is stored, got {stored}");
     }
 }

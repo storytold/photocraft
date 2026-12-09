@@ -2,8 +2,8 @@
 //! 1..100; a value typed past either range becomes the closest one with the reference's "Closest
 //! value inserted" alert. A typed fraction rounds to the closest whole number: in Tolerance with
 //! the same alert, in Opacity without one. The seven controls carry the
-//! reference's tooltips, and the Source dropdown has no "Fill" label. The Magic Wand and the Magic
-//! Eraser share Tolerance and keep their own behaviour.
+//! reference's tooltips, and the Source dropdown has no "Fill" label. The Magic Wand's Tolerance keeps
+//! its own behaviour; the Magic Eraser's is covered by `magic_eraser_options_fields_tests`.
 
 use std::cell::Cell;
 
