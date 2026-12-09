@@ -348,6 +348,34 @@ fn transform_presets_are_exact() {
     assert_eq!(pixel(&s, 10, 10), vec![0.0, 1.0, 0.0, 1.0]);
 }
 
+#[test]
+fn flip_vertical_rejects_unknown_layer_selector_without_flipping_pixels() {
+    let mut s = session(8);
+    let named = active(&s).name.clone();
+    let explicit = active(&s).id.0;
+    let green = [0.0, 1.0, 0.0, 1.0];
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    paint_square(&mut s, Rect::new(10, 10, 20, 14), [1.0, 0.0, 0.0, 1.0]);
+    paint_square(&mut s, Rect::new(10, 10, 11, 11), green);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let other = active(&s).id.0;
+    paint_square(&mut s, Rect::new(10, 10, 20, 14), blue);
+    paint_square(&mut s, Rect::new(10, 10, 11, 11), green);
+    let past = s.active().unwrap().history.past_len();
+    let err = s.execute("edit.transform.flipVertical", json!({"layre": explicit})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `layre`"), "{err}");
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+    assert_eq!(pixel(&s, 10, 10), green);
+    assert_eq!(pixel(&s, 10, 13), blue);
+
+    s.execute("edit.transform.flipVertical", json!({"layer": {"name": named}})).unwrap();
+    assert_eq!(layer_of(&s, explicit).surface().unwrap().pixel(10, 13), green);
+    assert_eq!(layer_of(&s, other).surface().unwrap().pixel(10, 13), blue);
+
+    s.execute("edit.transform.flipVertical", json!({"layer": explicit})).unwrap();
+    assert_eq!(layer_of(&s, explicit).surface().unwrap().pixel(10, 10), green);
+}
+
 /// #6928: with a selection, the presets flip and turn about the selection's own bounds, as
 /// in Photoshop: Select All mirrors across the canvas, a marquee across its own centre.
 /// Without a selection they keep turning about the content (above).

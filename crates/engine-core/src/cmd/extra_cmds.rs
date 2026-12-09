@@ -1112,11 +1112,15 @@ pub fn specs() -> Vec<CommandSpec> {
             p,
             "flipHorizontal"
         )),
-        spec!("edit.transform.flipVertical", "Flip Vertical", &["Edit", "Transform"], None, TRANSFORM_TARGET, has_layer, |s, p| transform_preset(
-            s,
-            p,
-            "flipVertical"
-        )),
+        spec!(
+            "edit.transform.flipVertical",
+            "Flip Vertical",
+            &["Edit", "Transform"],
+            None,
+            r#"{"layer":id|name|{"name":str}|{"background":true}?,"target":"pixels"|"mask"|"vectorMask"|"quickMask"|{"channel":i}=Channels panel target}"#,
+            has_layer,
+            |s, p| transform_preset(s, p, "flipVertical")
+        ),
         spec!(
             "edit.pasteSpecial.pasteInto",
             "Paste Into",
