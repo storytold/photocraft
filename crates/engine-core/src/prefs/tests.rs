@@ -189,27 +189,35 @@ fn a_saved_serbian_language_migrates_to_sr_latn() {
 }
 
 /// Names PhotoCraft saved before theme ids, in any spelling, read as ids in the favorites. The appearance keys the
-/// preferences once held (mode, theme slots, density, the single theme) belong to the suite now: a saved file that
-/// still has them loads and is saved without them.
+/// preferences once held (mode, theme slots, density, font size) stay readable for the pin that keeps the look they
+/// show; once taken they are no longer saved, and the single `theme` key is never saved.
 #[test]
-fn pre_id_favorite_names_read_as_ids_and_the_suite_owned_keys_are_dropped() {
+fn pre_id_favorite_names_read_as_ids_and_the_older_appearance_keys_leave_once_taken() {
     let mut s = crate::session();
     let saved = json!({
         "interface": {"appearanceMode": "dark", "darkTheme": "Pro (Medium Gray)", "lightTheme": "gnome", "density": "comfortable", "theme": "pro", "favoriteThemes": ["breezeDark"], "uiFontSize": "large"},
     });
     s.load_prefs_json(&saved.to_string()).unwrap();
     assert!(s.prefs().interface.has_legacy());
+    let look = s.prefs().interface.legacy_look();
+    assert_eq!(look.appearance_mode.as_deref(), Some("dark"));
+    assert_eq!(look.dark_theme.as_deref(), Some("Pro (Medium Gray)"));
+    assert_eq!(look.light_theme.as_deref(), Some("gnome"));
+    assert_eq!(look.density.as_deref(), Some("comfortable"));
     let resaved: Value = serde_json::from_str(&s.prefs_to_json()).unwrap();
-    for key in ["appearanceMode", "darkTheme", "lightTheme", "density", "theme"] {
-        assert!(resaved["interface"].get(key).is_none(), "{key} is no preference");
-    }
-    // The two keys the app copies stay in the file until it has copied them; the save after the copy has neither.
-    assert_eq!(resaved["interface"]["uiFontSize"], json!("large"));
-    s.edit_prefs(|prefs| prefs.interface.take_legacy());
+    assert!(resaved["interface"].get("theme").is_none(), "the single theme key is never saved");
+    assert_eq!(resaved["interface"]["darkTheme"], json!("Pro (Medium Gray)"), "kept until the pin is in the suite");
+    let favorites = s.edit_prefs(|prefs| prefs.interface.take_legacy());
+    assert_eq!(favorites, vec!["craft.breeze".to_owned()]);
     let resaved: Value = serde_json::from_str(&s.prefs_to_json()).unwrap();
-    for key in ["favoriteThemes", "uiFontSize"] {
-        assert!(resaved["interface"].get(key).is_none(), "{key} is dropped once copied");
+    for key in ["appearanceMode", "darkTheme", "lightTheme", "density", "favoriteThemes", "uiFontSize"] {
+        assert!(resaved["interface"].get(key).is_none(), "{key} is dropped once taken");
     }
+    // A file with only the single theme key keeps its look: the key reads as the mode and slot.
+    let mut older = crate::session();
+    older.load_prefs_json(&json!({"interface": {"theme": "studioLight"}}).to_string()).unwrap();
+    let look = older.prefs().interface.legacy_look();
+    assert_eq!((look.appearance_mode.as_deref(), look.light_theme.as_deref()), (Some("light"), Some("craft.studio")));
 }
 
 /// The four Window › Workspace commands that moved to the workspace set keep a binding saved

@@ -20,6 +20,8 @@ use crate::PhotocraftApp;
 #[derive(Default)]
 pub struct Runtime {
     loaded: bool,
+    /// A preferences file was read at start: the app ran here before. A fresh install has nothing to adopt.
+    prefs_existed: bool,
     recovery_started: bool,
     recovery_queue: VecDeque<crate::Recoverable>,
     recovery_pending: Option<(JobId, String)>,

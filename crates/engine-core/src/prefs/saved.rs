@@ -91,6 +91,17 @@ pub fn parse_prefs_json(s: &str) -> std::result::Result<(SavedPrefs, Vec<Invalid
     {
         tools.remove("useShiftKeyForToolSwitch");
     }
+    // Saved preferences before appearance modes had one concrete theme. Preserve its appearance
+    // instead of silently switching established users to Auto: the pin keeps it.
+    if let Some(interface) = v.get_mut("interface").and_then(Value::as_object_mut)
+        && !interface.contains_key("appearanceMode")
+        && let Some((id, dark)) = interface.get("theme").and_then(Value::as_str).and_then(super::theme_ids::alias)
+    {
+        let (mode, slot) = if dark { ("dark", "darkTheme") } else { ("light", "lightTheme") };
+        interface.insert("appearanceMode".into(), json!(mode));
+        // A partially migrated file may already contain a newer theme selection (#5139).
+        interface.entry(slot).or_insert_with(|| json!(id));
+    }
     // The Serbian interface catalog was `sr`; since the catalogs moved to craft-i18n it is
     // `sr-latn`, the same Latin text.
     if let Some(language) = v.get_mut("interface").and_then(|interface| interface.get_mut("language"))

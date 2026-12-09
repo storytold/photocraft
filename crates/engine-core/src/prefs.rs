@@ -384,8 +384,21 @@ pub struct Interface {
     pub notification_auto_hide: bool,
     /// Seconds a notice stays on screen before it hides itself (Auto Hide Notifications).
     pub notification_duration_seconds: u32,
-    /// The UI font size an older file saved, until the app copies it into its own choice in the suite
-    /// ([`Interface::take_legacy`]). Saved only while present, so the save after the copy removes the key.
+    /// The appearance mode an older file saved, kept until the suite holds the pin ([`Interface::take_legacy`]).
+    /// Saved only while present, so the save after it removes the key.
+    #[serde(rename = "appearanceMode", skip_serializing_if = "Option::is_none")]
+    legacy_appearance_mode: Option<String>,
+    /// The dark theme slot an older file saved (see `legacy_appearance_mode`).
+    #[serde(rename = "darkTheme", skip_serializing_if = "Option::is_none")]
+    legacy_dark_theme: Option<String>,
+    /// The light theme slot an older file saved (see `legacy_appearance_mode`).
+    #[serde(rename = "lightTheme", skip_serializing_if = "Option::is_none")]
+    legacy_light_theme: Option<String>,
+    /// The density an older file saved (see `legacy_appearance_mode`).
+    #[serde(rename = "density", skip_serializing_if = "Option::is_none")]
+    legacy_density: Option<String>,
+    /// The UI font size an older file saved, kept until the suite holds the pin ([`Interface::take_legacy`]).
+    /// Saved only while present, so the save after it removes the key.
     #[serde(rename = "uiFontSize", skip_serializing_if = "Option::is_none")]
     legacy_ui_font_size: Option<UiFontSize>,
     /// The favourite themes an older file saved, until the app copies them into the suite's favourites
@@ -394,16 +407,47 @@ pub struct Interface {
     legacy_favorite_themes: Vec<String>,
 }
 
+/// What an older preferences file held of the look PhotoCraft showed before it followed the suite: the pin
+/// ([`Interface::legacy_look`]) keeps it as PhotoCraft's own choice.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LegacyLook {
+    /// `appearanceMode`: `auto`, `light` or `dark`.
+    pub appearance_mode: Option<String>,
+    /// `darkTheme`: a theme id or a name saved before theme ids.
+    pub dark_theme: Option<String>,
+    /// `lightTheme`: a theme id or a name saved before theme ids.
+    pub light_theme: Option<String>,
+    /// `density`: `compact` or `comfortable`.
+    pub density: Option<String>,
+    pub ui_font_size: Option<UiFontSize>,
+}
+
 impl Interface {
-    /// What an older file saved of the UI font size and the favourite themes, once: both moved to the suite, so the
-    /// fields are empty afterwards and the next save has neither key.
-    pub fn take_legacy(&mut self) -> (Option<UiFontSize>, Vec<String>) {
-        (self.legacy_ui_font_size.take(), std::mem::take(&mut self.legacy_favorite_themes))
+    /// The look an older file saved, for the pin; every field is `None` in a file without the keys.
+    pub fn legacy_look(&self) -> LegacyLook {
+        LegacyLook {
+            appearance_mode: self.legacy_appearance_mode.clone(),
+            dark_theme: self.legacy_dark_theme.clone(),
+            light_theme: self.legacy_light_theme.clone(),
+            density: self.legacy_density.clone(),
+            ui_font_size: self.legacy_ui_font_size,
+        }
     }
 
-    /// Whether [`take_legacy`](Self::take_legacy) has something to copy.
+    /// Empties the older keys once the suite holds the pin and returns the favourite themes the file saved, which the
+    /// app copies to the suite's. The next save has none of the keys.
+    pub fn take_legacy(&mut self) -> Vec<String> {
+        self.legacy_appearance_mode = None;
+        self.legacy_dark_theme = None;
+        self.legacy_light_theme = None;
+        self.legacy_density = None;
+        self.legacy_ui_font_size = None;
+        std::mem::take(&mut self.legacy_favorite_themes)
+    }
+
+    /// Whether [`take_legacy`](Self::take_legacy) has a key to drop.
     pub fn has_legacy(&self) -> bool {
-        self.legacy_ui_font_size.is_some() || !self.legacy_favorite_themes.is_empty()
+        self.legacy_look() != LegacyLook::default() || !self.legacy_favorite_themes.is_empty()
     }
 }
 
@@ -426,6 +470,10 @@ impl Default for Interface {
             system_title_bar: false,
             show_file_name_in_title: true,
             notification_auto_hide: true,
+            legacy_appearance_mode: None,
+            legacy_dark_theme: None,
+            legacy_light_theme: None,
+            legacy_density: None,
             legacy_ui_font_size: None,
             legacy_favorite_themes: Vec::new(),
             notification_duration_seconds: 6,

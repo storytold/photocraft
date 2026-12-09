@@ -507,32 +507,96 @@ fn theme_star_marks_a_suite_wide_favorite_and_the_menu_lists_it() {
     assert!(listed.contains(&ThemeChoice::theme(breeze, false).command()), "the favourite row is in the menu: {listed:?}");
 }
 
-/// An older preferences file's UI font size and favourite themes move to the suite once: the font size into PhotoCraft's
-/// own choice, the favourites into the suite's, and the next save has neither key.
+/// Ticks `app` until the suite holds the adoption and the older keys are taken; the suite's reads and writes are
+/// answered by its watcher thread.
+fn tick_until_adopted(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    for _ in 0..400 {
+        tick(app, ctx);
+        if app.framework.adopted() && !app.session.prefs().interface.has_legacy() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.framework.adopted(), "the suite holds the adoption");
+    for _ in 0..3 {
+        tick(app, ctx);
+    }
+}
+
+/// A suite folder in which another app's All Apps choice is light mode with the Breeze light theme.
+fn suite_with_another_apps_pick() -> (tempfile::TempDir, craft::theme_store::SuiteDir) {
+    use craft::theme_store::{Accepted, Scope, Store, StoreOptions, SuiteDir};
+    let folder = tempfile::tempdir().unwrap();
+    let dir = SuiteDir::at(folder.path());
+    let change = SelectionChange::mode(ModeChoice::Light).then(SelectionChange::theme_light(ThemeId::parse("craft.breeze").unwrap()));
+    Store::open(&dir, StoreOptions::new("another app")).update(&Accepted::default(), Scope::Suite, change).unwrap();
+    (folder, dir)
+}
+
+/// The look an older preferences file showed is PhotoCraft's own choice from its first start with the suite: another
+/// app's All Apps pick doesn't reach it, the older keys leave the file once the suite holds the look, and a second
+/// start doesn't pin again.
 #[test]
-fn an_older_font_size_and_favorites_are_copied_to_the_suite_once() {
-    let saved = json!({"interface": {"uiFontSize": "large", "favoriteThemes": ["classic"], "language": "en"}});
+fn the_look_an_older_file_showed_is_pinned_over_another_apps_all_apps_pick() {
+    let saved = json!({"interface": {
+        "appearanceMode": "dark", "darkTheme": "craft.solarized-dark", "lightTheme": "gnome", "density": "comfortable",
+        "uiFontSize": "large", "favoriteThemes": ["classic"], "language": "en"
+    }});
     let (mut app, store) = app_with_json(&saved);
+    let (_folder, dir) = suite_with_another_apps_pick();
     let ctx = egui::Context::default();
     PhotocraftApp::setup_context(&ctx, AppTheme::pro());
-    for _ in 0..4 {
-        tick(&mut app, &ctx);
-    }
-    assert_eq!(app.framework.selection().text_size, craft::theme::TextSize::Large);
+    app.framework.open_suite_at(&ctx, &dir);
+    tick_until_adopted(&mut app, &ctx);
+    let shown = app.framework.selection().clone();
+    assert_eq!(shown.mode, ModeChoice::Dark, "not the other app's light mode");
+    assert_eq!(shown.theme.dark.as_str(), "craft.solarized-dark");
+    assert_eq!(shown.theme.light.as_str(), "craft.adwaita", "an older name reads as its theme, not the other app's pick");
+    assert_eq!(shown.size, craft::theme::Size::Comfortable);
+    assert_eq!(shown.text_size, craft::theme::TextSize::Large);
     assert_eq!(app.framework.favorites(), vec![ThemeId::parse("craft.classic").unwrap()]);
-    assert!(!app.session.prefs().interface.has_legacy(), "taken once");
     app.run("prefs.set", json!({"values": {"interface.language": "de"}})).unwrap();
     for _ in 0..2 {
         tick(&mut app, &ctx);
     }
-    for key in ["uiFontSize", "favoriteThemes"] {
+    for key in ["appearanceMode", "darkTheme", "lightTheme", "density", "uiFontSize", "favoriteThemes"] {
         assert!(stored(&store)["interface"].get(key).is_none(), "{key} is removed from the saved file");
     }
+    // The next start has no older keys: it adopts nothing new and keeps the pinned look.
     let mut restarted = app_on(&store);
-    for _ in 0..3 {
-        tick(&mut restarted, &ctx);
-    }
-    assert_eq!(restarted.framework.selection().text_size, craft::theme::TextSize::Small, "the font size is not copied again");
+    restarted.framework.open_suite_at(&ctx, &dir);
+    tick_until_adopted(&mut restarted, &ctx);
+    assert_eq!(restarted.framework.selection().mode, ModeChoice::Dark);
+    assert_eq!(restarted.framework.selection().text_size, craft::theme::TextSize::Large);
+}
+
+/// A preferences file without the older appearance keys showed PhotoCraft's defaults: they are pinned too.
+#[test]
+fn a_file_without_older_appearance_keys_pins_the_shipped_defaults() {
+    let (mut app, _) = app_with_json(&json!({"interface": {"language": "en"}}));
+    let (_folder, dir) = suite_with_another_apps_pick();
+    let ctx = egui::Context::default();
+    PhotocraftApp::setup_context(&ctx, AppTheme::pro());
+    app.framework.open_suite_at(&ctx, &dir);
+    tick_until_adopted(&mut app, &ctx);
+    assert_eq!(app.framework.selection().mode, ModeChoice::Dark);
+    assert_eq!(app.framework.selection().theme.dark.as_str(), "craft.artcraft");
+}
+
+/// A fresh install has nothing to keep: it shows the suite's choice, over the shipped defaults for what it leaves open.
+#[test]
+fn a_fresh_profile_follows_the_suite_and_shows_the_shipped_defaults() {
+    let (mut app, _) = app_with_store();
+    let (_folder, dir) = suite_with_another_apps_pick();
+    let ctx = egui::Context::default();
+    PhotocraftApp::setup_context(&ctx, AppTheme::pro());
+    app.framework.open_suite_at(&ctx, &dir);
+    tick_until_adopted(&mut app, &ctx);
+    assert_eq!(app.framework.selection().mode, ModeChoice::Light, "the other app's All Apps pick reaches a fresh install");
+    assert_eq!(app.framework.selection().theme.dark.as_str(), "craft.artcraft", "the shipped default");
+    let (mut bare, _) = app_with_store();
+    bare.framework.adopt(false, &Default::default());
+    assert_eq!(bare.framework.selection().mode, ModeChoice::Dark, "an empty suite shows the shipped defaults");
 }
 
 /// The open window shows its draft in PhotoCraft only; Cancel drops it, and OK writes PhotoCraft's own entry.

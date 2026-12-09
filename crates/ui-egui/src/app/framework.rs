@@ -10,7 +10,7 @@
 //! `font-manager`, `menu`, `timeline` and `print`, plus `dialogs` on native targets.
 
 use photocraft_engine::actions_cmds::ActionsExt;
-use photocraft_engine::prefs::UiFontSize;
+use photocraft_engine::prefs::{LegacyLook, theme_ids};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -18,8 +18,8 @@ use craft::host::target::{Backend, ShellInfo};
 use craft::host::{AppInfo, Files, Host, SectionStore};
 use craft::i18n::Direction;
 use craft::keymap::Overrides;
-use craft::theme::{AppDefaults, AppId, AppSizes, ComponentSet, ModeChoice, Selection, Size, ThemeId, ThemePair, resolve_sized};
-use craft::theme_store::{AppearanceAction, AppearanceDraft, SelectionChange, SuiteClient, SuiteView};
+use craft::theme::{AppDefaults, AppId, AppSizes, ComponentSet, ModeChoice, Selection, Size, SuiteChoice, ThemeId, ThemePair, resolve_sized};
+use craft::theme_store::{AppearanceAction, AppearanceDraft, SelectionChange, ShownBefore, SuiteClient, SuiteView};
 use craft::ui::contract::{MemoProps, Tracked};
 use craft::ui::dialog::DialogHost;
 use craft::ui::fonts::UiFonts;
@@ -159,6 +159,8 @@ pub struct Framework {
     follow: SuiteFollow,
     /// Whether `sync_theme` has run since the suite was opened.
     started: bool,
+    /// The adoption of the earlier look is still to run ([`Framework::adopt`]); set once at construction.
+    adopt_pending: bool,
     /// Whether the Preferences window previews a draft: a library theme it picks shows before the suite has loaded it.
     previewing: bool,
     /// How many times `theme_for` ran, for tests that count resolves.
@@ -196,6 +198,32 @@ fn app_id() -> AppId {
 const DEFAULT_DARK: &str = "craft.artcraft";
 /// PhotoCraft's theme in the light mode when nobody chose one: Pro (Light).
 const DEFAULT_LIGHT: &str = "craft.pro";
+
+/// The look an older preferences file showed, for the adoption: PhotoCraft's own choice, every field set. A fresh
+/// install (no preferences file) has nothing to keep and follows the suite.
+fn shown_before(prefs_existed: bool, look: &LegacyLook) -> ShownBefore {
+    if !prefs_existed {
+        return ShownBefore::Nothing;
+    }
+    let slot = |name: &Option<String>| name.as_deref().and_then(theme_ids::parse).map(|(id, _)| id);
+    ShownBefore::Own(SuiteChoice {
+        theme_dark: slot(&look.dark_theme),
+        theme_light: slot(&look.light_theme),
+        mode: look.appearance_mode.as_deref().and_then(|mode| match mode {
+            "auto" => Some(ModeChoice::System),
+            "light" => Some(ModeChoice::Light),
+            "dark" => Some(ModeChoice::Dark),
+            _ => None,
+        }),
+        size: look.density.as_deref().and_then(|size| match size {
+            "comfortable" => Some(Size::Comfortable),
+            "compact" => Some(Size::Compact),
+            _ => None,
+        }),
+        text_size: look.ui_font_size.map(crate::theme::text_size_of),
+        ..SuiteChoice::default()
+    })
+}
 
 /// What PhotoCraft shows for each suite field nobody has chosen: Pro (Medium Gray) in the dark
 /// mode, Pro in the light, and the dark mode, with the Creative component set.
@@ -313,6 +341,7 @@ impl Framework {
             delivered: Vec::new(),
             follow: SuiteFollow::new(SuiteClient::memory(), app_id(), defaults()),
             started: false,
+            adopt_pending: true,
             previewing: false,
             #[cfg(test)]
             theme_resolves: Default::default(),
@@ -460,12 +489,23 @@ impl Framework {
         self.follow.client().accepted().favorites.iter().cloned().collect()
     }
 
-    /// Copies what an older preferences file held of the UI font size and the favourite themes into the suite, once:
-    /// the font size into PhotoCraft's own choice, the favourites into the suite's.
-    pub(crate) fn copy_legacy(&mut self, font_size: Option<UiFontSize>, favorites: Vec<String>) {
-        if let Some(size) = font_size {
-            self.follow.choose(SelectionChange::text_size(crate::theme::text_size_of(size)));
+    /// Pins the look PhotoCraft showed before it followed the suite as its own choice, once per start: right after the
+    /// preferences loaded, against the suite folder open then. `prefs_existed` is whether a preferences file was read.
+    pub(crate) fn adopt(&mut self, prefs_existed: bool, look: &LegacyLook) {
+        if !std::mem::take(&mut self.adopt_pending) {
+            return;
         }
+        self.follow.adopt(shown_before(prefs_existed, look));
+        self.follow.sync();
+    }
+
+    /// Whether the suite holds the adoption: the older preference keys may go now.
+    pub(crate) fn adopted(&self) -> bool {
+        self.follow.adopted()
+    }
+
+    /// Copies the favourite themes an older preferences file held into the suite's.
+    pub(crate) fn copy_favorites(&mut self, favorites: Vec<String>) {
         for id in favorites.iter().filter_map(|id| ThemeId::parse(id).ok()) {
             self.follow.run(AppearanceAction::Favorite(id, true));
         }

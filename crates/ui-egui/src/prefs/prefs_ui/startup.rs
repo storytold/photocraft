@@ -62,6 +62,7 @@ pub fn load(app: &mut PhotocraftApp) {
 fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
     let Some((store, report)) = app.services.settings.as_mut() else { return Vec::new() };
     let saved = store.get().clone();
+    app.prefs_rt.prefs_existed = report.source != craft::settings::Source::Defaults;
     let mut reset = report.section_errors.clone();
     let moved = report.broken_moved_to.clone();
     reset.extend(app.session.set_saved_prefs(saved).iter().map(prefs::reset_value));
@@ -79,6 +80,7 @@ fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
 #[cfg(target_arch = "wasm32")]
 fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
     let Some(text) = app.services.load_prefs.as_mut().and_then(|f| f()) else { return Vec::new() };
+    app.prefs_rt.prefs_existed = true;
     match app.session.load_prefs_json(&text) {
         Ok(found) => found.iter().map(prefs::reset_value).collect(),
         Err(e) => {
