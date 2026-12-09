@@ -436,6 +436,13 @@ fn a_frame_is_copied_only_beside_itself() {
     assert_eq!(held(&s).len(), 1, "the frame still holds one layer");
     assert_eq!(s.active().unwrap().history.past_len(), past, "a refused copy records nothing");
     s.execute("layer.moveTo", json!({"layer": frame, "target": frame, "position": "above", "copy": true})).unwrap();
+    // An empty frame takes one copied layer, which fills it; the source stays.
+    let empty = s.execute("layer.new.frame", json!({"x": 30, "y": 30, "width": 10, "height": 10})).unwrap()["layer"].as_u64().unwrap();
+    let source = s.execute("layer.new.layer", json!({"name": "Fill"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.moveTo", json!({"layer": source, "target": empty, "position": "into", "copy": true})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.layer(LayerId(empty)).and_then(photocraft_doc::Layer::children).map(<[_]>::len), Some(1), "the empty frame took the copy");
+    assert!(doc.layer(LayerId(source)).is_some(), "the source stays");
 }
 
 /// #2259: the commands behind the arrow-key nudges take the `coalesce` key, so a run of them is

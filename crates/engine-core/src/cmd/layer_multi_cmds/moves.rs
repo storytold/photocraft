@@ -904,11 +904,19 @@ fn inside_a_source(
     position: &str,
     copy: bool,
 ) -> std::result::Result<(), &'static str> {
-    // A frame holds one image: a copy landing inside one (into it, or beside its image) would be
-    // a second child, whatever is copied.
+    // A frame holds one image: a copy landing inside one (into it, or beside its image) is
+    // refused when the frame holds one already, or when it would be more than one layer or a
+    // frame itself. One layer copied into an empty frame fills it.
     let parent = if position == "into" { target_path } else { target_path.split_last().map_or(&[][..], |(_, p)| p) };
-    if copy && !parent.is_empty() && doc.layer_at(parent).is_some_and(|l| l.frame.is_some()) {
-        return Err("a copy can't go inside a frame, which holds one image");
+    if copy
+        && !parent.is_empty()
+        && let Some(frame) = doc.layer_at(parent).filter(|l| l.frame.is_some())
+    {
+        let holds = frame.children().is_some_and(|c| !c.is_empty());
+        let one_image = moved_ids.len() == 1 && doc.layer(moved_ids[0]).is_some_and(|l| l.frame.is_none());
+        if holds || !one_image {
+            return Err("a copy can't go inside a frame that holds an image, and a frame holds one image");
+        }
     }
     for &id in moved_ids {
         let Some(path) = doc.path_of(id) else { continue };
