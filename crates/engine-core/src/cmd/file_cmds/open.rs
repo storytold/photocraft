@@ -159,8 +159,9 @@ fn wrong_format(name: &str, as_ext: &str, bytes: &[u8]) -> Option<String> {
     };
     let want = photocraft_formats::from_extension(as_ext)?;
     let wanted = label(want)?;
-    // A name without an extension: only the bytes' signature counts.
-    let got = photocraft_formats::detect("bytes", bytes)?;
+    // A name without an extension: only the bytes' signature counts. The detector knows QOI by its extension alone, so
+    // its `qoif` magic is checked here, as the flat decoder does.
+    let got = photocraft_formats::detect("bytes", bytes).or_else(|| bytes.starts_with(b"qoif").then_some(Format::Qoi))?;
     label(got)?;
     (got != want).then(|| format!("Could not open \"{name}\" because it is not a valid {wanted} file."))
 }

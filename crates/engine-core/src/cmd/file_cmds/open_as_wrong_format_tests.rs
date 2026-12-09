@@ -44,6 +44,12 @@ fn jpeg_bytes_opened_as_png_are_refused() {
 }
 
 #[test]
+fn qoi_bytes_opened_as_png_are_refused() {
+    refused("tile.qoi", &bytes("qoi"), "png", "Could not open \"tile.qoi\" because it is not a valid PNG file.");
+    opens("tile.png", &bytes("qoi"), Some("qoi"));
+}
+
+#[test]
 fn png_bytes_opened_as_the_layered_format_are_refused_as_before() {
     let mut s = Session::new();
     assert!(open_bytes_as(&mut s, "pier.png", &bytes("png"), Some("psd"), None).is_err());
