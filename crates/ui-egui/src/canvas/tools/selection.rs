@@ -945,6 +945,19 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
             state.line_press = None;
             continue;
         }
+        // At 100% zoom a lone selected line is a hard rectangle whose hit test is shifted one pixel
+        // (#18123), so the marquee misses it and reports the click as a plain line Commit with no
+        // dismissed drag before it. A click still deselects; a drag commits its line as before.
+        if state.line_click_deselect && matches!(&event, SelectEvent::Commit { shape: SelectionShape::Rectangle(_), operation: SelectionOperation::New, .. }) {
+            if state.line_press.is_some() {
+                deselect(app);
+            } else {
+                apply(app, &mut state.lock_prompted, marquee, event);
+            }
+            state.line_click_deselect = false;
+            state.line_press = None;
+            continue;
+        }
         apply(app, &mut state.lock_prompted, marquee, event);
     }
     for event in state.lasso.take_events() {
