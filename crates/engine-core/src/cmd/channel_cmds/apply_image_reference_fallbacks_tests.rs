@@ -73,6 +73,8 @@ fn an_unknown_source_layer_is_one_step_that_changes_nothing() {
     let before = steps(&s);
     assert!(s.execute("image.applyImage", json!({"source": {"document": OTHER, "layer": "Nope"}})).is_err());
     assert!(s.execute("image.applyImage", json!({"source": {"document": SOURCE, "layer": "Nope", "channel": "nope"}})).is_err());
+    assert!(s.execute("image.applyImage", json!({"source": {"document": SOURCE, "layer": "Nope", "channel": 5}})).is_err());
+    assert!(s.execute("image.applyImage", json!({"source": {"document": SOURCE, "layer": "Nope", "channel": "quickMask"}})).is_err());
     assert_eq!(steps(&s), before);
 
     // Calculations keeps its error (on a Grayscale source, a case nobody reads as the top layer).

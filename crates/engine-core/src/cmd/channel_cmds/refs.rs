@@ -372,6 +372,17 @@ pub(super) fn resolve_source(s: &Session, p: &Value, cmd: &str, gray: bool) -> R
 }
 
 impl ResolvedSource {
+    /// Refuses a document-level channel the source doesn't have (an alpha or colour index, Quick
+    /// Mask), without reading pixels: [`Self::planes`] refuses the same.
+    pub(super) fn check_channel(&self) -> Result<()> {
+        match self.r {
+            ChanRef::Alpha(i) if i >= self.doc.channels.len() => Err(EngineError::Other(format!("no alpha channel {i}"))),
+            ChanRef::Color(k) if k >= color_count(&self.doc) => Err(EngineError::Other(format!("no colour channel {k}"))),
+            ChanRef::QuickMask if self.doc.quick_mask.is_none() => Err(EngineError::Other("not in Quick Mask mode".into())),
+            _ => Ok(()),
+        }
+    }
+
     /// A layer's transparency over only the part of the canvas it can cover, as `(band, plane)`:
     /// the plane is the layer's alpha inside `band` and the layer is transparent outside it.
     /// `None` when the source is not one layer's own transparency with a transparent default

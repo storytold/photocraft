@@ -24,7 +24,7 @@ pub(super) fn apply_image(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(fields) = rest.as_object_mut() {
             fields.remove("layer");
         }
-        resolve_source(s, &rest, cmd, false)?;
+        resolve_source(s, &rest, cmd, false)?.check_channel()?;
         s.edit("Apply Image", |_, _| Ok(()))?;
         return Ok(Value::Null);
     }
