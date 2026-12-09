@@ -145,12 +145,21 @@ protocol messages. For `serve`, explicit credential flags require `--port` (or
 - `command_batch`: ordered `steps`, optional `stop_on_error` (default true); stops at the first
   error unless false. Not an atomic transaction: earlier successful steps stay applied, with
   no rollback. Existing per-step results and reply budgets are preserved.
-- `doc_inspect`: layer tree, history and selection; an empty session returns `document:null`.
+- `session_list` returns the same flat summary in headless and bridge modes, with `active`,
+  `documents`, `foreground`, `background` and `historyOptions`. Each document has `index`,
+  `name`, `path`, `width`, `height`, `dirty` and `revision`. Bridge clients that read
+  the old nested `session` field can read these fields directly. Use `ui_inspect` for UI state.
+- `doc_inspect` returns the layer tree, history and selection. Omit `index` or pass `null`
+  to inspect the active document. If there is no active document, this returns
+  `{"document": null, "session": <session_list summary>}`. A zero-based `index` from
+  `session_list` inspects that document without activating it. An out-of-range index returns an error.
   Every layer (including groups and nested children) reports raster-only `hasMask`,
   `hasVectorMask` for vector mask presence, and `vectorMaskEnabled` (`true`/`false` when
   present, `null` when absent). A disabled vector mask still has `hasVectorMask:true`.
 - `render_preview`: bounded PNG content; `index` and `max_side` (default 1024, maximum 2048).
 - `ui_inspect` and `ui_screenshot`: live app state/window in bridge mode.
+
+Use matching updated CLI and desktop builds for the bridge inspection routes.
 
 Existing document/session/job/UI tools remain listed, including the documented
 `doc_render_preview` spelling. There are no hidden legacy aliases. Every tool has a title

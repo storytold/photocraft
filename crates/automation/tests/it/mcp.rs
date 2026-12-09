@@ -1127,9 +1127,19 @@ async fn fake_app() -> (String, tokio::task::JoinHandle<Vec<Value>>) {
 ///
 /// [`ServerHandshake`]: photocraft_automation::security::ServerHandshake
 async fn fake_app_with_screenshot(screenshot_png: Option<Vec<u8>>) -> (String, tokio::task::JoinHandle<Vec<Value>>) {
+    fake_app_with_documents(screenshot_png, false).await
+}
+
+async fn fake_app_with_documents(screenshot_png: Option<Vec<u8>>, populated: bool) -> (String, tokio::task::JoinHandle<Vec<Value>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let h = tokio::spawn(async move {
+        let mut backend = photocraft_automation::Headless::new();
+        if populated {
+            for width in [8, 12] {
+                backend.handle("doc.new", json!({"width": width, "height": 6})).unwrap();
+            }
+        }
         let mut seen = Vec::new();
         let mut handshake = photocraft_automation::security::ServerHandshake::new();
         let mut authenticated = false;
@@ -1145,6 +1155,14 @@ async fn fake_app_with_screenshot(screenshot_png: Option<Vec<u8>>) -> (String, t
                     let (reply, step) = handshake.reply(&line, CONTROL_TOKEN);
                     authenticated = step == photocraft_automation::security::AuthStep::Authenticated;
                     reply
+                }
+                "session.inspect" => json!({"id": id, "ok": true, "result": backend.session_list()}),
+                "document.inspect" => {
+                    let index = serde_json::from_value(req["params"]["index"].clone()).unwrap();
+                    match photocraft_engine::inspect::document_at(&backend.session, index) {
+                        Ok(result) => json!({"id": id, "ok": true, "result": result}),
+                        Err(error) => json!({"id": id, "ok": false, "error": error}),
+                    }
                 }
                 "ui.inspect" => {
                     json!({"id": id, "ok": true, "result": {"tool": "brush", "panels": ["layers"]}})
@@ -1186,9 +1204,6 @@ async fn bridge_forwards_to_control_protocol() {
     assert_eq!(ui["tool"], "brush");
     let r = json_of(&call(&client, "command_run", json!({"id": "layer.new.layer", "params": {"name": "X"}})).await);
     assert_eq!(r["ran"], "layer.new.layer");
-    let inspected = json_of(&call(&client, "doc_inspect", json!({"index": 1})).await);
-    assert_eq!(inspected["ran"], "document.inspect");
-    assert_eq!(inspected["params"], json!({"document": 1}));
     let l = json_of(&call(&client, "command_list", json!({})).await);
     assert_eq!(l[0]["id"], "file.new");
     let shot = call(&client, "ui_screenshot", json!({"max_side": 20})).await;
@@ -1203,6 +1218,57 @@ async fn bridge_forwards_to_control_protocol() {
 
     client.cancel().await.unwrap();
     app.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inspection_agrees_in_headless_and_bridge_modes() {
+    let headless = connect(PhotocraftMcp::headless()).await;
+    for populated in [false, true] {
+        if populated {
+            for width in [8, 12] {
+                json_of(&call(&headless, "doc_new", json!({"width": width, "height": 6})).await);
+            }
+        }
+        let (addr, app) = fake_app_with_documents(None, populated).await;
+        let bridge = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
+        let headless_session = json_of(&call(&headless, "session_list", json!({})).await);
+        let bridge_session = json_of(&call(&bridge, "session_list", json!({})).await);
+        assert_eq!(headless_session, bridge_session);
+        for (client, session) in [(&headless, headless_session), (&bridge, bridge_session)] {
+            let active = json_of(&call(client, "doc_inspect", json!({})).await);
+            assert_eq!(json_of(&call(client, "doc_inspect", json!({"index": null})).await), active);
+            let resource = client.read_resource(rmcp::model::ReadResourceRequestParams::new("photocraft://document")).await.unwrap();
+            let resource = serde_json::to_value(resource).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(resource["contents"][0]["text"].as_str().unwrap()).unwrap(), active);
+            if populated {
+                assert_eq!(session["active"], 1);
+                assert_eq!(session["documents"][0]["width"], 8);
+                assert_eq!(session["documents"][1]["width"], 12);
+                assert_eq!(active["width"], 12);
+                assert_eq!(json_of(&call(client, "doc_inspect", json!({"index": 1})).await), active);
+                assert_eq!(json_of(&call(client, "doc_inspect", json!({"index": 0})).await)["width"], 8);
+            } else {
+                assert_eq!(session["active"], Value::Null);
+                assert_eq!(session["documents"], json!([]));
+                assert_eq!(active, json!({"document": null, "session": session}));
+            }
+            for field in ["foreground", "background", "historyOptions"] {
+                assert!(session.get(field).is_some(), "{session}");
+            }
+            let invalid = if populated { 2 } else { 0 };
+            let reply = call(client, "doc_inspect", json!({"index": invalid})).await;
+            assert_eq!(reply.is_error, Some(true));
+            assert!(text(&reply).contains(&format!("no document at index {invalid}")));
+            assert_eq!(json_of(&call(client, "session_list", json!({})).await), session);
+        }
+        bridge.cancel().await.unwrap();
+        let seen = tokio::time::timeout(std::time::Duration::from_secs(5), app).await.unwrap().unwrap();
+        use photocraft_automation::security::{AUTH_METHOD, CHALLENGE_METHOD};
+        assert!(seen.iter().all(|request| matches!(request["method"].as_str(), Some(AUTH_METHOD | CHALLENGE_METHOD | "session.inspect" | "document.inspect"))));
+        assert_eq!(seen.iter().filter(|request| request["method"] == "session.inspect").count(), 2);
+        assert_eq!(seen.iter().filter(|request| request["method"] == "document.inspect").count(), if populated { 6 } else { 4 });
+    }
+    headless.cancel().await.unwrap();
 }
 
 /// #1007: an edit whose reply is lost is not resent, and the next call reconnects and

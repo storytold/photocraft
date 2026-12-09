@@ -807,7 +807,7 @@ fn downscale_png(png: &[u8], max_side: u32) -> Result<Option<Vec<u8>>, Automatio
 
 #[tool_router]
 impl PhotocraftMcp {
-    #[tool(description = "List open documents (index, name, size, dirty) and the active index.")]
+    #[tool(description = "Session summary with top-level active index (null if none) and documents in tab order.")]
     async fn session_list(&self) -> Result<CallToolResult, McpError> {
         if let Some(r) = self.headless_op(|h| Ok(h.session_list())).await {
             return to_result(r);
@@ -815,7 +815,7 @@ impl PhotocraftMcp {
         let Some(b) = self.bridge_client() else {
             return Ok(no_backend());
         };
-        to_result(b.call_read("ui.inspect", json!({})).await)
+        to_result(b.call_read("session.inspect", json!({})).await)
     }
 
     #[tool(
@@ -975,25 +975,18 @@ impl PhotocraftMcp {
         self.save_impl(p).await
     }
 
-    #[tool(description = "Document state as JSON: layer tree (top to bottom), history, selection, active layer.")]
+    #[tool(
+        description = "Document state as JSON: layer tree (top to bottom), history, selection, active layer. Inspect a zero-based index or default to the active document. With no active document, the default returns document: null and the session summary."
+    )]
     async fn doc_inspect(&self, Parameters(p): Parameters<DocIndex>) -> Result<CallToolResult, McpError> {
-        if let Some(r) = self
-            .headless_op(move |h| {
-                if p.index.is_none() && h.session.active_index().is_none() {
-                    Ok(json!({"document": null, "session": h.session_list()}))
-                } else {
-                    h.inspect(p.index)
-                }
-            })
-            .await
-        {
+        if let Some(r) = self.headless_op(move |h| photocraft_engine::inspect::document_at(&h.session, p.index).map_err(AutomationError::BadRequest)).await {
             return to_result(r);
         }
         let Some(b) = self.bridge_client() else {
             return Ok(no_backend());
         };
-        let params = p.index.map(|index| json!({"document": index})).unwrap_or_else(|| json!({}));
-        to_result(b.call_read("engine.execute", json!({"command": "document.inspect", "params": params})).await)
+        let params = p.index.map(|index| json!({"index": index})).unwrap_or_else(|| json!({}));
+        to_result(b.call_read("document.inspect", params).await)
     }
 
     #[tool(description = "Render the flattened document and return it as a PNG image (bridge mode: window screenshot).")]
