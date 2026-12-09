@@ -19,7 +19,7 @@ photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 craft-cms = { workspace = true }
 # PCTIP codec from craft-libs#1564; kept at the same shared revision as the workspace.
-craft-pcraft-tip = { package = "craft-pcraft-format", git = "https://github.com/storytold/craft-libs", rev = "5a1966b61206ab083157d44650c0d719176a3dde" }
+craft-pcraft-tip = { package = "craft-pcraft-format", git = "https://github.com/storytold/craft-libs", rev = "97b79a0944a327c9f49f0b22fe6f1e5eff8bc0d6" }
 photocraft-raster = { workspace = true }
 photocraft-doc = { workspace = true }
 photocraft-ops = { workspace = true }
@@ -54,6 +54,9 @@ craft = { workspace = true, features = ["automation", "color-ui", "keymap", "pal
 
 # Release tags use the same semantic versions as Cargo.
 semver = "1"
+# Find and Replace Text's Ignore Accents: canonical decomposition and the combining-mark table
+# (MIT OR Apache-2.0; the 0.1.26 already in the tree).
+unicode-normalization = "0.1"
 
 # Chrono reads the browser clock and time-zone offset through its existing JS bindings.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

@@ -48,6 +48,13 @@ pub(crate) struct SelectionTools {
     /// The host delivered a marquee drag past click distance. Fixed Size begins its shared
     /// geometry on press, so its Commit alone cannot distinguish a click from a drag.
     marquee_dragged: bool,
+    /// A plain New-mode line press may deselect on a click. Floating pieces keep their drop
+    /// behavior, and the framework's release events still decide whether this was a click.
+    line_click_deselect: bool,
+    /// The screen point of the running press while the pointer has stayed within the click slop;
+    /// `None` once it went further. The marquee reports a line drag that returns to its start like
+    /// a click, so only this tells the two apart.
+    line_press: Option<egui::Pos2>,
     rectangle: RectangleState,
 }
 
@@ -68,6 +75,8 @@ impl Default for SelectionTools {
             wand: WandState::default(),
             lock_prompted: false,
             marquee_dragged: false,
+            line_click_deselect: false,
+            line_press: None,
             rectangle: RectangleState::default(),
         }
     }
@@ -570,6 +579,31 @@ impl SelectionPass<'_> {
     }
 }
 
+/// The measured click concerns an already selected complete row/column, not a line merely
+/// crossing another selection. Check only that line once at the press, stopping at its first gap.
+/// The mask is read without the 100% zoom hit-test shift (#18123): a lone selected line is a hard
+/// rectangle, and the shifted test would read the line before it.
+fn selected_line(probe: &PcSelection, kind: MarqueeKind, at: Point) -> bool {
+    let size = probe.size();
+    let Some(sel) = probe.selection.as_ref() else { return false };
+    if !at.x.is_finite() || !at.y.is_finite() || at.x < 0.0 || at.y < 0.0 || at.x >= f64::from(size.width) || at.y >= f64::from(size.height) {
+        return false;
+    }
+    match kind {
+        MarqueeKind::SingleRow => (0..size.width).all(|x| covers(sel, Point::new(f64::from(x) + 0.5, at.y), 0)),
+        MarqueeKind::SingleColumn => (0..size.height).all(|y| covers(sel, Point::new(at.x, f64::from(y) + 0.5), 0)),
+        _ => false,
+    }
+}
+
+/// Forgets the press once the pointer has gone further than the click slop from it, so a drag that
+/// comes back to its start is still a drag.
+fn leave_click_slop(press: &mut Option<egui::Pos2>, pointer: &ToolPointer, cx: &ToolContext<'_>) {
+    if press.is_some_and(|at| at.distance(pointer.pos) > cx.slop) {
+        *press = None;
+    }
+}
+
 impl CanvasTool for SelectionPass<'_> {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         self.with(|t| t.each_pass(cx));
@@ -581,6 +615,14 @@ impl CanvasTool for SelectionPass<'_> {
         if self.which == Which::Marquee {
             self.state.borrow_mut().marquee_dragged = false;
         }
+        let kind = self.state.borrow().marquee.marquee_kind();
+        self.state.borrow_mut().line_click_deselect = self.which == Which::Marquee
+            && self.bar == SelectionOperation::New
+            && pointer.button == PointerButton::Primary
+            && pointer.mods == Mods::NONE
+            && !self.probe.floating()
+            && cx.space().is_some_and(|space| selected_line(&self.probe, kind, space.view.to_doc(pointer.pos)));
+        self.state.borrow_mut().line_press = Some(pointer.pos);
         if pointer.button == PointerButton::Primary
             && self.probe.floating()
             && let Some(at) = cx.space().map(|space| space.view.to_doc(pointer.pos))
@@ -598,10 +640,16 @@ impl CanvasTool for SelectionPass<'_> {
         if self.which == Which::Marquee {
             self.state.borrow_mut().marquee_dragged = true;
         }
+        leave_click_slop(&mut self.state.borrow_mut().line_press, pointer, cx);
         self.with(|t| t.drag(pointer, cx));
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.line_click_deselect &= pointer.mods == Mods::NONE;
+            leave_click_slop(&mut state.line_press, pointer, cx);
+        }
         self.with(|t| t.release(pointer, cx));
     }
 
@@ -610,8 +658,13 @@ impl CanvasTool for SelectionPass<'_> {
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
-        if self.which == Which::Marquee {
-            self.state.borrow_mut().marquee_dragged = false;
+        {
+            let mut state = self.state.borrow_mut();
+            if self.which == Which::Marquee {
+                state.marquee_dragged = false;
+            }
+            state.line_click_deselect = false;
+            state.line_press = None;
         }
         self.with(|t| t.cancel(reason, cx));
     }
@@ -890,7 +943,38 @@ mod lasso_backspace_drag_tests;
 /// taken once, so a second pass in the same frame finds nothing left to run.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _response: &ToolHostResponse) {
     let marquee = marquee_tool(state.marquee.marquee_kind());
-    for event in state.marquee.take_events() {
+    let mut events = state.marquee.take_events().into_iter().peekable();
+    while let Some(event) = events.next() {
+        // The pinned line marquee reports a press on the selection released without moving a
+        // whole pixel as a dismissed outline drag, then a line Commit: for a click, and also for a
+        // drag that came back to its start. Consume the pair; a click (the pointer never left the
+        // click slop) deselects, a drag away and back leaves the selection as it was.
+        if state.line_click_deselect
+            && matches!(&event, SelectEvent::DragSelection(EditEvent::Cancel { reason: CancelReason::Dismissed, .. }))
+            && matches!(events.peek(), Some(SelectEvent::Commit { shape: SelectionShape::Rectangle(_), operation: SelectionOperation::New, .. }))
+        {
+            apply(app, &mut state.lock_prompted, marquee, event);
+            let _ = events.next();
+            if state.line_press.is_some() {
+                deselect(app);
+            }
+            state.line_click_deselect = false;
+            state.line_press = None;
+            continue;
+        }
+        // At 100% zoom a lone selected line is a hard rectangle whose hit test is shifted one pixel
+        // (#18123), so the marquee misses it and reports the click as a plain line Commit with no
+        // dismissed drag before it. A click still deselects; a drag commits its line as before.
+        if state.line_click_deselect && matches!(&event, SelectEvent::Commit { shape: SelectionShape::Rectangle(_), operation: SelectionOperation::New, .. }) {
+            if state.line_press.is_some() {
+                deselect(app);
+            } else {
+                apply(app, &mut state.lock_prompted, marquee, event);
+            }
+            state.line_click_deselect = false;
+            state.line_press = None;
+            continue;
+        }
         match event {
             SelectEvent::Commit { shape, operation, .. } => run_commit_with_warning(app, marquee, shape, operation, state.marquee_dragged),
             event => apply(app, &mut state.lock_prompted, marquee, event),
@@ -915,6 +999,10 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
     // PLAN: assumed `magnetic_lasso_ui::store(app: &mut PhotocraftApp, tool: &MagneticLassoTool<PcEdges>)` (tools-w64).
     magnetic_lasso_ui::store(app, &state.magnetic);
 }
+
+#[cfg(test)]
+#[path = "../../single_line_marquee_click_deselect_tests.rs"]
+mod single_line_marquee_click_deselect_tests;
 
 fn apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, event: SelectEvent) {
     match event {
@@ -1071,12 +1159,24 @@ mod single_line_marquee_intersect_empty_tests;
 mod selection_duplicate_history_tests;
 
 #[cfg(test)]
+#[path = "lasso_outline_drag_cursor_tests.rs"]
+mod lasso_outline_drag_cursor_tests;
+
+#[cfg(test)]
+#[path = "selection_precise_intersect_badge_tests.rs"]
+mod selection_precise_intersect_badge_tests;
+
+#[cfg(test)]
 #[path = "../magic_wand_cursor_tests.rs"]
 mod magic_wand_cursor_tests;
 
 #[cfg(test)]
 #[path = "lasso_straight_segment_cursor_tests.rs"]
 mod lasso_straight_segment_cursor_tests;
+
+#[cfg(test)]
+#[path = "selection_ctrl_move_cursor_tests.rs"]
+mod selection_ctrl_move_cursor_tests;
 
 #[cfg(test)]
 mod tests {

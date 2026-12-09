@@ -295,7 +295,7 @@ fn framework_dialogs_are_set_confirmed_and_cancelled_by_id() {
         ("ui.dialog.confirm", json!({"choice": "delete"}), true, false),
     ];
     for (method, extra, accepted, kept) in routes {
-        let (command, mark) = crate::mask_trash_prompt::drop_action(layer.0, crate::mask_thumbs_ui::MaskKind::Pixel);
+        let (command, mark) = crate::mask_trash_prompt::drop_action(layer.0, crate::mask_thumbs_ui::MaskKind::Pixel, false);
         crate::mask_trash_prompt::intercept(&mut app, &command, &mark).expect("the drop opens the prompt").unwrap();
         let prompt = top(&mut app).expect("the prompt is listed")["id"].clone();
         let mut params = extra.clone();
@@ -383,7 +383,8 @@ fn shell_dialogs_are_listed_and_driven_through_ui_dialog() {
     assert_eq!(top_dialog(&mut app, &ctx)["fields"]["notes"], false);
     assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}))["ok"], true);
     assert!(!app.ui.view.show.notes && dialogs(&mut app, &ctx).is_empty());
-    // An OK that fails keeps the dialog open and says why.
+    // An OK that fails keeps the dialog open and says why. Pixel Aspect Ratio needs an open document (#19551).
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({})).unwrap();
     let id = top_dialog(&mut app, &ctx)["id"].clone();
     let r = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}));
