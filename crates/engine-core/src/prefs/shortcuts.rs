@@ -233,6 +233,47 @@ pub fn reserved_shortcut(sc: &str) -> bool {
     reserved.iter().filter_map(|r| normalize_shortcut(r)).any(|r| r == n)
 }
 
+/// The reference application's refusal of a menu command's key with neither Ctrl nor an F-key (#14307), `{key}` the
+/// key pressed. Two spaces after the first sentence, as measured.
+pub const INVALID_MENU_KEY: &str = "{key} is an invalid shortcut.  Menu commands must include Ctrl and/or an F-key in their shortcuts.";
+
+/// Whether `sc` (our notation) may be a menu command's key: it holds Ctrl (`Cmd`, or the Mac's own `Ctrl`) or its key
+/// is an F-key, with or without modifiers (#14307). Text that is no key at all is left to the other checks.
+pub fn menu_key_allowed(sc: &str) -> bool {
+    let Some(n) = normalize_shortcut(sc) else { return true };
+    let mut key = n.as_str();
+    let mut ctrl = false;
+    // `normalize_shortcut` writes the modifiers first, in this order; a "+" key is spelled "Cmd++".
+    for (prefix, is_ctrl) in [("Cmd+", true), ("Ctrl+", true), ("Alt+", false), ("Shift+", false)] {
+        if let Some(rest) = key.strip_prefix(prefix)
+            && !rest.is_empty()
+        {
+            key = rest;
+            ctrl |= is_ctrl;
+        }
+    }
+    ctrl || is_function_key(key)
+}
+
+/// `F1` to `F35`.
+fn is_function_key(key: &str) -> bool {
+    key.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=35).contains(&n)) && !key.starts_with("F0")
+}
+
+/// Whether `id` is a command in PhotoCraft's menus, whose keys must hold Ctrl or an F-key (#14307). Tools, held tools
+/// and commands outside the menus (Tab, D, X, the bracket keys) keep any key.
+pub fn is_menu_command(id: &str) -> bool {
+    bindable_items().any(|(b, _, menu, _, kind)| b == id && kind == BindKind::Command && menu.first().is_some_and(|top| *top != "Tools"))
+}
+
+/// Whether `sc` is one of `id`'s own default keys (main or further). A menu command keeps the keys it ships with
+/// (Quick Mask's Q, Fill's Shift+Backspace) even where the rule would refuse them.
+pub fn is_default_key(id: &str, sc: &str) -> bool {
+    let Some(n) = normalize_shortcut(sc) else { return false };
+    let main = bindable_items().find(|item| item.0 == id).and_then(|item| item.3);
+    main.into_iter().chain(default_alternates(id)).filter_map(normalize_shortcut).any(|k| k == n)
+}
+
 /// What a bindable id is: a command (the engine's or the shell's), a tool, or a held tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindKind {

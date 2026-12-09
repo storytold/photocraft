@@ -12,7 +12,9 @@ use photocraft_engine::actions_cmds::ActionsExt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use craft::keymap::import::kys;
-use craft::keymap::{Binding, Builtins, CommandRef, ImportOptions, Keymap, NoneDefined, Overrides, Profiles, Scopes, reserved};
+use craft::keymap::{
+    Binding, Builtins, CommandDef, CommandKind, CommandRef, ImportOptions, Keymap, NoneDefined, Overrides, Platform, Profiles, Scopes, reserved,
+};
 use craft::menu::Row;
 use craft::menu::shortcuts::{
     Area, CellEdit, ConflictMode, DialogState, DialogTab, Format, Options, Outcome, ShortcutWords, ShortcutsDialog, UndoButtons, kys_error_text,
@@ -194,11 +196,30 @@ fn options() -> Options {
         o.undo = UndoButtons::Toggle;
         o.cell_edit = CellEdit::Pending;
         o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
+        o.accept = Some(Box::new(menu_command_key));
         o.instructions = Some(
             tl!("To change a shortcut: choose the set to change, or make a copy with New Set. Click the command's shortcut, press the keys, then press Accept or Enter. OK saves the set.")
                 .to_string(),
         );
     })
+}
+
+/// A menu command refuses a key with neither Ctrl (Cmd on macOS) nor an F-key, with the reference application's
+/// message, and keeps its key (#14307). Tools, held tools, the rows filed under Tools or Actions and commands outside
+/// the menus (Tab, D, X) keep any key, and so does a command's own default key (Quick Mask's Q).
+pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
+    let in_menus = def.paths.first().and_then(|path| path.first()).is_some_and(|top| crate::menus::TOP_MENUS.contains(&top.as_str()));
+    let chord = binding.trigger.chord;
+    let allowed = chord.mods.cmd || chord.mods.ctrl || chord.is_function_key();
+    if matches!(def.kind, CommandKind::Tool { .. } | CommandKind::Momentary)
+        || !in_menus
+        || allowed
+        || def.defaults.iter().any(|d| d.trigger == binding.trigger)
+    {
+        return Ok(());
+    }
+    let key = binding.trigger.display(Platform::current());
+    Err(crate::i18n::fmt(tl!("{key} is an invalid shortcut.  Menu commands must include Ctrl and/or an F-key in their shortcuts."), &[("key", &key)]))
 }
 
 /// The warning on a free function key with modifiers waiting in a shortcut cell: an action can be
@@ -380,7 +401,8 @@ pub(crate) fn save_keys(app: &mut PhotocraftApp, keymap: &Keymap, profiles: &Pro
         })
         .collect();
     let active = if active == DEFAULTS_NAME { "" } else { active };
-    let call = json!({"reset": true, "set": set, "alternates": alternates, "sets": sets, "activeSet": active, "allowUnknown": true, "removeConflicts": false});
+    // The dialog refused a menu command's bare key as it was typed (#14307); an imported set keeps its keys.
+    let call = json!({"reset": true, "set": set, "alternates": alternates, "sets": sets, "activeSet": active, "allowUnknown": true, "removeConflicts": false, "checkMenuKeys": false});
     app.run("edit.keyboardShortcuts", call).map_err(|e| e.to_string())
 }
 

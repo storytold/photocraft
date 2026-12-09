@@ -6,7 +6,10 @@ use craft::keymap::{ForeignSet, ImportOptions, NoneDefined, Platform, Scope};
 
 use super::cmds::bad;
 use super::files::{file_target, read_text_file, rename_path, writable, write_files_atomically};
-use super::shortcuts::{BindKind, alternate_keys, bindable, bindable_items, conflicts, default_alternates, is_tool, normalize_shortcut, reserved_shortcut};
+use super::shortcuts::{
+    BindKind, INVALID_MENU_KEY, alternate_keys, bindable, bindable_items, conflicts, default_alternates, is_default_key, is_menu_command, is_tool,
+    menu_key_allowed, normalize_shortcut, reserved_shortcut,
+};
 use super::{MenuCustomization, Preferences, Result, Session, Value, json};
 use crate::keymap_defs;
 
@@ -90,6 +93,7 @@ fn changes<V: serde::Serialize + PartialEq>(before: &BTreeMap<String, V>, after:
 pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.keyboardShortcuts";
     let platform = platform_of(p, cmd)?;
+    refuse_menu_keys(p, cmd)?;
     // Every change lands at once, after all of it validated: a bad key leaves the set as it was.
     let mut next = s.prefs().clone();
     // A set loads first, so the call's other changes apply on top of it.
@@ -245,6 +249,25 @@ pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
         out["import"] = import;
     }
     Ok(out)
+}
+
+/// A menu command given a key with neither Ctrl nor an F-key in `set` is refused with the reference application's
+/// message (#14307), unless the key is one of the command's own defaults. Only the call's own `set`: keys read from a
+/// `.kys` file keep today's handling (not measured), and so does `checkMenuKeys: false`, which the Keyboard Shortcuts
+/// dialog's OK sends: the dialog checks each key as it is typed, and its imported sets keep today's handling too.
+fn refuse_menu_keys(p: &Value, cmd: &str) -> Result<()> {
+    if !p.get("checkMenuKeys").and_then(Value::as_bool).unwrap_or(true) {
+        return Ok(());
+    }
+    let Some(set) = p.get("set").and_then(Value::as_object) else { return Ok(()) };
+    for (id, v) in set {
+        let Some(key) = v.as_str() else { continue };
+        if is_menu_command(id) && !menu_key_allowed(key) && !is_default_key(id, key) {
+            let shown = normalize_shortcut(key).unwrap_or_else(|| key.to_owned());
+            return Err(bad(cmd, INVALID_MENU_KEY.replace("{key}", &shown)));
+        }
+    }
+    Ok(())
 }
 
 fn apply_shortcut_changes(

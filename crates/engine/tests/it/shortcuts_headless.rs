@@ -40,8 +40,9 @@ fn tools_may_share_a_key_but_a_command_takes_it() {
     // Pencil joins the V group: Move and Artboard keep V.
     let r = ks(&mut s, json!({"set": {"tools.select.pencil": "V"}}));
     assert!(r["overrides"].get("tools.select.move").is_none(), "{}", r["overrides"]);
-    // A command taking V removes it from every tool that held it.
-    let r = ks(&mut s, json!({"set": {"edit.copy": "V"}}));
+    // A command taking V removes it from every tool that held it. Swap Colors is in no menu, so it may take a bare
+    // letter (a menu command may not, #14307).
+    let r = ks(&mut s, json!({"set": {"tools.swapColors": "V"}}));
     for t in ["tools.select.move", "tools.select.artboard", "tools.select.pencil"] {
         assert_eq!(r["overrides"][t], json!(""), "{t}: {}", r["overrides"]);
     }
