@@ -362,7 +362,7 @@ mod tests {
         for i in 0..distinct_strokes {
             let x = (i % COLUMNS) as f32 * 0.5;
             let y = (i / COLUMNS) as f32 * 0.5;
-            writeln!(grid, "{x:.1} {y:.1} m {:.1} {y:.1} l S", x + 0.4).expect("writing the stroke");
+            writeln!(grid, "{x:.1} {y:.1} m {:.1} {y:.1} l S", x + 0.4).map_err(std::io::Error::other)?;
         }
         let mut content = String::with_capacity(operators.saturating_mul(24));
         content.push_str("0 0 1 RG 0.5 w\n");
