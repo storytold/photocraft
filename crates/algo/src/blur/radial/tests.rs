@@ -50,7 +50,8 @@ fn direct_matches_legacy_depth_models_edges_centers_and_hdr() {
             let ctx = Ctx { bounds, mode, alpha };
             for method in [RadialMethod::Spin, RadialMethod::Zoom] {
                 for (amount, center) in [(0.0, (0.5, 0.5)), (1.0, (0.5, 0.5)), (20.0, (0.53, -0.17)), (100.0, (0.0, 1.0))] {
-                    let direct = Plan::new(bounds, amount, method, center).filter(&src, out, &ctx, &Interrupt::NONE).expect("valid input");
+                    let direct =
+                        Plan::new(bounds, amount, method, center).with_source_format(format).filter(&src, out, &ctx, &Interrupt::NONE).expect("valid input");
                     let legacy = reference(&src, out, &ctx, amount, method, center);
                     assert_eq!(direct, legacy, "preserve finite upstream samples exactly");
                     let error = premultiplied_max_error(direct, legacy, src.ch, alpha);
@@ -257,4 +258,59 @@ fn small_best_jobs_prepare_only_reachable_tables() {
         let expected = super::super::radial(&image, rect, &ctx, 100.0, method, crate::RadialQuality::Best, (0.5, 0.5));
         assert_eq!(actual, expected);
     }
+}
+
+#[test]
+fn pixel_centres_and_grid_lines_ignore_nonfinite_zero_weight_neighbours() {
+    for origin in [0, 17, (1 << 23) - 2, 1 << 23] {
+        let bounds = Rect::new(origin, 5, origin + 4, 9);
+        let mut image = Image::new(bounds, 4);
+        for (index, pixel) in image.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let values = if index % 4 == 2 || index / 4 == 2 { [f32::NAN, f32::INFINITY, 0.0, 0.5] } else { [0.75, -0.25, 1.5, 0.5] };
+            *pixel = values;
+        }
+        let src = Source::new(&image, bounds).unwrap();
+        for (dx, y) in [(1.5, 6.5), (1.5, 5.75), (0.75, 6.5), (3.5, 8.5)] {
+            let x = origin as f32 + dx;
+            let (mut actual, mut expected) = ([0.0; 4], [0.0; 4]);
+            sample_fixed::<4, true>(&src, x, y, &mut actual);
+            sample_generic::<true>(&src, x, y, &mut expected, &mut [0.0; 4]);
+            for (a, b) in actual.into_iter().zip(expected) {
+                assert!(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()), "sample at ({x}, {y}): {a} vs {b}");
+            }
+        }
+    }
+}
+
+#[test]
+fn grouped_samples_match_individual_pixels_at_strip_ends_and_large_coordinates() {
+    for origin in [-97, 0, 231, (1 << 23) - 32, i32::MAX - 76] {
+        let rect = Rect::new(origin, -3, origin + 75, 16);
+        let mut src = Image::new(rect, 4);
+        for (i, pixel) in src.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *pixel = std::array::from_fn(|c| ((13 * i + 31 * c) % 251) as f32 / 255.0);
+        }
+        let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: true };
+        for method in [RadialMethod::Spin, RadialMethod::Zoom] {
+            let plan = Plan::new(rect, 17.0, method, (0.3, 0.7));
+            let expected = plan.filter(&src, rect, &ctx, &Interrupt::NONE).unwrap();
+            let grouped = plan.with_source_format(PixelFormat::RGBA8);
+            let actual = grouped.filter(&src, rect, &ctx, &Interrupt::NONE).unwrap();
+            assert!(actual.iter().zip(expected).all(|(a, b)| a.to_bits() == b.to_bits()), "origin {origin}, {method:?}");
+        }
+    }
+}
+
+#[test]
+fn wide_spin_keeps_sample_order_across_arc_boundaries() {
+    let bounds = Rect::new(0, 0, 1024, 1024);
+    let out = Rect::new(704, 704, 768, 768);
+    let format = PixelFormat::new(ColorMode::Rgb, SampleType::U16, true);
+    let source_rect = Rect::new(640, 630, 830, 850);
+    let input = Image::read(&fixture(format, source_rect, false), source_rect);
+    let ctx = Ctx { bounds, mode: format.mode, alpha: true };
+    let plan = Plan::for_area(bounds, 13.0, RadialMethod::Spin, RadialQuality::Good, (0.0, 0.0), out, &Interrupt::NONE).unwrap();
+    let expected = plan.filter(&input, out, &ctx, &Interrupt::NONE).unwrap();
+    let actual = plan.with_source_format(format).filter(&input, out, &ctx, &Interrupt::NONE).unwrap();
+    assert_eq!(actual, expected);
 }

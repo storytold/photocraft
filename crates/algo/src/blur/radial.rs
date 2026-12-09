@@ -10,6 +10,8 @@ use photocraft_raster::Interrupt;
 use crate::image::Image;
 use crate::{Ctx, RadialMethod, RadialQuality};
 
+mod integer;
+
 /// Position-independent rotations (Spin) or ray scales (Zoom), prepared once.
 pub(crate) struct Plan {
     center: (f32, f32),
@@ -20,6 +22,7 @@ pub(crate) struct Plan {
     tables: Vec<(f32, f32)>,
     max_intervals: usize,
     valid: bool,
+    integer_transforms: Option<integer::Transforms>,
 }
 
 impl Plan {
@@ -32,6 +35,7 @@ impl Plan {
             tables: Vec::new(),
             max_intervals: 64,
             valid: false,
+            integer_transforms: None,
         })
     }
 
@@ -110,7 +114,21 @@ impl Plan {
                 });
             }
         }
-        Some(Self { center, extent, method, tables, max_intervals, valid: true })
+        Some(Self { center, extent, method, tables, max_intervals, valid: true, integer_transforms: None })
+    }
+
+    pub(crate) fn with_source_format(mut self, format: photocraft_color::PixelFormat) -> Self {
+        if format.alpha
+            && format.channels() == 4
+            && format.sample != photocraft_color::SampleType::F32
+            && self.max_intervals <= 256
+            && self.center.0.abs().max(self.center.1.abs()) <= i32::MAX as f32
+        {
+            // Larger Best tables can contain millions of rotations. Keep their existing
+            // streaming sampler rather than scanning them to size a small working block.
+            self.integer_transforms = integer::Transforms::new(&self.tables);
+        }
+        self
     }
 
     /// `None` on cancellation or invalid image storage or allocation failure. Sampling beyond
@@ -119,13 +137,25 @@ impl Plan {
         if !self.valid || ctl.cancelled() || src.ch == 0 {
             return None;
         }
-        let source = Source::new(src)?;
+        let source = Source::new(src, ctx.bounds)?;
         let len = sample_len(out, src.ch)?;
         let mut result = Vec::new();
         result.try_reserve_exact(len).ok()?;
         result.resize(len, 0.0);
         if out.is_empty() {
             return Some(result);
+        }
+        if let Some(transforms) = &self.integer_transforms
+            && src.ch == 4
+            && ctx.alpha
+            && out.width() >= 4
+        {
+            if transforms.filter(self, &source, out, ctl, &mut result).is_some() {
+                return Some(result);
+            }
+            if ctl.cancelled() {
+                return None;
+            }
         }
         match src.ch {
             1 => self.dispatch_fixed::<1>(&source, out, ctx.alpha, ctl, &mut result),
@@ -224,14 +254,29 @@ fn sample_len(rect: Rect, channels: usize) -> Option<usize> {
 struct Source<'a> {
     image: &'a Image,
     width: usize,
+    interior: Rect,
 }
 
 impl<'a> Source<'a> {
-    fn new(image: &'a Image) -> Option<Self> {
+    fn new(image: &'a Image, frame: Rect) -> Option<Self> {
         if image.ch == 0 || sample_len(image.rect, image.ch)? != image.data.len() {
             return None;
         }
-        Some(Self { image, width: image.rect.width() as usize })
+        Some(Self { image, width: image.rect.width() as usize, interior: image.rect.intersect(&frame) })
+    }
+
+    #[inline]
+    fn rgba_quad(&self, x: i64, y: i64) -> Option<[&'a [f32; 4]; 4]> {
+        let b = self.interior;
+        if x < i64::from(b.x0) || x + 1 >= i64::from(b.x1) || y < i64::from(b.y0) || y + 1 >= i64::from(b.y1) {
+            return None;
+        }
+        let pixels = self.image.data.as_chunks::<4>().0;
+        let i = (y - i64::from(self.image.rect.y0)) as usize * self.width + (x - i64::from(self.image.rect.x0)) as usize;
+        let top = &pixels[i..i + 2];
+        let i = i + self.width;
+        let bottom = &pixels[i..i + 2];
+        Some([&top[0], &top[1], &bottom[0], &bottom[1]])
     }
 
     #[inline]
@@ -264,6 +309,22 @@ fn taps(x: f32, y: f32) -> Option<[(i64, i64, f32); 4]> {
 #[inline]
 fn sample_fixed<const N: usize, const ALPHA: bool>(src: &Source<'_>, x: f32, y: f32, acc: &mut [f32; N]) {
     let Some(taps) = taps(x, y) else { return };
+    if N == 4
+        && ALPHA
+        && let Some(pixels) = src.rgba_quad(taps[0].0, taps[0].1)
+    {
+        let mut sample = [0.0; 4];
+        for (&[r, g, b, a], (_, _, weight)) in pixels.into_iter().zip(taps) {
+            // Zero-weight neighbours can be nonfinite on floating-point layers.
+            if weight > 0.0 {
+                for (sum, value) in sample.iter_mut().zip([r * a, g * a, b * a, a]) {
+                    *sum += value * weight;
+                }
+            }
+        }
+        accumulate_sample(acc, &sample, true);
+        return;
+    }
     let mut sample = [0.0; N];
     for (x, y, weight) in taps {
         if weight <= 0.0 {
