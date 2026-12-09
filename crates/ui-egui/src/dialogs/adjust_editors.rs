@@ -13,7 +13,7 @@
 use photocraft_engine::presets::PresetsExt;
 use std::sync::Arc;
 
-use craft::behavior::{EditEvent, EditEvents, IconId, Mixed};
+use craft::behavior::{EditEvent, EditEvents, IconId, Mixed, NumberCodec};
 use craft::color_ui::ui::gradient::{ColorStop, GradientStops};
 use craft::draw::ui::gradient::{GradientGroup, GradientItem, GradientMap, GradientMapEditor, GradientMapOutput};
 use craft::imaging::ui::adjust::{
@@ -24,12 +24,14 @@ use craft::imaging::ui::adjust::{
 use craft::imaging::ui::histogram::{ChannelColor, HistogramData};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, PopupMark};
-use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
-use craft::ui::form::SliderField;
+use craft::ui::contract::{Bind, Entry, FieldLayout, PopupKind, Props as _, Show as _, ShowContainer as _, SideLabel, TooltipSpec, Trigger};
+use craft::ui::form::{Field, FieldGroup, SliderField};
 use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
-use craft::ui::runtime::env::{Env, Label, WheelScope, with_env};
+use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft::ui::runtime::requests::ColorRequest;
+use craft::ui::text::NumberField;
+use craft::ui::value_drag::Slider;
 use egui::Ui;
 use photocraft_doc::LayerId;
 use photocraft_engine::adjust_params::HUE_RANGES;
@@ -49,7 +51,8 @@ mod curves_preset_menu_tests;
 pub(crate) use session::PropertiesAdjust;
 pub use session::{layer_editor, layer_reset};
 
-/// Kinds edited here (Color Lookup has its own editor in `adjust_ui`; Invert has none).
+/// Kinds with an Image › Adjustments dialog edited here (Color Lookup has its own editor in `adjust_ui`; Invert has
+/// none). Grain, a layer only, is edited here in the Properties panel alone.
 pub const KINDS: [&str; 14] = [
     "brightnessContrast",
     "levels",
@@ -114,6 +117,13 @@ pub enum AdjustValue {
     Posterize {
         /// The one row.
         values: Vec<f64>,
+    },
+    /// Grain: Amount, Size and Roughness ([`values::GRAIN_KEYS`]).
+    Grain {
+        /// The three rows.
+        values: Vec<f64>,
+        /// Stored for compatibility with Grain parameters that select colour grain.
+        monochrome: bool,
     },
     /// Hue/Saturation.
     HueSaturation {
@@ -302,6 +312,74 @@ fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: 
     if reset && value.legacy != previous_legacy { BrightnessContrast::new(0.0, 0.0, value.legacy) } else { value }
 }
 
+/// Grain uses whole values and locks the Size and Roughness rows while Amount is zero.
+fn grain(ui: &mut Ui, values: &mut [f64], monochrome: bool) -> AdjustOut {
+    const RANGE: std::ops::RangeInclusive<f64> = 0.0..=100.0;
+    let (amount, size, roughness, _) = photocraft_doc::adjust::GRAIN_DEFAULTS;
+    let rows = [(tl!("Amount"), amount), (tl!("Size"), size), (tl!("Roughness"), roughness)];
+    let codec = NumberCodec::new(Env::of(ui).units().reader(Some(UnitKind::Percent)), 0);
+    let tooltip = TooltipSpec::new(tl!("Minimum: 0, Maximum: 100"));
+    let mut events = EditEvents::new();
+
+    with_env(
+        ui,
+        |scope| scope.wheel = Some(WheelScope::Plain),
+        |ui| {
+            FieldGroup::new(tl!("Grain")).show(ui, |ui, _| {
+                for (index, ((label, default), key)) in rows.into_iter().zip(values::GRAIN_KEYS).enumerate() {
+                    let Some(&value) = values.get(index) else { break };
+                    let enabled = index == 0 || values[0] > 0.0;
+                    let field =
+                        Field::new(label).id_salt(key).side(SideLabel::new().layout(FieldLayout::Line).scrub(true)).enabled(enabled).show(ui, |ui, _| {
+                            NumberField::named(label, Bind::given(value as f32).reset(default))
+                                .range(RANGE)
+                                .step(1.0)
+                                .commit_decimals(0)
+                                .codec(codec.clone())
+                                .explicit_plus()
+                                .scrub_by_label()
+                                .enabled(enabled)
+                                .tooltip(tooltip.clone())
+                                .show(ui)
+                                .edit
+                                .events
+                        });
+                    if enabled && let Some(field) = field.inner {
+                        grain_row_events(values, index, field.map(f64::from), &mut events);
+                    }
+                    let slider = Slider::new(Bind::given(values[index]).reset(f64::from(default)), RANGE)
+                        .id_salt((key, "slider"))
+                        .label(label)
+                        .step(1.0)
+                        .pointer_model_step(1.0)
+                        .enabled(enabled)
+                        .tooltip(tooltip.clone())
+                        .show(ui);
+                    if enabled {
+                        grain_row_events(values, index, slider.events, &mut events);
+                    }
+                }
+            });
+        },
+    );
+    lifted(events, |values| AdjustValue::Grain { values, monochrome })
+}
+
+/// Properties commits the whole adjustment, so carry the other rows through each scalar event.
+fn grain_row_events(values: &mut [f64], index: usize, row: EditEvents<f64>, events: &mut EditEvents<Vec<f64>>) {
+    for event in row {
+        let event = event.map(|value| {
+            let mut next = values.to_vec();
+            next[index] = value;
+            next
+        });
+        if let Some(landed) = event.landed() {
+            values.copy_from_slice(landed);
+        }
+        events.push(event);
+    }
+}
+
 /// Shows the editor of `kind` over `value` for one pass.
 fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, cx: &mut AdjustDialogCx<'_>) -> AdjustOut {
     let context = cx.context;
@@ -399,6 +477,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             let out = AdjustSliders::new("Posterize", &fields, Bind::bound(values)).context(context).show(ui);
             lifted(out.events, |values| AdjustValue::Posterize { values })
         }
+        ("grain", AdjustValue::Grain { values, monochrome }) => grain(ui, values, *monochrome),
         ("hueSaturation", AdjustValue::HueSaturation { value }) => {
             let out = HueSaturationEditor::new("Hue/Saturation", Bind::bound(value)).adjusted(&values::hue_saturation_adjusted).context(context).show(ui);
             lifted(out.edit.events, |value| AdjustValue::HueSaturation { value })

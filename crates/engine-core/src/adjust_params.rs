@@ -244,6 +244,18 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             expand_single_stop(&mut stops);
             Adjustment::GradientMap { stops, reverse: r.boolean("reverse", rev0)?, dither: r.boolean("dither", dither0)?, source }
         }
+        "grain" => {
+            let (a0, s0, r0, m0) = match base {
+                Some(Adjustment::Grain { amount, size, roughness, monochrome }) => (*amount, *size, *roughness, *monochrome),
+                _ => photocraft_doc::adjust::GRAIN_DEFAULTS,
+            };
+            Adjustment::Grain {
+                amount: r.num("amount", a0, 0.0, 100.0)?,
+                size: r.num("size", s0, 0.0, 100.0)?,
+                roughness: r.num("roughness", r0, 0.0, 100.0)?,
+                monochrome: r.boolean("monochrome", m0)?,
+            }
+        }
         "selectiveColor" => crate::adjust_cmds::selective_from_params(p, base.filter(|b| matches!(b, Adjustment::SelectiveColor { .. })))?,
         "colorLookup" => crate::adjust_cmds::lookup_from_params(p, base.filter(|b| matches!(b, Adjustment::ColorLookup { .. })))?,
         other => return Err(bad("adjustment", format!("unknown adjustment kind `{other}`"))),
@@ -375,6 +387,9 @@ pub fn to_params(adj: &Adjustment) -> Value {
         }
         Adjustment::ColorLookup { tetrahedral, dither, .. } => {
             json!({"interpolation": if *tetrahedral { "tetrahedral" } else { "trilinear" }, "dither": dither})
+        }
+        Adjustment::Grain { amount, size, roughness, monochrome } => {
+            json!({"amount": amount, "size": size, "roughness": roughness, "monochrome": monochrome})
         }
     }
 }

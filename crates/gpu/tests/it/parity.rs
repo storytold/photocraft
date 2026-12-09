@@ -840,6 +840,8 @@ fn adjustments() -> Vec<Adjustment> {
         lookup(17, false, false),
         lookup(5, true, false),
         lookup(33, false, true),
+        Adjustment::Grain { amount: 70.0, size: 30.0, roughness: 60.0, monochrome: true },
+        Adjustment::Grain { amount: 100.0, size: 0.0, roughness: 0.0, monochrome: false },
     ]
 }
 
@@ -920,6 +922,11 @@ fn adjustment_layers() {
         // Threshold: whole 16-bit samples against the level in 16 bits, or the float luminosity.
         d.layers.push(Layer::new("th", LayerContent::Adjustment(Adjustment::Threshold { level: 0.5 })));
         check(&mut g, &d, &format!("threshold {depth:?}"));
+        d.layers.pop();
+        // Grain: on a 2.2-power encoding and unclipped at 32 bits, placed by the document pixel.
+        let gr = Adjustment::Grain { amount: 80.0, size: 45.0, roughness: 35.0, monochrome: false };
+        d.layers.push(Layer::new("gr", LayerContent::Adjustment(gr)));
+        check(&mut g, &d, &format!("grain {depth:?}"));
     }
     for adj in adjustments() {
         for (mode, opacity, masked) in [(BlendMode::Normal, 1.0, false), (BlendMode::Multiply, 0.7, true)] {

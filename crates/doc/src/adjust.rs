@@ -350,6 +350,20 @@ pub enum Adjustment {
         relative: bool,
         adjustments: [[f32; 4]; 9],
     },
+    /// Film grain over what is below (#1748): smooth noise placed by document position, so a tile
+    /// and the GPU get the same grain, strongest in the midtones. `amount`, `size` and `roughness`
+    /// in percent (0..=100); `monochrome` adds one grain to all channels, otherwise each channel
+    /// gets its own.
+    Grain {
+        #[serde(default = "grain_default_amount")]
+        amount: f32,
+        #[serde(default = "grain_default_size")]
+        size: f32,
+        #[serde(default = "grain_default_roughness")]
+        roughness: f32,
+        #[serde(default = "grain_default_monochrome")]
+        monochrome: bool,
+    },
     /// A PSD adjustment we can't evaluate yet; preserved raw for round-trip, shared between
     /// document snapshots (#4535).
     Unsupported {
@@ -380,6 +394,7 @@ impl Adjustment {
             Adjustment::Threshold { .. } => "Threshold",
             Adjustment::GradientMap { .. } => "Gradient Map",
             Adjustment::SelectiveColor { .. } => "Selective Color",
+            Adjustment::Grain { .. } => "Grain",
             Adjustment::Unsupported { .. } => "Adjustment",
         }
     }
@@ -396,6 +411,32 @@ impl Adjustment {
     pub fn identity_levels() -> Self {
         Adjustment::Levels { master: LevelsChannel::default(), per_channel: Default::default(), space: ToneSpace::Rgb, black: LevelsChannel::default() }
     }
+
+    /// A new Grain layer's settings ([`GRAIN_DEFAULTS`]).
+    pub fn default_grain() -> Self {
+        let (amount, size, roughness, monochrome) = GRAIN_DEFAULTS;
+        Adjustment::Grain { amount, size, roughness, monochrome }
+    }
+}
+
+/// A new Grain layer's Amount, Size and Roughness (percent) and Monochrome; also what a `.pcraft`
+/// Grain record without the field reads.
+pub const GRAIN_DEFAULTS: (f32, f32, f32, bool) = (0.0, 25.0, 50.0, true);
+
+fn grain_default_amount() -> f32 {
+    GRAIN_DEFAULTS.0
+}
+
+fn grain_default_size() -> f32 {
+    GRAIN_DEFAULTS.1
+}
+
+fn grain_default_roughness() -> f32 {
+    GRAIN_DEFAULTS.2
+}
+
+fn grain_default_monochrome() -> bool {
+    GRAIN_DEFAULTS.3
 }
 
 #[cfg(test)]
@@ -429,6 +470,8 @@ mod tests {
         assert!(matches!(c, Adjustment::Curves { space: ToneSpace::Rgb, pencil: false, .. }));
         let g: Adjustment = serde_json::from_str(r#"{"GradientMap":{"stops":[],"reverse":true}}"#).unwrap();
         assert!(matches!(g, Adjustment::GradientMap { dither: false, .. }));
+        let grain: Adjustment = serde_json::from_str(r#"{"Grain":{}}"#).unwrap();
+        assert_eq!(grain, Adjustment::default_grain());
     }
 
     #[test]
