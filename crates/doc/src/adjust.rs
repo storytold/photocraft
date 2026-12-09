@@ -28,11 +28,18 @@ pub enum LutFormat {
     Look,
 }
 
-/// A Color Lookup's LUT file as loaded: its format and bytes.
+/// A Color Lookup's LUT file as loaded: its format and bytes, and for a 3D `.cube` the Data Order and Table Order it
+/// was read in (the table holds the file in those orders; the bytes stay as loaded).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct LutSource {
     pub format: LutFormat,
     pub bytes: Arc<Vec<u8>>,
+    /// Data Order BGR: each line of the file read as blue, green, red.
+    #[serde(default)]
+    pub data_order_bgr: bool,
+    /// Table Order RGB: the red index the slowest-changing one, not the standard fastest.
+    #[serde(default)]
+    pub table_order_rgb: bool,
 }
 
 /// Entries in a pencil-drawn Curves map (one per 8-bit level, as in PSD `curv` maps).
@@ -253,6 +260,12 @@ pub enum Adjustment {
     Vibrance {
         vibrance: f32,
         saturation: f32,
+        /// Color Temperature, −100..100 (0 = none) (#18836). Documents saved before this field load it as 0.
+        #[serde(default)]
+        temperature: f32,
+        /// Color Tint, −100..100 (positive toward magenta) (#18836). Loads as 0 when absent.
+        #[serde(default)]
+        tint: f32,
     },
     /// Master hue / saturation / lightness (or the Colorize colour) plus six hue ranges.
     HueSaturation {

@@ -43,7 +43,10 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
         return None;
     }
     Some(match id {
-        "file.export.saveForWebLegacy" => Ok(opened(open_web(app)?)),
+        "file.export.saveForWebLegacy" => match app.session.precheck(id, params) {
+            Ok(()) => Ok(opened(open_web(app)?)),
+            Err(error) => Err(error.to_string()),
+        },
         "file.print" => {
             app.session.active()?;
             Ok(opened(open_print(app)))
@@ -92,7 +95,16 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 mod tests;
 
 #[cfg(test)]
+mod web_slice_name_tests;
+
+#[cfg(test)]
 mod custom_paper_tests;
+
+#[cfg(test)]
+mod print_label_title_tests;
+
+#[cfg(test)]
+mod print_driver_properties_tests;
 
 #[cfg(test)]
 mod print_units_tests;

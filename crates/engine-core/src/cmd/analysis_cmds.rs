@@ -57,7 +57,7 @@ pub const COLUMNS: &[(&str, &str)] = &[
     ("angle", "Angle"),
 ];
 
-pub use crate::state::{AnalysisState, DataPoints, LogRow, available};
+pub use crate::state::{AnalysisState, DATA_POINT_GROUPS, DataPoints, LogRow, available};
 
 // ------------------------------------------------------------------ helpers
 
@@ -167,69 +167,107 @@ fn set_quiet(s: &mut Session, f: impl FnOnce(&mut Document)) -> Result<()> {
     Ok(())
 }
 
+/// The active document as a command found it, to put back whole when a later part of the command
+/// fails: the document, its history with the symmetry its states keep, the layer and channel
+/// targets, coalescing, view state a step may move, and the journal, so an action being recorded
+/// does not replay an edit that was taken back.
+pub(crate) struct Checkpoint {
+    before: Arc<Document>,
+    history: crate::symmetry_cmds::SavedHistory,
+    prior: photocraft_ops::LayerTarget,
+    anchor: Option<photocraft_doc::LayerId>,
+    channel_view: crate::channel_cmds::ChannelView,
+    coalesce: Option<String>,
+    was_clean: bool,
+    journal: usize,
+    samplers: Vec<[f64; 2]>,
+    symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    last_symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+}
+
+impl Checkpoint {
+    pub(crate) fn of(s: &Session) -> Result<Self> {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        Ok(Self {
+            before: st.doc.clone(),
+            // The history comes back whole, with the symmetry its states keep: the inner steps can
+            // evict or discard states that come back with it.
+            history: crate::symmetry_cmds::SavedHistory::of(st),
+            prior: st.layer_target(),
+            // An inner command may select a layer that disappears when the compound rolls back.
+            // Selection, channel targeting and coalescing must roll back with the document (#4975).
+            anchor: st.layer_anchor,
+            channel_view: st.channel_view.clone(),
+            coalesce: st.coalesce.clone(),
+            was_clean: !st.is_dirty(),
+            journal: s.journal.len(),
+            // Color Sampler points are view state a step may move (crop, rotation): roll them back
+            // too, so a failed second step can't leave them pinned to pixels the restored document
+            // no longer has. So is the painting symmetry, which a rotation moves with the pixels.
+            samplers: st.color_samplers.clone(),
+            symmetry: st.symmetry.clone(),
+            last_symmetry: st.last_symmetry.clone(),
+        })
+    }
+
+    /// Puts the document back as [`Self::of`] found it.
+    pub(crate) fn restore(self, s: &mut Session) -> Result<()> {
+        s.journal.truncate(self.journal);
+        let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+        self.history.restore(st);
+        let failed = std::mem::replace(st.doc_mut(), self.before);
+        st.set_active_layer(self.prior.active);
+        *st.selection_mut() = self.prior.selected;
+        st.layer_anchor = self.anchor;
+        st.channel_view = self.channel_view;
+        st.coalesce = self.coalesce;
+        st.color_samplers = self.samplers;
+        st.symmetry = self.symmetry;
+        st.last_symmetry = self.last_symmetry;
+        st.revision += 1;
+        st.record_unknown_damage();
+        // A failed compound does not make an otherwise untouched document dirty.
+        if self.was_clean {
+            st.saved_revision = st.revision;
+        }
+        // This revision's damage; `Session::dispatch` reports the command's whole span (nothing,
+        // when the inner commands had changed pixels and the restore took them back).
+        st.last_damage = crate::layer_multi_cmds::step_damage(&failed, &st.doc);
+        st.record_damage();
+        // The app-wide tool colours/mask mode follow the restored channel target.
+        s.sync_tools_mask_target();
+        Ok(())
+    }
+}
+
 /// Run several commands as one history step labelled `label`. On failure the document goes back
 /// as it was and the journal forgets the commands `f` ran, so an action being recorded does not
 /// replay an edit that was taken back.
 pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
     crate::actions_cmds::before_action_edit(s);
-    let st = s.active().ok_or(EngineError::NoDocument)?;
-    let (before, history, prior) = (st.doc.clone(), st.history.clone(), st.layer_target());
-    // An inner command may select a layer that disappears when the compound rolls back.
-    // Selection, channel targeting and coalescing must roll back with the document (#4975).
-    let anchor = st.layer_anchor;
-    let channel_view = st.channel_view.clone();
-    let coalesce = st.coalesce.clone();
-    let was_clean = !st.is_dirty();
-    let journal = s.journal.len();
-    // Color Sampler points are view state a step may move (crop, rotation): roll them back too, so
-    // a failed second step can't leave them pinned to pixels the restored document no longer has.
-    let samplers = st.color_samplers.clone();
-    // So is the painting symmetry, which a rotation moves with the pixels.
-    let symmetry = st.symmetry.clone();
+    let checkpoint = Checkpoint::of(s)?;
     let r = f(s);
-    if r.is_err() {
-        s.journal.truncate(journal);
-    }
-    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-    st.history = history;
-    let result = match r {
-        Ok(v) => {
-            // As in `Session::edit`: undo targets what was selected just before the step (#1356).
-            st.history.set_current_layers(prior);
-            st.history.record(label, before.clone(), st.layer_target());
-            let changes = crate::visibility_changes(&before, &st.doc);
-            st.history.add_current_visibility(&changes);
-            st.trim_history();
-            st.coalesce = None;
-            Ok(v)
-        }
+    let v = match r {
+        Ok(v) => v,
         Err(e) => {
-            let failed = std::mem::replace(st.doc_mut(), before);
-            st.set_active_layer(prior.active);
-            *st.selection_mut() = prior.selected;
-            st.layer_anchor = anchor;
-            st.channel_view = channel_view;
-            st.coalesce = coalesce;
-            st.color_samplers = samplers;
-            st.symmetry = symmetry;
-            st.revision += 1;
-            st.record_unknown_damage();
-            // A failed compound does not make an otherwise untouched document dirty.
-            if was_clean {
-                st.saved_revision = st.revision;
-            }
-            // This revision's damage; `Session::dispatch` reports the command's whole span (nothing,
-            // when the inner commands had changed pixels and the restore took them back).
-            st.last_damage = crate::layer_multi_cmds::step_damage(&failed, &st.doc);
-            st.record_damage();
-            Err(e)
+            checkpoint.restore(s)?;
+            return Err(e);
         }
     };
-    if result.is_err() {
-        // The app-wide tool colours/mask mode follow the restored channel target.
-        s.sync_tools_mask_target();
-    }
-    result
+    let Checkpoint { before, history, prior, symmetry, .. } = checkpoint;
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    history.restore(st);
+    let from = st.history.row_id(st.history.past_len());
+    // As in `Session::edit`: undo targets what was selected just before the step (#1356).
+    st.history.set_current_layers(prior);
+    st.history.record(label, before.clone(), st.layer_target());
+    let changes = crate::visibility_changes(&before, &st.doc);
+    st.history.add_current_visibility(&changes);
+    st.trim_history();
+    st.coalesce = None;
+    // The inner steps' states are gone: the one step keeps the symmetry they left.
+    crate::symmetry_cmds::state_made(st, from, symmetry);
+    Ok(v)
 }
 
 /// Current time as ISO 8601 UTC (`2026-10-01T12:34:56Z`); empty on the web (no clock).
@@ -296,8 +334,10 @@ fn set_scale(s: &mut Session, p: &Value) -> Result<Value> {
         other => return Err(bad(CMD, format!("unknown preset `{other}` (default|custom)"))),
     };
     if next != cur {
+        // The reference names the step after the submenu entry that made it (#17410).
+        let label = if preset == "default" { "Set Default Measurement Scale" } else { "Custom Measurement Scale" };
         let n = next.clone();
-        s.edit("Set Measurement Scale", move |d, _| {
+        s.edit(label, move |d, _| {
             d.measurement.scale = n;
             Ok(())
         })?;
@@ -314,45 +354,61 @@ fn scale_json(sc: &MeasurementScale) -> Value {
 fn select_data_points(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.analysis.selectDataPoints";
     let mut next = if p.get("reset").and_then(Value::as_bool) == Some(true) { DataPoints::default() } else { s.analysis.data_points.clone() };
+    // Full lists replace their source-specific choices. Shared choices from all supplied lists are
+    // combined, then explicit on/off updates apply in source order.
+    let mut shared = None::<Vec<&str>>;
+    let mut changes = Vec::new();
     for source in ["selection", "ruler", "count"] {
+        let Some(value) = p.get(source) else { continue };
         let avail = available(source);
-        let Some(v) = p.get(source) else { continue };
-        let list = next.of_mut(source);
-        match v {
-            // A full list of keys…
-            Value::Array(a) => {
-                let mut keys = Vec::new();
-                for k in a {
-                    let k = k.as_str().ok_or_else(|| bad(CMD, format!("`{source}` entries must be strings")))?;
-                    if !avail.contains(&k) {
-                        return Err(bad(CMD, format!("`{k}` is not a {source} data point ({})", avail.join("|"))));
+        let validate = |key: &str| {
+            if avail.contains(&key) { Ok(()) } else { Err(bad(CMD, format!("`{key}` is not a {source} data point ({})", avail.join("|")))) }
+        };
+        match value {
+            Value::Array(keys) => {
+                let shared = shared.get_or_insert_with(Vec::new);
+                next.selected.retain(|key| DataPoints::is_shared(key) || !avail.contains(&key.as_str()));
+                for key in keys {
+                    let key = key.as_str().ok_or_else(|| bad(CMD, format!("`{source}` entries must be strings")))?;
+                    validate(key)?;
+                    if DataPoints::is_shared(key) {
+                        shared.push(key);
+                    } else {
+                        next.set(key, true);
                     }
-                    keys.push(k.to_string());
                 }
-                *list = keys;
             }
-            // …or {key: on/off} changes.
-            Value::Object(o) => {
-                for (k, on) in o {
-                    if !avail.contains(&k.as_str()) {
-                        return Err(bad(CMD, format!("`{k}` is not a {source} data point ({})", avail.join("|"))));
-                    }
-                    let on = on.as_bool().ok_or_else(|| bad(CMD, format!("`{source}.{k}` must be a bool")))?;
-                    list.retain(|x| x != k);
-                    if on {
-                        list.push(k.clone());
-                    }
+            Value::Object(values) => {
+                for (key, on) in values {
+                    validate(key)?;
+                    let on = on.as_bool().ok_or_else(|| bad(CMD, format!("`{source}.{key}` must be a bool")))?;
+                    changes.push((key, on));
                 }
             }
             _ => return Err(bad(CMD, format!("`{source}` must be a list of keys or an object of bools"))),
         }
-        // Keep the column order.
-        list.sort_by_key(|k| COLUMNS.iter().position(|c| c.0 == k));
     }
+    if let Some(shared) = shared {
+        next.selected.retain(|key| !DataPoints::is_shared(key));
+        for key in shared {
+            next.set(key, true);
+        }
+    }
+    for (key, on) in changes {
+        next.set(key, on);
+    }
+    if next.selected.is_empty() {
+        return Err(bad(CMD, "select at least one data point"));
+    }
+    next.selected.sort_by_key(|key| COLUMNS.iter().position(|c| c.0 == key));
+    let reply = json!({
+        "selected": next.selected,
+        "dataPoints": {"selection": next.of("selection"), "ruler": next.of("ruler"), "count": next.of("count")},
+        "available": {"selection": available("selection"), "ruler": available("ruler"), "count": available("count")},
+        "columns": COLUMNS.iter().map(|&(key, name)| json!({"key": key, "name": name})).collect::<Vec<_>>(),
+    });
     s.analysis.data_points = next;
-    Ok(
-        json!({"dataPoints": s.analysis.data_points, "available": {"selection": available("selection"), "ruler": available("ruler"), "count": available("count")}, "columns": COLUMNS.iter().map(|c| json!({"key": c.0, "name": c.1})).collect::<Vec<_>>()}),
-    )
+    Ok(reply)
 }
 
 // ------------------------------------------------------------------ selection measurements
@@ -1055,6 +1111,27 @@ fn feature_values(m: &mut Map<String, Value>, f: &Feature, count: usize, factor:
     m.insert("histogram".into(), json!(f.histogram));
 }
 
+/// The start of Record Measurements' error when no data point is enabled for the source it records; the source's
+/// name and a full stop follow (#17407).
+pub const NO_DATA_POINTS: &str = "There are no measurement data points currently enabled for the ";
+
+/// The second line of that alert.
+pub const NO_DATA_POINTS_DETAIL: &str = "Data points must be set before measurements can be recorded.";
+
+/// The name the alert gives source `source` (`selection`, `ruler` or `count`).
+pub fn data_points_source_name(source: &str) -> &'static str {
+    match source {
+        "ruler" => "Ruler Tool",
+        "count" => "Count Tool",
+        _ => "Selection",
+    }
+}
+
+/// Record Measurements' error for `source` with no data point enabled: the alert's two lines.
+fn no_data_points(source: &str) -> String {
+    format!("{NO_DATA_POINTS}{}.\n{NO_DATA_POINTS_DETAIL}", data_points_source_name(source))
+}
+
 fn record(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.analysis.recordMeasurements";
     let d = doc(s)?;
@@ -1085,7 +1162,7 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
             let needs_gray = s
                 .analysis
                 .data_points
-                .selection
+                .selected
                 .iter()
                 .any(|key| matches!(key.as_str(), "grayMin" | "grayMax" | "grayMean" | "grayMedian" | "integratedDensity" | "histogram"));
             let (sum, feats) = selection_rows(&d, needs_gray)?;
@@ -1114,11 +1191,18 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
             rows.push(m);
         }
     }
+    // No data point enabled for the source: the reference application's alert, and nothing is recorded (no
+    // empty row, no label number used up, #17407).
+    let keep = s.analysis.data_points.of(source);
+    for row in &mut rows {
+        row.retain(|key, _| keep.contains(&key.as_str()));
+    }
+    if rows.iter().all(Map::is_empty) {
+        return Err(EngineError::Other(no_data_points(source)));
+    }
     s.analysis.next_measurement += 1;
-    let keep = s.analysis.data_points.of(source).to_vec();
     let mut ids = Vec::new();
-    for mut m in rows {
-        m.retain(|k, _| keep.iter().any(|x| x == k));
+    for m in rows {
         s.analysis.next_row += 1;
         ids.push(s.analysis.next_row);
         s.analysis.log.push(LogRow { id: s.analysis.next_row, values: m });
@@ -1331,7 +1415,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.analysis.recordMeasurements",
             "Record Measurements",
             ["Image", "Analysis"],
-            r##"{"source":"auto|selection|ruler|count"="auto"} → appended Measurement Log rows (selection: summary + one row per feature)"##,
+            r##"{"source":"auto|selection|ruler|count"="auto","dateTime":str? (defaults to current UTC time on desktop or an empty string on the web)} → appended Measurement Log rows (selection: summary + one row per feature)"##,
             has_doc,
             record,
             true
@@ -1374,8 +1458,24 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("image.analysis.info", "Analysis Info", [], r##"{} → scale, ruler readout, count groups, note and log counts"##, has_doc, analysis_info, false),
         spec!("count.add", "Add Count", [], r##"{"x":px,"y":px,"group":index?}"##, has_doc, count_add, true),
-        spec!("count.remove", "Remove Count", [], r##"{"index":n,"group":index?} | {"x":px,"y":px,"radius":px=6}"##, has_doc, count_remove, true),
-        spec!("count.move", "Move Count", [], r##"{"index":n,"group":index?,"to":[x,y]} | {"x":px,"y":px,"to":[x,y]}"##, has_doc, count_move, true),
+        spec!(
+            "count.remove",
+            "Remove Count",
+            [],
+            r##"{"index":n?,"group":index?,"x":px?,"y":px?,"radius":px=6} (pass index or x and y. Radius applies to position lookup.)"##,
+            has_doc,
+            count_remove,
+            true
+        ),
+        spec!(
+            "count.move",
+            "Move Count",
+            [],
+            r##"{"index":n?,"group":index?,"x":px?,"y":px?,"radius":px=6,"to":[x,y]} (pass index or x and y. Radius applies to position lookup.)"##,
+            has_doc,
+            count_move,
+            true
+        ),
         spec!("count.clear", "Clear Count", [], r##"{"group":index|"all"=active}"##, has_doc, count_clear, true),
         spec!("count.newGroup", "New Count Group", [], r##"{"name":str?,"color":"#rrggbb"|[r,g,b]?}"##, has_doc, count_new_group, true),
         spec!("count.deleteGroup", "Delete Count Group", [], r##"{"group":index=active}"##, has_doc, count_delete_group, true),
@@ -1389,7 +1489,15 @@ pub fn specs() -> Vec<CommandSpec> {
             true
         ),
         spec!("measurementLog.list", "Measurement Log", [], r##"{} → rows and columns"##, always, log_list, false),
-        spec!("measurementLog.delete", "Delete Measurements", [], r##"{"rows":[ids]}|{"all":true}"##, has_log, log_delete, true),
+        spec!(
+            "measurementLog.delete",
+            "Delete Measurements",
+            [],
+            r##"{"rows":[ids]?,"all":bool?} (give rows or all:true; a rows array takes precedence) → {deleted,remaining}"##,
+            has_log,
+            log_delete,
+            true
+        ),
         spec!(
             "measurementLog.export",
             "Export Measurements…",
@@ -1408,5 +1516,14 @@ mod analysis_straighten_enabled_tests;
 #[cfg(test)]
 #[path = "analysis_straighten_selection_tests.rs"]
 mod analysis_straighten_selection_tests;
+#[cfg(test)]
+mod data_points_empty_set_tests;
+
+#[cfg(test)]
+mod data_points_one_list_tests;
+#[cfg(test)]
+mod record_no_data_points_tests;
+#[cfg(test)]
+mod scale_history_names_tests;
 #[cfg(test)]
 mod tests;

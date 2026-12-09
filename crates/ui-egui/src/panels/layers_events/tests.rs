@@ -496,13 +496,13 @@ fn mask_and_frame_drops_follow_the_targets() {
         assert_eq!(layer(&app, masked).mask.is_some(), copy, "copy: {copy}: the original stays only with ⌥");
     }
 
-    // The panel offers no drop of a layer mask on a row that has one, or on its own row.
+    // A layer mask dropped on a row that has one asks "Replace Layer Mask?" (#16787); its own row refuses it.
     let (mut s, masked, shape) = session();
     s.execute("layer.layerMask.hideAll", json!({"layer": shape})).unwrap();
     let app = app_of(s);
     let st = app.session.active().unwrap();
     let tree = PhotoLayers::new(&app, st, &app.ui.layer_filter, false, None);
-    assert!(!tree.accepts_mask_drop(&LayerId(masked), LayerPart::LayerMask, &LayerId(shape)), "onto a masked row");
+    assert!(tree.accepts_mask_drop(&LayerId(masked), LayerPart::LayerMask, &LayerId(shape)), "onto a masked row");
     assert!(!tree.accepts_mask_drop(&LayerId(masked), LayerPart::LayerMask, &LayerId(masked)), "onto its own row");
 
     // A layer dropped into a frame becomes its content.
@@ -634,6 +634,21 @@ fn activate_and_fx_events_open_the_right_editor() {
     assert_eq!(st.active_layer, Some(LayerId(c)), "the selection is the same");
     send(&mut app, vec![LayersEvent::fx_open(LayerId(a), true, false)]);
     assert!(app.session.active().unwrap().fx_collapsed.is_empty());
+}
+
+/// #21727: with the Background active, a double click on another layer's row whose selecting click arrives in the
+/// same pass opens Layer Style on that layer; the Background's greyed Layer Style must not drop it.
+#[test]
+fn a_same_pass_select_and_row_double_click_from_the_background_opens_layer_style() {
+    let mut app = app_of(Session::new());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let layer = app.run("layer.new.layer", json!({"name": "Paint"})).unwrap()["layer"].as_u64().unwrap();
+    let background = app.session.active().unwrap().doc.background().unwrap().id;
+    app.run("layer.select", json!({"layer": background.0})).unwrap();
+    let ctx = app.ctx().clone();
+    apply_layers_events(&mut app, &ctx, vec![select(&[layer], None), LayersEvent::activate(LayerRowKey::Layer(LayerId(layer)), ActivateOn::Row)]);
+    assert_eq!(active(&app), Some(LayerId(layer)));
+    assert_eq!(crate::layer_style::open_layer(&app), Some(LayerId(layer)), "Layer Style opened on the clicked layer");
 }
 
 // ------------------------------------------------------------------------------------ text edit

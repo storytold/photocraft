@@ -158,11 +158,23 @@ pub struct GpuCanvas {
     /// [`canvas_budget`], shared with the paint callback's resources: [`GpuCanvas::format_for`]
     /// reads it while the renderer is locked.
     canvas_budget: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The smallest CPU refresh this canvas defers to a background redraw ([`GpuCanvas::refresh_with`],
+    /// [`DEFER_PX`]). Every real canvas starts at the constant; only a test canvas lowers it
+    /// (`set_defer_px`), and it is per canvas so tests running side by side can't change each
+    /// other's threshold (#15370).
+    defer_px: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Side of a [`crate::canvas::background_redraw`] block for this canvas's redraws: that
+    /// module's `BLOCK` until a test asks for a smaller one (`set_redraw_block`), per canvas for
+    /// the same reason.
+    redraw_block: std::sync::Arc<std::sync::atomic::AtomicI32>,
     /// Camera Raw's preview pass, built the first time the dialog asks (#6419).
     camera_raw: crate::camera_raw_gpu::Slot,
     camera_raw_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
     compositor_build: compositor_build::Slot,
     compositor_completion: compositor_build::Completion,
+    /// The CPU compositor's composite of the lowest root layers, for the redraws the wgpu
+    /// compositor leaves to it (#6533): an edit high in the stack then composites from it up.
+    cpu_prefix: std::sync::Arc<photocraft_compose::PrefixCache>,
 }
 
 /// Whether `regenerate_mips` builds each level in a scratch texture and copies it back: on
@@ -188,6 +200,14 @@ pub fn supports_f16_canvas(adapter: &wgpu::Adapter) -> bool {
     f.allowed_usages.contains(usages) && f.flags.contains(wgpu::TextureFormatFeatureFlags::FILTERABLE)
 }
 
+/// The texture tile side for a preferred one (default [`DEFAULT_TILE`]) on a device whose
+/// textures are at most `max` texels wide: a power of two, so every tile starts on each mip
+/// level's grid (a reduced first picture is written into those levels).
+fn tile_side(preferred: Option<u32>, max: u32) -> u32 {
+    let floor_pow2 = |v: u32| 1u32 << (u32::BITS - 1 - v.max(1).leading_zeros());
+    floor_pow2(preferred.unwrap_or(DEFAULT_TILE).clamp(64, floor_pow2(max).max(64)))
+}
+
 impl GpuCanvas {
     /// Create pipelines and register resources with the egui renderer.
     pub fn new(rs: &RenderState) -> Self {
@@ -198,7 +218,7 @@ impl GpuCanvas {
     pub fn with_tile(rs: &RenderState, tile: Option<u32>) -> Self {
         let max = rs.device.limits().max_texture_dimension_2d;
         let env_tile = std::env::var("PHOTOCRAFT_GPU_TILE").ok().and_then(|v| v.parse::<u32>().ok());
-        let tile = env_tile.or(tile).unwrap_or(DEFAULT_TILE).clamp(64, max);
+        let tile = tile_side(env_tile.or(tile), max);
         let high = match std::env::var("PHOTOCRAFT_CANVAS_F16").ok().as_deref() {
             _ if !supports_f16_canvas(&rs.adapter) => HighPolicy::Off,
             Some("0") => HighPolicy::Off,
@@ -213,7 +233,10 @@ impl GpuCanvas {
         res.separate_mip_targets = separate_mip_targets(info.backend, info.vendor, std::env::var("PHOTOCRAFT_SEPARATE_MIPS").ok().as_deref());
         let vram = video_memory(&info);
         res.canvas_budget.store(canvas_budget(physical_memory(), vram), Ordering::Relaxed);
+        res.card_memory_known = vram.is_some();
         let budget = res.canvas_budget.clone();
+        let defer_px = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(DEFER_PX));
+        let redraw_block = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(crate::canvas::background_redraw::BLOCK));
         rs.renderer.write().callback_resources.insert(res);
         log::info!(
             "gpu canvas: target {:?}, max texture {max}, tile {tile}, 16F canvas {high:?}, video memory {}",
@@ -227,10 +250,13 @@ impl GpuCanvas {
             health,
             vram,
             canvas_budget: budget,
+            defer_px,
+            redraw_block,
             camera_raw: Default::default(),
             camera_raw_started: Default::default(),
             compositor_build: Default::default(),
             compositor_completion: Default::default(),
+            cpu_prefix: Default::default(),
         }
     }
 
@@ -296,6 +322,12 @@ impl GpuCanvas {
             return None;
         }
         Some(crate::camera_raw_gpu::CameraRawGpu::new(self.rs.device.clone(), self.rs.queue.clone(), self.health.clone(), self.camera_raw.clone()))
+    }
+
+    /// The CPU compositor's prefix cache of the GPU canvas's documents (the background redraw
+    /// composites through it too).
+    pub(crate) fn cpu_prefix(&self) -> std::sync::Arc<photocraft_compose::PrefixCache> {
+        std::sync::Arc::clone(&self.cpu_prefix)
     }
 
     /// Whether [`Self::camera_raw`] started building the pass.
@@ -402,6 +434,35 @@ impl GpuCanvas {
     /// [`canvas_budget`] and [`GpuCanvas::show_documents`]).
     pub fn set_canvas_budget(&self, bytes: u64) {
         self.canvas_budget.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Side of the [`crate::canvas::background_redraw`] blocks this canvas's redraws cut into:
+    /// that module's `BLOCK` for every real canvas.
+    pub(crate) fn redraw_block(&self) -> i32 {
+        self.redraw_block.load(Ordering::Relaxed)
+    }
+
+    /// This canvas's threshold for a deferred refresh: [`DEFER_PX`] for every real canvas.
+    #[cfg(test)]
+    pub(crate) fn defer_px(&self) -> u64 {
+        self.defer_px.load(Ordering::Relaxed)
+    }
+
+    /// Let this canvas's background redraws start at `px` instead of [`DEFER_PX`], so a test drives
+    /// the deferred branch ([`GpuCanvas::refresh_with`]) with a document a few hundred pixels
+    /// across instead of a 4 MP one (#15370). Tests only: nothing in Preferences, a command or the
+    /// control channel reaches it, and a real canvas keeps the constant.
+    #[cfg(test)]
+    pub(crate) fn set_defer_px(&self, px: u64) {
+        self.defer_px.store(px, Ordering::Relaxed);
+    }
+
+    /// Cut this canvas's background redraws into `side`-sided blocks instead of
+    /// `BLOCK`, so a small test document still has more blocks to draw than one batch (#15370).
+    /// Tests only, like [`GpuCanvas::set_defer_px`].
+    #[cfg(test)]
+    pub(crate) fn set_redraw_block(&self, side: i32) {
+        self.redraw_block.store(side, Ordering::Relaxed);
     }
 
     /// Whether `doc`'s display textures fit its share of [`canvas_budget`]; when they don't,
@@ -588,6 +649,10 @@ impl GpuCanvas {
 
     /// Replace the whole document image with a `format` texture of premultiplied `texels`.
     fn upload_full_as(&self, doc: u64, size: [u32; 2], format: wgpu::TextureFormat, texels: &[u8]) {
+        self.health.guard(Some(&self.rs.device), || self.upload_full_unguarded(doc, size, format, texels));
+    }
+
+    fn upload_full_unguarded(&self, doc: u64, size: [u32; 2], format: wgpu::TextureFormat, texels: &[u8]) {
         if size[0] == 0 || size[1] == 0 || texels.len() as u64 != size[0] as u64 * size[1] as u64 * texel_bytes(format) || !self.health.is_ok() {
             return;
         }
@@ -610,6 +675,10 @@ impl GpuCanvas {
     /// in its texture format (`size[0] * size[1]` texels: RGBA8 or RGBA16F). Returns false if the
     /// document isn't uploaded, the rectangle doesn't fit or the buffer has the wrong size.
     pub fn upload_rect(&self, doc: u64, origin: [u32; 2], size: [u32; 2], texels: &[u8]) -> bool {
+        self.health.guard(Some(&self.rs.device), || self.upload_rect_unguarded(doc, origin, size, texels)).unwrap_or(false)
+    }
+
+    fn upload_rect_unguarded(&self, doc: u64, origin: [u32; 2], size: [u32; 2], texels: &[u8]) -> bool {
         if !self.health.is_ok() {
             return false;
         }
@@ -626,8 +695,38 @@ impl GpuCanvas {
         if size[0] == 0 || size[1] == 0 {
             return true;
         }
+        #[cfg(test)]
+        test_hooks::panic_like_a_removed_device();
         d.write(queue, origin, size, size[0], texels);
         d.regenerate_mips(device, queue, res, [origin[0], origin[1], origin[0] + size[0], origin[1] + size[1]]);
+        true
+    }
+
+    /// Replace a rectangle of mip `level` of an uploaded document (`origin` and `size` in that
+    /// level's pixels, `texels` with a row stride of `stride` texels) and rebuild the levels below
+    /// it there. The next level-0 upload of the area replaces it: a redraw's reduced first picture.
+    /// Returns false if the document isn't uploaded or the buffer is too short.
+    pub fn upload_level(&self, doc: u64, level: u32, origin: [u32; 2], size: [u32; 2], stride: u32, texels: &[u8]) -> bool {
+        self.health.guard(Some(&self.rs.device), || self.upload_level_unguarded(doc, level, origin, size, stride, texels)).unwrap_or(false)
+    }
+
+    fn upload_level_unguarded(&self, doc: u64, level: u32, origin: [u32; 2], size: [u32; 2], stride: u32, texels: &[u8]) -> bool {
+        if !self.health.is_ok() {
+            return false;
+        }
+        let (device, queue) = (&self.rs.device, &self.rs.queue);
+        let mut renderer = self.rs.renderer.write();
+        let Some(res) = renderer.callback_resources.get_mut::<Resources>() else { return false };
+        let Some(d) = res.docs.get(&doc) else { return false };
+        if size[0] == 0 || size[1] == 0 {
+            return true;
+        }
+        let need = (u64::from(size[1]) - 1) * u64::from(stride) + u64::from(size[0]);
+        if stride < size[0] || (texels.len() as u64) < need * texel_bytes(d.format) {
+            return false;
+        }
+        d.write_level(queue, level, origin, size, stride, texels);
+        d.regenerate_mips_from(device, queue, res, level, [origin[0], origin[1], origin[0] + size[0], origin[1] + size[1]]);
         true
     }
 
@@ -733,7 +832,7 @@ impl GpuCanvas {
         // evicted ones every time (no faster than the CPU, and more memory): the banded CPU
         // compositor does it (in the background on desktop). So does a large damage rect, such
         // as hiding a big layer (#4024); small edits in the view stay on the GPU.
-        let large = region.width() as u64 * region.height() as u64 >= DEFER_PX;
+        let large = region.width() as u64 * region.height() as u64 >= self.defer_px.load(Ordering::Relaxed);
         if region == doc.bounds() || large {
             let needed = comp.working_set(doc, region);
             let fit = LayerFit { doc: doc.id.0, needed, budget: comp.fit_layers(needed, region == doc.bounds()) };
@@ -758,9 +857,11 @@ impl GpuCanvas {
         let bgl = &res.encode_bgl;
         // A float canvas keeps values above 1.0 (32-bit documents, for the 32-bit preview).
         let keep_hdr = i32::from(format == FORMAT_HIGH);
-        // Last-resort guard: a wgpu panic (e.g. polling a device lost mid-refresh) marks the
-        // device lost instead of taking the app and its documents down.
+        // Last-resort guard: a panic (e.g. polling a device lost mid-refresh) is recorded instead of
+        // taking the app and its documents down.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            test_hooks::panic_in_refresh();
             comp.render(device, queue, doc, region, |enc, out| {
                 for t in &d.tiles {
                     let [tx, ty, tw, th] = t.rect.map(|v| v as i32);
@@ -798,10 +899,15 @@ impl GpuCanvas {
                 }
             })
         }));
-        let Ok(result) = result else {
-            self.health.mark(photocraft_gpu::Fault::Lost("the GPU compositor stopped (internal error)".into()));
-            res.docs.remove(&key);
-            return Err(photocraft_gpu::Unsupported("GPU device lost".into()));
+        let result = match result {
+            Ok(result) => result,
+            Err(payload) => {
+                // A wgpu panic (a device lost mid-refresh) and a bug in the CPU work around it look alike: the device is
+                // asked, and only a lost one takes the loss path.
+                self.health.note_panic(payload.as_ref(), Some(device));
+                res.docs.remove(&key);
+                return Err(photocraft_gpu::Unsupported("the GPU compositor stopped (internal error)".into()));
+            }
         };
         // Lost during the refresh: its output can't be trusted.
         let result = match self.fault() {
@@ -837,9 +943,10 @@ impl GpuCanvas {
         self.refresh_with(key, doc, damage, display, false)
     }
 
-    /// [`GpuCanvas::refresh`], except that with `defer`, a refresh of at least [`DEFER_PX`] the
-    /// CPU compositor would draw is left to the caller (`background_redraw`): the texture is made
-    /// ready (keeping what it shows when it already fits) and the kind is [`REFRESH_DEFERRED`].
+    /// [`GpuCanvas::refresh`], except that with `defer`, a refresh of at least [`DEFER_PX`] (a test
+    /// canvas's own threshold, `set_defer_px`) the CPU compositor would draw is left to the caller
+    /// (`background_redraw`): the texture is made ready (keeping what it shows when it already fits)
+    /// and the kind is [`REFRESH_DEFERRED`].
     pub fn refresh_with(
         &self,
         key: u64,
@@ -892,7 +999,7 @@ impl GpuCanvas {
         }
         let t0 = now_ms();
         let px = region.width() as u64 * region.height() as u64;
-        if defer && px >= DEFER_PX && self.prepare_texture(key, doc).is_some() {
+        if defer && px >= self.defer_px.load(Ordering::Relaxed) && self.prepare_texture(key, doc).is_some() {
             out.kind = REFRESH_DEFERRED;
             out.px = px;
             return out;
@@ -902,7 +1009,7 @@ impl GpuCanvas {
                 out.kind = "rect";
                 return out;
             }
-            let buf = photocraft_compose::render(doc, r);
+            let buf = if key == doc.id.0 { photocraft_compose::render_cached(doc, r, &self.cpu_prefix) } else { photocraft_compose::render(doc, r) };
             let t1 = now_ms();
             if self.upload_buffer_rect(key, &texture_buffer(display, &buf)) {
                 out.kind = "rect";
@@ -923,11 +1030,23 @@ impl GpuCanvas {
     /// band (each band converted and uploaded before the next is rendered), so a huge document
     /// never needs a full-size float composite or texture-format copy in memory.
     pub fn upload_composite(&self, key: u64, doc: &photocraft_doc::Document, display: Option<&photocraft_engine::display_color::CanvasDisplay>) {
+        self.health.guard(Some(&self.rs.device), || self.upload_composite_unguarded(key, doc, display));
+    }
+
+    fn upload_composite_unguarded(&self, key: u64, doc: &photocraft_doc::Document, display: Option<&photocraft_engine::display_color::CanvasDisplay>) {
         let size = [doc.size.width, doc.size.height];
         let Some(format) = self.prepare_texture(key, doc) else { return };
         let (device, queue) = (&self.rs.device, &self.rs.queue);
         let mut rgba = Vec::new();
-        let _ = photocraft_compose::render_bands(doc, doc.bounds(), 0, |band| -> Result<(), ()> {
+        let no_prefix;
+        // Only the document's own texture: a preview would take the cache over.
+        let prefix = if key == doc.id.0 {
+            &*self.cpu_prefix
+        } else {
+            no_prefix = photocraft_compose::PrefixCache::with_budget(0);
+            &no_prefix
+        };
+        let _ = photocraft_compose::render_bands_cached(doc, doc.bounds(), 0, prefix, |band| -> Result<(), ()> {
             if !self.health.is_ok() {
                 return Err(());
             }
@@ -985,6 +1104,7 @@ impl GpuCanvas {
         if let Some(c) = res.compositor.as_mut() {
             c.retain_docs(|d| live.contains(&d.0));
         }
+        self.cpu_prefix.retain(|d| live.contains(&d.0));
         // LUTs and identity-transform signatures can outlive document textures. Prune both,
         // or a preserved-ID reopen can skip rebuilding a missing LUT.
         res.luts.retain(|k, _| live.contains(&k.0));
@@ -1015,6 +1135,10 @@ impl GpuCanvas {
     /// `size`³ RGBA8 texels, red fastest. RGB is the display colour for each lattice input;
     /// alpha 255 marks out-of-gamut colours for the gamut warning.
     pub fn set_display_lut(&self, doc: u64, output: u32, size: u32, rgba: Option<&[u8]>) {
+        self.health.guard(Some(&self.rs.device), || self.set_display_lut_unguarded(doc, output, size, rgba));
+    }
+
+    fn set_display_lut_unguarded(&self, doc: u64, output: u32, size: u32, rgba: Option<&[u8]>) {
         if !self.health.is_ok() {
             return;
         }
@@ -1040,6 +1164,10 @@ impl GpuCanvas {
     /// Set a separately sampled curve/matrix/curve display transform. CMS validates this
     /// representation and provides bounded tables; no profile interpretation lives in the UI.
     pub fn set_display_matrix_shaper(&self, doc: u64, output: u32, shaper: &craft::cms::GpuMatrixShaper) {
+        self.health.guard(Some(&self.rs.device), || self.set_display_matrix_shaper_unguarded(doc, output, shaper));
+    }
+
+    fn set_display_matrix_shaper_unguarded(&self, doc: u64, output: u32, shaper: &craft::cms::GpuMatrixShaper) {
         if !self.health.is_ok() {
             return;
         }
@@ -1055,6 +1183,12 @@ impl GpuCanvas {
     /// and debugging.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_texels(&self, key: u64) -> Option<(wgpu::TextureFormat, [u32; 2], Vec<[f32; 4]>)> {
+        self.read_level(key, 0)
+    }
+
+    /// [`Self::read_texels`] of mip `level` (its size is the tiles' level sizes put together).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_level(&self, key: u64, level: u32) -> Option<(wgpu::TextureFormat, [u32; 2], Vec<[f32; 4]>)> {
         if !self.health.is_ok() {
             return None;
         }
@@ -1062,10 +1196,11 @@ impl GpuCanvas {
         let renderer = self.rs.renderer.read();
         let d = renderer.callback_resources.get::<Resources>()?.docs.get(&key)?;
         let bpp = texel_bytes(d.format);
-        let (w, h) = (d.size[0] as usize, d.size[1] as usize);
+        let rects: Vec<[u32; 4]> = d.tiles.iter().map(|t| t.level_rect(level)).collect::<Option<_>>()?;
+        let size = rects.iter().fold([0, 0], |s, r| [s[0].max(r[0] + r[2]), s[1].max(r[1] + r[3])]);
+        let (w, h) = (size[0] as usize, size[1] as usize);
         let mut out = vec![[0.0f32; 4]; w.checked_mul(h)?];
-        for t in &d.tiles {
-            let [tx, ty, tw, th] = t.rect;
+        for (t, &[tx, ty, tw, th]) in d.tiles.iter().zip(&rects) {
             let row = (tw as u64 * bpp).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64);
             let buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("pc_canvas_readback"),
@@ -1075,7 +1210,7 @@ impl GpuCanvas {
             });
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pc_canvas_readback") });
             enc.copy_texture_to_buffer(
-                t.texture.as_image_copy(),
+                wgpu::TexelCopyTextureInfo { texture: &t.texture, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
                 wgpu::TexelCopyBufferInfo {
                     buffer: &buf,
                     layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row as u32), rows_per_image: Some(th) },
@@ -1097,7 +1232,7 @@ impl GpuCanvas {
                 }
             }
         }
-        Some((d.format, d.size, out))
+        Some((d.format, size, out))
     }
 
     /// Add the paint callback drawing `params` into `rect` (clipped by the painter's clip rect).
@@ -1107,6 +1242,9 @@ impl GpuCanvas {
 }
 
 #[cfg(test)]
+mod edge_gpu_tests;
+
+#[cfg(test)]
 mod mip_gpu_tests;
 
 #[cfg(test)]
@@ -1114,3 +1252,45 @@ mod sharp_gpu_tests;
 
 #[cfg(test)]
 mod tests;
+
+/// Test-only fault injection: makes the next rectangle upload panic, by default the way wgpu does
+/// when the driver removed the device between two polls (#13529), or with a message of the test's own.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static PANIC_NEXT_UPLOAD: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn arm_upload_panic() {
+        arm_upload_panic_with("Error in Queue::write_texture: Parent device is lost");
+    }
+
+    pub(crate) fn arm_upload_panic_with(message: &str) {
+        PANIC_NEXT_UPLOAD.with(|c| *c.borrow_mut() = Some(message.to_string()));
+    }
+
+    thread_local! {
+        static PANIC_NEXT_REFRESH: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn arm_refresh_panic_with(message: &str) {
+        PANIC_NEXT_REFRESH.with(|c| *c.borrow_mut() = Some(message.to_string()));
+    }
+
+    pub(super) fn panic_in_refresh() {
+        if let Some(message) = PANIC_NEXT_REFRESH.with(|c| c.borrow_mut().take()) {
+            std::panic::panic_any(message);
+        }
+    }
+
+    pub(super) fn panic_like_a_removed_device() {
+        if let Some(message) = PANIC_NEXT_UPLOAD.with(|c| c.borrow_mut().take()) {
+            std::panic::panic_any(message);
+        }
+    }
+}
+
+#[cfg(test)]
+mod lost_device_tests;
