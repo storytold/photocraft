@@ -373,7 +373,7 @@ fn import_data_sets(s: &mut Session, p: &Value) -> Result<Value> {
 /// A boolean parameter that is `default` when absent; any other type is an error (#13927).
 fn bool_param(p: &Value, key: &str, default: bool) -> Result<bool> {
     match p.get(key) {
-        None | Some(Value::Null) => Ok(default),
+        None => Ok(default),
         Some(Value::Bool(b)) => Ok(*b),
         Some(_) => Err(bad("file.import.variableDataSets", format!("`{key}` must be a boolean"))),
     }
