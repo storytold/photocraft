@@ -522,7 +522,7 @@ fn pixel(s: &mut Session) -> Vec<f64> {
 /// where the rename is only ever applied when the loader recorded it (#11523).
 #[test]
 fn a_play_step_does_not_guess_a_genuine_numbered_name_is_the_child() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
     let fill = |color: &str| vec![ActionStep::new("edit.fill", json!({"contents": "color", "color": color}))];
     let numbered = Action { name: "Child 2".into(), steps: fill("#0000ff"), ..Default::default() };
@@ -551,7 +551,7 @@ fn a_play_step_naming_a_missing_child_of_its_own_set_does_not_play_another_sets_
     // A `set` override renames the set the file's actions land in; the lost target is still the
     // set's, not an unloaded one.
     for (over, set) in [(None, "Own"), (Some("Renamed"), "Renamed")] {
-        let mut s = Session::new();
+        let mut s = crate::session();
         s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
         s.execute("actions.load", json!({"data": RED_ATN})).unwrap();
         let caller =
@@ -574,7 +574,7 @@ fn a_play_step_naming_a_missing_child_of_its_own_set_does_not_play_another_sets_
 /// whichever other set holds a child of the name.
 #[test]
 fn a_play_step_naming_a_child_of_its_own_set_stays_bare_and_plays_it() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
     s.execute("actions.load", json!({"data": RED_ATN})).unwrap();
     let child = Action { name: "Child".into(), steps: vec![ActionStep::new("image.adjustments.invert", json!({}))], ..Default::default() };
@@ -592,7 +592,7 @@ fn a_play_step_warning_names_whether_the_set_or_the_child_is_missing() {
     let warnings_of =
         |r: &Value| r["warnings"].as_array().map(|w| w.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
 
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("actions.load", json!({"data": BLUE_ATN})).unwrap();
     let caller = Action {
         name: "Outer".into(),
@@ -605,7 +605,7 @@ fn a_play_step_warning_names_whether_the_set_or_the_child_is_missing() {
     assert!(warnings.iter().any(|w| w.contains("does not hold") && w.contains("No such child")), "{r}");
     assert!(!warnings.iter().any(|w| w.contains("not loaded")), "{r}: the set is loaded");
 
-    let mut t = Session::new();
+    let mut t = crate::session();
     let r = t.execute("actions.load", json!({"data": RUNNER_ATN})).unwrap();
     let warnings = warnings_of(&r);
     assert!(warnings.iter().any(|w| w.contains("is not loaded") && w.contains(BLUE_SET)), "{r}");

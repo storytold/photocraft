@@ -1590,7 +1590,7 @@ fn rename_follows_named_batch_steps_in_their_set() {
 /// (#11523).
 #[test]
 fn rename_follows_a_set_qualified_play_call_that_reaches_the_action() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.actions_mut().list.push(Action { set: Some("A".into()), ..Action::new("Child", Vec::new()) }).unwrap();
     s.actions_mut().list.push(Action { set: Some("B".into()), ..Action::new("Child 2", Vec::new()) }).unwrap();
     s.actions_mut()
@@ -1622,7 +1622,7 @@ fn rename_follows_a_set_qualified_play_call_that_reaches_the_action() {
 /// another set, so only an absent or null qualifier keeps the plain lookup by name (#11523).
 #[test]
 fn a_malformed_set_qualifier_is_refused() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.actions_mut().list.push(Action { set: Some("A".into()), ..Action::new("Child", Vec::new()) }).unwrap();
     for params in [
         json!({"action": "Child", "set": 5}),
