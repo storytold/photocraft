@@ -730,6 +730,12 @@ fn import_path(
     Err(photocraft_io::IoError::Read(format!("cannot open paths on the web: {path}")))
 }
 
+/// Jobs whose worker stops after the item it is on when cancelled and reports what it finished: Batch and RAW
+/// Develop's Save Images. Their cancel waits for that report, which ends the job as `Done` marked `cancelled`.
+pub(crate) fn reports_partial(command: &str) -> bool {
+    matches!(command, "file.automate.batch" | crate::file_cmds::RAW_SAVE_IMAGES)
+}
+
 /// Run a job-capable command's heavy part. `work` runs on a worker thread when the command was
 /// started with [`Session::start`] (inline otherwise, and always on wasm); `apply` then runs on
 /// the calling thread with its output and returns the command's result. With `lock_document`,
@@ -1594,7 +1600,7 @@ impl Session {
         let Some(i) = self.jobs.running.iter().position(|r| r.id == id) else { return Err(CancelRefused::NotRunning) };
         // Earlier batch outputs are already on disk. Let the worker stop after its current
         // input and return the completed and skipped lists.
-        if self.jobs.running[i].command == "file.automate.batch" {
+        if reports_partial(&self.jobs.running[i].command) {
             return if self.jobs.running[i].ctx.cancel_if_running() { Ok(()) } else { Err(CancelRefused::Finishing) };
         }
         // A print worker can already have handed the job to the OS. Discarding its result
@@ -2052,12 +2058,12 @@ impl Session {
         let (outcome, error) = match r {
             Err(EngineError::Cancelled) => (JobOutcome::Cancelled, None),
             Err(e) => (JobOutcome::Failed(e.to_string()), Some(e)),
-            Ok(_) if job.ctx.cancelled() && job.command != "file.automate.batch" => (JobOutcome::Cancelled, None),
+            Ok(_) if job.ctx.cancelled() && !reports_partial(&job.command) => (JobOutcome::Cancelled, None),
             Ok(payload) => match self.apply_job(&job, apply, payload) {
                 Ok(mut v) => {
                     // A batch may take its final cancellation snapshot before the worker
                     // finishes. A cancellation accepted during that interval still counts.
-                    if job.command == "file.automate.batch"
+                    if reports_partial(&job.command)
                         && job.ctx.cancelled()
                         && let Some(result) = v.as_object_mut()
                     {
@@ -2195,7 +2201,7 @@ impl Session {
         // and discarded results whose document was closed or changed.
         self.live_commit = None;
         let (state, result, error) = match &outcome {
-            JobOutcome::Done(v) if job.command == "file.automate.batch" && v.get("cancelled").and_then(Value::as_bool) == Some(true) => {
+            JobOutcome::Done(v) if reports_partial(&job.command) && v.get("cancelled").and_then(Value::as_bool) == Some(true) => {
                 ("cancelled", Some(v.clone()), None)
             }
             JobOutcome::Done(v) => ("done", Some(v.clone()), None),

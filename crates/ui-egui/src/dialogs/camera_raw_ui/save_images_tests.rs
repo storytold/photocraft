@@ -119,3 +119,15 @@ fn an_automation_request_with_no_policy_to_judge_it_writes_nothing() {
     assert!(app.ui.status.contains("refused"), "the refusal is reported: {}", app.ui.status);
     assert_eq!(describe(&app)["saveImages"]["progress"], Value::Null, "the refused save has ended");
 }
+
+#[test]
+fn a_file_saved_with_a_note_says_so() {
+    let (mut app, ctx) = three_raws();
+    let dir = tempfile::tempdir().unwrap();
+    let options = json!({"destination": "newLocation", "folder": dir.path(), "format": "jpeg", "quality": 12, "limitSize": true, "limitKb": 1});
+    save_options(&mut app, &ctx, options);
+    ui(&mut app, &ctx, json!({"set": {"saveImagesSave": true}})).expect("Save saves");
+    assert!(dir.path().join("one.jpg").is_file(), "the file is written");
+    let noted = app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line.starts_with("one.jpg")));
+    assert!(noted, "the unmet size limit is shown: {:?}", app.ui.notices.iter().map(|n| (&n.title, &n.lines)).collect::<Vec<_>>());
+}

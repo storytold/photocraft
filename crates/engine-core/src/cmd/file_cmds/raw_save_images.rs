@@ -14,7 +14,7 @@ use craft::imaging::save_images::{NameInput, SaveDepth, SaveDestination, SaveFor
 use photocraft_algo::camera_raw::CameraRaw;
 use photocraft_io::raw::{Demosaic, RawTuning};
 
-use super::{EngineError, Result, Session, Value, file_name, join, json};
+use super::{EngineError, Result, Session, Value, join, json};
 use crate::jobs::JobCtx;
 use crate::prefs::{Preferences, RawDefaults, RawSharpen, RawSharpenAmount};
 
@@ -100,11 +100,15 @@ fn capture_date(doc: &photocraft_doc::Document) -> String {
     if time.is_empty() { date } else { format!("{date}T{time}") }
 }
 
-/// The folder `path` is in, and that folder's own name.
+/// The file name in `path`, split by the host's path rules (a `\\` is part of a Unix file name).
+fn file_name_of(path: &str) -> String {
+    std::path::Path::new(path).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The folder `path` is in (`/` for a file at the root), and that folder's own name.
 fn folder_of(path: &str) -> (String, String) {
-    let name = file_name(path);
-    let folder = path.strip_suffix(name.as_str()).unwrap_or_default().trim_end_matches(['/', '\\']).to_owned();
-    let own = file_name(&folder);
+    let folder = std::path::Path::new(path).parent().map(|parent| parent.to_string_lossy().into_owned()).unwrap_or_default();
+    let own = file_name_of(&folder);
     (folder, own)
 }
 
@@ -245,25 +249,26 @@ fn encode(scratch: &Session, options: &SaveImagesOptions) -> Result<(Vec<u8>, Op
     Ok((smallest, Some(format!("larger than {} K even at quality 0", options.limit_kb))))
 }
 
-/// Writes `bytes` to `path`, never over a file that is there.
+/// Writes `bytes` to `path`, never over a file that is there. `Some` says the file is in place but its completion could
+/// not be confirmed (the folder could not be flushed).
 #[cfg(not(target_arch = "wasm32"))]
-fn publish(path: &str, bytes: &[u8]) -> Result<()> {
+fn publish(path: &str, bytes: &[u8]) -> Result<Option<String>> {
     let target = std::path::Path::new(path);
     if let Some(dir) = target.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|error| EngineError::Other(format!("{}: {error}", dir.display())))?;
     }
     match photocraft_format::write_noreplace(target, bytes) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(None),
         Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
             Err(EngineError::Other(format!("{path} already exists; Save Images never replaces a file")))
         }
-        Err(error) if error.published => Ok(()),
+        Err(error) if error.published => Ok(Some(error.to_string())),
         Err(error) => Err(EngineError::Other(format!("{path}: {error}"))),
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn publish(path: &str, _bytes: &[u8]) -> Result<()> {
+fn publish(path: &str, _bytes: &[u8]) -> Result<Option<String>> {
     Err(EngineError::Other(format!("cannot write {path}: no file system on the web")))
 }
 
@@ -290,7 +295,11 @@ fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &S
     let (bytes, note) = encode(&scratch, options)?;
     // Past this point the file is written whole, or not at all.
     ctx.check()?;
-    publish(&out, &bytes)?;
+    let unconfirmed = publish(&out, &bytes)?;
+    let note = match (note, unconfirmed) {
+        (Some(note), Some(more)) => Some(format!("{note}; {more}")),
+        (note, more) => note.or(more),
+    };
     Ok((out, note))
 }
 
@@ -358,7 +367,7 @@ pub(super) fn raw_save_images(s: &mut Session, p: &Value) -> Result<Value> {
             Some(value) => serde_json::from_value(value.clone()).map_err(|error| bad(format!("{path}: settings: {error}")))?,
         };
         settings.validate_changes(&CameraRaw::default()).map_err(|error| bad(format!("{path}: settings: {error}")))?;
-        inputs.push(RawSaveInput::new(file_name(path), Some(path.to_owned()), settings, demosaic_param(file.get("demosaic"))?));
+        inputs.push(RawSaveInput::new(file_name_of(path), Some(path.to_owned()), settings, demosaic_param(file.get("demosaic"))?));
     }
     let prefs = s.prefs().clone();
     crate::jobs::run(s, "Save Images", false, move |ctx| Ok(save_raw_images(&prefs, &inputs, &options, ctx)), |_, report| Ok(report))

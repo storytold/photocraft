@@ -13,6 +13,7 @@ use photocraft_engine::jobs::{JobCtx, JobEvent, JobId, JobOutcome, Started};
 
 use super::filmstrip::first_settings;
 use super::open::document_index;
+use super::sidecar::read_configured_sidecar;
 use super::{PhotocraftApp, RawOpen, Value, from_framework, hosted, hosted_mut, json, workspace_demosaic};
 
 /// A Save Images job that is running.
@@ -101,7 +102,14 @@ fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
             } else {
                 workspace.filmstrip().get(*index).and_then(|tile| tile.demosaic).map_or(raw.demosaic, from_framework)
             };
-            let mut input = RawSaveInput::new(raw.name.clone(), raw.path.clone(), settings, demosaic).crop(raw.crop);
+            // The sidecar's crop as Open applies it: none with Ignore XMP Sidecars on; read now when the raw was held
+            // before the sidecar could be read.
+            let crop = if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
+                None
+            } else {
+                raw.crop.or_else(|| raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)).and_then(|(_, report, _)| report.crop))
+            };
+            let mut input = RawSaveInput::new(raw.name.clone(), raw.path.clone(), settings, demosaic).crop(crop);
             if let Some(bytes) = raw.bytes.clone() {
                 input = input.bytes(bytes);
             }
@@ -195,6 +203,21 @@ fn finish(app: &mut PhotocraftApp, count: usize, outcome: Result<Value, Option<S
                 .collect();
             for failure in &failures {
                 crate::notices::error(app, failure.clone());
+            }
+            // A file written with a note (Limit File Size not met, completion not confirmed) is saved, and says so.
+            let notes: Vec<String> = report
+                .get("warnings")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|note| {
+                    let file = note.get("file").and_then(Value::as_str).map(crate::file_open::display_name).unwrap_or_default();
+                    let warning = note.get("warning").and_then(Value::as_str).unwrap_or_default();
+                    format!("{file}: {warning}")
+                })
+                .collect();
+            if !notes.is_empty() {
+                crate::notices::post(app, tl!("Saved with notes").to_string(), notes, craft::theme::variant::Tone::Warn, None);
             }
             let (written_text, count_text) = (written.to_string(), count.to_string());
             if report.get("stopped").and_then(Value::as_bool) == Some(true) {

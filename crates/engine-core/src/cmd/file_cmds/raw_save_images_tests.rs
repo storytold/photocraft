@@ -132,7 +132,7 @@ fn stop_saving_ends_before_the_next_raw_and_still_reports() {
     let inputs: Vec<RawSaveInput> = paths
         .iter()
         .map(|path| {
-            RawSaveInput::new(super::file_name(&path.to_string_lossy()), Some(path.to_string_lossy().into_owned()), Default::default(), Default::default())
+            RawSaveInput::new(super::file_name_of(&path.to_string_lossy()), Some(path.to_string_lossy().into_owned()), Default::default(), Default::default())
         })
         .collect();
     let ctx = JobCtx::new();
@@ -140,4 +140,43 @@ fn stop_saving_ends_before_the_next_raw_and_still_reports() {
     let report = save_raw_images(crate::session().prefs(), &inputs, &Default::default(), &ctx);
     assert_eq!(report["stopped"], true);
     assert_eq!(report["files"], json!([]), "nothing is written after the stop");
+}
+
+#[test]
+fn stop_saving_a_running_save_still_delivers_what_it_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = raws(dir.path(), &["a.dng"]);
+    let inputs: Vec<RawSaveInput> =
+        paths.iter().map(|path| RawSaveInput::new("a.dng", Some(path.to_string_lossy().into_owned()), Default::default(), Default::default())).collect();
+    let mut s = crate::session();
+    let prefs = s.prefs().clone();
+    // The worker waits for the cancel, so the stop lands while it runs.
+    let work = move |ctx: &JobCtx| {
+        let started = std::time::Instant::now();
+        while !ctx.cancelled() && started.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        Ok(save_raw_images(&prefs, &inputs, &Default::default(), ctx))
+    };
+    let started = s.start_job(RAW_SAVE_IMAGES, json!({}), "Save Images", false, work, |_, report| Ok(report)).unwrap();
+    let crate::jobs::Started::Job(id) = started else { panic!("a session with workers runs it as a job") };
+    assert!(s.cancel_job(id), "Stop Saving is accepted while the worker runs");
+    let started = std::time::Instant::now();
+    let outcome = loop {
+        if let Some(event) = s.poll_jobs().into_iter().find(|event| event.id == id) {
+            break event.outcome;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "the stopped save never ended");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    let crate::jobs::JobOutcome::Done(report) = outcome else { panic!("the stopped save ends with its report, not as a bare cancel: {outcome:?}") };
+    assert_eq!(report["stopped"], true, "{report}");
+    assert_eq!(report["cancelled"], true, "the report says the save was stopped: {report}");
+}
+
+#[cfg(unix)]
+#[test]
+fn same_location_reads_the_folder_by_the_hosts_path_rules() {
+    assert_eq!(super::folder_of("/photos/weird\name.dng"), ("/photos".to_owned(), "photos".to_owned()), "a backslash is part of a Unix file name");
+    assert_eq!(super::folder_of("/a.dng").0, "/", "a file at the root saves at the root");
 }
