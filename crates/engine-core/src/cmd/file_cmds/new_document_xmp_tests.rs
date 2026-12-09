@@ -137,6 +137,11 @@ fn file_info_ok_and_editing_descriptive_fields_preserve_the_starting_dates() {
     let submitted = s.execute("file.fileInfo", json!({})).unwrap();
     s.execute("file.fileInfo", submitted).unwrap();
     assert_eq!(packet(&s), original, "OK without changes keeps the complete starting packet");
+    let history = s.active().unwrap().history.past_len();
+    let error = s.execute("file.fileInfo", json!({"title": "Unapplied", "auther": "Unapplied"})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `auther`"), "{error}");
+    assert_eq!(packet(&s), original, "a typo must refuse the entire metadata edit");
+    assert_eq!(s.active().unwrap().history.past_len(), history);
     s.execute("file.fileInfo", json!({"title": "Before dawn"})).unwrap();
     for name in PROPERTIES {
         assert_eq!(property(packet(&s), name), property(&original, name), "File Info does not rewrite {name}");

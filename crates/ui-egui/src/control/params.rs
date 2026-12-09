@@ -65,6 +65,7 @@ pub const UI_SET_FIELDS: [&str; 60] = [
     "marqueeSize",
     "actionsPanel",
     "presetBrowsers",
+    "toolPresetPicker",
     "toolbarColumns",
     "recentView",
 ];
