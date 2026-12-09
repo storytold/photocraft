@@ -144,13 +144,13 @@ fn switching_units_keeps_a_small_pixel_size() {
     crate::i18n::with_language(crate::i18n::Lang::EN, || {
         let (mut h, id) = opened();
         pick_unit(&mut h, id, "pixels");
-        set(&mut h, id, "resolution", json!(10_000.0));
-        set(&mut h, id, "width", json!(16.0));
-        set(&mut h, id, "height", json!(16.0));
+        set(&mut h, id, "resolution", json!(1200.0));
+        set(&mut h, id, "width", json!(100.0));
+        set(&mut h, id, "height", json!(100.0));
         pick_unit(&mut h, id, "inches");
         assert!(num(&h, id, "width") > 0.0 && num(&h, id, "height") > 0.0, "the size is not lost in inches");
         pick_unit(&mut h, id, "pixels");
-        assert_eq!((num(&h, id, "width"), num(&h, id, "height")), (16.0, 16.0));
+        assert_eq!((num(&h, id, "width"), num(&h, id, "height")), (100.0, 100.0));
     });
 }
 
@@ -185,16 +185,18 @@ fn width_and_height_refuse_a_value_their_rows_cannot_hold() {
     });
 }
 
-/// A size of 0 is the command's 8 x 10 in the units shown, so switching the units shows that size, not 0.
+/// A width of 0, which only centimetres still take (#13691), converts as the default width of 8 in the units shown:
+/// switching from cm to inches shows 8 cm in inches, not 0.
 #[test]
 fn switching_units_converts_a_zero_size_as_the_command_reads_it() {
     crate::i18n::with_language(crate::i18n::Lang::EN, || {
         let (mut h, id) = opened();
-        pick_unit(&mut h, id, "inches");
-        set(&mut h, id, "width", json!(0.0));
+        // Only centimetres still take 0 (#13691).
         pick_unit(&mut h, id, "cm");
-        assert!((num(&h, id, "width") - 20.32).abs() < 1e-6, "width: {}", num(&h, id, "width"));
-        assert!((num(&h, id, "height") - 25.4).abs() < 1e-6, "height: {}", num(&h, id, "height"));
+        set(&mut h, id, "width", json!(0.0));
+        pick_unit(&mut h, id, "inches");
+        assert!((num(&h, id, "width") - 8.0 / 2.54).abs() < 1e-6, "width: {}", num(&h, id, "width"));
+        assert!((num(&h, id, "height") - 10.0).abs() < 1e-6, "height: {}", num(&h, id, "height"));
     });
 }
 

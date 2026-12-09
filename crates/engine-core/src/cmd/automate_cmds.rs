@@ -692,6 +692,13 @@ fn contact_sheet_sources(p: &Value, cmd: &str) -> Result<Vec<Vec<String>>> {
     }
 }
 
+/// Contact Sheet II's page width and height in pixels, as the reference holds them (#13691).
+pub const CONTACT_SHEET_SIZE_PX: std::ops::RangeInclusive<f64> = 100.0..=29_000.0;
+/// Contact Sheet II's resolution in pixels/inch (#13691).
+pub const CONTACT_SHEET_PPI: std::ops::RangeInclusive<f64> = 35.0..=1_200.0;
+/// Contact Sheet II's columns and rows (#13691).
+pub const CONTACT_SHEET_GRID: std::ops::RangeInclusive<f64> = 1.0..=100.0;
+
 fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.automate.contactSheetII";
     let groups = contact_sheet_sources(p, cmd)?;
@@ -700,11 +707,15 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let f = |k: &str, d: f64| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(d);
     let unit = p.get("units").and_then(Value::as_str).unwrap_or("inches");
-    let res = f("resolution", 300.0).clamp(1.0, 10_000.0);
-    let pw = units_px(f("width", 8.0), unit, res).round().clamp(16.0, 30_000.0) as u32;
-    let ph = units_px(f("height", 10.0), unit, res).round().clamp(16.0, 30_000.0) as u32;
-    let cols = f("columns", 5.0).round().clamp(1.0, 100.0) as u32;
-    let rows = f("rows", 6.0).round().clamp(1.0, 100.0) as u32;
+    // The reference's ranges (#13691): a number past one, zero and negative ones included, takes the closest end; a
+    // missing or non-finite one the default.
+    let finite = |k: &str, d: f64| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(d);
+    let [(size_lo, size_hi), (ppi_lo, ppi_hi), (grid_lo, grid_hi)] = [CONTACT_SHEET_SIZE_PX, CONTACT_SHEET_PPI, CONTACT_SHEET_GRID].map(|r| r.into_inner());
+    let res = finite("resolution", 300.0).clamp(ppi_lo, ppi_hi);
+    let pw = units_px(finite("width", 8.0), unit, res).round().clamp(size_lo, size_hi) as u32;
+    let ph = units_px(finite("height", 10.0), unit, res).round().clamp(size_lo, size_hi) as u32;
+    let cols = finite("columns", 5.0).round().clamp(grid_lo, grid_hi) as u32;
+    let rows = finite("rows", 6.0).round().clamp(grid_lo, grid_hi) as u32;
     let auto = p.get("autoSpacing").and_then(Value::as_bool).unwrap_or(true);
     let gap = (f64::from(pw.min(ph)) * 0.014).max(2.0);
     let hs = if auto { gap } else { p.get("horizontal").and_then(Value::as_f64).map_or(gap, |v| units_px(v, unit, res)) };
@@ -882,3 +893,7 @@ mod contact_sheet_subfolders_tests;
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_flatten_tests.rs"]
 mod contact_sheet_flatten_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_ranges_tests.rs"]
+mod contact_sheet_ranges_tests;

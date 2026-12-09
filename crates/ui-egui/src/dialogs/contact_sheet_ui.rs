@@ -63,7 +63,7 @@ fn build(saved: &Value) -> Vec<Param> {
         Param::custom(UNITS_SHOWN, Label::Empty, units_row).full_width(),
         Param::new("width", tl!("Width"), ParamKind::number(Some(0.0), Some(300_000.0), 8.0, 0.5, 2)),
         Param::new("height", tl!("Height"), ParamKind::number(Some(0.0), Some(300_000.0), 10.0, 0.5, 2)),
-        Param::number_with_units("resolution", tl!("Resolution"), 300.0, 1.0, 2, resolution).bounds(Some(1.0), Some(10_000.0)),
+        Param::number_with_units("resolution", tl!("Resolution"), 300.0, 1.0, 2, resolution).bounds(Some(*PPI.start()), Some(*PPI.end())),
         Param::new("flatten", tl!("Flatten All Layers"), ParamKind::bool(false)),
         Param::new("mode", tl!("Mode"), ParamKind::choice(opts(&MODES), Some("rgb".into()))),
         Param::new("depth", tl!("Bit Depth"), ParamKind::choice(opts(&DEPTHS), Some("8".into()))),
@@ -104,6 +104,84 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     }
 }
 
+/// The resolution's range in pixels/inch (#13691), the command's.
+const PPI: std::ops::RangeInclusive<f64> = photocraft_engine::automate_cmds::CONTACT_SHEET_PPI;
+
+/// The reference holds Width and Height in inches to its pixel range at 300 ppi, whatever the resolution (#13691).
+const INCH_PPI: f64 = 300.0;
+
+/// Width and Height's range in the units `units` (#13691): the command's pixel range in pixels, and that range at
+/// [`INCH_PPI`] in inches, as the reference holds them. Other units were not measured and keep the rows' own range.
+fn size_range(units: &str) -> Option<std::ops::RangeInclusive<f64>> {
+    let (lo, hi) = photocraft_engine::automate_cmds::CONTACT_SHEET_SIZE_PX.into_inner();
+    match unit_of(units) {
+        Unit::Pixels => Some(lo..=hi),
+        Unit::Inches => Some(lo / INCH_PPI..=hi / INCH_PPI),
+        _ => None,
+    }
+}
+
+/// Holds Width and Height to [`size_range`] of the units shown: the form clamps a typed value past it and says so.
+/// The rows are rebuilt each pass, so the range follows the Units list.
+pub(crate) fn size_bounds(rows: &mut [Param], fields: &DialogFields) {
+    let Some(range) = fields.text("units").and_then(size_range) else { return };
+    for row in rows.iter_mut().filter(|row| row.key == "width" || row.key == "height") {
+        if let ParamKind::Number { min, max, .. } = &mut row.kind {
+            (*min, *max) = (Some(*range.start()), Some(*range.end()));
+        }
+    }
+}
+
+/// The five fields the reference holds to a range (#13691).
+const RANGED: [&str; 5] = ["width", "height", "resolution", "columns", "rows"];
+
+/// The range field `key` holds its value to in `fields`, as stored, and the range the reference words in its alert in
+/// the unit shown (`None`: not measured, so the form's own alert stays).
+fn ranges(fields: &DialogFields, key: &str) -> Option<(std::ops::RangeInclusive<f64>, Option<std::ops::RangeInclusive<f64>>)> {
+    let units = fields.text("units").unwrap_or("inches");
+    match key {
+        "width" | "height" => Some(size_range(units).map_or((0.0..=300_000.0, None), |r| (r.clone(), Some(r)))),
+        // Stored in pixels/inch; shown and worded in the resolution's unit.
+        "resolution" => {
+            let per_cm = fields.text(settings_file::RES_UNIT) == Some("cm");
+            let factor = if per_cm { 2.54 } else { 1.0 };
+            Some((PPI, Some(PPI.start() / factor..=PPI.end() / factor)))
+        }
+        "columns" | "rows" => {
+            let grid = photocraft_engine::automate_cmds::CONTACT_SHEET_GRID;
+            Some((grid.clone(), Some(grid)))
+        }
+        _ => None,
+    }
+}
+
+/// The message of the range alert the form raised for a value it clamped, as the reference words it: "A value between
+/// {low} and {high} is required. Closest value inserted.", the ends plain numbers (100 and 29000, 0.333 and 96.667,
+/// 13.78 and 472.441) where the form writes the number sentence, digit groups or a unit (#13691). The clamped field
+/// sits at an end of its range: the one edited in the pass (`edited`), else, when the commit left its value as it was,
+/// every field at an end. `None` when they would word it differently or the reference's range is not known, and the
+/// form's own alert stands.
+pub(crate) fn range_message(ctx: &egui::Context, fields: &DialogFields, edited: &[String]) -> Option<String> {
+    let at_end = |key: &&str| {
+        let (held, _) = ranges(fields, key)?;
+        let v = fields.number(key).or_else(|| fields.int(key).map(|n| n as f64))?;
+        let near = |end: f64| (v - end).abs() <= 1e-9 * end.abs().max(1.0);
+        Some(near(*held.start()) || near(*held.end()))
+    };
+    let candidates: Vec<&str> = RANGED.into_iter().filter(|key| at_end(key) == Some(true)).collect();
+    let in_pass: Vec<&str> = candidates.iter().copied().filter(|key| edited.iter().any(|e| e == key)).collect();
+    let picked = if in_pass.is_empty() { candidates } else { in_pass };
+    let env = craft::ui::runtime::env::Env::of_root(ctx);
+    let mut messages = picked.into_iter().map(|key| {
+        let worded = ranges(fields, key)?.1?;
+        let end = |n: f64| env.units().number_ungrouped(n, 0..=3);
+        let (low, high) = (end(*worded.start()), end(*worded.end()));
+        Some(env.words::<craft::ui::text::TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]).to_string())
+    });
+    let first = messages.next()??;
+    messages.all(|m| m.as_ref() == Some(&first)).then_some(first)
+}
+
 /// The units Width and Height were last shown in, kept by [`follow_units`].
 const UNITS_SHOWN: &str = "unitsShown";
 
@@ -124,7 +202,8 @@ pub(crate) fn follow_units(fields: &mut DialogFields) {
         let ppi = fields.number("resolution").unwrap_or(300.0);
         let (from, to) = (unit_of(&shown), unit_of(&units));
         for (key, default) in [("width", 8.0), ("height", 10.0)] {
-            // The command reads no size or 0 as 8 x 10 in the units it is given, so that is the size to convert.
+            // No size, and a size of 0 (which only centimetres still take, #13691), convert as 8 x 10 in the units
+            // shown, as before.
             let shown = fields.number(key).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(default);
             let v = to.from_px(from.to_px(shown, ppi, 0.0, 72.0), ppi, 0.0, 72.0);
             // Kept unrounded (the field shows two decimals): a small pixel size at a high resolution would round to
@@ -335,3 +414,7 @@ mod contact_sheet_ok_validation_tests;
 #[cfg(test)]
 #[path = "contact_sheet_sticky_tests.rs"]
 mod contact_sheet_sticky_tests;
+
+#[cfg(test)]
+#[path = "contact_sheet_ranges_tests.rs"]
+mod contact_sheet_ranges_tests;

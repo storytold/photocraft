@@ -65,10 +65,12 @@ fn open_form(app: &mut PhotocraftApp, key: &'static str, title: &str, rows: Vec<
     // Contact Sheet II's Load…, Save… and Reset… (#13698).
     let extra = if key == CONTACT_SHEET { crate::dialogs::contact_sheet_ui::footer_buttons() } else { Vec::new() };
     params::open_param(app, key, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
+        let mut rows = rows.clone();
         if key == CONTACT_SHEET {
             crate::dialogs::contact_sheet_ui::follow_units(fields);
+            crate::dialogs::contact_sheet_ui::size_bounds(&mut rows, fields);
         }
-        ParamDialog::command(key, title.clone(), rows.clone()).values(Bind::bound(fields)).extra_buttons(extra.clone())
+        ParamDialog::command(key, title.clone(), rows).values(Bind::bound(fields)).extra_buttons(extra.clone())
     })
 }
 
