@@ -127,6 +127,34 @@ pub const HISTORY_BRUSH_MISSING_LAYER: &str = "The selected history state has no
 /// The regular History Brush cannot find the targeted mask or channel in its selected history state.
 pub const HISTORY_BRUSH_MISSING_CHANNEL: &str = "The selected history state has no matching channel for the History Brush.";
 
+/// The History Brush's layer and source alerts (#12850), measured on a layer's pixels only.
+pub const HISTORY_BRUSH_LOCKED: &str = "Could not use the history brush because the layer is locked.";
+pub const HISTORY_BRUSH_GROUP: &str = "Could not use the history brush because the pixels in a group cannot be edited without merging the group.";
+pub const HISTORY_BRUSH_LACKS_LAYER: &str = "Could not use the history brush because the history state does not contain a corresponding layer.";
+pub const HISTORY_BRUSH_CANVAS_SIZE: &str = "Could not use the history brush because the current canvas size does not match that of the history state.";
+pub const HISTORY_BRUSH_NO_SOURCE: &str = "Could not use the history brush because no history state has been designated as the source for painting.";
+
+/// The History Brush's precondition: a pixel layer, with the measured group alert when a group
+/// without a mask is active. A group's targeted mask still paints.
+pub(super) fn history_brush_enabled(s: &Session) -> std::result::Result<(), String> {
+    super::has_pixel_layer(s).map_err(|why| match crate::active_layer_of(s) {
+        Ok(l) if l.is_group() => HISTORY_BRUSH_GROUP.into(),
+        _ => why,
+    })
+}
+
+/// The History Brush's refusal on a layer's pixels, if any, for the canvas's press preflight: its
+/// group, locks or source are checked here so the alert opens at the press, not on release. The
+/// engine command returns the same texts.
+pub fn history_brush_refusal(s: &Session, p: &Value) -> Option<String> {
+    use crate::channel_cmds::{Target, target_of};
+    if target_of(p) != Target::Pixels {
+        return None;
+    }
+    let id = crate::commands::layer_param(s, p).ok()?;
+    history_source(s, Some(id), p, "paint.historyBrush").err().map(|e| e.to_string())
+}
+
 /// The History Brush's source: the targeted surface (pixels, mask, channel) as it was in History
 /// panel row `state` or snapshot `snapshot` (default: the source set in the History panel,
 /// `history.setSource`, else the oldest state still held, the "Open" state unless trimmed).
@@ -143,11 +171,24 @@ pub const HISTORY_BRUSH_MISSING_CHANNEL: &str = "The selected history state has 
 /// refused as before.
 pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<Surface> {
     use crate::channel_cmds::{Target, target_of};
+    use crate::history_source::{SourceRefusal, checked_source};
 
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let source_doc = crate::history_source::paint_source(st, p, cmd)?;
     let target = target_of(p);
     let erase = flag(p, "eraseToHistory", false);
+    let source_doc = match checked_source(st, p, cmd)? {
+        Ok(doc) => doc,
+        Err(why) if cmd == "paint.historyBrush" && target == Target::Pixels => {
+            // The History Brush's own text for its source refusals (#12850); the Art History
+            // Brush and Fill › History word them themselves.
+            let why = match why {
+                SourceRefusal::NoSource => HISTORY_BRUSH_NO_SOURCE.to_owned(),
+                SourceRefusal::CanvasSize { .. } => HISTORY_BRUSH_CANVAS_SIZE.to_owned(),
+            };
+            return Err(EngineError::Other(why));
+        }
+        Err(_) => crate::history_source::paint_source(st, p, cmd)?,
+    };
     // Check before looking up the layer: an Indexed conversion can replace it.
     if cmd == "paint.historyBrush" {
         if erase {
@@ -158,7 +199,16 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
             crate::history_source::refuse_other_format(st, &source_doc)?;
         }
     }
-    let missing = || EngineError::Other("the target did not exist (as pixels, a mask or a channel) in that history state".into());
+    let missing = || {
+        EngineError::Other(
+            if cmd == "paint.historyBrush" && !erase && target == Target::Pixels {
+                HISTORY_BRUSH_LACKS_LAYER
+            } else {
+                "the target did not exist (as pixels, a mask or a channel) in that history state"
+            }
+            .into(),
+        )
+    };
     match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
         Ok(surf) => Ok(surf.clone()),
         Err(_)
@@ -234,6 +284,25 @@ pub(super) fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
     Ok(mode)
 }
 
+/// The History Brush's group and locks on a layer's pixels, with the reference application's alert
+/// texts (#12850). A mask or channel target keeps the shared refusals (not measured).
+fn refuse_history_brush_layer(s: &Session, id: Option<LayerId>, p: &Value) -> Result<()> {
+    use crate::channel_cmds::{Target, target_of};
+    if target_of(p) != Target::Pixels {
+        return Ok(());
+    }
+    let (Some(id), Some(st)) = (id, s.active()) else { return Ok(()) };
+    let Some(layer) = st.doc.layer(id) else { return Ok(()) };
+    if layer.is_group() {
+        return Err(EngineError::Other(HISTORY_BRUSH_GROUP.into()));
+    }
+    let locks = st.doc.effective_locks(id);
+    if locks.all || locks.pixels {
+        return Err(EngineError::Other(HISTORY_BRUSH_LOCKED.into()));
+    }
+    Ok(())
+}
+
 /// `paint.historyBrush`: paints the stroke from the `history_source` surface. With `eraseToHistory`
 /// it is the Eraser's Erase to History, and its History row says History Eraser.
 pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
@@ -260,6 +329,7 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let live = s.live_commit.take().filter(|l| !threshold && l.matches(s, CMD, p, &stroke.points));
     let from_live = live.is_some();
     let src_surface = history_source(s, id, p, CMD)?;
+    refuse_history_brush_layer(s, id, p)?;
     let label = if erase { "History Eraser" } else { "History Brush" };
     let dmg = run_stroke(s, label, id, p, |pre, surf, sel, lock| {
         if let Some(l) = live {

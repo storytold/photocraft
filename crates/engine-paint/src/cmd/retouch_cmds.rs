@@ -251,7 +251,10 @@ pub use dab::LiveDab;
 use dab::dab_cmd;
 #[cfg(test)]
 use heal::proximity_source_patch;
-pub use heal::{HISTORY_BRUSH_MISSING_CHANNEL, HISTORY_BRUSH_MISSING_LAYER, history_brush_greyed_modes};
+pub use heal::{
+    HISTORY_BRUSH_CANVAS_SIZE, HISTORY_BRUSH_GROUP, HISTORY_BRUSH_LACKS_LAYER, HISTORY_BRUSH_LOCKED, HISTORY_BRUSH_MISSING_CHANNEL,
+    HISTORY_BRUSH_MISSING_LAYER, HISTORY_BRUSH_NO_SOURCE, history_brush_greyed_modes, history_brush_refusal,
+};
 use heal::{heal_region, healing_brush, history_brush, history_source, spot_healing};
 use sampling::sample;
 
@@ -437,7 +440,7 @@ pub fn specs() -> Vec<CommandSpec> {
             params: brush_params!(
                 r#","state":row (a History panel row, as history.setSource: 0 = oldest state, then the current one, then the greyed redo states),"snapshot":id (a history.newSnapshot id; default: the History panel's source, else the oldest held state; a source of another canvas size is an error),"eraseToHistory":bool=false (a layer missing from a source state that holds a single layer paints that layer's own pixels, or a shape's solid colour, else white, outside its shape too, as the Eraser's Erase to History does, instead of an error),"pencil":bool=false and "block":bool=false with "zoom" (with eraseToHistory: the hard aliased tip or the square, as paint.pencil's),"brush":{…}? (BrushSettings fields, deep-merged onto the session brush as paint.stroke's: the brush the stroke was pressed with, so a tool picked mid-stroke changes nothing)"#
             ),
-            enabled: has_pixel_layer,
+            enabled: heal::history_brush_enabled,
             run: history_brush,
             journal: true,
         },

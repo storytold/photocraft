@@ -16,6 +16,8 @@ pub const HIDDEN: &str = "Could not complete your request because the target lay
 
 /// The Art History Brush's own alert text (#12638).
 pub const ART_HISTORY_HIDDEN: &str = "Could not use the art history brush because the target layer is hidden.";
+/// The History Brush's own alert text (#12850).
+pub const HISTORY_BRUSH_HIDDEN: &str = "Could not use the history brush because the target layer is hidden.";
 /// The Art History Brush's 16-bit alert. In the cases [`art_history_bits16_first`] names it replaces the
 /// hidden, Lock All and group alerts (#18505).
 pub const ART_HISTORY_BITS16: &str =
@@ -152,6 +154,7 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
                 ART_HISTORY_HIDDEN
             }
         }
+        "paint.historyBrush" if target == Target::Pixels => HISTORY_BRUSH_HIDDEN,
         "paint.backgroundEraser" if background_eraser_hidden_is_measured(&st.doc, layer, target) => BACKGROUND_ERASER_HIDDEN,
         _ => HIDDEN,
     })

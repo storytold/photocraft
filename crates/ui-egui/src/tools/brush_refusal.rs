@@ -125,6 +125,25 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
             None => photocraft_engine::eraser_cmds::background_eraser_target_refusal(&app.session, &params).map(|why| tl!(why).to_owned()),
         };
     }
+    // The History Brush's measured alerts (#12850), on a layer's pixels only: a mask or channel
+    // target keeps today's messages.
+    if tool == Tool::HistoryBrush && pixels_target(&crate::canvas::paint_target(app)) {
+        use photocraft_engine::hidden_target::HISTORY_BRUSH_HIDDEN;
+        use photocraft_engine::retouch_cmds::{HISTORY_BRUSH_GROUP, HISTORY_BRUSH_LOCKED, history_brush_refusal};
+        if hidden {
+            return Some(tl!(HISTORY_BRUSH_HIDDEN).to_owned());
+        }
+        match layer_refusal(app, tool) {
+            Some(GROUP) => return Some(tl!(HISTORY_BRUSH_GROUP).to_owned()),
+            Some(LOCKED) => return Some(tl!(HISTORY_BRUSH_LOCKED).to_owned()),
+            _ => {}
+        }
+        let mut p = crate::retouch_ui::history_brush_params(app);
+        p["target"] = crate::canvas::paint_target(app);
+        if let Some(why) = history_brush_refusal(&app.session, &p) {
+            return Some(tl!(&why).to_owned());
+        }
+    }
     let name = tool_name(app, tool)?;
     // The Art History Brush's (#12638), the Color Replacement tool's (#11924) and the Dodge tool's (#12685) hidden alerts
     // were measured on a layer's pixels only: a hidden mask or channel target keeps the status bar.
@@ -224,6 +243,7 @@ fn locked(locks: photocraft_doc::Locks, tool: Tool) -> bool {
                 | Tool::Dodge
                 | Tool::Burn
                 | Tool::ArtHistoryBrush
+                | Tool::HistoryBrush
                 | Tool::MagicEraser
                 | Tool::PaintBucket
                 | Tool::ColorReplacement
@@ -358,6 +378,10 @@ mod remove_hidden_layer_tests;
 #[cfg(test)]
 #[path = "art_history_refusal_alert_tests.rs"]
 mod art_history_refusal_alert_tests;
+
+#[cfg(test)]
+#[path = "../history_brush_refusal_alert_tests.rs"]
+mod history_brush_refusal_alert_tests;
 
 #[cfg(test)]
 #[path = "../burn_refusal_alert_tests.rs"]
