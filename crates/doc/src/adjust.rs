@@ -28,11 +28,18 @@ pub enum LutFormat {
     Look,
 }
 
-/// A Color Lookup's LUT file as loaded: its format and bytes.
+/// A Color Lookup's LUT file as loaded: its format and bytes, and for a 3D `.cube` the Data Order and Table Order it
+/// was read in (the table holds the file in those orders; the bytes stay as loaded).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct LutSource {
     pub format: LutFormat,
     pub bytes: Arc<Vec<u8>>,
+    /// Data Order BGR: each line of the file read as blue, green, red.
+    #[serde(default)]
+    pub data_order_bgr: bool,
+    /// Table Order RGB: the red index the slowest-changing one, not the standard fastest.
+    #[serde(default)]
+    pub table_order_rgb: bool,
 }
 
 /// Entries in a pencil-drawn Curves map (one per 8-bit level, as in PSD `curv` maps).
@@ -190,6 +197,11 @@ impl HueRange {
     }
 }
 
+/// A Vibrance saved before Use Legacy existed used the older method (#18837).
+fn legacy_vibrance() -> bool {
+    true
+}
+
 fn default_hue_ranges() -> [HueRange; 6] {
     HueRange::defaults()
 }
@@ -253,6 +265,18 @@ pub enum Adjustment {
     Vibrance {
         vibrance: f32,
         saturation: f32,
+        /// Color Temperature, −100..100 (0 = none) (#18836). Documents saved before this field load it as 0.
+        #[serde(default)]
+        temperature: f32,
+        /// Color Tint, −100..100 (positive toward magenta) (#18836). Loads as 0 when absent.
+        #[serde(default)]
+        tint: f32,
+        /// Use Legacy (#18837): Vibrance and Saturation use the older method of the reference
+        /// application (also Image › Adjustments › Vibrance's) instead of its current one. New
+        /// layers start with it off; documents saved before this field load it on, so they keep
+        /// their look.
+        #[serde(default = "legacy_vibrance")]
+        use_legacy: bool,
     },
     /// Master hue / saturation / lightness (or the Colorize colour) plus six hue ranges.
     HueSaturation {
@@ -278,9 +302,20 @@ pub enum Adjustment {
         density: f32,
         preserve_luminosity: bool,
     },
+    /// `matrix`: one row per RGB output (red, green, blue), each `[red, green, blue, constant]`
+    /// as fractions (1 = 100 %); with `monochrome` the first row is the gray mix.
     ChannelMixer {
         matrix: [[f32; 4]; 3],
         monochrome: bool,
+        /// A CMYK document's mixer (Photoshop's Cyan, Magenta, Yellow and Black outputs): one row
+        /// per output, each `[cyan, magenta, yellow, black, constant]`, evaluated on the ink
+        /// amounts (0 none, 1 full; a positive constant adds ink). When set, `matrix` is unused;
+        /// with `monochrome` the first row is the mix the black ink gets, and cyan, magenta and
+        /// yellow are cleared. `.pcraft` files from builds before #8047 have no such field and
+        /// load as `None`; those builds ignore it, so they reopen a CMYK mixer as `matrix`
+        /// (identity) and drop the ink rows on their next save.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cmyk: Option<[[f32; 5]; 4]>,
     },
     /// A 3D LUT: `size`³ RGB triplets, red varying fastest (`((b·size + g)·size + r)·3`), in 0..=1.
     /// `lut` is None for a lookup Photoshop stores as an ICC profile (identity here).
@@ -333,6 +368,9 @@ pub enum Adjustment {
         raw: std::sync::Arc<[u8]>,
     },
 }
+
+/// The neutral CMYK Channel Mixer: each ink from itself at 100 %, no constant.
+pub const CMYK_MIXER_IDENTITY: [[f32; 5]; 4] = [[1.0, 0.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0, 0.0]];
 
 impl Adjustment {
     pub fn label(&self) -> &str {

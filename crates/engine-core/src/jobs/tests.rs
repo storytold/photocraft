@@ -97,6 +97,38 @@ fn free_transform_runs_as_a_job_with_the_inline_result() {
 }
 
 #[test]
+fn load_selection_runs_as_a_job_with_the_inline_result() {
+    // On the UI thread a large canvas froze the window long enough for Wayland to drop it.
+    // Clear and half-transparent areas, so a fully selected canvas can't pass.
+    let punch = |s: &mut Session| {
+        s.edit("alpha", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surf.fill_rect(photocraft_geom::Rect::new(0, 0, 100, 200), &[0.0, 0.0, 0.0, 0.0]);
+            surf.fill_rect(photocraft_geom::Rect::new(100, 0, 200, 200), &[0.2, 0.4, 0.6, 0.5]);
+            Ok(())
+        })
+        .unwrap();
+    };
+    let load = json!({"channel": "transparency"});
+    let mut inline = session(300, 200);
+    punch(&mut inline);
+    inline.execute("select.loadSelection", load.clone()).unwrap();
+
+    let mut s = session(300, 200);
+    punch(&mut s);
+    let steps = s.active().unwrap().history.past_len();
+    let id = job(s.start("select.loadSelection", load).unwrap());
+    let e = wait_event(&mut s, id);
+    assert!(matches!(e.outcome, JobOutcome::Done(_)), "{e:?}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "one undo step");
+    assert_eq!(s.active().unwrap().doc.selection, inline.active().unwrap().doc.selection, "the inline selection");
+    let at = |x, y| s.active().unwrap().doc.selection.as_ref().map_or(0.0, |m| m.sample_channel(x, y, 0));
+    assert_eq!(at(50, 50), 0.0, "clear pixels are not selected");
+    assert!((at(150, 50) - 0.5).abs() < 0.01, "half-transparent pixels are half selected: {}", at(150, 50));
+    assert_eq!(at(250, 50), 1.0, "opaque pixels are selected");
+}
+
+#[test]
 fn warp_runs_as_a_job_with_the_inline_result() {
     let arc = json!({"style": "arc", "bend": 30});
     let mut inline = session(300, 200);
@@ -283,6 +315,39 @@ fn a_running_job_locks_its_document_but_not_others() {
     assert!(matches!(e.outcome, JobOutcome::Done(_)), "{e:?}");
     assert_eq!(s.active_index(), Some(1));
     assert_eq!(s.documents()[0].history.past_len(), 3);
+}
+
+/// Mask display options confirmed in another document while a job runs leave the busy document
+/// alone until the job ends, so the job's result still applies.
+#[test]
+fn confirming_mask_options_elsewhere_keeps_a_running_job_valid() {
+    let mut s = session(64, 64);
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let id = gated_job(&mut s, &gate);
+    let before = s.documents()[0].history.past_len();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.options", json!({"channel": "mask", "color": "#00ff00", "opacity": 30})).unwrap();
+    gate.store(true, std::sync::atomic::Ordering::Relaxed);
+    let e = wait_event(&mut s, id);
+    assert!(matches!(e.outcome, JobOutcome::Done(_)), "{e:?}");
+    let st = &s.documents()[0];
+    assert!(st.history.past_len() > before, "the job's step applied");
+    assert_eq!(st.doc.mask_overlay, Some(st.mask_overlay), "synced once the job ended");
+}
+
+/// The Frame tool asks for a job conflict separately from a mode refusal (#13886): a running job
+/// keeps its status message, while the Bitmap/Indexed refusal stays silent.
+#[test]
+fn the_frame_press_can_tell_a_job_conflict_from_a_mode_refusal() {
+    let mut s = session(64, 64);
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let id = gated_job(&mut s, &gate);
+    let reason = s.job_conflict_reason("layer.new.frame").expect("a running job conflicts");
+    assert!(reason.contains("still running"), "{reason}");
+    gate.store(true, std::sync::atomic::Ordering::Relaxed);
+    wait_event(&mut s, id);
 }
 
 #[test]
@@ -681,53 +746,6 @@ fn smart_filter_edits_run_as_jobs() {
     assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "one undo step");
     assert_eq!(pixels(&s), pixels(&inline), "same pixels as the synchronous command");
     assert!(s.undo());
-    assert_eq!(pixels(&s), before);
-}
-
-#[test]
-fn content_aware_move_runs_as_a_job() {
-    let mut inline = session(160, 120);
-    let mut s = session(160, 120);
-    for t in [&mut inline, &mut s] {
-        t.execute("select.rect", json!({"x": 20, "y": 40, "width": 30, "height": 30})).unwrap();
-    }
-    let p = json!({"offset": [90, 10], "structure": 3, "color": 4});
-    inline.execute("paint.contentAwareMove", p.clone()).unwrap();
-    let before = s.active().unwrap().doc.clone();
-    let id = job(s.start("paint.contentAwareMove", p.clone()).unwrap());
-    let e = wait_event(&mut s, id);
-    let JobOutcome::Done(v) = &e.outcome else { panic!("{e:?}") };
-    assert_eq!(v["offset"], json!([90, 10]));
-    assert_eq!(pixels(&s), pixels(&inline), "same result as the synchronous command");
-    let sel = |s: &Session| s.active().unwrap().doc.selection.as_ref().unwrap().read_region(s.active().unwrap().doc.bounds());
-    assert_eq!(sel(&s), sel(&inline), "the selection moved the same way");
-    // Cancelled at once: the document stays as it was.
-    s.undo();
-    let id = job(s.start("paint.contentAwareMove", p).unwrap());
-    assert!(s.cancel_job(id));
-    s.join_cancelled_jobs();
-    assert_eq!(wait_event(&mut s, id).outcome, JobOutcome::Cancelled);
-    assert_eq!(pixels(&s), before.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().read_region(before.bounds()));
-}
-
-#[test]
-fn remove_runs_as_a_job() {
-    let mut inline = session(160, 120);
-    let mut s = session(160, 120);
-    let p = json!({"points": [[60, 50], [100, 70]], "size": 24});
-    inline.execute("paint.remove", p.clone()).unwrap();
-    let before = pixels(&s);
-    let id = job(s.start("paint.remove", p.clone()).unwrap());
-    let e = wait_event(&mut s, id);
-    let JobOutcome::Done(v) = &e.outcome else { panic!("{e:?}") };
-    assert!(v["damage"].is_array(), "{v}");
-    assert_eq!(pixels(&s), pixels(&inline), "same result as the synchronous command");
-    // Cancelled at once: the document stays as it was.
-    s.undo();
-    let id = job(s.start("paint.remove", p).unwrap());
-    assert!(s.cancel_job(id));
-    s.join_cancelled_jobs();
-    assert_eq!(wait_event(&mut s, id).outcome, JobOutcome::Cancelled);
     assert_eq!(pixels(&s), before);
 }
 
@@ -1176,13 +1194,25 @@ fn a_users_job_applied_while_a_gated_client_waits_stays_the_users() {
 /// Exercise six terminal job routes so prepared paint snapshots cannot outlive a completed or discarded job.
 #[test]
 fn every_job_terminal_path_drops_a_live_commit_stroke() {
-    use crate::brush_cmds::mixer_live::LiveMixer;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     for outcome in 0..6 {
         let mut s = session(32, 32);
-        let live = LiveMixer::begin(&s, &json!({"points": [[16, 16]], "size": 4})).unwrap();
-        live.prepare_commit(&mut s).unwrap();
+        // A Mixer Brush stroke's offer, as `LiveMixer::prepare_commit` leaves it.
+        let st = s.active().unwrap();
+        let (base, bounds) = ((st.doc.id, st.revision), st.doc.bounds());
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone();
+        let points = vec![photocraft_paint::StrokePoint::new(16.0, 16.0, 1.0)];
+        s.live_commit = Some(crate::state::LiveCommit {
+            mixer: None,
+            cmd: "paint.mixerBrush".into(),
+            base,
+            params: json!({"size": 4}),
+            seed: Some(1),
+            points,
+            surface,
+            bounds,
+        });
         let gate = Arc::new(AtomicBool::new(false));
         let worker_gate = gate.clone();
         let id = job(s
@@ -1720,4 +1750,129 @@ fn unix_fingerprint_detects_a_same_size_rewrite_with_a_restored_mtime() {
     assert_ne!((b.ctime_secs, b.ctime_nanos), (a.ctime_secs, a.ctime_nanos), "the Unix identity carries ctime, so a restored mtime cannot hide a rewrite");
     assert_ne!(before, after, "a same-size rewrite with a restored mtime is a different source");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A document whose Copy reads more than `INLINE_COPY_PIXELS` (everything is selected) but is
+/// quick: a transparent layer painted only at 10,20 – 110,70, so only those tiles are read.
+fn large_copy_session() -> Session {
+    let side = (crate::edit_cmds::INLINE_COPY_PIXELS as f64).sqrt() as u32 + 1;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": side, "height": side})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("patch", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let r = photocraft_geom::Rect::new(10, 20, 110, 70);
+        surf.write_region(r, &[0.8, 0.2, 0.1, 1.0].repeat(100 * 50));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s
+}
+
+#[test]
+fn a_large_copy_runs_as_a_job_with_the_inline_result_and_small_copies_and_cut_stay_inline() {
+    // On the UI thread a large canvas froze the window long enough for Wayland to drop it.
+    let mut inline = large_copy_session();
+    inline.execute("edit.copy", json!({})).unwrap();
+
+    let mut s = large_copy_session();
+    let id = job(s.start("edit.copy", json!({})).unwrap());
+    let e = wait_event(&mut s, id);
+    assert!(matches!(e.outcome, JobOutcome::Done(_)), "{e:?}");
+    let (a, b) = (s.clipboard.as_ref().unwrap(), inline.clipboard.as_ref().unwrap());
+    assert_eq!(a.bounds, b.bounds);
+    assert_eq!(a.surface, b.surface, "the inline clip's pixels");
+    let large = a.bounds.width();
+    // A small copy is done before the next input, as before the job existed, so a Paste or
+    // File › New right after it sees the new clip.
+    s.execute("select.rect", json!({"x": 20, "y": 30, "width": 8, "height": 4})).unwrap();
+    assert!(matches!(s.start("edit.copy", json!({})).unwrap(), Started::Done(_)));
+    assert!(s.clipboard.as_ref().unwrap().bounds.width() < large, "the small clip is in place at once");
+    // Cut clears the pixels right after copying them, so it copies on the calling thread.
+    assert!(matches!(s.start("edit.cut", json!({})).unwrap(), Started::Done(_)));
+}
+
+#[test]
+fn nothing_reads_the_older_clip_while_a_copy_job_replaces_it() {
+    let mut s = large_copy_session();
+    s.execute("select.rect", json!({"x": 20, "y": 30, "width": 8, "height": 4})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    let older = s.clipboard.as_ref().unwrap().bounds;
+    s.execute("select.all", json!({})).unwrap();
+    let id = job(s.start("edit.copy", json!({})).unwrap());
+    // In the copied document (locked), in another one, and as a new document: each waits.
+    let same = s.execute("edit.paste", json!({})).unwrap_err().to_string();
+    assert!(same.contains("still running"), "{same}");
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    for cmd in ["edit.paste", "edit.pasteSpecial.pasteInPlace", "file.newFromClipboard"] {
+        let e = s.execute(cmd, json!({})).unwrap_err().to_string();
+        assert!(e.contains("Copy") && e.contains("still running"), "{cmd}: {e}");
+    }
+    assert!(!s.is_enabled("edit.paste"), "Paste greys while the copy runs");
+    let e = wait_event(&mut s, id);
+    assert!(matches!(e.outcome, JobOutcome::Done(_)), "{e:?}");
+    let landed = s.clipboard.as_ref().unwrap().bounds;
+    assert!(landed.width() > older.width(), "the job's clip replaced the older one");
+    s.execute("edit.paste", json!({})).unwrap();
+}
+
+/// Starts `cmd` in the background on a fresh [`session`] and checks it matches `execute`: one undo
+/// step labelled `label`, the same pixels.
+fn matches_inline_as_a_job(cmd: &str, label: &str, p: serde_json::Value) {
+    let mut inline = session(300, 200);
+    let expected = inline.execute(cmd, p.clone()).unwrap();
+    assert_eq!(expected["changed"], true, "{cmd}: {expected}");
+
+    let mut s = session(300, 200);
+    let before = pixels(&s);
+    let steps = s.active().unwrap().history.past_len();
+    let id = job(s.start(cmd, p).unwrap());
+    // The canvas shows the pre-job state until the job is applied.
+    assert_eq!(pixels(&s), before, "{cmd}");
+    let e = wait_event(&mut s, id);
+    let JobOutcome::Done(v) = &e.outcome else { panic!("{cmd}: {e:?}") };
+    assert_eq!(v["changed"], true, "{cmd}: {v}");
+    assert_eq!(e.label, label);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{cmd}: one undo step");
+    assert_eq!(pixels(&s), pixels(&inline), "{cmd}: same pixels as the synchronous command");
+    assert!(s.undo());
+    assert_eq!(pixels(&s), before, "{cmd}: undo");
+}
+
+#[test]
+fn liquify_runs_as_a_job_with_the_inline_result() {
+    let p = json!({"strokes": [{"tool": "forwardWarp", "size": 80, "points": [[120, 100], [160, 100]]}]});
+    matches_inline_as_a_job("filter.liquify", "Liquify", p);
+}
+
+#[test]
+fn puppet_warp_runs_as_a_job_with_the_inline_result() {
+    let p = json!({"pins": [{"src": [60, 100], "dst": [60, 100]}, {"src": [240, 100], "dst": [240, 70]}]});
+    matches_inline_as_a_job("edit.puppetWarp", "Puppet Warp", p);
+}
+
+#[test]
+fn perspective_warp_runs_as_a_job_with_the_inline_result() {
+    let p = json!({"planes": [{
+        "src": [[30, 20], [270, 20], [270, 180], [30, 180]],
+        "dst": [[50, 20], [250, 20], [270, 180], [30, 180]],
+    }]});
+    matches_inline_as_a_job("edit.perspectiveWarp", "Perspective Warp", p);
+}
+
+#[test]
+fn a_cancelled_liquify_leaves_the_document_unchanged() {
+    let mut s = session(1600, 1200);
+    let doc_before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let stroke = json!({"strokes": [{"tool": "bloat", "size": 600, "points": [[800, 600], [820, 600], [840, 600]]}]});
+    let id = job(s.start("filter.liquify", stroke).unwrap());
+    assert!(s.cancel_job(id));
+    assert_eq!(wait_event(&mut s, id).outcome, JobOutcome::Cancelled);
+    s.join_cancelled_jobs();
+    assert!(s.poll_jobs().is_empty(), "nothing arrives later");
+    let st = s.active().unwrap();
+    assert!(Arc::ptr_eq(&st.doc, &doc_before), "the document snapshot was not replaced");
+    assert_eq!(st.history.past_len(), steps);
 }

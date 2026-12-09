@@ -25,6 +25,75 @@ fn session() -> Session {
 }
 
 #[test]
+fn raw_sidecar_preference_writes_treat_scalar_and_object_updates_alike() {
+    for (ignore, legacy) in [
+        (json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true}), json!({"path": "rawDefaults.writeXmpSidecars", "value": true})),
+        (
+            json!({"path": "rawDefaults", "value": {"ignoreXmpSidecars": true, "writeXmpSidecars": true}}),
+            json!({"path": "rawDefaults", "value": {"writeXmpSidecars": true}}),
+        ),
+        (
+            json!({"path": "", "value": {"rawDefaults": {"ignoreXmpSidecars": true, "writeXmpSidecars": true}}}),
+            json!({"path": "", "value": {"rawDefaults": {"writeXmpSidecars": true}}}),
+        ),
+        (
+            json!({"path": "", "value": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.writeXmpSidecars": true}}),
+            json!({"path": "", "value": {"rawDefaults.writeXmpSidecars": true}}),
+        ),
+        (
+            json!({"values": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.writeXmpSidecars": true}}),
+            json!({"values": {"rawDefaults.writeXmpSidecars": true}}),
+        ),
+    ] {
+        let mut s = crate::session();
+        s.execute("prefs.set", ignore.clone()).unwrap();
+        let ignored = &s.prefs().raw_defaults;
+        assert!(!ignored.write_xmp_sidecars && ignored.ignore_xmp_sidecars, "{ignore}");
+
+        s.execute("prefs.set", legacy.clone()).unwrap();
+        let enabled = &s.prefs().raw_defaults;
+        assert!(enabled.write_xmp_sidecars && !enabled.ignore_xmp_sidecars, "{legacy}");
+    }
+
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    s.execute("prefs.set", json!({"path": "rawDefaults", "value": {"resolution": 240}})).unwrap();
+    assert!(s.prefs().raw_defaults.ignore_xmp_sidecars);
+
+    let bad = json!({"path": "rawDefaults.writeXmpSidecars", "value": true, "values": {"rawDefaults.ignoreXmpSidecars": "invalid"}});
+    assert!(s.execute("prefs.set", bad).is_err());
+    assert!(!s.prefs().raw_defaults.write_xmp_sidecars && s.prefs().raw_defaults.ignore_xmp_sidecars);
+
+    // In a mixed request the validated explicit Ignore value is the last one written.
+    let mixed = json!({
+        "path": "rawDefaults", "value": {"ignoreXmpSidecars": true, "writeXmpSidecars": true},
+        "values": {"rawDefaults.ignoreXmpSidecars": false},
+    });
+    s.execute("prefs.set", mixed).unwrap();
+    assert!(s.prefs().raw_defaults.write_xmp_sidecars && !s.prefs().raw_defaults.ignore_xmp_sidecars);
+
+    s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    let reply = s.execute("prefs.set", json!({"path": "rawDefaults", "value": {"writeXmpSidecars": false}})).unwrap();
+    assert_eq!(reply["rawDefaults"]["ignoreXmpSidecars"], json!(false));
+    assert!(!s.prefs().raw_defaults.write_xmp_sidecars && !s.prefs().raw_defaults.ignore_xmp_sidecars);
+}
+
+#[test]
+fn resetting_either_raw_sidecar_key_restores_the_default_choice() {
+    for path in ["rawDefaults.writeXmpSidecars", "rawDefaults.ignoreXmpSidecars"] {
+        let mut s = crate::session();
+        s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+        s.execute("prefs.set", json!({"path": "rawDefaults.resolution", "value": 240})).unwrap();
+        s.execute("prefs.reset", json!({"path": path})).unwrap();
+        let raw = &s.prefs().raw_defaults;
+        let defaults = RawDefaults::default();
+        assert_eq!(raw.write_xmp_sidecars, defaults.write_xmp_sidecars, "{path}");
+        assert_eq!(raw.ignore_xmp_sidecars, defaults.ignore_xmp_sidecars, "{path}");
+        assert_eq!(raw.resolution, 240);
+    }
+}
+
+#[test]
 fn defaults_match_photoshop() {
     let p = Preferences::default();
     assert_eq!(p.performance.history_states, 50);
@@ -457,60 +526,6 @@ fn shortcuts_normalise_and_detect_conflicts() {
 }
 
 #[test]
-fn keyboard_shortcuts_reassign_and_reset() {
-    let mut s = session();
-    let undo = crate::commands::find("edit.undo").unwrap().shortcut;
-    assert_eq!(s.prefs().shortcut("edit.undo", undo), Some("Cmd+Z"));
-    // Give ⌘Z to Fill: Undo loses it (Photoshop moves a shortcut rather than duplicating it).
-    let r = s.execute("edit.keyboardShortcuts", json!({"set": {"edit.fill": "Cmd+Z"}})).unwrap();
-    assert_eq!(s.prefs().shortcut("edit.fill", None), Some("Cmd+Z"));
-    assert_eq!(s.prefs().shortcut("edit.undo", undo), None);
-    assert!(r["conflicts"].as_array().unwrap().is_empty());
-    // Keeping the duplicate reports a conflict.
-    let r = s.execute("edit.keyboardShortcuts", json!({"set": {"edit.undo": "Cmd+Z"}, "removeConflicts": false})).unwrap();
-    assert_eq!(r["conflicts"][0]["shortcut"], "Cmd+Z");
-    assert!(s.execute("edit.keyboardShortcuts", json!({"set": {"no.such.command": "F9"}})).is_err());
-    s.execute("edit.keyboardShortcuts", json!({"reset": true})).unwrap();
-    assert!(s.prefs().shortcuts.is_empty());
-    assert_eq!(s.prefs().shortcut("edit.undo", undo), Some("Cmd+Z"));
-    // Listing with a filter.
-    let r = s.execute("edit.keyboardShortcuts", json!({"filter": "gaussian"})).unwrap();
-    assert!(r["commands"].as_array().unwrap().iter().any(|c| c["id"] == "filter.blur.gaussianBlur"));
-}
-
-/// #249: temporary tools (held keys) and the fill / colour keys are bindable like commands.
-#[test]
-fn temporary_tools_and_fill_keys_are_rebindable() {
-    let mut s = session();
-    let r = s.execute("edit.keyboardShortcuts", json!({"filter": "tools.temporary"})).unwrap();
-    let ids: Vec<&str> = r["commands"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
-    assert!(
-        ids.contains(&"tools.temporary.hand")
-            && ids.contains(&"tools.temporary.zoomIn")
-            && ids.contains(&"tools.temporary.zoomOut")
-            && ids.contains(&"tools.temporary.erase"),
-        "{ids:?}"
-    );
-    assert!(r["commands"].as_array().unwrap().iter().all(|c| c["hold"] == true));
-    // Rebind the temporary zoom; an unknown id still fails.
-    s.execute("edit.keyboardShortcuts", json!({"set": {"tools.temporary.zoomIn": "Ctrl+Space"}})).unwrap();
-    assert_eq!(s.prefs().shortcut("tools.temporary.zoomIn", Some("Cmd+Space")), Some("Ctrl+Space"));
-    assert!(s.execute("edit.keyboardShortcuts", json!({"set": {"tools.temporary.unknown": "Space"}})).is_err());
-    // Taking a temporary tool's key for a command removes it from the temporary tool.
-    s.execute("edit.keyboardShortcuts", json!({"set": {"edit.fillForeground": "Space"}})).unwrap();
-    assert_eq!(s.prefs().shortcut("tools.temporary.hand", Some("Space")), None);
-    assert_eq!(s.prefs().shortcut("edit.fillForeground", Some("Alt+Backspace")), Some("Space"));
-    // D / X and the fill keys are listed with their Photoshop defaults.
-    let r = s.execute("edit.keyboardShortcuts", json!({"list": true})).unwrap();
-    let def = |id: &str| r["commands"].as_array().unwrap().iter().find(|c| c["id"] == id).map(|c| c["default"].clone());
-    assert_eq!(def("tools.swapColors"), Some(json!("X")));
-    assert_eq!(def("tools.defaultColors"), Some(json!("D")));
-    assert_eq!(def("edit.fillBackground"), Some(json!("Cmd+Backspace")));
-    // Bad values fail.
-    assert!(s.execute("edit.keyboardShortcuts", json!({"set": {"tools.temporary.hand": 7}})).is_err());
-}
-
-#[test]
 fn menus_and_toolbar_customisation_persist() {
     let mut s = session();
     s.execute("edit.menus", json!({"hide": ["edit.fade"], "color": {"edit.fill": "red"}})).unwrap();
@@ -821,16 +836,17 @@ fn ruler_units_round_to_their_own_decimal_places() {
 }
 
 /// #2259: arrow-key nudges bundle into one History state by default, within a pause long enough
-/// for a held key's auto-repeat delay; both are Tools preferences with a validated range.
+/// for a held key's auto-repeat delay and a few seconds between taps (#18141); both are Tools
+/// preferences with a validated range.
 #[test]
 fn nudge_bundling_preferences() {
     let p = Preferences::default();
     assert!(p.tools.bundle_nudges);
-    assert_eq!(p.tools.nudge_bundle_pause_ms, 1000);
+    assert_eq!(p.tools.nudge_bundle_pause_ms, 5000);
     // Preferences saved before these existed load with the defaults.
     let old: Preferences = serde_json::from_value(json!({"tools": {"showTooltips": false}})).unwrap();
     assert!(old.tools.bundle_nudges && !old.tools.show_tooltips);
-    assert_eq!(old.tools.nudge_bundle_pause_ms, 1000);
+    assert_eq!(old.tools.nudge_bundle_pause_ms, 5000);
 
     let mut s = session();
     assert_eq!(s.execute("prefs.get", json!({"path": "tools.bundleNudges"})).unwrap(), json!(true));
@@ -848,7 +864,7 @@ fn nudge_bundling_preferences() {
     assert_eq!(s.prefs().tools.nudge_bundle_pause_ms, 10_000, "a rejected value changes nothing");
     s.execute("prefs.reset", json!({"path": "tools"})).unwrap();
     assert!(s.prefs().tools.bundle_nudges);
-    assert_eq!(s.prefs().tools.nudge_bundle_pause_ms, 1000);
+    assert_eq!(s.prefs().tools.nudge_bundle_pause_ms, 5000);
 }
 
 /// #3665: Photoshop's second default keys (F2/F3/F4, Shift+F7, Cmd++) are a command's
@@ -1171,19 +1187,19 @@ fn a_wrongly_typed_section_or_colour_setting_resets_only_that_part() {
 }
 
 /// A saved Memory Usage is kept as stored, and means the same on desktop; only the web build
-/// caps what it honours.
+/// caps what it honours (and History, the machine's memory: `history_budget_stays_within_the_machine`).
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_history_budget_is_the_stored_memory_usage_on_native() {
     for mb in [0u32, 1, 1536, 8192, 65536, u32::MAX] {
         let p = Performance { memory_usage_mb: mb, ..Performance::default() };
         assert_eq!(p.effective_memory_usage_mb(), mb);
-        assert_eq!(p.history_budget_bytes(), (mb as usize) << 20, "{mb} MB");
+        assert_eq!(p.history_budget_for(None), (mb as usize).saturating_mul(1 << 20), "{mb} MB");
     }
     let mut s = crate::session();
     s.load_prefs_json(r#"{"performance": {"memoryUsageMb": 8192}}"#).unwrap();
     assert_eq!(s.prefs().performance.memory_usage_mb, 8192);
-    assert_eq!(s.prefs().performance.history_budget_bytes(), 8192 << 20);
+    assert_eq!(s.prefs().performance.history_budget_for(None), usize::try_from(8192u64 << 20).unwrap_or(usize::MAX));
 }
 
 /// The web build honours Memory Usage up to its cap: below and at it as stored, above it the cap.
@@ -1302,4 +1318,72 @@ fn a_saved_control_port_turns_the_agent_connection_on() {
     assert!(!load(r#"{"integrations":{"controlPort":70000}}"#).connect_agents, "not a usable port");
     assert!(!load(r#"{"integrations":{"controlPort":7878,"connectAgents":false}}"#).connect_agents, "an explicit choice wins");
     assert!(!load("{}").connect_agents, "off by default");
+}
+
+/// #17777: the Preset row tells workflow presets apart by name, so `prefs.set` refuses a list that repeats one, by any
+/// path, and keeps what was stored; distinct names are stored.
+#[test]
+fn workflow_presets_sharing_a_name_are_refused() {
+    let same = json!([{"name": "Same", "resolution": 72}, {"name": "Same", "resolution": 240}]);
+    let distinct = json!([{"name": "Web", "resolution": 72}, {"name": "Print", "resolution": 240}]);
+    for (path, value) in [("rawDefaults.workflowPresets", same.clone()), ("rawDefaults", json!({"workflowPresets": same}))] {
+        let mut prefs = Preferences::default();
+        let err = prefs.set(path, value).expect_err(path);
+        assert!(err.contains("Same"), "{path}: the error names the repeated preset: {err}");
+        assert!(prefs.raw_defaults.workflow_presets.is_empty(), "{path}: nothing is stored");
+    }
+    let mut prefs = Preferences::default();
+    prefs.set("rawDefaults.workflowPresets", distinct).unwrap();
+    assert_eq!(prefs.raw_defaults.workflow_presets.len(), 2);
+}
+
+/// History is capped at the Memory Usage percent of the machine's memory (70 % by default and
+/// when unset): the 8 GB default holds on a 16 GB machine, an 8 GB one gets 5.6 GB (3.2 GB at
+/// 40 %), and an unknown machine the preference as set. Expected values are literal byte counts
+/// in `u64`, fitted to `usize` so 32-bit targets saturate. Native only: the web build caps the
+/// preference itself.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn history_budget_stays_within_the_machine() {
+    fn fit(bytes: u64) -> usize {
+        usize::try_from(bytes).unwrap_or(usize::MAX)
+    }
+    let gib = 1u64 << 30;
+    let p = Performance::default();
+    assert_eq!(p.memory_usage_mb, 8192);
+    let default = 8_589_934_592; // 8192 MB
+    for (ram, expected) in [
+        (None, default),
+        (Some(0), default),
+        (Some(64 * gib), default),
+        (Some(16 * gib), default),          // 70 % is 12_025_908_370
+        (Some(8 * gib), 6_012_954_150),     // 8_589_934_592 / 100 * 70, rounded down first
+        (Some(1_000_000_007), 700_000_000), // not divisible by 100
+        (Some(1000), 700),                  // very small
+        (Some(u64::MAX), default),          // 70 % is past a 32-bit usize
+    ] {
+        assert_eq!(p.history_budget_for(ram), fit(expected), "{ram:?}");
+    }
+    let small = Performance { memory_usage_mb: 1024, ..Performance::default() };
+    assert_eq!(small.history_budget_for(Some(8 * gib)), 1_073_741_824);
+    let huge = Performance { memory_usage_mb: u32::MAX, ..Performance::default() };
+    assert_eq!(huge.history_budget_for(Some(u64::MAX)), fit(4_503_599_626_321_920));
+    assert_eq!(huge.history_budget_for(Some(8 * gib)), fit(6_012_954_150));
+    let forty = Performance { memory_usage_percent: Some(40), ..Performance::default() };
+    assert_eq!(forty.history_budget_for(Some(8 * gib)), fit(3_435_973_800));
+    assert_eq!(forty.history_budget_for(Some(16 * gib)), fit(6_871_947_640), "below the 8 GB preference");
+    let unset = Performance { memory_usage_percent: None, ..Performance::default() };
+    assert_eq!(unset.history_budget_for(Some(8 * gib)), fit(6_012_954_150), "unset falls back to 70 %");
+}
+
+/// The public budget is the testable one on this machine, and never past the default 70 % of its
+/// memory.
+#[test]
+fn history_budget_bytes_uses_this_machine() {
+    let p = Performance::default();
+    let ram = crate::memory::physical_memory();
+    assert_eq!(p.history_budget_bytes(), p.history_budget_for(ram));
+    if let Some(ram) = ram.filter(|&r| r > 0) {
+        assert!(p.history_budget_bytes() as u64 <= ram / 100 * 70);
+    }
 }

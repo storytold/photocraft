@@ -1,6 +1,6 @@
 use super::planes::{color_count, edit_mode, luminosity, read_plane, tone};
 use super::view::{color_names, composite_name};
-use super::{BlendMode, Document, EngineError, LayerContent, LayerId, Result, Session, Value, blend_channel, from_rgba, sel, to_rgba};
+use super::{BlendMode, ColorMode, Document, EngineError, LayerContent, LayerId, Result, Session, Value, blend_channel, from_rgba, sel, to_rgba};
 
 // ---------------------------------------------------------------------------------------------
 // Channel references
@@ -23,6 +23,7 @@ pub enum ChanRef {
 /// Resolve channel references; a color-name object cannot fall back to a named alpha channel.
 pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
     let mode = edit_mode(doc);
+    let is_index = |name: &str| doc.mode == ColorMode::Indexed && name.eq_ignore_ascii_case(composite_name(doc.mode));
     match v {
         Value::Number(n) => n.as_u64().map(|i| ChanRef::Alpha(i as usize)),
         Value::Object(o) => {
@@ -32,6 +33,9 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
                 return doc.channels.iter().position(|c| c.name == name).map(ChanRef::Alpha);
             }
             if let Some(name) = o.get("color").and_then(Value::as_str) {
+                if is_index(name) {
+                    return Some(ChanRef::Composite);
+                }
                 let names = color_names(mode);
                 let k = names.iter().position(|n| n.eq_ignore_ascii_case(name))?;
                 Some(if names.len() == 1 { ChanRef::Composite } else { ChanRef::Color(k) })
@@ -58,7 +62,7 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
             if let Some(k) = color_names(mode).iter().position(|n| n.eq_ignore_ascii_case(&l)) {
                 return Some(if color_names(mode).len() == 1 { ChanRef::Composite } else { ChanRef::Color(k) });
             }
-            doc.channels.iter().position(|c| c.name == *s).map(ChanRef::Alpha)
+            doc.channels.iter().position(|c| c.name == *s).map(ChanRef::Alpha).or_else(|| is_index(s).then_some(ChanRef::Composite))
         }
         _ => None,
     }
@@ -225,7 +229,7 @@ fn ref_planes(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r
     })
 }
 
-/// One grayscale plane (composites reduce to luminosity, as in Calculations).
+/// One grayscale plane (composites reduce to Gray, as in Calculations).
 pub(super) fn gray_plane(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r: ChanRef) -> Result<Vec<f32>> {
     let mut planes = ref_planes(doc, layer, active, r)?;
     if planes.len() == 1
@@ -234,6 +238,33 @@ pub(super) fn gray_plane(doc: &Document, layer: Option<LayerId>, active: Option<
         return Ok(only);
     }
     let fmt = doc.pixel_format();
+    // This CMS transform matches the measured default sRGB/RGB8 Gray values (#14512).
+    // Other profiles, depths and modes are unmeasured and must keep their existing conversion.
+    if fmt.mode == photocraft_color::ColorMode::Rgb
+        && fmt.sample == photocraft_color::SampleType::U8
+        && let [red, green, blue] = planes.as_slice()
+    {
+        use craft_cms::{Builtin, TransformOptions};
+        use rayon::prelude::*;
+
+        let profile = crate::color_cmds::document_profile(doc);
+        if profile.same_bytes(Builtin::Srgb.profile()) {
+            let error = |e| EngineError::Other(format!("RGB to Gray conversion failed: {e}"));
+            let transform = craft_cms::cached(&profile, Builtin::GrayGamma22.profile(), TransformOptions::default()).map_err(error)?;
+            return red
+                .par_iter()
+                .zip(green)
+                .zip(blue)
+                .map_init(
+                    || [0.0; 16],
+                    |out, ((&r, &g), &b)| {
+                        transform.eval(&[r, g, b], out).map_err(error)?;
+                        Ok(out[0])
+                    },
+                )
+                .collect();
+        }
+    }
     let n = planes.first().map_or(0, Vec::len);
     let mut px = vec![0.0f32; fmt.channels()];
     Ok((0..n)
@@ -252,11 +283,41 @@ pub(super) fn gray_plane(doc: &Document, layer: Option<LayerId>, active: Option<
 /// A source spec `{document?, layer?, channel, invert?}`, reduced to planes over the canvas of
 /// the active document (sizes must match, as in Photoshop).
 pub(super) fn source(s: &Session, p: &Value, cmd: &str, gray: bool) -> Result<Vec<Vec<f32>>> {
+    resolve_source(s, p, cmd, gray)?.planes(cmd)
+}
+
+/// A source spec checked and resolved against the session, ready to read on any thread: the
+/// cheap part of [`source`]. Reading its pixels ([`ResolvedSource::planes`]) renders composites
+/// and walks whole channels, which on a large document takes seconds, so a background job calls
+/// [`resolve_source`] on the UI thread and [`ResolvedSource::planes`] on its worker.
+pub(super) struct ResolvedSource {
+    doc: std::sync::Arc<Document>,
+    r: ChanRef,
+    layer: Option<LayerId>,
+    active: Option<LayerId>,
+    merged_transparency: bool,
+    gray: bool,
+    invert: bool,
+}
+
+pub(super) fn resolve_source(s: &Session, p: &Value, cmd: &str, gray: bool) -> Result<ResolvedSource> {
     let di = doc_index(s, p, "document")?;
     let st = &s.documents()[di];
     let target = s.active().ok_or(EngineError::NoDocument)?;
     if st.doc.size != target.doc.size {
         return Err(bad(cmd, format!("source document \"{}\" is {}×{}; it must match the target size", st.doc.name, st.doc.size.width, st.doc.size.height)));
+    }
+    // Apply Image reads only a source of the target's bit depth (#14480); its dialog lists no other.
+    if cmd == "image.applyImage" && st.doc.depth != target.doc.depth {
+        return Err(bad(
+            cmd,
+            format!(
+                "source document \"{}\" is {} bit; it must match the target's bit depth ({} bit)",
+                st.doc.name,
+                st.doc.depth.bits(),
+                target.doc.depth.bits()
+            ),
+        ));
     }
     let r = if p.get("channel") == Some(&serde_json::json!({"targeted": true})) {
         // Resolve on replay, before the calculation creates a channel. A string selector would
@@ -271,27 +332,94 @@ pub(super) fn source(s: &Session, p: &Value, cmd: &str, gray: bool) -> Result<Ve
         p.get("channel").map_or(Some(ChanRef::Composite), |v| parse_ref(v, &st.doc)).ok_or_else(|| bad(cmd, "unknown `channel`"))?
     };
     let layer = source_layer(&st.doc, p, cmd)?;
-    let mut planes = if r == ChanRef::Transparency && p.get("layer").is_some_and(|v| v == "merged") {
+    Ok(ResolvedSource {
+        doc: st.doc.clone(),
+        r,
+        layer,
+        active: st.active_layer,
         // An explicit merged transparency source reads all visible layers. An omitted layer
         // retains the existing active-layer transparency behavior.
-        vec![photocraft_compose::render(&st.doc, st.doc.bounds()).px.iter().map(|p| p[3]).collect()]
-    } else if gray {
-        vec![gray_plane(&st.doc, layer, st.active_layer, r)?]
-    } else {
-        ref_planes(&st.doc, layer, st.active_layer, r)?
-    };
-    // Guard every caller (`.remove(0)` / `src[0]`) against an empty source.
-    if planes.is_empty() {
-        return Err(bad(cmd, "the source has no channels"));
+        merged_transparency: r == ChanRef::Transparency && p.get("layer").is_some_and(|v| v == "merged"),
+        gray,
+        invert: p.get("invert").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+impl ResolvedSource {
+    /// A layer's transparency over only the part of the canvas it can cover, as `(band, plane)`:
+    /// the plane is the layer's alpha inside `band` and the layer is transparent outside it.
+    /// `None` when the source is not one layer's own transparency with a transparent default
+    /// pixel (merged, inverted, a Background without alpha, a shape with no pixel cache): use
+    /// [`Self::planes`] then.
+    ///
+    /// [`Self::planes`] reads the whole canvas as RGBA `f32` to keep one channel of it: on a
+    /// gigapixel canvas that is tens of gigabytes of working memory and seconds of conversion,
+    /// even for a layer that covers a corner. This reads the alpha samples alone, only inside
+    /// the layer's tiles, in parallel rows.
+    /// `canceled` is asked between batches of rows: once it says so the rest are left unread
+    /// (the caller then drops the result).
+    pub(super) fn transparency_band(&self, canceled: &dyn Fn() -> bool) -> Option<(photocraft_geom::Rect, Vec<f32>)> {
+        if self.r != ChanRef::Transparency || self.merged_transparency || self.invert {
+            return None;
+        }
+        let doc = &*self.doc;
+        let s = doc.layer(self.layer.or(self.active)?)?.surface()?;
+        let fmt = s.format();
+        if !fmt.alpha {
+            return None;
+        }
+        let a = fmt.mode.color_channels();
+        // Untiled pixels read as the default pixel: it must be transparent for them to be skipped.
+        if s.default_pixel().get(a).is_none_or(|v| *v != 0.0) {
+            return None;
+        }
+        let band = s.tile_bounds().intersect(&doc.bounds());
+        if band.is_empty() {
+            return Some((photocraft_geom::Rect::EMPTY, Vec::new()));
+        }
+        let w = band.width() as usize;
+        let mut plane = vec![0.0f32; w * band.height() as usize];
+        // Rows in parallel, a batch at a time, checking for cancellation between batches.
+        const BATCH_ROWS: usize = 256;
+        for (k, batch) in plane.chunks_mut(w * BATCH_ROWS).enumerate() {
+            if canceled() {
+                break;
+            }
+            let row = |(i, out): (usize, &mut [f32])| s.sample_row_strided(band.y0 + (k * BATCH_ROWS + i) as i32, band.x0, 1, a, out);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                use rayon::prelude::*;
+                batch.par_chunks_mut(w).enumerate().for_each(row);
+            }
+            #[cfg(target_arch = "wasm32")]
+            batch.chunks_mut(w).enumerate().for_each(row);
+        }
+        Some((band, plane))
     }
-    if p.get("invert").and_then(Value::as_bool).unwrap_or(false) {
-        for pl in &mut planes {
-            for v in pl.iter_mut() {
-                *v = 1.0 - *v;
+
+    /// The source's planes over its document's canvas (the heavy part of [`source`]).
+    pub(super) fn planes(&self, cmd: &str) -> Result<Vec<Vec<f32>>> {
+        let doc = &*self.doc;
+        let mut planes = if self.merged_transparency {
+            vec![photocraft_compose::render(doc, doc.bounds()).px.iter().map(|p| p[3]).collect()]
+        } else if self.gray {
+            vec![gray_plane(doc, self.layer, self.active, self.r)?]
+        } else {
+            ref_planes(doc, self.layer, self.active, self.r)?
+        };
+        // Guard every caller (`.remove(0)` / `src[0]`) against an empty source.
+        if planes.is_empty() {
+            return Err(bad(cmd, "the source has no channels"));
+        }
+        if self.invert {
+            for pl in &mut planes {
+                for v in pl.iter_mut() {
+                    *v = 1.0 - *v;
+                }
             }
         }
+        Ok(planes)
     }
-    Ok(planes)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -379,3 +507,7 @@ pub(super) fn mask_plane(s: &Session, p: &Value, cmd: &str) -> Result<Option<Vec
         Some(m) => Ok(Some(source(s, &m, cmd, true)?.remove(0))),
     }
 }
+
+#[cfg(test)]
+#[path = "calculations_gray_channel_tests.rs"]
+mod calculations_gray_channel_tests;

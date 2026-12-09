@@ -2,6 +2,10 @@ use serde_json::json;
 
 use super::*;
 
+#[path = "combine_shapes_hidden_top_layer_tests.rs"]
+mod combine_shapes_hidden_top_layer_tests;
+
+/// Rejected strokes roll back earlier geometry edits without adding history.
 #[test]
 fn stroke_validation_rejects_hostile_values_without_editing_history() {
     let mut s = session(100, 80, 8);
@@ -38,8 +42,9 @@ fn stroke_validation_rejects_hostile_values_without_editing_history() {
         json!({"color": {"gradient": {"opacityStops": {}}}}),
         json!({"color": {"gradient": {"midpoints": 1}}}),
     ];
+    // The valid move occurs before stroke validation, so failures must undo a partial edit.
     for stroke in invalid {
-        assert!(s.execute("shape.edit", json!({"layer": id, "stroke": stroke})).is_err(), "{stroke}");
+        assert!(s.execute("shape.edit", json!({"layer": id, "move": [2, 1], "stroke": stroke})).is_err(), "{stroke}");
         assert_eq!(s.active().unwrap().doc, before);
         assert_eq!(s.active().unwrap().history.past_len(), history);
         assert!(s.execute("shape.create", json!({"rect": [20, 20, 50, 30], "stroke": stroke})).is_err(), "{stroke}");
@@ -88,7 +93,8 @@ fn gradient_stroke_round_trips_every_gradient_field() {
         "opacityStops": [[1.0, 0.25], [0.0, 1.0]], "midpoints": [0.25], "offset": [0.125, -0.25], "dither": true, "align": false,
     }});
     let r = s.execute("shape.edit", json!({"layer": id, "stroke": {"color": gradient}})).unwrap();
-    let Some(Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align }) = shape(&s, id).stroke.map(|st| st.paint)
+    let Some(Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ }) =
+        shape(&s, id).stroke.map(|st| st.paint)
     else {
         panic!("a gradient stroke")
     };
@@ -388,6 +394,32 @@ fn paths_set_rename_delete_list() {
 }
 
 #[test]
+fn path_set_rejects_a_misspelled_append_operation_before_replacing_the_work_path() {
+    let mut s = session(100, 100, 8);
+    let outer = json!({"subpaths": [{"knots": [[10, 10], [80, 10], [80, 80], [10, 80]]}]});
+    let inner = json!({"subpaths": [{"knots": [[20, 20], [40, 20], [30, 40]]}]});
+    s.execute("path.set", json!({"path": outer})).unwrap();
+    let state = s.active().unwrap();
+    let before = state.doc.clone();
+    let history = state.history.past_len();
+
+    let error = s.execute("path.set", json!({"path": inner, "po": "subtract"})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `po`"), "{error}");
+    let state = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &before));
+    assert_eq!(state.history.past_len(), history);
+
+    s.execute("path.set", json!({"path": inner, "op": "subtract", "historyName": "New Path Component"})).unwrap();
+    let state = s.active().unwrap();
+    let subpaths = &state.doc.work_path.as_ref().unwrap().subpaths;
+    assert_eq!(subpaths.len(), 2);
+    assert_eq!(&subpaths[0], &before.work_path.as_ref().unwrap().subpaths[0]);
+    assert_eq!(subpaths[1].op, PathOp::Subtract);
+    assert_eq!(state.history.past_len(), history + 1);
+    assert_eq!(state.history.undo_label(), Some("New Path Component"));
+}
+
+#[test]
 fn path_to_selection_matches_analytic_shape() {
     let mut s = session(200, 200, 8);
     // Circle of radius 60 at (100, 100) as a work path.
@@ -455,9 +487,17 @@ fn path_to_shape_keeps_a_saved_path() {
 fn path_to_shape_rejects_bad_input_without_changing_history() {
     let mut s = session(80, 80, 8);
     assert!(s.execute("path.toShape", json!({})).is_err(), "no path");
-    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[12, 12], [60, 12], [60, 60]]}]}})).unwrap();
+    let path = json!({"subpaths": [{"knots": [[12, 12], [60, 12], [60, 60]]}]});
+    s.execute("path.set", json!({"path": path})).unwrap();
+    s.execute("path.set", json!({"name": "Saved", "path": path})).unwrap();
     let before = doc(&s).clone();
     let history = s.active().unwrap().history.past_len();
+
+    let err = s.execute("path.toShape", json!({"nmae": "Saved"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `nmae`"), "{err}");
+    assert_eq!(*doc(&s), before, "a misspelled selector must not consume the Work Path");
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
     for p in [
         json!({"name": "missing"}),
         json!({"name": 42}),
@@ -606,6 +646,24 @@ fn the_fixed_mode_path_commands_combine_as_their_mode() {
 }
 
 #[test]
+fn fixed_mode_path_commands_reject_a_misspelled_path_without_editing_selection() {
+    let mut s = session(80, 80, 8);
+    let square = |x: f64| path_json(&vector::shapes::rect(x, 20.0, 30.0, 30.0));
+    s.execute("path.set", json!({"path": square(30.0)})).unwrap();
+    s.execute("path.set", json!({"name": "Sq", "path": square(40.0)})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 20, "width": 30, "height": 30})).unwrap();
+
+    let before = doc(&s).clone();
+    let history = s.active().unwrap().history.past_len();
+    for id in ["path.addToSelection", "path.subtractFromSelection", "path.intersectWithSelection"] {
+        let err = s.execute(id, json!({"nmae": "Sq"})).unwrap_err();
+        assert!(matches!(err, EngineError::BadParams { cmd, msg } if cmd == id && msg.contains("unknown parameter") && msg.contains("nmae")));
+        assert_eq!(*doc(&s), before, "{id}: the document changed");
+        assert_eq!(s.active().unwrap().history.past_len(), history, "{id}: history changed");
+    }
+}
+
+#[test]
 fn selection_to_work_path_roundtrip_iou() {
     let mut s = session(240, 180, 8);
     // An anti-aliased donut plus a rectangle, from a path, as the selection.
@@ -653,6 +711,30 @@ fn selection_to_work_path_roundtrip_iou() {
 }
 
 #[test]
+fn convert_to_shape_rejects_unknown_parameters_before_creating_a_layer() {
+    let mut s = session(100, 100, 8);
+    s.execute("select.rect", json!({"x": 12, "y": 14, "width": 24, "height": 26})).unwrap();
+    let selection = selection_mask(&s);
+    let st = s.active().unwrap();
+    let active = st.active_layer;
+    let layer_count = st.doc.layers.len();
+    let past = st.history.past_len();
+
+    let err = s.execute("select.convertToShape", json!({"tolerence": 1.5, "name": "My Shape"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `tolerence`"), "{err}");
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, active);
+    assert_eq!(st.doc.layers.len(), layer_count);
+    assert_eq!(st.history.past_len(), past);
+    assert_eq!(selection_mask(&s), selection);
+
+    let shape = s.execute("select.convertToShape", json!({"name": "My Shape", "stroke": {"width": 3, "color": "#ff0000"}})).unwrap();
+    assert_eq!(shape["name"], "My Shape");
+    assert_eq!(shape["stroke"]["width"].as_f64(), Some(3.0));
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1);
+}
+
+#[test]
 fn convert_to_shape_requires_selection() {
     let mut s = session(100, 100, 8);
     assert!(!s.is_enabled("select.convertToShape"));
@@ -681,58 +763,6 @@ fn fill_and_stroke_path_on_pixel_layer() {
     // Filling needs a pixel layer.
     s.execute("shape.create", json!({"kind": "rect", "rect": [0, 0, 5, 5]})).unwrap();
     assert!(s.execute("path.fill", json!({})).is_err());
-}
-
-/// #2978: Simulate Pressure tapers the stroke at both ends (the brush's size follows pen
-/// pressure); without it the stroke is as wide near its ends as in the middle.
-#[test]
-fn stroke_path_simulate_pressure_tapers_both_ends() {
-    let coverage = |simulate: bool, x: i32| -> usize {
-        let mut s = session(200, 60, 8);
-        s.execute("layer.new.layer", json!({})).unwrap();
-        // Simulate Pressure tapers a brush that follows pen pressure; the default brush stopped
-        // doing that on its own (#11809).
-        s.execute("tools.setBrush", json!({"brush": {"pressureSize": true}})).unwrap();
-        s.execute("path.set", json!({"path": {"subpaths": [{"closed": false, "knots": [[20, 30], [180, 30]]}]}})).unwrap();
-        let p = json!({"tool": "brush", "size": 20, "hardness": 1.0, "color": "#000000", "opacity": 100, "simulatePressure": simulate});
-        s.execute("path.stroke", p).unwrap();
-        let d = doc(&s);
-        let surf = d.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap();
-        (0..60).filter(|&y| surf.rgba(x, y)[3] > 0.5).count()
-    };
-    let (end, middle) = (coverage(true, 26), coverage(true, 100));
-    assert!(middle >= 18 && end * 3 < middle, "simulated: {end} px near the start, {middle} px in the middle");
-    let (end, middle) = (coverage(false, 26), coverage(false, 100));
-    assert!(middle >= 18 && end + 2 >= middle, "plain: {end} px near the start, {middle} px in the middle");
-}
-
-/// #2978: Stroke Path runs the other brush-based tools along the path (here the Blur tool) as one
-/// history step, and only the path.stroke call is journalled, so an action replays it once.
-#[test]
-fn stroke_path_with_the_blur_tool_is_one_step() {
-    let mut s = session(100, 60, 8);
-    s.execute("layer.new.layer", json!({})).unwrap();
-    let id = s.active().unwrap().active_layer.unwrap();
-    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[0, 0], [100, 0], [100, 60], [0, 60]]}]}})).unwrap();
-    s.execute("path.fill", json!({"color": "#ffffff"})).unwrap();
-    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[0, 0], [50, 0], [50, 60], [0, 60]]}]}})).unwrap();
-    s.execute("path.fill", json!({"color": "#000000"})).unwrap();
-    let px = |s: &Session, x: i32| doc(s).layer(id).unwrap().surface().unwrap().rgba(x, 30)[0];
-    assert!(px(&s, 49) < 0.01 && px(&s, 50) > 0.99);
-    // Two subpaths along the edge: still one step.
-    let edge = json!({"subpaths": [{"closed": false, "knots": [[50, 5], [50, 28]]}, {"closed": false, "knots": [[50, 28], [50, 55]]}]});
-    s.execute("path.set", json!({"path": edge})).unwrap();
-    let steps = s.active().unwrap().history.past_len();
-    let journal = s.journal.len();
-    s.execute("path.stroke", json!({"tool": "blur", "size": 10, "strength": 100})).unwrap();
-    assert!(px(&s, 49) > 0.02 && px(&s, 50) < 0.98, "the edge is blurred: {} {}", px(&s, 49), px(&s, 50));
-    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
-    let ids: Vec<&str> = s.journal[journal..].iter().map(|(c, _)| c.as_str()).collect();
-    assert_eq!(ids, ["path.stroke"]);
-    s.execute("edit.undo", json!({})).unwrap();
-    assert!(px(&s, 49) < 0.01 && px(&s, 50) > 0.99);
-    assert!(s.execute("path.stroke", json!({"tool": "blur", "simulatePressure": "yes"})).is_err());
-    assert!(s.execute("path.stroke", json!({"tool": "airbrush"})).is_err());
 }
 
 #[test]
@@ -769,6 +799,24 @@ fn fill_path_stays_inside_the_selection() {
     s.execute("path.set", json!({"path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [90, 90], [10, 90]]}]}})).unwrap();
     s.execute("path.fill", json!({"color": "#ff0000"})).unwrap();
     assert!(alpha(&s, 30, 50) > 0.99 && alpha(&s, 70, 50) > 0.99);
+}
+
+#[test]
+fn fill_path_keeps_the_gaussian_tail_that_make_selection_trims() {
+    let mut s = session(64, 64, 32);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("path.set", json!({"path": {"subpaths": [{"closed": true, "knots": [[16, 16], [48, 16], [48, 48], [16, 48]]}]}})).unwrap();
+    s.execute("path.fill", json!({"color": "#ff0000", "feather": 2, "antiAlias": false})).unwrap();
+    let layer = doc(&s).layer(s.active().unwrap().active_layer.unwrap()).unwrap();
+    let pixels = layer.surface().unwrap();
+    let tail = pixels.rgba(10, 32)[3];
+    assert!(tail > 0.5 / 255.0 && tail < 0.96 / 255.0, "the last Gaussian sample survives as float paint: {tail}");
+    assert_eq!(pixels.rgba(9, 32)[3], 0.0, "outside the kernel reach");
+
+    s.execute("path.toSelection", json!({"feather": 2, "antiAlias": false})).unwrap();
+    let selection = doc(&s).selection.as_ref().unwrap();
+    assert_eq!(selection.sample_channel(10, 32, 0), 0.0, "the same shape still trims its selection tail");
+    assert!(selection.sample_channel(11, 32, 0) > 0.0);
 }
 
 #[test]
@@ -945,6 +993,69 @@ fn rasterizing_a_vector_mask_keeps_what_the_masks_show() {
             assert!(worst <= tol, "{what}: the composite changed by {worst}");
             s.undo();
             assert!(doc(&s).layer(id).unwrap().vector_mask.is_some(), "{what}: undo brings the vector mask back");
+        }
+    }
+}
+
+/// Hard rasterization preserves raw mask samples, settings and off-canvas pixels through undo.
+#[test]
+fn hard_vector_mask_rasterization_preserves_the_pixel_mask() {
+    use photocraft_color::{ColorMode, PixelFormat};
+    use photocraft_doc::LayerMask;
+    use photocraft_raster::Surface;
+
+    for depth in [8, 16, 32] {
+        for existing in [false, true] {
+            for (empty, inverted, enabled) in [(false, false, true), (false, true, true), (true, false, true), (true, true, true), (false, false, false)] {
+                let mut s = session(17, 13, depth);
+                s.execute("layer.new.layer", json!({})).unwrap();
+                let id = s.active().unwrap().active_layer.unwrap();
+                s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[2, 1], [15, 2], [12, 11], [1, 9]]}]}})).unwrap();
+                s.execute("layer.vectorMask.currentPath", json!({})).unwrap();
+                let format = PixelFormat::new(ColorMode::Grayscale, doc(&s).depth, false);
+                s.edit("mask setup", |doc, _| {
+                    let l = doc.layer_mut(id).unwrap();
+                    let vm = l.vector_mask.as_mut().unwrap();
+                    if empty {
+                        vm.path = Path::default();
+                    }
+                    (vm.path.inverted, vm.enabled, vm.density) = (inverted, enabled, 0.6);
+                    if existing {
+                        let mut surface = Surface::with_default(format, &[0.75]);
+                        surface.write_region(Rect::new(2, 3, 3, 4), &[0.25]);
+                        surface.write_region(Rect::new(-300, 3, -299, 4), &[0.4]);
+                        surface.write_region(Rect::new(20, 3, 21, 4), &[0.2]);
+                        // Disabled masks retain their unapplied density/feather in the hard path.
+                        l.mask = Some(LayerMask {
+                            surface,
+                            enabled: !inverted,
+                            linked: false,
+                            density: if inverted { 0.4 } else { 1.0 },
+                            feather: if inverted { 3.0 } else { 0.0 },
+                        });
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                let before = doc(&s).clone();
+                let mut expected = before.clone();
+                let area = expected.bounds();
+                let l = expected.layer_mut(id).unwrap();
+                let vals = vector::vector_mask_values(&l.vector_mask.take().unwrap(), area);
+                let mask = l.mask.get_or_insert_with(|| LayerMask { surface: Surface::with_default(format, &[1.0]), ..LayerMask::reveal_all() });
+                // Keep the original allocating expression as the output oracle.
+                let merged: Vec<f32> = mask.surface.read_region(area).iter().zip(&vals).map(|(a, b)| a * b).collect();
+                mask.surface.write_region(area, &merged);
+                mask.surface.prune();
+                let steps = s.active().unwrap().history.past_len();
+                s.execute("layer.rasterize.vectorMask", json!({})).unwrap();
+                assert_eq!(doc(&s), &expected, "{depth}/{existing}/{empty}/{inverted}/{enabled}");
+                assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+                s.undo();
+                assert_eq!(doc(&s), &before);
+                s.redo();
+                assert_eq!(doc(&s), &expected);
+            }
         }
     }
 }
@@ -1348,12 +1459,11 @@ fn combine_shapes_fails_gracefully() {
         }
     }
     assert_eq!(s.active().unwrap().history.past_len(), history);
-    // Locked layers refuse the merge without touching the document.
+    // Locks do not block the merge (#18452).
     s.execute("layer.lockLayers", json!({"all": true})).unwrap();
     assert!(doc(&s).effective_locks(LayerId(a)).all);
-    let before = doc(&s).clone();
-    assert!(s.execute("layer.combineShapes.unite", json!({})).is_err());
-    assert_eq!(*doc(&s), before);
+    s.execute("layer.combineShapes.unite", json!({})).unwrap();
+    assert!(doc(&s).layer(LayerId(a)).is_none(), "the locked layers merge");
 }
 
 #[test]

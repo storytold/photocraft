@@ -5,7 +5,7 @@
 //! `app.ui.docking` is the live [`Workspace`]; the registry (`panels::registry`) names every panel it may hold.
 //! The lock is `app.workspaces.set.locked`.
 
-use craft::behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, PanelPlace, PanelState, Permissions, SplitSize, Target};
+use craft::behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, PanelPlace, PanelState, Permissions, SplitSize, Target, node_at};
 use craft::behavior::{DockSide, EditEvent, EditEvents, IconId};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -18,9 +18,10 @@ use craft::ui::docking::{
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
 use craft::ui::primitives::IconSpec;
+use craft::ui::shell::ScreenMode;
 use serde_json::{Map, Value, json};
 
-use super::registry::{self, CANVAS, CANVAS_MIN, LEGACY_GROUPS, TOOLBAR};
+use super::registry::{self, CANVAS, CANVAS_MIN, LEGACY_GROUPS, TOOL_PRESETS_FLOAT_WIDTH, TOOLBAR};
 use crate::PhotocraftApp;
 
 /// The saved arrangement: layout, hidden panels with their return places, and the floated panels' docked places.
@@ -42,11 +43,28 @@ pub(crate) fn is_shown(app: &PhotocraftApp, id: &str) -> bool {
     app.ui.docking.layout().contains(&id.to_owned())
 }
 
-/// Whether `panel`'s Window menu row is checked: it is in the layout, or, in a column collapsed to icons, its flyout is
-/// open.
+/// Whether `panel` is open: it is in the layout, or, in a column collapsed to icons, its flyout is open. The Window
+/// menu ticks by [`window_menu_checked`].
 pub(crate) fn is_checked(app: &PhotocraftApp, id: &str) -> bool {
     let panel = id.to_owned();
     if app.ui.docking.layout().opens_in_flyout(&panel) { app.ui.flyout.as_ref() == Some(&panel) } else { is_shown(app, id) }
+}
+
+/// Whether `panel`'s Window menu row is checked: it is the active tab of its group, docked or floating, as the
+/// reference application ticks it (#19813); a panel behind another tab is not. A minimized group still ticks its active
+/// tab. Not measured, so as [`is_checked`] has it: a column collapsed to icons ticks the panel whose flyout is open, and
+/// a panel in a stack of entries (no tabs) is ticked while it is in the layout.
+pub(crate) fn window_menu_checked(app: &PhotocraftApp, id: &str) -> bool {
+    let panel = id.to_owned();
+    let layout = app.ui.docking.layout();
+    if layout.opens_in_flyout(&panel) {
+        return app.ui.flyout.as_ref() == Some(&panel);
+    }
+    let Some(place) = layout.place(&panel) else { return false };
+    if let Some(Node::Tabs { panels, active, .. }) = layout.node_of(&place) {
+        return panels.get(*active) == Some(&panel);
+    }
+    layout.group(&place).is_none_or(|group| group.active_panel() == Some(&panel))
 }
 
 /// Whether `panel` shows: the active tab of its group in an expanded column, neither the group minimized nor its column
@@ -57,6 +75,9 @@ pub(crate) fn is_front(app: &PhotocraftApp, id: &str) -> bool {
     layout.panel_state(&panel) == PanelState::Front || (layout.opens_in_flyout(&panel) && app.ui.flyout.as_ref() == Some(&panel))
 }
 
+/// The panel that is a transient window: a fresh launch closes it, and a toggle that finds it in front closes it.
+const TRANSIENT_PANEL: &str = "brushSettings";
+
 /// Shows or hides panel `id` (an id or a label). `Some(true)` opens a hidden panel at its place, and brings a shown
 /// one to the front, expanding its minimized group; `Some(false)` closes it; `None` shows a panel that is hidden,
 /// minimized or behind another tab and closes one that is in front. A panel in a column collapsed to icons opens and
@@ -64,6 +85,22 @@ pub(crate) fn is_front(app: &PhotocraftApp, id: &str) -> bool {
 pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) -> Result<bool, String> {
     let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
     let owned = panel.to_owned();
+    // Brush Settings is a transient window (#17659): it shares the Brushes tab group, which is an icon, so a toggle
+    // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout. A locked
+    // workspace refuses the close: in a flyout the toggle then closes only the flyout, as for any panel of icons.
+    if show.is_none() && panel == TRANSIENT_PANEL && is_front(app, panel) {
+        // The flyout id outlives an expanded column until the next dock pass: only a column of icons opens it.
+        let in_flyout = app.ui.docking.layout().opens_in_flyout(&owned) && app.ui.flyout.as_ref() == Some(&owned);
+        if let Err(error) = apply(app, vec![Action::close(owned)])
+            && !in_flyout
+        {
+            return Err(error);
+        }
+        if in_flyout {
+            app.ui.flyout = None;
+        }
+        return Ok(false);
+    }
     let show = show.unwrap_or_else(|| !is_front(app, panel));
     if app.ui.docking.layout().opens_in_flyout(&owned) {
         app.ui.flyout = show.then_some(owned);
@@ -73,9 +110,11 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
         return Ok(false);
     }
     let action = if show { Action::open(owned.clone(), None) } else { Action::close(owned.clone()) };
+    // During the dock pass `apply` only queues the action, so the workspace it makes tells where the panel opens.
+    let (next, _) = planned(app, std::slice::from_ref(&action))?;
     apply(app, vec![action])?;
     // A panel that opened into a column of icons shows in its flyout.
-    if show && app.ui.docking.layout().opens_in_flyout(&owned) {
+    if show && next.layout().opens_in_flyout(&owned) {
         app.ui.flyout = Some(owned);
     }
     Ok(show)
@@ -93,7 +132,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, actions: Vec<Action<String>>) -> Re
 
 /// [`apply`], for the actions of a dock pass whose divider drag or window move is still `dragging`: the steps of a
 /// drag change the workspace, and the layout is remembered once, when the drag commits ([`show`]).
-fn apply_during(app: &mut PhotocraftApp, actions: Vec<Action<String>>, dragging: bool) -> Result<Vec<String>, String> {
+fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragging: bool) -> Result<Vec<String>, String> {
+    if let Some(width) = named_collapse(app, &actions) {
+        actions.push(width);
+    }
     let (next, closed) = planned(app, &actions)?;
     if request_actions(app.ctx(), actions).is_ok() {
         return Ok(closed);
@@ -104,6 +146,38 @@ fn apply_during(app: &mut PhotocraftApp, actions: Vec<Action<String>>, dragging:
         crate::dock::persist(app);
     }
     Ok(closed)
+}
+
+/// When the column arrow or iconic command collapses an expanded dock, start wide enough for the
+/// framework's named rows. A restored iconic column or one with a remembered width keeps its width.
+fn named_collapse(app: &PhotocraftApp, actions: &[Action<String>]) -> Option<Action<String>> {
+    use craft::ui::docking::IconicSizes;
+    use craft::ui::style::{StyleCx, TypeRole};
+
+    let [Action::SetIconic { panel, iconic: true, .. }] = actions else { return None };
+    let layout = app.ui.docking.layout();
+    let place @ PanelPlace::Dock { .. } = layout.place(panel)? else { return None };
+    let column = layout.column(&place)?;
+    if column.iconic || column.iconic_width.is_some() {
+        return None;
+    }
+    let ctx = app.ctx();
+    let width = StyleCx::with_root(ctx, |cx| {
+        let sizes = IconicSizes::style(cx);
+        // Commands can collapse a column before the first window pass initializes egui's fonts.
+        if ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT) == 0 {
+            return sizes.labels.ceil();
+        }
+        let longest = column
+            .groups
+            .iter()
+            .flat_map(|group| &group.panels)
+            .filter_map(|id| registry::entry(id))
+            .map(|entry| cx.text_width(TypeRole::Label, &(entry.label)()))
+            .fold(0.0_f32, f32::max);
+        sizes.labels.max(sizes.cell + cx.tokens.space.gap.item + longest).ceil()
+    });
+    Some(Action::resize_iconic(panel.clone(), Some(width)))
 }
 
 /// Whether a workspace gesture of the pass (a divider drag, a window move) is still running after it: its last
@@ -148,13 +222,21 @@ pub(crate) struct DockSpecs {
     documents: String,
     /// The toolbar's cells ([`super::toolbar::cells`]).
     toolbar_cells: usize,
+    /// A standalone Tool Presets window can be narrower than a docked or shared group.
+    tool_presets_floating_alone: bool,
 }
 
 impl DockSpecs {
     /// The specs' model for the interface language and the toolbar now.
     fn of(app: &PhotocraftApp) -> Self {
         let labels = registry::PANELS.iter().map(|entry| (entry.id.to_owned(), (entry.label)())).collect();
-        DockSpecs { lang: crate::i18n::current().code().to_owned(), labels, documents: tl!("Documents").to_string(), toolbar_cells: super::toolbar::cells(app) }
+        DockSpecs {
+            lang: crate::i18n::current().code().to_owned(),
+            labels,
+            documents: tl!("Documents").to_string(),
+            toolbar_cells: super::toolbar::cells(app),
+            tool_presets_floating_alone: tool_presets_floating_alone(app),
+        }
     }
 }
 
@@ -180,12 +262,20 @@ impl Default for DockModel {
     }
 }
 
-/// The spec model for the interface language and the toolbar now: the held one while both are unchanged.
+fn tool_presets_floating_alone(app: &PhotocraftApp) -> bool {
+    app.ui.docking.layout().floating.iter().any(|window| window.contains("toolPresets") && window.panels().count() == 1)
+}
+
+/// Keep the specs while the language, toolbar shape and floating Tool Presets limit are unchanged.
 fn dock_specs(app: &mut PhotocraftApp) -> Arc<Tracked<DockSpecs>> {
     let lang = crate::i18n::current().code();
     let toolbar_cells = super::toolbar::cells(app);
     let held = &app.dock_model.specs;
-    if held.lang != lang || held.toolbar_cells != toolbar_cells || held.labels.is_empty() {
+    if held.lang != lang
+        || held.toolbar_cells != toolbar_cells
+        || held.tool_presets_floating_alone != tool_presets_floating_alone(app)
+        || held.labels.is_empty()
+    {
         app.dock_model.specs = Arc::new(Tracked::new(DockSpecs::of(app)));
     }
     Arc::clone(&app.dock_model.specs)
@@ -200,7 +290,8 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
     }
     let Some(entry) = registry::entry(panel) else { return PanelSpec::new(panel.to_owned()) };
     let label = specs.labels.iter().find(|(id, _)| id == panel).map_or_else(|| (entry.label)(), |(_, label)| label.clone());
-    let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(entry.icon))).limits(SizeLimits::at_least(egui::vec2(entry.min[0], entry.min[1])));
+    let least_width = if panel == "toolPresets" && specs.tool_presets_floating_alone { TOOL_PRESETS_FLOAT_WIDTH } else { entry.min[0] };
+    let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(entry.icon))).limits(SizeLimits::at_least(egui::vec2(least_width, entry.min[1])));
     if let Some(heights) = entry.heights {
         spec = spec.heights(heights);
     }
@@ -208,9 +299,9 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
         spec = spec.float_size(egui::vec2(width, height));
     }
     if panel == TOOLBAR {
-        // The toolbar floats in the main window, as production's: its tooltips, tool flyouts and Edit Toolbar drawer
+        // The toolbar floats in the main window, as production's: its tooltips and tool flyouts
         // open beside the one-button-wide rail, which its own OS window would clip.
-        spec = spec.grid(DockGrid::rail(specs.toolbar_cells)).allow_native(false);
+        spec = spec.grid(DockGrid::rail(specs.toolbar_cells)).allow_native(false).allow_float_resize(false);
     }
     spec
 }
@@ -221,14 +312,33 @@ struct Panels<'a> {
 }
 
 impl DockPanels<String> for Panels<'_> {
-    /// A panel body is a memoized view keyed by its version (#16118); the canvas shows state that changes without a
-    /// command (the view, redraw progress, animation and job overlays), so it runs every pass.
+    /// A panel body is a memoized view keyed by its version (#16118).
     fn body(&mut self, panel: &String, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
         if panel == CANVAS {
             body(self.app, ui, panel);
         } else {
             super::region_versions::show_panel(self.app, ui, panel);
         }
+    }
+
+    /// The version of what the dock shows for a panel, which keys its column and the docked tree. The document group
+    /// includes the status bar beside its memoized canvas view. A panel whose body does not show
+    /// (a tab behind another, in a minimized group or an icon column without its flyout) shows only its title and icon,
+    /// which every version holds.
+    fn content(&self, panel: &String) -> Option<u64> {
+        match panel.as_str() {
+            CANVAS => Some(super::region_versions::canvas_dock(self.app)),
+            TOOLBAR => Some(super::region_versions::toolbar(self.app)),
+            id if !is_front(self.app, id) => Some(super::region_versions::hidden_panel(self.app)),
+            id => Some(super::region_versions::panel(self.app, id)),
+        }
+    }
+
+    /// The document area shows apart from the docked tree: what it shows follows the pointer, so a move over it runs
+    /// only the document area while the tree and every panel in it replay. Its group view (`group_view`) is shown
+    /// for every tab of the canvas group.
+    fn group_view_apart(&self, panels: &[String], _active: usize) -> bool {
+        panels.iter().any(|panel| panel == CANVAS)
     }
 
     /// The canvas group is the document area: it draws its own tabs and documents in the group's rect. The toolbar's
@@ -268,8 +378,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
     (entry.body)(app, ui);
 }
 
-/// Draws the workspace, the canvas included, in the room `ui` has left. With `panels_hidden` (Shift+Tab: the panels
-/// hide and the tools stay) only the toolbar stays.
+/// Draws the workspace, the canvas included, in the room `ui` has left. Shift+Tab usually keeps
+/// the toolbar. In Standard mode it hides the toolbar with the panel column immediately to its right.
 ///
 /// The area shows the live workspace and writes none of it. Every change of the pass reaches [`apply`] once, after
 /// the pass: the area's own (tab picks, drops, menu rows, divider drags, window moves), then what the bodies asked
@@ -289,7 +399,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     let flyout = app.ui.flyout.clone();
     let specs = dock_specs(app);
     let keeps_toolbar = Arc::clone(&app.dock_model.keeps_toolbar);
-    let config = DockConfig::default().group_order_items(true).native_windows(cfg!(not(target_arch = "wasm32")));
+    let layout = workspace.layout();
+    let hide_toolbar = panels_hidden
+        && app.ui.view.screen_mode == ScreenMode::Standard
+        && matches!(layout.place(&TOOLBAR.to_owned()), Some(PanelPlace::Dock { ref path, column: 0, .. })
+            if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)),
+                Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
+    // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
+    let config = DockConfig::default().group_order_items(true).native_windows(cfg!(not(target_arch = "wasm32"))).overlay_edge_reveals(true);
     let output: DockAreaOutput<String> = {
         let mut panels = Panels { app: &mut *app };
         let mut area = DockArea::new(tl!("Panels").to_string(), Bind::given(workspace), &*specs, &mut panels, config);
@@ -300,9 +417,21 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             area = area.auto_collapse();
         }
         if panels_hidden {
-            area = area.hide(HidePanels::Except(&keeps_toolbar));
+            area = area.hide(if hide_toolbar { HidePanels::All } else { HidePanels::Except(&keeps_toolbar) });
         }
-        area.flyout(Bind::given(flyout)).show(ui)
+        // Hiding the toolbar with its side's panels leaves that side's edge reveal strip free, as the shell does for the
+        // sides it hides itself: the canvas then takes the same room as after Tab.
+        if hide_toolbar {
+            let mut room = ui.max_rect();
+            if crate::direction::is_rtl() {
+                room.max.x -= craft::ui::shell::EDGE_REVEAL_STRIP;
+            } else {
+                room.min.x += craft::ui::shell::EDGE_REVEAL_STRIP;
+            }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| area.flyout(Bind::given(flyout)).show(ui)).inner
+        } else {
+            area.flyout(Bind::given(flyout)).show(ui)
+        }
     };
     #[cfg(test)]
     probe::record_windows(&ctx, app.ui.docking.layout(), &output.windows);
@@ -335,7 +464,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     }
     // Files dropped on a floating panel's own window open as documents, and the main window comes forward.
     if !window_files.is_empty() {
-        app.open_dropped(&ctx, window_files, crate::file_open::DropTo::Window);
+        let files = window_files.into_iter().flat_map(|dropped| dropped.files).collect();
+        app.open_dropped(&ctx, files, crate::file_open::DropTo::Window);
     }
 }
 
@@ -764,7 +894,7 @@ pub(crate) fn load(app: &mut PhotocraftApp, saved: &Value) {
 /// closed (its place kept for when it opens). A workspace switch loads it as saved.
 pub(crate) fn load_at_launch(app: &mut PhotocraftApp, saved: &Value) {
     let mut workspace = loaded(saved);
-    let transient = "brushSettings".to_owned();
+    let transient = TRANSIENT_PANEL.to_owned();
     if workspace.layout().contains(&transient)
         && let Err(error) = workspace.apply(Action::close(transient), false, |panel: &String| permissions(panel))
     {
@@ -1067,5 +1197,21 @@ pub(crate) mod probe {
 mod tests;
 
 #[cfg(test)]
+#[path = "tool_presets_default_width_tests.rs"]
+mod tool_presets_default_width_tests;
+
+#[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod native_tests;
+
+#[cfg(test)]
+#[path = "window_menu_front_tab_check_tests.rs"]
+mod window_menu_front_tab_check_tests;
+
+#[cfg(test)]
+#[path = "dock_collapsed_column_names_tests.rs"]
+mod dock_collapsed_column_names_tests;
+
+#[cfg(test)]
+#[path = "dock_shift_tab_left_column_tests.rs"]
+mod dock_shift_tab_left_column_tests;
