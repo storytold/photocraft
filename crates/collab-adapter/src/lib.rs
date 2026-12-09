@@ -134,6 +134,14 @@ pub use structure::{StructuralDelta, StructuralStep};
 pub use transport::Link;
 pub use undo::{Actor, ActorHistory, UndoLog, UndoRefusal, UndoStep};
 pub use wire::{ClientMsg, ServerMsg, WireChanges, WireDelivery, WireEdit, WireError};
-pub use ws::browser::{BrowserClient, BrowserSocket, Request};
+#[cfg(not(target_arch = "wasm32"))]
+pub use ws::bridge::BridgedLink;
+pub use ws::browser::{BrowserClient, BrowserSocket, Request, SocketHandle};
 pub use ws::browser_session::{BrowserEvent, BrowserSession};
+#[cfg(not(target_arch = "wasm32"))]
+pub use ws::host::RelayHost;
+#[cfg(not(target_arch = "wasm32"))]
+pub use ws::native::TcpWebSocket;
+#[cfg(target_arch = "wasm32")]
+pub use ws::web::{WebSocketEvent, WebSocketLink};
 pub use ws::{Loopback, RelayService, Wire, WireSession};

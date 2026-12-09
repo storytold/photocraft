@@ -1,10 +1,17 @@
-//! The native WebSocket client: RFC 6455 over `std::net::TcpStream`.
+//! The native WebSocket: RFC 6455 over `std::net::TcpStream`, both ends of it.
 //!
-//! The cabinet terminates TLS, so this client speaks `ws://` and the host hands it the settled
-//! socket; the document and the token never enter the URL. The implementation is deliberately
-//! small: a blocking handshake, binary frames with the client mask, ping/pong and close. There is
-//! no fragmentation, no extension and no subprotocol, and a frame over [`crate::wire::MAX_WIRE_TEXT`]
-//! is refused before allocation. That is the whole surface the relay needs.
+//! The cabinet terminates TLS, so these sockets speak `ws://` and the host hands the settled
+//! socket down; the document and the token never enter the URL. The implementation is deliberately
+//! small: a blocking handshake, binary frames, the client mask in one direction and none in the
+//! other, ping/pong and close. There is no fragmentation, no extension and no subprotocol, and a
+//! frame over [`crate::wire::MAX_WIRE_TEXT`] is refused before allocation. That is the whole
+//! surface the relay needs.
+//!
+//! [`TcpWebSocket::connect`] is the desktop client. [`TcpWebSocket::accept`] is the server end of
+//! the same protocol: it answers a browser's upgrade and then serves the relay through it, which is
+//! what [`super::host::RelayHost`] does (the cabinet host, without an in-process relay). Both ends
+//! share one frame codec, so a case can put them on two threads of one process and still speak
+//! bytes over a real socket.
 //!
 //! The socket blocks, so [`super::WireSession`] is driven from the client's transport thread, not
 //! from the UI's layout pass (the seam's contract). The browser half is [`super::browser`].
@@ -20,10 +27,14 @@ use crate::wire::{MAX_WIRE_TEXT, WireError, b64_encode};
 const WEBSOCKET_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_HEADER: usize = 16 * 1024;
 
-/// A connected RFC 6455 client.
+/// A connected RFC 6455 socket, either end.
 pub struct TcpWebSocket {
     stream: TcpStream,
     closed: bool,
+    /// A client masks its frames; a server must not (RFC 6455 §5.3), so the direction decides.
+    mask_outgoing: bool,
+    /// A server refuses an unmasked client frame; a client refuses a masked server frame (§5.1).
+    expect_masked: bool,
 }
 
 impl TcpWebSocket {
@@ -47,15 +58,77 @@ impl TcpWebSocket {
         if !first.starts_with("HTTP/1.1 101") {
             return Err(WireError::Protocol(format!("the relay did not upgrade the connection: {first}")));
         }
-        let accept = response
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .find(|(name, _)| name.eq_ignore_ascii_case("sec-websocket-accept"))
-            .map(|(_, value)| value.trim().to_owned());
+        let accept = header_value(&response, "sec-websocket-accept");
         if accept.as_deref() != Some(expected.as_str()) {
             return Err(WireError::Protocol("the relay's Sec-WebSocket-Accept does not match the key".to_owned()));
         }
-        Ok(TcpWebSocket { stream, closed: false })
+        Ok(TcpWebSocket { stream, closed: false, mask_outgoing: true, expect_masked: false })
+    }
+
+    /// Accept a browser's upgrade on a settled socket and return the request target.
+    ///
+    /// The caller reads the target to identify the connection (the cabinet host puts the
+    /// authenticated peer there); the upgrade itself is complete when this returns, and a
+    /// malformed request is answered with an HTTP error before the socket is dropped.
+    pub fn accept(stream: TcpStream) -> Result<(TcpWebSocket, String), WireError> {
+        stream.set_nodelay(true).map_err(io_error)?;
+        let mut stream = stream;
+        let request = read_headers(&mut stream)?;
+        let request_line = request.split("\r\n").next().unwrap_or_default().to_owned();
+        let mut parts = request_line.split_whitespace();
+        let method = parts.next().unwrap_or_default();
+        let target = parts.next().unwrap_or_default();
+        if method != "GET" || target.is_empty() {
+            reject(&mut stream, "400 Bad Request", "the upgrade is not a GET with a target");
+            return Err(WireError::Protocol(format!("the upgrade request line is not a WebSocket GET: {request_line}")));
+        }
+        let Some(key) = header_value(&request, "sec-websocket-key") else {
+            reject(&mut stream, "400 Bad Request", "the upgrade carries no Sec-WebSocket-Key");
+            return Err(WireError::Protocol("the upgrade carries no Sec-WebSocket-Key".to_owned()));
+        };
+        let version = header_value(&request, "sec-websocket-version");
+        if version.as_deref() != Some("13") {
+            reject(&mut stream, "426 Upgrade Required", "this host speaks WebSocket version 13");
+            return Err(WireError::Protocol("the upgrade names a WebSocket version this host does not speak".to_owned()));
+        }
+        let response =
+            format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", expected_accept(&key));
+        stream.write_all(response.as_bytes()).map_err(io_error)?;
+        stream.flush().map_err(io_error)?;
+        Ok((TcpWebSocket { stream, closed: false, mask_outgoing: false, expect_masked: true }, target.to_owned()))
+    }
+
+    /// Another handle on the same connection, for a reader and a writer thread.
+    ///
+    /// Both handles share the socket's bytes: reads from one and writes from the other interleave
+    /// the way two threads on one `TcpStream` do. The masking role travels with the handle.
+    pub fn try_clone(&self) -> Result<TcpWebSocket, WireError> {
+        Ok(TcpWebSocket {
+            stream: self.stream.try_clone().map_err(io_error)?,
+            closed: self.closed,
+            mask_outgoing: self.mask_outgoing,
+            expect_masked: self.expect_masked,
+        })
+    }
+
+    /// Unblock a reader on another handle and close the connection (no close frame: the peer that
+    /// wants a polite close calls [`Wire::close`] first).
+    pub fn shutdown(&mut self) {
+        self.closed = true;
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+
+    /// Close with a status code and a reason (`1008` = policy violation), then stop reading.
+    pub fn close_with(&mut self, code: u16, reason: &str) {
+        if self.closed {
+            return;
+        }
+        let reason = reason.as_bytes();
+        let mut payload = Vec::with_capacity(2 + reason.len().min(123));
+        payload.extend_from_slice(&code.to_be_bytes());
+        payload.extend_from_slice(&reason[..reason.len().min(123)]);
+        let _ = self.write_frame(0x8, &payload);
+        self.closed = true;
     }
 
     fn write_frame(&mut self, opcode: u8, payload: &[u8]) -> Result<(), WireError> {
@@ -65,18 +138,23 @@ impl TcpWebSocket {
         let mut frame = Vec::with_capacity(payload.len().saturating_add(14));
         frame.push(0x80 | (opcode & 0x0f));
         let len = payload.len();
+        let mask_bit = if self.mask_outgoing { 0x80 } else { 0 };
         if len < 126 {
-            frame.push(0x80 | len as u8);
+            frame.push(mask_bit | len as u8);
         } else if len <= usize::from(u16::MAX) {
-            frame.push(0x80 | 126);
+            frame.push(mask_bit | 126);
             frame.extend_from_slice(&(len as u16).to_be_bytes());
         } else {
-            frame.push(0x80 | 127);
+            frame.push(mask_bit | 127);
             frame.extend_from_slice(&(len as u64).to_be_bytes());
         }
-        let mask = mask_key();
-        frame.extend_from_slice(&mask);
-        frame.extend(payload.iter().enumerate().map(|(i, byte)| byte ^ mask[i % 4]));
+        if self.mask_outgoing {
+            let mask = mask_key();
+            frame.extend_from_slice(&mask);
+            frame.extend(payload.iter().enumerate().map(|(i, byte)| byte ^ mask[i % 4]));
+        } else {
+            frame.extend_from_slice(payload);
+        }
         self.stream.write_all(&frame).map_err(io_error)?;
         self.stream.flush().map_err(io_error)
     }
@@ -102,6 +180,9 @@ impl TcpWebSocket {
         }
         if len > MAX_WIRE_TEXT as u64 {
             return Err(WireError::TooLarge { len: usize::try_from(len).unwrap_or(usize::MAX), limit: MAX_WIRE_TEXT });
+        }
+        if masked != self.expect_masked {
+            return Err(WireError::Protocol(if masked { "a server frame must not be masked".to_owned() } else { "a client frame must be masked".to_owned() }));
         }
         let mask = if masked {
             let mut bytes = [0u8; 4];
@@ -161,6 +242,18 @@ impl std::fmt::Debug for TcpWebSocket {
 
 fn io_error(error: std::io::Error) -> WireError {
     WireError::Io(error.to_string())
+}
+
+/// One header's value, case-insensitively, from an HTTP request or response.
+fn header_value(text: &str, name: &str) -> Option<String> {
+    text.lines().filter_map(|line| line.split_once(':')).find(|(field, _)| field.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim().to_owned())
+}
+
+/// Answer a request this socket will not upgrade, then let it drop.
+fn reject(stream: &mut TcpStream, status: &str, detail: &str) {
+    let response = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{detail}", detail.len());
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
 }
 
 /// Split `ws://host[:port]/path`.

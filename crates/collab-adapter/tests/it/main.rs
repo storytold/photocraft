@@ -3,6 +3,7 @@
 
 mod browser;
 mod frame;
+mod host;
 mod live;
 mod transport;
 

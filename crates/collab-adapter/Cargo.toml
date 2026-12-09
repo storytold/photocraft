@@ -23,3 +23,15 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 ruzstd = "0.9.1"
+
+# The browser profile's data plane is the same crate on wasm32: `web-sys` owns the socket, and
+# the callbacks feed the `BrowserSocket` the replica reads. Target-gated, so a native build and
+# the test run never see them; `cargo xtask wasm` compiles this half.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["BinaryType", "CloseEvent", "Document", "Element", "Event", "HtmlElement", "Location", "MessageEvent", "WebSocket", "Window"] }
+
+# The example drives the frame loop from a browser task; the library itself never spawns one.
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-futures = "0.4"

@@ -31,10 +31,16 @@ use crate::relay::{MockClient, MockRelay};
 use crate::seam::{Accepted, Delivery, Edit, Join, Peer, Presence, Refusal, RefusalCode, Role, Session};
 use crate::wire::{self, ClientMsg, ServerMsg, WireDelivery, WireEdit, WireError};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod bridge;
 pub mod browser;
 pub mod browser_session;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod host;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod native;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
 
 /// One frame in each direction of a socket.
 ///
@@ -325,10 +331,10 @@ impl RelayService {
     /// Answer one connection until it closes.
     pub fn serve(mut self, mut wire: Box<dyn Wire>) {
         while let Ok(bytes) = wire.recv() {
-            let Some(answer) = self.answer(&bytes) else {
-                break;
-            };
-            if wire.send(&answer).is_err() {
+            let Some(answer) = self.answer(&bytes) else { break };
+            if wire.send(&answer).is_err() || self.closed {
+                // `answer` closes the connection for a frame the host cannot parse: the refusal
+                // is the last frame, as documented there.
                 break;
             }
         }

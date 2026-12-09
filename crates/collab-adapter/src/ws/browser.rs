@@ -33,18 +33,59 @@
 //! crossed, and never guesses that it did not.
 
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 use super::{Wire, wire_refusal};
 use crate::seam::{Peer, Presence, Refusal, RefusalCode, Role};
 use crate::wire::{self, ClientMsg, ServerMsg, WireEdit, WireError};
 
 /// One browser WebSocket, as the UI frame sees it.
+///
+/// The queues live behind a shared lock, so the JS callbacks can feed the same socket through a
+/// [`SocketHandle`] while the session owns the [`BrowserSocket`] (the glue in the app layer).
 #[derive(Default)]
 pub struct BrowserSocket {
+    inner: Arc<Mutex<Channel>>,
+}
+
+#[derive(Default)]
+struct Channel {
     incoming: VecDeque<Vec<u8>>,
     outgoing: VecDeque<Vec<u8>>,
     open: bool,
     closed: bool,
+}
+
+/// How many answers may wait for the frame loop before the socket gives up.
+///
+/// The relay answers one request at a time, so a queue this long means the peer is sending frames
+/// nobody asked for. Dropping the socket is the safe end: the replica reports `Offline` instead of
+/// growing without bound.
+const MAX_QUEUED_INCOMING: usize = 64;
+
+/// Queue one message, closing the socket when the queue is already full.
+fn accept_message(channel: &mut Channel, bytes: &[u8]) {
+    if channel.closed {
+        return;
+    }
+    if channel.incoming.len() >= MAX_QUEUED_INCOMING {
+        channel.open = false;
+        channel.closed = true;
+        channel.outgoing.clear();
+        return;
+    }
+    channel.incoming.push_back(bytes.to_vec());
+}
+
+/// The callbacks' end of a [`BrowserSocket`]: the app's `web-sys` closures write through this.
+///
+/// It is the same queue the session reads, so a message handed here is visible to
+/// [`BrowserSocket::recv`] on the next step. The handle cannot be turned back into the socket: the
+/// session keeps that half, which is what makes the handover bookkeeping (a frame is *handed* when
+/// the frame loop takes it) impossible to bypass.
+#[derive(Clone, Default)]
+pub struct SocketHandle {
+    inner: Arc<Mutex<Channel>>,
 }
 
 impl BrowserSocket {
@@ -53,49 +94,103 @@ impl BrowserSocket {
         BrowserSocket::default()
     }
 
+    /// The callbacks' end of this socket, for the app's `web-sys` glue.
+    pub fn handle(&self) -> SocketHandle {
+        SocketHandle { inner: Arc::clone(&self.inner) }
+    }
+
+    fn with_channel<T>(&self, f: impl FnOnce(&mut Channel) -> T) -> T {
+        // The lock is held only for a queue operation, and a poisoned lock means a callback
+        // panicked mid-update: the socket then behaves as closed rather than panicking the frame.
+        let mut channel = match self.inner.lock() {
+            Ok(channel) => channel,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        f(&mut channel)
+    }
+
     /// The socket opened: frames may be sent.
     pub fn on_open(&mut self) {
-        self.open = true;
-        self.closed = false;
+        self.with_channel(|channel| {
+            channel.open = true;
+            channel.closed = false;
+        });
     }
 
     /// One whole WebSocket message arrived (binary or a text frame's UTF-8 bytes).
     pub fn on_message(&mut self, bytes: &[u8]) {
-        if !self.closed {
-            self.incoming.push_back(bytes.to_vec());
-        }
+        self.with_channel(|channel| accept_message(channel, bytes));
     }
 
     /// The socket closed or failed. Queued outgoing frames are dropped: they never crossed.
     pub fn on_close(&mut self) {
-        self.open = false;
-        self.closed = true;
-        self.outgoing.clear();
+        self.with_channel(|channel| {
+            channel.open = false;
+            channel.closed = true;
+            channel.outgoing.clear();
+        });
     }
 
     /// Whether the socket can send.
     pub fn is_open(&self) -> bool {
-        self.open && !self.closed
+        self.with_channel(|channel| channel.open && !channel.closed)
     }
 
     /// Whether the socket's close callback has fired.
     pub fn is_closed(&self) -> bool {
-        self.closed
+        self.with_channel(|channel| channel.closed)
     }
 
     /// Take the next frame to hand to `WebSocket::send`.
     pub fn poll_outgoing(&mut self) -> Option<Vec<u8>> {
-        self.outgoing.pop_front()
+        self.with_channel(|channel| channel.outgoing.pop_front())
     }
 
     /// How many frames are waiting for the JS side.
     pub fn pending_outgoing(&self) -> usize {
-        self.outgoing.len()
+        self.with_channel(|channel| channel.outgoing.len())
     }
 
     /// How many messages the callbacks delivered and the frame loop has not read.
     pub fn pending_incoming(&self) -> usize {
-        self.incoming.len()
+        self.with_channel(|channel| channel.incoming.len())
+    }
+}
+
+impl SocketHandle {
+    /// The socket opened (the JS `onopen` callback).
+    pub fn on_open(&self) {
+        self.with_channel(|channel| {
+            channel.open = true;
+            channel.closed = false;
+        });
+    }
+
+    /// One whole message arrived (the JS `onmessage` callback).
+    pub fn on_message(&self, bytes: &[u8]) {
+        self.with_channel(|channel| accept_message(channel, bytes));
+    }
+
+    /// The socket closed or failed (the JS `onclose`/`onerror` callback).
+    pub fn on_close(&self) {
+        self.with_channel(|channel| {
+            channel.open = false;
+            channel.closed = true;
+            channel.outgoing.clear();
+        });
+    }
+
+    /// Whether the socket can send.
+    pub fn is_open(&self) -> bool {
+        self.with_channel(|channel| channel.open && !channel.closed)
+    }
+
+    fn with_channel<T>(&self, f: impl FnOnce(&mut Channel) -> T) -> T {
+        let mut channel = match self.inner.lock() {
+            Ok(channel) => channel,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        f(&mut channel)
     }
 }
 
@@ -107,18 +202,20 @@ impl Wire for BrowserSocket {
         if bytes.len() > crate::wire::MAX_WIRE_TEXT {
             return Err(WireError::TooLarge { len: bytes.len(), limit: crate::wire::MAX_WIRE_TEXT });
         }
-        self.outgoing.push_back(bytes.to_vec());
+        self.with_channel(|channel| channel.outgoing.push_back(bytes.to_vec()));
         Ok(())
     }
 
     fn recv(&mut self) -> Result<Vec<u8>, WireError> {
-        if let Some(bytes) = self.incoming.pop_front() {
-            return Ok(bytes);
-        }
-        if self.closed {
-            return Err(WireError::Closed);
-        }
-        Err(WireError::WouldBlock)
+        self.with_channel(|channel| {
+            if let Some(bytes) = channel.incoming.pop_front() {
+                return Ok(bytes);
+            }
+            if channel.closed {
+                return Err(WireError::Closed);
+            }
+            Err(WireError::WouldBlock)
+        })
     }
 
     fn close(&mut self) {
@@ -128,7 +225,17 @@ impl Wire for BrowserSocket {
 
 impl std::fmt::Debug for BrowserSocket {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BrowserSocket").field("open", &self.is_open()).field("incoming", &self.incoming.len()).field("outgoing", &self.outgoing.len()).finish()
+        f.debug_struct("BrowserSocket")
+            .field("open", &self.is_open())
+            .field("incoming", &self.pending_incoming())
+            .field("outgoing", &self.pending_outgoing())
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for SocketHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SocketHandle").field("open", &self.is_open()).finish()
     }
 }
 
@@ -203,15 +310,24 @@ impl BrowserClient {
     pub fn on_close(&mut self) {
         let was_open = self.socket.is_open();
         self.socket.on_close();
+        if let Some(refusal) = self.take_lost(was_open) {
+            self.lost = Some(refusal);
+        }
+    }
+
+    /// Turn the request in flight (and an open socket) into the refusal the caller gets.
+    fn take_lost(&mut self, was_open: bool) -> Option<Refusal> {
         if let Some(pending) = self.pending.take() {
             let detail = if pending.handed {
                 format!("the socket closed after request {} was handed to the browser; it may be sequenced, rejoin and sync instead of resending", pending.id)
             } else {
                 format!("the socket closed before request {} left the frame loop; resend it after reopening", pending.id)
             };
-            self.lost = Some(Refusal::new(RefusalCode::Offline, detail));
+            Some(Refusal::new(RefusalCode::Offline, detail))
         } else if was_open {
-            self.lost = Some(Refusal::new(RefusalCode::Offline, "the socket closed with no request in flight"));
+            Some(Refusal::new(RefusalCode::Offline, "the socket closed with no request in flight"))
+        } else {
+            None
         }
     }
 
@@ -279,6 +395,13 @@ impl BrowserClient {
         let bytes = match self.socket.recv() {
             Ok(bytes) => bytes,
             Err(WireError::WouldBlock) => return Ok(None),
+            // A transport that closed without a callback (a shared socket sees the close in the
+            // queue) must not leave the request in flight: report it exactly as `on_close` would.
+            Err(WireError::Closed) => {
+                self.socket.on_close();
+                let refusal = self.take_lost(false).unwrap_or_else(|| Refusal::new(RefusalCode::Offline, "the socket closed with no request in flight"));
+                return Err(refusal);
+            }
             Err(error) => return Err(wire_refusal(error)),
         };
         let answer: ServerMsg = match wire::decode(&bytes) {
@@ -335,6 +458,27 @@ mod tests {
         let mut socket = BrowserSocket::new();
         socket.on_open();
         socket
+    }
+
+    #[test]
+    fn the_handle_feeds_the_socket_the_session_owns() {
+        let mut socket = open();
+        let handle = socket.handle();
+        handle.on_message(b"answer");
+        assert_eq!(socket.pending_incoming(), 1);
+        assert_eq!(socket.recv().expect("the callback's message"), b"answer");
+    }
+
+    #[test]
+    fn a_flood_of_frames_closes_the_socket() {
+        let socket = open();
+        let handle = socket.handle();
+        for _ in 0..super::MAX_QUEUED_INCOMING {
+            handle.on_message(b"{}");
+        }
+        assert!(socket.is_open(), "the queue is not full yet");
+        handle.on_message(b"{}");
+        assert!(socket.is_closed(), "a queue past the cap closes the socket");
     }
 
     #[test]
