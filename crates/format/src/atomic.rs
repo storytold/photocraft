@@ -209,15 +209,19 @@ const PORTAL_HOST_PATH: &str = "user.document-portal.host-path";
 
 /// Where the document portal keeps `path` on the host, read from [`PORTAL_HOST_PATH`]; `None`
 /// outside the portal's mount or when the portal does not say. Only the mount is asked: a file
-/// copied out of it with its attributes would carry a stale value.
+/// copied out of it with its attributes would carry a stale value. A portal that does not report
+/// the attribute leaves the save as it was: failing every save there would also refuse the
+/// granted names, which work.
 #[cfg(target_os = "linux")]
 fn portal_host_path(path: &Path) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
-    if !in_document_portal(path) {
+    // A relative path (a save run from inside the mount) is checked where it points.
+    let path = std::path::absolute(path).ok()?;
+    if !in_document_portal(&path) {
         return None;
     }
     let mut value = vec![0u8; 4096];
-    let len = rustix::fs::getxattr(path, PORTAL_HOST_PATH, value.as_mut_slice()).ok()?;
+    let len = rustix::fs::getxattr(&path, PORTAL_HOST_PATH, value.as_mut_slice()).ok()?;
     value.truncate(len.min(value.len()));
     while value.last() == Some(&0) {
         value.pop();
