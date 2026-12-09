@@ -18,6 +18,7 @@ use craft::ui::text::{NumberField, RangeAlert};
 use photocraft_paint::BrushSettings;
 
 use super::{PhotocraftApp, Tool, Value, icons, json};
+use crate::retouch_ui::bar::history::{BrushToggle, brush_angle, brush_toggle};
 use paint::PaintMode;
 
 pub(crate) mod fill;
@@ -234,6 +235,11 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     }
     let tool = app.ui.tool;
+    // The Edit Toolbar pseudo-tool has no options: its icon in the lead, then a note saying so (#17833).
+    if tool == Tool::EditToolbar {
+        crate::option_cells::hint(ui, tl!("This tool has no options."));
+        return;
+    }
     // The bar shows the active tool's brush: switch it in before drawing, so a tool change swaps the brush with it
     // (Photoshop keeps one per tool).
     crate::paint_mouse::sync_tool_brush(app);
@@ -241,7 +247,11 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         || tool == Tool::QuickSelection
     {
         crate::brush_picker::show_field(ui, app, true);
-        crate::brush_picker::settings_toggle(ui, app);
+        if tool == Tool::Healing {
+            crate::brush_picker::clone_source_toggle(ui, app);
+        } else {
+            crate::brush_picker::settings_toggle(ui, app);
+        }
         Divider::vertical().show(ui);
     }
     if matches!(tool, Tool::CloneStamp | Tool::PatternStamp | Tool::HistoryBrush | Tool::Healing | Tool::ArtHistoryBrush) {
@@ -388,10 +398,20 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     // Both stamps use whole percents. Only Clone Stamp alerts on an out-of-range commit (#12607).
     if matches!(tool, Tool::CloneStamp | Tool::PatternStamp) {
         let clone_stamp = tool == Tool::CloneStamp;
+        let pattern_stamp = tool == Tool::PatternStamp;
         let (opacity, opacity_alert) = whole_percent_field(ui, tl!("Opacity"), brush.opacity, tl!("Set opacity for stroke"), clone_stamp);
         edit_brush(app, &opacity, |b, v| b.opacity = v);
+        // The Pattern Stamp's Pressure for Opacity follows Opacity, its Airbrush follows Flow and its brush Angle
+        // follows Airbrush (#12878); Pressure for Size comes last on the bar.
+        if pattern_stamp {
+            brush_toggle(ui, app, BrushToggle::PressureOpacity);
+        }
         let (flow, flow_alert) = whole_percent_field(ui, tl!("Flow"), brush.flow, tl!("Set flow rate for stroke"), clone_stamp);
         edit_brush(app, &flow, |b, v| b.flow = v);
+        if pattern_stamp {
+            brush_toggle(ui, app, BrushToggle::Airbrush);
+            brush_angle(ui, app);
+        }
         if clone_stamp && let Some(alert) = opacity_alert.or(flow_alert) {
             crate::option_cells::range_alert(app, ui, &alert);
         }

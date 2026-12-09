@@ -137,17 +137,26 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         Some(w) => show_warp(t, pv, w, ui, rect, &mut out),
         None => {
             let settings = super::settings(app);
-            // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.
-            let id = super::box_id(ui);
-            let show = |ui: &mut egui::Ui| TransformOverlay::new("Free Transform", &t.session, &settings).id(id).show_at(ui, rect);
-            let shown = match box_menu_words(t, &pv.doc) {
-                Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
-                None => show(ui),
-            };
-            out.edits = shown.edits;
-            out.snapped = shown.snapped;
-            out.apply = shown.apply;
-            out.discard = shown.discard;
+            // Content-Aware Scale: same box, but every right-click menu entry greyed (#16733).
+            if t.content_aware.is_some() {
+                let shown = crate::cas_transform::show_overlay(&t.session, &settings, ui, rect);
+                out.edits = shown.edits;
+                out.snapped = shown.snapped;
+                out.apply = shown.apply;
+                out.discard = shown.discard;
+            } else {
+                // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.
+                let id = super::box_id(ui);
+                let show = |ui: &mut egui::Ui| TransformOverlay::new("Free Transform", &t.session, &settings).id(id).show_at(ui, rect);
+                let shown = match box_menu_words(t, &pv.doc) {
+                    Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
+                    None => show(ui),
+                };
+                out.edits = shown.edits;
+                out.snapped = shown.snapped;
+                out.apply = shown.apply;
+                out.discard = shown.discard;
+            }
         }
     }
     out
@@ -178,7 +187,7 @@ pub struct SessionShown {
 /// The moving pixels as the session maps them (warped, skewed or styled), then the layers above
 /// them, both in the canvas's picture, under the grid, guides and controls. Nothing is shown for the Frame tool's transform.
 fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &mut egui::Ui, rect: egui::Rect) -> Vec<egui::Shape> {
-    if crate::frame_tool::frame_transform(t) {
+    if !pv.ready() || crate::frame_tool::frame_transform(t) {
         return Vec::new();
     }
     // Painted in place after this mark, then taken out for the picture slot.
@@ -437,13 +446,31 @@ fn mapped_runs(points: &[Point], closed: bool, map: &dyn Fn(Point) -> Option<Poi
 
 /// Applying the open box moves the selection outline with it: `edit.transform` and
 /// `edit.transform.warp` map it like the pixels. Not Transform Selection (its ants are hidden), a
-/// path, Content-Aware Scale or a type layer's Warp Text, which leave the selection alone.
+/// path, Content-Aware Scale, a type layer's Warp Text or layers that all move whole (a shape,
+/// #21860), which leave the selection alone.
 fn carries_selection(app: &PhotocraftApp, t: &FreeTransform) -> bool {
     !t.selection
         && !crate::frame_tool::frame_transform(t)
         && t.path.is_none()
         && t.content_aware.is_none()
         && !(t.session.warp().is_some() && super::warps_type(app))
+        && (t.target.is_some() || carries_layers_selection(app, t))
+}
+
+/// Do the layers the box moves take the selection along (`transform_cmds::carries_selection`)? The
+/// layers `edit.transform` gets: those listed, or the active one with its links; a warp moves the
+/// active layer alone.
+fn carries_layers_selection(app: &PhotocraftApp, t: &FreeTransform) -> bool {
+    use photocraft_engine::transform_cmds::{box_targets, carries_selection};
+    let Some(st) = app.session.active() else { return false };
+    let ids: Vec<LayerId> = if t.session.warp().is_some() {
+        vec![LayerId(t.layer)]
+    } else if t.layers.is_empty() {
+        box_targets(&st.doc, &[LayerId(t.layer)])
+    } else {
+        t.layers.iter().map(|&id| LayerId(id)).collect()
+    };
+    carries_selection(&st.doc, &ids)
 }
 
 /// Applying the open box moves the selection outline: Transform Selection's own box, or a box
