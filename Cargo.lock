@@ -1380,6 +1380,7 @@ dependencies = [
  "craft-keymap",
  "craft-layers",
  "craft-menu",
+ "craft-metafile",
  "craft-pages",
  "craft-palette",
  "craft-platform",
@@ -2046,6 +2047,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-metafile"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=bf148459cffbad3554fd174ab1f4e1dc55c9604c#bf148459cffbad3554fd174ab1f4e1dc55c9604c"
+dependencies = [
+ "encoding_rs",
+ "image",
+ "kurbo 0.13.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-nightly"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=bf148459cffbad3554fd174ab1f4e1dc55c9604c#bf148459cffbad3554fd174ab1f4e1dc55c9604c"
@@ -2158,22 +2170,28 @@ name = "craft-platform"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=bf148459cffbad3554fd174ab1f4e1dc55c9604c#bf148459cffbad3554fd174ab1f4e1dc55c9604c"
 dependencies = [
+ "arboard",
  "async-channel",
  "async-io",
  "async-process",
+ "clipboard-win",
  "craft-appkit",
  "craft-atomic",
  "craft-docpath",
  "craft-host",
  "craft-i18n",
+ "craft-png",
  "craft-theme",
+ "craft-win32",
  "futures-lite",
+ "image",
  "js-sys",
  "log",
  "notify",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
  "rfd",
  "serde",
  "serde_json",
@@ -2184,6 +2202,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "windows 0.62.2",
+ "wl-clipboard-rs",
  "x11rb",
  "xcap",
  "zbus",
@@ -2194,6 +2213,15 @@ name = "craft-plist"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=bf148459cffbad3554fd174ab1f4e1dc55c9604c#bf148459cffbad3554fd174ab1f4e1dc55c9604c"
 dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-png"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=bf148459cffbad3554fd174ab1f4e1dc55c9604c#bf148459cffbad3554fd174ab1f4e1dc55c9604c"
+dependencies = [
+ "png 0.18.1",
  "thiserror 2.0.21",
 ]
 
@@ -6637,6 +6665,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tiny-skia 0.12.0",
  "winit",
  "winresource",
  "winsafe",

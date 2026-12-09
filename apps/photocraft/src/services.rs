@@ -286,31 +286,8 @@ fn image_from_files(paths: &[PathBuf]) -> Option<(u32, u32, Vec<u8>)> {
     })
 }
 
-// Local CorelDRAW paste experiment. The opt-in helper renders EMF to an RGBA PNG.
 #[cfg(windows)]
-fn corel_emf_test_image() -> Option<(u32, u32, Vec<u8>)> {
-    use std::os::windows::process::CommandExt as _;
-
-    let helper = PathBuf::from(std::env::var_os("PHOTOCRAFT_TEST_COREL_EMF_HELPER")?);
-    if !helper.is_absolute() {
-        return None;
-    }
-    let scratch = tempfile::tempdir().ok()?;
-    let png = scratch.path().join("corel-emf.png");
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let result = std::process::Command::new("pwsh.exe")
-        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
-        .arg(helper)
-        .arg("-OutputPath")
-        .arg(&png)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !result.status.success() {
-        return None;
-    }
-    image_from_files(&[png])
-}
+mod corel_clipboard;
 
 /// Whether the X11 clipboard advertises `text/uri-list`, or `None` when arboard uses Wayland,
 /// with no owner, or when the owner doesn't answer `TARGETS`. Asking an image-only owner for the file list can
@@ -687,7 +664,7 @@ pub fn native(
                     |cb| read_file_list(file_list, || cb.get().file_list()),
                     |cb| {
                         #[cfg(windows)]
-                        if let Some(image) = corel_emf_test_image() {
+                        if let Some(image) = corel_clipboard::read_image() {
                             return Ok(Some(image));
                         }
                         match cb.get_image() {

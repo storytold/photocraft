@@ -55,6 +55,8 @@ ron = "0.12"
 # Background release checks; HTTPS with Rust TLS, no async runtime.
 
 [target.'cfg(windows)'.dependencies]
+craft = { workspace = true, features = ["metafile", "platform-clipboard-system"] }
+tiny-skia = "0.12"
 # The process allocator on Windows (main.rs): the system heap's alloc and free were about 14 % of the UI
 # thread in a frame (#15493). MIT.
 mimalloc = { version = "0.1", default-features = false }
