@@ -29,11 +29,7 @@ fn empty_layer_and_mask_channels_use_raw_without_a_payload() {
                 // Cover the empty raster, both group records, the adjustment without pixels,
                 // and the empty user-mask channel on a raster that has pixels.
                 for name in ["Empty raster", "</Layer group>", "Group", "Invert", "Uniform mask"] {
-                    let layer = file
-                        .layers()
-                        .iter()
-                        .find(|layer| layer.name() == name)
-                        .unwrap_or_else(|| panic!("{mode:?} {depth:?} {ext}: missing {name}"));
+                    let layer = file.layers().iter().find(|layer| layer.name() == name).unwrap_or_else(|| panic!("{mode:?} {depth:?} {ext}: missing {name}"));
                     let is_mask = name == "Uniform mask";
                     let mut count = 0;
                     for channel in layer.channels.iter().filter(|channel| !is_mask || channel.id == -2) {
