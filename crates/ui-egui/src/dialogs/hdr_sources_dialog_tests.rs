@@ -155,6 +155,18 @@ fn ok_hands_the_list_to_the_settings_form_as_paths() {
     set(&mut app, id, FILES, json!(p));
     set(&mut app, id, ALIGN, json!(false));
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    // The PNGs carry no exposure data: Manually Set EV comes first (#14013); every image shown, its defaults kept.
+    let ev = app.framework.dialogs.get::<HostedParamDialog>().expect("Manually Set EV opened").id();
+    crate::dialogs::testing::show(&mut app);
+    for at in 1..p.len() {
+        let fields = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(ev).unwrap().fields().clone();
+        let mut fields = fields;
+        crate::dialogs::hdr_manual_ev::go(&mut fields, at, p.len());
+        for (key, value) in fields.iter() {
+            app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(ev).unwrap().set_field(key, value.clone());
+        }
+    }
+    crate::dialogs::testing::confirm(&mut app, ev).unwrap();
     let form = app.framework.dialogs.get::<HostedParamDialog>().expect("the settings form opened");
     assert_eq!(StackDialog::key(form), Some(COMMAND));
     let form_id = form.id();
@@ -178,11 +190,10 @@ fn sources_of_different_sizes_are_refused_and_leave_no_document() {
     let id = open_from_menu(&mut app);
     set(&mut app, id, FILES, json!(p));
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
-    let form_id = app.framework.dialogs.get::<HostedParamDialog>().expect("the settings form opened").id();
-    crate::dialogs::testing::show(&mut app);
-    let _ = crate::dialogs::testing::confirm(&mut app, form_id);
+    // Since #14013 the sources are read at OK, so the alert comes before any settings.
+    assert_eq!(alert_message(&app).as_deref(), Some("Images to be merged must be the same size"));
+    assert!(app.framework.dialogs.get::<HostedParamDialog>().is_none(), "no settings form");
     assert!(app.session.documents().is_empty(), "no document is left open");
-    assert!(app.ui.status.contains("Images to be merged must be the same size"), "{}", app.ui.status);
 }
 
 #[test]

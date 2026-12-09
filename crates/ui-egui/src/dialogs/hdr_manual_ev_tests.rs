@@ -1,0 +1,248 @@
+//! #14013: sources without exposure data open Manually Set EV after the source dialog: brightest first, < / > greyed at
+//! the ends, "Image N of M", radio 1 with 1/60, 4.0 and 100 (and the measured entry lists), radio 2 an EV greyed at 0,
+//! values carried to images not set yet, OK greyed until every image was shown, Cancel with no document; the values
+//! reach the merge as `exposures` (higher is brighter), and sources with EXIF exposure data skip the dialog.
+
+use std::sync::Arc;
+
+use craft::host::ScriptedFiles;
+use craft::ui::dialog::StackDialog;
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
+
+use super::*;
+use crate::dialogs::hdr_sources_dialog;
+
+/// A fresh folder for `tag` with an 8×6 PNG per `(name, grey)`; with `exif`, each file carries the exposure time
+/// given (f/4, ISO 100). Returns the paths.
+fn pngs(tag: &str, files: &[(&str, u8, Option<f64>)]) -> Vec<String> {
+    let dir = std::env::temp_dir().join(format!("photocraft-hdr-ev-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    files
+        .iter()
+        .map(|(name, grey, time)| {
+            let colour = [f64::from(*grey) / 255.0; 3];
+            let mut doc = {
+                let mut s = photocraft_engine::Session::new();
+                s.execute("file.new", json!({"width": 8, "height": 6, "background": "backgroundColor", "backgroundColor": colour})).unwrap();
+                (*s.active().unwrap().doc).clone()
+            };
+            if let Some(t) = time {
+                let info = photocraft_algo::exif::CameraInfo { exposure_time: Some(*t), f_number: Some(4.0), iso: Some(100.0), ..Default::default() };
+                doc.metadata.exif = Some(photocraft_algo::exif::build(&info).into());
+            }
+            let p = dir.join(name).to_string_lossy().into_owned();
+            let ext = if time.is_some() { "jpg" } else { "png" };
+            let p = p.replace(".png", &format!(".{ext}"));
+            let bytes = photocraft_io::export(&doc, &p, &Default::default()).unwrap().bytes;
+            std::fs::write(&p, bytes).unwrap();
+            p
+        })
+        .collect()
+}
+
+fn new_app() -> Box<PhotocraftApp> {
+    PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files: Some(Arc::new(ScriptedFiles::answering([]))), ..Default::default() })
+}
+
+/// The source dialog from the menu, filled with `paths` and confirmed; the dialog that opened after it.
+fn through_sources(app: &mut PhotocraftApp, paths: &[String]) -> Option<(DialogId, String)> {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, hdr_sources_dialog::COMMAND, Value::Null).unwrap();
+    let id = app.framework.dialogs.get::<HostedParamDialog>().unwrap().id();
+    crate::dialogs::testing::show(app);
+    app.framework.dialogs.set_json_field(&ctx, id, hdr_sources_dialog::FILES, json!(paths)).unwrap();
+    crate::dialogs::testing::show(app);
+    crate::dialogs::testing::confirm(app, id).unwrap();
+    let next = app.framework.dialogs.get::<HostedParamDialog>()?;
+    let out = (next.id(), StackDialog::key(next).unwrap_or_default().to_owned());
+    crate::dialogs::testing::show(app);
+    Some(out)
+}
+
+fn values(app: &PhotocraftApp, id: DialogId) -> DialogFields {
+    app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone()
+}
+
+/// Steps to position `to` the way **<** / **>** do.
+fn step(app: &mut PhotocraftApp, id: DialogId, to: usize, count: usize) {
+    let dialog = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap();
+    let mut fields = dialog.fields().clone();
+    go(&mut fields, to, count);
+    for (key, value) in fields.iter() {
+        dialog.set_field(key, value.clone());
+    }
+    crate::dialogs::testing::show(app);
+}
+
+fn set(app: &mut PhotocraftApp, id: DialogId, key: &str, value: Value) {
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
+    crate::dialogs::testing::show(app);
+}
+
+#[test]
+fn sources_without_exposure_data_open_manually_set_ev_brightest_first() {
+    let paths = pngs("order", &[("minus2.png", 40, None), ("zero.png", 110, None), ("plus2.png", 220, None)]);
+    let mut app = new_app();
+    let (id, key) = through_sources(&mut app, &paths).expect("a dialog after the sources");
+    assert_eq!(key, KEY, "Manually Set EV, not the settings form");
+    let captured = params::captured(&app, KEY);
+    assert_eq!(captured["order"], json!([2, 1, 0]), "the +2 file first, then 0, then -2");
+    let fields = values(&app, id);
+    assert_eq!(fields.int(AT), Some(0));
+    assert_eq!(fields.text(BY), Some(CAMERA), "radio 1 by default");
+    assert_eq!(fields.text(TIME), Some(DEFAULT_TIME));
+    assert_eq!(fields.text(F_STOP), Some(DEFAULT_F_STOP));
+    assert_eq!(fields.text(ISO), Some(DEFAULT_ISO));
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err(), "OK waits until every image was shown");
+}
+
+#[test]
+fn the_entry_lists_and_defaults_are_the_measured_ones() {
+    assert_eq!(TIMES.len(), 16);
+    assert_eq!((TIMES[0], TIMES[5], TIMES[15]), ("1/2000", "1/60", "16"));
+    assert_eq!(F_STOPS, ["1.0", "1.4", "2.0", "2.8", "4.0", "5.6", "8.0", "11.0", "16.0", "22.0", "32.0"]);
+    assert_eq!(ISOS, ["25", "50", "100", "200", "400", "800", "1600"]);
+    assert_eq!((DEFAULT_TIME, DEFAULT_F_STOP, DEFAULT_ISO), ("1/60", "4.0", "100"));
+    assert_eq!(seconds("1/60"), Some(1.0 / 60.0));
+    assert_eq!(seconds("2"), Some(2.0));
+    assert_eq!(seconds("x"), None);
+    assert_eq!(seconds("1/0"), None);
+}
+
+#[test]
+fn a_value_carries_to_an_image_not_set_yet_and_ok_waits_for_every_image() {
+    let paths = pngs("carry", &[("a.png", 40, None), ("b.png", 110, None), ("c.png", 220, None)]);
+    let mut app = new_app();
+    let (id, _) = through_sources(&mut app, &paths).unwrap();
+    set(&mut app, id, BY, json!(EV_MODE));
+    set(&mut app, id, EV, json!(2.0));
+    step(&mut app, id, 1, 3);
+    assert_eq!(values(&app, id).number(EV), Some(2.0), "image 2 shows EV 2 after image 1 was set to 2");
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err(), "image 3 not shown yet");
+    set(&mut app, id, EV, json!(0.0));
+    step(&mut app, id, 2, 3);
+    set(&mut app, id, EV, json!(-2.0));
+    step(&mut app, id, 0, 3);
+    assert_eq!(values(&app, id).number(EV), Some(2.0), "an image set before shows its own value");
+    let fields = values(&app, id);
+    assert!(all_seen(&fields, 3));
+    assert_eq!(evs_by_position(&fields, 3), Some(vec![2.0, 0.0, -2.0]));
+}
+
+#[test]
+fn ok_merges_with_the_evs_in_list_order_and_cancel_leaves_no_document() {
+    let paths = pngs("ok", &[("minus2.png", 40, None), ("zero.png", 110, None), ("plus2.png", 220, None)]);
+    let mut app = new_app();
+    let (id, _) = through_sources(&mut app, &paths).unwrap();
+    set(&mut app, id, BY, json!(EV_MODE));
+    for (position, ev) in [2.0, 0.0, -2.0].into_iter().enumerate() {
+        step(&mut app, id, position, 3);
+        set(&mut app, id, EV, json!(ev));
+    }
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let form = app.framework.dialogs.get::<HostedParamDialog>().expect("the settings form");
+    assert_eq!(StackDialog::key(form), Some(hdr_sources_dialog::COMMAND));
+    let form_id = form.id();
+    crate::dialogs::testing::show(&mut app);
+    assert_eq!(values(&app, form_id).get("exposures"), Some(&FieldValue::Json(json!([-2.0, 0.0, 2.0]))), "list order, higher is brighter");
+    crate::dialogs::testing::confirm(&mut app, form_id).unwrap();
+    assert_eq!(app.session.documents().len(), 1, "one merged document");
+
+    let mut app = new_app();
+    let (id, _) = through_sources(&mut app, &paths).unwrap();
+    crate::dialogs::testing::cancel(&mut app, id).unwrap();
+    assert!(app.framework.dialogs.get::<HostedParamDialog>().is_none(), "Cancel ends the run");
+    assert!(app.session.documents().is_empty(), "no document");
+}
+
+#[test]
+fn identical_values_are_accepted_and_radio_one_converts_like_exif() {
+    let paths = pngs("same", &[("a.png", 60, None), ("b.png", 200, None)]);
+    let mut app = new_app();
+    let (id, _) = through_sources(&mut app, &paths).unwrap();
+    step(&mut app, id, 1, 2);
+    let fields = values(&app, id);
+    let ev = ev_of(1.0 / 60.0, 4.0, 100.0).unwrap();
+    assert_eq!(evs_by_position(&fields, 2), Some(vec![ev, ev]));
+    let factor = photocraft_algo::exif::CameraInfo { exposure_time: Some(1.0 / 60.0), f_number: Some(4.0), iso: Some(100.0), ..Default::default() }
+        .exposure_factor()
+        .unwrap();
+    assert!((2f64.powf(ev) - factor).abs() < 1e-12, "the EV is the EXIF exposure factor's log2");
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let form_id = app.framework.dialogs.get::<HostedParamDialog>().unwrap().id();
+    crate::dialogs::testing::show(&mut app);
+    crate::dialogs::testing::confirm(&mut app, form_id).unwrap();
+    assert_eq!(app.session.documents().len(), 1, "identical values merge");
+}
+
+#[test]
+fn each_run_starts_again_at_radio_one_with_the_defaults() {
+    let paths = pngs("fresh", &[("a.png", 60, None), ("b.png", 200, None)]);
+    let mut app = new_app();
+    let (id, _) = through_sources(&mut app, &paths).unwrap();
+    set(&mut app, id, BY, json!(EV_MODE));
+    set(&mut app, id, EV, json!(3.0));
+    step(&mut app, id, 1, 2);
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let form_id = app.framework.dialogs.get::<HostedParamDialog>().unwrap().id();
+    crate::dialogs::testing::cancel(&mut app, form_id).unwrap();
+    let (id, _) = through_sources(&mut app, &paths).unwrap();
+    let fields = values(&app, id);
+    assert_eq!((fields.text(BY), fields.text(TIME), fields.text(F_STOP), fields.text(ISO)), (Some(CAMERA), Some("1/60"), Some("4.0"), Some("100")));
+}
+
+#[test]
+fn sources_with_exif_exposure_data_skip_the_dialog() {
+    let paths = pngs("exif", &[("a.png", 60, Some(1.0 / 250.0)), ("b.png", 200, Some(1.0 / 15.0))]);
+    let mut app = new_app();
+    let (_, key) = through_sources(&mut app, &paths).unwrap();
+    assert_eq!(key, hdr_sources_dialog::COMMAND, "straight to the settings form");
+}
+
+#[test]
+fn the_exposures_param_still_works_without_the_dialog() {
+    let paths = pngs("param", &[("a.png", 60, None), ("b.png", 200, None)]);
+    let mut s = photocraft_engine::Session::new();
+    let out = s.execute(hdr_sources_dialog::COMMAND, json!({"paths": paths, "exposures": [-1.0, 1.0], "mode": "16"})).unwrap();
+    assert_eq!(out["exposureSource"], "params");
+}
+
+fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+    let files: Arc<dyn craft::host::Files> = Arc::new(ScriptedFiles::answering(vec![]));
+    Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services { files: Some(files), ..Default::default() })
+    })
+}
+
+fn disabled(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> bool {
+    h.get_by_label(label).accesskit_node().is_disabled()
+}
+
+#[test]
+fn the_arrows_grey_at_the_ends_and_ev_greys_until_its_radio() {
+    let paths = pngs("ui", &[("a.png", 40, None), ("b.png", 110, None), ("c.png", 220, None)]);
+    let sources = photocraft_engine::photo_cmds::hdr_sources::hdr_sources(&photocraft_engine::Session::new(), &paths, 64).unwrap();
+    let mut h = harness();
+    open(h.state_mut(), &paths, true, &sources);
+    h.run_steps(3);
+    let _ = h.get_by_label("Image 1 of 3");
+    let _ = h.get_by_label("c.png");
+    assert!(disabled(&h, "<") && !disabled(&h, ">"), "image 1");
+    assert!(disabled(&h, "EV:") && disabled(&h, "OK"));
+    assert!(!disabled(&h, "Exposure Time:"));
+    h.get_by_label(">").click();
+    h.run_steps(3);
+    let _ = h.get_by_label("Image 2 of 3");
+    h.get_by_label(">").click();
+    h.run_steps(3);
+    let _ = h.get_by_label("Image 3 of 3");
+    assert!(!disabled(&h, "<") && disabled(&h, ">"), "last image");
+    assert!(!disabled(&h, "OK"), "every image shown");
+}

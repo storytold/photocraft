@@ -24,6 +24,9 @@ use crate::commands::CommandSpec;
 use crate::file_cmds::{file_name, flattened, flattened_checked, import, import_with_options, list_images, read_file, read_file_limited};
 use crate::{EngineError, Result, Session};
 
+/// The sources as Manually Set EV sees them before the merge (#14013).
+pub mod hdr_sources;
+
 /// Wall-clock timer for the `ms` fields of results (always 0 on the web, where
 /// `std::time::Instant` is unavailable).
 pub(crate) struct Stopwatch(#[cfg(not(target_arch = "wasm32"))] std::time::Instant);

@@ -1776,11 +1776,11 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
 }
 
 /// Merge to HDR Pro's settings form over the sources its source dialog chose (#14010): the command's form with
-/// `paths` and `align` held in hidden rows. `None` when the command has no form.
-pub(crate) fn open_merge_hdr_settings(app: &mut PhotocraftApp, paths: &[String], align: bool) -> Option<DialogId> {
+/// `paths`, `align` and Manually Set EV's `exposures` (#14013) held in hidden rows. `None` when the command has no form.
+pub(crate) fn open_merge_hdr_settings(app: &mut PhotocraftApp, paths: &[String], align: bool, exposures: Option<&[f64]>) -> Option<DialogId> {
     let id = crate::dialogs::hdr_sources_dialog::COMMAND;
     let (rows, fields) = params_for(app, id)?;
-    let rows = crate::dialogs::hdr_sources_dialog::with_sources(rows, paths, align);
+    let rows = crate::dialogs::hdr_sources_dialog::with_sources(rows, paths, align, exposures);
     Some(open_form(app, id, "Merge to HDR Pro…", rows, fields, Value::Null))
 }
 

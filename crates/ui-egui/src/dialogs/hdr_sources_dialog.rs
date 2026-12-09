@@ -275,7 +275,8 @@ pub fn listing(dir: &str) -> Vec<String> {
     photocraft_engine::file_cmds::list_images(dir).unwrap_or_default()
 }
 
-/// OK: hands the list and the align box to the merge's settings.
+/// OK: reads the sources; different sizes are refused with an alert. Sources without exposure data go to Manually
+/// Set EV (#14013), the others straight to the merge's settings.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let list = files(&result.fields);
     if list.len() < MIN_FILES {
@@ -283,21 +284,37 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         return;
     }
     let align = result.fields.bool(ALIGN).unwrap_or(true);
-    if crate::view_cmds::dialogs::open_merge_hdr_settings(app, &list, align).is_none() {
+    let sources = match photocraft_engine::photo_cmds::hdr_sources::hdr_sources(&app.session, &list, PREVIEW_SIDE) {
+        Ok(sources) => sources,
+        Err(error) => {
+            crate::dialogs::alerts::alert(app, error.to_string());
+            return;
+        }
+    };
+    if sources.iter().any(|source| source.exif_ev.is_none()) {
+        crate::dialogs::hdr_manual_ev::open(app, &list, align, &sources);
+    } else if crate::view_cmds::dialogs::open_merge_hdr_settings(app, &list, align, None).is_none() {
         crate::notices::error(app, tl!("Merge to HDR Pro is unavailable").to_string());
     }
 }
 
+/// The longest side of the previews Manually Set EV shows.
+const PREVIEW_SIDE: usize = 220;
+
 /// The settings form's rows with the sources in place of the Source Folder, Use Open Documents and Align rows: hidden
-/// rows that hold the chosen `paths`, `useOpenDocuments` off and `align`, so OK sends them as the command's params.
-pub(crate) fn with_sources(rows: Vec<Param>, paths: &[String], align: bool) -> Vec<Param> {
+/// rows that hold the chosen `paths`, `useOpenDocuments` off, `align` and, when Manually Set EV gave them, the
+/// `exposures`, so OK sends them as the command's params.
+pub(crate) fn with_sources(rows: Vec<Param>, paths: &[String], align: bool, exposures: Option<&[f64]>) -> Vec<Param> {
     let given = |key: &str, value: Value| {
         Param::custom(key, Label::Empty, |ui, _, _| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover()))
             .opens_with(FieldValue::Json(value))
             .visible_when("__hidden", true)
     };
     let mut out = vec![given("paths", json!(paths)), given("useOpenDocuments", json!(false)), given(ALIGN, json!(align))];
-    out.extend(rows.into_iter().filter(|row| !matches!(row.key.as_str(), "paths" | "useOpenDocuments" | ALIGN)));
+    if let Some(exposures) = exposures {
+        out.push(given("exposures", json!(exposures)));
+    }
+    out.extend(rows.into_iter().filter(|row| !matches!(row.key.as_str(), "paths" | "useOpenDocuments" | ALIGN | "exposures")));
     out
 }
 
