@@ -22,6 +22,7 @@ use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
 use craft::ui::display::Divider;
 use craft::ui::pickers::Select;
+use craft::ui::primitives::MixedMark;
 use craft::ui::runtime::env::Label;
 use craft::ui::text::NumberField;
 use serde_json::json;
@@ -204,10 +205,13 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
     Divider::vertical().show(ui);
 
     // 3. Text colour swatch — one rule with the options bar's well (#19548): the colour comes from every targeted
-    // run. Where those differ the swatch shows the framework's mixed face, and `pick_color` opens Color Picker
-    // (Text Color) at white.
+    // run. Where those differ the swatch shows the mixed well with a question mark, as the reference application
+    // does, still reporting "Mixed", and `pick_color` opens Color Picker (Text Color) at white.
     let color = super::values::character_values(app).color;
-    let swatch = Swatch::new(label(tl!("Set text color")), super::values::shown(color.map(Srgba::from))).tooltip(tl!("Set text color")).show(ui);
+    let swatch = Swatch::new(label(tl!("Set text color")), super::values::shown(color.map(Srgba::from)))
+        .mixed_mark(MixedMark::Question)
+        .tooltip(tl!("Set text color"))
+        .show(ui);
     if swatch.clicked {
         super::values::pick_color(app, color.map(|v| v.to_rgb_array()));
     }
