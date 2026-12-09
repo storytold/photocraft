@@ -19,7 +19,7 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"points":json,"red":json,"green":json,"blue":json,"pencil":bool=false,"smooth":0..10=0,"eyedropper":json} (curves as [[in,out],…] in 0..255, 2..19 points: points = composite; red/green/blue, gray, cyan/magenta/yellow/black or lightness/a/b per channel; pencil = drawn curves (Draw to modify the curve): each curve is 256 output levels in 0..255 (point curves given are drawn in, and turning pencil off fits points to the drawing); smooth = Smooth passes over the drawn curves; eyedropper = the dialog's Set Black/Neutral Gray/White Point picker {"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1}, colour composites: RGB and Grayscale (no gray); Image adjustments targeting a mask, alpha or Quick Mask sample that gray plane in any document mode, applied over the given curves)"##,
         ),
         ("exposure", "Exposure…", r##"{"exposure":-20..20=0,"offset":-0.5..0.5=0,"gamma":0.01..9.99=1}"##),
-        ("vibrance", "Vibrance…", r##"{"vibrance":-100..100=0,"saturation":-100..100=0}"##),
+        ("vibrance", "Vibrance…", r##"{"vibrance":-100..100=0,"saturation":-100..100=0,"temperature":-100..100=0,"tint":-100..100=0}"##),
         (
             "hueSaturation",
             "Hue/Saturation…",
@@ -51,7 +51,7 @@ pub fn specs() -> Vec<CommandSpec> {
         (
             "gradientMap",
             "Gradient Map…",
-            r##"{"stops":json,"source":{"stops":json,"midpoints":json?,"smoothness":0..1=0,"method":"classic|perceptual|linear|smooth"="classic"}?,"reverse":bool=false,"dither":bool=false} (1..64 stops [[location 0..1, "#rrggbb"], …]; one stop maps to a uniform color; unknown source methods use Classic)"##,
+            r##"{"stops":json?,"source":{"stops":json,"midpoints":json?,"smoothness":0..1=0,"method":"classic|perceptual|linear|smooth"="classic"}?,"reverse":bool=false,"dither":bool=false} (1..64 stops [[location 0..1, "#rrggbb"], …]; one stop maps to a uniform color; unknown source methods use Classic; source:null keeps plain stops. Image > Adjustments uses the current foreground and background, Classic, Smoothness 100 when neither stops nor source is given.)"##,
         ),
         (
             "selectiveColor",

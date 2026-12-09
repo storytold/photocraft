@@ -222,6 +222,11 @@ pub fn run(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, St
     }
 }
 
+/// The background job a command's reply (from [`run`]) says is still running.
+pub(crate) fn pending_job(reply: &Value) -> Option<JobId> {
+    (reply.get("pending") == Some(&Value::Bool(true))).then(|| reply.get("job").and_then(Value::as_u64).map(JobId)).flatten()
+}
+
 /// Is a place a job? With worker threads (`background_jobs`), or where the session has none and
 /// steps the place itself a slice per frame (`cooperative_jobs`, the web build). Every other
 /// command goes by `background_jobs` alone: threads are what save, print and the rest need.
@@ -303,6 +308,7 @@ pub fn start_open(
     let source_name = name;
     let name = &app.open_name(source_name);
     let error_source = (path.is_none() && name.as_str() != source_name).then(|| source_name.to_string());
+    app.sync_document_snap();
     // A pathless open (drop, paste) of a raw has nothing to read again: keep its bytes until the job
     // ends so Camera Raw can re-develop it (#12415). Any other file holds no second copy.
     let kept = match (&source, &path) {
@@ -523,9 +529,13 @@ fn close_after_saves(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// Per frame: apply finished jobs and react to them; keep frames coming while jobs run; Esc
 /// cancels the job in view.
 pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // The active document can have changed since the frame began. Finished
+    // opens inherit its Snap state at the point they attach.
+    app.sync_document_snap();
     for e in app.session.poll_jobs() {
         on_event(app, ctx, e);
     }
+    app.poll_os_clipboard_export(ctx);
     // A focused open tab that ended (or was cancelled elsewhere) gives way to the documents.
     if app.jobs.focus.is_some_and(|j| !app.jobs.opens.iter().any(|o| o.job == j)) {
         app.jobs.focus = app.jobs.opens.last().map(|o| o.job);
@@ -561,6 +571,11 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// making Undo and Redo appear unavailable.
 pub fn keep_polling(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
     if !app.session.has_jobs() {
+        // A clip converting for the OS clipboard, started after `tick` (an inline Cut), would
+        // otherwise wait for the next input to be handed over.
+        if app.os_clip_export.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         return false;
     }
     // Animate progress and poll for results at display rate; the UI thread only draws.
@@ -613,15 +628,20 @@ pub fn try_cancel(app: &mut PhotocraftApp, id: JobId) -> Result<(), CancelRefuse
     r
 }
 
+/// Commands that run as jobs only to keep the window drawing on a large document; they ran on
+/// the UI thread before and stayed silent, so Beep When Done doesn't beep for them.
+const QUIET_JOBS: &[&str] = &["edit.copy", "edit.copyMerged", "select.loadSelection", "select.loadLuminosity"];
+
 /// Handles one finished job: optional completion beep, waiting control replies, and the
 /// command-specific open, save, transform and recovery paths.
 fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     let cancelled_batch =
         e.command == "file.automate.batch" && matches!(&e.outcome, JobOutcome::Done(result) if result.get("cancelled").and_then(Value::as_bool) == Some(true));
     // Preferences ▸ General ▸ Beep When Done (off by default): a finished operation beeps, like
-    // Photoshop's cue. Cancelling is the user's own action and stays silent.
+    // the reference application's cue. Cancelling is the user's own action and stays silent.
     if matches!(e.outcome, JobOutcome::Done(_))
         && !cancelled_batch
+        && !QUIET_JOBS.contains(&e.command.as_str())
         && app.session.prefs().general.beep_when_done
         && let Some(beep) = app.services.beep
     {
@@ -644,6 +664,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     // A Free Transform commit's session ends with its job (then reported like any job).
     crate::transform_tool::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
+    crate::liquify_ui::on_job_event(app, &e);
     if crate::prefs_ui::on_recovery_event(app, &e) {
         return;
     }
@@ -704,6 +725,13 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     // interface can read after a background run.
     let smart_object_edits = matches!(&e.outcome, JobOutcome::Done(v) if e.command == "paint.remove" && crate::retouch_ui::removal_edits_a_smart_object(v));
     match e.outcome {
+        JobOutcome::Done(_) if matches!(e.command.as_str(), "edit.copy" | "edit.copyMerged") => {
+            // As for an inline copy: the clip is ours now, and goes to the OS clipboard.
+            app.clip_external = false;
+            app.export_os_clipboard();
+            app.ui.status = e.label;
+            app.ui.status_error = false;
+        }
         JobOutcome::Done(v) if e.command == "brush.presets.importAbr" => {
             let n = v.get("count").and_then(Value::as_u64).unwrap_or(0);
             let group = v.get("group").and_then(Value::as_str).unwrap_or_default();
@@ -718,6 +746,18 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         JobOutcome::Done(ref result) if matches!(e.command.as_str(), "file.print" | "file.printOneCopy") => {
             app.sync_views();
             crate::file_ui::print_status(app, result);
+        }
+        JobOutcome::Done(ref result) if matches!(e.command.as_str(), "select.loadSelection" | "select.loadLuminosity") => {
+            app.sync_views();
+            // As for an inline selection command (#5597): a new selection shows its outline
+            // even after View > Extras was hidden, if its document is still the one shown.
+            // Not while an opening tab's progress is shown instead of the documents.
+            let shown = e.document.is_some() && e.document == app.session.active().map(|st| st.doc.id) && app.jobs.focus.is_none();
+            if shown && result.get("selected") == Some(&Value::Bool(true)) {
+                app.ui.view.extras = true;
+            }
+            app.ui.status = e.label;
+            app.ui.status_error = false;
         }
         JobOutcome::Done(_) if cancelled_batch => {
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);

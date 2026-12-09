@@ -361,6 +361,67 @@ fn color_balance_properties_history_and_reset_like_photoshop() {
     assert_eq!(history_len(&h), before, "the edit and the Resets share one history step");
 }
 
+/// #19660: consecutive Properties edits of a Vibrance layer make one history state, one Undo
+/// returns to the values before them, and Reset is a state of its own, "Reset Vibrance", after
+/// which the next edit starts a new "Modify Vibrance Layer" state.
+#[test]
+fn vibrance_properties_edits_merge_and_reset_is_its_own_state() {
+    let mut h = app_harness("vibrance", "rgb", 8);
+    let vib = |h: &Harness<'_, Box<PhotocraftApp>>| match layer(h).1 {
+        Adjustment::Vibrance { vibrance, saturation, .. } => (vibrance, saturation),
+        other => panic!("{other:?}"),
+    };
+    let start = vib(&h);
+    let track = *sliders(&h).get(2).expect("the Vibrance slider, below Temperature and Tint");
+    let at = |f: f32| Pos2::new(track.left() + track.width() * f, track.center().y);
+    let entries = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().session.active().unwrap().history.entries();
+    let before = history_len(&h);
+    click(&mut h, at(0.25));
+    let first = vib(&h);
+    click(&mut h, at(0.75));
+    assert!(first != start && vib(&h) != first, "both clicks edit the layer");
+    assert_eq!(history_len(&h), before + 1, "two edits in a row: one history state");
+    assert!(h.state_mut().session.undo());
+    h.run_steps(3);
+    assert_eq!(vib(&h), start, "one Undo returns to the values before them");
+
+    click(&mut h, at(0.75));
+    let reset = h.get_by_label("Reset to defaults").rect();
+    let before = history_len(&h);
+    click(&mut h, reset.center());
+    assert_eq!(vib(&h), (0.0, 0.0), "Reset: the defaults");
+    assert_eq!(history_len(&h), before + 1, "Reset is a state of its own");
+    assert_eq!(entries(&h).last().map(String::as_str), Some("Reset Vibrance"));
+    click(&mut h, at(0.25));
+    assert_eq!(history_len(&h), before + 2, "the edit after Reset starts a new state");
+    assert_eq!(entries(&h).last().map(String::as_str), Some("Modify Vibrance Layer"));
+}
+
+/// #19660: a change of the active layer ends a run of Vibrance edits, so an edit after showing
+/// another layer and coming back starts a new state, and one Undo keeps the edit before it.
+#[test]
+fn vibrance_edit_after_another_layer_was_active_starts_a_new_state() {
+    let mut h = app_harness("vibrance", "rgb", 8);
+    let (id, _) = layer(&h);
+    let track = *sliders(&h).first().expect("the Vibrance slider");
+    let at = |f: f32| Pos2::new(track.left() + track.width() * f, track.center().y);
+    let before = history_len(&h);
+    click(&mut h, at(0.25));
+    let first = layer(&h).1;
+    let bg = h.state().session.active().unwrap().doc.layers[0].id;
+    h.state_mut().session.select_layer(bg).unwrap();
+    h.run_steps(4);
+    h.state_mut().session.select_layer(id).unwrap();
+    h.run_steps(4);
+    assert_eq!(history_len(&h), before + 1, "selecting layers records no state");
+    click(&mut h, at(0.75));
+    assert_ne!(layer(&h).1, first, "the second click edits the layer");
+    assert_eq!(history_len(&h), before + 2, "the edit after the layer change is a state of its own");
+    assert!(h.state_mut().session.undo());
+    h.run_steps(3);
+    assert_eq!(layer(&h).1, first, "one Undo keeps the edit before the layer change");
+}
+
 /// UI-217-15 (#3110, #3116): the Properties panel of a Curves or Levels layer has the Set
 /// Black/Neutral Gray/White Point eyedroppers. With Set White Point armed, a click on the image
 /// makes that pixel white as one history step (sampled below the layer), the picker stays armed for

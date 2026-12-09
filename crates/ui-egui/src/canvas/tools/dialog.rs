@@ -4,6 +4,7 @@
 //! Which pick applies, and what each does, is `dialogs::canvas_input`'s; this file only maps the host's pointer
 //! calls onto those functions in document units.
 
+use craft::behavior::PointerButton;
 use craft::behavior::cursor::{Cursor, PaintedCursor};
 use craft::behavior::value::CancelReason;
 use craft::keymap::Mods;
@@ -14,6 +15,7 @@ use super::{FamilyTool, ToolScope};
 use crate::canvas::document_display::CanvasHost;
 use crate::dialogs::canvas_input::{self, DialogPick};
 use crate::pattern_fill_ui::{self, PhaseDrag};
+use crate::state::Tool;
 
 /// The gesture in progress under an armed pick. Nothing else is kept between passes: the pick itself is read
 /// from `canvas_input::armed` each pass.
@@ -43,7 +45,10 @@ pub(super) fn doc_point(pointer: &ToolPointer, cx: &ToolContext<'_>) -> [f64; 2]
 /// (the dialog edits the active document). `None` leaves the selected tool in charge.
 pub(crate) fn dialog_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut DialogTools, host: CanvasHost) -> Option<FamilyTool<'a>> {
     let pick = scope.with_app(|app| (app.session.active_index() == Some(host.idx)).then(|| canvas_input::armed(app)).flatten())?;
-    Some(Box::new(DialogTool { scope, state, pick }))
+    // The document's own canvas samples its pasteboard, in the main area or a floating window; a New Window for
+    // Document view does not.
+    let sample_pasteboard = pick == DialogPick::Color && scope.with_app(|app| host.is_primary(app));
+    Some(Box::new(DialogTool { scope, state, pick, sample_pasteboard }))
 }
 
 /// Ends the gesture of a dialog's pick when a pass of its press runs without that pick: a dialog opened above the one
@@ -65,11 +70,26 @@ struct DialogTool<'a> {
     scope: &'a ToolScope<'a>,
     state: &'a mut DialogTools,
     pick: DialogPick,
+    sample_pasteboard: bool,
 }
 
 impl CanvasTool for DialogTool<'_> {
+    fn takes(&self, button: PointerButton, _mods: Mods) -> bool {
+        button == PointerButton::Primary || (button == PointerButton::Secondary && self.sample_pasteboard)
+    }
+
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let at = doc_point(pointer, cx);
+        let sampled_pasteboard = self.sample_pasteboard
+            && cx.rect.contains(pointer.pos)
+            && cx.space().is_some_and(|space| self.scope.with_app(|app| canvas_input::pick_pasteboard(app, at, space.pasteboard())));
+        if pointer.button == PointerButton::Secondary {
+            // The secondary press on the image is let through to the canvas menu only under the foreground or
+            // background picker's Eyedropper, whose menu holds the sampling options (#19715). Under any other tool it
+            // would open that tool's menu behind the modal picker; a dialog's picker (Fill) keeps it blocked.
+            let eyedropper = self.scope.with_app(|app| app.ui.tool == Tool::Eyedropper && canvas_input::tool_color_picker(app));
+            return if sampled_pasteboard || !eyedropper { ToolAction::Done } else { ToolAction::Ignored };
+        }
         let (pick, mods) = (self.pick, pointer.mods);
         let state = &mut *self.state;
         // `(took the press, the press is the whole gesture)`
@@ -78,7 +98,7 @@ impl CanvasTool for DialogTool<'_> {
             match pick {
                 DialogPick::TonePicker(_) => (canvas_input::pick_tone(app, at), !follows),
                 DialogPick::CurvesPoint => (canvas_input::add_curve_point(app, at, mods.shift), true),
-                DialogPick::Color => (canvas_input::pick_color(app, at), !follows),
+                DialogPick::Color => (sampled_pasteboard || canvas_input::pick_color(app, at), !follows),
                 DialogPick::ParamDropper => (canvas_input::pick_dropper(app, at, mods), !follows),
                 DialogPick::ColorRange => (canvas_input::pick_color_range(app, at, mods), !follows),
                 // A drag after the locator's press does nothing (#9648).
@@ -112,6 +132,12 @@ impl CanvasTool for DialogTool<'_> {
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(start) = self.state.press else { return };
         let at = doc_point(pointer, cx);
+        if self.sample_pasteboard
+            && cx.rect.contains(pointer.pos)
+            && cx.space().is_some_and(|space| self.scope.with_app(|app| canvas_input::pick_pasteboard(app, at, space.pasteboard())))
+        {
+            return;
+        }
         let total = [at[0] - start[0], at[1] - start[1]];
         let (pick, mods) = (self.pick, self.state.mods);
         let state = &mut *self.state;

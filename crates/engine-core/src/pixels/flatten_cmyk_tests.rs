@@ -129,7 +129,8 @@ fn merge_visible_and_merge_down_keep_cmyk_ink_values() {
         let id = upper.id;
         doc.layers.push(upper);
         let mut s = session(doc);
-        s.execute(cmd, json!({"layer": id.0})).unwrap();
+        let params = if cmd == "layer.mergeDown" { json!({"layer": id.0}) } else { json!({}) };
+        s.execute(cmd, params).unwrap();
         assert_eq!(s.active().unwrap().doc.layers.len(), 1, "{cmd}");
         assert_eq!(bottom_format(&s).sample, SampleType::U16, "{cmd}");
         assert_close(&pixels(&s), &expected_two_layers(), cmd);
