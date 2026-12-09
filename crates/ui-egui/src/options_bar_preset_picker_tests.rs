@@ -170,6 +170,28 @@ fn the_picker_closes_when_the_options_bar_is_hidden_and_stays_closed_when_it_ret
 }
 
 #[test]
+fn ui_set_refuses_to_open_the_picker_while_the_options_bar_is_hidden() {
+    let mut h = harness(Tool::Gradient);
+    let ctx = h.ctx.clone();
+    let call = |h: &mut H, params: Value| {
+        let (req, _rx) = crate::control::ControlRequest::new("ui.set", params);
+        match crate::control::handle(h.state_mut(), &ctx, &req) {
+            crate::control::Reply::Done(v) => v,
+            _ => panic!("ui.set: expected an immediate reply"),
+        }
+    };
+    h.state_mut().ui.panels.options_bar = false;
+    h.run_steps(2);
+    let refused = call(&mut h, json!({"toolPresetPicker": true}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(!h.state().ui.tool_preset_picker, "nothing was applied");
+    assert_eq!(call(&mut h, json!({"toolPresetPicker": false}))["ok"], true, "closing is always accepted");
+    h.state_mut().ui.panels.options_bar = true;
+    h.run_steps(2);
+    assert_eq!(call(&mut h, json!({"toolPresetPicker": true}))["ok"], true);
+}
+
+#[test]
 fn a_tool_without_presets_shows_the_empty_notice() {
     let h = opened(Tool::Brush);
     let popover = picker(&h).expect("the picker opens for a tool without presets");

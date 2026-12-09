@@ -366,6 +366,16 @@ fn ui_set(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     if let Some(field) = p.as_object().and_then(|o| o.keys().find(|k| !UI_SET_FIELDS.contains(&k.as_str()))) {
         return err(format!("unknown field `{field}` (fields: {})", UI_SET_FIELDS.join(", ")));
     }
+    // The tool preset picker hangs from the options bar's tool icon: with the bar off or the Home screen up nothing
+    // would open, so `true` is refused rather than reported as done.
+    if p.get("toolPresetPicker").and_then(Value::as_bool) == Some(true) {
+        if !app.ui.panels.options_bar {
+            return err("toolPresetPicker needs the options bar: turn it on first");
+        }
+        if app.home_screen_up() {
+            return err("toolPresetPicker needs the options bar, which the Home screen hides: leave Home first");
+        }
+    }
     // Everything is validated and materialized before the first field is applied, so a
     // rejected call applies none of its fields (#412's guarantee, down to the values
     // and nested keys).
