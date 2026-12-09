@@ -307,6 +307,50 @@ pub fn fresh_scale_resource(doc: &Document) -> Option<Vec<u8>> {
     (!doc.measurement.scale.is_default()).then(|| write_scale_resource(&doc.measurement.scale))
 }
 
+/// The TIFF's scale resource, kept opaque when its descriptor cannot be read.
+pub(crate) fn tiff_scale_resource(bytes: Option<&[u8]>) -> Option<ImageResource> {
+    craft_psd::tiff::resources_from_bytes(bytes?).ok()?.0.into_iter().find(|r| r.id == MEASUREMENT_SCALE)
+}
+
+/// Apply the TIFF's scale and retain its original resource for the PSD writer's keep rules.
+pub(crate) fn import_scale_resource(doc: &mut Document, resource: Option<ImageResource>) {
+    let Some(resource) = resource else { return };
+    if let Some(scale) = scale_from_resource(&resource.data) {
+        doc.measurement.scale = scale;
+    }
+    doc.metadata.psd_resources.retain(|(id, _, _)| *id != MEASUREMENT_SCALE);
+    // Image-resource names are legacy Pascal bytes, separate from the descriptor's UTF-16 logical units.
+    // MacRoman is reversible for every byte; lossy UTF-8 would collapse distinct names to the replacement character.
+    let name = encoding_rs::MACINTOSH.decode_without_bom_handling(&resource.name).0.into_owned();
+    doc.metadata.psd_resources.push((MEASUREMENT_SCALE, name, Arc::new(resource.data)));
+}
+
+/// Merge the scale into TIFF metadata without replacing channel or other image resources.
+/// An unchanged default scale adds no resource or resource tag.
+pub(crate) fn write_tiff_scale(doc: &Document, bytes: &mut Option<Vec<u8>>) -> Result<(), crate::IoError> {
+    let scale = fresh_scale_resource(doc).map(|data| ImageResource::new(MEASUREMENT_SCALE, data)).or_else(|| {
+        doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == MEASUREMENT_SCALE).filter(|_| keep_raw_scale(doc)).map(|(id, name, data)| {
+            let mut resource = ImageResource::new(*id, data.to_vec());
+            let (encoded, _, unmappable) = encoding_rs::MACINTOSH.encode(name);
+            // Imported MacRoman names always encode exactly. Keep the existing fallback for a caller-supplied name
+            // outside that legacy alphabet rather than emitting the encoder's HTML character references.
+            resource.name = if unmappable { crate::psd_export::legacy_name(name) } else { encoded.into_owned() };
+            resource
+        })
+    });
+    let mut resources = match bytes.as_deref().filter(|b| !b.is_empty()) {
+        Some(data) => craft_psd::tiff::resources_from_bytes(data)?.0,
+        None => Vec::new(),
+    };
+    if scale.is_none() && !resources.iter().any(|r| r.id == MEASUREMENT_SCALE) {
+        return Ok(());
+    }
+    resources.retain(|r| r.id != MEASUREMENT_SCALE);
+    resources.extend(scale);
+    *bytes = if resources.is_empty() { None } else { Some(craft_psd::tiff::resources_to_bytes(&resources)?) };
+    Ok(())
+}
+
 /// Decode the measured resource as a whole so unknown or damaged groups stay opaque.
 fn count_groups_from_resource(data: &[u8]) -> Option<Vec<CountGroup>> {
     let d = VersionedDescriptor::from_bytes(data).ok()?.descriptor;
@@ -525,6 +569,86 @@ mod tests {
         assert!(keep_resource(&d, COUNT_INFO));
         d.measurement.count_groups.push(photocraft_doc::CountGroup { points: vec![[1.0, 1.0]], ..Default::default() });
         assert!(!keep_resource(&d, COUNT_INFO));
+    }
+}
+
+#[cfg(test)]
+mod tiff_scale_tests {
+    use super::*;
+
+    #[test]
+    fn merging_tiff_scale_preserves_existing_resources_and_removes_a_stale_scale() {
+        let mut doc = Document::new("Scale", photocraft_doc::Size::new(3, 2), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+        let mut other = ImageResource::new(4000, vec![1, 2, 3]);
+        other.name = b"Unknown".to_vec();
+        let original = craft_psd::tiff::resources_to_bytes(&[other.clone()]).unwrap();
+        let mut bytes = Some(original.clone());
+        write_tiff_scale(&doc, &mut bytes).unwrap();
+        assert_eq!(bytes.as_ref(), Some(&original), "default scale must leave existing bytes alone");
+        doc.measurement.scale = MeasurementScale { pixel_length: 100.0, logical_length: 2.0, units: "cm".into() };
+        write_tiff_scale(&doc, &mut bytes).unwrap();
+        write_tiff_scale(&doc, &mut bytes).unwrap();
+        let resources = craft_psd::tiff::resources_from_bytes(bytes.as_deref().unwrap()).unwrap().0;
+        assert_eq!(resources.iter().filter(|r| r.id == MEASUREMENT_SCALE).count(), 1);
+        let preserved = resources.iter().find(|r| r.id == other.id).unwrap();
+        assert_eq!(preserved.name, other.name);
+        assert_eq!(preserved.data, other.data);
+        doc.measurement.scale = MeasurementScale::default();
+        write_tiff_scale(&doc, &mut bytes).unwrap();
+        assert_eq!(bytes, Some(original));
+    }
+
+    #[test]
+    fn retained_tiff_scale_pascal_names_roundtrip_every_byte_without_utf8_guessing() {
+        let scale = MeasurementScale { pixel_length: 100.0, logical_length: 2.0, units: "cm".into() };
+        let names = [
+            Vec::new(),
+            b"Scale".to_vec(),
+            vec![0xe9],
+            vec![0xff],
+            vec![0x8e],             // MacRoman e-acute, not a malformed Unicode descriptor string.
+            vec![0xc3, 0xa9],       // Valid UTF-8-looking bytes are still a legacy Pascal name.
+            vec![0xef, 0xbb, 0xbf], // A BOM-looking prefix is also three ordinary name bytes.
+            (0x80..=0xff).collect(),
+            (0..=0xfe).collect(), // The maximum Pascal name length, including control bytes.
+        ];
+        let mut decoded_names = std::collections::HashSet::new();
+        for name in names {
+            for data in [write_scale_resource(&scale), vec![0, 0, 0, 16, 1]] {
+                let mut resource = ImageResource::new(MEASUREMENT_SCALE, data.clone());
+                resource.name = name.clone();
+                let original = craft_psd::tiff::resources_to_bytes(&[resource]).unwrap();
+                let mut bytes = original.clone();
+                for _ in 0..3 {
+                    let mut doc = Document::new("Scale", photocraft_doc::Size::new(3, 2), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+                    import_scale_resource(&mut doc, tiff_scale_resource(Some(&bytes)));
+                    let stored = &doc.metadata.psd_resources[0].1;
+                    if name == [0x8e] {
+                        assert_eq!(stored, "é");
+                    }
+                    if name == b"Scale" {
+                        assert_eq!(stored, "Scale");
+                    }
+                    if name == [0xe9] || name == [0xff] {
+                        decoded_names.insert(stored.clone());
+                    }
+                    let mut written = None;
+                    write_tiff_scale(&doc, &mut written).unwrap();
+                    bytes = written.expect("a retained scale resource");
+                    assert_eq!(bytes, original, "the Pascal name, padding and opaque descriptor remain byte-exact: {name:?}");
+                }
+            }
+        }
+        assert_eq!(decoded_names.len(), 2, "distinct non-UTF-8 names do not collapse together");
+    }
+
+    #[test]
+    fn merging_tiff_scale_refuses_a_damaged_resource_bundle_without_replacing_it() {
+        let mut doc = Document::new("Scale", photocraft_doc::Size::new(3, 2), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+        doc.measurement.scale = MeasurementScale { pixel_length: 100.0, logical_length: 2.0, units: "cm".into() };
+        let mut bytes = Some(vec![0xff; 3]);
+        assert!(write_tiff_scale(&doc, &mut bytes).is_err());
+        assert_eq!(bytes, Some(vec![0xff; 3]));
     }
 }
 

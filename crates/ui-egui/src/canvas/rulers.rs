@@ -3,9 +3,9 @@
 //! every change runs as an undoable engine command (`view.newGuide` / `view.moveGuide` / `view.deleteGuide`).
 
 use craft::behavior::kurbo::{Point, Rect as DocRect, Vec2};
-use craft::behavior::{Axis, EditEvent};
+use craft::behavior::{Axis, EditEvent, RulerUnits, Ticks};
 use craft::theme::Rgba;
-use craft::ui::canvas::{Guide, GuideKey, GuideLine, Rulers};
+use craft::ui::canvas::{Guide, GuideDrag, GuideKey, GuideLine, RulerText, Rulers};
 use craft::ui::canvas_controls::{CanvasGrid, GridLine, Guides, GuidesOutput};
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::runtime::env::UnitKind;
@@ -91,14 +91,35 @@ fn moves_with_command(app: &PhotocraftApp, tool: Tool) -> bool {
     takes && idle
 }
 
+/// The units document `idx`'s canvas measures in along X and Y: the Units & Rulers unit at the document's resolution,
+/// Percent against its width and height. The rulers count, label and snap in them; without them the canvas measures in
+/// pixels whatever the unit (#22160).
+pub(crate) fn texts(app: &PhotocraftApp, idx: usize) -> Option<(RulerText, RulerText)> {
+    let doc = &app.session.documents().get(idx)?.doc;
+    let ur = &app.session.prefs().units_and_rulers;
+    let (unit, dpi, ppi) = (ur.rulers, f64::from(doc.resolution_dpi), ur.point_size.per_inch());
+    let text = |extent: f64| RulerText::new(RulerUnits::new(unit.from_px(1.0, dpi, extent, ppi), Ticks::decimal(unit == Unit::Pixels)), unit_kind(unit));
+    Some((text(f64::from(doc.size.width)), text(f64::from(doc.size.height))))
+}
+
+/// The rulers of document `host.idx`'s canvas, which the canvas shows along its top and left edges while View >
+/// Rulers is on: the view lies inside them. `zero` holds the zero point they edit; the document's own is set here.
+/// Only the active document's canvas takes the pointer. [`run_rulers`] runs what they reported.
+pub(crate) fn strips<'a>(app: &PhotocraftApp, host: CanvasHost, zero: &'a mut Point) -> Option<Rulers<'a>> {
+    let doc = app.session.documents().get(host.idx)?.doc.clone();
+    *zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
+    let primary = app.session.active_index() == Some(host.idx);
+    app.ui.extras.rulers.then(|| Rulers::new("Rulers", Bind::bound(zero)).interactive(primary).units(&UNIT_KINDS[..]))
+}
+
 /// The view extras of document `host.idx`'s canvas, in the canvas body after the selection overlay and before the
-/// tools: the grid, the rulers and the guides, with every edit run as its engine command. Only the active document's
+/// tools: the grid and the guides, with every edit run as its engine command. Only the active document's
 /// canvas takes the pointer; another tile or window shows them as they are. Returns the guides' output, which
 /// `canvas_tool_menu::run` reads for the guide menu.
-pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost) -> Option<GuidesOutput> {
+pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost, ruler: Option<GuideDrag>) -> Option<GuidesOutput> {
     let doc = app.session.documents().get(host.idx).map(|state| state.doc.clone())?;
     let primary = app.session.active_index() == Some(host.idx);
-    let full = ui.max_rect();
+    let content = ui.max_rect();
     let prefs = app.session.prefs();
     let g = prefs.guides_grid_and_slices.clone();
     let ppi = prefs.units_and_rulers.point_size.per_inch();
@@ -106,23 +127,18 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost)
     let zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
     let page = DocRect::new(0.0, 0.0, w, h);
 
-    // The rulers go first: the guides read the guide a ruler drag reports in the same pass.
-    let rulers = app.ui.extras.rulers.then(|| {
-        let mut shown_zero = zero;
-        Rulers::new("Rulers", Bind::bound(&mut shown_zero)).interactive(primary).units(&UNIT_KINDS[..]).show_at(ui, full)
-    });
-    let content = rulers.as_ref().map_or(full, |r| r.content_rect());
-
-    if app.ui.extras.grid && app.ui.view.extras {
-        let major = grid_major_px(&g, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
-        let [r, gr, b] = pref_rgb(&g.grid_color, [140, 140, 140]);
+    if app.ui.extras.grid {
+        let preview = crate::prefs_ui::overlay_preview(app);
+        let grid = preview.as_ref().unwrap_or(&g);
+        let major = grid_major_px(grid, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
+        let [r, gr, b] = pref_rgb(&grid.grid_color, [140, 140, 140]);
         CanvasGrid::new("Grid")
             .spacing(Vec2::new(major[0], major[1]))
-            .subdivisions(g.subdivisions.max(1))
+            .subdivisions(grid.subdivisions.max(1))
             .origin(zero)
             .bounds(page)
             .color(DataColor::new(Color32::from_rgb(r, gr, b)))
-            .line(GridLine::from(guide_line(g.grid_style)))
+            .line(GridLine::from(guide_line(grid.grid_style)))
             .show_at(ui, content);
     }
 
@@ -137,13 +153,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost)
         (None, Some((list, c))) => (list.clone(), [c.r(), c.g(), c.b()]),
         (None, None) => (doc.guides.clone(), preference),
     };
+    // Canvas guides follow View › Show › Canvas Guides (and Extras). Guides masters that flag (#18533), and the
+    // same gate decides whether guides take clicks and snap.
     let visible = app.ui.extras.guides && app.ui.view.shows(app.ui.view.show.canvas_guides);
-    let pending = rulers.as_ref().and_then(|r| r.guide).filter(|_| !previewing);
     // A guide dragged out of a ruler is placed with the guides hidden, and placing it shows them.
-    if !visible && !previewing && pending.is_none() {
-        if let Some(rulers) = &rulers {
-            run_rulers(app, rulers);
-        }
+    if !visible && !previewing && ruler.is_none() {
         return None;
     }
     let shown = guides_of(&list, color, guide_line(g.guide_style), app.ui.extras.lock_guides);
@@ -160,18 +174,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost)
         .interactive(takes && tool == Tool::Move)
         // PLAN: the sheet makes the selection tools `interactive`; they take guides only with ⌘ held, as
         // `command_guide_at` had it, so a plain marquee drag over a guide still draws a marquee.
-        .moves_with_command(takes && tool != Tool::Move && moves_with_command(app, tool))
-        .bounds(page);
-    if let Some(key) = selected {
-        guides = guides.selected_guide(key);
-    }
-    if let Some(drag) = pending {
-        guides = guides.pending(drag);
+        // No bounds: a guide released on the pasteboard stays there (#19582); only a release off the canvas body,
+        // over a ruler, removes it.
+        .moves_with_command(takes && tool != Tool::Move && moves_with_command(app, tool));
+    if let Some(key) = &selected {
+        guides = guides.selected_guides(std::slice::from_ref(key));
     }
     let output = guides.show_at(ui, content);
-    if let Some(rulers) = &rulers {
-        run_rulers(app, rulers);
-    }
     // A preview's guides are not the document's: nothing they report is an edit.
     if primary && !previewing {
         let ctx = ui.ctx().clone();
@@ -181,7 +190,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost)
 }
 
 /// The rulers' zero point and unit pick, as engine commands.
-fn run_rulers(app: &mut PhotocraftApp, rulers: &craft::ui::canvas::RulersOutput) {
+pub(crate) fn run_rulers(app: &mut PhotocraftApp, rulers: &craft::ui::canvas::RulersOutput) {
     let result = match rulers.zero.events.ended() {
         // A double click on the corner and the menu's Reset Zero Point set the origin back.
         Some(EditEvent::Set { after, .. }) if *after == Point::ZERO => app.run("view.resetRulerOrigin", json!({})).map(drop),
@@ -238,6 +247,8 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
             let params = json!({"orientation": orientation(is_vertical(guide.along)), "position": round(guide.position)});
             status = status.and(app.run("view.newGuide", params).map(drop));
             // A guide placed out of a ruler shows the guides.
+            app.ui.view.extras = true;
+            app.ui.view.show.canvas_guides = true;
             app.ui.extras.guides = true;
         }
         if let Err(e) = status {
@@ -253,12 +264,12 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
         Some(None) => guide_select::clear(app),
         None => {}
     }
-    // ⌥-click turns the guide through the point clicked, as one "Edit Guide" step; the turned guide stays selected.
-    if let Some((key, _, at)) = output.clicked.filter(|(key, mods, _)| mods.alt && passed(*key).is_some()) {
+    // ⌥-click turns the guide at its own number (a vertical guide at x 800 becomes a horizontal one at y 800, wherever
+    // along it the click lands), with the same History operation as a drag; the turned guide stays selected.
+    if let Some((key, position)) = output.clicked.filter(|(_, mods, _)| mods.alt).and_then(|(key, _, _)| Some((key, passed(key)?.position))) {
         let (vertical, index) = guide_select::unkey(key);
-        let position = round(if vertical { at.y } else { at.x });
-        let params = json!({"orientation": orientation(vertical), "index": index, "newOrientation": orientation(!vertical), "position": position});
-        match app.run("view.editGuide", params) {
+        let params = json!({"orientation": orientation(vertical), "index": index, "toOrientation": orientation(!vertical), "position": position});
+        match app.run("view.moveGuide", params) {
             Ok(_) => select_position(app, !vertical, position),
             Err(e) => app.ui.status = e,
         }
@@ -283,3 +294,7 @@ fn select_position(app: &mut PhotocraftApp, vertical: bool, position: f64) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "guide_alt_click_flip_tests.rs"]
+mod guide_alt_click_flip_tests;
