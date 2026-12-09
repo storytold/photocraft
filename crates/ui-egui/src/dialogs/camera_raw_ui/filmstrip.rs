@@ -440,33 +440,45 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw) -> Value {
         tl!("No settings saved: these raws can't keep a sidecar here").to_string()
     };
     app.ui.status_error = saved.is_empty() && stored.contains(&Stored::Skipped);
-    let saved = json!(saved);
+    let mut saved: Vec<String> = saved.into_iter().cloned().collect();
     app.raw_shelf.clear();
-    for (raw, _) in &raws {
+    let marked: Vec<RawOpen> = raws.iter().map(|(raw, _)| raw.clone()).filter(|raw| raw.trash).collect();
+    let (trashed, kept) = trash_marked(app, &marked);
+    // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog. When
+    // even that write fails (in a notice), its document stays open.
+    let mut stay_open = Vec::new();
+    for (raw, p) in raws.iter().filter(|(raw, _)| kept.iter().any(|k| k.document == raw.document)) {
+        let raw = RawOpen { trash: false, ..raw.clone() };
+        match super::sidecar::store_sidecar(app, &raw, p) {
+            Stored::Written(name) => saved.push(name),
+            Stored::Failed => stay_open.push(raw.document),
+            Stored::Defaults | Stored::Skipped => {}
+        }
+    }
+    for (raw, _) in raws.iter().filter(|(raw, _)| !stay_open.contains(&raw.document)) {
         if let Some(index) = super::open::document_index(app, raw.document) {
             app.session.close(index);
         }
     }
     app.sync_views();
-    let marked: Vec<RawOpen> = raws.into_iter().map(|(raw, _)| raw).filter(|raw| raw.trash).collect();
-    let (trashed, kept) = trash_marked(app, &marked);
     if !trashed.is_empty() {
         let moved = crate::i18n::fmt(tl!("Moved {files} to the trash"), &[("files", &trashed.join(", "))]);
         app.ui.status = if stored.is_empty() { moved } else { format!("{}; {moved}", app.ui.status) };
     }
-    json!({"done": true, "saved": saved, "trashed": trashed, "notTrashed": kept})
+    let not_trashed: Vec<&String> = kept.iter().map(|raw| &raw.name).collect();
+    json!({"done": true, "saved": saved, "trashed": trashed, "notTrashed": not_trashed})
 }
 
 /// Moves the files of `raws`, marked for deletion, to the system's trash, where the user can put
 /// them back. Never for an automation request (it has no authority over the user's files), and
 /// never deleted for good: a raw without a file, a system without a trash or a move that fails
-/// keeps the file, in a notice. The names moved, and the names kept.
-fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<String>) {
+/// keeps the file, in a notice. The names moved, and the raws kept.
+fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<RawOpen>) {
     let (mut moved, mut kept) = (Vec::new(), Vec::new());
     for raw in raws {
         if app.automation_input || app.session.authorize.is_some() {
             log::info!("{}: not moved to the trash for an automation request", raw.name);
-            kept.push(raw.name.clone());
+            kept.push(raw.clone());
             continue;
         }
         let result = match (raw.path.as_deref(), app.services.trash.as_mut()) {
@@ -479,7 +491,7 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
             Err(error) => {
                 let message = crate::i18n::fmt(tl!("Kept {name}: it could not be moved to the trash ({error})"), &[("name", &raw.name), ("error", &error)]);
                 crate::notices::error(app, message);
-                kept.push(raw.name.clone());
+                kept.push(raw.clone());
             }
         }
     }

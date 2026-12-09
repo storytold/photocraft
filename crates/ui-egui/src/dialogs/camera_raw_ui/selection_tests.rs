@@ -9,6 +9,8 @@ use super::{PhotocraftApp, filmstrip, menu};
 /// An app that opens raws into the open-time dialog's filmstrip, and a small raw file.
 fn raw_app() -> (Box<PhotocraftApp>, Vec<u8>) {
     use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    // The same turn as the other raw-open fixtures, so a parallel test's open cannot evict this one's decode.
+    super::tests::hold_raw_open_turn();
     let services = crate::Services {
         import: Some(Box::new(|name: &str, b: &[u8], opts: &photocraft_io::ImportOptions| {
             photocraft_io::import_with_options(name, b, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())

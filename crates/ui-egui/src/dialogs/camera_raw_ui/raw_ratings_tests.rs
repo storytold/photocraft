@@ -61,13 +61,18 @@ fn done_moves_a_raw_marked_for_deletion_to_the_trash_and_keeps_no_sidecar_for_it
 
 #[test]
 fn without_a_trash_the_marked_raw_stays_and_the_user_is_told() {
-    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("no-trash", None);
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("no-trash", None);
     let ctx = app.ctx().clone();
     app.services.trash = Some(Box::new(|_: &str| Err("the volume has no trash".to_string())));
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
-    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true, "rating": 3, "contrast": 20}}})).unwrap().unwrap();
     let r = done(&mut app, &ctx).unwrap();
     assert_eq!((r["trashed"].clone(), r["notTrashed"].clone()), (json!([]), json!(["IMG_0100.cr2"])), "{r}");
+    // The raw that stays keeps its edits in its sidecar.
+    let bytes = written.lock().unwrap().last().map(|(_, b)| b.clone()).expect("the kept raw's sidecar was written");
+    let mut back = CameraRaw::default();
+    let report = photocraft_io::camera_raw_xmp::load(&mut back, &bytes).unwrap();
+    assert_eq!((back.contrast, report.marks.rating), (20.0, 3), "its settings and rating are kept");
     assert!(std::path::Path::new(&raw_path).exists(), "the file is never deleted for good");
     assert!(app.ui.notices.iter().any(|n| n.title.contains("IMG_0100.cr2") && n.title.contains("trash")), "a notice says it was kept");
 
