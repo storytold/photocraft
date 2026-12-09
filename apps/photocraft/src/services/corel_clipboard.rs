@@ -68,6 +68,13 @@ fn rasterize(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
                 }
                 Some(tiny_skia::StrokeDash::new(pattern, 0.0)?)
             };
+            let dashed_path;
+            let stroke_path = if let Some(dash) = dash {
+                dashed_path = path.dash(&dash, tiny_skia::PathStroker::compute_resolution_scale(&transform))?;
+                &dashed_path
+            } else {
+                &path
+            };
             let style = Stroke {
                 width: *width,
                 line_cap: match line.cap {
@@ -81,9 +88,9 @@ fn rasterize(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
                     metafile::Join::Miter => tiny_skia::LineJoin::Miter,
                 },
                 miter_limit: line.miter_limit,
-                dash,
+                dash: None,
             };
-            image.stroke_path(&path, &paint(*color), &style, transform, None);
+            image.stroke_path(stroke_path, &paint(*color), &style, transform, None);
         }
     }
     let mut rgba = Vec::with_capacity(image.data().len());
