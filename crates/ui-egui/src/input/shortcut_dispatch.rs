@@ -389,7 +389,7 @@ pub(crate) fn bridged_rows() -> Vec<CommandDef> {
 }
 
 /// The app's command catalog over `rows` ([`command_rows`]). The runtime rebuilds its keymap when `generation`
-/// changes, so the holder (`framework_before_input`) takes a new one only when it rebuilds the rows: when the actions
+/// changes, so the holder (`framework_before_input_with_repeat`) takes a new one only when it rebuilds the rows: when the actions
 /// list's revision moved.
 pub(crate) fn catalog(rows: Vec<CommandDef>, generation: u64) -> Option<AppCatalog> {
     // `command_rows` gives each id once and every row the app scope, the two things `new` refuses; a refusal leaves the
@@ -749,8 +749,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             }
             continue;
         }
-        let brush_repeat =
-            f.phase == FirePhase::Repeat && f.source == FireSource::Key && brush_tip_step(id) && crate::canvas::paint_mouse::has_brush_picker(app.ui.tool);
+        let brush_repeat = f.phase == FirePhase::Repeat && f.source == FireSource::Key && brush_tip_step(id) && app.ui.tool.is_brushlike();
         if f.phase == FirePhase::Press || brush_repeat {
             run_pressed(app, ctx, f);
         }
@@ -763,28 +762,43 @@ fn brush_tip_step(id: &str) -> bool {
     BRUSH_TIP_STEPS.contains(&id)
 }
 
-/// The runtime enables repeat for a whole input pass. Offer it only when every key press in
-/// that pass binds to a brush-tip step, so unrelated shortcuts keep their current behavior.
-/// The runtime still decides whether focus, a dialog, or a conflicting binding gets the key.
-pub(crate) fn brush_shortcut_repeats(app: &PhotocraftApp, input: &egui::RawInput) -> bool {
-    if !crate::canvas::paint_mouse::has_brush_picker(app.ui.tool) {
+/// Whether the runtime should let a key repeat run a command on this input pass. The runtime reads the flag
+/// one pass late, and the first OS repeat comes after idle passes, so the flag stays on from the press of a
+/// brush-tip step key until that key is released, another key is pressed, focus leaves the window or the tool
+/// stops being a brush. The runtime still decides whether focus, a dialog, or a conflicting binding gets the key.
+pub(crate) fn brush_shortcut_repeats(app: &mut PhotocraftApp, input: &egui::RawInput) -> bool {
+    if !app.ui.tool.is_brushlike() {
+        app.framework.brush_step_held = None;
         return false;
     }
-    let mut pressed = input.events.iter().filter_map(|event| match event {
-        egui::Event::Key { key, modifiers, pressed: true, .. } => Some((*key, *modifiers)),
-        _ => None,
-    });
-    let Some(first) = pressed.next() else { return false };
-    let mut bindings = Vec::new();
-    for command in BRUSH_TIP_STEPS {
-        let default = crate::shortcuts::default_shortcut(command);
-        let main = crate::shortcuts::effective_shortcut(app, command, default.as_deref());
-        let alternates = app.session.prefs().alternates(command, main.as_deref());
-        bindings.extend(main.into_iter().chain(alternates).filter_map(|text| crate::shortcuts::parse(&text)));
+    let mut held = app.framework.brush_step_held;
+    if held.is_some() || input.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, .. })) {
+        let mut bindings = Vec::new();
+        for command in BRUSH_TIP_STEPS {
+            let default = crate::shortcuts::default_shortcut(command);
+            let main = crate::shortcuts::effective_shortcut(app, command, default.as_deref());
+            let alternates = app.session.prefs().alternates(command, main.as_deref());
+            bindings.extend(main.into_iter().chain(alternates).filter_map(|text| crate::shortcuts::parse(&text)));
+        }
+        // The same chord as the binding: Alt and Shift exactly, so Alt+[ (a layer command) is not a brush step.
+        let same_chord = |modifiers: egui::Modifiers, binding: egui::Modifiers| {
+            let command = |m: egui::Modifiers| m.ctrl || m.command || m.mac_cmd;
+            modifiers.alt == binding.alt && modifiers.shift == binding.shift && command(modifiers) == command(binding)
+        };
+        for event in &input.events {
+            match event {
+                egui::Event::Key { key, modifiers, pressed: true, .. } => {
+                    let step = bindings.iter().any(|binding| *key == binding.logical_key && same_chord(*modifiers, binding.modifiers));
+                    held = step.then_some(*key);
+                }
+                egui::Event::Key { key, pressed: false, .. } if held == Some(*key) => held = None,
+                egui::Event::WindowFocused(false) => held = None,
+                _ => {}
+            }
+        }
     }
-    std::iter::once(first)
-        .chain(pressed)
-        .all(|(key, modifiers)| bindings.iter().any(|binding| key == binding.logical_key && modifiers.matches_logically(binding.modifiers)))
+    app.framework.brush_step_held = held;
+    held.is_some()
 }
 
 /// The step a tool letter takes: with Preferences › Tools › Use Shift Key for Tool Switch the plain letter keeps the

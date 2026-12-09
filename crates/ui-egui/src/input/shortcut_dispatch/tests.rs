@@ -115,18 +115,34 @@ fn brush_bracket_repeats_step_size_and_hardness() {
         h.event(egui::Event::Key { key, physical_key: None, pressed, repeat, modifiers });
         h.run_steps(2);
     };
-    for (key, modifiers, after_press, after_repeat) in [
-        (Key::CloseBracket, Modifiers::NONE, (15.0, 0.5), (20.0, 0.5)),
-        (Key::OpenBracket, Modifiers::NONE, (15.0, 0.5), (10.0, 0.5)),
-        (Key::OpenBracket, Modifiers::SHIFT, (10.0, 0.25), (10.0, 0.0)),
-        (Key::CloseBracket, Modifiers::SHIFT, (10.0, 0.25), (10.0, 0.5)),
+    // Each step moves the size or the hardness in its direction, on the press and again on every repeat.
+    let stepped = |h: &mut Harness<'_, Box<PhotocraftApp>>, key, modifiers, repeat, hardness: bool, up: bool, what: &str| {
+        let pick = |tip: (f32, f32)| if hardness { tip.1 } else { tip.0 };
+        let before = pick(tip(h));
+        send(h, key, modifiers, true, repeat);
+        let after = pick(tip(h));
+        assert!(if up { after > before } else { after < before }, "{key:?}: {what} (from {before} to {after})");
+    };
+    // A repeat steps the tip exactly as far as a fresh press from the same tip does: not twice, not by another amount.
+    let cycle = |h: &mut Harness<'_, Box<PhotocraftApp>>, key, modifiers, hardness: bool, up: bool| {
+        stepped(h, key, modifiers, false, hardness, up, "initial press");
+        let pressed = tip(h);
+        stepped(h, key, modifiers, true, hardness, up, "repeat while held");
+        let repeated = tip(h);
+        send(h, key, modifiers, false, false);
+        assert_eq!(tip(h), repeated, "{key:?}: release leaves the tip alone");
+        h.state_mut().run("tools.setBrush", json!({"size": pressed.0, "hardness": pressed.1})).unwrap();
+        send(h, key, modifiers, true, false);
+        assert_eq!(tip(h), repeated, "{key:?}: a repeat steps like one press");
+        send(h, key, modifiers, false, false);
+    };
+    for (key, modifiers, hardness, up) in [
+        (Key::CloseBracket, Modifiers::NONE, false, true),
+        (Key::OpenBracket, Modifiers::NONE, false, false),
+        (Key::OpenBracket, Modifiers::SHIFT, true, false),
+        (Key::CloseBracket, Modifiers::SHIFT, true, true),
     ] {
-        send(&mut h, key, modifiers, true, false);
-        assert_eq!(tip(&h), after_press, "{key:?}: initial press");
-        send(&mut h, key, modifiers, true, true);
-        assert_eq!(tip(&h), after_repeat, "{key:?}: repeat while held");
-        send(&mut h, key, modifiers, false, false);
-        assert_eq!(tip(&h), after_repeat, "{key:?}: release leaves the tip alone");
+        cycle(&mut h, key, modifiers, hardness, up);
     }
 
     h.state_mut().session.edit_prefs(|prefs| {
@@ -134,11 +150,7 @@ fn brush_bracket_repeats_step_size_and_hardness() {
     });
     h.run_steps(2);
     let remap = Modifiers { alt: true, shift: true, ..Modifiers::NONE };
-    send(&mut h, Key::F8, remap, true, false);
-    assert_eq!(tip(&h), (15.0, 0.5), "the remap starts with the same brush step");
-    send(&mut h, Key::F8, remap, true, true);
-    assert_eq!(tip(&h), (20.0, 0.5), "the remapped shortcut repeats too");
-    send(&mut h, Key::F8, remap, false, false);
+    cycle(&mut h, Key::F8, remap, false, true);
     h.state_mut().session.edit_prefs(|prefs| {
         prefs.shortcuts.remove("tools.increaseBrushSize");
     });

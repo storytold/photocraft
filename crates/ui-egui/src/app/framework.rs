@@ -154,6 +154,9 @@ pub struct Framework {
     pub(crate) refused: bool,
     /// The commands the runtime's components ran since the last frame, for the action recorder in `logic`.
     pub(crate) delivered: Vec<Fired>,
+    /// The brush-tip step key held down, so the runtime keeps key repeats on through the idle passes
+    /// before the OS repeat starts ([`brush_shortcut_repeats`](crate::shortcut_dispatch::brush_shortcut_repeats)).
+    pub(crate) brush_step_held: Option<egui::Key>,
     /// The suite's theme selection, shared with the other Craft apps.
     suite: SuiteClient,
     /// The theme slots and mode as PhotoCraft's preferences and the suite last agreed on them.
@@ -363,6 +366,7 @@ impl Framework {
             fired: Vec::new(),
             refused: false,
             delivered: Vec::new(),
+            brush_step_held: None,
             suite: SuiteClient::memory(),
             synced: None,
             synced_rev: None,
