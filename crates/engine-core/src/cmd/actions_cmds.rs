@@ -522,6 +522,9 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("actions.record", "already recording; stop first"));
     }
     let idx = if p.get("action").is_some() {
+        if ["name", "set"].iter().any(|key| p.get(*key).is_some_and(|value| !value.is_null())) {
+            return Err(bad("actions.record", "non-null `name` and `set` are only allowed when creating a new action"));
+        }
         resolve(s.actions().list.actions(), p, "actions.record")?
     } else {
         let name = match p.get("name") {
@@ -1258,7 +1261,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Record Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str|null? (new action, default "Action N"),"set":name|null? (set for a new action),"action":name|index? (append by name or zero-based index)} → {action, index}"##,
+            params: r##"{"name":str|null? (new action, default "Action N"),"set":name|null? (set for a new action),"action":name|index? (append by name or zero-based index with no non-null creation options)} → {action, index}"##,
             enabled: always,
             run: record,
             journal: false,
