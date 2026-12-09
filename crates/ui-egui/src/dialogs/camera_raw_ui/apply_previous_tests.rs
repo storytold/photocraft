@@ -62,3 +62,20 @@ fn reopen(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     filmstrip::open_held(app, ctx, 0).unwrap();
 }
+
+#[test]
+fn an_open_where_the_shown_raw_failed_keeps_no_previous_settings() {
+    let (mut app, ctx) = three_raws();
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.7}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"select": [1]}})).unwrap();
+    // The shown raw's document is gone, so its open fails while the other selected raw opens.
+    let shown_doc = app.raw.as_ref().and_then(|s| s.raw_open.as_ref()).map(|r| r.document).expect("a raw is shown");
+    let index = super::open::document_index(&app, shown_doc).expect("its document is open");
+    app.session.close(index);
+    let reply = ui(&mut app, &ctx, json!({"commit": true}));
+    assert!(reply.is_ok(), "the other raw opened: {reply:?}");
+
+    reopen(&mut app, &ctx);
+    let reply = ui(&mut app, &ctx, json!({"set": {"select": [1]}})).unwrap();
+    assert_eq!(reply["settingsMenu"]["applyPrevious"], json!(false), "a failed shown raw gives Apply Previous nothing");
+}

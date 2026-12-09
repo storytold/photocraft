@@ -4,22 +4,8 @@
 use craft::imaging::raw::RawDevelopSettings as CameraRaw;
 use serde_json::{Value, json};
 
+use super::tests::raw_app;
 use super::{PhotocraftApp, filmstrip, menu};
-
-/// An app that opens raws into the open-time dialog's filmstrip, and a small raw file.
-fn raw_app() -> (Box<PhotocraftApp>, Vec<u8>) {
-    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
-    let services = crate::Services {
-        import: Some(Box::new(|name: &str, b: &[u8], opts: &photocraft_io::ImportOptions| {
-            photocraft_io::import_with_options(name, b, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
-        })),
-        ..Default::default()
-    };
-    let (w, h) = (48, 32);
-    let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 30000));
-    spec.as_shot_neutral = Some([0.5, 1.0, 0.7]);
-    (PhotocraftApp::new(photocraft_engine::Session::new(), services), spec.build())
-}
 
 /// Three raws in the filmstrip, the first shown.
 pub(super) fn three_raws() -> (Box<PhotocraftApp>, egui::Context) {
@@ -91,4 +77,29 @@ fn a_group_raw_develop_has_no_settings_for_is_refused() {
     let refused = ui(&mut app, &ctx, json!({"set": {"syncSettings": ["masks"]}}));
     assert!(refused.as_ref().is_err_and(|e| e.contains("Masking")), "{refused:?}");
     assert_eq!(kept(&app, 1), None, "and nothing was synced");
+}
+
+#[test]
+fn the_first_edit_reaching_a_held_raw_keeps_its_sidecar_crop_for_open() {
+    let sidecar = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 7.0"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:HasCrop="True" crs:CropTop="0.25" crs:CropLeft="0.125" crs:CropBottom="0.75" crs:CropRight="0.625" crs:CropAngle="0"/></rdf:RDF></x:xmpmeta>"#;
+    let (mut app, dng, dir, raw_path, _) = super::tests::raw_with_sidecar("synccrop", Some(sidecar));
+    let other = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&other, &dng).unwrap();
+    std::fs::write(super::sidecar_path(&other), sidecar).unwrap();
+    // Queued while sidecars are ignored, the raws hold no crop; the preference is back on before any edit.
+    app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    let ctx = app.ctx().clone();
+    app.open_file(&raw_path, &dng).unwrap();
+    app.open_file(&other, &dng).unwrap();
+    app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": false})).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+
+    ui(&mut app, &ctx, json!({"set": {"select": [1]}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.5}})).unwrap();
+    assert!(kept(&app, 1).is_some(), "the edit reached the held raw");
+    let reply = ui(&mut app, &ctx, json!({"commit": true})).unwrap();
+    assert_eq!(reply["opened"].as_array().map(Vec::len), Some(2), "{reply}");
+    let sizes: Vec<_> = app.session.documents().iter().map(|st| (st.doc.size.width, st.doc.size.height)).collect();
+    assert_eq!(sizes, vec![(24, 16); 2], "the held raw opens with its sidecar's crop too");
+    let _ = std::fs::remove_dir_all(&dir);
 }
