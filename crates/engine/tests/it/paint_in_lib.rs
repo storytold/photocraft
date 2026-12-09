@@ -430,6 +430,10 @@ fn a_frame_is_copied_only_beside_itself() {
         assert!(s.execute("layer.moveTo", p).is_err(), "{name}");
         assert_eq!(held(&s).len(), 1, "{name}: the frame still holds one layer");
     }
+    // Nor does a copy of its image, beside that image.
+    let p = json!({"layer": image, "target": image, "position": "above", "copy": true});
+    assert!(s.execute("layer.moveTo", p).is_err(), "the image beside itself");
+    assert_eq!(held(&s).len(), 1, "the frame still holds one layer");
     assert_eq!(s.active().unwrap().history.past_len(), past, "a refused copy records nothing");
     s.execute("layer.moveTo", json!({"layer": frame, "target": frame, "position": "above", "copy": true})).unwrap();
 }
