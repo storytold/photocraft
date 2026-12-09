@@ -1040,10 +1040,19 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
         PathRef::Layer(id) if targeted_vector_mask(app).is_some_and(|(mask, _)| mask == id) => {
             app.run("layer.vectorMask.edit", json!({"layer": id, "path": moved_json()}))
         }
-        PathRef::Layer(id) => app.run("shape.edit", json!({"layer": id, "move": [dx, dy]})),
+        PathRef::Layer(id) => {
+            let mut params = json!({"layer": id, "move": [dx, dy]});
+            if crate::path_components::drags_as_paths(app, target) {
+                params["stepName"] = json!(crate::path_components::DRAG_PATHS);
+            }
+            app.run("shape.edit", params)
+        }
         PathRef::Work | PathRef::Saved(_) => {
             let mut params = target.params(app);
             params["path"] = moved_json();
+            if crate::path_components::drags_as_paths(app, target) {
+                params["historyName"] = json!(crate::path_components::DRAG_PATHS);
+            }
             app.run("path.set", params)
         }
         PathRef::TypePath(_) | PathRef::Pen => return,

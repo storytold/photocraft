@@ -82,6 +82,10 @@ const TOOL_HISTORY_NAMES: [&str; 4] = ["Freeform Pen", "Line Tool", "Triangle To
 /// tool names above; any other `path.set` keeps the normal Work Path or Save Path label.
 pub const PEN_STEP_NAMES: [&str; 6] = ["New Work Path", "New Anchor Point", "Close Path", "New Path Component", "Pick-up Path", "Drag Anchor Point"];
 
+/// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
+/// reference application names it. Only `path.set` and `shape.edit` accept it.
+pub const DRAG_PATHS: &str = "Drag Paths";
+
 /// Validate before editing so malformed automation input cannot change the document.
 pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Result<&'a str> {
     match p.get("historyName") {
@@ -103,7 +107,10 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
     let path = parse_path(p.get("path").ok_or_else(|| bad(CMD, "missing `path`"))?).map_err(|e| bad(CMD, e))?;
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     let append = p.get("op").and_then(Value::as_str).map(|o| op_from(o).ok_or_else(|| bad(CMD, format!("unknown op `{o}`")))).transpose()?;
-    let label = pen_history_name(p, CMD, if is_work(name.as_deref()) { "Work Path" } else { "Save Path" })?;
+    let label = match p.get("historyName").and_then(Value::as_str) {
+        Some(DRAG_PATHS) => DRAG_PATHS,
+        _ => pen_history_name(p, CMD, if is_work(name.as_deref()) { "Work Path" } else { "Save Path" })?,
+    };
     // Editing the path the painting symmetry is taken from moves the symmetry with it.
     let source = if is_work(name.as_deref()) { "work".to_owned() } else { name.clone().unwrap_or_default() };
     let follows = crate::symmetry_cmds::follows_path(s, &source);

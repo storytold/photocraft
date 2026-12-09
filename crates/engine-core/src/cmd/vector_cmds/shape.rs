@@ -715,7 +715,12 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let fg = s.tools.foreground;
     let fgc = Color::rgba(fg[0], fg[1], fg[2], fg[3]);
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
-    let label = edit_history_name(s, id, p);
+    let label = match p.get("stepName") {
+        None | Some(Value::Null) => edit_history_name(s, id, p),
+        // Path Selection's drag of the whole shape (#13290).
+        Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
+        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\"")),
+    };
     with_shape(s, id, label, |sh, layer| {
         if let Some(v) = p.get("path") {
             sh.path = parse_path(v).map_err(|e| bad(CMD, e))?;

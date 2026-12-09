@@ -94,6 +94,10 @@ pub(crate) fn set_op(app: &mut PhotocraftApp, op: &str) -> Result<(), String> {
     let mut params = r.params(app);
     params["subpaths"] = json!(heads);
     params["op"] = json!(op);
+    // Path Selection's pick is the reference's "Set Operation" step (#13290); Direct Selection's keeps its name.
+    if app.ui.tool == Tool::PathSelection {
+        params["stepName"] = json!("Set Operation");
+    }
     run_selected_command(app, "path.setOperation", params)
 }
 
@@ -242,6 +246,9 @@ pub(crate) fn move_selected(app: &mut PhotocraftApp, d: [f64; 2]) -> Option<Resu
     let mut params = r.params(app);
     params["anchors"] = json!(app.ui.direct_selection.anchors);
     params["move"] = json!(d);
+    if drags_as_paths(app, r) {
+        params["stepName"] = json!(DRAG_PATHS);
+    }
     let moved = run_selected_command(app, "path.moveAnchors", params);
     if moved.is_ok() {
         // The geometry changed: re-sign the selection, so later unrelated edits keep it (the
@@ -297,6 +304,23 @@ pub(crate) fn duplicated_selected(app: &PhotocraftApp, d: [f64; 2]) -> Option<(P
     let (r, mut path, anchors) = duplicating_selected(app)?;
     photocraft_vector::edit::duplicate_subpaths(&mut path, &anchors, d).ok()?;
     Some((r, path))
+}
+
+/// The History step of a Path Selection drag, as the reference names it (#13290).
+pub(crate) const DRAG_PATHS: &str = "Drag Paths";
+
+/// Whether a Path Selection drag of `r` records [`DRAG_PATHS`]: the reference was measured on saved
+/// paths and shape layers; the Work Path and a vector mask keep their own names.
+pub(crate) fn drags_as_paths(app: &PhotocraftApp, r: PathRef) -> bool {
+    match r {
+        PathRef::Saved(_) => true,
+        PathRef::Layer(id) => app
+            .session
+            .active()
+            .and_then(|st| st.doc.layer(photocraft_doc::LayerId(id)))
+            .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Shape(_))),
+        PathRef::Work | PathRef::TypePath(_) | PathRef::Pen => false,
+    }
 }
 
 /// The path [`move_selected`] moves components of, with some but not all of them selected.
@@ -364,3 +388,7 @@ mod path_selection_delete_key_tests;
 #[cfg(test)]
 #[path = "path_selection_alt_duplicate_tests.rs"]
 mod path_selection_alt_duplicate_tests;
+
+#[cfg(test)]
+#[path = "path_selection_history_names_tests.rs"]
+mod path_selection_history_names_tests;

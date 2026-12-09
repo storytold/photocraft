@@ -130,8 +130,12 @@ fn move_anchors(s: &mut Session, p: &Value) -> Result<Value> {
     if duplicate && p.get("curvature").and_then(Value::as_bool).unwrap_or(false) {
         return Err(bad(CMD, "`duplicate` and `curvature` can't be combined"));
     }
-    let label =
-        step_name(CMD, p, if duplicate { "Drag Path" } else { "Drag Anchor Points" }, &["Drag Path", "Drag Anchor Point", "Nudge Path", "Duplicate Paths"])?;
+    let label = step_name(
+        CMD,
+        p,
+        if duplicate { "Drag Path" } else { "Drag Anchor Points" },
+        &["Drag Path", "Drag Anchor Point", "Nudge Path", "Duplicate Paths", "Drag Paths"],
+    )?;
     let curvature = p.get("curvature").and_then(Value::as_bool).unwrap_or(false);
     edit_path(s, CMD, p, label, |path| {
         if duplicate {
@@ -298,7 +302,9 @@ fn merge_components(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mask = p.get("name").and_then(Value::as_str) == Some("layer")
         && layer_id(s, p).ok().and_then(|id| s.active()?.doc.layer(id).map(|l| !matches!(l.content, LayerContent::Shape(_)))).unwrap_or(false);
-    edit_path(s, CMD, p, "Merge Shape Components", |path| {
+    // Path Selection names the step as the reference does (#13290).
+    let label = step_name(CMD, p, "Merge Shape Components", &["Combine Path Components"])?;
+    edit_path(s, CMD, p, label, |path| {
         let mut merged = crate::vector_cmds::bake_path(path, tol).map_err(|e| e.to_string())?;
         // Components that cancel out cover nothing, but an empty vector mask reveals the whole
         // layer (hides it when inverted): flip it so the mask still shows what it did.
@@ -331,7 +337,9 @@ fn set_operation(s: &mut Session, p: &Value) -> Result<Value> {
         .iter()
         .map(|v| v.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(CMD, "each subpath is an index")))
         .collect::<Result<_>>()?;
-    edit_path(s, CMD, p, "Path Operation", |path| {
+    // Path Selection names the step as the reference does (#13290).
+    let label = step_name(CMD, p, "Path Operation", &["Set Operation"])?;
+    edit_path(s, CMD, p, label, |path| {
         let components = path.components();
         let mut heads = Vec::with_capacity(subpaths.len());
         for i in &subpaths {
@@ -365,7 +373,7 @@ pub fn specs() -> Vec<CommandSpec> {
         journal: true,
     };
     vec![
-        spec("path.moveAnchors", "Drag Anchor Points", r#""anchors":[[subpath,knot],…],"move":[dx,dy],"curvature":bool=false (anchors move with their handles; Direct Selection drag. curvature = the Curvature Pen's drag: every smooth knot of the touched subpaths gets its handles recomputed so the curve flows through the anchors),"duplicate":bool=false (anchors = every anchor of each subpath to copy; those subpaths are copied, in order, with their operations (a joined subpath's copy takes its component's unless the subpath before it is copied too), as the path's last subpaths, and the copies' anchors move instead; the sources stay; Direct Selection's ⌥-drag on a segment, Add Anchor Point's ⌥-drag, Path Selection's ⌥-drag on the selected components; not with curvature),"stepName":"Drag Path"|"Drag Anchor Point"|"Nudge Path"|"Duplicate Paths"? (History step name; the Convert Point tool sends "Drag Path" when it drags a whole path, Direct Selection "Drag Anchor Point" when it drags one anchor and "Nudge Path" for its arrow-key nudges, Add Anchor Point "Drag Path" when it duplicates a subpath, Path Selection "Duplicate Paths" when it duplicates components; default "Drag Anchor Points", "Drag Path" with duplicate; any other value is refused)"#.into(), move_anchors),
+        spec("path.moveAnchors", "Drag Anchor Points", r#""anchors":[[subpath,knot],…],"move":[dx,dy],"curvature":bool=false (anchors move with their handles; Direct Selection drag. curvature = the Curvature Pen's drag: every smooth knot of the touched subpaths gets its handles recomputed so the curve flows through the anchors),"duplicate":bool=false (anchors = every anchor of each subpath to copy; those subpaths are copied, in order, with their operations (a joined subpath's copy takes its component's unless the subpath before it is copied too), as the path's last subpaths, and the copies' anchors move instead; the sources stay; Direct Selection's ⌥-drag on a segment, Add Anchor Point's ⌥-drag, Path Selection's ⌥-drag on the selected components; not with curvature),"stepName":"Drag Path"|"Drag Anchor Point"|"Nudge Path"|"Duplicate Paths"|"Drag Paths"? (History step name; the Convert Point tool sends "Drag Path" when it drags a whole path, Direct Selection "Drag Anchor Point" when it drags one anchor and "Nudge Path" for its arrow-key nudges, Add Anchor Point "Drag Path" when it duplicates a subpath, Path Selection "Duplicate Paths" when it duplicates components and "Drag Paths" when it drags them; default "Drag Anchor Points", "Drag Path" with duplicate; any other value is refused)"#.into(), move_anchors),
         spec(
             "path.moveHandle",
             "Drag Control Point",
@@ -405,7 +413,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.mergeShapeComponents",
             "Merge Shape Components",
-            r#""tolerance":px=0.1 (bakes the components' path operations into plain combined outlines, traced from the exact coverage)"#.into(),
+            r#""tolerance":px=0.1 (bakes the components' path operations into plain combined outlines, traced from the exact coverage),"stepName":"Combine Path Components"? (History step name; Path Selection sends it; default "Merge Shape Components"; any other value is refused)"#.into(),
             merge_components,
         ),
         CommandSpec {
@@ -421,7 +429,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.setOperation",
             "Path Operation",
-            r#""subpaths":[i,…],"op":"combine|subtract|intersect|exclude" (the shape components holding these subpaths take the operation; the first component always combines and keeps its own; the Path Operations menu with components selected)"#.into(),
+            r#""subpaths":[i,…],"op":"combine|subtract|intersect|exclude" (the shape components holding these subpaths take the operation; the first component always combines and keeps its own; the Path Operations menu with components selected),"stepName":"Set Operation"? (History step name; Path Selection sends it; default "Path Operation"; any other value is refused)"#.into(),
             set_operation,
         ),
     ]
