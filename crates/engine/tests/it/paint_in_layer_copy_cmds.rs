@@ -314,6 +314,24 @@ fn a_vector_masks_shown_part_is_what_its_path_covers() {
     assert_eq!(photocraft_engine::layer_copy_cmds::shown_bounds(doc(&s, 0).layer(paint).unwrap()), Some(Rect::new(4, 6, 14, 16)));
 }
 
+/// A layer too large for the dense combined mask (9000 x 6000 under its path, past compose's working budget) is still
+/// measured: two corner squares under an ordinary vector mask that shows them both, not nothing.
+#[test]
+fn a_huge_layers_vector_mask_still_shows_its_ink() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 9000, "height": 6000, "background": "transparent"})).unwrap();
+    let paint = LayerId(s.execute("layer.new.layer", json!({"name": "paint"})).unwrap()["layer"].as_u64().unwrap());
+    for (x, y) in [(10, 10), (8980, 5980)] {
+        s.execute("select.rect", json!({"x": x, "y": y, "width": 10, "height": 10})).unwrap();
+        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    }
+    s.execute("select.deselect", json!({})).unwrap();
+    let frame = json!({"subpaths": [{"knots": [[0, 0], [9000, 0], [9000, 6000], [0, 6000]]}]});
+    s.execute("layer.vectorMask.add", json!({"layer": paint.0, "path": frame})).unwrap();
+    let shown = photocraft_engine::layer_copy_cmds::shown_bounds(doc(&s, 0).layer(paint).unwrap());
+    assert_eq!(shown, Some(Rect::new(10, 10, 8990, 5990)), "both squares, as the canvas shows them");
+}
+
 /// #10422 review: a group's mask shows only where its children show ink. Children at x 4..14 and
 /// x 30..34 (y 6..16) under a group mask opening x 0..25: the empty gap x 14..25 the opening also
 /// covers shows nothing, so only the first child's square is shown.

@@ -130,7 +130,13 @@ impl<'a> Shown<'a> {
         let sigma = |f: f32| photocraft_compose::masks::feather_sigma(f);
         let pixel = l.mask.iter().filter(|m| m.enabled).map(|m| sigma(m.feather));
         let reach = pixel.chain(l.vector_mask.iter().filter(|v| v.enabled).map(|v| sigma(v.feather))).fold(0.0, f32::max);
-        let combined = photocraft_compose::masks::combined_mask(l, photocraft_vector::feather::grow(bounds, reach));
+        // The combined mask is built dense over its area, and compose falls back to a constant mask past its working
+        // budget (three f32 planes in 512 MB), which would read as hidden everywhere: a layer that large is measured
+        // without it, by its pixel mask alone or its bounds, as before #9681.
+        const COMBINED_MASK_BUDGET: u64 = 512 << 20;
+        let area = photocraft_vector::feather::grow(bounds, reach);
+        let working = u64::from(area.width()).saturating_mul(u64::from(area.height())).saturating_mul(3 * 4);
+        let combined = (working <= COMBINED_MASK_BUDGET).then(|| photocraft_compose::masks::combined_mask(l, area)).flatten();
         let mask = combined.map(ShownMask::Combined).or_else(|| l.mask.as_ref().filter(|m| m.enabled).map(ShownMask::Pixel));
         Some(Self { bounds, ink, mask })
     }
