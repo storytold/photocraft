@@ -498,3 +498,44 @@ fn the_convert_point_tool_edits_selected_saved_paths_without_changing_the_work_p
     assert!(app.session.undo());
     assert_eq!(saved(&app), before_saved);
 }
+
+/// How many times the overlay of `app`'s active document holds an anchor at `at`, over all its paths.
+fn anchors_at(app: &PhotocraftApp, at: [f64; 2]) -> usize {
+    let doc = app.session.active().unwrap().doc.id;
+    crate::vector_ui::overlay::overlay_paths(app, doc)
+        .iter()
+        .flat_map(|(_, path, _)| path.subpaths.iter().flat_map(|sub| sub.knots.iter()))
+        .filter(|knot| (knot.anchor.x - at[0]).abs() < 1e-9 && (knot.anchor.y - at[1]).abs() < 1e-9)
+        .count()
+}
+
+/// Direct Selection picked while the Pen's path is still open: the Work Path already holds that path's subpath
+/// (#12890), and the overlay showed it twice, the Work Path's copy and the draft, so a drag of the draft left the old
+/// outline beside the moved one. The subpath now shows once, as the draft; the Work Path's other subpath still shows.
+#[test]
+fn the_open_pen_path_shows_once_under_direct_selection() {
+    let mut app = app(Tool::Pen);
+    app.ui.tool_options.vector_mode = craft::draw::ui::shape::VectorMode::Path;
+    for at in [[20.0, 20.0], [120.0, 20.0]] {
+        click(&mut app, at, Modifiers::NONE);
+    }
+    testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    for at in [[30.0, 100.0], [150.0, 100.0], [150.0, 160.0]] {
+        click(&mut app, at, Modifiers::NONE);
+    }
+    assert_eq!(work(&app).subpaths.len(), 2, "the open path is the Work Path's second subpath");
+    app.ui.group_tools = vec![Tool::DirectSelection];
+    testing::key(&mut app, egui::Key::A, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::DirectSelection);
+    assert!(app.ui.pen.is_some(), "the path is still open");
+    for at in [[30.0, 100.0], [150.0, 100.0], [150.0, 160.0]] {
+        assert_eq!(anchors_at(&app, at), 1, "the open path's anchor at {at:?} shows once");
+    }
+    for at in [[20.0, 20.0], [120.0, 20.0]] {
+        assert_eq!(anchors_at(&app, at), 1, "the finished subpath's anchor at {at:?} still shows");
+    }
+    // A drag of the draft's anchor edits the draft, and the Work Path follows on release.
+    drag(&mut app, [150.0, 100.0], [170.0, 90.0], Modifiers::NONE);
+    assert_eq!(work(&app).subpaths[1].knots[1].anchor, Point::new(170.0, 90.0), "{:?}", work(&app));
+    assert_eq!(work(&app).subpaths[0].knots[1].anchor, Point::new(120.0, 20.0));
+}
