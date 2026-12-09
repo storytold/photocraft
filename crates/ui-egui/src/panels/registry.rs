@@ -104,7 +104,7 @@ const BRUSHES_HEIGHTS: DockHeights = DockHeights::new(170.0).compact(120.0).fill
 /// Every registered panel: the docked panels in their groups' one tab order, top to bottom, then the panels that
 /// float or open below the canvas.
 pub(crate) static PANELS: &[PanelEntry] = &[
-    PanelEntry { min: [0.0, 0.0], ..panel(TOOLBAR, || tl!("Tools").to_string(), "move", 0.0, drawn_by_group_view) },
+    PanelEntry { min: [0.0, 0.0], states: super::toolbar::source_states, ..panel(TOOLBAR, || tl!("Tools").to_string(), "move", 0.0, drawn_by_group_view) },
     // The Color panel sizes its field to the group and scrolls its slider modes itself (#6000).
     PanelEntry {
         heights: Some(COLOR_HEIGHTS),
@@ -121,7 +121,13 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     },
     panel("gradients", || tl!("Gradients").to_string(), "blend", LEAST, super::preset_panels::gradients_panel),
     panel("patterns", || tl!("Patterns").to_string(), "grid", LEAST, super::preset_panels::patterns_panel),
-    PanelEntry { heights: Some(PROPERTIES_HEIGHTS), ..panel("properties", || tl!("Properties").to_string(), "adjustments", LEAST, super::properties::panel) },
+    PanelEntry {
+        heights: Some(PROPERTIES_HEIGHTS),
+        rows: super::properties::masks_flyout::panel_rows,
+        states: super::properties::masks_flyout::source_states,
+        run: super::properties::masks_flyout::run_fired,
+        ..panel("properties", || tl!("Properties").to_string(), "adjustments", LEAST, super::properties::panel)
+    },
     panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel)),
     PanelEntry {
         heights: Some(CHARACTER_HEIGHTS),
@@ -188,6 +194,12 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     panel("paths", || tl!("Paths").to_string(), "pen_tool", 110.0, crate::vector_ui::paths_panel),
     PanelEntry { heights: Some(BRUSHES_HEIGHTS), ..panel("brushes", || tl!("Brushes").to_string(), "brush", 70.0, super::brush_panel::brushes::panel) },
     PanelEntry {
+        rows: super::brush_panel::panel_rows,
+        states: super::brush_panel::source_states,
+        run: super::brush_panel::run_fired,
+        ..panel("brushSettings", || tl!("Brush Settings").to_string(), "brush_cleaning", 70.0, super::brush_settings::brush_settings)
+    },
+    PanelEntry {
         rows: super::preset_browser::styles_rows,
         states: super::preset_browser::styles_source_states,
         run: super::preset_browser::styles_run,
@@ -222,12 +234,6 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     floating("glyphs", || tl!("Glyphs").to_string(), "text_cursor", [360.0, 320.0], super::type_panels_ui::glyphs::body),
     // The Timeline docks below the canvas; it lays out its own tracks.
     panel("timeline", || tl!("Timeline").to_string(), "split_horizontal", LEAST, super::timeline_ui::body),
-    PanelEntry {
-        rows: super::brush_panel::panel_rows,
-        states: super::brush_panel::source_states,
-        run: super::brush_panel::run_fired,
-        ..floating("brushSettings", || tl!("Brush Settings").to_string(), "brush_cleaning", [520.0, 460.0], super::brush_settings::brush_settings)
-    },
     floating("modifierKeys", || tl!("Modifier Keys").to_string(), "keyboard", [240.0, 140.0], |app, ui| scrolled(app, ui, crate::modifier_keys::panel)),
     floating("gradientEditor", || tl!("Gradient Editor").to_string(), "blend", [520.0, 440.0], |app, ui| scrolled(app, ui, crate::gradient_ui::editor::show)),
     floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body),
@@ -351,7 +357,7 @@ pub(crate) const LEGACY_GROUPS: &[(&str, &[&str])] = &[
     ("navigator", &["navigator", "histogram", "info"]),
     ("history", &["history", "actions", "layerComps"]),
     ("layers", &["layers", "channels", "paths"]),
-    ("brushes", &["brushes"]),
+    ("brushes", &["brushes", "brushSettings"]),
 ];
 
 /// The height of the Timeline's frame below the canvas.
@@ -420,7 +426,11 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
         _ => &["color", "properties", "layers", "navigator", "history", "brushes"],
     };
     let mut shown: Vec<&'static str> = vec![TOOLBAR];
-    shown.extend(LEGACY_GROUPS.iter().filter(|(key, _)| groups.contains(key)).flat_map(|(_, panels)| panels.iter().copied()));
+    // Brush Settings shares the Brushes tab group but starts closed: `load_at_launch` still treats it as a
+    // transient panel and closes it on a fresh launch, and Window › Brush Settings (F5) opens it into that group.
+    shown.extend(
+        LEGACY_GROUPS.iter().filter(|(key, _)| groups.contains(key)).flat_map(|(_, panels)| panels.iter().copied()).filter(|panel| *panel != "brushSettings"),
+    );
     if name == "Motion" {
         shown.push("timeline");
     }

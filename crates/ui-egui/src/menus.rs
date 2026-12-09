@@ -5,7 +5,7 @@ use std::sync::Arc;
 use craft::keymap::CommandRef;
 use craft::menu::{Gate, ModalRules, PendingRule};
 use craft::ui::contract::MemoProps;
-use craft::ui::runtime::commands::CommandGate;
+use craft::ui::runtime::commands::{CommandGate, CommandSet as _, EditCommands};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -59,16 +59,20 @@ pub(crate) fn menu_gate(app: &PhotocraftApp) -> (Gate, ModalRules) {
 /// The runtime's gate over commands. Only PhotoCraft's catalogue commands are gated here: framework
 /// command sets and dialog-scoped commands pass, and the runtime's own modal rule decides them. The shell's
 /// screen-mode commands are judged as their View › Screen Mode rows, and the rows' own rules
-/// ([`refused`]) apply to them: their keys and menu items are one command.
+/// ([`refused`]) apply to them: their keys and menu items are one command. The framework's edit commands
+/// carry PhotoCraft's ids (`edit.cut`), so while a dialog is open they pass too: the runtime gives them to the
+/// focused text field, whose own selection and clipboard enable them, or refuses them (#18268).
 pub(crate) fn command_gate(app: &PhotocraftApp) -> CommandGate {
     let (gate, rules) = menu_gate(app);
     // The refusals follow the rows' rules, so they are derived from the facts the menu model is built from.
     let refused = craft::ui::runtime::derived::derived(app.ctx(), egui::Id::unique("photocraft-refused-commands"), &facts::MenuFacts::of(app), || refused(app));
     let fill_history = crate::caf_ui::owns_history_shortcuts(app) && !crate::prefs_ui::recording(app);
     let perspective = crate::perspective_crop_ui::menu_document(app).is_some();
-    CommandGate::new(GateProps { gate, rules, refused, fill_history, perspective }, |props, command| {
+    let dialog = app.dialog_open();
+    CommandGate::new(GateProps { gate, rules, refused, fill_history, perspective, dialog }, |props, command| {
         // The workspace declares these same IDs. Let the runtime route them to its history while the app menu stays blocked.
         (props.fill_history && matches!(command.id.as_str(), "edit.undo" | "edit.redo"))
+            || (props.dialog && EditCommands::ALL.iter().any(|edit| edit.id() == command.id.as_str()))
             || gated(&props.gate, &props.rules, &props.refused, props.perspective, command)
     })
 }
@@ -81,6 +85,8 @@ struct GateProps {
     refused: Arc<Vec<CommandRef>>,
     fill_history: bool,
     perspective: bool,
+    /// A dialog is open: the framework's edit commands are the focused text field's or refused by the runtime.
+    dialog: bool,
 }
 
 /// [`command_gate`]'s test for one command, for callers that hold no gate.
@@ -140,6 +146,9 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
+mod quick_mask_check_tests;
+
+#[cfg(test)]
 mod export_submenu_separator_tests;
 
 #[cfg(test)]
@@ -147,6 +156,9 @@ mod arrange_menu_order_tests;
 
 #[cfg(test)]
 mod view_show_guides_master_tests;
+
+#[cfg(test)]
+mod view_show_mesh_edit_pins_tests;
 
 #[cfg(test)]
 mod arrange_menu_icons_tests;
@@ -305,7 +317,7 @@ mod window_documents_tests {
         window[at..].iter().map(|r| (r.command.id.clone(), r.label.clone(), matches!(r.kind, craft::menu::ItemKind::Check(true)))).collect()
     }
 
-    /// #2991: Window ends with the open documents in tab order, the front one checked, as in
+    /// #2991: Window ends with the open documents, the front one checked, as in
     /// Photoshop; choosing one brings it to the front, through `invoke` and through the control
     /// channel's `ui.menu.invoke`.
     #[test]
@@ -315,7 +327,7 @@ mod window_documents_tests {
             let ctx = app.ctx().clone();
             let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
             let front = docs.checked_sub(1);
-            let want: Vec<_> = (0..docs).map(|i| (format!("window.document.{i}"), names[i].clone(), Some(i) == front)).collect();
+            let want: Vec<_> = (0..docs).map(|i| (format!("window.document.{i}"), format!("{} {}", i + 1, names[i]), Some(i) == front)).collect();
             assert_eq!(listed(&app), want, "{docs} documents");
             if docs < 2 {
                 continue;
@@ -350,10 +362,16 @@ mod window_documents_tests {
             let de = crate::i18n::Lang::from_code("de").unwrap();
             let _lang = crate::i18n::language_scope(de);
             let shown = model(&mut app, &ctx);
-            assert_eq!(row(shown.rows(), "window.document.0").map(|r| r.label.as_str()), Some("Layers"));
+            assert_eq!(row(shown.rows(), "window.document.0").map(|r| r.label.as_str()), Some("1 Layers"));
         }
     }
 }
 
 #[cfg(test)]
+mod window_document_numbers_tests;
+
+#[cfg(test)]
 mod perspective_crop_menu_states_tests;
+
+#[cfg(test)]
+mod view_snap_per_document_tests;

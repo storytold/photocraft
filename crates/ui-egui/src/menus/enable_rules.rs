@@ -1,11 +1,61 @@
 //! Photoshop menu enablement the engine's per-command checks don't express: the Background layer
 //! (no styles, masks, clipping, arranging, grouping, transforms without a selection), layer-kind
-//! specific items (Rasterize ›, Combine Shapes ›), and single-layer documents (Merge Visible,
-//! Flatten Image, Load Selection without a saved selection).
+//! specific items (Rasterize ›, Combine Shapes ›), single-layer documents (Merge Visible,
+//! Flatten Image, Load Selection without a saved selection), and filters on a locked layer.
 //! Applied on top of `menus::is_enabled`, so menus, shortcuts and the Layers context menu grey the
 //! same items Photoshop greys.
 
 use photocraft_doc::{ColorMode, Document, Fill, Layer, LayerContent, LayerId};
+
+/// Filter items Photoshop greys while the layer's pixels are locked (measured in Photoshop
+/// 28.0.0). Lock All and Lock Image Pixels grey every filter but Render's Flame, Picture Frame and
+/// Tree, which keep their state; Lock Image Pixels also keeps Convert for Smart Filters. On a smart
+/// object (which has no pixel lock) Lock All greys them all. Last Filter, Lighting Effects, a lock
+/// held by a group, a targeted mask, channel or Quick Mask, and type, shape or fill layers were not
+/// measured, so they keep their state; the engine still refuses an edit of locked pixels.
+pub(crate) fn locked_layer_blocks(id: &str, l: &Layer, target: &serde_json::Value) -> bool {
+    if !id.starts_with("filter.") || matches!(id, "filter.lastFilter" | "filter.render.lightingEffects") || !edits_pixels(target) {
+        return false;
+    }
+    let drawing = is_locked_drawing(id);
+    match l.content {
+        LayerContent::Raster(_) if l.locks.all => !drawing,
+        LayerContent::Raster(_) if l.locks.pixels => !drawing && id != "filter.convertForSmartFilters",
+        LayerContent::Smart(_) => l.locks.all,
+        _ => false,
+    }
+}
+
+/// The paint target is the layer's own pixels (or a set of its colour channels), not a mask,
+/// alpha channel or Quick Mask.
+fn edits_pixels(target: &serde_json::Value) -> bool {
+    target == "pixels" || target.as_object().is_some_and(|o| !o.contains_key("channel"))
+}
+
+/// Render's Flame, Picture Frame and Tree stay live on a locked pixel layer, but explain the lock
+/// in an alert instead of opening their dialog.
+fn is_locked_drawing(id: &str) -> bool {
+    matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree")
+}
+
+/// The alert `id` answers with instead of opening its dialog on the active layer: Flame, Picture
+/// Frame or Tree on a pixel layer with Lock All or Lock Image Pixels.
+pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Option<String> {
+    if !is_locked_drawing(id) {
+        return None;
+    }
+    let st = app.session.active()?;
+    let l = st.active_layer.and_then(|a| st.doc.layer(a))?;
+    if !(matches!(l.content, LayerContent::Raster(_)) && (l.locks.all || l.locks.pixels) && edits_pixels(&crate::canvas::paint_target(app))) {
+        return None;
+    }
+    let message = match id {
+        "filter.render.flame" => tl!("Flame can't draw on this layer because the layer is locked."),
+        "filter.render.pictureFrame" => tl!("Picture Frame can't draw on this layer because the layer is locked."),
+        _ => tl!("Tree can't draw on this layer because the layer is locked."),
+    };
+    Some(message.to_owned())
+}
 
 /// Commands Photoshop greys while the Background layer is the active layer.
 fn background_blocks(id: &str, has_selection: bool) -> bool {
@@ -71,6 +121,10 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
         return true;
     }
     if id == "layer.delete.hiddenLayers" && doc.walk().iter().all(|(_, _, l)| l.visible) {
+        return true;
+    }
+    // Quick Mask greys the Select menu's image-based selections (#17794).
+    if doc.quick_mask.is_some() && matches!(id, "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky") {
         return true;
     }
     let Some(l) = active else { return false };
@@ -140,11 +194,29 @@ fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool 
         && selected.iter().all(|l| doc.layer(*l).is_some_and(|layer| !layer.is_group()) && doc.layers.index().parent(*l).is_none())
 }
 
+/// Free Transform of one targeted artboard is disabled. Transforming its contents,
+/// a targeted path or channel, or a selection that includes other layers is separate.
+fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(id) = st.active_layer else { return false };
+    if app.ui.transform.is_some() || st.doc.selection.is_some() || !st.doc.layer(id).is_some_and(|layer| layer.artboard().is_some()) {
+        return false;
+    }
+    if crate::canvas::paint_target(app) != "pixels" || crate::vector_ui::free_transform_path(app).is_some() {
+        return false;
+    }
+    let targets = photocraft_engine::transform_cmds::selection_targets(st);
+    targets == [id] && photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) == [id]
+}
+
 /// Why a menu item that [`disabled`] greys for the layer selection is refused when it is invoked
 /// anyway (a shortcut, the control channel's `ui.menu.invoke`), before any session opens. A
 /// control call (`{"ui": …}`) for a Puppet Warp or Perspective Warp already open is not refused: it
 /// commits, cancels or edits that session, opened on one layer, whatever is selected since.
 pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<String> {
+    if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
+        return Some(tl!("Free Transform is unavailable for an artboard. Select a layer inside it to transform its contents.").into());
+    }
     let open = match id {
         "edit.puppetWarp" => app.distort.puppet.is_some(),
         "edit.perspectiveWarp" => app.distort.perspective.is_some(),
@@ -154,6 +226,10 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         return None;
     }
     let st = app.session.active()?;
+    // Quick Mask refuses the Select menu's image-based selections, as `disabled_for` greys them (#17794).
+    if st.doc.quick_mask.is_some() && matches!(id, "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky") {
+        return Some(tl!("This selection isn't available in Quick Mask mode. Leave Quick Mask first.").into());
+    }
     several_layers_block(&st.doc, st.selected_layers(), id).then(|| {
         let name = match id {
             "edit.puppetWarp" => "Puppet Warp",
@@ -165,8 +241,15 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
 }
 
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
+        return true;
+    }
     let Some(st) = app.session.active() else { return false };
     let active = st.active_layer.and_then(|a| st.doc.layer(a));
+    // A filter on locked pixels would open and then refuse its OK, so it is greyed instead.
+    if id.starts_with("filter.") && active.is_some_and(|l| locked_layer_blocks(id, l, &crate::canvas::paint_target(app))) {
+        return true;
+    }
     if several_layers_block(&st.doc, st.selected_layers(), id) {
         return true;
     }
@@ -270,6 +353,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
 #[cfg(test)]
 #[path = "fill_layer_transform_greying_tests.rs"]
 mod fill_layer_transform_greying_tests;
+
+#[cfg(test)]
+#[path = "free_transform_artboard_tests.rs"]
+mod free_transform_artboard_tests;
 
 #[cfg(test)]
 mod tests {
@@ -580,6 +667,14 @@ mod tests {
 #[cfg(test)]
 #[path = "warp_split_enable_tests.rs"]
 mod warp_split_enable_tests;
+
+#[cfg(test)]
+#[path = "quick_mask_select_menu_tests.rs"]
+mod quick_mask_select_menu_tests;
+
+#[cfg(test)]
+#[path = "locked_layer_filter_enable_tests.rs"]
+mod locked_layer_filter_enable_tests;
 
 #[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
