@@ -100,10 +100,20 @@ fn scrollbar_thumbs_share_the_image_strip_range() {
 #[test]
 fn a_fully_fitting_image_stays_centred_with_overscroll_off() {
     let mut h = harness([100, 80]);
+    let assert_centred = |h: &Harness<'static, Box<PhotocraftApp>>| {
+        let view = active_view(h.state()).expect("shown canvas");
+        // The stored camera centre belongs to the whole canvas, including its scrollbar chrome.
+        // The image stays centred in the visible area left above and to the left of those bars.
+        let visible = Rect::from_min_max(view.rect.min, Pos2::new(bar_rect(h, false).left(), bar_rect(h, true).top()));
+        assert!(visible.width() > 100.0 && visible.height() > 80.0, "the image fits on both axes");
+        let image_centre = view.to_screen(craft::behavior::kurbo::Point::new(50.0, 40.0));
+        assert!((image_centre - visible.center()).length() < 0.1, "image centre {image_centre:?}, visible canvas {visible:?}");
+        assert_eq!(view.zoom, 1.0);
+    };
+    assert_centred(&h);
     wheel_to_end(&mut h);
     drag_bar_to_end(&mut h, true);
     drag_bar_to_end(&mut h, false);
-    let view = active_view(h.state()).expect("shown canvas");
-    assert_eq!((view.center.x, view.center.y, view.zoom), (50.0, 40.0, 1.0));
+    assert_centred(&h);
     assert_eq!(h.state().session.active().expect("active document").history.past_len(), 0);
 }
