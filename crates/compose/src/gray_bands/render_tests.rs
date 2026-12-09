@@ -112,3 +112,52 @@ fn a_zero_layer_mask_hides_nonfinite_native_pixels_but_visible_pixels_still_fail
     doc.layers.last_mut().unwrap().mask.as_mut().unwrap().enabled = false;
     assert!(matches!(capture(&doc), Err(Error::Source(_))), "a disabled mask hides nothing");
 }
+
+#[test]
+fn zero_opacity_normal_rasters_do_not_validate_hidden_native_channels() {
+    for mode in [ColorMode::Cmyk, ColorMode::Lab] {
+        let mut doc = Document::new("Hidden native source", Size::new(2, 1), mode, SampleType::F32);
+        let finite = if mode == ColorMode::Cmyk { vec![0.2, 0.1, 0.3, 0.1, 1.0] } else { vec![0.6, 0.5, 0.5, 1.0] };
+        let mut base = Layer::raster("Finite base", doc.pixel_format());
+        base.surface_mut().unwrap().fill_rect(doc.bounds(), &finite);
+        doc.layers.push(base);
+        let profile = if mode == ColorMode::Cmyk { Builtin::CoatedFogra39 } else { Builtin::LabD50 };
+        let transform = Transform::new(profile.profile(), Builtin::GrayGamma22.profile(), Intent::RelativeColorimetric, true).unwrap();
+        let capture = |doc: &Document| {
+            let mut pixels = Vec::new();
+            render(doc, doc.bounds(), 0, &transform, |band| {
+                pixels.extend_from_slice(&band.px);
+                Ok::<_, ()>(())
+            })
+            .map(|()| pixels)
+        };
+        let expected = capture(&doc).unwrap();
+        let mut overlay = Layer::raster("Zero opacity NaN", doc.pixel_format());
+        overlay.surface_mut().unwrap().fill_rect(doc.bounds(), &finite);
+        let mut invalid = finite.clone();
+        invalid[0] = f32::NAN;
+        overlay.surface_mut().unwrap().write_pixel(0, 0, &invalid);
+        overlay.opacity = 0.0;
+        doc.layers.push(overlay);
+        assert_eq!(capture(&doc).unwrap(), expected, "{mode:?}: zero opacity leaves the finite base unchanged");
+        doc.layers.last_mut().unwrap().opacity = 0.01;
+        assert!(matches!(capture(&doc), Err(Error::Source(_))), "{mode:?}: contributing nonfinite pixels still fail");
+        let overlay = doc.layers.last_mut().unwrap();
+        overlay.opacity = 1.0;
+        overlay.fill_opacity = 0.0;
+        assert!(matches!(capture(&doc), Err(Error::Source(_))), "{mode:?}: zero Fill is not a general source-validation bypass");
+        doc.layers.last_mut().unwrap().blend = BlendMode::LinearDodge;
+        assert!(matches!(capture(&doc), Err(Error::Source(_))), "{mode:?}: special zero Fill retains source validation");
+        doc.layers.last_mut().unwrap().opacity = 0.0;
+        assert!(matches!(capture(&doc), Err(Error::Source(_))), "{mode:?}: special blend behavior is outside the ordinary Normal shortcut");
+        doc.layers.last_mut().unwrap().blend = BlendMode::Normal;
+        let mut clipped = Layer::raster("Clipped source", doc.pixel_format());
+        clipped.surface_mut().unwrap().fill_rect(doc.bounds(), &finite);
+        clipped.clipped = true;
+        doc.layers.push(clipped);
+        assert!(matches!(capture(&doc), Err(Error::Source(_))), "{mode:?}: a clipping base retains its source coverage");
+        doc.layers.pop();
+        doc.layers.last_mut().unwrap().advanced.transparency_shapes = false;
+        assert!(matches!(capture(&doc), Err(Error::Source(_))), "{mode:?}: advanced blending retains its source coverage");
+    }
+}

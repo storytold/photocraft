@@ -403,6 +403,20 @@ fn composite_layer_plain_with<A: BufferAlloc>(
     alloc: &A,
 ) -> Result<(), A::Error> {
     let rect = backdrop.rect;
+    // An ordinary zero-opacity raster cannot contribute, so native conversion must not
+    // validate its hidden channels. Clipping bases, advanced blending, effects and Fill
+    // retain their source coverage and existing special-blend behavior.
+    if alloc.render_mode().is_some()
+        && layer.opacity == 0.0
+        && layer.blend == BlendMode::Normal
+        && matches!(layer.content, LayerContent::Raster(_))
+        && clipped.is_empty()
+        && layer.advanced.is_default()
+        && layer.frame.is_none()
+        && !effects::has_effects(layer)
+    {
+        return Ok(());
+    }
     // A TSL-off stroke base that is transparent here can still have visible clipped siblings;
     // keep the full clipping path for it instead of the stroke-bounds shortcut. Other bases keep
     // the usual skip (their clipped layers vanish with them).
