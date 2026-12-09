@@ -45,3 +45,33 @@ fn a_frame_shifted_a_pixel_or_two_is_aligned_across_exposures() {
         assert_eq!(found, (-shift.0, -shift.1), "a real shift of {shift:?}");
     }
 }
+
+/// Vertical bars: the image does not vary along y, so every vertical shift scores alike.
+fn bars(along_x: bool) -> Vec<f32> {
+    let mut z = 777u64;
+    let mut rnd = || {
+        z = z.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (z >> 33) as f64 / (1u64 << 31) as f64
+    };
+    let len = if along_x { W } else { H };
+    let mut line = Vec::with_capacity(len);
+    while line.len() < len {
+        let (run, v) = (4 + (rnd() * 10.0) as usize, rnd() as f32);
+        line.extend(std::iter::repeat_n(v, run));
+    }
+    (0..W * H).map(|i| if along_x { line[i % W] } else { line[i / W] }).collect()
+}
+
+#[test]
+fn an_axis_the_content_does_not_vary_along_gets_no_offset() {
+    for shift in [(3, 0), (-5, 0), (11, 0)] {
+        let base = bars(true);
+        let found = mtb_offset(W, H, &base, &moved_and_lit(&base, shift, 2.0), 5);
+        assert_eq!(found, (-shift.0, 0), "a horizontal shift of {shift:?} must not gain a vertical offset");
+    }
+    for shift in [(0, 3), (0, -5), (0, 11)] {
+        let base = bars(false);
+        let found = mtb_offset(W, H, &base, &moved_and_lit(&base, shift, 2.0), 5);
+        assert_eq!(found, (0, -shift.1), "a vertical shift of {shift:?} must not gain a horizontal offset");
+    }
+}

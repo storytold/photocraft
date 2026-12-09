@@ -143,9 +143,11 @@ fn mtb_search(w: usize, h: usize, reference: &[f32], img: &[f32], levels: usize)
         for dx in -1..=1 {
             let (ox, oy) = (cur_x + dx, cur_y + dy);
             let rate = mismatch(w, h, (&tr, &er), (&ti, &ei), (ox, oy));
-            // A tie keeps the offset found so far: content that doesn't vary along an axis scores
-            // the same at every shift there, and would otherwise drift a pixel per level.
-            if rate < best.0 || (rate == best.0 && (dx, dy) == (0, 0)) {
+            // A tie keeps the candidate nearest the offset found so far: content that doesn't vary
+            // along an axis scores the same at every shift there, and would otherwise drift a pixel
+            // per level, also when the other axis moves.
+            let nearest = |x: i32, y: i32| x.abs() + y.abs();
+            if rate < best.0 || (rate == best.0 && nearest(dx, dy) < nearest(best.1 - cur_x, best.2 - cur_y)) {
                 best = (rate, ox, oy);
             }
         }
