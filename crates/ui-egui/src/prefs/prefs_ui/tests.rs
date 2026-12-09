@@ -572,9 +572,9 @@ fn oversized_settings_warn_at_startup_and_preserve_the_file() {
     harness.run_steps(2);
     let cards = craft::ui::runtime::toast::cards(&harness.ctx, &craft::ui::runtime::env::WindowKey::main());
     assert!(
-        cards.iter().any(|card| {
-            card.toast.title.as_ref().is_some_and(|title| title.as_str() == "Preferences file is too large") && card.toast.timeout.is_none()
-        }),
+        cards
+            .iter()
+            .any(|card| { card.toast.title.as_ref().is_some_and(|title| title.as_str() == "Preferences file is too large") && card.toast.timeout.is_none() }),
         "the read-only settings warning stays visible until dismissed"
     );
 
