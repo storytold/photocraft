@@ -25,11 +25,13 @@
 //!   server that hides dot files marks one hidden when it is created, the mark survives the
 //!   rename, and the saved document then doesn't show in Finder (#11624). See [`temp_name`].
 //! - **Document portal (Flatpak, Linux):** a sandboxed app reaches a file outside its own folders
-//!   through the portal's mount (`/run/user/<uid>/doc/<id>/`), which writes through to the host
-//!   only under the file name its Save dialog granted. Any other name there is kept on the host as
-//!   a hidden `.xdp-…` staging file, and every step still succeeds, so the saved file never
-//!   appears under its name (#20872). After the rename the save asks the portal where the file
-//!   went; a staging file is removed and the save fails with an error that says why.
+//!   through the portal's mount (`/run/user/<uid>/doc/<id>/`). For a single-file grant (its Save
+//!   dialog) the portal writes through to the host only under the granted file name; a whole-folder
+//!   grant maps every name one to one and is unaffected. Any other name under a single-file
+//!   grant is kept on the host as a hidden `.xdp-…` staging file, and every step still succeeds,
+//!   so the saved file never appears under its name (#20872). After the rename the save asks the
+//!   portal where the file went; a staging file is removed and the save fails with an error that
+//!   says why.
 //!
 //! On the web there is no file system: writes go through the platform services (downloads), so
 //! this module is never reached there; on `wasm32` every call returns the `std` "unsupported"
@@ -91,7 +93,9 @@ pub trait AtomicFs {
         self.rename(from, to)
     }
     /// Where the document portal keeps `path` on the host, when `path` is a file in the portal's
-    /// mount (see the module docs); `None` for any other file. By default no file is in the portal.
+    /// mount (see the module docs); `None` for any other file, and also for a file in the mount
+    /// for which no host path was reported (the attribute is absent, empty or unreadable). By
+    /// default no file is in the portal.
     fn portal_host_path(&self, path: &Path) -> Option<PathBuf> {
         let _ = path;
         None
@@ -442,8 +446,11 @@ fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool
     if let Some(host) = fs.portal_host_path(&target)
         && host.file_name() != Some(name)
     {
-        let _ = fs.remove(&target);
-        return Err(portal_name_error(path));
+        let leftover = match fs.remove(&target) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Some((target.as_path(), e)),
+            _ => None,
+        };
+        return Err(portal_name_error(path, leftover));
     }
     // The new bytes are in place, but until the directory is flushed the rename may not survive
     // a power loss (#4968). Windows fails the save on any failed flush (#7858). Elsewhere a file
@@ -706,15 +713,17 @@ fn rename_error(e: io::Error, path: &Path) -> io::Error {
 }
 
 /// The error for a save into the document portal under a name the portal did not grant (#20872).
-fn portal_name_error(path: &Path) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        format!(
-            "cannot save {}: the document portal lets the app write only the file name chosen in the save dialog, so no file was saved under this name; \
-             save again and choose this name in the dialog, or give the app access to the folder",
-            path.display()
-        ),
-    )
+/// `leftover` is the staging file whose removal failed, with the error, so the message names it.
+fn portal_name_error(path: &Path, leftover: Option<(&Path, io::Error)>) -> io::Error {
+    let mut msg = format!(
+        "cannot save {}: the document portal lets the app write only the file name chosen in the save dialog, so no file was saved under this name; \
+         save again and choose this name in the dialog, or give the app access to the folder",
+        path.display()
+    );
+    if let Some((staging, cleanup)) = leftover {
+        msg.push_str(&format!("; the portal's staging file {} could not be removed and remains ({cleanup})", staging.display()));
+    }
+    io::Error::new(io::ErrorKind::PermissionDenied, msg)
 }
 
 fn is_cross_device(e: &io::Error) -> bool {
