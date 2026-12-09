@@ -82,12 +82,13 @@ fn an_out_of_range_length_alerts_once_and_keeps_a_value_in_range() {
         h.run_steps(5);
         let length = kept(&h, field);
         assert_eq!(length.unit, unit, "{field} {typed} {unit:?}: the field keeps its unit");
-        // The closest end, in the field's unit; the kept value may be rounded to the field's decimals.
+        // The closest end, in the field's unit; the kept value may be rounded to the field's decimals, so it may sit up
+        // to half a step from the end (0.00762 cm shows as 0.01 cm), which still rejects the typed 0.001 cm and zero.
         let per_inch = unit.per_inch(72.0).expect("a physical unit");
         let typed_inches = typed.parse::<f64>().unwrap() / per_inch;
         let closest = (if typed_inches < *INCHES.start() { *INCHES.start() } else { *INCHES.end() }) * per_inch;
         let step = 10f64.powi(-((*unit.decimals().end()).max(2) as i32));
-        assert!((length.value - closest).abs() <= step, "{field} {typed} {unit:?}: kept {} {unit:?}, the closest end is {closest}", length.value);
+        assert!((length.value - closest).abs() <= step / 2.0, "{field} {typed} {unit:?}: kept {} {unit:?}, the closest end is {closest}", length.value);
         let open = crate::dialogs::alerts::alerts(h.state());
         assert_eq!(open.len(), 1, "{field} {typed} {unit:?}: one alert for one typed commit");
         crate::dialogs::testing::confirm(h.state_mut(), open[0]).unwrap();
