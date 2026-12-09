@@ -662,6 +662,13 @@ fn tone_channel(row: i32, v: f32, identity: f32, extrapolate: f32) -> f32 {
     return lut(row, v);
 }
 
+// compose::adjust::temperature_tint::on_grid for its 33-level grid: 8 levels a step, the last
+// (248 to 255) 7.
+fn tt_grid(v: f32) -> f32 {
+    let x = clamp(v, 0.0, 1.0) * 255.0;
+    return select(31.0 + (x - 248.0) / 7.0, x / 8.0, x <= 248.0) / 32.0;
+}
+
 fn adjust(c: vec3<f32>) -> vec3<f32> {
     let hdr = (op.flags & F_HDR) != 0u;
     let p0 = op.p0;
@@ -746,7 +753,11 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
         case 9: {                                                              // Vibrance
             // compose::adjust::vibrance_px: linear light (transfer p0.z), Vibrance (p0.x, boost
             // fit p1, p2.xyz) then Saturation (p0.y) towards 0.288 R + 0.712 G; p0.w the ceiling.
-            var l = vec3(t_decode(c.r, p0.z), t_decode(c.g, p0.z), t_decode(c.b, p0.z));
+            // Temperature and Tint come first, on the encoded samples (#18836): with p3.x set, the
+            // LUT rows hold compose::adjust::temperature_tint's 33-level table.
+            var s = c;
+            if (p3.x != 0.0) { s = color_lookup(vec3(tt_grid(c.r), tt_grid(c.g), tt_grid(c.b)), 33, true); }
+            var l = vec3(t_decode(s.r, p0.z), t_decode(s.g, p0.z), t_decode(s.b, p0.z));
             if (p0.x != 0.0) { l = vibrance_lin(l, p0.x, p1, p2.xyz); }
             if (p0.y != 0.0) {
                 let g = 0.288 * l.r + 0.712 * l.g;

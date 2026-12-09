@@ -333,7 +333,9 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
     match (on, row) {
         (ChannelsFooterButton::Delete, Row::Alpha(i)) => Some(("channel.delete".into(), json!({ "channel": i }))),
         // `PhotocraftApp::run` asks "Apply mask to layer before removing?", like dropping the mask's Layers thumbnail.
-        (ChannelsFooterButton::Delete, Row::LayerMask) => Some(crate::mask_trash_prompt::drop_action(mask_layer?, crate::mask_thumbs_ui::MaskKind::Pixel)),
+        (ChannelsFooterButton::Delete, Row::LayerMask) => {
+            Some(crate::mask_trash_prompt::drop_action(mask_layer?, crate::mask_thumbs_ui::MaskKind::Pixel, false))
+        }
         // Delete on the Quick Mask row leaves Quick Mask, as the Quick Mask button does (#19852).
         (ChannelsFooterButton::Delete, Row::QuickMask) => Some(("select.editInQuickMaskMode".into(), json!({ "on": false }))),
         (ChannelsFooterButton::Delete, _) => None,

@@ -29,8 +29,13 @@ fn info_harness() -> Harness<'static, Box<PhotocraftApp>> {
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();
     panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
     let mut h = app_harness(app);
-    // The Info group opens at its default height, which scrolls the hint lines out of view; drag the splitter under it
-    // down so the lines are laid out where their positions can be read.
+    grow_info_group(&mut h);
+    h
+}
+
+/// Drags the splitter under the Info group down. The Info group opens at its default height, which scrolls the hint
+/// lines out of view and lays them out with no height, so a test that reads the lines' positions grows it first.
+pub(super) fn grow_info_group(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     let info = h.get_by_role_and_label(Role::TabPanel, "Info").rect();
     let splitter = h
         .query_all_by_role_and_label(Role::Splitter, "Resize panels")
@@ -46,7 +51,6 @@ fn info_harness() -> Harness<'static, Box<PhotocraftApp>> {
     h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(4);
     assert!(h.get_by_role_and_label(Role::TabPanel, "Info").rect().height() > info.height(), "the Info group grew");
-    h
 }
 
 fn count_announcements(h: &mut Harness<'_, Box<PhotocraftApp>>, expected: &str) -> usize {
@@ -63,6 +67,11 @@ fn count_announcements(h: &mut Harness<'_, Box<PhotocraftApp>>, expected: &str) 
 fn info_gradient_hint_tracks_modifiers_and_leaves_other_tools_alone() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = info_harness();
+    // A floating Info panel tall enough for the readouts and both hint lines: a node out of the panel's view reports
+    // only the part of it that shows.
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.float", json!({"panel": "info", "x": 400, "y": 120, "width": 320, "height": 520})).unwrap();
+    h.run_steps(4);
     assert!(h.query_by_role_and_label(Role::Label, GRADIENT).is_some());
 
     for mods in [Modifiers::SHIFT, Modifiers::ALT] {

@@ -212,8 +212,8 @@ fn roundtrips() {
     rt(Adjustment::GradientMap { stops: vec![(0.0, [0.0, 0.0, 0.0]), (1.0, [1.0, 1.0, 1.0])], reverse: false, dither: true, source: None });
     rt(Adjustment::SelectiveColor { relative: true, adjustments: std::array::from_fn(|r| [r as f32 * 10.0 - 40.0, 5.0, -100.0, 100.0]) });
     rt(Adjustment::SelectiveColor { relative: false, adjustments: [[0.0; 4]; 9] });
-    rt(Adjustment::Vibrance { vibrance: 35.0, saturation: -12.0 });
-    rt(Adjustment::Vibrance { vibrance: 0.0, saturation: 0.0 });
+    rt(Adjustment::Vibrance { vibrance: 35.0, saturation: -12.0, temperature: 60.0, tint: -40.0, use_legacy: true });
+    rt(Adjustment::Vibrance { vibrance: 0.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true });
     rt(Adjustment::ColorBalance { shadows: [20.0, -10.0, 5.0], midtones: [-15.0, 10.0, 30.0], highlights: [0.0, 5.0, -100.0], preserve_luminosity: true });
     rt(Adjustment::ColorBalance { shadows: [0.0; 3], midtones: [100.0, 0.0, 0.0], highlights: [0.0; 3], preserve_luminosity: false });
     rt(Adjustment::BlackWhite { weights: [40.0, 60.0, 40.0, 60.0, 20.0, 80.0], tint: None });
@@ -713,14 +713,54 @@ fn vdesc(d: Descriptor) -> Vec<u8> {
     VersionedDescriptor::new(d).to_bytes()
 }
 
+/// #18837: `useLegacy` false (what a layer on the current method stores) reads as Use Legacy off and
+/// is written back; Use Legacy on writes no key, the layout of older files, and reads back on.
+#[test]
+fn vibrance_use_legacy_key() {
+    let current =
+        vdesc(Descriptor::new("null").with("vibrance", Value::Integer(40)).with("Strt", Value::Integer(-20)).with("useLegacy", Value::Boolean(false)));
+    let adj = Adjustment::Vibrance { vibrance: 40.0, saturation: -20.0, temperature: 0.0, tint: 0.0, use_legacy: false };
+    assert_eq!(parse(b"vibA", &current, None, Channels::Rgb), adj);
+    assert_eq!(write(&adj), vec![(*b"vibA", current)]);
+    let legacy = Adjustment::Vibrance { vibrance: 40.0, saturation: -20.0, temperature: 0.0, tint: 0.0, use_legacy: true };
+    let [(_, bytes)] = write(&legacy).try_into().unwrap_or_else(|w: Vec<_>| panic!("one block, got {}", w.len()));
+    assert_eq!(parse(b"vibA", &bytes, None, Channels::Rgb), legacy);
+    let flagged = vdesc(Descriptor::new("null").with("vibrance", Value::Integer(40)).with("useLegacy", Value::Boolean(true)));
+    assert!(matches!(parse(b"vibA", &flagged, None, Channels::Rgb), Adjustment::Vibrance { use_legacy: true, .. }));
+    // An empty descriptor in a file is a legacy layer too.
+    assert!(matches!(parse(b"vibA", &vdesc(Descriptor::new("null")), None, Channels::Rgb), Adjustment::Vibrance { use_legacy: true, .. }));
+}
+
 #[test]
 fn vibrance_golden_block() {
     let d = vdesc(Descriptor::new("null").with("vibrance", Value::Integer(-40)).with("Strt", Value::Integer(25)));
     assert_eq!(&d[..4], &[0, 0, 0, 16], "descriptor version 16");
-    assert_eq!(parse(b"vibA", &d, None, Channels::Rgb), Adjustment::Vibrance { vibrance: -40.0, saturation: 25.0 });
+    assert_eq!(
+        parse(b"vibA", &d, None, Channels::Rgb),
+        Adjustment::Vibrance { vibrance: -40.0, saturation: 25.0, temperature: 0.0, tint: 0.0, use_legacy: true }
+    );
     // Photoshop omits zero values.
     let only = vdesc(Descriptor::new("null").with("Strt", Value::Integer(10)));
-    assert_eq!(parse(b"vibA", &only, None, Channels::Rgb), Adjustment::Vibrance { vibrance: 0.0, saturation: 10.0 });
+    assert_eq!(
+        parse(b"vibA", &only, None, Channels::Rgb),
+        Adjustment::Vibrance { vibrance: 0.0, saturation: 10.0, temperature: 0.0, tint: 0.0, use_legacy: true }
+    );
+    // #18836: a `vibA` that carries temperature and tint reads both, and the writer puts them back.
+    let warm = vdesc(
+        Descriptor::new("null")
+            .with("vibrance", Value::Integer(20))
+            .with("Strt", Value::Integer(-5))
+            .with("temperature", Value::Integer(60))
+            .with("tint", Value::Integer(-40)),
+    );
+    let adj = Adjustment::Vibrance { vibrance: 20.0, saturation: -5.0, temperature: 60.0, tint: -40.0, use_legacy: true };
+    assert_eq!(parse(b"vibA", &warm, None, Channels::Rgb), adj);
+    assert_eq!(write(&adj), vec![(*b"vibA", warm)]);
+    // Zeros keep the old two-key bytes: an untouched Vibrance layer writes exactly what it did before.
+    assert_eq!(
+        write(&Adjustment::Vibrance { vibrance: 20.0, saturation: -5.0, temperature: 0.0, tint: 0.0, use_legacy: true }),
+        vec![(*b"vibA", vdesc(Descriptor::new("null").with("vibrance", Value::Integer(20)).with("Strt", Value::Integer(-5))))]
+    );
     // Other descriptor versions are rejected (kept raw).
     let mut v = d.clone();
     v[3] = 17;

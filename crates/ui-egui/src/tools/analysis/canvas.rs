@@ -6,7 +6,7 @@
 
 use craft::behavior::kurbo::Point;
 use craft::behavior::{CancelReason, CountMark, Cursor, CursorBadge, CursorIcon, EditEvent, Input, Metrics, Mixed, PaintedCursor};
-use craft::color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerEvent};
+use craft::color_ui::ui::{ColorSamplerMarks, ColorSamplerPass, ColorSamplerTool, ColorSamplers, SamplerEvent};
 use craft::draw::ui::{RulerLine, RulerTool};
 use craft::ui::canvas::{CanvasTool, NoTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer, canvas_space};
 use craft::ui::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Show as _};
@@ -124,6 +124,15 @@ pub(super) fn samplers_of(app: &PhotocraftApp) -> Option<(ColorSamplers, [u32; 2
         let _ = samplers.add(*p, size);
     }
     Some((samplers, size))
+}
+
+/// The Color Sampler tool over the active document's points, for another tool that carries them too: the Eyedropper's
+/// Ctrl press on a point (#11749). Its moves come out of [`drain`] as the Color Sampler tool's do.
+pub(crate) fn sampler_pass<'a>(scope: &ToolScope<'_>, state: &'a mut AnalysisTools) -> Option<ColorSamplerPass<'a>> {
+    let (built, size) = scope.with_app(|app| samplers_of(app))?;
+    let AnalysisTools { sampler, samplers, .. } = state;
+    *samplers = built;
+    Some(sampler.pass(samplers, size))
 }
 
 fn ruler_line(app: &PhotocraftApp) -> Option<RulerLine> {

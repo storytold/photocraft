@@ -5,6 +5,17 @@ use serde_json::json;
 
 use crate::Session;
 
+/// Tags the document with the gamma-encoded sRGB profile. Assign Profile can't give a 32-bit document that tag (it
+/// assigns sRGB's linear variant, #14239), but a 32-bit file can carry it.
+fn tag_gamma_srgb(session: &mut Session) {
+    session
+        .edit("Embedded sRGB", |doc, _| {
+            doc.icc_profile = Some(craft_cms::Builtin::Srgb.profile().to_bytes());
+            Ok(())
+        })
+        .unwrap();
+}
+
 fn document(depth: u32, background: &str, alpha: f32) -> Session {
     let mut session = crate::session();
     session.execute("file.new", json!({"width": 4, "height": 1, "depth": depth, "background": background})).unwrap();
@@ -64,8 +75,7 @@ fn png_keeps_alpha_and_respects_profile_and_conversion_preferences() {
     assert_eq!(&image.data()[..6], &[200, 30, 30, 30, 30, 200]);
 
     let mut tagged = document(32, "white", 1.0);
-    tagged.execute("edit.assignProfile", json!({"profile": "srgb"})).unwrap();
-    assert!(tagged.active().unwrap().doc.icc_profile.is_some());
+    tag_gamma_srgb(&mut tagged);
     let image = export_png(&mut tagged, true);
     assert_eq!(&image.data()[..6], &[200, 30, 30, 30, 30, 200]);
 }
@@ -89,8 +99,7 @@ fn quick_jpeg_encodes_untagged_rgb32_when_srgb_conversion_is_enabled() {
             .unwrap();
         assert!(session.active().unwrap().doc.icc_profile.is_none());
         if tagged {
-            session.execute("edit.assignProfile", json!({"profile": "srgb"})).unwrap();
-            assert!(session.active().unwrap().doc.icc_profile.is_some());
+            tag_gamma_srgb(&mut session);
         }
         session.execute("file.export.exportPreferences", json!({"quickExportFormat": "jpg", "jpegQuality": 100})).unwrap();
         let image = export_image(&mut session, "quick.jpg", convert_to_srgb).convert(ChannelLayout::Rgb, SampleType::U8);

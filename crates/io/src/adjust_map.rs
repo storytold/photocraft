@@ -570,12 +570,21 @@ fn versioned(d: &[u8]) -> Option<Descriptor> {
     VersionedDescriptor::parse_prefix(d).ok().map(|(v, _)| v.descriptor)
 }
 
-/// `vibA` (Adobe spec, "Vibrance"): a versioned descriptor with `vibrance` and `Strt`
-/// (saturation), both integers in -100..=100. Photoshop omits a key whose value is 0.
+/// `vibA` (Adobe spec, "Vibrance"): a versioned descriptor with `vibrance`, `Strt`
+/// (saturation), `temperature` and `tint` (#18836), all integers in −100..=100. Photoshop
+/// omits a key whose value is 0; a descriptor without the temperature keys loads them as 0.
+/// `useLegacy` (#18837) is written only as `false`, by layers on the current method: a missing
+/// key (every file from before the key existed, and legacy layers since) means Use Legacy on.
 fn parse_vibrance(d: &[u8]) -> Option<Adjustment> {
     let desc = versioned(d)?;
     let get = |k: &str| desc_num(&desc, k).unwrap_or(0.0).clamp(-100.0, 100.0);
-    Some(Adjustment::Vibrance { vibrance: get("vibrance"), saturation: get("Strt") })
+    Some(Adjustment::Vibrance {
+        vibrance: get("vibrance"),
+        saturation: get("Strt"),
+        temperature: get("temperature"),
+        tint: get("tint"),
+        use_legacy: desc_bool(&desc, "useLegacy").unwrap_or(true),
+    })
 }
 
 /// `blnc` (Adobe spec, "Color Balance"): shadows, midtones and highlights as three i16 each
@@ -821,7 +830,9 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
         Adjustment::GradientMap { stops, reverse, dither, .. } => {
             return block(b"grdm", write_gradient_map(&encode::gradient_stops(stops), *reverse, *dither));
         }
-        Adjustment::Vibrance { vibrance, saturation } => return block(b"vibA", encode::vibrance(*vibrance, *saturation)),
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy } => {
+            return block(b"vibA", encode::vibrance(*vibrance, *saturation, *temperature, *tint, *use_legacy));
+        }
         Adjustment::ColorBalance { shadows, midtones, highlights, preserve_luminosity } => {
             return block(b"blnc", encode::color_balance([shadows, midtones, highlights], *preserve_luminosity));
         }

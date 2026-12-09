@@ -26,7 +26,9 @@ use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 
+mod artboard_from_layers_preset;
 mod color_settings_presets;
+pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
 pub(crate) use color_settings_presets::reconcile as reconcile_color_settings;
 pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
@@ -300,9 +302,28 @@ fn document_derived(command: &str, key: &str) -> bool {
         ("image.rotation.arbitrary", "angle" | "direction")
             | ("layer.layerStyle.globalLight", "angle" | "altitude")
             | ("edit.definePattern", "name")
-            | ("layer.new.artboardFromLayers", "name" | "width" | "height")
+            | ("layer.new.artboardFromLayers", "name" | "preset" | "width" | "height")
     ) || command == "type.warpText"
         || command == "view.proofSetup"
+}
+
+/// The values of a recorded step that `command`'s form has no row for but its answer must keep:
+/// New Artboard from Layers hides Background and Color, and a step recorded with another
+/// background still makes that artboard.
+pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
+    if command != "layer.new.artboardFromLayers" {
+        return Map::new();
+    }
+    ["background", "color"].into_iter().filter_map(|key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
+}
+
+/// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
+pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>) {
+    if let Some(object) = params.as_object_mut() {
+        for (key, value) in hidden {
+            object.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
 }
 
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
@@ -323,6 +344,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             // These optional profile sources belong to scripting and the batch chooser. The
             // generic form cannot express an absent path/XML/boolean and would send invalid defaults.
             if command == photocraft_engine::lens_cmds::LENS && matches!(p.key.as_str(), "profilePath" | "profileXml" | "matchBestProfile") {
+                return false;
+            }
+            if command == "layer.new.artboardFromLayers" && matches!(p.key.as_str(), "background" | "color") {
                 return false;
             }
             !(matches!(
@@ -355,11 +379,18 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if matches!(command, "layer.frame.convert" | "layer.new.frameFromLayers") && matches!(p.key.as_str(), "width" | "height") {
                 p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
             }
+            if command == "layer.new.artboardFromLayers" && p.key == "name" {
+                p = p.select_on_focus();
+            }
             // Artboard from Layers' Width and Height take 4 to 32000 px; a value typed outside is
             // clamped when the field is left (#14577).
             if command == "layer.new.artboardFromLayers" && matches!(p.key.as_str(), "width" | "height") {
                 use photocraft_engine::artboard_cmds::{FROM_LAYERS_MAX, FROM_LAYERS_MIN};
                 p = Param::new(p.key, p.label, ParamKind::int(Some(FROM_LAYERS_MIN), Some(FROM_LAYERS_MAX), 0));
+            }
+            // Artboard from Layers' Preset menu: Custom, then the artboard presets (#14575).
+            if command == artboard_from_layers_preset::COMMAND && p.key == artboard_from_layers_preset::KEY {
+                return artboard_from_layers_preset::row(p.label).not_remembered();
             }
             if command == SCALE_EFFECTS && p.key == "scale" {
                 return scale_effects_row(p);
@@ -461,7 +492,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     list
 }
 
-/// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog.
+/// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog. Not a full-width row: one of
+/// those fills its whole line, so Name would wrap under it.
 pub(crate) fn custom_shape_preview_row(app: &PhotocraftApp, spec: Option<&str>) -> Param {
     use craft::ui::contract::Show as _;
     use craft::ui::display::{Picture, PictureSize};
@@ -685,6 +717,9 @@ pub(crate) fn title_of(label: &str) -> Label {
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
 /// gives it one (Arbitrary opens "Rotate Canvas", #14462).
 fn dialog_title(command: &str, label: &str) -> Label {
+    if command == "layer.new.artboardFromLayers" {
+        return Label::from(tl!("New Artboard from Layers"));
+    }
     if command == super::rotate_canvas_ui::COMMAND { super::rotate_canvas_ui::title() } else { title_of(label) }
 }
 
@@ -1356,9 +1391,29 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
 /// and reports a failure through the notices.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let command = result.key.clone();
-    if let Err(error) = run_command(app, ctx, &command, result) {
+    if let Err(error) = run_command(app, ctx, &command, result)
+        && !auto_align_no_match(app, &command, &error)
+    {
         crate::notices::error(app, error);
     }
+}
+
+/// The "Don't show again" key of Auto-Align's no-match alert.
+pub(crate) const AUTO_ALIGN_NO_MATCH: &str = "autoAlignNoMatch";
+
+/// Auto-Align Layers from the menu finding nothing to align (#14200): the message in an information alert with OK and
+/// "Don't show again" (off), instead of a notice. Once the box was ticked, the message shows in the status bar only.
+/// Engine, CLI and MCP callers still get the error. Returns whether the failure was this one.
+fn auto_align_no_match(app: &mut PhotocraftApp, command: &str, error: &str) -> bool {
+    use photocraft_engine::photo_cmds::NO_DETAIL;
+    if command != "edit.autoAlignLayers" || !error.ends_with(NO_DETAIL) {
+        return false;
+    }
+    if crate::dialogs::alerts::info_once(app, tl!(NO_DETAIL), AUTO_ALIGN_NO_MATCH).is_none() {
+        app.ui.status = tl!(NO_DETAIL).to_owned();
+        app.ui.status_error = true;
+    }
+    true
 }
 
 /// Lets the playing action drop the step of a dialog that did not run.
@@ -1785,6 +1840,9 @@ pub struct FilterPreviewKey {
     pub scratch: u64,
 }
 
+#[cfg(test)]
+#[path = "artboard_from_layers_fields_tests.rs"]
+mod artboard_from_layers_fields_tests;
 #[cfg(test)]
 mod artboard_from_layers_size_range_tests;
 #[cfg(test)]

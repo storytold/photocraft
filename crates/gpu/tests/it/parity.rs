@@ -814,9 +814,15 @@ fn adjustments() -> Vec<Adjustment> {
         Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: 20.0, colorize: true, ranges: HueRange::defaults() },
         Adjustment::HueSaturation { hue: 30.0, saturation: 0.0, lightness: -15.0, colorize: true, ranges: HueRange::defaults() },
         Adjustment::HueSaturation { hue: -10.0, saturation: 10.0, lightness: 5.0, colorize: false, ranges: hue_ranges() },
-        Adjustment::Vibrance { vibrance: 50.0, saturation: -20.0 },
-        Adjustment::Vibrance { vibrance: -60.0, saturation: 0.0 },
-        Adjustment::Vibrance { vibrance: 0.0, saturation: -100.0 },
+        Adjustment::Vibrance { vibrance: 50.0, saturation: -20.0, temperature: 0.0, tint: 0.0, use_legacy: true },
+        Adjustment::Vibrance { vibrance: -60.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true },
+        Adjustment::Vibrance { vibrance: 0.0, saturation: -100.0, temperature: 0.0, tint: 0.0, use_legacy: true },
+        // #18836: the measured Temperature / Tint table, alone and together, under Vibrance.
+        Adjustment::Vibrance { vibrance: 0.0, saturation: 0.0, temperature: 50.0, tint: 0.0, use_legacy: true },
+        Adjustment::Vibrance { vibrance: 30.0, saturation: 0.0, temperature: -45.0, tint: 70.0, use_legacy: true },
+        // #18837: the current method's measured table, alone and after Temperature and Tint.
+        Adjustment::Vibrance { vibrance: 0.0, saturation: 70.0, temperature: 0.0, tint: 0.0, use_legacy: false },
+        Adjustment::Vibrance { vibrance: -35.0, saturation: 0.0, temperature: 20.0, tint: -10.0, use_legacy: false },
         Adjustment::ChannelMixer { matrix: [[0.5, 0.3, 0.2, 0.0], [0.1, 0.8, 0.1, 0.05], [0.0, 0.2, 0.9, -0.05]], monochrome: false, cmyk: None },
         Adjustment::ChannelMixer { matrix: [[0.4, 0.4, 0.2, 0.0], [0.0; 4], [0.0; 4]], monochrome: true, cmyk: None },
         Adjustment::PhotoFilter { color: [0.9, 0.6, 0.2], density: 0.4, preserve_luminosity: true },
