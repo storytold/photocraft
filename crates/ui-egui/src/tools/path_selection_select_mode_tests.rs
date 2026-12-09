@@ -56,6 +56,15 @@ fn all_layers_picks_any_shape_and_an_empty_click_deselects_every_layer() {
     assert!(selected(&app).is_empty(), "an empty click deselects every layer: {:?}", selected(&app));
 }
 
+/// A Shift-click on empty canvas keeps the selection on press and on release.
+#[test]
+fn under_all_layers_a_shift_click_on_empty_canvas_keeps_the_selected_layers() {
+    let (mut app, _, b) = setup(true);
+    tool_event(&mut app, ToolEvent::Down { x: 600.0, y: 500.0, pressure: 1.0 }, Modifiers::SHIFT);
+    tool_event(&mut app, ToolEvent::Up { x: 600.0, y: 500.0 }, Modifiers::SHIFT);
+    assert_eq!(selected(&app), [b], "a Shift-click on empty canvas keeps B selected");
+}
+
 #[test]
 fn active_layers_picks_only_the_selected_layers_shapes_and_keeps_them_on_an_empty_click() {
     let (mut app, _, b) = setup(false);
@@ -70,10 +79,12 @@ fn active_layers_picks_only_the_selected_layers_shapes_and_keeps_them_on_an_empt
 #[test]
 fn a_saved_path_is_picked_in_both_modes() {
     for all_layers in [true, false] {
-        let (mut app, _, _) = setup(all_layers);
+        let (mut app, _, b) = setup(all_layers);
         app.ui.selected_path = Some(SAVED.into());
+        assert!(app.ui.direct_selection.anchors.is_empty(), "all layers {all_layers}: no component is picked before the click");
         click(&mut app, [100.0, 350.0]);
-        assert!(!crate::direct_select::active_paths(&app).is_empty(), "all layers {all_layers}: the click on the saved path picks it");
+        assert!(!app.ui.direct_selection.anchors.is_empty(), "all layers {all_layers}: the click on the saved path picks its component");
+        assert_eq!(selected(&app), [b], "all layers {all_layers}: a click on a path component keeps the selected layers");
     }
 }
 

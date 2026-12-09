@@ -762,7 +762,8 @@ pub(crate) enum PathSelectionEvent {
     Press { at: [f64; 2], shift: bool },
     /// The release: the drag from `start` to `end`, pulled `snap` further by View › Snap To, with the
     /// press-time owner `drain` set (none when no owner was set).
-    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], owner: Option<super::VectorOwner> },
+    /// `shift` is Shift as held at the press: an empty click then keeps the selected layers.
+    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, owner: Option<super::VectorOwner> },
 }
 
 /// A Path Selection drag in progress.
@@ -897,7 +898,7 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
         let Some(d) = self.tool.drag.take() else { return };
         let end = doc_point(pointer, cx).unwrap_or(d.last);
         let snap = self.snap_at(&d, end, cx);
-        self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, snap, owner: d.owner });
+        self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, snap, shift: d.mods.shift, owner: d.owner });
     }
 
     fn cancel(&mut self, _reason: craft::behavior::CancelReason, _cx: &mut craft::ui::canvas::ToolContext<'_>) {
@@ -991,11 +992,12 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
 }
 
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
-    path_selection_finish_snapped(app, start, end, [0.0; 2]);
+    path_selection_finish_snapped(app, start, end, [0.0; 2], false);
 }
 
-/// [`path_selection_finish`] for a drag View › Snap To pulled `snap` further than the pointer went (#19817).
-pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], snap: [f64; 2]) {
+/// [`path_selection_finish`] for a drag View › Snap To pulled `snap` further than the pointer went (#19817), and for a
+/// press with Shift held (`shift`), whose empty click keeps the selected layers.
+pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool) {
     let tol = 6.0 / f64::from(app.point_zoom().max(0.01));
     let Some([dx, dy]) = snapped_offset(start, end, snap) else {
         match path_selection_pick(app, start, tol) {
@@ -1003,8 +1005,9 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
                 let _ = app.run("layer.select", json!({"layer": id.0}));
             }
             // With Select: All Layers a click on empty canvas, off every shape and path component, also deselects
-            // every layer; with Active Layers it keeps them (#13272).
+            // every layer; with Active Layers, or with Shift held, it keeps them (#13272).
             None if app.ui.tool_options.path_select_all_layers
+                && !shift
                 && !crate::path_components::over_component(app, start)
                 && app.session.active().is_some_and(|st| !st.selected_layers().is_empty()) =>
             {

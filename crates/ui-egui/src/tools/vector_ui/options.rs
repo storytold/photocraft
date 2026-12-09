@@ -72,9 +72,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 /// The cells of the bar for `tool`.
 fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
     let target = selected_shape(&app.session);
-    // Select: which layers' shapes a press picks, first on the Path Selection bar (#13272); Direct Selection's bar
-    // shows the same value, as it shares the bar (#13219).
-    if matches!(tool, Tool::PathSelection | Tool::DirectSelection) {
+    // Select: which layers' shapes a press picks, first on the Path Selection bar (#13272). Direct Selection's picking
+    // does not read it, so its bar leaves it out.
+    if tool == Tool::PathSelection {
         let choices = [craft::ui::contract::Entry::new(false, tl!("Active Layers")), craft::ui::contract::Entry::new(true, tl!("All Layers"))];
         let picked = Field::new(tl!("Select:"))
             .show(ui, |ui, _| {
