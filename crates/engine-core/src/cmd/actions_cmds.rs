@@ -232,6 +232,11 @@ fn skipped_steps(action: &Action, from: usize) -> u64 {
     let disabled = action.disabled.range(from..len).count();
     u64::try_from(from.saturating_add(disabled)).unwrap_or(u64::MAX)
 }
+/// Check the command schema for shell playback, which bypasses engine command dispatch.
+pub fn check_playback_params(params: &Value) -> Result<()> {
+    crate::param_check::check(crate::registry::spec("actions.play")?, params)
+}
+
 /// Shared validation for headless and shell playback. Does not start playback. Returns the
 /// action's index in [`ActionState::playable`], the action and the step playback starts at.
 pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
@@ -1278,7 +1283,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Play Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "from":step?} → {action, ran, failed?:{step, id, error}}. step and from are 0-based; steps switched off with actions.toggle are skipped. Stops at the first error (the command still returns ok, with failed set) and groups document edits in one Action: <name> history entry by default; actions.setHistory can retain per-step history. Nested calls are supported up to 16 levels; cycles are rejected. Recording stores a named call rather than its expanded commands. Each step is checked with Session::authorize when one is installed."##,
+            params: r##"{"action":name|index, "from":step?, "set":name?} → {action, ran, failed?:{step, id, error}}. Imported ATN steps can carry the set name for export; playback selects by action name or index. step and from are 0-based; steps switched off with actions.toggle are skipped. Stops at the first error (the command still returns ok, with failed set) and groups document edits in one Action: <name> history entry by default; actions.setHistory can retain per-step history. Nested calls are supported up to 16 levels; cycles are rejected. Recording stores a named call rather than its expanded commands. Each step is checked with Session::authorize when one is installed."##,
             enabled: always,
             run: play,
             journal: false,
