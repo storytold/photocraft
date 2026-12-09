@@ -51,6 +51,7 @@ photocraft-ipp = { path = "crates/ipp" }
 # external
 # ICC colour management: the shared crate (replaces crates/cms; craft-libs#779).
 craft-cms = { git = "https://github.com/storytold/craft-libs", rev = "5fe14fc619fcd6de84a4f16947be6645b99d1241" }
+craft-win32 = { git = "https://github.com/storytold/craft-libs", rev = "5fe14fc619fcd6de84a4f16947be6645b99d1241" }
 craft-print = { git = "https://github.com/storytold/craft-libs", rev = "5fe14fc619fcd6de84a4f16947be6645b99d1241" }
 # HEIC/HEIF: the shared decoder (replaces crates/heif; craft-libs#784).
 craft-heif = { git = "https://github.com/storytold/craft-libs", rev = "5fe14fc619fcd6de84a4f16947be6645b99d1241" }

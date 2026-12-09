@@ -59,6 +59,8 @@ ron = "0.12"
 # The process allocator on Windows (main.rs): the system heap's alloc and free were about 14 % of the UI
 # thread in a frame (#15493). MIT.
 mimalloc = { version = "0.1", default-features = false }
+# The displays and the ICC profile Windows uses for each (monitor_profile.rs), without a script host.
+craft-win32 = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Safe CoreGraphics bindings, compatible with the existing macOS 11 deployment target.
