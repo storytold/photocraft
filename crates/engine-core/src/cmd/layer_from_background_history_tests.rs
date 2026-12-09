@@ -128,3 +128,47 @@ fn undo_and_redo_of_background_from_layer_keep_the_saved_solo_state_on_the_layer
     s.execute("layer.showOnly", json!({"layer": a})).unwrap();
     assert!(!layer_visible(&s, hidden), "⌥-click again restores the layer that was hidden before the solo");
 }
+
+/// A document with Background O, layers X and Y shown and a hidden layer H, with visibility changes not undoable
+/// (so a solo is no history step). Returns the session and the ids of X, Y and H.
+fn solo_document_without_visibility_history() -> (Session, u64, u64, u64) {
+    let mut s = document_with_background();
+    s.execute("history.options", json!({"makeLayerVisibilityChangesUndoable": false})).unwrap();
+    let x = s.execute("layer.new.layer", json!({"name": "X"})).unwrap()["layer"].as_u64().unwrap();
+    let y = s.execute("layer.new.layer", json!({"name": "Y"})).unwrap()["layer"].as_u64().unwrap();
+    let hidden = s.execute("layer.new.layer", json!({"name": "Hidden"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.setProps", json!({"layer": hidden, "visible": false})).unwrap();
+    (s, x, y, hidden)
+}
+
+fn solo_layer(s: &Session) -> Option<u64> {
+    s.active().unwrap().show_only.as_ref().map(|(id, _)| id.0)
+}
+
+/// A solo made after the conversion is not undone with it: undo keeps the current solo layer and its saved
+/// visibilities, with the ids they hold made valid for the document the undo brings back.
+#[test]
+fn undo_of_layer_from_background_keeps_a_later_solo_change() {
+    let (mut s, x, y, hidden) = solo_document_without_visibility_history();
+    s.execute("layer.showOnly", json!({"layer": x})).unwrap();
+    s.execute(CMD, json!({})).unwrap();
+    s.execute("layer.showOnly", json!({"layer": y})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(solo_layer(&s), Some(y), "Y is still the solo layer after the undo");
+    s.execute("layer.showOnly", json!({"layer": y})).unwrap();
+    assert!(!layer_visible(&s, hidden), "⌥-click on Y restores the layer that was hidden before the solo");
+}
+
+/// The same for redo: a solo made after the undo is kept.
+#[test]
+fn redo_of_layer_from_background_keeps_a_later_solo_change() {
+    let (mut s, x, y, hidden) = solo_document_without_visibility_history();
+    s.execute("layer.showOnly", json!({"layer": x})).unwrap();
+    s.execute(CMD, json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("layer.showOnly", json!({"layer": y})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(solo_layer(&s), Some(y), "Y is still the solo layer after the redo");
+    s.execute("layer.showOnly", json!({"layer": y})).unwrap();
+    assert!(!layer_visible(&s, hidden), "⌥-click on Y restores the layer that was hidden before the solo");
+}

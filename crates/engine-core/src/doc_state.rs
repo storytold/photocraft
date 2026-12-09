@@ -3,6 +3,20 @@ use super::{Arc, Document, History, LayerId, LayerTarget, channel_cmds, float_cm
 /// The ⌥-click solo state: the layer shown alone and every layer's visibility before.
 pub type ShowOnly = (LayerId, Vec<(LayerId, bool)>);
 
+/// A history step that renamed the layer the saved solo state names (`extra_cmds::retarget_show_only_in_step`).
+#[derive(Debug, Clone, craft_ui_macros::PlainData)]
+pub(crate) struct SoloStep {
+    /// The ids of the history states the step started from and made.
+    pub start: u64,
+    pub end: u64,
+    /// The saved solo state before the step and the one it left.
+    pub before: Option<ShowOnly>,
+    pub after: Option<ShowOnly>,
+    /// The id the step renamed, and the one it gave.
+    pub from: LayerId,
+    pub to: LayerId,
+}
+
 /// Per-document editing state. Plain data: the session holds each in a `Tracked`, whose revision moves with every
 /// write, view state included.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -63,8 +77,8 @@ pub struct DocState {
     pub show_only: Option<ShowOnly>,
     /// The saved solo state undo and redo bring back across a conversion that renames the layer it names
     /// (`extra_cmds::retarget_show_only_in_step`): the ids of the history states the step started from and made, the
-    /// state before it and the one it left. View state, not history.
-    pub(crate) undo_show_only: Vec<(u64, u64, Option<ShowOnly>, Option<ShowOnly>)>,
+    /// state before it and the one it left, and the layer id it renamed. View state, not history.
+    pub(crate) undo_show_only: Vec<SoloStep>,
     /// A floating selection (`select.float`): the cut piece and where it floats, until dropped
     /// (view state: the document is unchanged until `select.drop`).
     pub floating: Option<float_cmds::Floating>,

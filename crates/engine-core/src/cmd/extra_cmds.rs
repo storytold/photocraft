@@ -715,26 +715,37 @@ pub(crate) fn retarget_show_only_in_step(s: &mut Session, before: Option<(u64, O
     }
     let Some(end) = st.history.row_id(st.history.past_len()) else { return };
     let history = &st.history;
-    st.undo_show_only.retain(|(kept_from, kept_to, ..)| *kept_to != end && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
-    st.undo_show_only.push((start, end, saved, st.show_only.clone()));
+    st.undo_show_only.retain(|kept| kept.end != end && history.row_of(kept.start).is_some() && history.row_of(kept.end).is_some());
+    let after = st.show_only.clone();
+    st.undo_show_only.push(crate::doc_state::SoloStep { start, end, before: saved, after, from, to });
 }
 
 /// Undo just left the state `left` for the current one: when that undid a retargeting step, the saved solo state
-/// names the layer's old id again.
+/// names the layer's old id again. The state the step left is put back as it was; a solo made since (view state, so
+/// not undone with the step) is kept, with the new id in it named by the old one.
 pub(crate) fn restore_show_only_after_undo(st: &mut crate::doc_state::DocState, left: Option<u64>) {
     let Some(left) = left else { return };
     let Some(id) = st.history.row_id(st.history.past_len()) else { return };
-    let Some((_, _, before, _)) = st.undo_show_only.iter().find(|(from, to, ..)| *from == id && *to == left) else { return };
-    st.show_only = before.clone();
+    let Some(step) = st.undo_show_only.iter().find(|step| step.start == id && step.end == left).cloned() else { return };
+    if st.show_only == step.after {
+        st.show_only = step.before;
+    } else {
+        retarget_show_only(st, step.to, step.from);
+    }
 }
 
 /// Redo just left the state `left` for the current one: when that redid a retargeting step, the saved solo state
-/// names the new id again.
+/// names the new id again. The state from before the step is replaced by the one it left; a solo made since is kept,
+/// with the old id in it named by the new one.
 pub(crate) fn restore_show_only_after_redo(st: &mut crate::doc_state::DocState, left: Option<u64>) {
     let Some(left) = left else { return };
     let Some(id) = st.history.row_id(st.history.past_len()) else { return };
-    let Some((_, _, _, after)) = st.undo_show_only.iter().find(|(from, to, ..)| *from == left && *to == id) else { return };
-    st.show_only = after.clone();
+    let Some(step) = st.undo_show_only.iter().find(|step| step.start == left && step.end == id).cloned() else { return };
+    if st.show_only == step.before {
+        st.show_only = step.after;
+    } else {
+        retarget_show_only(st, step.from, step.to);
+    }
 }
 
 pub(crate) fn unlock_background(l: &mut Layer) {
