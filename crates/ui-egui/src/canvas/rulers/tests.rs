@@ -121,6 +121,71 @@ fn info_panel_shows_guide_drag_position_outside_canvas() {
     }
 }
 
+/// #22443: the preview must be visible across the artwork and dark pasteboard while the button is held.
+#[test]
+fn a_guide_drag_preview_is_visible_on_the_artwork_and_pasteboard() {
+    use craft::theme::{Rgba, contrast_ratio};
+
+    for (vertical, from_ruler) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut h = canvas_harness([120, 80], Tool::Move);
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
+        h.state_mut().run("prefs.set", json!({"values": {"interface.canvasColor": "custom", "interface.canvasCustomColor": "#333333"}})).unwrap();
+        h.state_mut().ui.views[0].zoom = 4.0;
+        let orientation = if vertical { "vertical" } else { "horizontal" };
+        if !from_ruler {
+            h.state_mut().run("view.newGuide", json!({"orientation": orientation, "position": 20})).unwrap();
+        }
+        h.run_steps(3);
+
+        let from = if from_ruler { ruler_at(&h, !vertical, 20.0, 20.0) } else { canvas_at(&h, 20.0, 20.0) };
+        let point = |h: &AppHarness, coordinate| {
+            if vertical { canvas_at(h, coordinate, 20.0) } else { canvas_at(h, 20.0, coordinate) }
+        };
+        let first = point(&h, 36.0);
+        let last = point(&h, 49.0);
+        let before = guides(h.state());
+        let area = testing::view(h.state()).unwrap().rect;
+        let (across, along) = if vertical { (0, 1) } else { (1, 0) };
+
+        drag(&mut h, from, &steps(from, first), Modifiers::NONE, false);
+        for at in [first, last] {
+            h.event(egui::Event::PointerMoved(at));
+            h.run_steps(2);
+            let host = super::CanvasHost::primary(h.state(), 0);
+            let reading = craft::ui::canvas_controls::reading::running(&h.ctx, host.canvas_id()).expect("a guide drag is running");
+            let position = if vertical { canvas_at(&h, reading.position, 20.0) } else { canvas_at(&h, 20.0, reading.position) };
+            assert!((position[across] - at[across]).abs() < 1.0, "the live guide coordinate tracks the pointer");
+            let lines: Vec<_> = super::super::tests::flattened_paint_shapes(h.output())
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::LineSegment { points: [a, b], stroke } if (a[across] - b[across]).abs() <= 1.0 && (b[along] - a[along]).abs() > 100.0 => {
+                        Some((a[across], (b[along] - a[along]).abs(), Rgba::from(stroke.color)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let colors: Vec<_> = lines
+                .iter()
+                .filter_map(|&(axis, span, color)| ((axis - at[across]).abs() <= 1.0 && span > area.size()[along] * 0.8).then_some(color))
+                .collect();
+            for background in [Rgba::rgb(51, 51, 51), Rgba::WHITE] {
+                assert!(
+                    colors.iter().any(|&color| contrast_ratio(color, background) >= 3.0),
+                    "{orientation}, from ruler {from_ruler}, at {at:?}: preview {colors:?} must contrast with {background:?}; parallel lines: {lines:?}"
+                );
+            }
+            assert_eq!(guides(h.state()), before, "dragging leaves the document guide positions alone");
+        }
+
+        h.event(egui::Event::PointerButton { pos: last, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+        let after = guides(h.state());
+        assert_eq!(if vertical { after.0 } else { after.1 }, vec![49.0], "release commits the shown position");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(guides(h.state()), before, "one undo reverses the drag");
+    }
+}
+
 /// View › Rulers is remembered: the next launch, and every document created or opened in it,
 /// shows the rulers as last set, on or off (#2918).
 #[test]
