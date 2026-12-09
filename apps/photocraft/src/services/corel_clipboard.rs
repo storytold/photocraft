@@ -82,5 +82,5 @@ fn rasterize(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         let color = pixel.demultiply();
         rgba.extend_from_slice(&[color.red(), color.green(), color.blue(), color.alpha()]);
     }
-    rgba.chunks_exact(4).any(|pixel| pixel[3] != 0).then_some((width, height, rgba))
+    rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0).then_some((width, height, rgba))
 }
