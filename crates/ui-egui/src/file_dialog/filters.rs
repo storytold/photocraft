@@ -117,6 +117,12 @@ const OTHER_SAVE_FILTERS: &[(&str, &[&str])] = &[("Color Swatches", &["aco"]), (
 /// The extensions a Netpbm subtype's name carries; the save types offer only the neutral `.pnm`.
 const NETPBM_SUBTYPES: &[&str] = &["pbm", "pgm", "ppm", "pam", "pfm"];
 
+/// The name File › Open gives the format of a file with extension `ext` ("TIFF" for `tif`), in any case; `None` for an
+/// extension it does not read.
+pub(crate) fn format_name(ext: &str) -> Option<&'static str> {
+    OPEN_FILTERS.iter().find(|(_, exts)| exts.iter().any(|known| ext.eq_ignore_ascii_case(known))).map(|(name, _)| *name)
+}
+
 /// `req` with the Open picker's types: All Formats then one type per format, or, for a command
 /// that reads one kind of file (`extensions` given), only those as "Supported Files", so it does
 /// not inherit the image formats.

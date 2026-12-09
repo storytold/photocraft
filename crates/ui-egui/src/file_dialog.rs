@@ -25,6 +25,7 @@ use crate::PhotocraftApp;
 use crate::file_open::{display_name, path_text};
 
 mod filters;
+pub(crate) use filters::format_name;
 use filters::{SaveCopyFormats, open_filters, save_request};
 
 /// What a file or folder dialog asks the user for, on the web build, which keeps its own dialog

@@ -12,16 +12,25 @@ impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
     /// first, capped at Preferences › File Handling › Recent File List Contains. The list lives in
     /// the preferences (`fileHandling.recentFiles`), so it survives a restart; `ui.recent_files`
-    /// mirrors it for the menus and the Home screen.
+    /// mirrors it for the menus and the Home screen. The time it opened goes with it
+    /// (`fileHandling.recentOpened`), for the Home screen's Recent column.
     pub fn push_recent(&mut self, path: &str) {
         let cap = self.recent_cap();
+        let opened = chrono::Utc::now().timestamp();
         let mut r = self.session.prefs().file_handling.recent_files.clone();
         r.retain(|p| p != path);
         r.insert(0, path.to_string());
         let evicted: Vec<String> = if r.len() > cap { r[cap..].to_vec() } else { Vec::new() };
         r.truncate(cap);
         *self.ui.recent_files = r.clone();
-        self.session.prefs.edit(|p| p.file_handling.recent_files = r);
+        self.session.prefs.edit(|p| {
+            let times = &mut p.file_handling.recent_opened;
+            times.retain(|listed, _| r.contains(listed));
+            if r.iter().any(|p| p == path) {
+                times.insert(path.to_string(), opened);
+            }
+            p.file_handling.recent_files = r;
+        });
         let mut cache = self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         cache.invalidate(path);
         for evicted_path in evicted {
@@ -32,7 +41,10 @@ impl PhotocraftApp {
     /// File › Open Recent › Clear Recent File List.
     pub fn clear_recent(&mut self) {
         self.ui.recent_files.clear();
-        self.session.prefs.edit(|p| p.file_handling.recent_files.clear());
+        self.session.prefs.edit(|p| {
+            p.file_handling.recent_files.clear();
+            p.file_handling.recent_opened.clear();
+        });
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 
@@ -40,7 +52,10 @@ impl PhotocraftApp {
     /// file stays on disk, and opening it again lists it again.
     pub fn remove_recent(&mut self, path: &str) {
         self.ui.recent_files.retain(|p| p != path);
-        self.session.prefs.edit(|p| p.file_handling.recent_files.retain(|r| r != path));
+        self.session.prefs.edit(|p| {
+            p.file_handling.recent_files.retain(|r| r != path);
+            p.file_handling.recent_opened.remove(path);
+        });
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);
     }
 
