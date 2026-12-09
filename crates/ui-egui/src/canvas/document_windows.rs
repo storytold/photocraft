@@ -141,12 +141,219 @@ fn finish_screen_mode_return(
 }
 
 /// Whether a zoom edit in a window asks the window to wrap the image (Preferences › General › Zoom
-/// Resizes Windows): the preference is on, the zoom differs between `before` and `after` (compared
-/// bitwise, so a NaN never asks again and again), and neither view is waiting for a Fit or Fill
-/// Screen, which size the image to the window and not the window to the image.
-fn wants_wrap(preference: bool, before: &View, after: &View) -> bool {
-    let sizing = |v: &View| v.asks(craft::ui::canvas::ViewCommands::FitOnScreen) || v.asks(craft::ui::canvas::ViewCommands::FillScreen);
-    preference && after.zoom.to_bits() != before.zoom.to_bits() && !sizing(before) && !sizing(after)
+/// Resizes Windows): the preference is on, the zoom differs from `seen`, the zoom the window last
+/// drew (compared bitwise, so a NaN never asks again and again), and neither view is waiting for a
+/// Fit or Fill Screen: those size the window to their own result whatever the preference says
+/// ([`size_window_to`]), and where the window is unknown they size the image to the window.
+pub(crate) fn wants_wrap(preference: bool, seen: f32, before: &View, after: &View) -> bool {
+    preference && after.zoom.is_finite() && after.zoom.to_bits() != seen.to_bits() && !sizes_to_window(before) && !sizes_to_window(after)
+}
+
+/// Whether `view` is waiting for Fit or Fill Screen, which size the image to the window and not the
+/// window to the image. This counts the first fit a new view is placed with (`ViewRequest::Place`) too: a new window
+/// records its zoom on its first pass and is not wrapped, since Float in Window sized it (#16892).
+pub(crate) fn sizes_to_window(view: &View) -> bool {
+    view.asks(craft::ui::canvas::ViewCommands::FitOnScreen) || view.asks(craft::ui::canvas::ViewCommands::FillScreen)
+}
+
+/// Whether the window records `zoom` as the one it drew: the pass that drew the document once the
+/// camera is the view's, or a pass whose Fit or Fill it consumed. That request is gone by the pass an
+/// animated Fit or Fill lands, so recording it now keeps the window's size then (#18194).
+pub(crate) fn records_zoom(settled: bool, start: &View, after: &View) -> bool {
+    settled || sizes_to_window(start) || sizes_to_window(after)
+}
+
+/// Whether a pass of a floating window can wrap it: there are no OS windows (nothing to size), or the
+/// OS has reported the window's geometry. A window the OS reopens, as every floating one is when Standard
+/// Screen Mode returns from a full-screen mode, reports it only a pass or two later; until then its zoom
+/// change stays pending, so the zoom set in full screen still fits the window (#18198).
+pub(crate) fn reported(viewports_available: bool, has_geometry: bool) -> bool {
+    !viewports_available || has_geometry
+}
+
+/// Whether a floating window's zoom moved while a full-screen mode hid it: `already`, or a hidden pass whose `zoom`
+/// differs from `seen`, the zoom the window last drew. The zoom may come back to `seen` before Standard Screen Mode
+/// returns (200 % and back to 100 %), so the window's last drawn zoom alone cannot tell (#18198).
+pub(crate) fn zoomed_while_hidden(already: bool, seen: f32, zoom: f32) -> bool {
+    already || zoom.to_bits() != seen.to_bits()
+}
+
+/// The zoom a floating window's wrap compares with: `seen`, unless `refit`, the active window coming back from a
+/// full-screen mode in which its zoom moved. That window fits the zoom it has now whatever zoom it last drew, so the
+/// baseline is NaN, which no zoom equals (#18198).
+pub(crate) fn wrap_baseline(seen: f32, refit: bool) -> f32 {
+    if refit { f32::NAN } else { seen }
+}
+
+/// Whether a floating window coming back from a full-screen mode fits its zoom: it is the active window (`focused`)
+/// and `noted`, the document whose zoom moved in it while hidden, is the one it shows. A tab chosen in full screen
+/// whose own zoom did not move keeps the window's size (#18198).
+pub(crate) fn refits(focused: bool, noted: Option<DocId>, shown: DocId) -> bool {
+    focused && noted == Some(shown)
+}
+
+/// Whether the floating window whose note is at `key` refits on this pass ([`refits`]); a note that does not refit
+/// it goes.
+fn take_refit(ctx: &egui::Context, key: egui::Id, focused: bool, shown: DocId) -> bool {
+    let noted = ctx.data(|d| d.get_temp::<DocId>(key));
+    let refit = refits(focused, noted, shown);
+    if noted.is_some() && !refit {
+        ctx.data_mut(|d| d.remove::<DocId>(key));
+    }
+    refit
+}
+
+/// The zoom a floating window last drew, with the document it drew it for.
+fn zoom_key(window: u64) -> egui::Id {
+    egui::Id::unique(("floating document zoom", window))
+}
+
+/// The document whose zoom moved in a floating window while a full-screen mode hid it ([`zoomed_while_hidden`]).
+fn refit_key(window: u64) -> egui::Id {
+    egui::Id::unique(("floating document zoomed in full screen", window))
+}
+
+/// Notes, while a full-screen mode hides the floating windows, each one whose zoom moved since it last drew
+/// ([`zoomed_while_hidden`]): back in Standard Screen Mode the active one fits its zoom (#18198).
+fn note_hidden_zooms(app: &PhotocraftApp, ctx: &egui::Context) {
+    for (group, _) in &app.ui.document_windows.floating {
+        let Some(document) = group.shown.or_else(|| group.documents.first().copied()) else { continue };
+        let Some(doc) = crate::canvas::tabs::document_index(app, document) else { continue };
+        let Some(zoom) = app.ui.window_views.get(&group.id).or_else(|| app.ui.views.get(doc)).map(|view| view.zoom) else { continue };
+        let Some((seen_doc, seen)) = ctx.data(|d| d.get_temp::<(DocId, f32)>(zoom_key(group.id))) else { continue };
+        let already = ctx.data(|d| d.get_temp::<DocId>(refit_key(group.id))) == Some(document);
+        if seen_doc == document && zoomed_while_hidden(already, seen, zoom) {
+            ctx.data_mut(|d| d.insert_temp(refit_key(group.id), document));
+        }
+    }
+}
+
+/// Whether the camera the canvas drew this pass is the zoom its view asks for: an animated zoom draws
+/// the eases in between, and a floating window fits the zoom the canvas comes to rest at (#18194).
+pub(crate) fn settled(drawn_zoom: f64, pixels_per_point: f32, view_zoom: f32) -> bool {
+    let ppp = if pixels_per_point.is_finite() && pixels_per_point > 0.0 { pixels_per_point } else { 1.0 };
+    let asked = f64::from(view_zoom);
+    view_zoom.is_finite() && (drawn_zoom * f64::from(ppp) - asked).abs() <= asked.abs() * 1e-6
+}
+
+/// The zoom a floating window's wrap compares with: the zoom it last drew, when it drew `seen_doc`
+/// then too, else the zoom it starts this pass with. A window whose shown document was removed
+/// shows its group's next one, and that document's zoom is no change of this one's (#18194).
+pub(crate) fn baseline(seen_doc: DocId, shown_doc: DocId, seen_zoom: f32, start_zoom: f32) -> f32 {
+    if seen_doc == shown_doc { seen_zoom } else { start_zoom }
+}
+
+/// The Fit Screen or Fill Screen the user asked of `view` (a menu row, the options bar, an action step), if one waits and
+/// nothing later undoes it. The canvas runs the queued requests in order, so the last one decides: Fit Screen then Fill
+/// Screen is Fill Screen, and either followed by Actual Pixels is neither. A view a new window places fitted
+/// (`ViewRequest::Place`) is not asked: that window is sized by Float in Window (#16892).
+///
+/// What the runtime fires at the canvas itself (a chord such as Ctrl+0, a menu-bar row) never enters this queue: the
+/// canvas takes it inside its own pass and the app is told nothing then, so those do not size the window (#18195).
+fn asked_fit_or_fill(view: &View) -> Option<craft::ui::canvas::ViewCommands> {
+    use craft::ui::canvas::{ViewCommands, ViewRequest};
+    view.pending.last().and_then(|request| match request {
+        ViewRequest::Command(command @ (ViewCommands::FitOnScreen | ViewCommands::FillScreen)) => Some(*command),
+        _ => None,
+    })
+}
+
+/// The canvas size the floating window of this pass would have at the largest size its monitor's work area allows,
+/// the frame around the canvas kept; `None` where the window or its monitor is unknown (no OS window, maximised,
+/// minimised), which leaves Fit and Fill Screen sizing the image to the window.
+fn free_canvas(ctx: &egui::Context, canvas: Rect) -> Option<Vec2> {
+    let host = WindowHost::of(ctx);
+    let viewport = ctx.viewport_id();
+    let facts = host.facts(viewport).filter(|facts| facts.state == WindowState::Normal)?;
+    let frame = facts.outer?.size() - facts.inner.size();
+    let monitor = host.monitor_of(viewport)?;
+    let biggest = at_scale(ctx, |z| craft::behavior::placement::capped(vec2(1.0e5, 1.0e5), &monitor, frame * z, MIN_SIZE * z));
+    Some(canvas.size() + biggest - facts.inner.size())
+}
+
+/// `size_in_native_points` (given the interface scale, the context's zoom factor) in egui points. The window's own rects
+/// and the canvas are in egui points, which the interface scale shrinks against the desktop's points, and the monitor's
+/// work area, and what [`craft::behavior::placement::capped`] makes of it, is in the desktop's own points.
+fn at_scale(ctx: &egui::Context, size_in_native_points: impl FnOnce(f32) -> Vec2) -> Vec2 {
+    let zoom = ctx.zoom_factor();
+    size_in_native_points(zoom) / zoom
+}
+
+/// The view a Fit Screen or Fill Screen (`command`) gives a floating window that may grow to `free`, the canvas size at
+/// the largest the work area allows: `drawn` is the view the window's canvas showed this pass at `canvas`, `start` the
+/// view it started the pass with. Fit Screen fits the image to the free area; Fill Screen covers it. The window then
+/// wraps to this view ([`wrapped_canvas`]), so Fit Screen sizes it to the fitted image and Fill Screen to the free area.
+fn fit_fill_view(
+    command: craft::ui::canvas::ViewCommands,
+    drawn: &craft::behavior::CanvasView,
+    start: &View,
+    canvas: Rect,
+    free: Vec2,
+    target: &craft::ui::canvas::ViewTarget,
+    ppp: f32,
+) -> craft::behavior::CanvasView {
+    let mut view = *drawn;
+    view.rect = Rect::from_min_size(drawn.rect.min, drawn.rect.size() + free - canvas.size());
+    view.zoom = craft::behavior::CanvasView::points_per_unit(f64::from(start.zoom), ppp);
+    view.center = craft::behavior::kurbo::Point::new(f64::from(start.center[0]), f64::from(start.center[1]));
+    command.apply(&mut view, target, None, ppp, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP);
+    view
+}
+
+/// Sizes the floating window of this pass so its `canvas` becomes `wanted`, at most the work area of its monitor: its
+/// top-left corner stays where it is while the new size fits, else the window moves up and left just enough to stay
+/// inside the work area, as the reference application does (#18195). Returns false where the window or its monitor is
+/// unknown, which leaves the window as it is.
+fn size_window_to(ctx: &egui::Context, canvas: Rect, wanted: Vec2) -> bool {
+    let host = WindowHost::of(ctx);
+    let viewport = ctx.viewport_id();
+    let Some(facts) = host.facts(viewport).filter(|facts| facts.state == WindowState::Normal) else { return false };
+    let (Some(outer), Some(scale), Some(monitor)) = (facts.outer, facts.scale, host.monitor_of(viewport)) else { return false };
+    let frame = outer.size() - facts.inner.size();
+    let asked = facts.inner.size() - canvas.size() + wanted;
+    let size = at_scale(ctx, |z| craft::behavior::placement::capped(asked * z, &monitor, frame * z, MIN_SIZE * z)) + frame;
+    // The work area in the window's own (egui) points: the pixels over the monitor's scale and the interface scale.
+    let per_point = scale * ctx.zoom_factor();
+    let area = monitor.work_px.map_or_else(
+        || {
+            let native = monitor.points_at(scale);
+            Rect::from_min_max(native.min / ctx.zoom_factor(), native.max / ctx.zoom_factor())
+        },
+        |([x, y], [w, h])| {
+            let px = Rect::from_min_size(egui::pos2(x as f32, y as f32), vec2(w as f32, h as f32));
+            Rect::from_min_max(px.min / per_point, px.max / per_point)
+        },
+    );
+    let min = egui::pos2((area.max.x - size.x).min(outer.min.x).max(area.min.x), (area.max.y - size.y).min(outer.min.y).max(area.min.y));
+    host.set_outer(viewport, Rect::from_min_size(min, size))
+}
+
+/// A Ctrl+Alt++ / Ctrl+Alt+- press: the zoom the window had drawn and the frame of the press. It
+/// inverts Resize Windows to Fit until the pass that lands its zoom (#18196).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InvertedZoom {
+    pub(crate) from: f32,
+    pub(crate) frame: u64,
+}
+
+impl InvertedZoom {
+    /// Whether a pass at `frame` whose canvas rests at `zoom` ends the press: it landed a new zoom,
+    /// or it comes after the frame the key was dispatched in and still shows the old zoom, as a key
+    /// at the zoom limit leaves it. The pass of the press itself may not have run the key yet.
+    pub(crate) fn ends(self, frame: u64, zoom: f32) -> bool {
+        zoom.to_bits() != self.from.to_bits() || frame > self.frame.saturating_add(1)
+    }
+}
+
+/// Whether this pass's Ctrl+Alt++ / Ctrl+Alt+- should invert Resize Windows to Fit for that zoom
+/// (#18196). Only those zoom keys: Alt+wheel and Ctrl+Alt+wheel stay on the preference as-is.
+pub(crate) fn invert_resize_for_ctrl_alt_zoom(input: &egui::InputState) -> bool {
+    input.events.iter().any(|event| match event {
+        egui::Event::Key { key, pressed: true, modifiers, .. } if modifiers.command && modifiers.alt => {
+            matches!(*key, egui::Key::Equals | egui::Key::Plus | egui::Key::Minus)
+        }
+        _ => false,
+    })
 }
 
 /// Closes the floating window `id`: its own view goes, and its documents return to the docked tabs.
@@ -270,6 +477,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let hidden = full_screen_shows_active(app);
     let mut returning = screen_mode_return(app, ui.ctx(), hidden);
     if hidden {
+        note_hidden_zooms(app, ui.ctx());
         return;
     }
     let return_key = egui::Id::unique("screen mode floating document return");
@@ -308,10 +516,24 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // earlier in it may have moved it since the list was taken.
         let own = app.ui.window_views.contains_key(&id);
         let Some(start) = (if own { app.ui.window_views.get(&id) } else { app.ui.views.get(doc) }).cloned() else { continue };
-        let preference = app.session.prefs().general.zoom_resizes_windows;
+        // The zoom this window last drew, which a View › Zoom In, Zoom Out or 100 % changed while the
+        // main window ran and the floating one had not drawn yet (#18194). Remembered with the
+        // document it was drawn for: one the window begins to show starts a fresh baseline.
+        let zoom_key = zoom_key(id);
+        let seen = ui
+            .ctx()
+            .data(|d| d.get_temp::<(DocId, f32)>(zoom_key))
+            .map_or(start.zoom, |(seen_doc, seen_zoom)| baseline(seen_doc, document, seen_zoom, start.zoom));
+        let invert_key = egui::Id::unique(("floating document zoom inverts", id));
+        let frame = ui.ctx().cumulative_frame_nr();
         let size = app.session.documents()[doc].doc.size;
         let doc_size = Size::new(f64::from(size.width), f64::from(size.height));
         let focused = app.session.active_index() == Some(doc);
+        // Back from a full-screen mode in which this window's zoom moved, the active window fits its zoom and the
+        // others keep their size (#18198). The note is the document's: a tab the window shows instead, unzoomed,
+        // keeps the window's size.
+        let refit_key = refit_key(id);
+        let refit = take_refit(ui.ctx(), refit_key, focused, document);
         let bar_title = {
             let text = crate::canvas::tabs::tab_title_at(app, doc, start.zoom * 100.0);
             if app.session.documents()[doc].is_dirty() { Title::unsaved(text) } else { Title::new(text) }
@@ -324,6 +546,15 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut sampling_viewport = egui::ViewportId::ROOT;
         let inner = DocumentWindow::new(title).first_placed(rect).overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
             clicked |= ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed());
+            // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
+            // The zoom eases in over a few passes, so the press is kept until the pass that lands it. The key is
+            // read from this window's own input: a native window's keys never reach the main window's.
+            let pressed = ui.input(invert_resize_for_ctrl_alt_zoom).then_some(InvertedZoom { from: seen, frame });
+            let inverted = pressed.or_else(|| ui.ctx().data(|d| d.get_temp::<InvertedZoom>(invert_key)));
+            let preference = app.session.prefs().general.zoom_resizes_windows ^ inverted.is_some();
+            if let Some(pressed) = pressed {
+                ui.ctx().data_mut(|d| d.insert_temp(invert_key, pressed));
+            }
             if let Some(bar) = window_title_bar(ui, bar_title.clone()) {
                 if bar.close {
                     cx.request_close();
@@ -357,16 +588,65 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             // A second run of the body in one pass continues from the first run's view; the wrap rule
             // compares with the view the window started the pass with, so both runs file the same ask.
-            let (after, canvas, sampled) = document_window_canvas(app, ui, id, doc, view.clone(), focused);
+            let (mut after, canvas, sampled) = document_window_canvas(app, ui, id, doc, view.clone(), focused);
             sampling_press |= sampled;
             if sampled {
                 sampling_viewport = ui.ctx().viewport_id();
             }
             // The view the window's canvas showed this pass, kept by the tool host that ran in it.
-            if wants_wrap(preference, &start, &after)
-                && let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)
+            // Fit Screen and Fill Screen in a floating window size the window to the result, with the preference on
+            // or off: Fit Screen to the image fitted to the free area, Fill Screen to the free area (#18195).
+            let sized = asked_fit_or_fill(&start).and_then(|command| {
+                let free = free_canvas(ui.ctx(), canvas)?;
+                let drawn = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)?;
+                let fitted = fit_fill_view(
+                    command,
+                    &drawn,
+                    &start,
+                    canvas,
+                    free,
+                    &super::view_target(app, doc, ui.ctx().pixels_per_point(), super::scroll_bar_thickness(app, ui)),
+                    ui.ctx().pixels_per_point(),
+                );
+                // The window's size is the canvas's frame (rulers, scroll bars) around the image at the new zoom.
+                let mut framed = fitted;
+                framed.rect = drawn.rect;
+                let wanted = wrapped_canvas(&framed, doc_size, canvas);
+                Some((fitted, wanted))
+            });
+            if let Some((fitted, wanted)) = sized
+                && size_window_to(ui.ctx(), canvas, wanted)
             {
-                DocumentWindow::wrap_in(cx, canvas, wrapped_canvas(&drawn, doc_size, canvas));
+                after.set_from(&fitted, ui.ctx().pixels_per_point());
+                // The window now fits this zoom: no later pass wraps it again (#18194).
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(zoom_key, (document, after.zoom));
+                    d.remove::<DocId>(refit_key);
+                });
+            } else if let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view) {
+                // An animated zoom draws the eases between the old zoom and the asked one: the window fits the
+                // camera the canvas comes to rest at, not the first eased frame.
+                let settled = settled(drawn.zoom, ui.ctx().pixels_per_point(), after.zoom);
+                if settled && wants_wrap(preference, wrap_baseline(seen, refit), &start, &after) {
+                    DocumentWindow::wrap_in(cx, canvas, wrapped_canvas(&drawn, doc_size, canvas));
+                }
+                // Only the pass that drew the document records its zoom: one that drew nothing, as a window
+                // yet to be shown does, keeps the change pending for the pass that draws it (#18194). So does
+                // an ease still running: the wrap waits for the zoom it lands on, unless it eases a Fit or
+                // Fill, whose consumed request no later pass can see.
+                // A window the OS has not reported yet could not wrap: its change stays pending too (#18198).
+                let os = WindowHost::of(ui.ctx());
+                let has_geometry = os.facts(ui.ctx().viewport_id()).is_some_and(|facts| facts.outer.is_some() && facts.scale.is_some());
+                let settled = settled && reported(os.viewports_available(), has_geometry);
+                if records_zoom(settled, &start, &after) {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(zoom_key, (document, after.zoom));
+                        d.remove::<DocId>(refit_key);
+                    });
+                }
+                if settled && inverted.is_some_and(|inverted| inverted.ends(frame, after.zoom)) {
+                    ui.ctx().data_mut(|d| d.remove::<InvertedZoom>(invert_key));
+                }
             }
             view = after;
         });
@@ -730,16 +1010,17 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(crate::theme::Tokens::get(ui.ctx()).canvas)).show(ui, |ui| {
         let rect = ui.available_rect_before_wrap();
         let host = CanvasHost { idx: doc, window: Some(window) };
-        let mods = craft::ui::runtime::pointer::mods(ui.ctx());
         // Only the tool's sampling callbacks use this read target; hover and a gesture owned
         // by another canvas never sample here. Do not depend on raw egui button transitions:
         // framework-injected pointer presses must take the same document-scoped path.
-        let scoped = app.ui.tool == crate::state::Tool::Eyedropper
+        let held_sample = super::tools::inactive_eyedropper_owns(app, host);
+        let scoped = app.session.active_index() != Some(doc) && (super::sampling::plain_eyedropper(app, ui.ctx()) || held_sample);
+        let mods = craft::ui::runtime::pointer::mods(ui.ctx());
+        let focus_only = !scoped
             && app.session.active_index() != Some(doc)
+            && app.ui.tool == crate::state::Tool::Eyedropper
             && !app.dialog_open()
-            && !mods.shift
-            && !mods.cmd
-            && !mods.ctrl;
+            && (mods.shift || mods.cmd || mods.ctrl);
         // The runtime strips shortcut keys before this body. `keyed` retains real press/text/clipboard input for
         // this viewport (not release-only passes), so promotion happens at the input's origin, not a later drain
         // whose current OS focus might belong to a different window.
@@ -753,7 +1034,7 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
                 && craft::ui::runtime::keys::keyed(ui.ctx())
         });
         let mut focused = focused;
-        if (!scoped || keyed)
+        if ((!scoped && !focus_only) || keyed)
             && app.session.active_index() != Some(doc)
             && !app.dialog_open()
             && deferred.is_some_and(|pending| pending.window == window)
@@ -765,31 +1046,34 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
         }
         let document = app.session.documents().get(doc).map(|state| state.doc.id);
         let (after, canvas) = if scoped && let Some(document) = document {
-            super::sampling::in_floating_document(app, document, f64::from(view.zoom), |app| canvas_view(app, ui, host, rect, view, focused))
+            super::sampling::in_inactive_document(app, document, f64::from(view.zoom), |app| canvas_view(app, ui, host, rect, view, focused))
         } else {
             canvas_view(app, ui, host, rect, view, focused)
         };
-        let press = match canvas.press.phase {
-            craft::behavior::PressPhase::Down { start, .. } | craft::behavior::PressPhase::Release { start, click: true, .. }
-                if start.button == craft::behavior::PointerButton::Primary =>
-            {
-                Some(start.origin)
-            }
-            _ => None,
-        };
-        let preserve_active = scoped
-            && press.is_some_and(|at| {
-                canvas.space.as_ref().is_some_and(|space| {
-                    let point = space.view.to_doc(at);
-                    point.x.is_finite()
-                        && point.y.is_finite()
-                        && app.session.documents().get(doc).is_some_and(|state| state.doc.bounds().contains(point.x.floor() as i32, point.y.floor() as i32))
-                })
-            });
+        if focus_only
+            && matches!(canvas.press.phase, craft::behavior::PressPhase::Down { start, .. } | craft::behavior::PressPhase::Release { start, click: true, .. } if start.button == craft::behavior::PointerButton::Primary)
+        {
+            app.session.set_active(doc);
+            ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
+        }
+        // The host releases ownership during its finishing pass. That pass still belongs to the sample.
+        let preserve_active = scoped && (held_sample || super::sampling::inactive_image_press(app, doc, &canvas));
         out = (after, rect, preserve_active);
     });
     out
 }
+
+#[cfg(test)]
+#[path = "../zoom_fit_fill_floating_window_tests.rs"]
+mod zoom_fit_fill_floating_window_tests;
+
+#[cfg(test)]
+#[path = "../screen_mode_return_resize_window_tests.rs"]
+mod screen_mode_return_resize_window_tests;
+
+#[cfg(test)]
+#[path = "../zoom_ctrl_alt_inverts_resize_tests.rs"]
+mod zoom_ctrl_alt_inverts_resize_tests;
 
 #[cfg(test)]
 mod tests {
@@ -816,7 +1100,8 @@ mod tests {
             (true, view(f32::NAN, false, false), view(f32::NAN, false, false), false),
         ];
         for (i, (preference, before, after, asks)) in rows.iter().enumerate() {
-            assert_eq!(wants_wrap(*preference, before, after), *asks, "row {i}");
+            // A zoom edit inside the window: the window drew `before` last pass.
+            assert_eq!(wants_wrap(*preference, before.zoom, before, after), *asks, "row {i}");
         }
     }
 }
@@ -827,7 +1112,7 @@ mod floating_minimise_activates_next_tests;
 
 #[cfg(test)]
 #[path = "eyedropper_floating_window_tests.rs"]
-mod eyedropper_floating_window_tests;
+pub(super) mod eyedropper_floating_window_tests;
 
 #[cfg(test)]
 #[path = "new_tab_joins_floating_window_tests.rs"]

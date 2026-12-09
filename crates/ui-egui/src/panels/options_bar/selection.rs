@@ -57,16 +57,15 @@ fn selection_mode_of(operation: SelectionOperation) -> u8 {
     SelectionOperation::ALL.iter().position(|o| *o == operation).map_or(0, |at| at as u8)
 }
 
-/// The New, Add, Subtract and Intersect segments over `app.ui.selection_mode`: the one binding of the
-/// mode for every tool that shows the operations. `enabled` is false while Content-Aware Move's
-/// transform box is up. While [`shift_adds`], Add shows as chosen; the stored mode stays.
+/// The active tool's New, Add, Subtract and Intersect segments. Content-Aware Move disables these
+/// while its transform box is up. While [`shift_adds`], Add shows as chosen; the stored mode stays.
 pub(crate) fn operation_segments(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
     let words = Env::of(ui).words::<SelectionOpWords>();
     let entries = selection_operations(&words);
-    let current = if shift_adds(app) { SelectionOperation::Add } else { operation_of(app.ui.selection_mode) };
+    let current = if shift_adds(app) { SelectionOperation::Add } else { operation_of(app.ui.selection_mode()) };
     let picked = Segmented::new(label("Selection mode"), Bind::given(current), &entries).enabled(enabled).show(ui).value().copied();
     if let Some(operation) = picked {
-        app.ui.selection_mode = selection_mode_of(operation);
+        app.ui.set_selection_mode(selection_mode_of(operation));
     }
 }
 
@@ -126,9 +125,11 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .unit("pixels", 1.0)
         .unit(&units.symbol(UnitKind::Pixels), 1.0)
         .unit(units.name(UnitKind::Pixels).as_str(), 1.0);
-    // In the measured comma locale a dot is invalid, not a thousands separator. Other locales keep their grouping.
+    // The other decimal mark (a comma in a dot region, a dot in a comma region) is read by `other_mark_entry`, not
+    // as the reader's grouping. Other locales keep their grouping.
+    let other = if decimal == ',' { '.' } else { ',' };
     if decimal != ','
-        && let Some(group) = group
+        && let Some(group) = group.filter(|group| *group != other)
     {
         reader = reader.group(group);
     }
@@ -138,6 +139,22 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let tenth = (value * 10.0).round() / 10.0;
     let value = if tenth as f32 == stored { tenth } else { value };
     let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
+    // The keys go to the field's text part, a widget over the field's area of the last pass (it widens as text is typed).
+    let field_id = egui::Id::unique("pc-feather-field");
+    let area = ui.data(|data| data.get_temp::<egui::Rect>(field_id));
+    let focused =
+        ui.memory(|memory| memory.focused()).filter(|id| area.zip(ui.ctx().read_response(*id)).is_some_and(|(area, text)| area.intersects(text.rect)));
+    // The field applies what is typed as it goes: the value from before the edit is what a refused letter gives back.
+    let start_id = field_id.with("start");
+    let start = ui.data_mut(|data| match focused {
+        Some(_) => Some(*data.get_temp_mut_or_insert_with(start_id, || app.ui.tool_options.feather)),
+        None => data.remove_temp::<f32>(start_id).and(None),
+    });
+    let refused = focused.is_some() && refuse_tool_letters(app, ui, &unit_letters(&units));
+    // The value the running edit started from, for an operator before the other mark (`*1,000`): `other_mark_entry`
+    // runs outside the codec, which keeps that operand to itself. A new edit starts from the stored value.
+    let edit_start_id = ui.scope_id().with("feather-edit-start");
+    let edit_start = ui.data(|data| data.get_temp::<f64>(edit_start_id)).unwrap_or(value);
     let shown = Field::new(caption.clone())
         .side(SideLabel::new().scrub(true))
         .id_salt("feather")
@@ -148,20 +165,53 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 .step(0.1)
                 .commit_decimals(1)
                 .unit_kind(UnitKind::Pixels)
-                .codec(NumberCodec::new(reader.clone(), 1).fixed())
+                .codec(NumberCodec::new(reader.clone(), 1).fixed().or_parse(feather_fallback(reader.clone(), other, edit_start)))
                 .scrub_by_label()
                 .show(ui)
         })
         .inner;
-    let Some(shown) = shown else { return };
-    if let Some(next) = shown.value().copied().flatten() {
-        app.ui.tool_options.feather = next as f32;
-    }
-    if let Some(mut range) = shown.out_of_range.clone() {
-        range.decimals = 1..=1;
-        crate::tools::option_cells::range_alert(app, ui, &range);
+    let Some(shown) = shown else {
+        ui.data_mut(|data| data.remove::<f64>(edit_start_id));
+        return;
+    };
+    let editing = shown.edit.response.has_focus() && !shown.edit.submitted && !shown.edit.escaped && !shown.edit.text_lost_focus;
+    ui.data_mut(|data| {
+        if editing {
+            data.insert_temp(edit_start_id, edit_start);
+        } else {
+            data.remove::<f64>(edit_start_id);
+        }
+    });
+    // A body can run more than once in a pass; a measuring run lays the field out at no size.
+    if shown.edit.response.rect.is_positive() {
+        ui.data_mut(|data| data.insert_temp(field_id, shown.edit.response.rect));
     }
     let invalid_id = shown.edit.response.id.with("invalid-feather-entry");
+    // A refused letter abandons the draft: the commit its focus loss brings, a value or an alert, is dropped.
+    let abandoned_id = field_id.with("abandoned");
+    if let Some(text) = focused.filter(|_| refused) {
+        ui.data_mut(|data| data.insert_temp(abandoned_id, true));
+        if let Some(start) = start {
+            app.ui.tool_options.feather = start;
+        }
+        ui.memory_mut(|memory| memory.surrender_focus(text));
+        return;
+    }
+    if ui.data(|data| data.get_temp::<bool>(abandoned_id)).unwrap_or(false) {
+        let ended = shown.edit.text_lost_focus || shown.value().is_some() || shown.out_of_range.is_some();
+        if ended || focused.is_some() {
+            ui.data_mut(|data| data.remove_temp::<bool>(abandoned_id));
+        }
+        if ended {
+            ui.data_mut(|data| data.insert_temp(invalid_id, false));
+            return;
+        }
+    }
+    // An emptied field commits no number; the reference application reads it as 0. A value outside 0 to 1000 is
+    // clamped without an alert, as in the reference application (#19768).
+    if let Some(next) = shown.value().copied() {
+        app.ui.tool_options.feather = next.unwrap_or(0.0) as f32;
+    }
     let was_unparsed = ui.data(|data| data.get_temp::<bool>(invalid_id)).unwrap_or(false);
     ui.data_mut(|data| data.insert_temp(invalid_id, shown.edit.unparsed));
     let entered = entered && shown.edit.unparsed;
@@ -176,6 +226,102 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             &[("low", low.as_str()), ("high", high.as_str())],
         );
         crate::dialogs::alerts::alert(app, message);
+    }
+}
+
+/// The letters a unit typed into Feather can hold: those of the pixel unit's names and of the ruler units' symbols
+/// (`5 cm` keeps its refusal on commit). Picas are left out: their `a` is Path Selection's key.
+fn unit_letters(units: &craft::ui::runtime::env::Units) -> String {
+    let mut letters = String::from("pixels");
+    letters.push_str(&units.symbol(UnitKind::Pixels));
+    letters.push_str(units.name(UnitKind::Pixels).as_str());
+    for kind in [UnitKind::Inches, UnitKind::Centimetres, UnitKind::Millimetres, UnitKind::Points] {
+        letters.push_str(&units.symbol(kind));
+    }
+    letters.to_lowercase()
+}
+
+/// Takes the letters typed into the focused Feather field that no unit holds out of this pass's text, as the reference
+/// application does (#18133): the field's draft is abandoned ([`feather`] drops its commit) and each such letter, with
+/// what was typed after it, taps its tool key. True when one was taken.
+fn refuse_tool_letters(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit_letters: &str) -> bool {
+    let refused = ui.input_mut(|input| {
+        let mut letters = Vec::new();
+        let mut taken = false;
+        for event in &mut input.events {
+            let egui::Event::Text(text) = event else { continue };
+            let from = if taken { Some(0) } else { text.find(|c: char| c.is_ascii_alphabetic() && !unit_letters.contains(c.to_ascii_lowercase())) };
+            let Some(from) = from else { continue };
+            taken = true;
+            letters.extend(text[from..].chars().filter(char::is_ascii_alphabetic));
+            text.truncate(from);
+        }
+        taken.then_some((letters, input.modifiers.shift, input.time))
+    });
+    let Some((letters, shift, at)) = refused else { return false };
+    for letter in letters {
+        crate::shortcut_dispatch::tap_tool_letter(app, letter, shift, at);
+    }
+    true
+}
+
+/// What Feather reads when `reader` refuses the text, as the reference application does: `50%` is 50 px (#19768). A
+/// space before the percent sign and a signed percentage (`+50%`) stay refused as on main (not measured). The codec
+/// trims only the ends of the text, so the check sees that space, which the reader would otherwise drop. Text holding
+/// the other decimal mark goes to [`other_mark_entry`] (on a comma region `2.5` is 0, #18132, and `1.000` is 1000,
+/// #19768), and a number with an exponent reads as such (`1e2` is 100, #18132).
+fn feather_fallback(reader: Reader, other: char, start: f64) -> impl Fn(&str) -> Option<f64> + Send + Sync + 'static {
+    let other_mark = other_mark_entry(reader.clone(), other, Some(start));
+    move |text| {
+        if let Some(number) = text.strip_suffix('%').filter(|number| !number.ends_with(char::is_whitespace) && !number.contains(['+', '-'])) {
+            return reader.read(number, Some(start)).ok().or_else(|| other_mark(number));
+        }
+        if let Some(value) = other_mark(text) {
+            return Some(value);
+        }
+        let decimal = reader.decimal_separator();
+        let digits = |part: &str| part.chars().any(|c| c.is_ascii_digit()) && part.chars().all(|c| c.is_ascii_digit() || c == decimal);
+        let (mantissa, exponent) = text.split_once(['e', 'E'])?;
+        if !digits(mantissa) {
+            return None;
+        }
+        let value = reader.read(mantissa, None).ok()? * 10f64.powi(exponent.parse().ok()?);
+        value.is_finite().then_some(value)
+    }
+}
+
+/// What Feather reads when `reader` refuses text holding `other`, the other decimal mark, as the reference application
+/// does (#19768): marks that each sit after a digit and before exactly three digits group thousands (`1,000` in a dot
+/// region, `1.000` in a comma region); any other use makes the entry 0 (`2,5` in a dot region, `2.5` in a comma
+/// region). A lone zero does not group: `0,125` in a dot region is 0.125, and `0.125` in a comma region is 0. Text
+/// that does not read as a number either way stays refused. Spaces don't count, as the reader drops them (`1, 000`
+/// groups), and an operator acts on `start`, the value the edit started from (`*1,000`; `*2,5` is 0 too).
+fn other_mark_entry(reader: Reader, other: char, start: Option<f64>) -> impl Fn(&str) -> Option<f64> + Send + Sync + 'static {
+    let grouped = reader.clone().group(other);
+    move |text| {
+        if !text.contains(other) {
+            return None;
+        }
+        let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let groups = chars.iter().enumerate().filter(|(_, c)| **c == other).all(|(at, _)| {
+            // Digits of any script, as the reader reads them (`١,٠٠٠` groups); it refuses one number mixing two sets.
+            let digit = |c: &char| craft_i18n::decimal_digit(*c).is_some();
+            let after_digit = at.checked_sub(1).and_then(|before| chars.get(before)).is_some_and(digit);
+            let digits = chars.iter().skip(at.saturating_add(1)).take_while(|c| digit(c)).count();
+            after_digit && digits == 3
+        });
+        // The reader reads a lone zero before a period or comma as a decimal (`0.125` is 0.125). In a comma region main
+        // read a number written with a period as 0, so a lone zero there keeps that reading (not measured).
+        let digit = |c: &char| craft_i18n::decimal_digit(*c).is_some();
+        let first = chars.iter().position(|c| *c == other).unwrap_or(0);
+        let lead = chars.get(..first).unwrap_or_default();
+        let run: Vec<&char> = lead.iter().rev().take_while(|c| digit(c)).collect();
+        let lone_zero = run.len() == 1 && run.first().and_then(|c| craft_i18n::decimal_digit(**c)).is_some_and(|d| d.ascii() == '0');
+        if groups && !(other == '.' && lone_zero) {
+            return grouped.read(text, start).ok();
+        }
+        let decimal = reader.decimal_separator().to_string();
+        reader.read(&text.replace(other, &decimal), start).is_ok().then_some(0.0)
     }
 }
 
@@ -228,7 +374,18 @@ fn constraint_of(app: &PhotocraftApp) -> Constraint {
     }
 }
 
-/// The Fixed Size cells: they keep exact pixels and show them in the stored unit.
+/// The framework's kind of the stored unit `name`; pixels for a unit Fixed Size does not offer.
+fn unit_kind(name: &str) -> UnitKind {
+    let unit = Unit::parse(name).unwrap_or_default();
+    FIXED_SIZE_UNITS.iter().find(|(u, _)| *u == unit).map_or(UnitKind::Pixels, |(_, k)| *k)
+}
+
+/// The stored name of the unit `kind` picked from a units menu.
+fn unit_name(kind: UnitKind) -> Option<String> {
+    FIXED_SIZE_UNITS.iter().find(|(_, k)| *k == kind).map(|(unit, _)| unit.name().into())
+}
+
+/// The Fixed Size cells: they keep exact pixels and show Width and Height each in its own stored unit (#18145).
 fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
     if !enabled {
         use craft::behavior::IconId;
@@ -259,14 +416,15 @@ fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) 
     }
 
     let mut constraint = constraint_of(app);
-    let unit = Unit::parse(&app.ui.tool_options.marquee_unit).unwrap_or_default();
-    let kind = FIXED_SIZE_UNITS.iter().find(|(u, _)| *u == unit).map_or(UnitKind::Pixels, |(_, k)| *k);
+    let o = &app.ui.tool_options;
+    let (width_kind, height_kind) = (unit_kind(&o.marquee_unit), unit_kind(o.marquee_height_unit()));
     let entries: Vec<Entry<UnitKind>> = FIXED_SIZE_UNITS.iter().map(|(u, k)| Entry::new(*k, label(unit_text(*u)))).collect();
     let (dpi, size) = app
         .session
         .active()
         .map_or((72.0, PixelSize::new(1, 1)), |d| (f64::from(d.doc.resolution_dpi.max(1.0)), PixelSize::new(d.doc.size.width, d.doc.size.height)));
-    let out = ConstraintFields::new(Bind::bound(&mut constraint)).size_units(kind, &entries, dpi, size).show(ui);
+    let out =
+        ConstraintFields::new(Bind::bound(&mut constraint)).enabled(enabled).size_units(width_kind, &entries, dpi, size).height_unit(height_kind).show(ui);
     if out.changed {
         let (style, w, h) = match constraint {
             Constraint::Ratio(w, h) => ("fixedRatio", w, h),
@@ -274,13 +432,21 @@ fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) 
             _ => ("normal", 1.0, 1.0),
         };
         let o = &mut app.ui.tool_options;
-        o.marquee_style = style.into();
-        (o.marquee_width, o.marquee_height) = (w as f32, h as f32);
+        if style == o.marquee_style {
+            (o.marquee_width, o.marquee_height) = (w as f32, h as f32);
+        } else {
+            // A Style pick: the cells start from 1 : 1 or 64 x 64, but each Style shows the pair it kept.
+            o.set_marquee_style(style);
+        }
     }
-    if let Some(picked) = out.unit_picked
-        && let Some((unit, _)) = FIXED_SIZE_UNITS.iter().find(|(_, k)| *k == picked)
-    {
-        app.ui.tool_options.marquee_unit = unit.name().into();
+    let o = &mut app.ui.tool_options;
+    if let Some(unit) = out.width_unit_picked.and_then(unit_name) {
+        // Height keeps the unit it showed, also where it still followed Width's.
+        o.marquee_height_unit = Some(o.marquee_height_unit().to_owned());
+        o.marquee_unit = unit;
+    }
+    if let Some(unit) = out.height_unit_picked.and_then(unit_name) {
+        o.marquee_height_unit = Some(unit);
     }
 }
 
@@ -514,12 +680,44 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
 }
 
 #[cfg(test)]
+#[path = "../../marquee_feather_field_tests.rs"]
+mod feather_tests;
+
+#[cfg(test)]
+#[path = "../../marquee_feather_letter_keys_tests.rs"]
+mod feather_letter_keys_tests;
+
+#[cfg(test)]
+#[path = "../../marquee_feather_text_entry_tests.rs"]
+mod feather_text_entry_tests;
+
+#[cfg(test)]
 #[path = "marquee_held_shift_mode_tests.rs"]
 mod marquee_held_shift_mode_tests;
 
 #[cfg(test)]
-#[path = "../../marquee_feather_field_tests.rs"]
-mod feather_tests;
+#[path = "marquee_size_unit_label_tests.rs"]
+mod marquee_size_unit_label_tests;
+
+#[cfg(test)]
+#[path = "marquee_unit_per_field_tests.rs"]
+mod marquee_unit_per_field_tests;
+
+#[cfg(test)]
+#[path = "marquee_style_pairs_tests.rs"]
+mod marquee_style_pairs_tests;
+
+#[cfg(test)]
+#[path = "marquee_typed_unit_tests.rs"]
+mod marquee_typed_unit_tests;
+
+#[cfg(test)]
+#[path = "marquee_ratio_range_tests.rs"]
+mod marquee_ratio_range_tests;
+
+#[cfg(test)]
+#[path = "../../marquee_feather_other_separator_tests.rs"]
+mod feather_other_separator_tests;
 
 #[cfg(test)]
 #[path = "../../selection_brush_options_tests.rs"]

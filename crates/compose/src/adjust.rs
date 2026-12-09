@@ -12,6 +12,7 @@ use crate::Buffer;
 
 mod channels;
 mod color;
+pub mod temperature_tint;
 mod tone;
 
 #[cfg(test)]
@@ -196,10 +197,13 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 range_lightness(out, dl)
             })
         }
-        Adjustment::Vibrance { vibrance, saturation } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint } => {
             let (v, s) = (*vibrance / 100.0, *saturation / 100.0);
             let hi = if depth == Some(SampleType::F32) { f32::INFINITY } else { 1.0 };
-            map_rgb(buf, |c| vibrance_px(c, v, s, transfer, hi))
+            // Temperature and Tint (#18836) first, on the encoded samples; at 0 (and where they
+            // weren't measured) they leave the colour alone, so such a Vibrance renders as before.
+            let tt = if temperature_tint::applies(*temperature, *tint, depth, mode) { temperature_tint::rows(*temperature, *tint) } else { None };
+            map_rgb(buf, |c| vibrance_px(tt.as_ref().map_or(c, |t| temperature_tint::sample(t, c)), v, s, transfer, hi))
         }
         Adjustment::ChannelMixer { cmyk: Some(rows), monochrome, .. } => {
             // A CMYK mixer outside a CMYK document: on the screen colour's separation.
