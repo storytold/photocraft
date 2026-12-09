@@ -522,7 +522,10 @@ const TEMP_STEM_CHARS: usize = 64;
 /// document stays visible until it is removed (#6604). The
 /// process id, counter and suffix keep it apart from the files people name, and it is created
 /// with `create_new`, so it can never replace one. Older versions wrote
-/// `.{file}.{pid}-{n}.pcsave.tmp`; [`temp_owner`] recognizes both.
+/// `.{file}.{pid}-{n}.pcsave.tmp`; [`temp_owner`] recognizes both, and the recovery sweep in
+/// [`crate::autosave`] removes both there. A save's own [`sweep_stale_temps`] removes only
+/// today's form: the dot-prefixed one is spelled exactly like a dot file's own temp, so its
+/// owner cannot be judged (#6662 review).
 pub fn temp_name(file: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -535,24 +538,33 @@ pub fn temp_name(file: &str) -> String {
 /// `{file}.{pid}-{n}.pcsave.tmp` or the `.{file}.{pid}-{n}.pcsave.tmp` older versions wrote, so
 /// their leftovers are still cleaned up.
 pub fn temp_owner(name: &str) -> Option<u32> {
+    temp_parts(name).map(|(_, pid)| pid)
+}
+
+/// The file part and the writer's pid of a [`temp_name`], or `None` when `name` is not a temp
+/// file name `temp_name` could have written.
+///
+/// The file part is at most `TEMP_STEM_CHARS` characters, or one more when the first is the dot
+/// older versions put in front of it, and is never empty or the dot alone. `{pid}-{n}` is plain
+/// decimal digits with no leading zero (a lone "0" is fine): a `u32` pid and the `u64` counter
+/// `temp_name` counts with. Any other name is someone else's file, and a sweep must not delete
+/// it.
+fn temp_parts(name: &str) -> Option<(&str, u32)> {
     let rest = name.strip_suffix(TEMP_SUFFIX)?;
-    let (stem, ids) = rest.rsplit_once('.')?;
+    let (part, ids) = rest.rsplit_once('.')?;
     let (pid, n) = ids.split_once('-')?;
     // Only a file part `temp_name` writes: at most `TEMP_STEM_CHARS` characters, or one more when
     // the first is the dot older versions put in front of them.
-    let chars = stem.chars().count();
-    if chars > TEMP_STEM_CHARS && !(chars == TEMP_STEM_CHARS + 1 && stem.starts_with('.')) {
+    let chars = part.chars().count();
+    if chars > TEMP_STEM_CHARS && !(chars == TEMP_STEM_CHARS + 1 && part.starts_with('.')) {
         return None;
     }
-    let stem = stem.strip_prefix('.').unwrap_or(stem);
-    // Only numbers `temp_name` writes: plain decimal digits with no leading zero (a lone "0" is
-    // fine), a `u32` pid and the `u64` counter it counts with. Any other name is someone else's
-    // file, and the sweep must not delete it.
     let decimal = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'));
-    if stem.is_empty() || !decimal(pid) || !decimal(n) || n.parse::<u64>().is_err() {
+    let file = part.strip_prefix('.').unwrap_or(part);
+    if file.is_empty() || !decimal(pid) || !decimal(n) || n.parse::<u64>().is_err() {
         return None;
     }
-    pid.parse().ok()
+    Some((part, pid.parse().ok()?))
 }
 
 /// How long a foreign temporary file must have been untouched before a save may remove it where
@@ -563,12 +575,20 @@ const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 
 
 /// Best-effort removal of the temporary files an interrupted save left beside `path` (#6604).
 ///
-/// Removes only regular files named exactly like this file's atomic-write temps (see
-/// [`temp_name`], validated by [`temp_owner`]) whose owner process is gone: on Unix the PID in
-/// the name is probed with the null signal; elsewhere (no PID probe without a new dependency)
-/// only files untouched for [`STALE_TEMP_AGE`] go. This process's own temps are never touched (a
-/// concurrent save may be mid-write), nor are symlinks, directories or names that do not match.
-/// Errors are ignored: cleanup must never fail a save.
+/// Removes only regular files named exactly like this file's atomic-write temp of today
+/// ({`name`}.{pid}-{n}[`TEMP_SUFFIX`], see [`temp_name`], validated by [`temp_parts`]) whose
+/// owner process is gone: on Unix the PID in the name is probed with the null signal; elsewhere
+/// (no PID probe without a new dependency) only files untouched for [`STALE_TEMP_AGE`] go. This
+/// process's own temps are never touched (a concurrent save may be mid-write), nor are symlinks,
+/// directories or names that do not match. Errors are ignored: cleanup must never fail a save.
+///
+/// Ownership that cannot be judged is kept, never guessed at (#6662 review): a name only this
+/// destination's temp can spell exactly is swept, so `doc.psd.backup`'s orphan — which merely
+/// starts with `doc.psd.` — is not; a destination of `TEMP_STEM_CHARS` characters or more is
+/// skipped, because `temp_name` truncates and such a name shares its temp prefix with the next
+/// one; and every dot-prefixed name is skipped, because `.doc.psd`'s temp is spelled exactly like
+/// the `.{file}…` form the versions before #11624 wrote for `doc.psd`, so neither side's
+/// ownership can be told apart.
 pub fn sweep_stale_temps(path: &Path) {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return };
     // `temp_name` truncates the file name to `TEMP_STEM_CHARS` characters: a name that long can
@@ -577,16 +597,21 @@ pub fn sweep_stale_temps(path: &Path) {
     if name.chars().count() >= TEMP_STEM_CHARS {
         return;
     }
+    // A dot-prefixed destination's temp (`.doc.psd.{pid}-{n}.pcsave.tmp`) is spelled exactly like
+    // the `.{file}…` form the versions before #11624 wrote for `doc.psd`, so it cannot be told
+    // apart from that other file's orphan (#6662 review). Skip the ambiguous destination.
+    if name.starts_with('.') {
+        return;
+    }
     let dir = sibling_dir(path);
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    // A temp of this file is `{name}.{pid}-{n}{TEMP_SUFFIX}`, or `.{name}…` from the versions
-    // before #11624; `temp_owner` then judges the `{pid}-{n}` part strictly.
-    let today = format!("{name}.");
-    let old = format!(".{name}.");
+    // Only a temp whose file part is exactly this destination's name is unambiguously its own:
+    // `temp_parts` judges the `{pid}-{n}` part strictly, and the dot-prefixed older form stays
+    // with the dot file it is indistinguishable from.
     for e in rd.flatten() {
         let file_name = e.file_name();
         let Some(entry) = file_name.to_str() else { continue };
-        let Some(pid) = temp_owner(entry).filter(|_| entry.starts_with(&today) || entry.starts_with(&old)) else { continue };
+        let Some((_, pid)) = temp_parts(entry).filter(|(part, _)| *part == name) else { continue };
         if !e.file_type().is_ok_and(|ft| ft.is_file()) {
             continue;
         }
