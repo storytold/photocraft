@@ -180,3 +180,27 @@ fn the_live_preview_does_not_draw_the_eraser_on_a_layer() {
         assert!(err.to_string().contains("Multichannel"), "{err}");
     }
 }
+
+#[test]
+fn a_colour_component_target_erases_only_those_inks() {
+    for (target, hit) in [(json!({"color": 1}), [false, true, false]), (json!({"colors": [0, 2]}), [true, false, true])] {
+        let mut s = session(8);
+        let before = tones(&s, 20, 20);
+        s.tools.background = rgb([0, 0, 0]);
+        s.execute("paint.stroke", erase(json!({"target": target}))).unwrap();
+        let after = tones(&s, 20, 20);
+        for (k, hit) in hit.into_iter().enumerate() {
+            assert_eq!(after[k] != before[k], hit, "ink {k} for {target}");
+        }
+    }
+}
+
+#[test]
+fn build_up_is_refused_not_ignored() {
+    let mut s = session(8);
+    let before = tones(&s, 20, 20);
+    let err = s.execute("paint.stroke", erase(json!({"brush": {"buildUp": true, "buildUpRate": 50}}))).unwrap_err();
+    assert!(err.to_string().contains("Build-up"), "{err}");
+    assert_eq!(tones(&s, 20, 20), before);
+    s.execute("paint.stroke", erase(json!({"brush": {"buildUp": false}}))).unwrap();
+}

@@ -292,6 +292,8 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let fg = brush.color;
     let symmetry = s.active().and_then(|st| st.symmetry.clone());
     let ink_erase = ink_erase_grey(s, p, &brush, raw_bg)?;
+    // A colour-component target (`{"color":i}`, `{"colors":[..]}`, or the Channels panel's selection) names the inks to erase.
+    let ink_colors = if ink_erase.is_some() { crate::color_channels::target(s, p)? } else { None };
     let (id, brush, zoom) = stroke_target(s, p, brush, ink_erase.is_some())?;
     let cmyk = doc_cmyk_space(s);
     let mut auto_erase_background = None;
@@ -308,7 +310,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit(label, |doc, _| {
             if let Some(grey) = ink_erase {
-                return Ok(erase_inks(doc, &brush, grey, &pts, zoom));
+                return Ok(erase_inks(doc, &brush, grey, &pts, zoom, ink_colors));
             }
             if let Some(l) = live {
                 let (surf, _) = crate::channel_cmds::target_surface(doc, id, p)?;
@@ -401,6 +403,10 @@ fn ink_erase_grey(s: &Session, p: &Value, brush: &BrushSettings, background: [f3
     if st.symmetry.is_some() {
         return Err(EngineError::Other("the Eraser can't paint with Symmetry in a Multichannel document; turn Symmetry off or target one channel".into()));
     }
+    // Build-up deposits while the pointer is held, which needs a live stroke; the ink path has none and would drop the held time.
+    if brush.build_up {
+        return Err(EngineError::Other("the Eraser can't use Build-up in a Multichannel document; turn Build-up off or target one channel".into()));
+    }
     Ok(Some(ink_erase_tone(s, background)))
 }
 
@@ -421,15 +427,26 @@ fn ink_erase_tone(s: &Session, c: [f32; 4]) -> [f32; 4] {
 }
 
 /// An Eraser stroke in a Multichannel document: `grey` (a tone) painted into every ink channel,
-/// which stores density, blended per channel as the dab covers it. Returns the damage.
-fn erase_inks(doc: &mut photocraft_doc::Document, brush: &BrushSettings, grey: [f32; 4], pts: &[StrokePoint], zoom: f32) -> Rect {
+/// which stores density, blended per channel as the dab covers it. With a colour-component selection
+/// only those inks change. Returns the damage.
+fn erase_inks(
+    doc: &mut photocraft_doc::Document,
+    brush: &BrushSettings,
+    grey: [f32; 4],
+    pts: &[StrokePoint],
+    zoom: f32,
+    colors: Option<crate::color_channels::ColorChannels>,
+) -> Rect {
     let sel = doc.selection.clone();
     let canvas = doc.bounds();
     let ink = 1.0 - grey[0];
     // The tone is a density, not a colour to vary: Color Dynamics would turn it into a hue.
     let brush = BrushSettings { erase: false, color: [ink, ink, ink, grey[3]], color_cmyk: None, color_dynamics: Default::default(), ..brush.clone() };
     let mut dmg = Rect::EMPTY;
-    for surf in photocraft_engine_core::multichannel_cmds::inks_mut(doc) {
+    for (k, surf) in photocraft_engine_core::multichannel_cmds::inks_mut(doc).enumerate() {
+        if colors.is_some_and(|c| !c.contains(k)) {
+            continue;
+        }
         let clip = paintable_area(canvas, surf);
         dmg = dmg.union(&render_stroke_clipped(surf, &brush, pts, sel.as_ref(), false, zoom, Some(clip)));
     }
