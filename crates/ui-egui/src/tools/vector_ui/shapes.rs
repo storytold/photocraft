@@ -4,7 +4,7 @@ use craft::draw::geometry::shape::ShapeGeometry;
 use craft::draw::ui::shape_drag::{BoxConstraints, ShapeKind};
 use craft::keymap::Mods;
 
-use super::options::{draws_path, solid_paint};
+use super::options::draws_path;
 use super::{Color32, PhotocraftApp, Tool, Value, json, paint_param};
 use crate::state::ToolOptions;
 
@@ -56,26 +56,39 @@ pub(super) fn open_pen_stroke_param(app: &PhotocraftApp) -> Value {
     }
     let mut fallback = app.ui.tool_options.shape_stroke.params();
     fallback["width"] = json!(1.0);
-    fallback["color"] = json!(app.session.tools.foreground);
+    fallback["color"] = solid_paint_param(tool_solid_color(app, false));
     fallback
 }
 
 /// The paint the next shape's fill (`stroke` false) or stroke takes: the options bar's gradient,
 /// else the foreground / background colour.
-fn tool_paint(app: &PhotocraftApp, stroke: bool) -> photocraft_doc::Fill {
-    let (gradient, color) = tool_paint_source(app, stroke);
-    gradient.clone().unwrap_or_else(|| solid_paint(color))
+pub(super) fn tool_paint(app: &PhotocraftApp, stroke: bool) -> photocraft_doc::Fill {
+    tool_gradient(app, stroke).clone().unwrap_or_else(|| photocraft_doc::Fill::Solid(tool_solid_color(app, stroke)))
 }
 
 /// [`tool_paint`] as `shape.create` takes it.
 fn tool_paint_param(app: &PhotocraftApp, stroke: bool) -> Value {
-    let (gradient, color) = tool_paint_source(app, stroke);
-    gradient.as_ref().map_or_else(|| json!(color), paint_param)
+    tool_gradient(app, stroke).as_ref().map_or_else(|| solid_paint_param(tool_solid_color(app, stroke)), paint_param)
 }
 
-fn tool_paint_source(app: &PhotocraftApp, stroke: bool) -> (&Option<photocraft_doc::Fill>, [f32; 4]) {
-    let o = &app.ui.tool_options;
-    if stroke { (&o.shape_stroke_gradient, app.session.tools.background) } else { (&o.shape_fill_gradient, app.session.tools.foreground) }
+fn tool_gradient(app: &PhotocraftApp, stroke: bool) -> &Option<photocraft_doc::Fill> {
+    let options = &app.ui.tool_options;
+    if stroke { &options.shape_stroke_gradient } else { &options.shape_fill_gradient }
+}
+
+fn solid_paint_param(color: photocraft_color::Color) -> Value {
+    if color.mode == photocraft_color::ColorMode::Cmyk { json!(color) } else { json!([color.c[0], color.c[1], color.c[2], color.alpha]) }
+}
+
+fn tool_solid_color(app: &PhotocraftApp, stroke: bool) -> photocraft_color::Color {
+    use photocraft_color::{Color, ColorMode};
+    let [r, g, b, alpha] = if stroke { app.session.tools.background } else { app.session.tools.foreground };
+    if app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Cmyk)
+        && let Some(c) = app.session.tools.picked_role_cmyk(usize::from(stroke))
+    {
+        return Color { mode: ColorMode::Cmyk, c, alpha };
+    }
+    Color::rgba(r, g, b, alpha)
 }
 
 /// A Line-tool drag snapped as Photoshop's Align Edges (on by default) does: the ends on whole
@@ -123,12 +136,15 @@ fn whole_box(rect: &Rect, whole: bool) -> Option<Rect> {
     (w >= 1.0 && h >= 1.0).then(|| Rect::new(x0, y0, x0 + w, y0 + h))
 }
 
-/// Whether a drag of `kind` lands on whole pixels. Align Edges (#13370) is the Triangle tool's
-/// option, and only in Shape mode, where its checkbox is enabled; the other Shape tools, and a
-/// greyed checkbox, still snap.
+/// Whether a drag of `kind` lands on whole pixels. The Triangle (#13370), Rectangle (#13346),
+/// Polygon (#13326) and Star (#16869) drags keep their fractions with Align Edges off in Shape mode;
+/// the other Shape tools' drags (the framework's drag lands them on pixels), and a greyed checkbox,
+/// still snap.
 pub(super) fn snaps_to_pixels(app: &PhotocraftApp, kind: ShapeKind) -> bool {
     let o = &app.ui.tool_options;
-    !(kind == ShapeKind::Triangle && o.shape_mode == super::VectorMode::Shape && !o.align_edges)
+    !(matches!(kind, ShapeKind::Triangle | ShapeKind::Rectangle | ShapeKind::Polygon | ShapeKind::Star)
+        && o.shape_mode == super::VectorMode::Shape
+        && !o.align_edges)
 }
 
 /// `geometry` as a drag commits it: boxes on whole pixels, a line aligned to pixel edges
@@ -139,7 +155,7 @@ fn snapped(geometry: &ShapeGeometry, keep_angle: bool, whole: bool) -> Option<Sh
     Some(match geometry {
         ShapeGeometry::Rect { rect, radii } => ShapeGeometry::Rect { rect: whole_box(rect, whole)?, radii: *radii },
         ShapeGeometry::Ellipse { rect } => ShapeGeometry::Ellipse { rect: whole_box(rect, whole)? },
-        ShapeGeometry::Triangle { rect } => ShapeGeometry::Triangle { rect: whole_box(rect, whole)? },
+        ShapeGeometry::Triangle { rect, corner_radius } => ShapeGeometry::Triangle { rect: whole_box(rect, whole)?, corner_radius: *corner_radius },
         ShapeGeometry::Polygon { rect, sides, star_ratio } => ShapeGeometry::Polygon { rect: whole_box(rect, whole)?, sides: *sides, star_ratio: *star_ratio },
         ShapeGeometry::Custom { rect, keep_proportions } => ShapeGeometry::Custom { rect: whole_box(rect, whole)?, keep_proportions: *keep_proportions },
         ShapeGeometry::Line { from, to, weight } => {
@@ -194,7 +210,10 @@ fn geometry_params(app: &PhotocraftApp, geometry: &ShapeGeometry, kind: ShapeKin
         ShapeGeometry::Rect { rect, .. } => json!({"kind": "rect", "rect": box_of(rect)}),
         ShapeGeometry::Ellipse { rect } => json!({"kind": "ellipse", "rect": box_of(rect)}),
         // The Triangle tool's triangle fills its box (#13350).
-        ShapeGeometry::Triangle { rect } => json!({"kind": "triangle", "rect": box_of(rect)}),
+        ShapeGeometry::Triangle { rect, corner_radius } if *corner_radius > 0.0 => {
+            json!({"kind": "triangle", "rect": box_of(rect), "cornerRadius": corner_radius})
+        }
+        ShapeGeometry::Triangle { rect, .. } => json!({"kind": "triangle", "rect": box_of(rect)}),
         ShapeGeometry::Polygon { rect, sides, star_ratio } => {
             let mut p = json!({"kind": if kind == ShapeKind::Star { "star" } else { "polygon" }, "rect": box_of(rect), "sides": sides});
             if kind == ShapeKind::Star || *star_ratio < 1.0 {
@@ -213,9 +232,20 @@ fn geometry_params(app: &PhotocraftApp, geometry: &ShapeGeometry, kind: ShapeKin
     })
 }
 
+/// `p` (a drag's `shape.create` geometry of `kind`) with the Polygon tool's own corner radius, which
+/// rounds every vertex of the next polygon it drags (#13302). The Create Polygon dialog keeps its own.
+fn with_tool_radius(app: &PhotocraftApp, kind: ShapeKind, mut p: Value) -> Value {
+    let r = app.ui.tool_options.polygon_corner_radius;
+    if kind == ShapeKind::Polygon && r > 0.0 {
+        p["cornerRadius"] = json!(r);
+    }
+    p
+}
+
 /// `shape.create` params with the options bar's fill and stroke.
 fn create_params(app: &PhotocraftApp, geometry: &ShapeGeometry, kind: ShapeKind) -> Result<Value, String> {
     let mut p = geometry_params(app, geometry, kind)?;
+    p["useAlignedRendering"] = json!(app.ui.tool_options.align_edges);
     p["fill"] = fill_param(app);
     p["stroke"] = stroke_param(app);
     Ok(p)
@@ -226,10 +256,18 @@ fn report(app: &mut PhotocraftApp, e: String) {
     app.ui.status_error = true;
 }
 
+/// [`finish_drag_pressed`] with no modifiers held at the press.
+#[cfg(test)]
+pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods) {
+    finish_drag_pressed(app, kind, geometry, mods, Mods::default());
+}
+
 /// Finish a Shape-tool drag with the geometry the framework tool committed (⇧ and ⌥ are already in
 /// it): Path mode adds the outline to the Work Path, Custom Shape places the preset, the others
-/// make a shape layer. A geometry too small to draw changes nothing.
-pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods) {
+/// make a shape layer. A geometry too small to draw changes nothing. `mods` are the modifiers held
+/// at the release, `press` the ones held at the press, which can pick the path operation
+/// ([`press_path_op`]).
+pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods, press: Mods) {
     let Some(geometry) = snapped(geometry, mods.shift, snaps_to_pixels(app, kind)) else { return };
     if draws_path(&app.ui.tool_options) {
         // Path mode: the outline joins the work path (one more subpath), and no layer is made.
@@ -247,7 +285,7 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
         path.subpaths.extend(outline.subpaths);
         // The first component of a path always combines; the later ones take the drag's operation.
         if first_new > 0
-            && let Some(op) = drag_path_op(app)
+            && let Some(op) = drag_path_op(app, kind, press)
             && let Some(sp) = path.subpaths.get_mut(first_new)
         {
             sp.op = path_op_of(op);
@@ -262,7 +300,7 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
     if let ShapeGeometry::Custom { rect, keep_proportions } = &geometry {
         // With an operation other than New Layer the shape joins the active shape layer as one
         // component, its holes joined to it as in Path mode.
-        if let Some(op) = drag_path_op(app)
+        if let Some(op) = drag_path_op(app, kind, press)
             && let Some(id) = super::options::selected_shape(&app.session)
             && let Some(outline) = outline_of(app, kind, &geometry)
         {
@@ -277,7 +315,9 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
                 }
             };
             let path = photocraft_engine::vector_cmds::path_json(&outline);
-            if let Err(e) = app.run("shape.create", json!({"kind": "path", "path": path, "addTo": id.0, "op": op})) {
+            if let Err(e) =
+                app.run("shape.create", json!({"kind": "path", "path": path, "addTo": id.0, "op": op, "useAlignedRendering": app.ui.tool_options.align_edges}))
+            {
                 report(app, e);
             }
             return;
@@ -289,26 +329,51 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
         return;
     }
     let mut p = match create_params(app, &geometry, kind) {
-        Ok(p) => p,
+        Ok(p) => with_tool_radius(app, kind, p),
         Err(e) => return report(app, e),
     };
     p["historyName"] = json!(tool_history_name(kind));
     // With an operation other than New Layer the drag joins the active shape layer.
-    if let Some(op) = drag_path_op(app)
+    if let Some(op) = drag_path_op(app, kind, press)
         && let Some(id) = super::options::selected_shape(&app.session)
     {
         p["addTo"] = json!(id.0);
         p["op"] = json!(op);
+        // The press's operation is the Polygon tool's own step (#13320); the options bar's stays Add Shape.
+        if press_path_op(app, kind, press).is_some() {
+            p["addHistoryName"] = json!("Polygon Tool");
+        }
     }
     if let Err(e) = app.run("shape.create", p) {
         report(app, e);
     }
 }
 
-/// The operation the next Shape-tool drag is added with (the options bar's Path operations);
-/// None for a new shape layer. The one place press modifiers can override it (#13227).
-fn drag_path_op(app: &PhotocraftApp) -> Option<&'static str> {
-    super::pen::shape_path_op(&app.ui.tool_options)
+/// The operation the next Shape-tool drag is added with: the one the modifiers held at the press
+/// pick ([`press_path_op`]), else the options bar's Path operations; None for a new shape layer.
+fn drag_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
+    press_path_op(app, kind, press).or_else(|| super::pen::shape_path_op(&app.ui.tool_options))
+}
+
+/// The Polygon tool's ⇧, ⌥ or ⇧⌥ held at the press, in Shape mode with one shape layer selected:
+/// the drag joins that layer as a Combine, Subtract or Intersect component, as in the reference
+/// application (#13320). The same keys still constrain and draw from the centre while held. Not
+/// measured, so None (the options bar's operation, as before): another shape tool, Path mode, a
+/// pixel layer or none active, several layers selected, and ⌘ / Ctrl held as well.
+fn press_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
+    if kind != ShapeKind::Polygon || app.ui.tool_options.shape_mode != super::VectorMode::Shape || press.cmd || press.ctrl {
+        return None;
+    }
+    let st = app.session.active()?;
+    if st.selected_layers().len() != 1 || super::options::selected_shape(&app.session).is_none() {
+        return None;
+    }
+    match (press.shift, press.alt) {
+        (true, false) => Some("combine"),
+        (false, true) => Some("subtract"),
+        (true, true) => Some("intersect"),
+        (false, false) => None,
+    }
 }
 
 fn path_op_of(op: &str) -> photocraft_doc::vector::PathOp {
@@ -321,12 +386,12 @@ fn path_op_of(op: &str) -> photocraft_doc::vector::PathOp {
     }
 }
 
-/// A Line tool drag is one History step named after the tool, as in Photoshop (#13244); the
-/// other Shape tools keep the commands' own names.
+/// The tool's History label for a new shape layer or a Work Path edit, when defined.
 pub(crate) fn tool_history_name(kind: ShapeKind) -> Option<&'static str> {
     match kind {
         ShapeKind::Line => Some("Line Tool"),
         ShapeKind::Triangle => Some("Triangle Tool"),
+        ShapeKind::Ellipse => Some("Ellipse Tool"),
         _ => None,
     }
 }
@@ -395,7 +460,7 @@ fn outline_of(app: &PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry) ->
         let shape = groups.iter().flat_map(|g| &g.items).find(|s| s.name == app.ui.presets_ui.shape())?;
         Some(photocraft_engine::presets::shapes::fit(&shape.path, box_of(rect), *keep_proportions))
     } else {
-        photocraft_engine::vector_cmds::shape_path(&geometry_params(app, geometry, kind).ok()?).ok()
+        photocraft_engine::vector_cmds::shape_path(&with_tool_radius(app, kind, geometry_params(app, geometry, kind).ok()?)).ok()
     }
 }
 
@@ -412,6 +477,7 @@ fn preview_layer(app: &PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry,
     let paint = !draws_path(o);
     Some(photocraft_doc::ShapeLayer {
         path,
+        use_aligned_rendering: paint && o.align_edges,
         fill: (paint && o.shape_fill).then(|| tool_paint(app, false)),
         stroke: (paint && o.stroke_width > 0.0).then(|| o.shape_stroke.stroke(o.stroke_width, tool_paint(app, true))),
         ..Default::default()
@@ -442,8 +508,14 @@ fn path_on_screen(path: &photocraft_doc::vector::Path, view: &CanvasView) -> pho
 /// the commit. The accent outline over its halo is the framework tool's own paint.
 pub fn show_preview(app: &PhotocraftApp, ui: &egui::Ui, at: egui::Rect, view: &CanvasView) {
     let Some((kind, geometry)) = super::host::shape_preview(app) else { return };
-    let shift = craft::ui::runtime::pointer::frame(ui.ctx()).mods.shift;
+    let shift = craft::ui::runtime::pointer::mods(ui.ctx()).shift;
     let Some(mut shape) = preview_layer(app, kind, geometry, shift) else { return };
+    // Align Edges fits the shape to document pixels, so it is applied here, in document space:
+    // the preview then shows the committed layer's geometry at any zoom.
+    if let Some(aligned) = photocraft_vector::align_edges::aligned_shape(&shape, photocraft_vector::DEFAULT_TOLERANCE) {
+        shape = aligned;
+    }
+    shape.use_aligned_rendering = false;
     shape.path = path_on_screen(&shape.path, view);
     if let Some(stroke) = &mut shape.stroke {
         // `view.zoom` is screen points per document unit.
@@ -509,3 +581,7 @@ mod triangle_history_ui_tests {
         assert!(st.doc.layers.iter().any(|l| l.name == "Triangle 1"));
     }
 }
+
+#[cfg(test)]
+#[path = "star_align_edges_tests.rs"]
+mod star_align_edges_tests;

@@ -1,4 +1,4 @@
-use super::{Document, ImageResource, TaggedBlock};
+use super::{Document, GlobalLayerMask, ImageResource, TaggedBlock};
 
 pub(crate) fn legacy_name(s: &str) -> Vec<u8> {
     craft_psd::resources::encode_legacy_name(s)
@@ -10,6 +10,22 @@ pub(crate) fn unicode_names_resource(names: &[&str]) -> Vec<u8> {
 
 pub(crate) fn pascal_names_resource(names: &[&str]) -> Vec<u8> {
     craft_psd::channel_resources::pascal_names(names.iter().copied())
+}
+
+/// The global layer mask info: the document's Layer Mask Display Options as an RGB colour with
+/// 16-bit components and the opacity in percent, kind 128 (use the per-layer setting) and the filler
+/// byte, as Photoshop writes it. A document without them keeps the empty record.
+pub(crate) fn global_layer_mask(doc: &Document) -> GlobalLayerMask {
+    let Some(o) = doc.mask_overlay else { return GlobalLayerMask::default() };
+    let mut data = vec![0, 0];
+    for v in o.color.to_rgb() {
+        data.extend_from_slice(&((v.clamp(0.0, 1.0) * 65535.0).round() as u16).to_be_bytes());
+    }
+    data.extend_from_slice(&[0, 0]);
+    let opacity = if o.opacity.is_finite() { (o.opacity.clamp(0.0, 1.0) * 100.0).round() as u16 } else { 50 };
+    data.extend_from_slice(&opacity.to_be_bytes());
+    data.extend_from_slice(&[128, 0]);
+    GlobalLayerMask { data }
 }
 
 pub(crate) fn guides_resource(doc: &Document) -> Vec<u8> {
@@ -73,6 +89,40 @@ pub(crate) fn keep_imported_resource(doc: &Document, id: u16, data: &[u8]) -> bo
         return doc.clipping_path.as_ref().is_some_and(|c| c.name == raw_name);
     }
     true
+}
+
+/// Find an explicit flatness edit relative to the last matching imported resource, once per
+/// export. Import applies resources in order, so earlier duplicate resources cannot establish
+/// that the model changed.
+pub(crate) fn imported_clipping_flatness_edit(doc: &Document) -> Option<f32> {
+    let c = doc.clipping_path.as_ref()?;
+    let (_, _, data) = doc.metadata.psd_resources.iter().rfind(|(id, _, data)| {
+        *id == crate::vector_map::CLIPPING_PATH && craft_psd::path::clipping_path_name(data).is_some_and(|name| c.name == String::from_utf8_lossy(name))
+    })?;
+    (c.flatness != crate::vector_map::clipping_flatness(data)).then_some(c.flatness)
+}
+
+/// Copy a kept resource for export. An edit to clipping flatness must not discard the original
+/// Pascal name, fill-rule bytes or any other trailing bytes in the resource.
+pub(crate) fn imported_resource_data(id: u16, data: &[u8], clipping_flatness: Option<f32>) -> Vec<u8> {
+    let mut out = data.to_vec();
+    if id == crate::vector_map::CLIPPING_PATH
+        && let Some(flatness) = clipping_flatness
+        && let Some(start) = crate::vector_map::clipping_flatness_offset(data)
+    {
+        // Use the shared writer's representation. An empty name leaves one Pascal length byte.
+        let encoded = craft_psd::path::clipping_path_resource("", flatness);
+        if let Some(field) = encoded.get(1..5) {
+            if let Some(target) = out.get_mut(start..start + 4) {
+                target.copy_from_slice(field);
+            } else {
+                // On editing a legacy name-only resource, supply its missing field.
+                out.truncate(start);
+                out.extend_from_slice(field);
+            }
+        }
+    }
+    out
 }
 
 /// A document-level (global) tagged block. Photoshop pads these to a multiple of 4, and readers

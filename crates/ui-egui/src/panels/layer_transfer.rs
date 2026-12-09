@@ -164,7 +164,7 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
         }
         let active = app.session.active().and_then(|st| st.active_layer).unwrap_or(active);
         let layers = match app.session.active() {
-            Some(st) if st.is_layer_selected(active) => st.selected_layers(),
+            Some(st) if st.is_layer_selected(active) => st.selected_layers().to_vec(),
             _ => vec![active],
         };
         if !begin(app, ctx, layers, grab) {
@@ -271,7 +271,9 @@ fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, at: Option<[f
         if let Some(frame) = crate::frame_tool::frame_at(app, at)
             && let [source] = t.layers.as_slice()
         {
-            let r = app.run("layer.frame.setContent", json!({"layer":frame.0,"content":source}));
+            // The Move tool's drop onto a frame replaces what it holds, as before #17321 (which
+            // changed only the Layers panel drop), so it asks for that explicitly.
+            let r = app.run("layer.frame.setContent", json!({"layer":frame.0,"content":source,"replace":true}));
             if let Err(e) = r {
                 app.ui.status = e;
                 app.ui.status_error = true;
