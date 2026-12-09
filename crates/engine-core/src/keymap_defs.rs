@@ -93,7 +93,10 @@ pub fn command_defs() -> Vec<CommandDef> {
 /// preferences' bindings as overrides. The headless import passes `Platform::current()`; the UI
 /// passes the platform of its runtime.
 pub fn keymap(prefs: &Preferences, platform: Platform) -> Keymap {
-    Keymap::new(command_defs(), Scopes::new(), platform).with_reserved(reserved::system(platform)).with_overrides(prefs_overrides(prefs))
+    Keymap::new(command_defs(), Scopes::new(), platform)
+        .with_shared_tool_keys(true)
+        .with_reserved(reserved::system(platform))
+        .with_overrides(prefs_overrides(prefs))
 }
 
 /// The preferences' bindings as keymap overrides: per command the main key and the further keys in
@@ -197,5 +200,23 @@ mod tests {
         let tool = defs.iter().find(|d| d.command.id == "tools.select.move").expect("the Move tool");
         assert!(matches!(tool.kind, CommandKind::Tool { .. }));
         assert!(defs.iter().find(|d| d.command.id == "tools.temporary.hand").is_some_and(|d| d.kind == CommandKind::Momentary));
+    }
+
+    #[test]
+    fn tools_from_different_groups_share_a_key_without_conflict() {
+        use craft::keymap::{Binding, CommandRef, Policy};
+
+        crate::install().unwrap();
+        let mut km = keymap(&Preferences::default(), Platform::Linux);
+        assert!(km.shares_tool_keys(), "PhotoCraft lets tools across groups share a key");
+        let assigned = km.set_bindings(&CommandRef::new("tools.select.blur"), vec![Binding::parse("B").unwrap()], Policy::Steal).unwrap();
+        assert!(assigned.taken_from.is_empty(), "assigning B to Blur must keep B on the brush tools: {:?}", assigned.taken_from);
+        assert!(km.conflicts().is_empty(), "shared tool keys are not conflicts: {:?}", km.conflicts());
+        for id in ["tools.select.brush", "tools.select.pencil", "tools.select.colorReplacement", "tools.select.mixerBrush", "tools.select.blur"] {
+            assert_eq!(km.bindings(&CommandRef::new(id)), vec![Binding::parse("B").unwrap()], "{id} keeps B");
+        }
+        // Non-tool commands still conflict with tools and steal the shared key.
+        let stolen = km.set_bindings(&CommandRef::new("edit.search"), vec![Binding::parse("B").unwrap()], Policy::Steal).unwrap();
+        assert_eq!(stolen.taken_from.len(), 5, "a non-tool command still takes B from all five tools: {:?}", stolen.taken_from);
     }
 }

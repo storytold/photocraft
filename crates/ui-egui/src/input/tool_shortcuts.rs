@@ -25,6 +25,23 @@ pub(crate) fn shortcut(app: &PhotocraftApp, tool: Tool) -> Option<String> {
     crate::shortcuts::effective_shortcut(app, &id(tool), default(tool).as_deref())
 }
 
+/// The single ASCII letter that currently selects `tool`, if any.
+pub(crate) fn letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
+    let key = shortcut(app, tool)?;
+    let mut chars = key.chars();
+    let ch = chars.next()?;
+    (chars.next().is_none() && ch.is_ascii_alphabetic()).then(|| ch.to_ascii_uppercase())
+}
+
+/// The tools whose current shortcut is `letter`, in the toolbar layout's order across slots.
+pub(crate) fn tools_for_letter(app: &PhotocraftApp, letter: char) -> Vec<Tool> {
+    let letter = letter.to_ascii_uppercase();
+    let mut group: Vec<Tool> = Tool::ALL.iter().copied().filter(|t| self::letter(app, *t) == Some(letter)).collect();
+    let order = crate::panels::toolbar::layout_order(&app.session.prefs().toolbar);
+    group.sort_by_key(|t| order.iter().position(|x| x == t).unwrap_or(usize::MAX));
+    group
+}
+
 /// Whether the user left `tool`'s key alone: a tool the user gave its own key leaves its letter's group.
 pub(crate) fn uses_default(app: &PhotocraftApp, tool: Tool) -> bool {
     !app.session.prefs().shortcuts.contains_key(&id(tool))
