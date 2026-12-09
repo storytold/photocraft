@@ -839,8 +839,11 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     after_run(app, &mut tools, host, &response);
     if primary {
         // The Shift line preview reads this cursor in the next pass (the canvas controls draw before the tool runs): a
-        // change draws that pass now, not at the next input.
-        if tools.shown_cursor != response.cursor {
+        // change draws that pass now, not at the next input. Only Precise with Caps Lock reads it
+        // (stroke_constraint::line_preview_footprint), so only a change under that setting is worth a pass: asked for
+        // every cursor change, the extra pass leaves the OS cursor image of other tools one pass stale.
+        let read_by_preview = app.session.prefs().cursors.painting == photocraft_engine::prefs::PaintingCursor::Precise && app.caps_lock;
+        if read_by_preview && tools.shown_cursor != response.cursor {
             craft::ui::runtime::frame::request_repaint(&ctx);
         }
         tools.shown_cursor = response.cursor.clone();
