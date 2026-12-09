@@ -218,7 +218,7 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
 /// Erase to History uses the Pencil Eraser's format-dependent tip in Pencil mode.
 pub(super) fn history_eraser_renderer(stroke: &Stroke, p: &Value, format: PixelFormat) -> StrokeRenderer {
     let tip_format = (flag(p, "pencil", false) && !flag(p, "block", false)).then_some(format);
-    StrokeRenderer::new(&stroke.brush, tip_format, 1.0)
+    StrokeRenderer::for_coverage(&stroke.brush, tip_format, 1.0)
 }
 
 /// The History Brush has the same restricted blend modes as Fill in Indexed and Bitmap documents.

@@ -1223,9 +1223,18 @@ impl StrokeRenderer {
         live.bounds = after;
         dmg
     }
-    /// `fmt` = target pixel format (needed for per-dab colour); `zoom` for smoothing.
+    /// `fmt` supplies the target's tip geometry and colour format. `zoom` is used for smoothing.
     pub fn new(brush: &BrushSettings, fmt: Option<PixelFormat>, zoom: f32) -> Self {
         let per_dab_color = brush.color_dynamics.enabled && !brush.erase && fmt.is_some();
+        Self::new_with_dab_color(brush, fmt, zoom, per_dab_color)
+    }
+
+    /// Build a coverage-only renderer with the target's tip geometry.
+    pub fn for_coverage(brush: &BrushSettings, fmt: Option<PixelFormat>, zoom: f32) -> Self {
+        Self::new_with_dab_color(brush, fmt, zoom, false)
+    }
+
+    fn new_with_dab_color(brush: &BrushSettings, fmt: Option<PixelFormat>, zoom: f32, per_dab_color: bool) -> Self {
         let nc = if per_dab_color { fmt.map_or(0, |f| f.mode.color_channels()) } else { 0 };
         Self {
             ctx: BrushContext::new(brush).for_format(fmt),
