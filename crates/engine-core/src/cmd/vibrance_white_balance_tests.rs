@@ -304,3 +304,27 @@ fn an_isolated_group_clipped_to_a_base_below_is_still_sampled() {
     pick(&mut t, id2, json!({"point": "whiteBalance", "at": [1.0, 1.0]})).expect("the clipped group's input is sampled");
     assert_eq!(adjustment(&t, id2), plain);
 }
+
+#[test]
+fn a_16_bit_layer_with_use_legacy_off_is_balanced_for_the_legacy_method_it_renders() {
+    // The current method runs at 8 bits only, so a 16-bit layer renders the legacy one whatever its
+    // Use Legacy says, and the White balance answer has to be the one for that.
+    let balanced = |use_legacy: bool| {
+        let (mut doc, id) = document(ColorMode::Rgb, SampleType::U16);
+        let Some(LayerContent::Adjustment(Adjustment::Vibrance { use_legacy: stored, .. })) = doc.layer_mut(id).map(|l| &mut l.content) else { panic!() };
+        *stored = use_legacy;
+        let mut s = session_of(doc);
+        click(&mut s, id, 1.0);
+        adjustment(&s, id)
+    };
+    let current = balanced(false);
+    let Adjustment::Vibrance { temperature, tint, use_legacy, .. } = current else { panic!("{current:?}") };
+    assert!(!use_legacy, "the click keeps Use Legacy off");
+    let legacy = balanced(true);
+    assert!(matches!(legacy, Adjustment::Vibrance { temperature: t, tint: n, .. } if (t, n) == (temperature, tint)), "{current:?} vs {legacy:?}");
+    let rect = photocraft_geom::Rect::new(0, 0, 1, 1);
+    let mut buf = photocraft_compose::Buffer::filled(rect, unit(HAZY));
+    photocraft_compose::adjust::apply_in(&current, &mut buf, photocraft_compose::adjust::Transfer::Srgb, Some(SampleType::U16), ColorMode::Rgb);
+    let o = buf.px[0].map(|v| v * 255.0);
+    assert!(o[0].max(o[1]).max(o[2]) - o[0].min(o[1]).min(o[2]) < 2.0, "the clicked colour renders grey at 16 bits: {current:?}");
+}

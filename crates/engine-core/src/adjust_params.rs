@@ -1131,7 +1131,7 @@ fn white_balance(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId,
     if sample.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)) {
         return Err(bad(EYEDROPPER, "sample components must be finite and in 0..1"));
     }
-    let (temperature, tint) = photocraft_compose::adjust::temperature_tint::white_balance(sample, vibrance, saturation, use_legacy)
+    let (temperature, tint) = photocraft_compose::adjust::temperature_tint::white_balance(sample, vibrance, saturation, use_legacy, Some(doc.depth))
         .ok_or_else(|| EngineError::Other("the Temperature and Tint responses are unavailable".into()))?;
     Ok(Adjustment::Vibrance { vibrance, saturation, temperature: temperature as f32, tint: tint as f32, use_legacy })
 }

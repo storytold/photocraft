@@ -165,12 +165,12 @@ pub fn sample(rows: &Rows, c: [f32; 3]) -> [f32; 3] {
 
 /// The White balance eyedropper (#18838): the whole Temperature and Tint (each −100..=100) that turn
 /// the sRGB colour `c` (0..1, the pixel below the layer) closest to grey through a Vibrance of
-/// `vibrance` and `saturation` (−100..=100) with Use Legacy `use_legacy` (#18837), as an 8-bit RGB
-/// document renders it. Of equally grey
+/// `vibrance` and `saturation` (−100..=100) with Use Legacy `use_legacy` (#18837), as an RGB
+/// document of sample type `depth` renders it (the current method runs at 8 bits only). Of equally grey
 /// results the one nearest 0 / 0 wins, so a grey, black or white click gives 0 / 0. `None` if the
 /// embedded responses don't decode.
-pub fn white_balance(c: [f32; 3], vibrance: f32, saturation: f32, use_legacy: bool) -> Option<(i32, i32)> {
-    let modern = super::vibrance_modern::applies(vibrance, saturation, use_legacy, Some(SampleType::U8), ColorMode::Rgb);
+pub fn white_balance(c: [f32; 3], vibrance: f32, saturation: f32, use_legacy: bool, depth: Option<SampleType>) -> Option<(i32, i32)> {
+    let modern = super::vibrance_modern::applies(vibrance, saturation, use_legacy, depth, ColorMode::Rgb);
     let tables = responses()?;
     let (v, s) = ((vibrance / 100.0).clamp(-1.0, 1.0), (saturation / 100.0).clamp(-1.0, 1.0));
     let c = c.map(|x| if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 });
