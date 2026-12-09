@@ -30,8 +30,9 @@ photocraft-ui-egui = { workspace = true }
 # Pen tablet input on macOS, Windows (Ink and WinTab), X11 and Wayland.
 craft-tablet = { workspace = true }
 # The framework facade: `craft::host` (Wake, window services), `craft::menu` (the macOS menu bar)
-# and `craft::automation` (the control server, the agent link and the launcher's agents switch).
-craft = { workspace = true, features = ["ui", "menu", "automation-agents", "control-agents"] }
+# and `craft::automation` (the control server, the agent link and the launcher's agents switch);
+# `craft::platform::trash` for RAW Develop's Done (raws marked for deletion).
+craft = { workspace = true, features = ["ui", "menu", "automation-agents", "control-agents", "platform-trash"] }
 craft-nightly = { workspace = true }
 eframe = { workspace = true, features = ["wgpu", "accesskit", "wayland", "x11", "persistence", "clipboard"] }
 egui = { workspace = true }
