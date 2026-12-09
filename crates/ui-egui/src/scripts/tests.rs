@@ -1444,6 +1444,31 @@ fn stopping_a_playback_at_its_script_step_stops_the_script() {
     assert!(!app.scripts.running());
 }
 
+/// A new Play ends a playback waiting at a script step, and its script, as Stop does: the script,
+/// ending later, would otherwise go on with the old playback and end a paced new one.
+#[test]
+fn a_new_play_ends_a_playback_waiting_at_its_script_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = script_file(&dir, "long.jsx");
+    let log = Log::default();
+    let mut app = app(vec![vec![], vec![Act::Spin]], &log);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("actions.record", json!({"name": "Other"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Plain"})).unwrap();
+    app.run("actions.stop", json!({})).unwrap();
+    app.run("actions.record", json!({"name": "Long"})).unwrap();
+    app.run("file.scripts.run", json!({"path": path})).unwrap();
+    settle(&mut app);
+    app.run("actions.stop", json!({})).unwrap();
+    crate::actions::play(&mut app, &json!({"action": "Long"})).unwrap();
+    assert!(app.scripts.resume_token().is_some(), "the run resumes the playback");
+    crate::actions::play(&mut app, &json!({"action": "Other"})).unwrap();
+    tick(&mut app, &egui::Context::default());
+    tick(&mut app, &egui::Context::default());
+    assert!(log.cancels.get() >= 1, "the script was stopped");
+    assert!(!app.scripts.running());
+}
+
 /// A script step's script may open documents: the action goes on after it, on the document it
 /// left active, as when the same commands are steps of their own.
 #[test]

@@ -173,6 +173,23 @@ fn keystrokes_fold_into_the_type_layer_they_made() {
     assert!(p.get("replace").is_none() && p.get("coalesce").is_none(), "{p}");
 }
 
+/// A script run while recording is held out of the recording: its edits to the type layer the
+/// user just made don't fold into the user's Make Type Layer step, which would replay them too.
+#[test]
+fn keystrokes_of_a_held_script_do_not_fold_into_a_recorded_step() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Mine"})).unwrap();
+    let id = s.execute("type.create", json!({"x": 2, "y": 20, "text": "Hi", "size": 12})).unwrap()["layer"].as_u64().unwrap();
+    s.hold_recording();
+    let _ = id;
+    s.execute("type.edit", json!({"replace": {"start": 2, "end": 2, "text": "!"}, "coalesce": "script"})).unwrap();
+    s.release_recording();
+    s.execute("actions.stop", json!({})).unwrap();
+    let steps = s.execute("actions.get", json!({"action": "Mine"})).unwrap().to_string();
+    assert!(steps.contains("\"Hi\""), "the user's step keeps the user's text: {steps}");
+    assert!(!steps.contains("Hi!"), "the script's edit stays out: {steps}");
+}
+
 #[test]
 fn keystrokes_in_an_existing_layer_keep_separate_replacements() {
     let mut s = session();
