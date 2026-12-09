@@ -54,6 +54,10 @@ pub struct DocM {
     /// Quick Mask was entered with no selection.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quick_mask_unselected: bool,
+    /// Layer Mask Display Options the document holds (absent in older files and in documents that
+    /// leave them to the session).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_overlay: Option<photocraft_doc::MaskOverlay>,
     /// Patterns stored with the document.
     #[serde(default)]
     pub patterns: Vec<PatternM>,
