@@ -60,6 +60,17 @@ fn a_clipped_layer_exports_the_same_image_as_its_base() {
 }
 
 #[test]
+fn a_hidden_clipped_layer_exports_with_itself_shown() {
+    let mut doc = doc();
+    let clip = id(&doc, "Clip");
+    doc.layer_mut(clip).unwrap().visible = false;
+    let out = layer_document(&doc, clip).unwrap();
+    assert_eq!(pixel(&out, 30, 30), [255, 255, 0, 255], "the exported layer is drawn though its eye is off");
+    let base = layer_document(&doc, id(&doc, "Base")).unwrap();
+    assert_eq!(pixel(&base, 30, 30), [0, 160, 0, 255], "the base's export keeps the hidden layer out");
+}
+
+#[test]
 fn a_clipping_group_inside_a_group_and_unclipped_layers_export_as_before() {
     let mut nested = doc();
     let layers: Vec<Layer> = std::mem::take(&mut nested.layers).into_iter().collect();

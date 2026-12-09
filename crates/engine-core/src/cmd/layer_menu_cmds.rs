@@ -1075,6 +1075,8 @@ fn clipping_stack(doc: &Document, id: LayerId) -> Option<Vec<Layer>> {
     }
     let mut stack = siblings[base..end].to_vec();
     stack[0] = export_base(&stack[0]);
+    // The exported layer itself is shown whatever its own visibility, as a layer exported alone is.
+    stack.iter_mut().filter(|l| l.id == id).for_each(|l| l.visible = true);
     Some(stack)
 }
 
@@ -1238,6 +1240,9 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "layer_menu_cmds/export_clipping_tests.rs"]
+mod export_clipping_tests;
+#[cfg(test)]
 mod global_light_background_only_tests;
 #[cfg(test)]
 #[path = "scale_effects_multi_select_tests.rs"]
@@ -1247,9 +1252,6 @@ mod scale_effects_multi_select_tests;
 mod scale_effects_noop_tests;
 #[cfg(test)]
 mod stack_mode_history_tests;
-#[cfg(test)]
-#[path = "layer_menu_cmds/export_clipping_tests.rs"]
-mod export_clipping_tests;
 #[cfg(test)]
 mod tests;
 
