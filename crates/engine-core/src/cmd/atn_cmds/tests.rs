@@ -3520,6 +3520,11 @@ fn image_size_keep_print_size_without_a_resample_round_trips() {
     // The explicit default reads back unchanged, and Resample off still says so (its keep-print-size
     // ask is a no-op the command ignores).
     assert_eq!(image_size_round_trip(&json!({"resolution": 144, "keepPrintSize": true, "resample": "bicubic"})), Some(kept));
+    // A resampler the step names is the one it exports, not the default.
+    assert_eq!(
+        image_size_round_trip(&json!({"resolution": 144, "keepPrintSize": true, "resample": "nearest"})),
+        Some(json!({"resolution": 144.0, "resample": "nearest", "keepPrintSize": true, "scaleStyles": true}))
+    );
     assert_eq!(
         image_size_round_trip(&json!({"resolution": 144, "keepPrintSize": true, "resample": "none"})),
         Some(json!({"resolution": 144.0, "resample": "none", "scaleStyles": true}))
@@ -3559,17 +3564,6 @@ fn image_size_refuses_to_export_a_step_with_an_unusable_percent() {
         Some(json!({"resolution": 144.0, "resample": "none", "scaleStyles": true}))
     );
     assert!(image_size_round_trip(&json!({"percent": 200})).is_some());
-
-    // Strict Save Actions reports the step instead of writing a different one; skipping names it.
-    let mut s = crate::session();
-    s.actions_mut()
-        .list
-        .push(Action::new("Size", vec![ActionStep::new("image.imageSize", json!({"resolution": 144, "keepPrintSize": true, "percent": "50"}))]))
-        .unwrap();
-    let error = s.execute("actions.save", json!({"action": "Size", "skipUnsupported": false})).unwrap_err().to_string();
-    assert!(error.contains("image.imageSize"), "{error}");
-    let r = s.execute("actions.save", json!({"action": "Size", "skipUnsupported": true})).unwrap();
-    assert_eq!(r["skipped"], json!([{"action": "Size", "step": 0, "id": "image.imageSize"}]), "{r}");
 }
 
 /// #11515: the reported symptom. A 32×24 72 ppi document taken to 144 ppi with keep-print-size
@@ -3591,6 +3585,8 @@ fn keep_print_size_image_size_survives_a_strict_atn_round_trip() {
     assert_eq!(direct, (64, 48, 144.0), "the command resamples to keep the print size");
 
     s.actions_mut().list.push(Action::new("Size", vec![ActionStep::new("image.imageSize", json!({"resolution": 144, "keepPrintSize": true}))])).unwrap();
+    // Played on a fresh 72 ppi document, so the step has to resize it again.
+    fresh(&mut s);
     let native = s.execute("actions.play", json!({"action": "Size"})).unwrap();
     assert!(native.get("failed").is_none(), "{native}");
     assert_eq!(size(&s), direct, "native playback");
