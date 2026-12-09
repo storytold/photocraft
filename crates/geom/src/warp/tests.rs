@@ -457,3 +457,53 @@ fn locate_binary_search_matches_linear_scan() {
     }
     assert_eq!(BezierMesh::locate(&knots, f64::NAN), linear(f64::NAN));
 }
+
+/// #22370: every preset's bend handle is a point a drag can bring back: the bend found for the handle's own place is
+/// the bend it was drawn at, on a wide and a tall box, both orientations, either sign.
+#[test]
+fn every_presets_bend_handle_leads_back_to_its_bend() {
+    for bounds in [[200.0, 150.0, 600.0, 450.0], [10.0, 20.0, 106.0, 276.0]] {
+        for style in WarpStyle::PRESETS {
+            for vertical in [false, true] {
+                for bend in [-70.0, -20.0, 35.0, 80.0] {
+                    let w = Warp { vertical, ..Warp::preset(style, bend, bounds) };
+                    let at = w.bend_handle().expect("a preset has a bend handle");
+                    let found = w.bend_for_handle(at);
+                    let back = Warp { bend: found, ..w.clone() }.bend_handle().unwrap();
+                    assert!((back[0] - at[0]).hypot(back[1] - at[1]) < 1e-6, "{style:?} vertical {vertical} at {bend}: {found}");
+                }
+            }
+        }
+    }
+    assert_eq!(Warp::none([0.0, 0.0, 10.0, 10.0]).bend_handle(), None, "no warp, no handle");
+}
+
+/// #22370, measured on the reference application over a 400 x 300 box at (200, 150): Arch 50's handle sits on the
+/// lifted top centre, Flag 50's a quarter of the way along the top, a vertical Flag's a quarter of the way down the
+/// left side; dragged 31 px up, Arch went to Bend 66.2 and Flag to 68.4 with the handle under the pointer.
+#[test]
+fn the_bend_handle_sits_and_follows_as_the_reference_measured() {
+    let b = [200.0, 150.0, 600.0, 450.0];
+    let near = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) < 1.5;
+    let arch = Warp::preset(WarpStyle::Arch, 50.0, b);
+    let at = arch.bend_handle().unwrap();
+    assert!(near(at, [400.0, 66.5]), "Arch 50: {at:?}");
+    assert!((arch.bend_for_handle([at[0], at[1] - 31.0]) - 66.2).abs() < 0.3);
+    let flag = Warp::preset(WarpStyle::Flag, 50.0, b);
+    let at = flag.bend_handle().unwrap();
+    assert!(near(at, [300.0, 65.0]), "Flag 50: {at:?}");
+    assert!((flag.bend_for_handle([at[0], at[1] - 31.0]) - 68.4).abs() < 0.3);
+    let upright = Warp { vertical: true, ..Warp::preset(WarpStyle::Flag, 68.4, b) }.bend_handle().unwrap();
+    assert!(near(upright, [45.5, 224.5]), "vertical Flag 68.4: {upright:?}");
+    for (style, want) in [
+        (WarpStyle::ArcLower, [400.0, 532.5]),
+        (WarpStyle::Wave, [300.0, 341.5]),
+        (WarpStyle::Rise, [200.0, 449.5]),
+        (WarpStyle::Fisheye, [400.0, 233.0]),
+        (WarpStyle::Twist, [350.0, 287.0]),
+        (WarpStyle::Inflate, [400.0, 112.0]),
+    ] {
+        let at = Warp::preset(style, 50.0, b).bend_handle().unwrap();
+        assert!(near(at, want), "{style:?} 50: {at:?} against {want:?}");
+    }
+}

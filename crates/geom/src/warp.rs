@@ -158,6 +158,24 @@ impl WarpStyle {
     pub fn is_preset(self) -> bool {
         Self::PRESETS.contains(&self)
     }
+
+    /// Where a preset's bend handle sits on its box before the warp, as `(across, down)` fractions of the box for the
+    /// horizontal orientation (a vertical warp swaps them); `None` for a style with no bend. Measured on the
+    /// reference application (#22370): the handle is the warp's image of this point.
+    pub fn bend_handle(self) -> Option<(f64, f64)> {
+        Some(match self {
+            WarpStyle::Arc | WarpStyle::ArcUpper | WarpStyle::Arch | WarpStyle::Bulge | WarpStyle::ShellUpper | WarpStyle::Inflate | WarpStyle::Squeeze => {
+                (0.5, 0.0)
+            }
+            WarpStyle::ArcLower | WarpStyle::ShellLower => (0.5, 1.0),
+            WarpStyle::Flag | WarpStyle::Fish => (0.25, 0.0),
+            WarpStyle::Wave => (0.25, 0.5),
+            WarpStyle::Rise => (0.0, 0.0),
+            WarpStyle::Fisheye => (0.5, 1.0 / 3.0),
+            WarpStyle::Twist => (1.0 / 3.0, 0.5),
+            WarpStyle::None | WarpStyle::Custom | WarpStyle::Cylinder => return None,
+        })
+    }
 }
 
 /// A preset style prepared for one box: its control grid and the box it bends.
@@ -1142,6 +1160,49 @@ impl Warp {
     fn box_point(&self, s: f64, t: f64) -> [f64; 2] {
         let b = self.bounds;
         [b[0] + s * (b[2] - b[0]), b[1] + t * (b[3] - b[1])]
+    }
+
+    /// Where this preset's bend handle sits in output space ([`WarpStyle::bend_handle`] taken through the warp);
+    /// `None` for a warp that is no preset.
+    pub fn bend_handle(&self) -> Option<[f64; 2]> {
+        let (across, down) = self.style.bend_handle()?;
+        let (across, down) = if self.vertical { (down, across) } else { (across, down) };
+        let [x0, y0, x1, y1] = self.bounds;
+        let (x, y) = self.map(x0 + across * (x1 - x0), y0 + down * (y1 - y0));
+        (x.is_finite() && y.is_finite()).then_some([x, y])
+    }
+
+    /// The bend (-100..100) that puts the bend handle nearest to `target`, the other values kept: the handle follows
+    /// the pointer along its path. A scan in steps of 0.5 finds the nearest stretch, a ternary search refines it. The
+    /// current bend for a warp that is no preset or a target that is not a point.
+    pub fn bend_for_handle(&self, target: [f64; 2]) -> f64 {
+        let distance = |bend: f64| match (Warp { bend, ..self.clone() }).bend_handle() {
+            Some([x, y]) => (x - target[0]).hypot(y - target[1]),
+            None => f64::INFINITY,
+        };
+        if self.style.bend_handle().is_none() || !(target[0].is_finite() && target[1].is_finite()) {
+            return self.bend;
+        }
+        const STEP: f64 = 0.5;
+        let (mut best, mut best_d) = (self.bend.clamp(-100.0, 100.0), f64::INFINITY);
+        for i in 0..=400 {
+            let bend = -100.0 + STEP * f64::from(i);
+            let d = distance(bend);
+            if d < best_d {
+                (best, best_d) = (bend, d);
+            }
+        }
+        let (mut lo, mut hi) = ((best - STEP).max(-100.0), (best + STEP).min(100.0));
+        for _ in 0..60 {
+            let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if distance(a) <= distance(b) {
+                hi = b;
+            } else {
+                lo = a;
+            }
+        }
+        let refined = (lo + hi) / 2.0;
+        if distance(refined) <= best_d { refined } else { best }
     }
 
     /// Maps a source point (inside the box) to output space.
