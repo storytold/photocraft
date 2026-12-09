@@ -1109,14 +1109,40 @@ fn white_balance(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId,
     let Adjustment::Vibrance { vibrance, saturation, .. } = current else {
         return Err(bad(EYEDROPPER, "expected a Vibrance adjustment"));
     };
-    // The layer's own input: the layers below it only, not what is composited over it.
-    let sample = eyedropper_color(doc, Some(layer), e, None, crate::sample_cmds::SampleLayers::CurrentAndBelow)?;
-    if sample.iter().any(|v| !v.is_finite()) {
-        return Err(bad(EYEDROPPER, "sample components must be finite"));
+    // The layer's own input: the layers below it only, not what is composited over it, and before the
+    // groups around it mix their result into the outside backdrop.
+    let input = layer_input_document(doc, layer);
+    let sample = eyedropper_color(&input, Some(layer), e, None, crate::sample_cmds::SampleLayers::CurrentAndBelow)?;
+    if sample.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)) {
+        return Err(bad(EYEDROPPER, "sample components must be finite and in 0..1"));
     }
     let (temperature, tint) = photocraft_compose::adjust::temperature_tint::white_balance(sample, vibrance, saturation)
         .ok_or_else(|| EngineError::Other("the Temperature and Tint responses are unavailable".into()))?;
     Ok(Adjustment::Vibrance { vibrance, saturation, temperature: temperature as f32, tint: tint as f32 })
+}
+
+/// `doc` with the groups around `layer` made neutral: full opacity and fill, no masks, effects or
+/// Blend If, and an isolated group blending Normal. The compositor applies those after the group's
+/// children, so with them gone the image at `layer` (the layers below it, see
+/// [`crate::sample_cmds::SampleLayers::CurrentAndBelow`]) is the buffer the layer receives rather than
+/// the group's mix of it with what lies outside.
+fn layer_input_document(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId) -> photocraft_doc::Document {
+    let mut input = doc.clone();
+    let Some(path) = doc.walk().into_iter().find(|(_, _, l)| l.id == layer).map(|(p, _, _)| p) else { return input };
+    for depth in 1..path.len() {
+        if let Some(group) = input.layer_at_mut(path.get(..depth).unwrap_or_default()) {
+            group.opacity = 1.0;
+            group.fill_opacity = 1.0;
+            group.mask = None;
+            group.vector_mask = None;
+            group.effects = Default::default();
+            group.blend_if = Default::default();
+            if group.blend != photocraft_color::BlendMode::PassThrough {
+                group.blend = photocraft_color::BlendMode::Normal;
+            }
+        }
+    }
+    input
 }
 
 /// The picker and sample of an `eyedropper` param; `at` samples `doc` with layer `hide` hidden.

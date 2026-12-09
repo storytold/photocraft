@@ -178,3 +178,42 @@ fn layers_above_the_vibrance_layer_do_not_change_the_sample() {
     click(&mut t, id2, 1.0);
     assert_eq!(adjustment(&t, id2), alone, "the sample is the Vibrance layer's input");
 }
+
+#[test]
+fn a_group_around_the_vibrance_layer_does_not_mix_into_the_sample() {
+    let (mut s, id) = session();
+    click(&mut s, id, 1.0);
+    let plain = adjustment(&s, id);
+    // Muted below; inside a half-opaque masked group, hazy and the Vibrance layer: the layer receives
+    // hazy, while the composite at the click mixes in muted.
+    for blend in [photocraft_color::BlendMode::PassThrough, photocraft_color::BlendMode::Normal] {
+        let mut doc = Document::new("Grouped", Size::new(8, 4), ColorMode::Rgb, SampleType::U8);
+        let mut outside = Layer::raster("Outside", PixelFormat::RGBA8);
+        outside.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &unit(MUTED));
+        let mut inside = Layer::raster("Inside", PixelFormat::RGBA8);
+        inside.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 4), &unit(HAZY));
+        let vibrance = Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0 }));
+        let id2 = vibrance.id;
+        let mut group = Layer::group("Group", vec![inside, vibrance]);
+        group.blend = blend;
+        group.opacity = 0.5;
+        doc.layers = vec![outside, group].into();
+        let mut t = session_of(doc);
+        t.execute("layer.select", json!({"layer": id2.0})).unwrap();
+        click(&mut t, id2, 1.0);
+        assert_eq!(adjustment(&t, id2), plain, "{blend:?}: the sample is what enters the Vibrance layer");
+    }
+}
+
+#[test]
+fn a_given_colour_outside_0_to_1_is_refused() {
+    let (mut s, id) = session();
+    let (start, before) = (entries(&s).len(), adjustment(&s, id));
+    for bad in [json!([2.0, -1.0, 0.5]), json!([1.0001, 0.5, 0.5]), json!([0.5, 0.5, -0.0001])] {
+        assert!(pick(&mut s, id, json!({"point": "whiteBalance", "color": bad})).is_err(), "{bad} is refused");
+    }
+    assert_eq!((entries(&s).len(), adjustment(&s, id)), (start, before), "no change, no state");
+    // The ends of the range are colours like any other.
+    pick(&mut s, id, json!({"point": "whiteBalance", "color": [0.0, 0.5, 1.0]})).unwrap();
+    assert_eq!(entries(&s).len(), start + 1);
+}
