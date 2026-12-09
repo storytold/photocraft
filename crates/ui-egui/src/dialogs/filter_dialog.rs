@@ -26,7 +26,9 @@ use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 
+mod artboard_from_layers_preset;
 mod color_settings_presets;
+pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
 pub(crate) use color_settings_presets::reconcile as reconcile_color_settings;
 pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
@@ -300,7 +302,7 @@ fn document_derived(command: &str, key: &str) -> bool {
         ("image.rotation.arbitrary", "angle" | "direction")
             | ("layer.layerStyle.globalLight", "angle" | "altitude")
             | ("edit.definePattern", "name")
-            | ("layer.new.artboardFromLayers", "name" | "width" | "height")
+            | ("layer.new.artboardFromLayers", "name" | "preset" | "width" | "height")
     ) || command == "type.warpText"
         || command == "view.proofSetup"
 }
@@ -385,6 +387,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == "layer.new.artboardFromLayers" && matches!(p.key.as_str(), "width" | "height") {
                 use photocraft_engine::artboard_cmds::{FROM_LAYERS_MAX, FROM_LAYERS_MIN};
                 p = Param::new(p.key, p.label, ParamKind::int(Some(FROM_LAYERS_MIN), Some(FROM_LAYERS_MAX), 0));
+            }
+            // Artboard from Layers' Preset menu: Custom, then the artboard presets (#14575).
+            if command == artboard_from_layers_preset::COMMAND && p.key == artboard_from_layers_preset::KEY {
+                return artboard_from_layers_preset::row(p.label).not_remembered();
             }
             if command == SCALE_EFFECTS && p.key == "scale" {
                 return scale_effects_row(p);
@@ -486,7 +492,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     list
 }
 
-/// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog.
+/// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog. Not a full-width row: one of
+/// those fills its whole line, so Name would wrap under it.
 pub(crate) fn custom_shape_preview_row(app: &PhotocraftApp, spec: Option<&str>) -> Param {
     use craft::ui::contract::Show as _;
     use craft::ui::display::{Picture, PictureSize};
