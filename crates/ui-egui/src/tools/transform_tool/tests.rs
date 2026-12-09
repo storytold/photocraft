@@ -208,6 +208,67 @@ fn moved_place() -> (Box<PhotocraftApp>, LayerId, photocraft_geom::Rect, usize) 
     (app, placed, frame, steps)
 }
 
+/// Supply a failing build through the same deferred preview path as a Move handle drag.
+fn defer_failing_preview(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let transform = app.ui.transform.take().unwrap();
+    let doc = app.session.active().unwrap().doc.clone();
+    let cooperative = app.session.cooperative_jobs();
+    app.session.set_cooperative_jobs(true);
+    preview::open_preview(app, ctx, begin::Entry::Controls, transform, doc, |_| Err("preview failed".into())).unwrap();
+    app.session.set_cooperative_jobs(cooperative);
+}
+
+#[test]
+fn a_failed_transform_preview_keeps_the_live_canvas_during_apply() {
+    let (mut app, layer, before, _) = moved_place();
+    let ctx = app.ctx().clone();
+    defer_failing_preview(&mut app, &ctx);
+    app.session
+        .edit("opacity", |doc, _| {
+            doc.layer_mut(layer).unwrap().opacity = 0.5;
+            Ok(())
+        })
+        .unwrap();
+
+    commit(&mut app);
+    let job = committing(&app).expect("the transform is applying in the background");
+    preview::finish_preview(&mut app, &ctx, true);
+    assert_eq!(committing(&app), Some(job), "preview failure leaves the Apply job running");
+    let idx = app.session.active_index().unwrap();
+    let live = app.session.active().unwrap().doc.clone();
+    let (shown, _) = crate::canvas::display_doc(&mut app, idx);
+    assert!(Arc::ptr_eq(&shown, &live), "the canvas keeps the current document");
+
+    land_jobs(&mut app);
+    assert_eq!(frame_of(&app, layer), Some(before.translate(8, 0)), "Apply still moves the layer");
+}
+
+#[test]
+fn a_refused_apply_closes_a_failed_preview() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
+    let live = app.session.active().unwrap().doc.clone();
+    let history = app.session.active().unwrap().history.past_len();
+    begin(&mut app, &ctx).unwrap();
+    scale_box(&mut app, 100_000.0, 100_000.0);
+    defer_failing_preview(&mut app, &ctx);
+    app.background_jobs = true;
+
+    commit(&mut app);
+    let job = committing(&app).expect("Apply starts a worker");
+    preview::finish_preview(&mut app, &ctx, true);
+    assert_eq!(committing(&app), Some(job), "the preview failure does not cancel Apply");
+    land_jobs(&mut app);
+
+    assert!(app.ui.transform.is_none() && app.transform_preview.is_none(), "the refused Apply leaves no failed box to edit");
+    assert!(app.ui.status.contains("too large to transform"), "{}", app.ui.status);
+    let state = app.session.active().unwrap();
+    assert!(Arc::ptr_eq(&state.doc, &live));
+    assert_eq!(state.history.past_len(), history);
+    begin(&mut app, &ctx).unwrap();
+    assert!(preview_ready(&app), "a new transform can display the live layer");
+}
+
 fn frame_of(app: &PhotocraftApp, layer: LayerId) -> Option<photocraft_geom::Rect> {
     let st = app.session.active()?;
     Some(photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(layer)?))
@@ -316,6 +377,37 @@ fn clicking_another_layer_row_applies_the_transform() {
     assert_ne!(h.state().session.active().unwrap().active_layer, Some(layer), "the click selected the Background");
     assert!(h.state().ui.transform.is_none(), "the box ended");
     assert_eq!(frame_of(h.state(), layer), Some(before.translate(8, 0)), "the move was applied");
+}
+
+#[test]
+fn transform_menu_keeps_the_requested_mode_when_a_large_preview_finishes() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 4097, "height": 4096, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint opposite corners", |doc, active| {
+            let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for pixel in [photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_geom::Rect::new(4096, 4095, 4097, 4096)] {
+                pixels.fill_rect(pixel, &[1.0, 0.0, 0.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    // The bounds trigger the worker with two painted tiles. Egui's font atlas needs a width of at least 1024.
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+    app.background_jobs = true;
+    crate::menus::invoke(&mut app, &ctx, "edit.transform.skew", json!({})).unwrap();
+    assert!(app.transform_preparing.is_some(), "the preview must be prepared asynchronously");
+    assert!(app.ui.transform.is_none());
+
+    land_jobs(&mut app);
+    let transform = open(&app);
+    assert_eq!(transform.session.current_mode(), TransformMode::Skew);
+    assert_eq!(transform.layer, app.session.active().unwrap().active_layer.unwrap().0);
 }
 
 // ---- Commit and cancel ----
@@ -1943,6 +2035,26 @@ fn free_transform_moves_the_selected_path_not_pixels() {
     app.ui.tool = Tool::Move;
     app.run("layer.new.layer", json!({})).unwrap();
     assert!(crate::vector_ui::free_transform_path(&app).is_none());
+}
+
+#[test]
+fn warp_on_edited_type_discards_the_old_deferred_preview() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.sync_views();
+    app.run("type.create", json!({"x": 10, "y": 60, "text": "Hello"})).unwrap();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    defer_failing_preview(&mut app, &ctx);
+    let layer = LayerId(open(&app).layer);
+    let before = frame_of(&app, layer).unwrap();
+    move_box(&mut app, 12.0, 0.0);
+
+    crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).unwrap();
+
+    assert_eq!(frame_of(&app, layer), Some(before.translate(12, 0)), "Warp applies the edit first");
+    assert!(session_warp(&app).on_type, "Warp opens on the moved editable type");
+    assert!(preview_ready(&app), "Warp has a prepared preview of the moved layer");
 }
 
 /// Edit › Transform › Warp on editable type (#3004), as in Photoshop: no rasterize prompt, no

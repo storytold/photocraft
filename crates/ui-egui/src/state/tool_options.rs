@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use craft::color_ui::ui::EyedropperOptions;
 use craft::draw::ui::crop::{CropSettings, CropSizeFields};
 use craft::draw::ui::{PathOptionsSettings, TransformSettings, VectorMode};
@@ -16,6 +18,81 @@ pub enum ObjectFinderMode {
     Auto,
     /// Manual Refresh: the finder re-analyses only when Refresh is clicked.
     Manual,
+}
+
+/// Remove tool › the options bar's Generative AI mode (#12558). Off, the default and what Reset Tool
+/// restores, is today's fill. Auto and On would reach a generative fill through craft-ai-integrations;
+/// none is wired yet, so the bar offers them disabled and they fill as Off does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+pub enum GenerativeMode {
+    /// Auto: may use generative AI, depending on the scene.
+    Auto,
+    /// Generative AI on.
+    On,
+    /// Generative AI off: the Remove tool's own fill.
+    #[default]
+    Off,
+}
+
+/// Remove tool › Generative AI mode › Generative AI processing (#12558): where a generative fill
+/// would run. Greyed while the mode is Off; not measured, so it changes nothing yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+pub enum GenerativeProcessing {
+    /// Cloud.
+    #[default]
+    Cloud,
+    /// Device.
+    Device,
+}
+
+/// Remove tool › the Generative AI mode button and its popup (#12558).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+#[serde(default)]
+pub struct RemoveGenerative {
+    /// The Mode radios: Auto, Generative AI on, Generative AI off (the default).
+    pub mode: GenerativeMode,
+    /// The Generative AI processing radios: Cloud or Device.
+    pub processing: GenerativeProcessing,
+}
+
+/// Object Selection › gear › Overlay Options › the Show Overlay radios (#12860). Only Never is
+/// measured (no tint at all); Auto and Always keep today's hover preview.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+pub enum OverlayShow {
+    /// Auto Show Overlay: the tint follows the hover preview as today.
+    #[default]
+    Auto,
+    /// Always Show Overlay: not measured in detail, so it behaves as Auto.
+    Always,
+    /// Never Show Overlay: no tint.
+    Never,
+}
+
+/// Quick Selection › the options bar's selection mode (#12925): New, Add or Subtract, with no
+/// Intersect for this tool. The first New-mode stroke on an empty image switches the bar to Add;
+/// Reset Tool sets New.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+pub enum QuickSelectionMode {
+    /// A stroke outside the selection replaces it; a click inside deselects and a drag inside
+    /// moves the outline.
+    #[default]
+    New,
+    /// A stroke adds to the selection.
+    Add,
+    /// A stroke subtracts from the selection.
+    Subtract,
+}
+
+impl QuickSelectionMode {
+    /// The mode as the options-bar index (0 New, 1 Add, 2 Subtract), in the order the shared
+    /// selection operations are numbered.
+    pub fn bar(self) -> u8 {
+        match self {
+            QuickSelectionMode::New => 0,
+            QuickSelectionMode::Add => 1,
+            QuickSelectionMode::Subtract => 2,
+        }
+    }
 }
 
 /// Selection Brush › gear › Overlay Option › Color (#16849): the colour of the tint the selection
@@ -125,6 +202,9 @@ pub struct ToolOptions {
     /// Sample All Layers, kept per tool as in Photoshop (#5524). Stored under a new key, so the
     /// single shared `sample_all_layers` of older preferences is ignored on load.
     pub sample_all: SampleAllLayers,
+    /// Non-default selection operations by stable tool ID. Missing entries start in New mode.
+    #[plain_data(assume = "a map of owned tool names and integers has no interior mutability")]
+    pub(crate) selection_modes: BTreeMap<String, u8>,
     /// Object Selection › Object Finder: hovering highlights the object a click selects (#4087).
     pub object_finder: bool,
     /// Object Selection › gear › Object Subtract; stored only, today's subtract behaviour is unchanged (#12857).
@@ -133,6 +213,20 @@ pub struct ToolOptions {
     pub object_finder_mode: ObjectFinderMode,
     /// Object Selection › Hard Edge (#12855): off, the result gets a softer, slightly wider rim.
     pub object_hard_edge: bool,
+    /// Object Selection › gear › Overlay Options › Color (#12860): the id of the hover tint's colour
+    /// in [`crate::object_finder::OVERLAY_COLORS`], `"magenta"` by default.
+    #[serde(default = "default_object_overlay_color")]
+    pub object_overlay_color: String,
+    /// Overlay Options › Outline, whole px 0..50 (#12860); 0 (the default) asks for no outline.
+    pub object_overlay_outline: f32,
+    /// Overlay Options › Opacity, whole percents 0..100 (#12860), 32 by default. Settings written
+    /// before #12860 load as 32, as the field's default.
+    #[serde(default = "thirty_two")]
+    pub object_overlay_opacity: f32,
+    /// Overlay Options › the three Show Overlay radios (#12860), Auto by default.
+    pub object_overlay_show: OverlayShow,
+    /// Object Selection › bar › Show all objects (#12860): off by default, and N flips it while held.
+    pub object_show_all_objects: bool,
     /// Remove tool: the fill goes to a new layer above the target (Photoshop's Create a new layer).
     pub remove_new_layer: bool,
     /// Remove tool: each stroke is filled when released (Photoshop's default). Off, the strokes
@@ -143,6 +237,9 @@ pub struct ToolOptions {
     /// footprint to the pending area; on, or with Alt held during the drag, it takes its footprint out.
     #[serde(default)]
     pub remove_subtract: bool,
+    /// Remove tool (#12558): the options bar's Generative AI mode, Off by default. Settings written
+    /// before #12558 load as Off.
+    pub remove_generative: RemoveGenerative,
     /// Selection Brush (#16848): the options bar's Subtract is chosen instead of Add. It only
     /// counts while the document has a selection, and the bar goes back to Add once the selection
     /// is gone (`retouch_ui::selection_brush_subtracts`). Its Size, Hardness and Opacity are the
@@ -261,6 +358,8 @@ pub struct ToolOptions {
     pub smudge_mode: photocraft_color::BlendMode,
     /// Quick Selection enhance edge.
     pub enhance_edge: bool,
+    /// Quick Selection › the options bar's New / Add / Subtract mode (#12925).
+    pub quick_selection_mode: QuickSelectionMode,
     /// Pen: a work path or a shape layer.
     pub vector_mode: VectorMode,
     /// Pen, Freeform Pen and Curvature Pen › Path Operations (#1397): how a new path combines with
@@ -341,10 +440,20 @@ pub struct ToolOptions {
     pub marquee_width: f32,
     #[serde(default = "one")]
     pub marquee_height: f32,
-    /// The unit Fixed Size's Width and Height show (a [`photocraft_engine::prefs::Unit`] name,
-    /// picked by right-clicking them); the size itself stays in pixels (#7910).
+    /// The Width and Height Fixed Ratio and Fixed Size each keep while the other Style (or Normal)
+    /// is picked: switching back shows them again, with no conversion (#18144).
+    #[serde(default = "ratio_start")]
+    pub marquee_ratio: [f32; 2],
+    #[serde(default = "size_start")]
+    pub marquee_size: [f32; 2],
+    /// The unit Fixed Size's Width shows (a [`photocraft_engine::prefs::Unit`] name, picked by
+    /// right-clicking it); the size itself stays in pixels (#7910).
     #[serde(default = "default_marquee_unit")]
     pub marquee_unit: String,
+    /// Height's own unit (#18145); `None` (settings saved when both fields shared one) is Width's.
+    /// Read it through [`Self::marquee_height_unit`].
+    #[serde(default)]
+    pub marquee_height_unit: Option<String>,
     /// Slice tool options bar: the same Styles as the marquee's, with the ratio or the size in px
     /// (#8360).
     #[serde(default = "default_marquee_style")]
@@ -517,8 +626,27 @@ fn one() -> f32 {
     1.0
 }
 
+/// Fixed Ratio's pair after a tool reset: 1 : 1.
+fn ratio_start() -> [f32; 2] {
+    [1.0, 1.0]
+}
+
+/// Fixed Size's pair after a tool reset: 64 x 64 px.
+fn size_start() -> [f32; 2] {
+    [64.0, 64.0]
+}
+
 fn fifty() -> f32 {
     50.0
+}
+
+/// The Overlay Options Color dropdown's measured default (#12860).
+fn default_object_overlay_color() -> String {
+    "magenta".into()
+}
+
+fn thirty_two() -> f32 {
+    32.0
 }
 
 /// The session brush starts out as the Brush's (the tool the app opens with).
@@ -604,6 +732,64 @@ impl SampleAllLayers {
     }
 }
 
+impl ToolOptions {
+    /// Picks the marquee's Style: the Width and Height of the Style left are kept for it, and a
+    /// Fixed Ratio or Fixed Size picked shows the pair it kept (Normal shows 1 and 1) (#18144).
+    pub(crate) fn set_marquee_style(&mut self, style: &str) {
+        if style == self.marquee_style {
+            return;
+        }
+        let held = [self.marquee_width, self.marquee_height];
+        match self.marquee_style.as_str() {
+            "fixedRatio" => self.marquee_ratio = held,
+            "fixedSize" => self.marquee_size = held,
+            _ => {}
+        }
+        [self.marquee_width, self.marquee_height] = match style {
+            "fixedRatio" => self.marquee_ratio,
+            "fixedSize" => self.marquee_size,
+            _ => [1.0, 1.0],
+        };
+        self.marquee_style = style.into();
+    }
+
+    /// Tools whose options bars offer New, Add, Subtract and Intersect.
+    pub(crate) fn has_selection_mode(tool: Tool) -> bool {
+        matches!(
+            tool,
+            Tool::RectMarquee
+                | Tool::EllipseMarquee
+                | Tool::SingleRowMarquee
+                | Tool::SingleColumnMarquee
+                | Tool::Lasso
+                | Tool::PolygonLasso
+                | Tool::MagneticLasso
+                | Tool::MagicWand
+                | Tool::ObjectSelection
+                | Tool::Patch
+                | Tool::ContentAwareMove
+        )
+    }
+
+    /// The tool's options-bar operation (0 New, 1 Add, 2 Subtract, 3 Intersect).
+    pub(crate) fn selection_mode(&self, tool: Tool) -> u8 {
+        if Self::has_selection_mode(tool) { self.selection_modes.get(tool.id()).copied().unwrap_or_default() } else { 0 }
+    }
+
+    pub(crate) fn set_selection_mode(&mut self, tool: Tool, mode: u8) {
+        if mode == 0 || !Self::has_selection_mode(tool) {
+            self.selection_modes.remove(tool.id());
+        } else {
+            self.selection_modes.insert(tool.id().into(), mode.min(3));
+        }
+    }
+
+    /// The unit Fixed Size's Height shows: its own, else (settings from before #18145) Width's.
+    pub fn marquee_height_unit(&self) -> &str {
+        self.marquee_height_unit.as_deref().unwrap_or(&self.marquee_unit)
+    }
+}
+
 impl Default for ToolOptions {
     fn default() -> Self {
         Self {
@@ -611,13 +797,20 @@ impl Default for ToolOptions {
             contiguous: true,
             anti_alias: true,
             sample_all: SampleAllLayers::default(),
+            selection_modes: BTreeMap::new(),
             object_finder: true,
             object_subtract: true,
             object_finder_mode: ObjectFinderMode::Auto,
             object_hard_edge: true,
+            object_overlay_color: default_object_overlay_color(),
+            object_overlay_outline: 0.0,
+            object_overlay_opacity: 32.0,
+            object_overlay_show: OverlayShow::Auto,
+            object_show_all_objects: false,
             remove_new_layer: false,
             remove_after_each_stroke: true,
             remove_subtract: false,
+            remove_generative: RemoveGenerative::default(),
             selection_brush_subtract: false,
             selection_brush_overlay: SelectionOverlayColor::Magenta,
             adjustment_brush_kind: photocraft_engine::adjustment_brush_cmds::DEFAULT_KIND.into(),
@@ -674,6 +867,7 @@ impl Default for ToolOptions {
             finger_painting: false,
             smudge_mode: photocraft_color::BlendMode::Normal,
             enhance_edge: false,
+            quick_selection_mode: QuickSelectionMode::New,
             vector_mode: VectorMode::Path,
             pen_path_op: default_pen_path_op(),
             shape_path_op: default_shape_path_op(),
@@ -707,7 +901,10 @@ impl Default for ToolOptions {
             marquee_style: default_marquee_style(),
             marquee_width: 1.0,
             marquee_height: 1.0,
+            marquee_ratio: ratio_start(),
+            marquee_size: size_start(),
             marquee_unit: default_marquee_unit(),
+            marquee_height_unit: None,
             slice_style: default_marquee_style(),
             slice_width: 1.0,
             slice_height: 1.0,
@@ -752,6 +949,15 @@ impl Default for ToolOptions {
             art_history_area: 50.0,
             art_history_tolerance: 0.0,
         }
+    }
+}
+
+impl ToolOptions {
+    /// Commit Paint Bucket's displayed Normal after a measured Background tool/document close.
+    pub(crate) fn set_bucket_normal(&mut self) {
+        self.bucket_clear = false;
+        self.bucket_behind = false;
+        self.bucket_blend_mode = photocraft_color::BlendMode::Normal;
     }
 }
 
