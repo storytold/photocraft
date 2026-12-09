@@ -131,6 +131,12 @@ impl ActionsExt for Session {
 /// entry (Last Filter), a smart filter and the step's dialog never see it.
 pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     let mut p = p.clone();
+    if id == "actions.play"
+        && let Some(params) = p.as_object_mut()
+    {
+        // Legacy Batch and droplet steps can store a note alongside the action selector.
+        params.remove("note");
+    }
     if id == "image.adjustments.gradientMap" {
         // Older saved steps could omit the gradient. They meant the plain black-to-white ramp;
         // new steps already store the source used at dispatch.

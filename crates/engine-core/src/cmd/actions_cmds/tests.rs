@@ -1035,6 +1035,33 @@ fn action_play_rejects_unknown_keys_before_running_steps() {
 }
 
 #[test]
+fn saved_action_play_step_ignores_note_but_not_parameter_typos() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let child = Action::new("Child", vec![ActionStep::new("layer.new.layer", json!({"name": "Added"}))]);
+    let saved = json!({"action": "Child", "note": "Keep this in the saved step"});
+    let caller = Action::new("Saved call", vec![ActionStep::new("actions.play", saved.clone())]);
+    let mut typo = saved.clone();
+    typo["form"] = json!(1);
+    let bad_caller = Action::new("Bad call", vec![ActionStep::new("actions.play", typo)]);
+    for action in [child, caller, bad_caller] {
+        s.actions_mut().list.push(action).unwrap();
+    }
+    let layer_count = s.active().unwrap().doc.layers.len();
+
+    let error = s.execute("actions.play", saved.clone()).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `note`"), "{error}");
+    let failed = s.execute("actions.play", json!({"action": "Bad call"})).unwrap();
+    assert!(failed["failed"]["error"].as_str().unwrap().contains("unknown parameter `form`"), "{failed}");
+    assert_eq!(s.active().unwrap().doc.layers.len(), layer_count);
+
+    let played = s.execute("actions.play", json!({"action": "Saved call"})).unwrap();
+    assert_eq!(played, json!({"action": "Saved call", "ran": 1}));
+    assert_eq!(s.active().unwrap().doc.layers.len(), layer_count + 1);
+    assert_eq!(s.actions().list.actions()[1].steps[0].params, saved);
+}
+
+#[test]
 fn append_delete_and_from_step() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
