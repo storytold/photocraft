@@ -25,6 +25,8 @@ pub(crate) struct OutlineFillState {
     lasso: LassoTool,
     /// The Rectangle and Ellipse shapes' drag.
     marquee: MarqueeTool,
+    /// The Shape the open outline was started with: a change of Shape ends it unfilled.
+    shape: String,
 }
 
 impl OutlineFillState {
@@ -43,6 +45,10 @@ impl OutlineFillState {
 /// The tool for one pass.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut OutlineFillState, _host: CanvasHost) -> FamilyTool<'a> {
     let (probe, shape) = scope.with_app(|app| (FillProbe(PcSelection::of(app)), app.ui.tool_options.outline_fill_shape.clone()));
+    if state.shape != shape {
+        state.end_outline();
+        state.shape.clone_from(&shape);
+    }
     let marquee = match shape.as_str() {
         "rectangle" => Some(MarqueeKind::Rectangle),
         "ellipse" => Some(MarqueeKind::Ellipse),

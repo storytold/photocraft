@@ -139,6 +139,30 @@ fn switching_tools_drops_an_open_outline() {
 }
 
 #[test]
+fn changing_shape_drops_an_open_outline() {
+    let mut app = app();
+    let before = past(&app);
+    alt_clicks(&mut app, &SQUARE[..3]);
+    assert!(app.canvas_tools.outline_fill.outline_open());
+    app.ui.tool_options.outline_fill_shape = "rectangle".into();
+    testing::frame(&mut app);
+    assert!(!app.canvas_tools.outline_fill.outline_open());
+    testing::modifiers(&mut app, Modifiers::NONE);
+    assert_eq!(past(&app), before, "the dropped outline fills nothing");
+}
+
+#[test]
+fn new_layer_fills_over_a_hidden_layer() {
+    let mut app = app();
+    app.run("layer.hideLayers", json!({})).unwrap();
+    app.ui.tool_options.outline_fill_new_layer = true;
+    let before = past(&app);
+    drag_square(&mut app);
+    assert_eq!(past(&app), before + 1, "the press is not refused: {}", app.ui.status);
+    assert!(px(&app, 80, 65)[3] > 0.99, "the new layer takes the fill");
+}
+
+#[test]
 fn average_fills_with_the_mean_colour_inside_and_all_layers_reads_the_image() {
     let mut app = app();
     // The square's left half red and its right half yellow, on the Background.

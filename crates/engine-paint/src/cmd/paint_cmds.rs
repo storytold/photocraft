@@ -160,14 +160,20 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
 fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "paint.outlineFill";
     let bad = |msg: &str| EngineError::BadParams { cmd: CMD.into(), msg: msg.into() };
+    // A malformed entry refuses the outline rather than dropping out of it.
+    let pair = |q: &Value| match q.as_array().map(Vec::as_slice) {
+        Some([x, y]) => {
+            let (x, y) = (x.as_f64()? as f32, y.as_f64()? as f32);
+            (x.is_finite() && y.is_finite()).then_some((x, y))
+        }
+        _ => None,
+    };
     let pts: Vec<(f32, f32)> = p
         .get("points")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|q| Some((q.get(0)?.as_f64()? as f32, q.get(1)?.as_f64()? as f32))).collect())
+        .map(|a| a.iter().map(|q| pair(q).ok_or_else(|| bad("every point must be a pair of finite numbers"))).collect::<Result<_>>())
+        .transpose()?
         .unwrap_or_default();
-    if pts.iter().any(|q| !q.0.is_finite() || !q.1.is_finite()) {
-        return Err(bad("every point must be a pair of finite numbers"));
-    }
     if pts.len() < 3 {
         return Err(bad("needs at least 3 points"));
     }
@@ -207,6 +213,11 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     if new_layer && mode == FillMode::Clear {
         return Err(bad("erasing cannot make a new layer"));
     }
+    // Clear erases to transparency, which only a layer's pixels have: a mask or a channel would keep its values and
+    // still record a step.
+    if mode == FillMode::Clear && crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Err(EngineError::Other(OUTLINE_CLEAR_REFUSAL.into()));
+    }
     let c = color(p.get("color"), s.tools.foreground);
     if s.active().is_some_and(|d| d.doc.mode == ColorMode::Bitmap) {
         return Err(EngineError::Other(OUTLINE_BITMAP_REFUSAL.into()));
@@ -243,12 +254,10 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let (c, inks) = if average && mode != FillMode::Clear {
         // Each pixel counts as much as the outline covers it (unfeathered), clipped by the selection.
         let sel = doc.selection.as_ref();
-        let avg = inside.as_ref().map_or([0.0; 4], |r| {
-            crate::sample_cmds::average_over(doc, layer, which, r.bbox, |x, y| r.at(x, y) * sel.map_or(1.0, |m| m.sample_channel(x, y, 0)))
-        });
-        if avg[3] <= 0.0 {
-            return Err(EngineError::Other(OUTLINE_AVERAGE_EMPTY.into()));
-        }
+        let avg = inside
+            .as_ref()
+            .and_then(|r| crate::sample_cmds::average_over(doc, layer, which, r.bbox, |x, y| r.at(x, y) * sel.map_or(1.0, |m| m.sample_channel(x, y, 0))))
+            .ok_or_else(|| EngineError::Other(OUTLINE_AVERAGE_EMPTY.into()))?;
         ([avg[0], avg[1], avg[2], 1.0], None)
     } else {
         (c, inks)
@@ -347,6 +356,9 @@ fn outline_masks(pts: &[(f32, f32)], canvas: Rect, anti_alias: bool, fill: bool,
 
 /// The Outline Fill's alert in a Bitmap document, worded as the Paint Bucket's.
 pub const OUTLINE_BITMAP_REFUSAL: &str = "Could not use the outline fill because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
+
+/// Clear with a mask, an alpha channel or the Quick Mask targeted: they have no transparency to erase to.
+pub const OUTLINE_CLEAR_REFUSAL: &str = "Could not use the outline fill because Clear only erases a layer's pixels. Target the layer's pixels, or fill with black instead.";
 
 /// Average over an outline with nothing opaque inside it (on an empty layer, say): there is no
 /// colour to fill with, so nothing changes.

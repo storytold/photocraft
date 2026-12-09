@@ -112,6 +112,10 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if !GATED.contains(&id) {
         return None;
     }
+    // An Outline Fill on a new layer paints that layer, above the target, not the hidden target itself.
+    if id == "paint.outlineFill" && params.get("newLayer").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
     let params = crate::channel_cmds::inject_target(s, id, params.clone());
     // The Color Replacement tool's target refusals come first: a hidden layer's mask gets them (#17782),
     // and so do an alpha channel and the Quick Mask, which other commands may paint.

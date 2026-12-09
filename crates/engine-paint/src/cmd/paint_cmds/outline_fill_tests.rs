@@ -110,6 +110,19 @@ mod average {
     }
 
     #[test]
+    fn one_opaque_pixel_in_a_large_outline_is_enough() {
+        // Its weight rounds the 8-bit mean alpha to 0; it still counts.
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
+        s.execute("select.rect", json!({"x": 50, "y": 50, "width": 1, "height": 1, "antiAlias": false})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        let whole = json!({"points": [[0, 0], [100, 0], [100, 100], [0, 100]], "source": "average", "antiAlias": false});
+        s.execute("paint.outlineFill", whole).unwrap();
+        assert!(close(&px(&s, 10, 10), [0.0, 0.0, 1.0]) && px(&s, 10, 10)[3] > 0.99, "{:?}", px(&s, 10, 10));
+    }
+
+    #[test]
     fn an_unknown_source_is_refused() {
         let mut s = white();
         for source in [json!("pattern"), json!(3)] {
@@ -216,6 +229,20 @@ mod stroke_feather_layer {
     }
 
     #[test]
+    fn a_hidden_target_is_refused_in_place_but_not_for_a_new_layer() {
+        let mut s = white();
+        s.execute("layer.hideLayers", json!({})).unwrap();
+        let before = past(&s);
+        let r = s.execute("paint.outlineFill", boxed(json!({})));
+        assert!(r.is_err_and(|e| e.to_string().contains(crate::hidden_target::HIDDEN)), "in place is refused");
+        assert_eq!(past(&s), before);
+        let r = s.execute("paint.outlineFill", boxed(json!({"newLayer": true}))).unwrap();
+        assert_eq!(r["filled"], true, "{r}");
+        assert!(red(&px(&s, 10, 10)), "the new layer is painted");
+        assert_eq!(past(&s), before + 1);
+    }
+
+    #[test]
     fn bad_values_are_refused_without_a_state() {
         let mut s = white();
         let before = past(&s);
@@ -258,7 +285,8 @@ mod fills_nothing {
     fn too_few_or_bad_points_are_refused_without_a_state() {
         let mut s = white();
         let before = past(&s);
-        for points in [json!([]), json!([[1, 1], [5, 5]]), json!([[1, 1], [5, 5], [null, 3]]), json!("nope")] {
+        let malformed = [json!([[1, 1], [5, 5], [9, 1], null]), json!([[1, 1], [5, 5], [9, 1], [2, 2, 2]]), json!([[1, 1], [5, 5], [9, 1], ["3", 3]])];
+        for points in [json!([]), json!([[1, 1], [5, 5]]), json!([[1, 1], [5, 5], [null, 3]]), json!("nope")].into_iter().chain(malformed) {
             let r = s.execute("paint.outlineFill", json!({"points": points}));
             assert!(r.is_err(), "{points} is refused: {r:?}");
         }
@@ -267,6 +295,18 @@ mod fills_nothing {
         assert!(s.execute("paint.outlineFill", huge).is_ok());
         assert_eq!(past(&s), before + 1);
     }
+}
+
+#[test]
+fn clear_is_refused_on_a_channel_without_a_state() {
+    let mut s = white();
+    s.execute("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+    let before = past(&s);
+    let r = s.execute("paint.outlineFill", fill(json!({"erase": true, "target": {"channel": 0}})));
+    assert!(r.is_err_and(|e| e.to_string().contains(OUTLINE_CLEAR_REFUSAL)), "Clear has no transparency to erase to");
+    let r = s.execute("paint.outlineFill", fill(json!({"mode": "clear", "target": "quickMask"})));
+    assert!(r.is_err(), "nor does the Quick Mask");
+    assert_eq!(past(&s), before);
 }
 
 fn white() -> Session {
