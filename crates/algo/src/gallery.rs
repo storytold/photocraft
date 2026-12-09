@@ -32,8 +32,49 @@ pub(crate) fn reach(blur: f32) -> f32 {
 
 const LEVELS: usize = 6;
 
+/// Hat weights below this go to the neighbouring level. Float rounding in a σ map (Field's
+/// weighted mean) leaves σ a few ulps off a level; without the snap a whole level would be
+/// blurred for a weight near 1e-7. The output moves by at most this fraction of a level step.
+const MIN_WEIGHT: f32 = 1e-5;
+
+/// How the level blend relates to earlier output.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Blend {
+    /// Iris and Tilt-Shift: bit-identical to their frozen references (trimmed level windows,
+    /// exact hat weights).
+    Frozen,
+    /// Field: hat weights within [`MIN_WEIGHT`] of 0 or 1 snap to it.
+    Snapped,
+}
+
+/// Level σs: 0, then smax / 2^(LEVELS-1) … smax.
+fn level_sigmas(smax: f32) -> [f32; LEVELS + 1] {
+    std::array::from_fn(|k| if k == 0 { 0.0 } else { smax / 2f32.powi((LEVELS - k) as i32) })
+}
+
+/// Hat-function weight of level `k` for σ `s`.
+fn hat_weight(lv: &[f32; LEVELS + 1], k: usize, s: f32, blend: Blend) -> f32 {
+    let c = lv[k];
+    let w = if k > 0 && s >= lv[k - 1] && s <= c {
+        (s - lv[k - 1]) / (c - lv[k - 1]).max(1e-6)
+    } else if k + 1 < lv.len() && s >= c && s <= lv[k + 1] {
+        (lv[k + 1] - s) / (lv[k + 1] - c).max(1e-6)
+    } else if k + 1 == lv.len() && s >= c {
+        1.0
+    } else {
+        0.0
+    };
+    match blend {
+        Blend::Frozen => w,
+        Blend::Snapped if w < MIN_WEIGHT => 0.0,
+        Blend::Snapped if w > 1.0 - MIN_WEIGHT => 1.0,
+        Blend::Snapped => w,
+    }
+}
+
 /// Blurs `src` over `out` with a per-pixel σ (`sigma(x, y)`, ≤ `smax`).
-fn variable_blur(src: &Image, out: Rect, ctx: &Ctx, smax: f32, trim_levels: bool, sigma: impl Fn(f32, f32) -> f32) -> Vec<f32> {
+fn variable_blur(src: &Image, out: Rect, ctx: &Ctx, smax: f32, blend: Blend, sigma: impl Fn(f32, f32) -> f32) -> Vec<f32> {
+    let trim_levels = blend == Blend::Frozen;
     let n = src.ch;
     if n == 0 || out.is_empty() {
         return Vec::new();
@@ -51,27 +92,14 @@ fn variable_blur(src: &Image, out: Rect, ctx: &Ctx, smax: f32, trim_levels: bool
     if trim_levels && src.data.len() != source_len {
         return Vec::new();
     }
-    // Level σs: 0, then smax / 2^(LEVELS-1) … smax.
-    let lv: Vec<f32> = std::iter::once(0.0).chain((0..LEVELS).map(|k| smax / 2f32.powi((LEVELS - 1 - k) as i32))).collect();
+    let lv = level_sigmas(smax);
     let sig: Vec<f32> = (0..pixels)
         .map(|i| {
             let (x, y) = xy(out, i);
             sigma(x as f32 + 0.5, y as f32 + 0.5).clamp(0.0, smax)
         })
         .collect();
-    // Hat-function weight of level k for σ s.
-    let weight = |k: usize, s: f32| -> f32 {
-        let c = lv[k];
-        if k > 0 && s >= lv[k - 1] && s <= c {
-            (s - lv[k - 1]) / (c - lv[k - 1]).max(1e-6)
-        } else if k + 1 < lv.len() && s >= c && s <= lv[k + 1] {
-            (lv[k + 1] - s) / (lv[k + 1] - c).max(1e-6)
-        } else if k + 1 == lv.len() && s >= c {
-            1.0
-        } else {
-            0.0
-        }
-    };
+    let weight = |k: usize, s: f32| hat_weight(&lv, k, s, blend);
     let p = if trim_levels {
         // The window is exactly src.rect: read interleaved channels together,
         // retaining the same multiplication and alpha order as premul_window.
@@ -153,7 +181,7 @@ pub(crate) fn tilt_shift(src: &Image, out: Rect, ctx: &Ctx, blur: f32, centre: (
     // A NaN amount must not become the upper bound of f32::clamp below.
     let smax = sigma_of(blur).max(0.0);
     let (f0, f1) = (focus.max(0.0), focus.max(0.0) + transition.max(1e-3));
-    variable_blur(src, out, ctx, smax, true, |x, y| {
+    variable_blur(src, out, ctx, smax, Blend::Frozen, |x, y| {
         let d = ((x - cx) * nx + (y - cy) * ny).abs() / ss;
         smax * smoothstep(f0, f1, d)
     })
@@ -190,7 +218,7 @@ pub(crate) fn iris(src: &Image, out: Rect, ctx: &Ctx, pins: &[IrisPin]) -> Vec<f
     } else {
         None
     };
-    variable_blur(src, out, ctx, smax, true, |x, y| {
+    variable_blur(src, out, ctx, smax, Blend::Frozen, |x, y| {
         if let Some(prepared) = &prepared {
             prepared.iter().map(|p| p.sigma(x, y)).fold(f32::MAX, f32::min)
         } else {
@@ -255,7 +283,7 @@ pub(crate) fn field(src: &Image, out: Rect, ctx: &Ctx, pins: &[FieldPin]) -> Vec
     let smax = pins.iter().map(|p| sigma_of(p.blur)).fold(0.0, f32::max);
     let pts: Vec<(f32, f32, f32)> =
         pins.iter().map(|p| (b.x0 as f32 + p.x * b.width() as f32, b.y0 as f32 + p.y * b.height() as f32, sigma_of(p.blur))).collect();
-    variable_blur(src, out, ctx, smax, false, |x, y| {
+    variable_blur(src, out, ctx, smax, Blend::Snapped, |x, y| {
         let (mut ws, mut s) = (0.0f32, 0.0f32);
         for &(px, py, sg) in &pts {
             let w = 1.0 / ((x - px).powi(2) + (y - py).powi(2) + 1.0);
