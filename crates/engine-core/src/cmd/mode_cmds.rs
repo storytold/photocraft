@@ -402,7 +402,9 @@ fn with_released_movement_locks<R>(l: &mut Layer, f: impl FnOnce(&mut Layer) -> 
 /// whose four floats a pixel are past the working-memory budget.
 fn composite(doc: &Document, opaque: bool, cmd: &str) -> Result<Vec<[f32; 4]>> {
     crate::file_cmds::check_flattenable(doc, cmd)?;
-    crate::allocation::check_dense(doc.bounds(), std::mem::size_of::<[f32; 4]>() as u64, "Indexed Color")?;
+    // The flattened image (four floats a pixel), the layer's pixels made from it (its channels
+    // as floats, up to four) while it is still held, and the 8-bit surface they are written to.
+    crate::allocation::check_dense(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + 4, "Indexed Color")?;
     let mut px = crate::image_cmds::flatten_whole(doc, cmd)?.into_px();
     // Over white in place: a composited copy beside the flatten would double the budget charged.
     if opaque {
