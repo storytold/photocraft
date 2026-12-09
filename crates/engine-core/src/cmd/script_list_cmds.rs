@@ -50,6 +50,12 @@ pub fn over_limits(entries: &[LoadedScript]) -> Option<String> {
     if let Some(why) = entries.iter().find_map(entry_over_limits) {
         return Some(why);
     }
+    // A text is known by its name: two of one name would be one row in the window.
+    if let Some(e) =
+        entries.iter().enumerate().find(|(i, e)| e.path.is_none() && entries[..*i].iter().any(|o| o.path.is_none() && o.name == e.name)).map(|(_, e)| e)
+    {
+        return Some(format!("two listed scripts kept as text share the name \"{}\"", e.name));
+    }
     let texts = || entries.iter().filter_map(|e| e.source.as_deref());
     if texts().any(|t| t.len() > MAX_STORED_SOURCE) {
         return Some(format!("a script kept in the list can be at most {} KiB", MAX_STORED_SOURCE >> 10));
@@ -76,6 +82,9 @@ fn entry_over_limits(e: &LoadedScript) -> Option<String> {
 pub(crate) fn within_limits(mut entries: Vec<LoadedScript>) -> Vec<LoadedScript> {
     let mut kept = 0;
     entries.retain(|e| entry_over_limits(e).is_none());
+    // The first text of a name is kept, as a load would replace it ([`over_limits`]).
+    let mut names = std::collections::HashSet::new();
+    entries.retain(|e| e.path.is_some() || names.insert(e.name.clone()));
     entries.retain(|e| {
         let text = e.source.as_deref().map_or(0, str::len);
         let fits = text <= MAX_STORED_SOURCE && kept + text <= MAX_STORED_TOTAL;
@@ -185,10 +194,11 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
             if source.len() > MAX_STORED_SOURCE {
                 return Err(bad(cmd, format!("a script kept in the list can be at most {} KiB; load it from a file", MAX_STORED_SOURCE >> 10)));
             }
-            // A text of the same name it replaces doesn't count.
+            // The text of the same name it replaces (the first) doesn't count.
             let same = file_name(name);
-            let kept: usize =
-                s.prefs().scripts.entries.iter().filter(|e| e.path.is_some() || e.name != same).filter_map(|e| e.source.as_ref()).map(String::len).sum();
+            let entries = &s.prefs().scripts.entries;
+            let replaced = entries.iter().position(|e| e.path.is_none() && e.name == same);
+            let kept: usize = entries.iter().enumerate().filter(|(i, _)| Some(*i) != replaced).filter_map(|(_, e)| e.source.as_ref()).map(String::len).sum();
             if kept + source.len() > MAX_STORED_TOTAL {
                 return Err(bad(
                     cmd,
@@ -339,6 +349,18 @@ mod tests {
         assert_eq!(r["scripts"].as_array().map(Vec::len), Some(2), "one row per name");
         let run = crate::script_cmds::resolve_in(&s, &json!({"index": 0})).unwrap();
         assert_eq!(run, ("a.jsx".to_owned(), "second".to_owned(), Some("One".to_owned())), "the new text, the tags kept");
+    }
+
+    /// A preference set can't list two texts of one name either, and a saved list holding two
+    /// loads with the first.
+    #[test]
+    fn two_texts_of_one_name_are_refused_from_a_preference_set_and_cut_on_load() {
+        let mut s = session();
+        let two = json!([{"name": "a.jsx", "source": "1"}, {"name": "a.jsx", "source": "2"}]);
+        assert!(s.execute("prefs.set", json!({"path": "scripts.entries", "value": two})).is_err());
+        let kept = within_limits(serde_json::from_value(two).unwrap());
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].source.as_deref(), Some("1"));
     }
 
     /// A script listed some other way than Load (a preferences file) runs only if Load would have
