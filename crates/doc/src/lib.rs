@@ -977,6 +977,22 @@ impl AlphaChannel {
     }
 }
 
+/// Layer Mask Display Options: the colour and opacity of the layer mask rubylith. One setting per
+/// document, shared by all its layer masks; a PSD keeps it in its global layer mask info.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct MaskOverlay {
+    pub color: Color,
+    /// 0..1.
+    pub opacity: f32,
+}
+
+impl Default for MaskOverlay {
+    /// Red at 50 %, as for a new alpha channel.
+    fn default() -> Self {
+        Self { color: AlphaChannel::DEFAULT_COLOR, opacity: 0.5 }
+    }
+}
+
 /// A raw PSD global tagged block: (signature, key, data).
 pub type PsdGlobalBlock = ([u8; 4], [u8; 4], Arc<Vec<u8>>);
 
@@ -1033,6 +1049,10 @@ pub struct Document {
     /// Quick Mask was entered with no selection, so an untouched white mask (Color Indicates
     /// Masked Areas) leaves no selection rather than Select All.
     pub quick_mask_unselected: bool,
+    /// Layer Mask Display Options as the file had them, or as the session last gave them before a
+    /// save; `None`: a file without them, which opens with the value last confirmed. The session
+    /// keeps the live value outside history (`DocState::mask_overlay`).
+    pub mask_overlay: Option<MaskOverlay>,
     /// Patterns stored with the document (PSD `Patt`/`Pat2`/`Pat3`): those its layers use, plus
     /// any imported with it.
     pub patterns: Vec<Pattern>,
@@ -1128,6 +1148,7 @@ impl Document {
             clipping_path: None,
             quick_mask: None,
             quick_mask_unselected: false,
+            mask_overlay: None,
             patterns: Vec::new(),
             color_table: None,
             color_indices: None,

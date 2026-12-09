@@ -2356,6 +2356,9 @@ mod warp_remove_split_tests;
 #[path = "group_warp_greyed_tests.rs"]
 mod group_warp_greyed_tests;
 
+#[path = "warp_bend_handle_tests.rs"]
+mod warp_bend_handle_tests;
+
 // ---- A smart object's box keeps referencing its own bounds ----
 
 /// The smart object on the active layer.

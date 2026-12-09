@@ -442,6 +442,11 @@ pub fn start_save(
     if app.jobs.saves.iter().any(|s| s.path == path) {
         return Err(crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]));
     }
+    // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
+    if let Some(index) = app.session.active_index() {
+        app.session.own_mask_overlay(index);
+    }
+    let st = app.session.active().ok_or("no document")?;
     let (snapshot, doc, revision) = (Arc::clone(&st.doc), st.doc.id, st.revision);
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
@@ -632,11 +637,17 @@ pub fn try_cancel(app: &mut PhotocraftApp, id: JobId) -> Result<(), CancelRefuse
 /// the UI thread before and stayed silent, so Beep When Done doesn't beep for them.
 const QUIET_JOBS: &[&str] = &["edit.copy", "edit.copyMerged", "select.loadSelection", "select.loadLuminosity"];
 
+/// Whether `e` is a job that reports what it finished when stopped (Batch, RAW Develop's Save Images) ending with that
+/// report after a cancel: a stop the user asked for, not a finished operation.
+fn stopped_with_report(e: &JobEvent) -> bool {
+    matches!(e.command.as_str(), "file.automate.batch" | photocraft_engine::file_cmds::RAW_SAVE_IMAGES)
+        && matches!(&e.outcome, JobOutcome::Done(result) if result.get("cancelled").and_then(Value::as_bool) == Some(true))
+}
+
 /// Handles one finished job: optional completion beep, waiting control replies, and the
 /// command-specific open, save, transform and recovery paths.
 fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
-    let cancelled_batch =
-        e.command == "file.automate.batch" && matches!(&e.outcome, JobOutcome::Done(result) if result.get("cancelled").and_then(Value::as_bool) == Some(true));
+    let cancelled_batch = stopped_with_report(&e);
     // Preferences ▸ General ▸ Beep When Done (off by default): a finished operation beeps, like
     // the reference application's cue. Cancelling is the user's own action and stays silent.
     if matches!(e.outcome, JobOutcome::Done(_))
@@ -668,8 +679,8 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     if crate::prefs_ui::on_recovery_event(app, &e) {
         return;
     }
-    // Camera Raw's open-time re-develop and its final step.
-    if crate::camera_raw_ui::on_redevelop_event(app, &e) {
+    // Camera Raw's open-time re-develop and its final step, and RAW Develop's Save Images.
+    if crate::camera_raw_ui::on_job_event(app, &e) {
         return;
     }
     if app.jobs.place.as_ref().is_some_and(|p| p.job == e.id)

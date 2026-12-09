@@ -29,6 +29,7 @@ mod paths;
 mod place_steps;
 mod processing;
 mod raw_open;
+mod raw_save_images;
 mod save;
 
 pub use batch_naming::plan as plan_batch_names;
@@ -68,6 +69,7 @@ pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_
 pub(crate) use place_steps::PlaceSteps;
 use processing::{conditional_mode_change, fit_image, flatten_all_effects, flatten_all_masks, image_processor, load_files_into_stack};
 pub use raw_open::apply_raw_color_space;
+pub use raw_save_images::{RAW_SAVE_IMAGES, RawSaveInput, raw_save_formats, raw_save_problem, save_raw_images};
 pub use save::SaveOpts;
 pub(crate) use save::encode;
 use save::save_a_copy;
@@ -412,6 +414,16 @@ pub fn specs() -> Vec<CommandSpec> {
             native,
             image_processor
         ),
+        // RAW Develop's Save Images: the window's Save, and the same without the GUI. Not a menu-bar item.
+        spec!(
+            RAW_SAVE_IMAGES,
+            "Save Images",
+            &[],
+            None,
+            r##"{"files":[{"path":str,"settings":json? (RAW Develop settings; default: the defaults),"demosaic":"ahd|mhc|bilinear"="ahd"}…],"options":json? (the Save Options as RAW Develop keeps them: preset, destination "sameLocation|newLocation", folder, parts (up to four name parts), begin, extension "lower|upper", format "jpeg|tiff|psd|png|…", quality, limitSize, limitKb, space "srgb|adobeRgb|proPhoto|displayP3", depth "bits8|bits16", intent, resize, fit "widthHeight|dimensions|longSide|shortSide|megapixels|percentage", width, height, side, megapixels, percent, dontEnlarge, resolution, sharpen, sharpenFor "screen|mattePaper|glossyPaper", amount "low|standard|high"; an unknown option, a format without a writer and the metadata choices are refused)} → {files, errors:[{file, error}], warnings:[{file, warning}], nextBegin, stopped} (each raw is developed with its settings and written under its name; a taken name is never replaced but reported, and the other files are still written)"##,
+            native,
+            raw_save_images::raw_save_images
+        ),
         spec!(
             "file.scripts.loadFilesIntoStack",
             "Load Files into Stack…",
@@ -491,6 +503,10 @@ mod file_info_history_page_tests;
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "file_cmds/open_as_wrong_format_tests.rs"]
+mod open_as_wrong_format_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/batch_log_format_tests.rs"]

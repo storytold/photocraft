@@ -60,7 +60,11 @@ fn assert_in_mode(s: &Session, mode: &str, what: &str) {
 }
 
 fn effect_colour_params(kind: &str) -> Value {
-    if kind == "bevelEmboss" { json!({"highlightColor": "#ff3300", "shadowColor": "#334488"}) } else { json!({"color": "#ff3300"}) }
+    match kind {
+        "bevelEmboss" => json!({"highlightColor": "#ff3300", "shadowColor": "#334488"}),
+        "gradientOverlay" => json!({"from": "#ff3300", "to": "#3366ff"}),
+        _ => json!({"color": "#ff3300"}),
+    }
 }
 
 #[test]

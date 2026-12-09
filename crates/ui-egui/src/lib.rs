@@ -257,7 +257,7 @@ pub use services::{
     AutomationServices, AutomationWriteFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn, ClipboardSetFn, ClipboardUnreadableFn,
     CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource, FileStamp,
     FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
-    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn,
+    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn, TrashFn,
     WindowFrameFn, WriteFn,
 };
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
@@ -626,6 +626,8 @@ pub struct PhotocraftApp {
     /// The open-time re-develops (or their Camera Raw steps) running in the background, one per
     /// raw being opened.
     pub(crate) raw_redevelop: Vec<camera_raw_ui::Redevelop>,
+    /// RAW Develop's Save Images while its job runs.
+    pub(crate) raw_save: Option<camera_raw_ui::RawSave>,
     /// Filter › Adaptive Wide Angle dialog (wide_angle_ui).
     pub(crate) wide_angle: Option<wide_angle_ui::WideAngleApp>,
     /// What each open Color Picker's live target was when it opened, to put back on Cancel
@@ -665,6 +667,15 @@ pub struct PhotocraftApp {
     /// A layer whose row the Layers panel opens for renaming in its next pass (Layer › Rename
     /// Layer, the row menu's Rename Layer…).
     pub(crate) layers_rename: Option<photocraft_doc::LayerId>,
+    /// The Layers panel's rows hold key focus that a click gave them (not Tab): their arrow keys go to the tool, as on
+    /// the canvas (`panels::layers_arrows_to_tool`).
+    pub(crate) layers_rows_clicked: bool,
+    /// The widget holding key focus while it was the Layers panel's rows, as the panel's last drawn pass saw it:
+    /// `panels::layers_arrows_to_tool` routes arrows only while it still has the focus.
+    pub(crate) layers_rows_focus: Option<egui::Id>,
+    /// Arrow keys that came after a press on the Layers panel in one input batch, held until the panel has taken the
+    /// press (`panels::layers_arrows_to_tool`).
+    pub(crate) layers_held_arrows: crate::panels::LayersHeldArrows,
     /// The Smart Filter row selected on its own, per document ([`crate::smart_ui::selected`]).
     pub(crate) smart_filter_picks: crate::smart_ui::FilterPicks,
     /// Select › Find Layers: the Layers panel's Name filter takes the focus in its next pass.
@@ -695,6 +706,9 @@ pub struct PhotocraftApp {
     pub(crate) color_picker_preview: Option<color_picker_preview::Preview>,
     /// The brush tip last drawn for the cursor, with the key it was built for (`brush_cursor`).
     pub(crate) brush_tip: Option<(brush_cursor::TipKey, craft::ui::canvas_controls::brush::BrushTip)>,
+    /// The pixel cell of the Pencil, or the Eraser in Pencil or Block mode, when this pass's cursor hides the pointer
+    /// for it: the canvas shows it in the pointer's place (`brush_feedback::show_tip_cell`).
+    pub(crate) tip_cell: Option<tools::brush_feedback::TipCellOutline>,
     /// What the brush ring last read under the pointer and the look it gave, and the read still running
     /// (`brush_cursor::ring_tone`).
     pub(crate) ring_backdrop: brush_cursor::RingBackdrop,
@@ -1085,11 +1099,25 @@ mod move_shift_diagonal_tests;
 #[cfg(test)]
 mod layer_reveal_automation_tests;
 #[cfg(test)]
+mod layers_active_thumbnail_frame_tests;
+#[cfg(test)]
+mod layers_artboard_child_thumbnail_tests;
+#[cfg(test)]
 mod layers_artboard_row_ctrl_click_tests;
 #[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
+mod layers_hidden_eye_box_tests;
+#[cfg(test)]
+mod layers_lock_icon_tests;
+#[cfg(test)]
 mod layers_rows_tests;
+#[cfg(test)]
+mod layers_thumbnail_checker_tests;
+#[cfg(test)]
+mod layers_thumbnail_layer_bounds_box_tests;
+#[cfg(test)]
+mod layers_thumbnail_sizes_tests;
 #[cfg(test)]
 mod layers_thumbnail_tests;
 

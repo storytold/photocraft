@@ -66,7 +66,7 @@ fn every_kind_round_trips_through_params() {
 #[test]
 fn vibrance_temperature_and_tint_keys_clamp_silently() {
     let a = from_params("vibrance", &json!({"temperature": 50, "tint": -25}), None, ColorMode::Rgb).unwrap();
-    assert!(matches!(a, Adjustment::Vibrance { vibrance: 0.0, saturation: 0.0, temperature: 50.0, tint: -25.0 }), "{a:?}");
+    assert!(matches!(a, Adjustment::Vibrance { vibrance: 0.0, saturation: 0.0, temperature: 50.0, tint: -25.0, .. }), "{a:?}");
     for (typed, want) in [(999.0, 100.0), (-999.0, -100.0), (100.0, 100.0), (-100.0, -100.0)] {
         let c = from_params("vibrance", &json!({"temperature": typed, "tint": typed}), None, ColorMode::Rgb).unwrap();
         assert!(matches!(c, Adjustment::Vibrance { temperature: t, tint: n, .. } if t == want && n == want), "{typed} -> {c:?}");

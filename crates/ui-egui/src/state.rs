@@ -280,6 +280,11 @@ pub struct UiState {
     /// Reference point for the current type editing session (document coordinates).
     #[serde(skip)]
     pub type_transform_pivot: Option<[f64; 2]>,
+    /// The coalesce key of the last typed Layers panel Opacity/Fill commit and the document
+    /// revision right after it: the next commit joins that History state only while the revision
+    /// is unchanged (#19891).
+    #[serde(skip)]
+    pub layer_field_commit: Option<(String, u64)>,
     /// Content-Aware Move's Transform On Drop box, waiting for ↩ / Esc.
     #[serde(default, skip_deserializing)]
     pub cam_transform: Option<CamTransform>,
@@ -302,6 +307,10 @@ pub struct UiState {
     pub clone_source: Option<[f64; 2]>,
     #[serde(default)]
     pub clone_offset: Option<[f64; 2]>,
+    /// The desktop took an ⌥-click since the last one that reached the canvas (`alt_grab`): the
+    /// Clone Stamp's no-source alert then says how to get ⌥-click back.
+    #[serde(skip)]
+    pub alt_click_grabbed: bool,
     /// Pattern Stamp aligned origin in document pixels, kept across strokes.
     #[serde(default)]
     pub pattern_stamp_phase: Option<[f32; 2]>,
@@ -596,6 +605,7 @@ impl Default for UiState {
             text_edit_return_tool: None,
             type_transform: None,
             type_transform_pivot: None,
+            layer_field_commit: None,
             cam_transform: None,
             transform: None,
             symmetry_transform: None,
@@ -615,6 +625,7 @@ impl Default for UiState {
             tool_brushes: Vec::new(),
             clone_source: None,
             clone_offset: None,
+            alt_click_grabbed: false,
             pattern_stamp_phase: None,
             extras: Extras::default(),
             document_snap: Default::default(),
