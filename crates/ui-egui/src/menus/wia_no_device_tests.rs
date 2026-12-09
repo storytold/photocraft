@@ -8,10 +8,11 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::menus::invoke;
 
-/// The alert's message: our own words for the reference's no-device notice. Only the Windows
-/// tests read it; off Windows the item opens nothing.
+/// The alert's message while device enumeration is not wired: the engine reports
+/// `enumerated: false`, so the alert says the search is not available instead of blaming a device
+/// it never queried. Only the Windows tests read it; off Windows the item opens nothing.
 #[cfg(target_os = "windows")]
-const MESSAGE: &str = "No WIA-compatible device was found.";
+const MESSAGE: &str = "PhotoCraft cannot search for WIA devices yet.";
 
 /// An app without a document, or with a 60 x 40 white one.
 fn app_with(document: bool) -> (Box<PhotocraftApp>, egui::Context) {
@@ -95,11 +96,18 @@ fn off_windows_the_menu_item_keeps_todays_silent_path() {
 
 /// Only a result that reports an empty device list opens the alert: once real enumeration names
 /// a device, the menu item is silent as it is today, and a result without the list changes nothing.
+/// The "check the device" advice belongs to an empty list from a real enumeration only; without
+/// one (today's builds) a connected scanner is missed too, so the alert must not blame the device.
 /// The helper it pins belongs to the Windows arm.
 #[cfg(target_os = "windows")]
 #[test]
 fn only_an_empty_device_list_reads_as_no_device() {
-    assert!(invoke::lists_no_wia_device(&json!({"devices": []})), "an empty list reports no device");
-    assert!(!invoke::lists_no_wia_device(&json!({"devices": ["WIA Imaging Device"]})), "a reported device stays silent");
-    assert!(!invoke::lists_no_wia_device(&json!({})), "a result without the list changes nothing");
+    let searched = invoke::wia_no_device_text(&json!({"enumerated": true, "devices": []})).expect("an empty list reports no device");
+    assert_eq!(searched.0, "No WIA-compatible device was found.");
+    assert!(searched.1.contains("connected"), "a real empty search asks to check the device: {}", searched.1);
+    let not_searched = invoke::wia_no_device_text(&json!({"enumerated": false, "devices": []})).expect("the alert still answers the click");
+    assert_ne!(not_searched, searched, "an empty list nobody searched does not read as a measured missing device");
+    assert!(!not_searched.1.contains("switched on"), "no advice to check a device that was never queried: {}", not_searched.1);
+    assert!(invoke::wia_no_device_text(&json!({"devices": ["WIA Imaging Device"]})).is_none(), "a reported device stays silent");
+    assert!(invoke::wia_no_device_text(&json!({})).is_none(), "a result without the list changes nothing");
 }

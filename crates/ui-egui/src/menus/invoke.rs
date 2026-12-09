@@ -401,9 +401,8 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         #[cfg(target_os = "windows")]
         "file.import.wiaSupport" => {
             let r = app.run("file.import.wiaSupport", params.clone())?;
-            if lists_no_wia_device(&r) {
-                let alert = craft::ui::dialog::Alert::new(tl!("WIA Support"), tl!("No WIA-compatible device was found."))
-                    .tone(craft::theme::variant::Tone::Bad, tl!("Check that the device is connected to the computer and switched on."));
+            if let Some((message, hint)) = wia_no_device_text(&r) {
+                let alert = craft::ui::dialog::Alert::new(tl!("WIA Support"), message).tone(craft::theme::variant::Tone::Bad, hint);
                 crate::dialogs::alerts::show(app, alert);
             }
             Ok(r)
@@ -489,13 +488,26 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
     result.map(Some)
 }
 
-/// Whether a `file.import.wiaSupport` result reports no device: its `devices` list, empty on
-/// today's Windows builds and once real enumeration finds none. A list that names devices, or a
-/// result without one, opens nothing: the no-device alert must not fire once real enumeration
-/// reports a scanner or camera. Only the Windows arm uses it; off Windows that arm is not built.
+/// The no-device alert's message and hint for a `file.import.wiaSupport` result, or `None` when
+/// it opens nothing: a list that names devices, or a result without one. An empty list from a
+/// real enumeration (`enumerated: true`) gets the "connect and switch it on" advice; today's
+/// Windows builds report `enumerated: false`, where a connected scanner would be missed too, so
+/// the alert says the search is not available yet instead of blaming the device. Only the
+/// Windows arm uses it; off Windows that arm is not built.
 #[cfg(target_os = "windows")]
-pub(crate) fn lists_no_wia_device(result: &Value) -> bool {
-    result.get("devices").and_then(Value::as_array).is_some_and(|devices| devices.is_empty())
+pub(crate) fn wia_no_device_text(result: &Value) -> Option<(&'static str, &'static str)> {
+    let devices = result.get("devices").and_then(Value::as_array)?;
+    if !devices.is_empty() {
+        return None;
+    }
+    if result.get("enumerated").and_then(Value::as_bool) == Some(true) {
+        Some((tl!("No WIA-compatible device was found."), tl!("Check that the device is connected to the computer and switched on.")))
+    } else {
+        Some((
+            tl!("PhotoCraft cannot search for WIA devices yet."),
+            tl!("A connected scanner or camera is not found either; importing through WIA is not available in this version."),
+        ))
+    }
 }
 
 /// Dispatch UI actions and dialogs, falling back to the engine for other commands.
