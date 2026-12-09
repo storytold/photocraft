@@ -666,6 +666,15 @@ pub struct PhotocraftApp {
     /// A layer whose row the Layers panel opens for renaming in its next pass (Layer › Rename
     /// Layer, the row menu's Rename Layer…).
     pub(crate) layers_rename: Option<photocraft_doc::LayerId>,
+    /// The Layers panel's rows hold key focus that a click gave them (not Tab): their arrow keys go to the tool, as on
+    /// the canvas (`panels::layers_arrows_to_tool`).
+    pub(crate) layers_rows_clicked: bool,
+    /// The widget holding key focus while it was the Layers panel's rows, as the panel's last drawn pass saw it:
+    /// `panels::layers_arrows_to_tool` routes arrows only while it still has the focus.
+    pub(crate) layers_rows_focus: Option<egui::Id>,
+    /// Arrow keys that came after a press on the Layers panel in one input batch, held until the panel has taken the
+    /// press (`panels::layers_arrows_to_tool`).
+    pub(crate) layers_held_arrows: crate::panels::LayersHeldArrows,
     /// The Smart Filter row selected on its own, per document ([`crate::smart_ui::selected`]).
     pub(crate) smart_filter_picks: crate::smart_ui::FilterPicks,
     /// Select › Find Layers: the Layers panel's Name filter takes the focus in its next pass.

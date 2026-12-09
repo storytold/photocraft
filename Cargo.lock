@@ -6613,6 +6613,7 @@ dependencies = [
  "craft-nightly",
  "craft-svg",
  "craft-update",
+ "craft-win32",
  "craft-xml",
  "eframe",
  "egui",
