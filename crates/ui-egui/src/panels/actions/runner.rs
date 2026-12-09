@@ -165,13 +165,13 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &str, from: usize, id: &str,
     Ok(Some(dialog))
 }
 
-/// Route playback and Record Again to the same settings editor used by the command. A sizing
-/// command opens on `values`; the other editors take theirs from [`open_recorded_editor`].
+/// Route playback and Record Again to the same settings editor used by the command. Sizing
+/// and Fit Image open on `values`; the other editors are filled by [`open_recorded_editor`].
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
     if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
     } else if command == crate::dialogs::fit_image_ui::COMMAND {
-        crate::view_cmds::dialogs::open_command_form(app, command, &label_of(command)).ok_or_else(|| tl!("No document.").into())
+        crate::view_cmds::dialogs::open_fit_image_step(app, &label_of(command), values).ok_or_else(|| tl!("No document.").into())
     } else if crate::filter_dialog::has_dialog(command)
         || crate::adjust_dialog::has_dialog(command)
         || (command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app))
@@ -203,7 +203,7 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         Err(None) => {}
     }
     let dialog = open_step_editor(app, id, &values)?;
-    if !crate::sizing::is_sizing(id) {
+    if !crate::sizing::is_sizing(id) && id != crate::dialogs::fit_image_ui::COMMAND {
         fill_editor(app, dialog, &values);
     }
     Ok(dialog)
@@ -509,7 +509,8 @@ impl ActionRunner for ShellRunner<'_> {
         // next step when it is confirmed (`resume`). Agents play headlessly.
         if show_dialog
             && interactive
-            && (crate::filter_dialog::has_dialog(id)
+            && (id == crate::dialogs::fit_image_ui::COMMAND
+                || crate::filter_dialog::has_dialog(id)
                 || crate::adjust_dialog::has_dialog(id)
                 || (id == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(self.app)))
         {

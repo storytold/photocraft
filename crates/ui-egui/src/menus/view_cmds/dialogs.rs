@@ -4,7 +4,7 @@ use crate::dialogs::image_processor_ui;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult, set_param_field};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::requests::PathKind;
 
@@ -61,6 +61,18 @@ pub(crate) fn open_command_form(app: &mut PhotocraftApp, id: &str, label: &str) 
     } else {
         Some(open_form(app, id, label, rows, fields, Value::Null))
     }
+}
+
+/// Open Fit Image on the recorded values so the form's Reset returns to the action step.
+pub(crate) fn open_fit_image_step(app: &mut PhotocraftApp, label: &str, values: &Value) -> Option<DialogId> {
+    let id = crate::dialogs::fit_image_ui::COMMAND;
+    let (rows, mut fields) = params_for(app, id)?;
+    for row in &rows {
+        if let Some(value) = values.get(&row.key) {
+            let _ = set_param_field(&rows, &mut fields, &row.key, value.clone());
+        }
+    }
+    Some(open_form(app, id, label, rows, fields, Value::Null))
 }
 
 /// Opens the hosted parameter form of command `id`. `fixed` holds values the command needs that no row edits.

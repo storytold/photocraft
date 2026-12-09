@@ -278,3 +278,77 @@ fn filter_and_adjustment_previews_retain_permissions_before_evaluation() {
         assert_eq!(h.state().session.actions().list, original);
     }
 }
+
+#[test]
+fn fit_image_record_again_opens_and_keeps_all_recorded_values() {
+    let recorded = json!({"width":4,"height":3,"dontEnlarge":true});
+    let mut h = harness("file.automate.fitImage", recorded.clone());
+    h.state_mut().session.edit_prefs(|prefs| {
+        prefs.dialogs.insert("file.automate.fitImage".into(), json!({"width":7,"height":6,"dontEnlarge":false}));
+    });
+    let dialog = open(&mut h);
+    let fields = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.id == dialog).unwrap().fields.unwrap();
+    for key in ["width", "height", "dontEnlarge"] {
+        assert_eq!(fields[key], recorded[key], "{key} opened with the recorded value");
+    }
+    confirm(&mut h, dialog).unwrap();
+    let action = h.state().session.actions().list.action(0).unwrap();
+    assert_eq!(action.steps[0].params, recorded, "unchanged confirmation keeps the step");
+    assert_eq!(h.state().session.active().unwrap().doc.size, photocraft_engine::doc::Size::new(4, 3));
+}
+
+#[test]
+fn fit_image_modal_playback_opens_and_uses_recorded_values() {
+    let recorded = json!({"width":4,"height":3,"dontEnlarge":true});
+    let mut h = harness("file.automate.fitImage", recorded.clone());
+    h.state_mut().session.actions_mut().list.toggle_step(0, 0).unwrap();
+    let play = |h: &mut Harness<'static, Box<PhotocraftApp>>| {
+        let played = h.state_mut().run("actions.play", json!({"action":"A"})).unwrap();
+        let dialog = serde_json::from_value(played["paused"]["dialog"].clone()).unwrap_or_else(|err| panic!("Fit Image paused on a dialog: {err}: {played}"));
+        h.run_steps(3);
+        dialog
+    };
+    let size = h.state().session.active().unwrap().doc.size;
+    let dialog = play(&mut h);
+    cancel(&mut h, dialog);
+    assert_eq!(h.state().session.active().unwrap().doc.size, size);
+    assert!(h.state().session.active().unwrap().doc.selection.is_none(), "Cancel stops playback");
+    assert!(h.state().paused_playbacks.paused.is_empty());
+
+    let dialog = play(&mut h);
+    let fields = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.id == dialog).unwrap().fields.unwrap();
+    for key in ["width", "height", "dontEnlarge"] {
+        assert_eq!(fields[key], recorded[key], "{key} opened with the recorded value");
+    }
+    confirm(&mut h, dialog).unwrap();
+    assert_eq!(h.state().session.active().unwrap().doc.size, photocraft_engine::doc::Size::new(4, 3));
+    assert!(h.state().session.active().unwrap().doc.selection.is_some(), "playback resumed");
+}
+
+#[test]
+fn fit_image_record_again_reset_restores_the_recorded_values() {
+    use egui_kittest::kittest::Queryable;
+
+    let recorded = json!({"width":4,"height":3,"dontEnlarge":true});
+    let mut h = harness("file.automate.fitImage", recorded.clone());
+    h.state_mut().session.edit_prefs(|prefs| {
+        prefs.dialogs.insert("file.automate.fitImage".into(), json!({"width":7,"height":6,"dontEnlarge":false}));
+    });
+    let dialog = open(&mut h);
+    assert_eq!(set_field(&mut h, dialog, "width", json!(6))["ok"], true);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    let pos = h.get_by_label("Reset").rect().center();
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::ALT });
+        h.run_steps(1);
+    }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(3);
+
+    let fields = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.id == dialog).unwrap().fields.unwrap();
+    for key in ["width", "height", "dontEnlarge"] {
+        assert_eq!(fields[key], recorded[key], "Reset restores the recorded {key}");
+    }
+}
