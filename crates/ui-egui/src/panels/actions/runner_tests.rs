@@ -1,4 +1,5 @@
 use super::*;
+use photocraft_engine::actions_cmds::ActionsExt;
 
 use craft::automation::actions::{ActionList, ActionStep};
 use craft::automation::ui::actions::{ActionSelection, ActionsEvent, ActionsHost};
@@ -21,18 +22,18 @@ fn new_action(name: &str, pairs: Vec<(String, Value)>) -> Action {
 
 /// Add `action` to the session's list.
 fn add_action(app: &mut PhotocraftApp, action: Action) {
-    app.session.actions.list.push(action).expect("a name the list does not hold yet");
+    app.session.actions_mut().list.push(action).expect("a name the list does not hold yet");
 }
 
 /// The steps of action `index` as `(command, params)` pairs, the form the journal and the engine's
 /// results keep.
 fn pairs(app: &PhotocraftApp, index: usize) -> Vec<(String, Value)> {
-    app.session.actions.list.actions()[index].steps.iter().map(|s| (s.command.clone(), s.params.clone())).collect()
+    app.session.actions().list.actions()[index].steps.iter().map(|s| (s.command.clone(), s.params.clone())).collect()
 }
 
 /// The commands of action `index`'s steps.
 fn commands(app: &PhotocraftApp, index: usize) -> Vec<String> {
-    app.session.actions.list.actions()[index].steps.iter().map(|s| s.command.clone()).collect()
+    app.session.actions().list.actions()[index].steps.iter().map(|s| s.command.clone()).collect()
 }
 
 /// Edit the session's actions as a plain vector, to reach states the list's own edits do not
@@ -40,9 +41,9 @@ fn commands(app: &PhotocraftApp, index: usize) -> Vec<String> {
 /// replaces the old one through [`ActionList::replace`], so the revision only moves forward; a
 /// name taken twice is renamed, as for any load.
 fn edit_actions(app: &mut PhotocraftApp, edit: impl FnOnce(&mut Vec<Action>)) {
-    let mut file = app.session.actions.list.to_file();
+    let mut file = app.session.actions().list.to_file();
     edit(&mut file.actions);
-    app.session.actions.list.replace(ActionList::from_file(file));
+    app.session.actions_mut().list.replace(ActionList::from_file(file));
 }
 
 /// Press the footer's Play on the selected action (or `action` from step `from`), as the panel
@@ -195,7 +196,7 @@ fn single_history_dialog_confirmation_and_cancel() {
         assert!(app.session.redo());
         assert_eq!(app.session.active().unwrap().doc.as_ref(), after.as_ref());
         assert!(app.paused_playbacks.paused.is_empty());
-        assert_eq!(app.session.actions.playing, 0);
+        assert_eq!(app.session.recording.playing, 0);
         let count = app.session.active().unwrap().history.past_len();
         app.session.execute("layer.renameLayer", json!({"name":"Outside"})).unwrap();
         assert_eq!(app.session.active().unwrap().history.past_len(), count + 1);
@@ -229,12 +230,21 @@ fn single_history_dialog_refuses_intervening_edit_or_document_switch() {
         assert_eq!(app.session.active().unwrap().history.entries(), history);
         assert!(app.filter_preview.is_none());
         assert!(app.paused_playbacks.paused.is_empty());
-        assert_eq!(app.session.actions.playing, 0);
+        assert_eq!(app.session.recording.playing, 0);
     }
 }
 
 /// Prepare a real paused spelling step with a known document and history boundary, under either grouping policy.
 fn paused_history_spelling(single: bool, gate: Option<Gate>) -> (Box<PhotocraftApp>, std::sync::Arc<photocraft_doc::Document>, usize) {
+    paused_history_spelling_with(single, gate, |_| {})
+}
+
+/// [`paused_history_spelling`] with `edit` applied to the action before it plays, since Done ends a paused action that was changed.
+fn paused_history_spelling_with(
+    single: bool,
+    gate: Option<Gate>,
+    edit: impl FnOnce(&mut Action),
+) -> (Box<PhotocraftApp>, std::sync::Arc<photocraft_doc::Document>, usize) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width":300,"height":100})).unwrap();
     app.run("type.create", json!({"x":10,"y":50,"text":"Teh brwon"})).unwrap();
@@ -250,6 +260,7 @@ fn paused_history_spelling(single: bool, gate: Option<Gate>) -> (Box<PhotocraftA
         ],
     );
     action.dialogs.insert(1);
+    edit(&mut action);
     add_action(&mut app, action);
     app.session.authorize = gate;
     let paused = play(&mut app, &json!({"action":"Spell"})).unwrap();
@@ -273,7 +284,7 @@ fn paused_spelling_repeated_changes_and_errors_keep_one_owned_history() {
             spelling_change(&mut app, params).unwrap();
             let token = app.ui.type_panels.spell.as_ref().unwrap().resume.unwrap();
             assert!(app.paused_playbacks.paused[&token].history.is_some());
-            assert_eq!(app.session.actions.playing, 0);
+            assert_eq!(app.session.recording.playing, 0);
         }
         let st = app.session.active().unwrap();
         let texts: Vec<_> = st
@@ -311,16 +322,16 @@ fn paused_spelling_repeated_changes_and_errors_keep_one_owned_history() {
 #[test]
 fn spelling_playback_blocks_library_edits_until_done() {
     let (mut app, _, _) = paused_history_spelling(false, None);
-    assert_eq!(app.session.actions.playing, 0);
+    assert_eq!(app.session.recording.playing, 0);
     let error = app.run("actions.clearAll", json!({"confirm": true})).unwrap_err();
     assert_eq!(app.ui.status, error);
     assert!(app.ui.status_error);
-    assert_eq!(app.session.actions.list.actions()[0].name, "Spell");
+    assert_eq!(app.session.actions().list.actions()[0].name, "Spell");
     close_spelling(&mut app);
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "Tail");
     app.run("actions.clearAll", json!({"confirm": true})).unwrap();
-    assert!(app.session.actions.list.actions().is_empty());
+    assert!(app.session.actions().list.actions().is_empty());
 }
 
 fn deny_second_spelling_change(id: &str, params: &Value) -> photocraft_engine::Result<()> {
@@ -356,7 +367,7 @@ fn paused_spelling_rejects_external_edit_switch_and_original_gate_before_change(
             }
             close_spelling(&mut app);
             assert!(app.paused_playbacks.paused.is_empty());
-            assert_eq!(app.session.actions.playing, 0);
+            assert_eq!(app.session.recording.playing, 0);
             if scenario == "gate" {
                 assert_eq!(app.session.active().unwrap().doc.layer(app.session.active().unwrap().active_layer.unwrap()).unwrap().name, "Tail");
             } else {
@@ -420,8 +431,8 @@ fn nested_shell_actions_include_view_steps_and_propagate_failures() {
         Some(|id, _| if id == "view.fitOnScreen" { Err(photocraft_engine::EngineError::Other("denied nested view".into())) } else { Ok(()) });
     let r = app.run("actions.play", json!({"action":"Parent"})).unwrap();
     assert!(r["failed"]["error"].as_str().unwrap().contains("denied nested view"));
-    assert!(app.session.actions.playback_stack.is_empty());
-    assert_eq!(app.session.actions.playing, 0);
+    assert!(app.session.recording.playback_stack.is_empty());
+    assert_eq!(app.session.recording.playing, 0);
 
     app.session.authorize = None;
     let dir = tempfile::tempdir().unwrap();
@@ -435,7 +446,7 @@ fn nested_shell_actions_include_view_steps_and_propagate_failures() {
         let output = dir.path().join(if mixed { "mixed" } else { "success" });
         let inputs = if mixed { vec![&input, &corrupt] } else { vec![&input] };
         let batch = json!({"input": inputs, "output": output, "steps": [], "format": "png"});
-        let index = app.session.actions.list.actions().len();
+        let index = app.session.actions().list.actions().len();
         let name = if mixed { "Mixed Batch" } else { "Successful Batch" };
         add_action(&mut app, new_action(name, vec![("file.automate.batch".into(), batch), ("file.new".into(), json!({"width": 2, "height": 2}))]));
         let result = app.run("actions.play", json!({"action": index})).unwrap();
@@ -478,7 +489,7 @@ fn played_view_steps_act_on_the_document_the_steps_before_them_opened() {
     assert_ne!(opened, 0);
     assert!(app.ui.views[opened].pending.ends_with(&[ViewCommands::ZoomIn, ViewCommands::ZoomIn, ViewCommands::FitOnScreen].map(ViewRequest::Command)));
     assert!(app.ui.views[0].pending.is_empty(), "the document open before is left alone");
-    let around = app.session.actions.list.actions().iter().position(|a| a.name == "Around").unwrap();
+    let around = app.session.actions().list.actions().iter().position(|a| a.name == "Around").unwrap();
     assert_eq!(commands(&app, around), ["actions.play"], "the view steps are not recorded a second time");
 }
 
@@ -493,13 +504,13 @@ fn view_menu_commands_record_append_and_replay_after_resize() {
     super::begin_recording(&mut app, Some(0));
     crate::menus::invoke(&mut app, &ctx, "view.fitOnScreen", json!({})).unwrap();
     app.run("actions.stop", json!({})).unwrap();
-    assert_eq!(app.session.actions.list.actions().len(), 1);
+    assert_eq!(app.session.actions().list.actions().len(), 1);
     assert_eq!(commands(&app, 0), ["image.canvasSize", "view.fitOnScreen"]);
     assert_eq!(label_of("view.fitOnScreen"), "Fit on Screen");
     // Persisted actions retain the menu step, and playback fits the new document.
-    let saved = serde_json::to_string(&app.session.actions.list.to_file()).unwrap();
+    let saved = serde_json::to_string(&app.session.actions().list.to_file()).unwrap();
     let file = serde_json::from_str(&saved).unwrap();
-    app.session.actions.list.replace(ActionList::from_file(file));
+    app.session.actions_mut().list.replace(ActionList::from_file(file));
     app.run("file.new", json!({"width": 200, "height": 140})).unwrap();
     app.run("view.actualPixels", json!({})).unwrap();
     let result = app.run("actions.play", json!({"action": 0})).unwrap();
@@ -509,14 +520,14 @@ fn view_menu_commands_record_append_and_replay_after_resize() {
     assert_eq!(app.ui.views[idx].pending.last(), Some(&ViewRequest::Command(ViewCommands::FitOnScreen)));
     // The commands asked, as the canvas runs them on a 100 x 100 canvas: the fit leaves its margin around the resized
     // document.
-    let target = crate::canvas::view_target(&app, idx);
+    let target = crate::canvas::view_target(&app, idx, 1.0, 0.0);
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
     let mut camera = app.ui.views[idx].canvas_view(rect, 1.0, false, 1.0);
     for request in &app.ui.views[idx].pending {
-        request.command().apply(&mut camera, &target, None, 1.0);
+        request.apply(&mut camera, &target, None, 1.0, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP);
     }
     app.ui.views[idx].set_from(&camera, 1.0);
-    assert_eq!(app.ui.views[idx].zoom, 0.75);
+    assert_eq!(app.ui.views[idx].zoom, 0.975);
     assert_eq!(app.ui.views[idx].center, [40.0, 30.0]);
 }
 
@@ -527,7 +538,7 @@ fn view_action_failure_resume_and_authorization() {
     let result = app.run("actions.play", json!({"action": "Fit"})).unwrap();
     assert_eq!(result["ran"], 0);
     assert_eq!(result["failed"]["step"], 0);
-    assert_eq!(app.session.actions.playing, 0);
+    assert_eq!(app.session.recording.playing, 0);
     app.run("file.new", json!({"width": 40, "height": 40})).unwrap();
     app.session.authorize =
         Some(
@@ -542,7 +553,7 @@ fn view_action_failure_resume_and_authorization() {
     assert_eq!(result["ran"], 1);
     assert_eq!(app.ui.views[0].pending.last(), Some(&ViewRequest::Command(ViewCommands::ActualPixels)), "played from step 1: no fit after 100%");
     assert!(app.run("actions.play", json!({"action": 0, "from": -1})).is_err());
-    app.session.actions.playing = 1;
+    app.session.recording.playing = 1;
     assert!(app.run("actions.play", json!({"action": 0})).is_err());
 }
 
@@ -794,7 +805,7 @@ fn recorded_save_as_with_the_suggested_name_saves_each_document_under_its_own() 
         [("file.saveAs".into(), json!({"folder": "out", "extension": "psd"})), ("file.saveAs".into(), json!({"path": "out/renamed.psd"}))]
     );
     // Played on two other documents: each under its own name in the recorded folder.
-    app.session.actions.list.delete_step(0, 1).unwrap();
+    app.session.actions_mut().list.delete_step(0, 1).unwrap();
     written.borrow_mut().clear();
     let mut expected = Vec::new();
     for name in ["second", "third"] {
@@ -980,8 +991,8 @@ fn dialog_worker_failure_stops_action_before_following_steps() {
         } else {
             assert!(result.is_ok(), "the successful worker lets the action continue: {result:?}");
         }
-        assert_eq!(app.session.actions.playing, 0);
-        assert!(app.session.actions.playback_stack.is_empty());
+        assert_eq!(app.session.recording.playing, 0);
+        assert!(app.session.recording.playback_stack.is_empty());
     }
 }
 
@@ -1004,7 +1015,7 @@ fn a_check_spelling_step_with_its_dialog_opens_it_and_done_continues() {
     assert!(layer_names(&app).contains(&"after".to_string()), "Done played the rest");
     assert!(app.ui.status.starts_with("Played"), "{}", app.ui.status);
     // With its dialog off, the step checks without opening anything and changes nothing.
-    app.session.actions.list.set_dialog(0, 0, false).unwrap();
+    app.session.actions_mut().list.set_dialog(0, 0, false).unwrap();
     let v = play(&mut app, &json!({"action": "Spell"})).unwrap();
     assert_eq!(v["ran"], 2, "{v}");
     assert!(app.ui.type_panels.spell.is_none());
@@ -1086,6 +1097,78 @@ fn check_spelling_done_on_another_document_ends_the_waiting_action() {
     assert!(app.paused_playbacks.paused.is_empty());
     assert!(app.ui.status_error, "{}", app.ui.status);
     assert!(app.ui.status.contains("document"), "{}", app.ui.status);
+}
+
+/// Play an action that waits at Check Spelling, apply `edit` to the action list while the dialog is
+/// open, and press Done. Returns the app and the layer names from before Done.
+fn spelling_done_after(edit: impl FnOnce(&mut Vec<Action>)) -> (Box<PhotocraftApp>, Vec<String>) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 300, "height": 100})).unwrap();
+    app.run("type.create", json!({"x": 10, "y": 50, "text": "Teh cat"})).unwrap();
+    let mut a = new_action("Spell", vec![("edit.checkSpelling".into(), json!({"allLayers": false})), ("layer.new.layer".into(), json!({"name": "after"}))]);
+    a.dialogs.insert(0);
+    add_action(&mut app, a);
+    let v = play(&mut app, &json!({"action": "Spell"})).unwrap();
+    assert_eq!(v["paused"]["dialog"], crate::type_panels_ui::SPELLING, "{v}");
+    let before = layer_names(&app);
+    edit_actions(&mut app, edit);
+    close_spelling(&mut app);
+    assert!(app.paused_playbacks.paused.is_empty());
+    (app, before)
+}
+
+/// Check Spelling leaves the Actions panel editable: Done after the waiting action was deleted and
+/// recorded again under the same name ends it there instead of playing the new action's steps.
+#[test]
+fn check_spelling_done_after_the_waiting_action_changed_ends_it() {
+    let (app, before) = spelling_done_after(|list| {
+        list.clear();
+        list.push(new_action("Spell", vec![("layer.new.layer".into(), json!({"name": "first"})), ("layer.new.layer".into(), json!({"name": "replaced"}))]));
+    });
+    assert_eq!(layer_names(&app), before, "no step of either action ran");
+    assert!(app.ui.status_error, "{}", app.ui.status);
+    assert!(app.ui.status.contains("paused action changed"), "{}", app.ui.status);
+}
+
+/// Done after the waiting action was deleted, with nothing recorded in its place, ends it there.
+#[test]
+fn check_spelling_done_after_the_waiting_action_was_deleted_ends_it() {
+    let (app, before) = spelling_done_after(Vec::clear);
+    assert_eq!(layer_names(&app), before, "no step ran");
+    assert!(app.ui.status_error, "{}", app.ui.status);
+    assert!(app.ui.status.contains("paused action changed"), "{}", app.ui.status);
+}
+
+/// Done after a step of the waiting action was edited in place ends it there: neither the old nor
+/// the edited step runs.
+#[test]
+fn check_spelling_done_after_the_waiting_action_was_edited_ends_it() {
+    let (app, before) = spelling_done_after(|list| list[0].steps[1].params = json!({"name": "edited"}));
+    assert_eq!(layer_names(&app), before, "no step ran");
+    assert!(app.ui.status_error, "{}", app.ui.status);
+    assert!(app.ui.status.contains("paused action changed"), "{}", app.ui.status);
+}
+
+/// Done after the waiting action's steps after Check Spelling were deleted, leaving nothing to
+/// play, still ends it with the reason instead of reporting a finished playback.
+#[test]
+fn check_spelling_done_after_the_waiting_actions_tail_was_deleted_ends_it() {
+    let (app, before) = spelling_done_after(|list| list[0].steps.truncate(1));
+    assert_eq!(layer_names(&app), before, "no step ran");
+    assert!(app.ui.status_error, "{}", app.ui.status);
+    assert!(app.ui.status.contains("paused action changed"), "{}", app.ui.status);
+}
+
+/// Changes to other actions while Check Spelling is open, including one added ahead of the waiting
+/// action, don't stop it: Done plays its remaining step.
+#[test]
+fn check_spelling_done_after_another_action_changed_continues() {
+    let (app, before) = spelling_done_after(|list| {
+        list.insert(0, new_action("Other", vec![("layer.new.layer".into(), json!({"name": "other"}))]));
+        list[0].steps.push(ActionStep::new("layer.new.layer", json!({"name": "other 2"})));
+    });
+    assert_eq!(layer_names(&app), [before, vec!["after".to_string()]].concat(), "{}", app.ui.status);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
 }
 
 fn deny_spelling(id: &str, p: &Value) -> photocraft_engine::Result<()> {
@@ -1260,15 +1343,15 @@ fn a_recorded_call_paused_by_a_dialog_records_one_call_and_replays_once() {
     // Confirm: the dialog command and the resumed rest stay inside the one named call.
     let live = app.session.journal.len();
     let id = pause_child(&mut app);
-    assert!(app.session.actions.recording.is_none(), "recording stays suspended while the step dialog is open");
-    let names = |app: &PhotocraftApp| app.session.actions.list.actions().iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+    assert!(app.session.recording.target.is_none(), "recording stays suspended while the step dialog is open");
+    let names = |app: &PhotocraftApp| app.session.actions().list.actions().iter().map(|a| a.name.clone()).collect::<Vec<_>>();
     let before = names(&app);
     assert_eq!(app.run("actions.record", json!({"name": "Intruder"})), Err(refusal.clone()), "no second recording while the call is suspended");
     assert_eq!(app.run("actions.delete", json!({"action": "Owner"})), Err(refusal.clone()), "the suspended owner can't be deleted");
     assert_eq!(app.run("actions.move", json!({"action": "Owner", "to": 0})), Err(refusal.clone()), "the suspended owner can't be moved");
     assert_eq!(names(&app), before, "the refused commands leave the list alone");
     answer_ok(&mut app, id).unwrap();
-    assert!(app.session.actions.recording.is_some(), "recording comes back when the call completes");
+    assert!(app.session.recording.target.is_some(), "recording comes back when the call completes");
     app.run("actions.stop", json!({})).unwrap();
     assert_eq!(pairs(&app, 1), child_call());
     assert_eq!(suffixes(&app), 1);
@@ -1292,7 +1375,7 @@ fn a_recorded_call_paused_by_a_dialog_records_one_call_and_replays_once() {
     app.run("actions.record", json!({"name": "Cancelled"})).unwrap();
     let id = pause_child(&mut app);
     answer_cancel(&mut app, id).unwrap();
-    assert!(app.session.actions.recording.is_some(), "cancel restores recording");
+    assert!(app.session.recording.target.is_some(), "cancel restores recording");
     app.run("actions.stop", json!({})).unwrap();
     assert_eq!(pairs(&app, 2), child_call());
 }
@@ -1301,11 +1384,11 @@ fn a_recorded_call_paused_by_a_dialog_records_one_call_and_replays_once() {
 fn a_failing_step_dialog_command_ends_the_recorded_call_once() {
     let mut app = recording_with_dialog_child();
     let id = pause_child(&mut app);
-    assert!(app.session.actions.recording.is_none(), "recording stays suspended while the step dialog is open");
+    assert!(app.session.recording.target.is_none(), "recording stays suspended while the step dialog is open");
     // The dialog takes only values its row accepts, so the command fails on the document: the layer it filters is locked.
     app.run("layer.lockLayers", json!({"all": true})).unwrap();
     assert!(answer_ok(&mut app, id).is_err(), "the dialog command fails");
-    assert!(app.session.actions.recording.is_some(), "recording comes back when the dialog command fails");
+    assert!(app.session.recording.target.is_some(), "recording comes back when the dialog command fails");
     assert_eq!(suffixes(&app), 0, "the action stops at the failed step");
     app.run("actions.stop", json!({})).unwrap();
     assert_eq!(pairs(&app, 1), child_call());
@@ -1329,9 +1412,9 @@ fn a_failing_resumed_playback_ends_the_recorded_call_once() {
     let mut app = recording_with_dialog_child();
     let id = pause_child(&mut app);
     // The rest of the call can't be found any more: resuming it fails.
-    app.session.actions.list.rename(0, "Renamed", |_, _, _| {}).unwrap();
+    app.session.actions_mut().list.rename(0, "Renamed", |_, _, _| {}).unwrap();
     assert!(answer_ok(&mut app, id).is_err(), "the resumed playback fails");
-    assert!(app.session.actions.recording.is_some(), "recording comes back when the resumed playback fails");
+    assert!(app.session.recording.target.is_some(), "recording comes back when the resumed playback fails");
     app.run("actions.stop", json!({})).unwrap();
     assert_eq!(pairs(&app, 1), child_call());
 }
@@ -1345,7 +1428,7 @@ fn a_suspended_call_is_recorded_into_its_action_after_the_list_changes() {
     answer_ok(&mut app, id).unwrap();
     app.run("actions.stop", json!({})).unwrap();
     assert!(pairs(&app, 1).is_empty(), "the action now at the old index gets nothing");
-    assert_eq!(app.session.actions.list.actions()[2].name, "Owner");
+    assert_eq!(app.session.actions().list.actions()[2].name, "Owner");
     assert_eq!(pairs(&app, 2), child_call());
 }
 
@@ -1360,11 +1443,11 @@ fn escape_on_a_step_dialog_ends_the_recorded_call_once() {
     h.run_steps(2);
     pause_child(h.state_mut());
     h.run_steps(4);
-    assert!(h.state().session.actions.recording.is_none(), "recording stays suspended while the step dialog is open");
+    assert!(h.state().session.recording.target.is_none(), "recording stays suspended while the step dialog is open");
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
     assert!(!h.state().dialog_open(), "Esc closes the step dialog");
-    assert!(h.state().session.actions.recording.is_some(), "Esc restores recording");
+    assert!(h.state().session.recording.target.is_some(), "Esc restores recording");
     let app = h.state_mut();
     app.run("actions.stop", json!({})).unwrap();
     assert_eq!(pairs(app, 1), child_call());
@@ -1409,7 +1492,7 @@ fn recording_with_displace_child(answers: impl IntoIterator<Item = craft::host::
     let services = crate::Services { files: Some(std::sync::Arc::new(craft::host::ScriptedFiles::answering(answers))), ..Default::default() };
     let mut app = recording_with_dialog_child_using(services);
     app.background_jobs = false;
-    app.session.actions.list.replace_step(0, 0, ActionStep::new("filter.distort.displace", json!({}))).unwrap();
+    app.session.actions_mut().list.replace_step(0, 0, ActionStep::new("filter.distort.displace", json!({}))).unwrap();
     app
 }
 
@@ -1417,7 +1500,7 @@ fn assert_displace_call_finished(app: &mut PhotocraftApp, suffix_count: usize) {
     assert!(!app.file_dialog_open());
     assert!(!app.dialog_open());
     assert!(app.paused_playbacks.paused.is_empty());
-    assert!(app.session.actions.recording.is_some());
+    assert!(app.session.recording.target.is_some());
     assert_eq!(suffixes(app), suffix_count);
     app.run("actions.stop", json!({})).unwrap();
     assert_eq!(pairs(app, 1), child_call(), "record the child call exactly once");
@@ -1440,7 +1523,7 @@ fn a_displace_step_restores_recording_when_the_map_picker_fails_or_is_cancelled(
         let id = pause_child(&mut app);
         answer_ok(&mut app, id).unwrap();
         assert!(app.file_dialog_open());
-        assert!(app.session.actions.recording.is_none());
+        assert!(app.session.recording.target.is_none());
         app.poll_file_dialog();
         assert_displace_call_finished(&mut app, 0);
     }
@@ -1543,7 +1626,7 @@ fn a_paused_dialog_authorizes_edited_params_before_history_or_worker_admission()
         assert!(app.session.job_on(state.doc.id).is_none(), "no worker was admitted");
         assert!(app.session.authorize.is_none());
         assert!(app.paused_playbacks.paused.is_empty());
-        assert_eq!(app.session.actions.playing, 0);
+        assert_eq!(app.session.recording.playing, 0);
         app.run("layer.renameLayer", json!({"name": "Outside"})).unwrap();
         assert_eq!(app.session.active().unwrap().history.past_len(), count + 1, "no action scope leaked");
     }
@@ -1567,7 +1650,7 @@ fn an_allowed_paused_edit_and_an_ordinary_manual_dialog_still_run() {
         assert!(app.session.job_on(state.doc.id).is_none(), "the resumed action waited for its worker");
         assert!(app.session.authorize.is_none(), "the transient captured gate was restored");
         assert!(app.paused_playbacks.paused.is_empty());
-        assert_eq!(app.session.actions.playing, 0);
+        assert_eq!(app.session.recording.playing, 0);
     }
 }
 
@@ -1639,10 +1722,13 @@ fn a_changed_live_gate_cannot_be_replaced_for_the_remaining_action() {
     }
     for service in [false, true] {
         for nested in [false, true] {
-            let (mut app, before, past) = paused_history_spelling(true, Some(deny_wide_blur));
+            let (mut app, before, past) = paused_history_spelling_with(true, Some(deny_wide_blur), |action| {
+                if nested {
+                    action.steps[2] = ActionStep::new("actions.play", json!({"action":"Nested tail"}));
+                }
+            });
             if nested {
                 add_action(&mut app, new_action("Nested tail", vec![("layer.renameLayer".into(), json!({"name":"Forbidden tail"}))]));
-                app.session.actions.list.replace_step(0, 2, ActionStep::new("actions.play", json!({"action":"Nested tail"}))).unwrap();
             }
             spelling_change(&mut app, json!({"action":"change","start":0,"end":3,"word":"Teh","replace":"The"})).unwrap();
             let corrected = app.session.active().unwrap().doc.clone();
@@ -1659,7 +1745,7 @@ fn a_changed_live_gate_cannot_be_replaced_for_the_remaining_action() {
             assert!(app.session.undo());
             assert_eq!(app.session.active().unwrap().doc.as_ref(), before.as_ref());
             assert!(app.paused_playbacks.paused.is_empty());
-            assert_eq!(app.session.actions.playing, 0);
+            assert_eq!(app.session.recording.playing, 0);
         }
     }
 }
@@ -1688,7 +1774,7 @@ fn a_changed_context_is_rejected_before_dialog_or_worker_admission() {
 fn unchanged_and_released_gates_allow_the_action_tail() {
     for scenario in ["released", "same", "new"] {
         let mut app = gated_blur_fixture(true, false);
-        app.session.actions.list.insert_step(0, 1, ActionStep::new("layer.renameLayer", json!({"name":"Allowed tail"}))).unwrap();
+        app.session.actions_mut().list.insert_step(0, 1, ActionStep::new("layer.renameLayer", json!({"name":"Allowed tail"}))).unwrap();
         let dialog = pause_gated_blur(&mut app, (scenario != "new").then_some(deny_wide_blur as Gate));
         match scenario {
             "same" | "new" => app.session.authorize = Some(deny_wide_blur),
@@ -1710,7 +1796,7 @@ fn configured_gates_require_one_composed_policy_for_automated_resume() {
     assert!(!std::ptr::fn_addr_eq(deny_wide_blur as Gate, deny_file_open as Gate));
     for (automated, identical) in [(false, false), (true, false), (true, true)] {
         let mut app = gated_blur_fixture(true, false);
-        app.session.actions.list.insert_step(0, 1, ActionStep::new("layer.renameLayer", json!({"name":"Allowed tail"}))).unwrap();
+        app.session.actions_mut().list.insert_step(0, 1, ActionStep::new("layer.renameLayer", json!({"name":"Allowed tail"}))).unwrap();
         app.session.authorize = Some(deny_wide_blur);
         let service: Gate = if identical { deny_wide_blur } else { deny_file_open };
         app.services.automation_authorize = Some(service);
@@ -1741,15 +1827,14 @@ fn configured_gates_require_one_composed_policy_for_automated_resume() {
         assert!(std::ptr::fn_addr_eq(app.session.authorize.unwrap(), deny_wide_blur as Gate));
         assert!(std::ptr::fn_addr_eq(app.services.automation_authorize.unwrap(), service));
         assert!(app.paused_playbacks.paused.is_empty());
-        assert_eq!(app.session.actions.playing, 0);
+        assert_eq!(app.session.recording.playing, 0);
     }
 }
 
 #[test]
 /// A policy change after the final spelling step must not discard completed edits when no tail remains to dispatch.
 fn a_changed_gate_after_the_last_spelling_step_keeps_completed_edits() {
-    let (mut app, before, past) = paused_history_spelling(true, Some(deny_wide_blur));
-    app.session.actions.list.delete_step(0, 2).unwrap();
+    let (mut app, before, past) = paused_history_spelling_with(true, Some(deny_wide_blur), |action| action.steps.truncate(2));
     spelling_change(&mut app, json!({"action":"change","start":0,"end":3,"word":"Teh","replace":"The"})).unwrap();
     let corrected = app.session.active().unwrap().doc.clone();
     app.session.authorize = Some(|_, _| Ok(()));
@@ -1786,7 +1871,7 @@ fn paused_adjustments_bind_implicit_pixel_and_mask_receivers() {
             } else if targeting == "null" {
                 params["layer"] = Value::Null;
             }
-            app.session.actions.list.replace_step(0, 0, ActionStep::new("image.adjustments.brightnessContrast", params)).unwrap();
+            app.session.actions_mut().list.replace_step(0, 0, ActionStep::new("image.adjustments.brightnessContrast", params)).unwrap();
             let dialog = pause_gated_blur(&mut app, None);
             app.session.select_layer(b).unwrap();
             let before = app.session.active().unwrap().doc.clone();
@@ -1817,7 +1902,7 @@ fn paused_adjustments_bind_implicit_pixel_and_mask_receivers() {
         let b = photocraft_doc::LayerId(app.run("layer.new.layer", json!({"name":"B"})).unwrap()["layer"].as_u64().unwrap());
         app.session.select_layer(a).unwrap();
         app.session
-            .actions
+            .actions_mut()
             .list
             .replace_step(0, 0, ActionStep::new("image.adjustments.brightnessContrast", json!({"brightness":40,"target":{"channel":0}})))
             .unwrap();
@@ -1837,7 +1922,7 @@ fn paused_adjustments_bind_implicit_pixel_and_mask_receivers() {
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
     app.run("edit.fill", json!({"color":"#808080","target":"mask"})).unwrap();
     assert!(app.layer_mask_targeted());
-    app.session.actions.list.replace_step(0, 0, ActionStep::new("image.adjustments.brightnessContrast", json!({"brightness":40}))).unwrap();
+    app.session.actions_mut().list.replace_step(0, 0, ActionStep::new("image.adjustments.brightnessContrast", json!({"brightness":40}))).unwrap();
     let before = app.session.active().unwrap().doc.clone();
     let rows = app.session.active().unwrap().history.past_len();
     let dialog = pause_gated_blur(&mut app, None);
@@ -1861,7 +1946,7 @@ fn a_document_channel_adjustment_survives_an_active_layer_change() {
     app.run("edit.fill", json!({"color":"#808080","target":{"channel":0}})).unwrap();
     app.session.select_layer(a).unwrap();
     app.session
-        .actions
+        .actions_mut()
         .list
         .replace_step(0, 0, ActionStep::new("image.adjustments.brightnessContrast", json!({"brightness":40,"target":{"channel":0}})))
         .unwrap();
@@ -1887,9 +1972,9 @@ fn an_implicit_paused_filter_refuses_a_public_api_receiver_change() {
             app.run("select.deselect", json!({})).unwrap();
             app.session.select_layer(a).unwrap();
             if explicit {
-                let mut step = app.session.actions.list.actions()[0].steps[0].clone();
+                let mut step = app.session.actions().list.actions()[0].steps[0].clone();
                 step.params["layer"] = json!(a.0);
-                app.session.actions.list.replace_step(0, 0, step).unwrap();
+                app.session.actions_mut().list.replace_step(0, 0, step).unwrap();
             }
             let dialog = pause_gated_blur(&mut app, None);
             // Supported host/session API, not a modal-blocked native menu/control command.
@@ -1906,7 +1991,7 @@ fn an_implicit_paused_filter_refuses_a_public_api_receiver_change() {
                 assert_eq!(after.as_ref(), before.as_ref(), "neither layer may be edited after stale implicit targeting");
             }
             assert!(app.paused_playbacks.paused.is_empty());
-            assert_eq!(app.session.actions.playing, 0);
+            assert_eq!(app.session.recording.playing, 0);
         }
     }
 }
@@ -1998,6 +2083,23 @@ fn a_paused_playback_keeps_its_automation_gate_when_the_dialog_is_confirmed() {
     assert!(app.ui.status.contains("select.all denied"), "{}", app.ui.status);
 }
 
+/// A shortcut-played action that fails on Global Light keeps its "Step N (id) failed" status line (the played
+/// action's status is not translated a second time on the shortcut path).
+#[test]
+fn a_shortcut_played_action_failing_on_global_light_keeps_its_step_line() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    add_action(&mut app, new_action("Light", vec![("layer.layerStyle.globalLight".into(), json!({"angle": 10, "altitude": 50}))]));
+    assign_shortcut(&mut app, "Light", "F9").unwrap();
+    let ctx = app.ctx().clone();
+    let catalog = "\tthe document has only the Background layer\tle document n'a que le calque d'arrière-plan\n";
+    for lang in [crate::i18n::Lang::EN, crate::i18n::fixture_lang("fr", catalog)] {
+        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Light")));
+        assert!(app.ui.status.starts_with("Step 1 (layer.layerStyle.globalLight) failed: "), "{}", app.ui.status);
+        assert!(app.ui.status.ends_with("only the Background layer") || app.ui.status.ends_with("calque d'arrière-plan"), "{}", app.ui.status);
+    }
+}
+
 /// An action automation wrote, bound to a key, plays under the desktop's automation policy
 /// when the user presses the key: its file step is refused, not run with the user's access.
 #[test]
@@ -2062,7 +2164,7 @@ fn a_kept_gate_does_not_carry_into_the_rest_of_a_set_after_a_pause() {
 
     // With that step off, the tail passes, and the user's own action after it plays with the
     // user's access.
-    app.session.actions.list.set_step(0, 2, false).unwrap();
+    app.session.actions_mut().list.set_step(0, 2, false).unwrap();
     play_set(&mut app, "S");
     let dialog = last_dialog(&app);
     answer_ok(&mut app, dialog).unwrap();
@@ -2096,6 +2198,7 @@ fn save_hook_closing_the_target_stops_an_imported_close_with_save() {
     use craft_psd::atn::{self, AtnEvent, AtnItem};
     use craft_psd::descriptor::{Descriptor, Id, Value as D};
     use std::{cell::RefCell, rc::Rc};
+    photocraft_engine::install().unwrap();
     // A one-step .atn: Close (`Cls `) with Save: Yes.
     let seed = new_action("Seed", vec![("layer.new.layer".into(), json!({}))]);
     let (bytes, _) = photocraft_engine::atn_cmds::export("Set", &[&seed], &[], false).unwrap();
@@ -2151,7 +2254,93 @@ fn save_hook_closing_the_target_stops_an_imported_close_with_save() {
         } else {
             assert!(r.get("failed").is_none(), "hook={hook}: {r}");
         }
-        assert_eq!(app.session.actions.playing, 0);
-        assert!(app.session.actions.playback_stack.is_empty());
+        assert_eq!(app.session.recording.playing, 0);
+        assert!(app.session.recording.playback_stack.is_empty());
     }
+}
+
+/// #8047: a recorded Channel Mixer step with ink outputs reopened in an RGB document is refused by
+/// the RGB-only editor. Playback must say why, not fall back to the generic step editor over it.
+#[test]
+fn a_recorded_cmyk_channel_mixer_step_reports_the_editors_refusal() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let open = app.framework.dialogs.open_dialogs().len();
+    let result = open_recorded_editor(&mut app, "image.adjustments.channelMixer", &json!({"cyan": [80, 0, 0, 0, 0]}));
+    assert_eq!(result, Err(crate::adjust_editors::values::CMYK_MIXER_UNAVAILABLE.to_string()));
+    assert_eq!(app.framework.dialogs.open_dialogs().len(), open, "no editor opened");
+}
+
+#[test]
+fn bucket_close_qualification_follows_actual_action_steps_including_nested_actions() {
+    for behind in [false, true] {
+        for add_layer in [false, true] {
+            for nested in [false, true] {
+                let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+                app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+                app.ui.tool = crate::state::Tool::PaintBucket;
+                app.ui.tool_options.bucket_clear = !behind;
+                app.ui.tool_options.bucket_behind = behind;
+                let mut commands = Vec::new();
+                if add_layer {
+                    commands.push(("layer.new.layer".into(), json!({})));
+                }
+                commands.push(("file.close".into(), json!({"save": "discard"})));
+                add_action(&mut app, new_action("Close", commands));
+                let index = if nested {
+                    add_action(&mut app, new_action("Outer", vec![("actions.play".into(), json!({"action": 0}))]));
+                    1
+                } else {
+                    0
+                };
+                let result = app.run("actions.play", json!({"action": index})).unwrap();
+                assert!(result.get("failed").is_none(), "{result}");
+                assert!(app.session.documents().is_empty());
+                assert_eq!(app.ui.tool_options.bucket_clear, add_layer && !behind, "add={add_layer}, nested={nested}");
+                assert_eq!(app.ui.tool_options.bucket_behind, add_layer && behind, "add={add_layer}, nested={nested}");
+            }
+        }
+    }
+}
+
+/// A document with one filled layer, and an Artboard from Layers step recorded with a custom background
+/// and its settings dialog on.
+fn app_with_custom_artboard_step() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 5, "width": 20, "height": 30})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let recorded = json!({"name": "Board", "width": 20, "height": 30, "background": "custom", "color": "#00ff00"});
+    let mut action = new_action("Board", vec![("layer.new.artboardFromLayers".into(), recorded)]);
+    action.dialogs.insert(0);
+    add_action(&mut app, action);
+    app
+}
+
+/// The background of the only artboard of the active document.
+fn only_artboard_background(app: &PhotocraftApp) -> Option<[f32; 4]> {
+    let boards = app.session.active().unwrap().doc.artboards();
+    assert_eq!(boards.len(), 1);
+    boards[0].2.background.rgba()
+}
+
+/// New Artboard from Layers hides Background and Color, so a recorded step's values travel with the editor: playing the
+/// step with its dialog on and Record Again both keep a custom background.
+#[test]
+fn a_recorded_artboard_from_layers_step_keeps_its_background_through_its_editor() {
+    let green = Some([0.0, 1.0, 0.0, 1.0]);
+    let mut app = app_with_custom_artboard_step();
+    let paused = play(&mut app, &json!({"action": "Board"})).unwrap();
+    let dialog = paused["paused"]["dialog"].as_u64().unwrap();
+    answer_ok(&mut app, dialog).unwrap();
+    assert_eq!(only_artboard_background(&app), green, "playing the step keeps its custom background");
+
+    let mut app = app_with_custom_artboard_step();
+    let result = record_again::open(&mut app, 0, 0).unwrap();
+    answer_ok(&mut app, result["dialog"].as_u64().unwrap()).unwrap();
+    let stored = &app.session.actions().list.actions()[0].steps[0].params;
+    assert_eq!((stored["background"].as_str(), stored["color"].as_str()), (Some("custom"), Some("#00ff00")), "Record Again keeps the stored step's values");
+    assert_eq!(only_artboard_background(&app), green, "Record Again makes the custom artboard");
 }

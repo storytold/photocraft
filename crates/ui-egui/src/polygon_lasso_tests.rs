@@ -22,7 +22,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -89,7 +89,7 @@ fn switched(app: &mut PhotocraftApp) {
 }
 
 /// ⌘-drag inside a selection with the Polygonal Lasso cuts and floats the pixels, as with the
-/// marquee; a plain press there still places a point.
+/// marquee; a plain click there deselects (#18116) and floats nothing.
 #[test]
 fn cmd_drag_inside_the_selection_floats_it_with_the_polygonal_lasso() {
     let mut app = polygon_app();
@@ -108,10 +108,12 @@ fn cmd_drag_inside_the_selection_floats_it_with_the_polygonal_lasso() {
     assert_eq!(f, Some((20, 0)));
     assert!(!app.canvas_tools.selection.outline_open(), "no polygon point was placed");
     app.run("select.drop", json!({})).unwrap();
-    // A plain press inside the selection starts a polygon.
+    // A plain click inside the selection deselects (#18116).
     ev(&mut app, "down", 35.0, 20.0, Modifiers::NONE);
     ev(&mut app, "up", 35.0, 20.0, Modifiers::NONE);
-    assert!(app.canvas_tools.selection.outline_open());
+    assert!(!app.canvas_tools.selection.outline_open(), "no polygon point was placed");
+    assert_eq!(bounds(&app), None, "the click deselected");
+    assert!(photocraft_engine::float_cmds::floating(app.session.active().unwrap()).is_none(), "nothing floats");
 }
 
 /// An open outline hides the selection it would replace. Every other tool, and another document, drops it with no
