@@ -317,7 +317,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             }
             // A refused Save leaves this document first: the next frame asks about it normally.
             if let Err(e) = apply(app, ctx, doc, answer, from_control) {
-                app.ui.status = e;
+                app.ui.status = e.to_string();
                 app.ui.status_error = true;
             }
             ctx.request_repaint();
@@ -350,7 +350,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             apply_to_rest(app, doc, answer, from_control);
         }
         if let Err(e) = apply(app, ctx, doc, answer, from_control) {
-            app.ui.status = e;
+            app.ui.status = e.to_string();
             app.ui.status_error = true;
         }
         return;
@@ -407,7 +407,7 @@ fn apply_to_rest(app: &mut PhotocraftApp, doc: DocId, answer: Answer, from_contr
 /// Acts on the answer about `doc`, the document the prompt is asking about. `from_control` says
 /// a control client gave it (`ui.dialog.confirm`). Save is refused when automation may not run
 /// File › Save (see [`authorize_save`]); the prompt stays up.
-fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answer, from_control: bool) -> Result<(), String> {
+fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answer, from_control: bool) -> photocraft_engine::Result<()> {
     match answer {
         Answer::Cancel => app.discard = None,
         Answer::Discard => advance(app, ctx),
@@ -429,19 +429,21 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answe
 /// services' policy) and the command callback both judge it, and with neither available the
 /// Save is refused rather than run unjudged. A control client's `ui.dialog.confirm` calls it with
 /// `from_control` before it confirms a Save, so a refusal leaves the question open.
-pub(crate) fn authorize_save(app: &PhotocraftApp, from_control: bool) -> Result<(), String> {
+pub(crate) fn authorize_save(app: &PhotocraftApp, from_control: bool) -> photocraft_engine::Result<()> {
     if !(from_control || app.automation_input || app.session.authorize.is_some()) {
         return Ok(());
     }
     let params = json!({});
     let gate = app.session.authorize.or(app.services.automation_authorize);
     if let Some(gate) = gate {
-        gate("file.save", &params).map_err(|e| e.to_string())?;
+        gate("file.save", &params)?;
     }
     match app.services.automation_command.as_ref() {
-        Some(authorize) => authorize("file.save", &params).map_err(|error| error.to_string()),
+        Some(authorize) => authorize("file.save", &params),
         None if gate.is_some() => Ok(()),
-        None => Err("automation command `file.save` is refused: no automation policy is available to judge it".into()),
+        None => Err(photocraft_engine::EngineError::Other(
+            "automation command `file.save` is refused: no automation policy is available to judge it".into(),
+        )),
     }
 }
 

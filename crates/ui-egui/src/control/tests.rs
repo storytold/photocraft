@@ -1454,7 +1454,10 @@ fn automation_confirming_a_file_writing_dialog_is_judged_as_its_file_command() {
 /// included, is refused.
 fn desktop_file_policy(id: &str, _: &Value) -> photocraft_engine::Result<()> {
     if id.starts_with("file.") && !matches!(id, "file.new" | "file.close" | "file.closeAll" | "file.closeOthers") {
-        Err(photocraft_engine::EngineError::Other(format!("automation command `{id}` is disabled")))
+        Err(photocraft_engine::EngineError::Automation {
+            code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+            message: format!("automation command `{id}` is disabled"),
+        })
     } else {
         Ok(())
     }
@@ -1557,6 +1560,26 @@ fn automation_saving_from_the_unsaved_changes_prompt_needs_a_policy_to_judge_it(
             assert!(!dialogs(&mut app, &ctx).is_empty(), "{case}: the prompt stays up");
             assert_eq!(app.session.documents().len(), 1, "{case}: the document stays open");
         }
+    }
+}
+
+#[test]
+fn unsaved_prompt_save_preserves_a_typed_policy_refusal() {
+    for use_gate in [true, false] {
+        let (mut app, ctx, written, _) = dirty_close_prompted();
+        if use_gate {
+            app.services.automation_command = None;
+        } else {
+            app.services.automation_authorize = None;
+        }
+        let prompt = top_dialog(&mut app, &ctx)["id"].clone();
+        let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": prompt, "choice": "save"}));
+        assert_eq!(reply["ok"], false, "use_gate={use_gate}: {reply}");
+        assert_eq!(reply["errorCode"], "path_not_authorized", "use_gate={use_gate}: {reply}");
+        assert!(reply["error"].as_str().is_some_and(|message| message.contains("file.save")), "{reply}");
+        assert!(written.borrow().is_empty(), "the refused save writes nothing");
+        assert_eq!(top_dialog(&mut app, &ctx)["id"], prompt, "the same question remains open");
+        assert_eq!(app.session.documents().len(), 1, "the refused save leaves the document open");
     }
 }
 

@@ -464,7 +464,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     if is_save_answer(app, id)
         && let Err(error) = crate::discard_ui::authorize_save(app, true)
     {
-        return err(error);
+        return super::control_error(error);
     }
     if let Some((command, params)) = command_of(app, id, judged)
         && let Some(authorize) = app.services.automation_command.as_ref()

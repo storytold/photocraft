@@ -689,7 +689,7 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
     // Synthetic input answering Save on the unsaved-changes prompt is judged as `file.save`, as a control answer is.
     #[cfg(not(target_arch = "wasm32"))]
     if app.automation_input && crate::control::dialogs::is_save_answer(app, id) {
-        crate::discard_ui::authorize_save(app, false)?;
+        crate::discard_ui::authorize_save(app, false).map_err(|error| error.to_string())?;
     }
     if !app.framework.dialogs.confirm_by_id(ctx, id) {
         if app.framework.dialogs.held_state(id) != Some(HeldOk::Waiting) {
