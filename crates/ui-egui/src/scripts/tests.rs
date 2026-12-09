@@ -1463,6 +1463,7 @@ fn a_new_play_ends_a_playback_waiting_at_its_script_step() {
     crate::actions::play(&mut app, &json!({"action": "Long"})).unwrap();
     assert!(app.scripts.resume_token().is_some(), "the run resumes the playback");
     crate::actions::play(&mut app, &json!({"action": "Other"})).unwrap();
+    assert!(!app.scripts.running(), "the old run is retired at once");
     tick(&mut app, &egui::Context::default());
     tick(&mut app, &egui::Context::default());
     assert!(log.cancels.get() >= 1, "the script was stopped");

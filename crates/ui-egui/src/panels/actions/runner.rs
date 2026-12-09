@@ -92,11 +92,13 @@ pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> Result<Value, Str
 }
 
 /// A new Play also ends a playback waiting at a script step, and its script, as the panel's Stop
-/// does: otherwise the script, ending later, would go on with the old playback over the new one.
+/// does: otherwise the script, ending later, would go on with the old playback over the new one,
+/// and the new playback's own script step would find it still running.
 /// Not when the script itself plays an action: that playback runs inside the script's step.
 fn stop_waiting_script_step(app: &mut PhotocraftApp) {
-    if !app.scripts.pumping() {
-        playback::stop_script_step(app);
+    // The run is retired at once, so the new playback's own script step can start.
+    if !app.scripts.pumping() && playback::stop_script_step(app) {
+        app.scripts.retire();
     }
 }
 

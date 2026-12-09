@@ -51,6 +51,9 @@ impl CustomOptions {
         if self.persistent.keys().any(|k| k.is_empty() || k.len() > MAX_KEY_BYTES) {
             return Some(format!("a custom option's key is text of 1 to {MAX_KEY_BYTES} bytes"));
         }
+        if self.persistent.values().any(holds_null) {
+            return Some("a persistent value can't hold null (the settings file has no null)".into());
+        }
         if self.persistent.values().any(|v| !v.is_object() || size(v) > MAX_VALUE_BYTES) {
             return Some(format!("a custom option is an object of at most {} KiB", MAX_VALUE_BYTES >> 10));
         }
@@ -131,7 +134,9 @@ fn put(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let o = &s.prefs().scripts.custom_options;
     let known = o.persistent.contains_key(&k) || s.script_options.contains_key(&k);
-    if !known && o.persistent.len() + s.script_options.len() >= MAX_KEYS {
+    // Keys in both maps count once.
+    let distinct = o.persistent.len() + s.script_options.keys().filter(|key| !o.persistent.contains_key(*key)).count();
+    if !known && distinct >= MAX_KEYS {
         return Err(bad(CMD, format!("at most {MAX_KEYS} custom options can be kept; erase some first")));
     }
     // The settings file has no null (it is written without them), so a kept value holding one
@@ -217,6 +222,14 @@ mod tests {
         assert!(s.prefs().scripts.custom_options.persistent.is_empty());
         s.execute("scripts.customOptions.put", json!({"key": "k", "value": value, "persistent": false})).unwrap();
         assert_eq!(s.execute("scripts.customOptions.get", json!({"key": "k"})).unwrap(), value);
+    }
+
+    /// A preference set is held to the same rule as `put`: no null in a persistent value.
+    #[test]
+    fn a_preference_set_with_null_in_a_persistent_value_is_refused() {
+        let mut s = crate::session();
+        let err = s.execute("prefs.set", json!({"path": "scripts.customOptions.persistent", "value": {"k": {"arr": [null, 1]}}})).unwrap_err().to_string();
+        assert!(err.contains("null"), "{err}");
     }
 
     #[test]
