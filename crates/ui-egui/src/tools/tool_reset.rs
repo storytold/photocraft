@@ -387,13 +387,13 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             )
         }
         Tool::MixerBrush => reset!(mixer_combination),
+        Tool::PathSelection => reset!(path_constrain_dragging),
         Tool::ColorSampler
         | Tool::Ruler
         | Tool::Note
         | Tool::Count
         | Tool::RotateView
         | Tool::HistoryBrush
-        | Tool::PathSelection
         | Tool::DirectSelection
         | Tool::SliceSelect
         | Tool::AddAnchorPoint

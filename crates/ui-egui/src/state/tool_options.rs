@@ -433,6 +433,10 @@ pub struct ToolOptions {
     /// path colour and the line thickness.
     #[serde(default)]
     pub path_options: PathOptionsSettings,
+    /// Path Selection › Constrain Path Dragging, off by default (#13279). Reset Tool clears it. It
+    /// only stores its value: what it changes while dragging was not measured.
+    #[serde(default)]
+    pub path_constrain_dragging: bool,
     /// Marquee options bar: "normal" | "fixedRatio" | "fixedSize", with the ratio or size.
     #[serde(default = "default_marquee_style")]
     pub marquee_style: String,
@@ -898,6 +902,7 @@ impl Default for ToolOptions {
             curve_fit: default_curve_fit(),
             pen_auto_add_delete: true,
             path_options: PathOptionsSettings::default(),
+            path_constrain_dragging: false,
             marquee_style: default_marquee_style(),
             marquee_width: 1.0,
             marquee_height: 1.0,

@@ -974,6 +974,27 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
     }
 }
 
+/// `offset` adjusted so the Path Selection tool's move leaves the targeted shape layer's outline
+/// left and top edges on whole pixels, when that layer has Align Edges on (#13279). Anything else (another
+/// tool, a vector mask, a saved or work path, Align Edges off) keeps `offset`.
+fn aligned_offset(app: &PhotocraftApp, offset: [f64; 2]) -> [f64; 2] {
+    if app.ui.tool != Tool::PathSelection || targeted_vector_mask(app).is_some() {
+        return offset;
+    }
+    let Some((crate::direct_select::PathRef::Layer(id), path)) = target_path_ref(app) else { return offset };
+    let aligned = app
+        .session
+        .active()
+        .and_then(|st| st.doc.layer(photocraft_doc::LayerId(id)))
+        .is_some_and(|l| matches!(&l.content, LayerContent::Shape(sh) if sh.use_aligned_rendering));
+    let Some(bounds) = outline_bounds(path).filter(|_| aligned) else { return offset };
+    let snap = |edge: f64, d: f64| {
+        let r = (edge + d).round() - edge;
+        if r.is_finite() { r } else { d }
+    };
+    [snap(bounds.x0, offset[0]), snap(bounds.y0, offset[1])]
+}
+
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
     path_selection_finish_snapped(app, start, end, [0.0; 2]);
 }
@@ -998,6 +1019,13 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
     if snap != [0.0; 2] && dx == 0.0 && dy == 0.0 {
         return;
     }
+    // Path Selection with Align Edges on the moved shape layer: its edges land on whole pixels
+    // (#13279). A move that rounds back to the start leaves no History step either.
+    let aligned = aligned_offset(app, [dx, dy]);
+    if aligned == [0.0; 2] && [dx, dy] != [0.0; 2] {
+        return;
+    }
+    let [dx, dy] = aligned;
     // Selected components move on their own (`path_components`); with none, the whole path.
     if let Some(r) = crate::path_components::move_selected(app, [dx, dy]) {
         if let Err(e) = r {

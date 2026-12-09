@@ -77,6 +77,10 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         path_operations_menu(app, ui);
         Divider::vertical().show(ui);
     }
+    if tool == Tool::PathSelection {
+        path_selection_cells(app, ui, target, open);
+        Divider::vertical().show(ui);
+    }
     if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && target.is_none() {
         if tool == Tool::PathSelection {
             hint(ui, if app.ui.vector_mask_target { "Drag to move the targeted vector mask" } else { tl!("Drag to move the selected path") });
@@ -164,6 +168,23 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         Divider::vertical().show(ui);
         super::alignment::shape_tool_option(app, ui);
     }
+}
+
+/// The Path Selection bar's Align Edges, Path Options gear and Constrain Path Dragging, in that
+/// order after the path menus (#13279). Align Edges shows and edits the selected shape layer's
+/// flag; it is greyed with no shape layer selected, or while a saved path, the work path or a
+/// vector mask is the target. The gear edits the Pen's Path Options, the overlay's line thickness
+/// and colour. Constrain Path Dragging only stores its value: its effect was not measured.
+fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
+    let live = target.filter(|id| {
+        matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Layer(t), _)) if t == id.0)
+            && super::path_ops::targeted_vector_mask(app).is_none()
+    });
+    super::alignment::option(app, ui, live, false, live.is_some());
+    // PLAN: `PathOptionsOutput::pick_color` (key PATH_OPTIONS_COLOR_KEY) is answered by the owner of the colour picker dialog.
+    let _ = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
+        .show(ui, &mut open.path_options);
+    Checkbox::new(bind_tracked!(app.ui.tool_options => path_constrain_dragging)).label(label(tl!("Constrain Path Dragging"))).show(ui);
 }
 
 /// The Pen, Freeform Pen and Curvature Pen bar.
