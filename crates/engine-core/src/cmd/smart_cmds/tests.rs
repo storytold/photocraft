@@ -11,6 +11,51 @@ const DEPTHS: [u64; 3] = [8, 16, 32];
 const W: i32 = 64;
 const H: i32 = 48;
 
+/// A placed PNG's committed pixels retain the requested sampler on a source re-render.
+#[test]
+fn smart_object_nearest_transform_keeps_the_png_edge_sharp() {
+    let pixels: Vec<u8> = (0..8).flat_map(|_| (0..8).flat_map(|x| [if x < 4 { 0 } else { 255 }; 3])).collect();
+    let image = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgb, pixels).unwrap();
+    let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("edge.png");
+    std::fs::write(&path, &png).unwrap();
+    let xs = [26, 29, 30, 31, 32, 33, 34, 37];
+    let hard = [0., 0., 0., 0., 1., 1., 1., 1.];
+
+    for (label, command, smart, interpolation) in [
+        ("raster control", "file.placeEmbedded", false, "nearest"),
+        ("embedded", "file.placeEmbedded", true, "nearest"),
+        ("linked", "file.placeLinked", true, "nearest"),
+        ("bicubic control", "file.placeEmbedded", true, "bicubic"),
+    ] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": W, "height": H, "mode": "rgb", "depth": 8})).unwrap();
+        let mut place = json!({"path": path, "scale": 100, "center": [32, 24]});
+        if command == "file.placeEmbedded" {
+            place["smartObject"] = json!(smart);
+        }
+        let placed = s.execute(command, place).unwrap();
+        assert_eq!(placed["smartObject"], smart, "{label}: layer type");
+        s.execute("edit.transform", json!({"scaleX": 400, "scaleY": 400, "interpolation": interpolation})).unwrap();
+        let result = xs.map(|x| s.execute("document.pixel", json!({"x": x, "y": 24})).unwrap()[0].as_f64().unwrap());
+        if interpolation == "bicubic" {
+            assert!(result[3] > 0. && result[3] < result[4] && result[4] < 1., "{label}: {result:?}");
+            continue;
+        }
+        assert_eq!(result, hard, "{label}: transform edge");
+        if smart {
+            let state = s.active().unwrap();
+            let id = state.active_layer.unwrap();
+            let saved = photocraft_format::save_to_bytes(&state.doc, &Default::default()).unwrap();
+            let mut reopened = photocraft_format::load_from_bytes(&saved).unwrap();
+            assert!(refresh(&mut reopened, id).unwrap(), "{label}: source re-render");
+            let layer = reopened.layer(id).unwrap().surface().unwrap();
+            assert_eq!(xs.map(|x| layer.rgba(x, 24)[0]), hard.map(|v| v as f32), "{label}: reopen and refresh edge");
+        }
+    }
+}
+
 /// A partial filter strength keeps the source alpha and interpolates the filtered coverage, at every sample depth.
 #[test]
 fn filter_strength_preserves_alpha_and_interpolates_changed_coverage() {
