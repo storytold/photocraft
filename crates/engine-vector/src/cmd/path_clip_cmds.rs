@@ -285,7 +285,7 @@ fn path_paste(s: &mut Session, p: &Value) -> Result<Value> {
         .find(|name| !doc.paths.iter().any(|p| &p.name == name))
         .ok_or_else(|| bad(CMD, "no free path name"))?;
     s.edit("Paste", |doc, _| {
-        doc.paths.push(NamedPath { name: name.clone(), path: moved.clone(), psd_raw: None });
+        doc.paths.push(NamedPath { name: name.clone(), path: moved.clone(), psd_raw: None, symmetry: None });
         Ok(())
     })?;
     Ok(json!({ "name": name, "path": path_json(&moved) }))
