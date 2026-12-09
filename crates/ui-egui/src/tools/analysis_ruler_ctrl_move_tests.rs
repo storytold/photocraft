@@ -90,13 +90,15 @@ fn a_ctrl_drag_with_the_ruler_is_the_move_tool() {
 }
 
 /// A Ctrl+drag that starts on the ruler itself, on its line or on an end, is the Move tool too: the ruler's handles
-/// take no press with Ctrl held.
+/// take no press with Ctrl held. As a hand does it, Ctrl is down while the pointer comes to the press point, a pass
+/// before the press.
 #[test]
 fn a_ctrl_drag_starting_on_the_ruler_is_the_move_tool() {
     for from in [[200.0, 150.0], [340.0, 240.0]] {
         let mut app = ruler_app();
         let id = app.session.active().unwrap().active_layer.unwrap();
         let (steps, before) = (history(&app), ruler(&app));
+        tool_event(&mut app, ToolEvent::Move { x: from[0], y: from[1], pressure: 1.0 }, CTRL);
         drag(&mut app, from, [from[0] + 50.0, from[1] + 30.0], CTRL);
         check_moves_the_layer(&app, id, steps, before);
     }
