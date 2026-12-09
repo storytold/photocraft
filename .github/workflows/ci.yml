@@ -210,6 +210,11 @@ jobs:
         RAYON_NUM_THREADS=4
       timeout-minutes: 100
       cache-workspace-crates: true
+      # These three depend on nearly the whole workspace, so nearly every change rebuilds their
+      # test executables anyway: of 192 merged PRs that touched Rust code, at most 1 could have
+      # reused them. Leaving them out of the saved entry takes it from about 2.9 to 2.4 GB
+      # compressed (storytold/craft-common-actions#509). Their libraries stay.
+      cache-drop-executables: photocraft-ui-egui photocraft photocraft-web
       lint-cache: false
       cold-build: ${{ github.event_name == 'schedule' }}
       # fmt, egui-fork, clippy, layers, panel-commands, scorecard, the wasm32 check and the
