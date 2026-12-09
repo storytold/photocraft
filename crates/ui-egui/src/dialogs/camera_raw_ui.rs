@@ -13,7 +13,11 @@
 //! Control channel: `ui.menu.invoke {"id":"filter.cameraRaw","params":{"ui":{"set":{…},
 //! "commit":true | "cancel":true}}}`; the reply describes the dialog ([`describe`]). `{"ui":{"saveSettings":true}}`
 //! and `{"ui":{"loadSettings":true}}` run Save Settings… / Load Settings… (Camera Raw `.xmp` settings files, see
-//! [`photocraft_io::camera_raw_xmp`]) through the file dialog.
+//! [`photocraft_io::camera_raw_xmp`]) through the file dialog. The settings menu's fields (`syncSettings`,
+//! `copySettings`, `pasteSettings`, `resetToOpen`, `resetToDefault`, `applyPrevious`) go in `set`; Open and Done keep
+//! the shown raw's settings for Apply Previous Settings. Save Images (`saveImages`, `saveOptions`, `saveImagesSave`,
+//! `saveAsJpeg`, …) saves the selected raws through [`save_images`], the engine's `file.rawSaveImages` writer, as a
+//! background job.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -49,6 +53,7 @@ mod filmstrip;
 mod menu;
 mod open;
 pub(crate) mod proxy;
+mod save_images;
 mod sidecar;
 
 pub use filmstrip::HeldRaw;
@@ -59,6 +64,14 @@ pub use open::{
 };
 use open::{Target, non_defaults};
 use proxy::{ProxyBase, ProxyJob, Retoned};
+pub(crate) use save_images::RawSave;
+pub use save_images::on_save_event;
+
+/// The end of one of RAW Develop's jobs (an open-time re-develop or its final step, a Save Images): handled. `false`
+/// for any other job.
+pub fn on_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) -> bool {
+    on_redevelop_event(app, e) || on_save_event(app, e)
+}
 pub use sidecar::sidecar_path;
 
 const PROXY_SIDE: usize = 900;
@@ -737,6 +750,17 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
             }
             RawDevelopEvent::SaveSettings => sidecar::save_settings(app),
             RawDevelopEvent::LoadSettings => sidecar::load_settings(app),
+            RawDevelopEvent::SaveImages { raws, options, .. } => save_images::start(app, &raws, *options).map(|_| Value::Null),
+            RawDevelopEvent::ChooseSaveFolder => app.ask_folder(|app, folder| {
+                if let Some(hosted) = hosted_mut(app) {
+                    hosted.workspace_mut().set_save_folder(folder);
+                }
+                Ok(Value::Null)
+            }),
+            RawDevelopEvent::StopSaving => {
+                save_images::stop(app);
+                continue;
+            }
             // The develop is keyed by the settings, so an edit needs no answer here.
             _ => continue,
         };
@@ -747,6 +771,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     // (owner: dialogs-w17).
     if app.raw.as_ref().is_some_and(|s| s.target == Target::OpenRaw) {
         filmstrip::sync_pictures(app, ctx);
+        save_images::sync_progress(app);
     }
     if let Some(result) = hosted_mut(app).and_then(Hosted::take_ok) {
         let outcome = finish(app, &result);
@@ -793,12 +818,15 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
             filmstrip::keep(app, settings, raw.demosaic, false);
             // An edit of this request may have changed other selected raws after the last pass reported them.
             filmstrip::take_workspace_items(app);
+            // Apply Previous Settings, in this window and the next, gives a raw the settings of the raw
+            // shown at a Done, or at an Open once that raw has opened (`open_all`).
             if result.finish == RawFinish::Done {
                 let reply = filmstrip::done(app, settings);
                 // A failed write keeps the workspace and every raw open, so no edit is lost.
                 if reply.get("done").and_then(Value::as_bool) == Some(false) {
                     return Err(app.ui.status.clone());
                 }
+                RawDevelopWorkspace::remember_previous(app.ctx(), settings);
                 reply
             } else {
                 let tiles = hosted(app).map_or(0, |h| h.workspace().filmstrip().len());
@@ -855,3 +883,12 @@ mod cancel_tests;
 
 #[cfg(test)]
 mod selection_tests;
+
+#[cfg(test)]
+mod sync_tests;
+
+#[cfg(test)]
+mod apply_previous_tests;
+
+#[cfg(test)]
+mod save_images_tests;

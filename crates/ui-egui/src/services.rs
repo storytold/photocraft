@@ -676,7 +676,7 @@ pub struct Services {
     /// (Windows: the feed carries no pen samples there). Read for the eraser-end tool switch.
     pub pen_end: Option<PenEndFn>,
     /// Tablet poll: WinTab packets (Windows with Windows Ink disabled; see
-    /// `photocraft_tablet::wintab`) or the Wayland tablet reader (`photocraft_tablet::wayland`).
+    /// `craft_tablet::wintab`) or the Wayland pointer reader (`craft_tablet::spawn_wayland_pointer`).
     pub tablet_poll: Option<TabletPollFn>,
     /// The persistent brush preset store, loading in the background (desktop; see
     /// `photocraft_engine::preset_store`). Attached to the session once it arrives; without

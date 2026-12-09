@@ -491,6 +491,7 @@ file.automate.fitImage
 file.automate.conditionalModeChange
 file.automate.batch
 file.scripts.imageProcessor
+file.rawSaveImages
 file.scripts.loadFilesIntoStack
 file.scripts.loadMultipleDicomFiles
 file.scripts.flattenAllLayerEffects
