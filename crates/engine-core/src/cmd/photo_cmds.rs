@@ -1395,15 +1395,18 @@ fn hdr_curve_param(p: &Value, cmd: &str) -> Result<Vec<(f32, f32)>> {
         return Err(bad(cmd, format!("`curve` takes at most {MAX_HDR_CURVE_POINTS} points")));
     }
     let mut pts: Vec<(f32, f32)> = Vec::with_capacity(a.len());
+    // Compared as given, before the narrowing to f32 can move either side of a tie.
+    let mut prev_input: Option<f64> = None;
     for (i, pt) in a.iter().enumerate() {
         let pair = pt.as_array().filter(|x| x.len() == 2);
         let xy = pair.and_then(|x| Some((x[0].as_f64()?, x[1].as_f64()?)));
         let Some((x, y)) = xy.filter(|(x, y)| (0.0..=100.0).contains(x) && (0.0..=100.0).contains(y)) else {
             return Err(bad(cmd, format!("`curve`[{i}] must be [input %, output %], both 0..100")));
         };
-        if pts.last().is_some_and(|&(px, _)| f64::from(px) * 100.0 >= x) {
+        if prev_input.is_some_and(|px| px >= x) {
             return Err(bad(cmd, format!("`curve`[{i}]: inputs must increase from one point to the next")));
         }
+        prev_input = Some(x);
         pts.push(((x / 100.0) as f32, (y / 100.0) as f32));
     }
     Ok(pts)

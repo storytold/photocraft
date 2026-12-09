@@ -81,6 +81,7 @@ fn malformed_points_are_an_error_and_merge_nothing() {
         json!([[0, 0], [100, 120]]),
         json!([[0, 0], [60, 50], [40, 70]]),
         json!([[0, 0], [50, 50], [50, 60]]),
+        json!([[0, 0], [70, 20], [70, 80], [100, 100]]),
         Value::Array(too_many),
     ];
     for curve in bad {
@@ -95,4 +96,10 @@ fn the_curve_is_checked_even_when_the_method_ignores_it() {
     let mut s = session_with_exposures();
     assert!(merge(&mut s, json!({"method": "highlightCompression", "curve": [[0, 0], [10, 200]]})).is_err());
     assert!(merge(&mut s, json!({"mode": "32", "curve": "bad"})).is_err());
+}
+
+#[test]
+fn inputs_that_increase_by_less_than_an_f32_step_are_still_increasing() {
+    let curve = json!({"curve": [[0, 0], [60, 20], [60.000001, 30], [100, 100]]});
+    assert!(super::hdr_curve_param(&curve, "file.automate.mergeToHdrPro").is_ok());
 }
