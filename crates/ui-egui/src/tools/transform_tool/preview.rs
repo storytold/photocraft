@@ -363,11 +363,15 @@ pub(crate) fn read_surface(surf: &photocraft_raster::Surface, b: photocraft_geom
     };
     let (w, k, [tw, th]) = (r.size[0], r.k, r.texels);
     let mut px = vec![Color32::TRANSPARENT; tw * th];
-    // One band of `k` source rows per output row.
-    par_rows(&mut px, tw, |ty, out| {
-        let y0 = b.y0 + (ty * k) as i32;
-        let y1 = (y0 + k as i32).min(b.y1);
-        let rows = (y1 - y0).max(0) as usize;
+    // Read several output rows at once, so a tile read guard covers a band instead of one row.
+    // Limit staging to 16 source rows and 1 MiB per batch, unless one output row already needs more.
+    let source_rows_per_batch = 16.min((1024 * 1024 / size_of::<[u8; 4]>()) / w);
+    let output_rows_per_batch = (source_rows_per_batch / k).clamp(1, th);
+    par_rows(&mut px, tw * output_rows_per_batch, |batch, out| {
+        let first_row = batch * output_rows_per_batch * k;
+        let rows = (out.len() / tw * k).min(r.size[1] - first_row);
+        let y0 = b.y0 + first_row as i32;
+        let y1 = y0 + rows as i32;
         let mut buf = vec![[0u8; 4]; w * rows];
         surf.read_rgba8_into(photocraft_geom::Rect::new(b.x0, y0, b.x1, y1), &mut buf);
         if k == 1 {
@@ -376,22 +380,24 @@ pub(crate) fn read_surface(surf: &photocraft_raster::Surface, b: photocraft_geom
             }
             return;
         }
-        for (tx, o) in out.iter_mut().enumerate() {
-            let (x0, x1) = (tx * k, ((tx + 1) * k).min(w));
-            let mut acc = [0u32; 4];
-            let mut n = 0u32;
-            for row in 0..rows {
-                for p in buf.get(row * w + x0..row * w + x1).unwrap_or(&[]) {
-                    let c = Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]);
-                    for (a, v) in acc.iter_mut().zip(c.to_array()) {
-                        *a += u32::from(v);
+        for (source_rows, output_row) in buf.chunks(w * k).zip(out.chunks_mut(tw)) {
+            for (tx, o) in output_row.iter_mut().enumerate() {
+                let (x0, x1) = (tx * k, ((tx + 1) * k).min(w));
+                let mut acc = [0u32; 4];
+                let mut n = 0u32;
+                for row in source_rows.chunks_exact(w) {
+                    for p in &row[x0..x1] {
+                        let c = Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]);
+                        for (a, v) in acc.iter_mut().zip(c.to_array()) {
+                            *a += u32::from(v);
+                        }
+                        n += 1;
                     }
-                    n += 1;
                 }
+                let n = n.max(1);
+                let v = acc.map(|a| ((a + n / 2) / n) as u8);
+                *o = Color32::from_rgba_premultiplied(v[0], v[1], v[2], v[3]);
             }
-            let n = n.max(1);
-            let v = acc.map(|a| ((a + n / 2) / n) as u8);
-            *o = Color32::from_rgba_premultiplied(v[0], v[1], v[2], v[3]);
         }
     });
     PreviewPixels::new(egui::ColorImage::new([tw, th], px), r.uv())
