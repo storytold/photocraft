@@ -691,6 +691,7 @@ fn press_window_close(app: &mut PhotocraftApp) -> bool {
     let raised = commands.iter().any(|c| matches!(c, egui::ViewportCommand::Focus));
     if cfg!(target_os = "macos") {
         assert!(!raised || cancelled, "a window raised for a prompt is also kept open");
+        assert!(cancelled, "a macOS close is cancelled, to hand a close that goes through to the platform's quit");
         raised
     } else {
         assert_eq!(raised, cancelled);
