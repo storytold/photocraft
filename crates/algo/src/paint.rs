@@ -356,6 +356,16 @@ fn composite_hard_mix_gradient(backdrop: [f32; 4], mut source: [f32; 4], coverag
     composite_blend(BlendMode::Normal, backdrop, source, coverage, locked)
 }
 
+/// Feathers paint coverage with a Gaussian whose sigma is the radius, without trimming faint paint.
+pub fn feather_coverage(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
+    crate::selection_blur::paint_feather(m, w, h, radius)
+}
+
+/// How far [`feather_coverage`] spreads in pixels. A working window padded by this reach has the full fade.
+pub fn feather_coverage_reach(radius: f32) -> usize {
+    crate::selection_blur::paint_feather_reach(radius)
+}
+
 /// Paint bucket: fills the region similar to the seed pixel (on the layer's
 /// own pixels) within `area`, respecting the selection.
 #[allow(clippy::too_many_arguments)]
