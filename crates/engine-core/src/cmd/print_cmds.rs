@@ -830,10 +830,10 @@ pub fn print_pdf(page: &PrintPage) -> Vec<u8> {
 
 /// The flattened, colour-handled document as 8-bit samples in its print colour space.
 fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Value)> {
-    // The composite (16 B a pixel) and its copy over the paper (16 B), or for CMYK the
-    // flattened surface (up to 20 B at 32 bits), its five floats (20 B) and the 8-bit output
-    // (4 B), over the whole canvas: refused past the working budget before anything is rendered.
-    crate::allocation::check_dense(doc.bounds(), 44, "printing")?;
+    // RGB and Grayscale: the composite (16 B a pixel), its copy over the paper (16 B) and the
+    // 8-bit output (up to 3 B), over the whole canvas, refused past the working budget before
+    // anything is rendered. A CMYK print is charged its own peak below, once its mode is known.
+    crate::allocation::check_dense(doc.bounds(), 36, "printing")?;
     let mut t = Session::new();
     t.add_document(doc.clone(), None);
     let handling = p.get("colorHandling").and_then(Value::as_str).unwrap_or("printerManages");
@@ -866,6 +866,9 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
             if gray { buf.px.iter().map(|p| to8(p[0])).collect() } else { buf.px.iter().flat_map(|p| [to8(p[0]), to8(p[1]), to8(p[2])]).collect() };
         return Ok((PrintImage { width: d.size.width, height: d.size.height, channels: if gray { 1 } else { 3 }, data, icc }, info));
     }
+    // CMYK: the flattened surface (up to 20 B a pixel at 32 bits), its five floats (20 B) and
+    // the 8-bit output (4 B) at once.
+    crate::allocation::check_dense(d.bounds(), 44, "printing")?;
     t.execute("layer.flattenImage", json!({}))?;
     let d = &t.active().ok_or(EngineError::NoDocument)?.doc;
     let fmt = d.pixel_format();
