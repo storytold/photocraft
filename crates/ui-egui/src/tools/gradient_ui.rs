@@ -234,7 +234,8 @@ pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, 
         // jump on release.
         let top = app.session.active().and_then(cmds::create_anchor);
         let active = app.session.active().and_then(|st| st.active_layer);
-        let convert = cmds::convert_target(&shown, active).filter(|old| top.is_none_or(|t| t == *old));
+        let several = app.session.active().is_some_and(|st| st.selected_layers().len() > 1);
+        let convert = cmds::convert_target(&shown, active).filter(|_| !several);
         if let Some(old) = convert {
             let id = cmds::convert_in_place(&mut shown, old, l).ok()?;
             let at = shown.layer_mut(id)?;
