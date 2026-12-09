@@ -21,9 +21,11 @@ use craft::draw::ui::crop::{CropDocKey, CropDocument, PerspectiveCropBar, Perspe
 use craft::ui::bars::BarOutput;
 use craft::ui::canvas::{CropShield, ToolHostResponse};
 use craft::ui::contract::bind_tracked;
+use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::runtime::edit::cancel_all;
+use craft::ui::sections::DialogRole;
 use photocraft_engine::perspective_crop_cmds::{BITMAP_MODE_ERROR, UNSUPPORTED_LAYERS_ERROR};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
@@ -42,15 +44,139 @@ pub fn pending(app: &PhotocraftApp) -> bool {
     app.canvas_tools.perspective.tool.pending()
 }
 
+/// Nothing is pending: no quad, no clicked corner and no press. Only then is ⌘ (Ctrl off the Mac) the temporary Move
+/// tool, as in the reference application (#18083); a quad or clicked corners keep ⌘ for the tool.
+pub(crate) fn hands_command_to_move(state: &PerspectiveCrop) -> bool {
+    !state.tool.pending()
+}
+
 /// The pending quad's corners (TL, TR, BR, BL; document px), for the control route.
 pub(crate) fn quad(app: &PhotocraftApp) -> Option<[[f64; 2]; 4]> {
     let quad = *app.canvas_tools.perspective.tool.quad();
     quad.map(|q| q.map(|p| [p.x, p.y]))
 }
 
+/// The document whose completed quad limits the File and Window menus. The first three corner clicks leave them alone.
+pub(crate) fn menu_document(app: &PhotocraftApp) -> Option<usize> {
+    if app.ui.tool == Tool::PerspectiveCrop && app.canvas_tools.perspective.tool.quad().is_some() { app.session.active_index() } else { None }
+}
+
+/// Whether a menu command remains available while the given document has a complete Perspective Crop quad.
+pub(crate) fn menu_available(id: &str, active: usize) -> bool {
+    if file_menu_blocks(id) {
+        return false;
+    }
+    if let Some(index) = id.strip_prefix(crate::menus::DOCUMENT_ITEM) {
+        return index.parse::<usize>() == Ok(active);
+    }
+    !id.starts_with("window.arrange.")
+        && !id.starts_with("window.workspace.")
+        && !matches!(
+            id,
+            "window.newWindowForDocument"
+                | "window.nextDocument"
+                | "window.previousDocument"
+                | "window.panel.adjustments"
+                | "window.panel.contextualTaskBar"
+                | "window.toggle.contextualTaskBar"
+                | "workspace.reset"
+                | "workspace.new"
+                | "workspace.delete"
+                | "workspace.lock"
+        )
+}
+
+/// Keeps automation-only commands and tab actions outside the File menu on their existing paths.
+fn file_menu_blocks(id: &str) -> bool {
+    if !id.starts_with("file.") || matches!(id, "file.close" | "file.save" | "file.saveAs" | "file.saveACopy" | "file.exit" | "file.generate.imageAssets") {
+        return false;
+    }
+    id.starts_with("file.openRecent.")
+        || id == "file.clearRecent"
+        || photocraft_engine::commands::find(id).is_some_and(|command| command.menu.first() == Some(&"File"))
+        || crate::menus::UI_COMMANDS.iter().any(|(command, _, path, _)| *command == id && path.first() == Some(&"File"))
+        || crate::menu_catalog::CATALOG.iter().any(|(path, _, _, command)| *command == id && path.first() == Some(&"File"))
+}
+
+/// A direct shell invocation must obey the same rule as the visible menus.
+pub(crate) fn blocks_menu(app: &PhotocraftApp, id: &str) -> bool {
+    menu_document(app).is_some_and(|active| !menu_available(id, active))
+}
+
 /// Drops the quad and the clicked corners.
 pub fn cancel(app: &mut PhotocraftApp) {
     app.canvas_tools.perspective.tool.clear();
+}
+
+/// What the "Crop the image before closing?" prompt asked about (#18074): the document whose quad was pending and the
+/// `file.close` parameters, so the answer closes the same way the command would have.
+pub(crate) struct CloseDocument {
+    doc: u64,
+    params: Value,
+}
+
+/// `file.close` of the active document while its Perspective Crop quad is pending asks "Crop the image before closing?"
+/// first, as the reference application does: Crop (the default) commits the crop and goes on to the close, Don't Crop
+/// drops the quad and goes on, Cancel keeps the document and the quad. Returns whether it asked: the close waits for
+/// the answer, and goes on to the unsaved-changes question as ever. Clicked corners without a quad don't ask, and
+/// neither does closing another document or a prompt that is already up (not measured).
+///
+/// The reference orders the prompt Crop, Cancel, Don't Crop, so Don't Crop takes the `Other` role: Windows puts it
+/// after Cancel, and the other platforms keep their own order for it.
+pub(crate) fn ask_before_close(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
+    if id != "file.close" || app.discard.is_some() || menu_document(app).is_none() {
+        return false;
+    }
+    let Some(active) = app.session.active_index() else { return false };
+    let target = params.get("document").and_then(Value::as_u64).map_or(active, |index| index as usize);
+    if target != active {
+        return false;
+    }
+    let Some(doc) = app.session.active().map(|st| st.doc.id.0) else { return false };
+    let prompt = StandardPrompt::custom(tl!("Crop the image before closing?").to_owned())
+        .title(tl!("PhotoCraft").to_owned())
+        .button(PromptChoice::Proceed, tl!("Crop").to_owned())
+        .button(PromptChoice::Alternate, tl!("Don't Crop").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .alternate_role(DialogRole::Other)
+        .tag(CloseDocument { doc, params: params.clone() });
+    // One prompt at a time: a second close while it is up leaves it as it is.
+    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+    true
+}
+
+/// The `PROMPTS` entry: Proceed crops to the quad and closes, Alternate drops the quad and closes, Cancel does
+/// nothing. A quad the commit refuses stays, with the document, and the reason is shown as ↵ shows it. An answer for
+/// another document than the one asked about changes nothing. The close is the command's own, so a document with
+/// unsaved changes (the cropped one) gets its Save, Don't Save, Cancel question. `false` for another family's answer.
+pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(CloseDocument { doc, params }) = answer.take_tag::<CloseDocument>() else { return false };
+    if answer.choice == PromptChoice::Cancel {
+        return true;
+    }
+    if app.session.active().map(|st| st.doc.id.0) != Some(doc) {
+        crate::dialogs::alerts::report_error(app, tl!("The document this question was about is no longer the active document, so nothing was cropped."));
+        return true;
+    }
+    // Tabs may have closed while the prompt was up: the close goes by the document's current place, not the index it had.
+    let mut params = params;
+    if let (Some(slot), Some(active)) = (params.get_mut("document"), app.session.active_index()) {
+        *slot = json!(active);
+    }
+    if answer.choice == PromptChoice::Proceed {
+        apply(app);
+        // A quad the commit refused is still there: the document stays open with it.
+        if pending(app) {
+            return true;
+        }
+    } else {
+        cancel(app);
+    }
+    if let Err(error) = crate::menus::invoke(app, ctx, "file.close", params) {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
+    true
 }
 
 /// The Perspective Crop tool for one pass: the framework's pass over the family's state, with the options bar's Show
@@ -135,7 +261,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut PerspectiveCrop, _respo
 /// The control reads the frame's keys itself and an applied quad is gone from the tool, so a second pass of the frame
 /// applies nothing of the first.
 pub fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
-    if app.ui.tool != Tool::PerspectiveCrop || app.session.active().is_none() {
+    if app.ui.tool != Tool::PerspectiveCrop || app.session.active().is_none() || app.canvas_tools.perspective.tool.quad().is_none() {
         return;
     }
     let input = input(app);
@@ -215,6 +341,14 @@ pub fn options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 #[cfg(test)]
+#[path = "perspective_crop_close_prompt_tests.rs"]
+mod perspective_crop_close_prompt_tests;
+
+#[cfg(test)]
+#[path = "perspective_crop_session_keys_tests.rs"]
+mod perspective_crop_session_keys_tests;
+
+#[cfg(test)]
 #[path = "perspective_crop_fields_tests.rs"]
 mod perspective_crop_fields_tests;
 
@@ -229,6 +363,14 @@ mod perspective_crop_deselect_tests;
 #[cfg(test)]
 #[path = "perspective_crop_mirrored_tests.rs"]
 mod perspective_crop_mirrored_tests;
+
+#[cfg(test)]
+#[path = "perspective_crop_snap_tests.rs"]
+mod perspective_crop_snap_tests;
+
+#[cfg(test)]
+#[path = "perspective_crop_ctrl_move_tests.rs"]
+mod perspective_crop_ctrl_move_tests;
 
 #[cfg(test)]
 mod tests {

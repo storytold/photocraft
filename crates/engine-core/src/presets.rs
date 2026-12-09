@@ -14,12 +14,15 @@
 //!   that `paint.cloneStamp` / `paint.healingBrush` follow;
 //! - swatches ([`swatches`]): named colours in their own colour model (commands in
 //!   `crate::swatch_cmds`, `.aco`/`.ase` import and export).
+//! - curve presets ([`curves`]): the Curves dialog's gear menu (`curves.presets.*`), one file per
+//!   preset in our own `.pcrv` format.
 //!
 //! The built-in groups are our own (clean-room): colours, styles and shapes were designed here,
 //! not copied from Photoshop's presets. User edits persist with the preferences document: see
 //! [`PresetState::to_json`] (saved under `"presets"` by [`SavedPrefsExt::prefs_to_json`](crate::prefs::SavedPrefsExt::prefs_to_json)).
 
 pub mod clone_source;
+pub mod curves;
 pub mod gradients;
 pub mod patterns;
 pub mod shapes;
@@ -27,6 +30,11 @@ pub mod styles;
 pub mod swatches;
 pub mod tools;
 
+#[cfg(test)]
+mod curves_preset_file_tests;
+#[cfg(test)]
+#[path = "presets_pattern_selection_persist_tests.rs"]
+mod pattern_selection_persist_tests;
 #[cfg(test)]
 mod tests;
 
@@ -96,6 +104,10 @@ pub struct PresetState {
     pub swatches: Vec<swatches::SwatchGroup>,
     /// The user contour library of the Layer Style dialog (`layer.layerStyle.contours.*`).
     pub contours: Vec<photocraft_doc::Contour>,
+    /// The curve presets the Curves dialog saved or loaded (`curves.presets.*`, #14379).
+    pub curves_presets: Vec<curves::CurvePreset>,
+    /// The curve preset the Curves dialog has selected; `None` is the Default curve.
+    pub curves_preset: Option<String>,
 }
 
 impl Default for PresetState {
@@ -115,6 +127,8 @@ impl Default for PresetState {
             layer_defaults: BTreeMap::new(),
             swatches: craft::color_ui::palette::default_swatches(),
             contours: Vec::new(),
+            curves_presets: Vec::new(),
+            curves_preset: None,
         }
     }
 }
@@ -132,6 +146,8 @@ struct Persisted {
     shapes: Option<Vec<Group<shapes::ShapePreset>>>,
     #[serde(default)]
     pattern_groups: Option<Vec<Group<String>>>,
+    #[serde(default)]
+    pattern: Option<String>,
     // Read entry by entry (`tools::load`): a bad entry must not discard the rest.
     #[serde(default)]
     tool_presets: Option<Value>,
@@ -150,25 +166,79 @@ struct Persisted {
     // Read entry by entry: a bad contour must not discard the other presets.
     #[serde(default)]
     contours: Option<Value>,
+    // Read entry by entry: a bad curve preset must not discard the other presets.
+    #[serde(default)]
+    curves_presets: Option<Value>,
+    /// The selected preset as the file has it, kept as a value: a name selects that preset, `null`
+    /// (which is what saving with none selected writes) selects the Default curve, and no key at all
+    /// leaves the session's choice alone.
+    #[serde(default)]
+    curves_preset: Option<Value>,
+}
+
+/// The libraries a new session starts with, built once: [`PresetState::to_saved_json`] compares
+/// against them.
+struct BuiltinLibraries {
+    gradients: Vec<Group<gradients::GradientPreset>>,
+    styles: Vec<Group<styles::StylePreset>>,
+    shapes: Vec<Group<shapes::ShapePreset>>,
+    pattern_groups: Vec<Group<String>>,
+    tool_presets: Vec<tools::ToolPreset>,
+    swatches: Vec<swatches::SwatchGroup>,
+}
+
+fn builtin_libraries() -> &'static BuiltinLibraries {
+    static BUILTIN: std::sync::LazyLock<BuiltinLibraries> = std::sync::LazyLock::new(|| {
+        let d = PresetState::default();
+        BuiltinLibraries {
+            gradients: d.gradients,
+            styles: d.styles,
+            shapes: d.shapes,
+            pattern_groups: d.pattern_groups,
+            tool_presets: d.tool_presets,
+            swatches: d.swatches,
+        }
+    });
+    &BUILTIN
 }
 
 impl PresetState {
-    /// JSON saved with the preferences (`"presets"` key).
+    /// JSON of every preset set (`"presets"` key of `prefs.get`; copying presets between sessions).
     pub fn to_json(&self, s: &Session) -> Value {
+        self.persisted(s, false)
+    }
+
+    /// [`Self::to_json`] for the settings file: a library equal to the set a new session starts
+    /// with is left out, and [`PresetsExt::load_saved_presets_json`] gives that set for it (#20819).
+    /// The built-in shapes, gradients and styles alone were about 97 KB of a fresh `config.toml`,
+    /// which every launch reads twice.
+    pub fn to_saved_json(&self, s: &Session) -> Value {
+        self.persisted(s, true)
+    }
+
+    fn persisted(&self, s: &Session, leave_out_builtin: bool) -> Value {
+        let builtin = leave_out_builtin.then(builtin_libraries);
+        // A library to write: always, or (for the settings file) when it isn't the built-in set.
+        fn keep<T: PartialEq + Clone>(set: &T, builtin: Option<&T>) -> Option<T> {
+            (builtin != Some(set)).then(|| set.clone())
+        }
         let p = Persisted {
-            gradients: Some(self.gradients.clone()),
+            gradients: keep(&self.gradients, builtin.map(|b| &b.gradients)),
             gradient: Some(self.gradient.clone()),
-            styles: Some(self.styles.clone()),
-            shapes: Some(self.shapes.clone()),
-            pattern_groups: Some(self.pattern_groups.clone()),
-            tool_presets: Some(json!(self.tool_presets)),
+            styles: keep(&self.styles, builtin.map(|b| &b.styles)),
+            shapes: keep(&self.shapes, builtin.map(|b| &b.shapes)),
+            pattern_groups: keep(&self.pattern_groups, builtin.map(|b| &b.pattern_groups)),
+            pattern: self.pattern.clone(),
+            tool_presets: keep(&self.tool_presets, builtin.map(|b| &b.tool_presets)).map(|t| json!(t)),
             documents: Some(json!(self.documents)),
             recent_documents: Some(json!(self.recent_documents)),
             export_presets: Some(json!(self.export_presets)),
             custom_shapes: Some(s.edit_state.custom_shapes.clone()),
             layer_defaults: Some(self.layer_defaults.clone()),
-            swatches: Some(self.swatches.clone()),
+            swatches: keep(&self.swatches, builtin.map(|b| &b.swatches)),
             contours: Some(crate::contour_lib_cmds::to_json(&self.contours)),
+            curves_presets: Some(curves::to_json(&self.curves_presets)),
+            curves_preset: self.curves_preset.clone().map(Value::String),
         };
         serde_json::to_value(p).unwrap_or(Value::Null)
     }
@@ -186,6 +256,10 @@ pub trait PresetsExt {
     /// shell writes back only the keys that changed, so one damaged set would otherwise discard
     /// every other set, saved document presets included, at each launch (#5602).
     fn load_presets_json(&mut self, v: Value);
+    /// Restore the presets of the settings file, written by [`PresetState::to_saved_json`]:
+    /// [`Self::load_presets_json`], except that a library the file leaves out is the built-in set,
+    /// whatever the session held (another instance reset it, say).
+    fn load_saved_presets_json(&mut self, v: Value);
 }
 
 impl PresetsExt for Session {
@@ -194,6 +268,19 @@ impl PresetsExt for Session {
     }
     fn presets_mut(&mut self) -> &mut Tracked<PresetState> {
         self.slot_or_default_mut::<Tracked<PresetState>>()
+    }
+    fn load_saved_presets_json(&mut self, v: Value) {
+        let b = builtin_libraries();
+        let st = &mut **self.presets_mut();
+        st.gradients = b.gradients.clone();
+        st.styles = b.styles.clone();
+        st.shapes = b.shapes.clone();
+        st.pattern_groups = b.pattern_groups.clone();
+        st.tool_presets = b.tool_presets.clone();
+        st.swatches = b.swatches.clone();
+        // The file can't hold the null that selects the Default curve: no key selects it here.
+        st.curves_preset = None;
+        self.load_presets_json(v);
     }
     fn load_presets_json(&mut self, v: Value) {
         let Value::Object(mut m) = v else { return };
@@ -206,6 +293,7 @@ impl PresetsExt for Session {
             styles: take(&mut m, "styles"),
             shapes: take(&mut m, "shapes"),
             pattern_groups: take(&mut m, "pattern_groups"),
+            pattern: take(&mut m, "pattern"),
             tool_presets: take(&mut m, "tool_presets"),
             documents: take(&mut m, "documents"),
             recent_documents: take(&mut m, "recent_documents"),
@@ -219,6 +307,10 @@ impl PresetsExt for Session {
                 take(&mut m, "swatches")
             },
             contours: take(&mut m, "contours"),
+            curves_presets: take(&mut m, "curves_presets"),
+            // Read as it stands, null included: the difference between a null and no key at all is
+            // the difference between "no preset is selected" and "this file says nothing".
+            curves_preset: m.remove("curves_preset"),
         };
         if let Some(c) = p.custom_shapes {
             self.edit_state.custom_shapes = c;
@@ -266,6 +358,9 @@ impl PresetsExt for Session {
         if let Some(g) = p.pattern_groups {
             st.pattern_groups = g;
         }
+        if let Some(id) = p.pattern {
+            st.pattern = Some(id);
+        }
         if let Some(t) = p.tool_presets {
             st.tool_presets = tools::load(t);
         }
@@ -288,6 +383,24 @@ impl PresetsExt for Session {
         }
         if let Some(c) = p.contours.filter(Value::is_array) {
             st.contours = crate::contour_lib_cmds::from_json(&c);
+        }
+        if let Some(c) = p.curves_presets.filter(Value::is_array) {
+            st.curves_presets = curves::from_json(&c);
+        }
+        // The selection is read three ways, because the file says three things: a name selects that
+        // preset, an explicit null (what saving with the Default curve writes) clears the selection,
+        // and no key at all leaves the session alone. Either way a selection only means something
+        // while that preset is in the list the same file just loaded: a hand-edited file, or a list
+        // read entry by entry that dropped it, must not leave Delete aimed at a preset that is gone.
+        if let Some(given) = p.curves_preset {
+            let listed = matches!(&given, Value::String(name) if st.curves_presets.iter().any(|preset| &preset.name == name));
+            st.curves_preset = match given {
+                Value::String(name) if listed => Some(name),
+                _ => None,
+            };
+        }
+        if st.curves_preset.as_ref().is_some_and(|name| !st.curves_presets.iter().any(|preset| &preset.name == name)) {
+            st.curves_preset = None;
         }
     }
 }
@@ -471,6 +584,7 @@ pub fn specs() -> Vec<CommandSpec> {
     v.extend(shapes::specs());
     v.extend(tools::specs());
     v.extend(clone_source::specs());
+    v.extend(curves::specs());
     v
 }
 
