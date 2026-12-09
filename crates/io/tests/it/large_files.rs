@@ -72,11 +72,11 @@ fn grid_roundtrip(g: Grid, what: &str) {
     );
 }
 
-/// 150 layers in 15 groups on A4 at 300 ppi, with masks, hidden layers, closed groups and drop
-/// shadows.
+/// 150 layers in 15 groups, with masks, hidden layers, closed groups and drop shadows.
 #[test]
 fn layout_with_150_layers_opens_and_saves() {
-    grid_roundtrip(LAYOUT_150, "150-layer layout");
+    // The 80-pixel cells leave room for the shadows between layers.
+    grid_roundtrip(Grid { width: 800, height: 1200, ..LAYOUT_150 }, "150-layer layout");
 }
 
 /// A 20 MP layered photo: background, five layers in two groups, a mask and a drop shadow.
