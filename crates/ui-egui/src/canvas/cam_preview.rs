@@ -554,20 +554,43 @@ mod tests {
         assert!(step(&mut app, 0.0).is_none() && app.cam_preview.is_none(), "a drag does not start the filled preview");
         tool_event(&mut app, ToolEvent::Up { x: 72.0, y: 30.0 }, m);
         assert!(crate::cam_transform::active(&app));
-        assert!(step(&mut app, 0.0).is_none());
-        let mut now = SETTLE_MS + 1.0;
-        for _ in 0..3000 {
-            assert!(step(&mut app, now).is_none(), "nothing to show");
-            if app.cam_preview.as_ref().unwrap().failed.is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            now += 10.0;
-        }
+        assert_failed_preview_is_not_retried(&mut app, 0.0);
+    }
+
+    #[test]
+    fn a_preview_rejected_by_its_worker_is_not_retried() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 128, "height": 64})).unwrap();
+        app.run("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20, "ellipse": true})).unwrap();
+        app.ui.tool = Tool::ContentAwareMove;
+        app.ui.tool_options.cam_transform_on_drop = true;
+        // The pointer helper renders frames. Hold their clock until the test advances the preview.
+        crate::canvas::testing::still_clock(&mut app);
+        // The translated bounds reach (127, 0), but the ellipse leaves its bottom-left corner
+        // empty. The bounds check passes; the worker's selected-pixel check rejects the drop.
+        crate::cam_no_pixels_alert_tests::drag(&mut app, &[[106.0, 32.0], [137.0, -9.0]]);
+        assert_eq!(wanted(&mut app).expect("the transform box is active")["offset"], json!([31, -41]));
+        let released = app.ctx().input(|input| input.time);
+        assert!(step(&mut app, released * 1000.0).is_none());
+        let preview = app.cam_preview.as_ref().unwrap();
+        assert!(preview.live.settling(released, SETTLE_S), "the preview starts settling at the canvas time");
+        assert!(preview.running.is_none(), "the worker waits for the preview to settle");
+        let now = released * 1000.0 + SETTLE_MS + 1.0;
+        assert!(step(&mut app, now).is_none());
+        assert!(app.cam_preview.as_ref().unwrap().running.is_some(), "the landing check must run on a worker");
+        assert_failed_preview_is_not_retried(&mut app, now);
+    }
+
+    fn assert_failed_preview_is_not_retried(app: &mut PhotocraftApp, mut now: f64) {
+        assert!(wait_for(app, &mut now, 0).is_none(), "a failed move shows no preview");
         let p = app.cam_preview.as_ref().unwrap();
-        assert!(p.running.is_none() && p.shown.is_none() && p.failed == Some(p.key));
-        // Resting longer starts nothing new.
-        assert!(step(&mut app, now + 1000.0).is_none());
-        assert!(app.cam_preview.as_ref().unwrap().running.is_none());
+        let key = p.key;
+        assert!(p.running.is_none() && p.shown.is_none());
+        assert_eq!(p.failed, Some(key), "the failed request must be recorded");
+        // Resting longer starts nothing new for the same failed request.
+        assert!(step(app, now + 1000.0).is_none());
+        let p = app.cam_preview.as_ref().unwrap();
+        assert_eq!(p.key, key);
+        assert!(p.running.is_none(), "the failed key must not start another worker");
     }
 }
