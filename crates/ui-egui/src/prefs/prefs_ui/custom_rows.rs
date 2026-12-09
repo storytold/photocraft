@@ -132,6 +132,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
+            super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
@@ -665,6 +666,17 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
                 PathSetting::new(tl!("Path"), &path_key, draft, craft::host::PickRequest::folder("scratch")).show(ui);
             }
         });
+        // Which folder that names: on Linux a /tmp kept in memory gives way to one on disk. One line, cut in the
+        // middle with the whole path in its tooltip: wrapped, a long path grew past the Disks field and put Add disk
+        // out of reach.
+        #[cfg(not(target_arch = "wasm32"))]
+        if path.trim() == SYSTEM_TEMP {
+            let dir = photocraft_engine::system_temp_dir().display().to_string();
+            Text::new(crate::i18n::fmt(tl!("System temp folder: {path}"), &[("path", &dir)]))
+                .role(TypeRole::Caption)
+                .elide(craft::ui::display::Elide::Middle)
+                .show(ui);
+        }
     }
     if Button::new(tl!("Add disk")).show(ui).clicked() {
         let mut disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();

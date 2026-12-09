@@ -66,6 +66,7 @@ impl PhotocraftApp {
             committed_stroke: None,
             retouch_from_live: false,
             trail: None,
+            selection_brush_preview: None,
             remove_pending: Vec::new(),
             remove_pending_target: None,
             remove_trail: None,
@@ -75,6 +76,7 @@ impl PhotocraftApp {
             dock_model: Default::default(),
             preset_art: Default::default(),
             move_preview: None,
+            move_drop: None,
             move_hover: None,
             move_boundary: None,
             move_distance: None,
@@ -132,6 +134,7 @@ impl PhotocraftApp {
             layer_style_child: None,
             color_targets: HashMap::new(),
             color_answers: Vec::new(),
+            system_picks: Default::default(),
             screen_pick: Default::default(),
             caf: None,
             liquify: None,
@@ -180,6 +183,8 @@ impl PhotocraftApp {
             os_clip_sig: None,
             os_clip_svg: None,
             clip_unmirrored: true,
+            os_clip_export: None,
+            os_clip_export_again: false,
             clip_external: false,
             clip_read_for_paste: false,
             smart_svg: Default::default(),
@@ -227,6 +232,7 @@ impl PhotocraftApp {
             prefs_rt: Default::default(),
             updates_rt: Default::default(),
             discard: None,
+            close_request_active: None,
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
@@ -240,6 +246,7 @@ impl PhotocraftApp {
             file_dialog: None,
             tiff_remembered: Default::default(),
             brush_tip: None,
+            ring_backdrop: Default::default(),
             snap_cache: Default::default(),
             doc_queries: Default::default(),
             workspaces: Default::default(),
@@ -258,6 +265,7 @@ impl PhotocraftApp {
         photocraft_raster::spill::use_test_volume_space();
         // Saved preferences are in place before the first frame; recovery starts in upkeep.
         prefs_ui::load(&mut app);
+        paint_mouse::initialize_new_brush(&mut app);
         // The workspace set reads the loaded preferences (and moves the earlier saves into it).
         crate::workspace_ui::load(&mut app);
         layers_panel_ui::restore_options(&mut app);
@@ -284,6 +292,9 @@ impl eframe::App for PhotocraftApp {
         if let Err(err) = tool_memory::save_on_exit(self) {
             log::warn!("Preferences: could not save the final tool state: {err}");
         }
+        // The window placements the frames write on a thread of their own, and the last one the write interval held
+        // back, reach the file before the process ends (#20682).
+        craft::ui::runtime::windows::finish_placement_writes(&self.ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.close_control();
         if let Some(at_exit) = self.services.at_exit.take() {
@@ -302,14 +313,14 @@ impl eframe::App for PhotocraftApp {
         self.logic_frame(ctx, frame);
     }
 
-    /// Drain the platform's optional WinTab queue before the frame's input is processed.
+    /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
         self.framework_before_input(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::on_input(raw_input);
         if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
-            tablet_poll(raw_input.focused);
+            tablet_poll(ctx, raw_input);
         }
         // An undecorated window gets its caption back when the toolkit changes its flags
         // (maximize, restore, …): take it off again before the frame is laid out (#2246).

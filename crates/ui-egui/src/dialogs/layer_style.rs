@@ -58,6 +58,8 @@ mod outer_glow_last_values_tests;
 #[cfg(test)]
 mod pattern_overlay_picker_tests;
 #[cfg(test)]
+mod picker_canvas_sample_tests;
+#[cfg(test)]
 mod satin_canvas_drag_tests;
 
 /// The Styles preset gallery page id.
@@ -233,6 +235,7 @@ fn values_of(e: &Effect, light: f32) -> Value {
                     photocraft_doc::effects::GradientStyle::Angle => "angle",
                     photocraft_doc::effects::GradientStyle::Reflected => "reflected",
                     photocraft_doc::effects::GradientStyle::Diamond => "diamond",
+                    photocraft_doc::effects::GradientStyle::ShapeBurst => "shapeburst",
                     photocraft_doc::effects::GradientStyle::Linear => "linear",
                 }),
             );
@@ -570,8 +573,9 @@ pub(crate) fn open_layer(app: &PhotocraftApp) -> Option<LayerId> {
 }
 
 /// The effects whose new instance starts with the values of the last one committed with OK, also after a restart, as
-/// the reference's do (#14877, Drop Shadow).
-const STARTS_FROM_LAST: &[EffectKind] = &[EffectKind::DropShadow];
+/// the reference's do (#14877, Drop Shadow). Inner Glow (#14919) follows the same rule: the reference reuses its last
+/// OK in the session, and whether that survives a restart is not measured.
+const STARTS_FROM_LAST: &[EffectKind] = &[EffectKind::DropShadow, EffectKind::InnerGlow];
 
 /// Where the last committed values of `kind` are kept (the framework's saved memory, so they survive a restart).
 fn last_committed_key(kind: EffectKind) -> craft::ui::runtime::memory::SaveKey {
@@ -978,7 +982,10 @@ fn take_child(app: &mut PhotocraftApp, parent: DialogId) -> Option<Child> {
 /// The Layer Style dialog `parent` closed: its child goes with it.
 fn discard_child(app: &mut PhotocraftApp, parent: DialogId) {
     match take_child(app, parent) {
-        Some(Child::Picker { id, .. }) => drop(app.framework.dialogs.take_by_id::<ColorPickerDialog>(id)),
+        Some(Child::Picker { id, .. }) => {
+            drop(app.framework.dialogs.take_by_id::<ColorPickerDialog>(id));
+            color_picker::release_dropper(app, id);
+        }
         Some(Child::Editor { id, .. }) => drop(app.framework.dialogs.take_by_id::<ContourEditorDialog>(id)),
         None => {}
     }
@@ -1106,7 +1113,7 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
     };
     let Ok(v) = app.run("layer.layerStyle.defaultFor", json!({"kind": kind.key()})) else { return };
     let mut values = v["params"].clone();
-    if kind == EffectKind::OuterGlow {
+    if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
         // A partial saved default should clear every field seeded from the last OK.
         values = with_defaults(kind.key(), &values);
     }
@@ -1128,7 +1135,8 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
 
 /// The style the canvas shows for document `idx` with its memo key: the draft's style (an open
 /// picker's colour laid over it) while Preview is on; `None` for another document, with Preview off
-/// or while the box is held to compare. Key: the style's render hash mixed with the revision.
+/// or while the box is held to compare. Documents can share a revision, so the key also includes
+/// the document and the layer the draft is applied to.
 fn preview_source(app: &PhotocraftApp, idx: usize) -> Option<(LayerStyle, LayerId, u64)> {
     let (id, doc, layer) = app.layer_style_target?;
     if app.session.active_index() != Some(idx) {
@@ -1143,7 +1151,9 @@ fn preview_source(app: &PhotocraftApp, idx: usize) -> Option<(LayerStyle, LayerI
         return None;
     }
     let style = color_picker::preview_style(app)?;
-    let key = (style.render_hash() ^ st.revision.wrapping_mul(0x9e37_79b9_7f4a_7c15)) | 1 << 63;
+    let mut hasher = DefaultHasher::new();
+    (doc, layer, st.revision, style.render_hash()).hash(&mut hasher);
+    let key = hasher.finish() | 1 << 63;
     Some((style, layer, key))
 }
 
@@ -1215,3 +1225,6 @@ pub(crate) fn gradient_layer_bounds(session: &Session, layer: LayerId) -> Option
 mod ok_history_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod inner_glow_last_values_tests;
