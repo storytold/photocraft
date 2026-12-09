@@ -457,12 +457,16 @@ fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography) -> R
     while let Some((l, sel)) = stack.pop() {
         match &l.content {
             LayerContent::Group(g) => stack.extend(g.children.iter().map(|c| (c, None))),
-            LayerContent::Text(t) if crate::canvas_geom::keeps_own_pixels(t) => {
-                if let Some(c) = &t.cache {
+            LayerContent::Text(t) => {
+                // Missing-font text still needs its transformed bounds checked when its local
+                // fallback pixels will be redrawn instead of warped.
+                if let Some(c) = &t.cache
+                    && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
+                {
                     check_budget(c.content_bounds(), h, &format!("layer \"{}\"", l.name), c.format())?;
                 }
             }
-            LayerContent::Text(_) | LayerContent::Shape(_) => {}
+            LayerContent::Shape(_) => {}
             LayerContent::Smart(sm) => {
                 if let Some(c) = &sm.cache {
                     check_budget(c.content_bounds(), h, "smart object", c.format())?;

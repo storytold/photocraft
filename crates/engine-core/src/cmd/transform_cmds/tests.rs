@@ -435,6 +435,14 @@ fn native_fallback_text_redraws_at_its_transformed_size() {
     let h = Homography([2.25, 0.0, 0.5, 0.0, 2.25, 0.25, 0.0, 0.0, 1.0]);
     let stretched = warp_surface(&old, old.content_bounds(), &h, Interp::Bilinear).unwrap();
     s.add_document(reopened, None);
+    let st = s.active().unwrap();
+    let (before, revision, steps) = (st.doc.clone(), st.revision, st.history.past_len());
+    let err = s.execute("edit.transform", json!({"layer": id.0, "matrix": [1e9, 0, 0, 1e9, 0, 0]})).unwrap_err().to_string();
+    assert!(err.starts_with("too large to transform: the transformed layer"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before, "the oversized redraw leaves the original text and pixels in place");
+    assert_eq!((st.revision, st.history.past_len()), (revision, steps));
+
     s.execute("edit.transform", json!({"layer": id.0, "matrix": [2.25, 0, 0, 2.25, 0.5, 0.25]})).unwrap();
     let doc = &s.active().unwrap().doc;
     let LayerContent::Text(t) = &doc.layer(id).unwrap().content else { panic!("still type after transforming") };
