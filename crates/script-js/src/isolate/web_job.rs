@@ -301,8 +301,9 @@ impl<T: Transport> WebJob<T> {
         // arrival bounds the time computed already: only a request stops the clock, and nothing
         // may follow one but the end of the run. Past the limit by then, the run ends now rather
         // than when its backlog has been worked through.
+        let newest = self.backlog.iter().rev().find_map(|m| if let Incoming::Message(_, at) = m { Some(*at) } else { None });
         if self.ending.is_none()
-            && let (Some(since), Some(Incoming::Message(_, last))) = (self.since, self.backlog.back())
+            && let (Some(since), Some(last)) = (self.since, newest)
             && self.spent + last.saturating_duration_since(since) > self.options.time_limit
         {
             self.backlog.clear();
