@@ -46,7 +46,8 @@ fn flattened(doc: &Document) -> Vec<u8> {
 #[test]
 fn a_default_save_writes_the_bundle_without_the_full_composite() {
     for depth in SampleType::ALL {
-        let d = doc(1500, 700, depth);
+        // Still spans several tiles and is wider than the 1024 px preview limit.
+        let d = doc(1056, 320, depth);
         let bytes = export(&d, "a.pcraft", &ExportOptions::default()).expect("export").bytes;
         assert_eq!(photocraft_format::read_full_composite(&bytes).expect("manifest"), None, "{depth:?}");
         assert!(ZipReader::new(&bytes).expect("zip").find("composite/full.png").is_none(), "{depth:?}");
