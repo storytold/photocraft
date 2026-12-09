@@ -891,8 +891,9 @@ fn filter_extensions(filter: Option<&str>) -> Option<Vec<String>> {
         if ext.is_empty() || ext == "*" {
             return None;
         }
-        if ext.chars().all(|c| c.is_ascii_alphanumeric()) && seen.insert(ext.to_ascii_lowercase()) {
-            out.push(ext.to_ascii_lowercase());
+        let ext = ext.to_ascii_lowercase();
+        if ext.chars().all(|c| c.is_ascii_alphanumeric()) && seen.insert(ext.clone()) {
+            out.push(ext);
         }
     }
     (!out.is_empty()).then_some(out)

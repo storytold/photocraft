@@ -534,7 +534,9 @@ fn node(ui: &mut Ui, n: &Value, st: &mut Draw, depth: usize, radios: &[u32], lab
                                         // Enter that chose a row is the list's: not the default
                                         // button's click as well, which would replace the change.
                                         if current != Some(i) {
-                                            ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                                            ui.input_mut(|input| {
+                                                input.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. }));
+                                            });
                                         }
                                     }
                                     let filter = egui::EventFilter { vertical_arrows: true, ..Default::default() };
