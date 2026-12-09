@@ -16,6 +16,7 @@
 use std::hash::{Hash, Hasher};
 
 use craft::ui::contract::{MemoKey, MemoProps, MemoView};
+use photocraft_engine::color_cmds::ColorExt;
 
 use super::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
@@ -160,7 +161,10 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let requests = (app.layers_rename, app.find_layers_focus, app.pending_reveal.as_ref().map(|(layer, _)| *layer), app.move_pick, filter_pick);
             // A pending crop's rows, and the background colour its Background row shows (#17661).
             let crop = crate::layer_row_ui::CropRows::of(app).map(|rows| (rows, app.session.tools.background.map(f32::to_bits)));
-            version(app, (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests, crop))
+            // The platform can report a new monitor profile without running an editor command.
+            let monitor =
+                app.session.active().filter(|st| super::layers_tree::uses_thumbnail_display(&st.doc)).map(|_| app.session.color().monitor().content_hash());
+            version(app, (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor))
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
