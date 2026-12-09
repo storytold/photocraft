@@ -62,6 +62,25 @@ fn plain_selected_line_click_deselects_once_and_undo_restores_both_lines() {
     }
 }
 
+/// A lone selected line at 100% zoom is a hard rectangle, whose hit test is shifted one pixel
+/// (#18123); the click on it still deselects.
+#[test]
+fn a_lone_selected_line_at_100_percent_deselects() {
+    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
+        let mut app = app(tool);
+        app.run("select.rect", line(tool, 70, "replace")).unwrap();
+        crate::canvas::testing::shown(&mut app);
+        let i = app.session.active_index().unwrap();
+        app.ui.views[i].zoom = 1.0;
+        crate::canvas::testing::shown(&mut app);
+        assert_eq!(app.current_zoom(), 1.0, "{tool:?}: the shifted hit test applies");
+        let before = history(&app).0;
+        click(&mut app, tool, 70.5, Modifiers::NONE);
+        assert!(app.session.active().unwrap().doc.selection.is_none(), "{tool:?}: deselected");
+        assert_eq!(history(&app), (before + 1, Some("Deselect".into())));
+    }
+}
+
 #[test]
 fn click_on_an_unselected_line_still_replaces_the_selection() {
     for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
