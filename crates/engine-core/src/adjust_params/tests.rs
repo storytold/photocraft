@@ -61,6 +61,27 @@ fn every_kind_round_trips_through_params() {
     }
 }
 
+/// #18836: `vibrance` takes `temperature` and `tint` at -100..100, default 0. A typed value
+/// outside the range clamps silently (no error), and a partial update keeps what it doesn't name.
+#[test]
+fn vibrance_temperature_and_tint_keys_clamp_silently() {
+    let a = from_params("vibrance", &json!({"temperature": 50, "tint": -25}), None, ColorMode::Rgb).unwrap();
+    assert!(matches!(a, Adjustment::Vibrance { vibrance: 0.0, saturation: 0.0, temperature: 50.0, tint: -25.0, .. }), "{a:?}");
+    for (typed, want) in [(999.0, 100.0), (-999.0, -100.0), (100.0, 100.0), (-100.0, -100.0)] {
+        let c = from_params("vibrance", &json!({"temperature": typed, "tint": typed}), None, ColorMode::Rgb).unwrap();
+        assert!(matches!(c, Adjustment::Vibrance { temperature: t, tint: n, .. } if t == want && n == want), "{typed} -> {c:?}");
+    }
+    // Both default to 0, and the keys round-trip through to_params.
+    let d = default_for("vibrance", ColorMode::Rgb).unwrap();
+    assert!(matches!(d, Adjustment::Vibrance { temperature: 0.0, tint: 0.0, .. }), "{d:?}");
+    assert_eq!(to_params(&a)["temperature"], json!(50.0));
+    assert_eq!(to_params(&a)["tint"], json!(-25.0));
+    assert_eq!(from_params("vibrance", &to_params(&a), None, ColorMode::Rgb).unwrap(), a);
+    // A script edit that names only Vibrance keeps the layer's Temperature and Tint.
+    let kept = from_params("vibrance", &json!({"vibrance": 40}), Some(&a), ColorMode::Rgb).unwrap();
+    assert!(matches!(kept, Adjustment::Vibrance { vibrance: 40.0, temperature: 50.0, tint: -25.0, .. }), "{kept:?}");
+}
+
 /// A Channel Mixer made in a CMYK document has Photoshop's four ink outputs, starting at
 /// identity (#8047); RGB and other documents keep red, green and blue.
 #[test]

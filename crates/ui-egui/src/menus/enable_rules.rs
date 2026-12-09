@@ -123,6 +123,10 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     if id == "layer.delete.hiddenLayers" && doc.walk().iter().all(|(_, _, l)| l.visible) {
         return true;
     }
+    // Quick Mask greys the Select menu's image-based selections (#17794).
+    if doc.quick_mask.is_some() && matches!(id, "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky") {
+        return true;
+    }
     let Some(l) = active else { return false };
     if crate::doc_props_ui::is_background(doc, l) && background_blocks(id, doc.selection.is_some()) {
         return true;
@@ -222,6 +226,10 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         return None;
     }
     let st = app.session.active()?;
+    // Quick Mask refuses the Select menu's image-based selections, as `disabled_for` greys them (#17794).
+    if st.doc.quick_mask.is_some() && matches!(id, "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky") {
+        return Some(tl!("This selection isn't available in Quick Mask mode. Leave Quick Mask first.").into());
+    }
     several_layers_block(&st.doc, st.selected_layers(), id).then(|| {
         let name = match id {
             "edit.puppetWarp" => "Puppet Warp",
@@ -659,6 +667,10 @@ mod tests {
 #[cfg(test)]
 #[path = "warp_split_enable_tests.rs"]
 mod warp_split_enable_tests;
+
+#[cfg(test)]
+#[path = "quick_mask_select_menu_tests.rs"]
+mod quick_mask_select_menu_tests;
 
 #[cfg(test)]
 #[path = "locked_layer_filter_enable_tests.rs"]

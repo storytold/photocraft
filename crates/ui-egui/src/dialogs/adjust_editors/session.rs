@@ -131,6 +131,11 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
     } else {
         adjust_params::default_for(kind, mode).map_or_else(|_| json!({}), |defaults| adjust_params::to_params(&defaults))
     };
+    // The default point curve leaves `pencil` out, and the engine then keeps the layer's own mode: a pencil-drawn
+    // layer has to go back to point curves too, as in `commit`.
+    if matches!(adj, Adjustment::Curves { .. }) && params.get("pencil").is_none() {
+        params["pencil"] = json!(false);
+    }
     params["layer"] = json!(id.0);
     if reset_is_own_step(kind) {
         params["historyName"] = json!("Reset");
@@ -215,6 +220,8 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         gradients: if kind == "gradientMap" { gradient_presets(app) } else { Vec::new() },
         swatches: swatches(app),
         tone: record.tone,
+        white_balance: (kind == "vibrance" && app.session.active().is_some_and(|st| adjust_params::white_balance_applies(&st.doc)))
+            .then(|| crate::layer_picker::white_balance_armed(app) == Some(id)),
         ..Default::default()
     };
     let armed = crate::layer_picker::armed(app).filter(|(layer, _)| *layer == id).map(|(_, picker)| picker);
@@ -268,6 +275,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
             Err(err) => app.ui.status = err,
         },
         Some(AdjustAsk::ImportGradients) => crate::preset_files_ui::import_gradients_dialog(app),
+        Some(AdjustAsk::WhiteBalance(on)) => crate::layer_picker::arm_white_balance(app, id, on),
         Some(AdjustAsk::PickColor(request)) if record.pick.is_none() => {
             let (key, opened) = (request.key.clone(), request.color);
             // Properties has no parent dialog for `open_for_request`: the panel holds its picker itself.
@@ -293,6 +301,11 @@ fn commit(
     if value != committed {
         let rev = app.session.active().map(|s| s.revision);
         let mut params = values::to_params(value, vcx, true);
+        // A point curve's params leave `pencil` out, and the engine then keeps the layer's own mode: say it, so Edit
+        // points from the pencil turns the layer back to point curves.
+        if matches!(value, AdjustValue::Curves { .. }) && params.get("pencil").is_none() {
+            params["pencil"] = json!(false);
+        }
         params["layer"] = json!(id.0);
         if let Some(key) = coalesce {
             params["coalesce"] = json!(key);

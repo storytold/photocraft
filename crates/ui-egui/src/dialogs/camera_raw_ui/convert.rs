@@ -41,8 +41,14 @@ pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &p
     for step in raw_conversions(d) {
         if step == "colorSpace" {
             let notice = photocraft_engine::file_cmds::apply_raw_color_space(&mut app.session, &d.color_space).map_err(|e| e.to_string())?;
-            if let Some(notice) = notice {
-                crate::notices::post(app, tl!("RAW color profile unavailable"), vec![notice.into()], crate::notices::Tone::Neutral, None);
+            if notice.is_some() {
+                crate::notices::post(
+                    app,
+                    tl!("RAW color profile unavailable"),
+                    vec![tl!("The saved RAW color profile is unavailable. The image opened in Display P3.").into()],
+                    crate::notices::Tone::Neutral,
+                    None,
+                );
             }
             continue;
         }
@@ -127,9 +133,11 @@ fn tone_curve(raw: &RawOpen) -> Option<Arc<Vec<[f32; 2]>>> {
     raw.decoded.as_ref().map(|d| Arc::new(d.tone_curve().to_vec()))
 }
 
-/// The filmstrip tiles of the open-time dialog (one per queued raw) and the one shown.
-fn film_items(app: &PhotocraftApp, raw: &RawOpen) -> (Vec<RawFilmItem>, usize) {
-    let mut items: Vec<RawFilmItem> = app.raw_shelf.iter().map(|h| RawFilmItem::new(h.raw.name.clone())).collect();
+/// The filmstrip tiles of the open-time dialog (one per queued raw; with `settings`, each with the
+/// settings it opens with) and the one shown.
+fn film_items(app: &PhotocraftApp, raw: &RawOpen, settings: bool) -> (Vec<RawFilmItem>, usize) {
+    let tile = |h: &super::filmstrip::HeldRaw| if settings { super::filmstrip::film_item(app, h) } else { RawFilmItem::new(h.raw.name.clone()) };
+    let mut items: Vec<RawFilmItem> = app.raw_shelf.iter().map(tile).collect();
     let current = match app.raw_shelf.iter().position(|h| h.raw.document == raw.document) {
         Some(i) => i,
         None => {
@@ -244,6 +252,7 @@ fn open_session(
     let mut subject = name.clone();
     let mut demosaic = None;
     let mut film = None;
+    let mut save = None;
     if let Some(start) = raw {
         if start.auto_tone {
             photocraft_algo::camera_raw::auto_tone(&source.proxy, &mut settings);
@@ -251,7 +260,17 @@ fn open_session(
         source.set_raw_curve(tone_curve(&start.raw));
         subject = start.raw.name.clone();
         demosaic = Some(to_framework(start.raw.demosaic));
-        film = Some(film_items(app, &start.raw));
+        // A raw shown in place of another needs only its place: the workspace keeps the tiles.
+        let mut items = film_items(app, &start.raw, !showing_another);
+        // The shown raw's tile holds what it opens with now, which Reset to Open gives back, and its defaults.
+        if !showing_another && let Some(tile) = items.0.get_mut(items.1) {
+            tile.settings = Some(settings.clone());
+            if tile.defaults.is_none() {
+                tile.defaults = Some(super::filmstrip::default_settings(app, &start.raw));
+            }
+        }
+        film = Some(items);
+        save = Some((super::save_images::formats(), super::save_images::name_inputs(app, &start.raw)));
         raw_open = Some(start.raw);
     }
     let raw_target = match target {
@@ -276,6 +295,9 @@ fn open_session(
         }
         if let Some((items, current)) = film {
             open = open.filmstrip(items, current);
+        }
+        if let Some((formats, inputs)) = save {
+            open = open.save_images(formats, inputs);
         }
         // OK is held: a failed filter command keeps the workspace open with its settings.
         app.framework.dialogs.open(HostedWorkspace::new(RawDevelopWorkspace::new(open), dyn_source).held_ok());

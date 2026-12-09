@@ -1,7 +1,8 @@
 //! #17479: Edit › Fill works in a Multichannel document. With no channel targeted it writes the fill's one grey into
 //! every ink channel, as the reference application does (Foreground 200,30,30 → 104 in each channel, Background
 //! 30,30,200 → 64), blends per channel, and is one "Fill" history step. One targeted channel still takes the fill
-//! alone.
+//! alone. These greys were measured with Color Settings › Gray at Gray Gamma 2.2, so the fills here set it
+//! (#19721: the grey follows the working Gray space).
 
 use super::*;
 use serde_json::json;
@@ -41,6 +42,7 @@ fn rgb(r: u8, g: u8, b: u8) -> [f32; 4] {
 /// Every ink of both halves after filling a fresh document with `params`.
 fn filled(params: serde_json::Value) -> (Vec<i32>, Vec<i32>) {
     let mut s = session(8);
+    s.execute("edit.colorSettings", json!({"workingGray": "gray-gamma-2.2"})).unwrap();
     s.tools.foreground = rgb(200, 30, 30);
     s.tools.background = rgb(30, 30, 200);
     s.execute("edit.fill", params).unwrap();
