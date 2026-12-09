@@ -103,10 +103,14 @@ fn a_focused_field_steps_over_itself_and_over_another_field_but_not_over_the_can
     assert_eq!(value(&h, "Flow"), flow, "and leaves Flow");
 
     let opacity = value(&h, "Opacity");
-    let zoom = h.state().ui.views[0].zoom;
+    let (zoom, center) = {
+        let v = &h.state().ui.views[0];
+        (v.zoom, v.center)
+    };
     let at = canvas(&h);
     wheel(&mut h, at, -3);
     assert_eq!(value(&h, "Opacity"), opacity, "over the canvas the wheel leaves the field");
     assert!(field(&h, "Opacity").is_focused(), "and the field keeps the focus");
     assert_eq!(h.state().ui.views[0].zoom, zoom, "and the view's zoom");
+    assert_eq!(h.state().ui.views[0].center, center, "and the view's centre");
 }
