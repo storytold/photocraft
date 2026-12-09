@@ -477,6 +477,11 @@ fn activate(
                 },
                 _ => "layer.layerStyle.blendingOptions",
             };
+            // A double click whose selecting click came in the same pass still has that selection queued: run it first,
+            // so the enable check sees the clicked layer (the Background greys Layer Style), not the one active before.
+            if active != Some(id) && !actions.is_empty() {
+                run_actions(app, ctx, std::mem::take(actions));
+            }
             if crate::menus::is_enabled(app, command) {
                 // Null params: run like the menu item, dialog included.
                 actions.push((command.into(), Value::Null));

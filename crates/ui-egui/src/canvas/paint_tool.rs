@@ -213,9 +213,14 @@ fn clear_off_on_background(app: &mut PhotocraftApp, tool: Tool) {
     if tool == Tool::Brush && app.ui.tool_options.brush_clear && !app.held_erase && on_background && paint_target(app) == json!("pixels") {
         app.ui.tool_options.brush_clear = false;
     }
-    // The Paint Bucket's Behind is greyed on the Background (#12531), so a bucket click there
-    // turns it off the same way and the fill goes with the bucket's blend mode.
-    if tool == Tool::PaintBucket && app.ui.tool_options.bucket_behind && on_background && paint_target(app) == json!("pixels") {
+    // #17738 keeps Behind stored on the measured RGB/8 Background while its click uses Normal.
+    // Other Background modes/depths retain the previous click-time behavior.
+    if tool == Tool::PaintBucket
+        && app.ui.tool_options.bucket_behind
+        && on_background
+        && paint_target(app) == json!("pixels")
+        && !crate::panels::options_bar::fill::bucket_background_normal(app)
+    {
         app.ui.tool_options.bucket_behind = false;
     }
 }
@@ -253,7 +258,9 @@ fn click_tool(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2]) -> bool {
             clear_off_on_background(app, Tool::PaintBucket);
             let o = app.ui.tool_options.clone();
             let contents = if o.bucket_fill_pattern { "pattern" } else { "foreground" };
-            let mode = if o.bucket_clear {
+            let mode = if crate::panels::options_bar::fill::bucket_background_normal(app) {
+                "Normal"
+            } else if o.bucket_clear {
                 "clear"
             } else if o.bucket_behind {
                 "behind"
@@ -636,11 +643,15 @@ impl CanvasTool for PaintTool<'_> {
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
         let stroking = self.state.stroke.is_some();
         self.scope.with_app(|app| {
-            // The Selection Brush's plain Enter (#20341): ignored during a stroke, else it puts the
-            // keyboard in the options bar's Opacity field with the value selected.
-            if app.ui.tool == Tool::SelectionBrush && matches!(key, ToolKey::Submit) && cx.mods == Mods::NONE {
+            // The Selection Brush's and the Brush's plain Enter (#20341, #17611): ignored during a
+            // stroke, else it puts the keyboard in the options bar's Opacity field with the value
+            // selected.
+            if matches!(app.ui.tool, Tool::SelectionBrush | Tool::Brush) && matches!(key, ToolKey::Submit) && cx.mods == Mods::NONE {
                 if !stroking {
-                    app.ui.focus_selection_brush_opacity = true;
+                    match app.ui.tool {
+                        Tool::Brush => app.ui.focus_brush_opacity = true,
+                        _ => app.ui.focus_selection_brush_opacity = true,
+                    }
                     craft::ui::runtime::frame::request_repaint(app.ctx());
                 }
                 return true;
