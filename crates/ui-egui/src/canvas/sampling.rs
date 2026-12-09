@@ -184,12 +184,18 @@ fn inactive_pick_from(
 /// The colour at document point `at` averaged over `size`, from the layers `source` names
 /// (`document.sampleColor`). `None` off the image or over transparency.
 pub fn sample_color(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
+    // The box depends on the view zoom at 100 % and below, as in Photoshop (#11751).
+    let zoom = f64::from(app.current_zoom());
+    sample_color_at_zoom(app, at, size, source, zoom)
+}
+
+/// [`sample_color`] at the view zoom `zoom` (screen pixels per document pixel) instead of the front view's: a second
+/// view of the active document can show another zoom (#16893).
+fn sample_color_at_zoom(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource, zoom: f64) -> Option<[f32; 3]> {
     let [x, y] = at;
     if !(x.is_finite() && y.is_finite()) {
         return None;
     }
-    // The box depends on the view zoom at 100 % and below, as in Photoshop (#11751).
-    let zoom = f64::from(app.current_zoom());
     let v = app.run("document.sampleColor", json!({"x": x, "y": y, "size": size.pixels(), "sampleLayer": source.id(), "zoom": zoom})).ok()?;
     match serde_json::from_value::<Vec<f32>>(v).ok()?[..] {
         [r, g, b, a] if a > 0.0 => Some([r, g, b]),
@@ -257,6 +263,13 @@ pub fn eyedropper_color(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<[f32; 3
 pub fn composite_color(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<[f32; 3]> {
     let size = app.ui.tool_options.eyedropper.size;
     sample_color(app, [x, y], size, SampleSource::All)
+}
+
+/// [`composite_color`] at the zoom of the view `key` of the active document, which may not be its front view (#16893).
+pub(crate) fn composite_color_in_view(app: &mut PhotocraftApp, key: crate::state::ViewKey, x: f64, y: f64) -> Option<[f32; 3]> {
+    let size = app.ui.tool_options.eyedropper.size;
+    let zoom = super::document_windows::view_of(app, key).map_or_else(|| f64::from(app.current_zoom()), |view| f64::from(view.zoom));
+    sample_color_at_zoom(app, [x, y], size, SampleSource::All, zoom)
 }
 
 /// The Color Picker's Multichannel spot sample: an encoded working Gray tone and its sRGB preview.

@@ -2336,6 +2336,13 @@ fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, requ
     true
 }
 
+/// The view of the active document that the canvas `canvas` shows when it is not the document's front view.
+fn other_view_of_active(app: &PhotocraftApp, canvas: egui::Id) -> Option<crate::state::ViewKey> {
+    use crate::canvas::document_windows::{active_key, host_of, views_of};
+    let active = active_key(app)?;
+    views_of(app, active.doc).into_iter().find(|key| *key != active && host_of(app, *key).is_some_and(|host| host.canvas_id() == canvas))
+}
+
 /// Runs every pass of the canvas that owns the menu. Closes a menu whose reason is gone, opens the
 /// one a request asks for (a secondary press the tool did not take, the Menu key, or a guide's
 /// context request, or a secondary press on the Crop frame's overlay), and shows the open menu on the framework's menu layer at its press point, then
@@ -2375,7 +2382,19 @@ pub(crate) fn run(
             && let Some(view) = canvas.space.as_ref().map(|space| space.view).or_else(|| crate::canvas::document_display::active_view(app))
         {
             let doc = view.to_doc(request.at);
-            open_at_from(app, tool, request.mods, request.at, [doc.x, doc.y], None, request.source);
+            if open_at_from(app, tool, request.mods, request.at, [doc.x, doc.y], None, request.source)
+                && let Some(key) = other_view_of_active(app, canvas.response.id)
+                && let Some(menu) = app.ui.canvas_tool_menu.as_ref()
+                && menu.tool == Tool::Eyedropper
+                && menu.kind == MenuKind::Tool
+            {
+                // The Eyedropper's colour reads the Sample Size box at the zoom of the view that was clicked, not at
+                // the front view's (#21700 review).
+                let color = crate::canvas::sampling::composite_color_in_view(app, key, doc.x, doc.y);
+                if let Some(menu) = app.ui.canvas_tool_menu.as_mut() {
+                    menu.color = color;
+                }
+            }
         }
     }
     if let Some((_, at)) = guides.and_then(|g| g.context)

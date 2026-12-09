@@ -245,3 +245,20 @@ fn a_right_click_on_the_active_documents_other_view_opens_the_eyedropper_menu() 
     assert_eq!((app.session.tools.foreground, app.session.tools.background), colors, "nothing is sampled");
     assert_eq!(app.session.active_index(), Some(1));
 }
+
+/// The Eyedropper menu of a right-click on the active document's other view reads its colour at that view's zoom, not
+/// at the front view's: with 11 by 11 Average, the box depends on the zoom (#21700 review).
+#[test]
+fn the_eyedropper_menu_on_the_active_documents_other_view_reads_the_colour_at_that_views_zoom() {
+    let (mut app, keys) = scene(1, [1.0, 0.25]);
+    app.ui.tool_options.eyedropper.size = SampleSize::Avg11;
+    let own = b_sample(&app, 100.0, SampleSize::Avg11, 1.0);
+    let front = b_sample(&app, 100.0, SampleSize::Avg11, 0.25);
+    assert!((own[0] - front[0]).abs() > 2.0 / 255.0, "the two zooms give two samples: {own:?} / {front:?}");
+    let pos = at(&app, keys[0], 100.0);
+    click(&mut app, pos, PointerButton::Secondary, Mods::NONE);
+    let menu = app.ui.canvas_tool_menu.take().expect("the Eyedropper menu opens");
+    assert_eq!(menu.tool, Tool::Eyedropper);
+    let color = menu.color.expect("the menu read a colour");
+    assert!(near([color[0], color[1], color[2], 1.0], own), "{color:?} should be {own:?}, not {front:?}");
+}
