@@ -86,8 +86,8 @@ impl LayerKeys {
         let in_doc = cx.doc.is_some_and(|d| self.in_doc.get_or_init(|| doc_layer_addresses(d)).contains(&addr));
         if in_doc {
             let mut ids = self.ids.lock().unwrap_or_else(|e| e.into_inner());
-            // Computing an identity only hashes immutable layer data; it does not run Rayon
-            // work or re-enter this memo. Keep the miss and insertion atomic across callers.
+            // The identity hashes immutable layer data and resolved bevel-texture inputs.
+            // It neither starts Rayon work nor re-enters this memo. Keep the miss and insertion atomic.
             *ids.entry(addr).or_insert_with(|| self.compute(layer, cx))
         } else {
             self.compute(layer, cx)
