@@ -245,6 +245,12 @@ pub(crate) fn painting_enabled(app: &PhotocraftApp, item: Item) -> bool {
         Item::Behind | Item::Clear => None,
         _ => return true,
     };
+    if blend.is_none()
+        && app.ui.tool == Tool::Pencil
+        && (app.layer_mask_targeted() || st.active_layer.is_some_and(|id| st.doc.effective_locks(id).transparency))
+    {
+        return false;
+    }
     match (mode, blend) {
         (ColorMode::Indexed, b) => matches!(b, Some(BlendMode::Normal | BlendMode::Dissolve)),
         (ColorMode::Bitmap, b) => matches!(b, Some(BlendMode::Normal | BlendMode::Dissolve | BlendMode::Darken | BlendMode::Lighten)),
@@ -253,6 +259,12 @@ pub(crate) fn painting_enabled(app: &PhotocraftApp, item: Item) -> bool {
         (_, None) => !on_background(app),
         _ => true,
     }
+}
+
+/// Whether a selected Pencil Behind or Clear mode reads Normal on this target.
+/// Quick Mask and alpha channels change the displayed value without changing their existing menu entries.
+pub(crate) fn pencil_shows_normal(app: &PhotocraftApp) -> bool {
+    !painting_enabled(app, Item::Behind) || app.session.active().is_some_and(|st| st.doc.quick_mask.is_some()) || crate::panels::color::alpha_target(app)
 }
 
 /// [`painting_enabled`] for an options-bar Mode choice: `(mode, behind)`, `(None, false)` Clear.
@@ -297,6 +309,16 @@ fn shown_label(app: &PhotocraftApp, item: Item) -> Option<&'static str> {
 
 /// The checked row: `tool`'s current mode, as its options bar shows it.
 pub(crate) fn current(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
+    let item = stored(app, tool)?;
+    if tool == Tool::Pencil && matches!(item, Item::Behind | Item::Clear) && pencil_shows_normal(app) {
+        Some(Item::Blend(BlendMode::Normal))
+    } else {
+        Some(item)
+    }
+}
+
+/// The chosen mode even if this target displays a different value.
+pub(crate) fn stored(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
     let o = &app.ui.tool_options;
     let brush = &app.session.tools.brush;
     let painting = |clear: bool| {

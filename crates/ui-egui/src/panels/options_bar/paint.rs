@@ -161,6 +161,11 @@ fn paint_values(app: &PhotocraftApp, tool: Tool, b: &BrushSettings) -> PaintValu
     } else {
         PaintMode::Blend(b.mode)
     };
+    let mode = if tool == Tool::Pencil && !app.held_erase && matches!(mode, PaintMode::Behind | PaintMode::Clear) && brush_mode_menu::pencil_shows_normal(app) {
+        PaintMode::Blend(BlendMode::Normal)
+    } else {
+        mode
+    };
     let mut v = PaintValues::new(mode);
     // #17618: the HUD opacity drag can reach 0 %, while the options bar displays at least 1 %
     // without overwriting `b.opacity` until the field is edited.
