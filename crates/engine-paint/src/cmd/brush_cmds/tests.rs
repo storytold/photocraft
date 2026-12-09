@@ -80,6 +80,19 @@ fn fill_fills_the_enclosed_region_not_the_outline() {
 }
 
 #[test]
+fn a_soft_brush_region_fill_keeps_the_final_gaussian_coverage_level() {
+    let mut s = session(64, 64);
+    s.execute(
+        "paint.stroke",
+        json!({"points": [[16, 16], [48, 16], [48, 48], [16, 48]], "fill": true, "size": 4, "color": "#ff0000", "brush": {"hardness": 0.0}}),
+    )
+    .unwrap();
+    // Sigma 2 puts the last Gaussian sample above half a coverage level, where it rounds to one.
+    assert_eq!(rgba(&s, 10, 32)[3], 1.0 / 255.0);
+    assert_eq!(rgba(&s, 9, 32)[3], 0.0);
+}
+
+#[test]
 fn fill_is_rejected_with_clear_mode() {
     // #3659 review: `"mode":"clear"` maps onto the eraser, so a clear fill would erase the region
     // the outline encloses. Reject it; a selection + delete does that deliberately.
@@ -144,8 +157,9 @@ fn stroke_accepts_full_points_brush_and_preset() {
     let brush = json!({"size": 30, "roundness": 0.2, "pressureSize": false, "spacing": 0.1,
         "shapeDynamics": {"enabled": true, "angle": {"control": "penTilt"}}});
     s.execute("paint.stroke", json!({"points": [[50, 50, 1, 0, -45, 0, 0], [52, 50, 1, 0, -45, 0, 16]], "brush": brush})).unwrap();
-    // Tilt up = 90°: the flat tip stands vertically.
-    assert!(rgba(&s, 50, 40)[3] > 0.9 && rgba(&s, 50, 60)[3] > 0.9 && rgba(&s, 60, 50)[3] < 0.01);
+    // Tilt up gives a 180° horizontal long axis, across the pen's lean (#17627).
+    assert!(rgba(&s, 40, 50)[3] > 0.9 && rgba(&s, 60, 50)[3] > 0.9);
+    assert!(rgba(&s, 50, 40)[3] < 0.01 && rgba(&s, 50, 60)[3] < 0.01);
     // Object points.
     s.execute("paint.stroke", json!({"points": [{"x": 150, "y": 20}, {"x": 180, "y": 20, "pressure": 1.0}], "size": 4, "brush": {"pressureSize": false}}))
         .unwrap();
@@ -228,6 +242,30 @@ fn pencil_is_aliased_and_auto_erases() {
     // Starting elsewhere: paints foreground.
     s.execute("paint.pencil", json!({"points": [[40, 25], [40, 28]], "size": 3, "autoErase": true})).unwrap();
     assert_eq!(rgba(&s, 40, 26), [0.0, 0.0, 0.0, 1.0]);
+}
+
+/// #17769: the Pencil's Flow Jitter block is locked in Brush Settings, so a saved Flow Jitter
+/// must not change a Pencil stroke; the saved brush keeps it for the Brush.
+#[test]
+fn pencil_ignores_a_saved_flow_jitter() {
+    let stroke = json!({"points": [[5, 10.3], [50, 10.3]], "size": 5, "color": "#000000", "seed": 7});
+    let jitter = json!({"transfer": {"enabled": true, "flow": {"jitter": 1.0, "control": "fade", "fadeSteps": 5, "minimum": 0.0}}});
+    let r = Rect::new(0, 0, 60, 30);
+    let mut plain = session(60, 30);
+    plain.execute("paint.pencil", stroke.clone()).unwrap();
+    let mut jittered = session(60, 30);
+    jittered.execute("tools.setBrush", jitter.clone()).unwrap();
+    jittered.execute("paint.pencil", stroke.clone()).unwrap();
+    assert!(same_pixels(&surface(&plain), &surface(&jittered), r), "a saved Flow Jitter changed a Pencil stroke");
+    let saved = jittered.execute("brush.get", json!({})).unwrap();
+    assert_eq!(saved["transfer"]["flow"]["jitter"], json!(1.0), "the saved brush must keep its Flow Jitter");
+    // The Brush still uses it.
+    let mut brush_plain = session(60, 30);
+    brush_plain.execute("paint.stroke", stroke.clone()).unwrap();
+    let mut brush_jittered = session(60, 30);
+    brush_jittered.execute("tools.setBrush", jitter).unwrap();
+    brush_jittered.execute("paint.stroke", stroke).unwrap();
+    assert!(!same_pixels(&surface(&brush_plain), &surface(&brush_jittered), r), "the Brush must still honour Flow Jitter");
 }
 
 /// #13060: in a CMYK document a foreground picked as CMYK inks (a rich black, which its sRGB
@@ -332,6 +370,64 @@ fn live_color_replacement_matches_the_commit() {
     }
 }
 
+/// The Anti-alias-off preview modulates its first dabs like the commit: `with_footprint_mods`
+/// decides how a footprint is rasterised, per dab, so the points the live stroke starts with must
+/// not be rendered before it is set. With Wet Edges on a soft tip the commit leaves half strength
+/// inside the tip; the dabs rendered from the starting points keep the dab's strength flat there,
+/// and with a wide spacing no later dab covers them again (#13160).
+#[test]
+fn the_live_anti_alias_off_preview_modulates_its_first_dab_like_the_commit() {
+    let all = [[10.0, 20.0], [30.0, 20.0], [50.0, 20.0], [70.0, 22.0]];
+    let pts = |v: &[[f64; 2]]| v.iter().map(|q| StrokePoint::new(q[0], q[1], 1.0)).collect::<Vec<_>>();
+    let opts = |v: &[[f64; 2]], wet: bool| json!({"points": v, "size": 24, "hardness": 0.0, "tolerance": 60, "mode": "color", "antiAlias": false, "spacing": 1.0, "target": "pixels", "brush": {"wetEdges": wet}});
+    let fresh = |depth: u32| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 80, "height": 40, "background": "#ff0000", "depth": depth})).unwrap();
+        s.execute("tools.setColors", json!({"foreground": "#00ff00"})).unwrap();
+        s
+    };
+    let shown = |s: &Session| {
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone()
+    };
+    for depth in [8u32, 16u32] {
+        // The setup: this brush and this stroke carry a Wet Edges modulation at all - the same
+        // stroke with Wet Edges off leaves different pixels.
+        let (mut on, mut off) = (fresh(depth), fresh(depth));
+        on.execute("paint.colorReplacement", opts(&all, true)).unwrap();
+        off.execute("paint.colorReplacement", opts(&all, false)).unwrap();
+        let (a, b) = (shown(&on), shown(&off));
+        assert!((0..40).any(|y| (0..80).any(|x| a.rgba(x, y) != b.rgba(x, y))), "{depth}-bit: this stroke carries no Wet Edges modulation to compare");
+        // The live stroke takes the points as the canvas route hands them out and shows the
+        // finishing dabs as well: every pixel of the preview is the pixel the commit paints.
+        let mut s = fresh(depth);
+        let mut live = live_color_replacement(&s, &opts(&all[..2], true)).unwrap();
+        live.push(&pts(&all[2..3])).unwrap();
+        live.push(&pts(&all[3..])).unwrap();
+        let doc = live.doc.clone();
+        s.execute("paint.colorReplacement", opts(&all, true)).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let (a, b) = (doc.layer(id).unwrap().surface().unwrap(), shown(&s));
+        let (mut worst, mut at) = (0.0f32, [0, 0]);
+        for y in 0..40 {
+            for x in 0..80 {
+                let (g, w) = (a.rgba(x, y), b.rgba(x, y));
+                let d = (0..4).map(|c| (g[c] - w[c]).abs()).fold(0.0f32, f32::max);
+                if d > worst {
+                    worst = d;
+                    at = [x, y];
+                }
+            }
+        }
+        assert!(
+            worst <= 2.0 / 255.0 + 1e-6,
+            "{depth}-bit: live preview and commit differ by {worst} at {:?} ({:?} vs {:?})",
+            at,
+            a.rgba(at[0], at[1]),
+            b.rgba(at[0], at[1])
+        );
+    }
+}
 /// Color Replacement recolours layer pixels only: a mask, channel or Quick Mask target is
 /// refused (it would otherwise recolour the layer behind the user's back).
 #[test]
@@ -713,7 +809,8 @@ fn works_on_cmyk_and_16_bit() {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 60, "height": 30, "mode": mode, "depth": depth})).unwrap();
         s.execute("paint.stroke", json!({"points": [[5, 15], [55, 15]], "preset": "Chalk", "color": "#000000"})).unwrap();
-        s.execute("paint.pencil", json!({"points": [[5, 5], [55, 5]], "size": 2, "color": "#000000"})).unwrap();
+        // Size 9: a 2 px Pencil paints nothing in 32 bit, as in the reference (#17560).
+        s.execute("paint.pencil", json!({"points": [[5, 5], [55, 5]], "size": 9, "color": "#000000"})).unwrap();
         assert!(rgba(&s, 30, 5)[0] < 0.2, "{mode}/{depth}: {:?}", rgba(&s, 30, 5));
     }
 }
@@ -1686,4 +1783,136 @@ fn picking_a_preset_whose_tip_file_is_broken_keeps_the_current_brush() {
     let err = t.execute("tools.setBrush", json!({"preset": "Lost"})).unwrap_err().to_string();
     assert!(err.contains(&key), "{err}");
     assert_eq!(*t.tools.brush, before, "a failed pick leaves the brush alone");
+}
+
+#[test]
+fn pose_pressure_uses_missing_command_pressure_but_preserves_explicit_one() {
+    let render = |points, override_pressure| {
+        let mut s = session(160, 80);
+        s.execute(
+            "paint.stroke",
+            json!({
+                "points": points, "size": 30, "color": "#000000", "seed": 17,
+                "brush": {"hardness": 1, "spacing": 1.5, "pressureSize": false,
+                    "smoothing": {"enabled": false},
+                    "shapeDynamics": {"enabled": true, "size": {"control": "penPressure"}},
+                    "pose": {"enabled": true, "pressure": 0.5, "overridePressure": override_pressure}}
+            }),
+        )
+        .unwrap();
+        surface(&s)
+    };
+    let missing = render(json!([[30, 40], [120, 40]]), false);
+    let objects = render(json!([{"x": 30, "y": 40}, {"x": 120, "y": 40}]), false);
+    let half = render(json!([[30, 40, 0.5], [120, 40, 0.5]]), false);
+    let full = render(json!([[30, 40, 1], [120, 40, 1]]), false);
+    let overridden = render(json!([[30, 40, 1], [120, 40, 1]]), true);
+    let region = Rect::new(0, 0, 160, 80);
+    assert!(same_pixels(&missing, &objects, region));
+    assert!(same_pixels(&missing, &half, region));
+    assert!(same_pixels(&missing, &overridden, region));
+    assert!(!same_pixels(&missing, &full, region));
+    assert!(missing.rgba(30, 40)[3] > 0.99, "the comparison contains painted pixels");
+    // Mixer journals serialize point objects; their provenance must survive command replay too.
+    let points = super::parse_points(&json!({"points": [[20, 30, 0.5, 0, 0, 0, 0, 1, 0], [100, 30, 0.5, 0, 0, 0, 0, 1, 0]]}), "paint.stroke").unwrap();
+    let wire = serde_json::to_value(&points).unwrap();
+    let replay = super::parse_points(&json!({"points": wire}), "paint.stroke").unwrap();
+    assert_eq!(replay, points, "numeric absent-pressure samples survive the real command parser");
+}
+
+#[test]
+fn explicit_null_pressure_is_rejected_even_beside_valid_command_points() {
+    for invalid in [json!([20, 20, null]), json!({"x": 20, "y": 20, "pressure": null})] {
+        let mut s = session(80, 40);
+        assert!(s.execute("paint.stroke", json!({"points": [[10, 20], invalid]})).is_err());
+        assert_eq!(rgba(&s, 10, 20)[3], 0.0, "an invalid pressure must not partially paint");
+    }
+}
+
+#[test]
+fn invalid_object_pressure_presence_rejects_the_whole_stroke_without_document_changes() {
+    for cmd in ["paint.stroke", "paint.pencil", "paint.mixerBrush"] {
+        let mut s = session(80, 40);
+        s.execute("paint.stroke", json!({"points": [[5, 5], [70, 5]], "size": 4, "color": "#0000ff"})).unwrap();
+        assert!(rgba(&s, 20, 5)[3] > 0.0, "the document already contains paint");
+        let st = s.active().unwrap();
+        let (doc, revision, history, layer) = (st.doc.clone(), st.revision, st.history.past_len(), st.active_layer);
+        let journal = s.journal.len();
+        for marker in [json!("false"), json!(0), json!(null), json!([]), json!({})] {
+            let points = json!([
+                {"x": 10, "y": 20, "pressure": 0.5, "pressurePresent": true},
+                {"x": 40, "y": 20, "pressure": 0.5, "pressurePresent": marker},
+                {"x": 70, "y": 20, "pressurePresent": false}
+            ]);
+            assert!(s.execute(cmd, json!({"points": points, "size": 8})).is_err(), "{cmd}: {marker}");
+            let st = s.active().unwrap();
+            assert!(std::sync::Arc::ptr_eq(&doc, &st.doc), "{cmd}: no part of the document may change");
+            assert_eq!((st.revision, st.history.past_len(), st.active_layer), (revision, history, layer));
+            assert_eq!(s.journal.len(), journal, "rejected metadata must not enter replay");
+        }
+    }
+}
+
+#[test]
+fn sampled_even_tip_symmetry_preserves_mirrored_geometry_in_live_and_committed_strokes() {
+    for depth in [8, 16] {
+        for mode in ["vertical", "horizontal", "dual"] {
+            // Include an axis-coincident original: dropping duplicate passes must not change its anchor.
+            for point in [[55.0, 45.0], [100.0, 80.0]] {
+                let mut s = crate::session();
+                s.execute("file.new", json!({"width":200,"height":160,"depth":depth,"background":"transparent"})).unwrap();
+                s.execute("paint.setSymmetry", json!({"mode":mode,"center":[100,80]})).unwrap();
+                let brush = BrushSettings { size: 40.0, tip: TipShape::Sampled(GrayTile::from_fn(4, 4, |_, _| 1.0)).into(), ..Default::default() };
+                let params = json!({"points":[point],"brush":brush,"color":"#000000","seed":7});
+                let live = LiveStroke::begin(&s, &params).unwrap();
+                s.execute("paint.stroke", params).unwrap();
+                let actual = surface(&s);
+                let st = s.active().unwrap();
+                let preview = live.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+                let tolerance = if depth == 8 { 1.0 / 255.0 + 1e-6 } else { 1.0 / 65535.0 + 1e-6 };
+                assert!(actual.rgba(point[0] as i32, point[1] as i32)[3] > 0.9);
+                for y in 0..160 {
+                    for x in 0..200 {
+                        let alpha = actual.rgba(x, y)[3];
+                        assert!((alpha - preview.rgba(x, y)[3]).abs() <= tolerance, "preview {depth} {mode} {point:?} {x},{y}");
+                        let (mx, my) = match mode {
+                            "vertical" => (199 - x, y),
+                            "horizontal" => (x, 159 - y),
+                            _ => (199 - x, 159 - y),
+                        };
+                        assert!((alpha - actual.rgba(mx, my)[3]).abs() <= tolerance, "mirror {depth} {mode} {point:?} {x},{y}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn enlarged_odd_tip_fringe_stays_clipped_while_shifted_even_tip_survives_live_and_commit() {
+    // Original solid sampled masks; odd output preserves the geometric-anchor crop while
+    // the even source retains the earlier shifted-hotspot fringe fix.
+    for depth in [8, 16] {
+        for source in [1, 4] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width":260,"height":260,"depth":depth,"background":"transparent"})).unwrap();
+            let brush = BrushSettings { size: 128.0, tip: TipShape::Sampled(GrayTile::from_fn(source, source, |_, _| 1.0)).into(), ..Default::default() };
+            let params = json!({"points":[[128.5,128.5]],"brush":brush,"color":"#000000","seed":7});
+            let live = LiveStroke::begin(&s, &params).unwrap();
+            s.execute("paint.stroke", params).unwrap();
+            let actual = surface(&s);
+            let st = s.active().unwrap();
+            let preview = live.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+            assert!(same_pixels(&actual, preview, Rect::new(0, 0, 260, 260)), "live/commit {source}×{source} depth{depth}");
+            for (x, y) in [(34, 128), (128, 34)] {
+                let fringe = actual.rgba(x, y)[3];
+                if source == 1 {
+                    assert_eq!(fringe, 0.0, "an unchanged odd hotspot keeps the original crop");
+                } else {
+                    assert!(fringe > 0.0, "the shifted even hotspot keeps its bilinear fringe");
+                }
+            }
+            assert!(actual.rgba(128, 128)[3] > 0.9);
+        }
+    }
 }

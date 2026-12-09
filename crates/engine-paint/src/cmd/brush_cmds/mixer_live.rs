@@ -5,19 +5,29 @@ use super::{
     flag, has_paintable, json, layer_id, num, parse_points, pct, resolve_brush,
 };
 use photocraft_color::{PixelFormat, SampleType};
-use photocraft_doc::{Document, LayerId};
-use photocraft_paint::dynamics::DabGenerator;
+use photocraft_doc::{Document, LayerContent, LayerId};
+use photocraft_paint::dynamics::{DabGenerator, resolve_no_pen};
 use photocraft_paint::mixer::{MixerState, apply_mixer_dab_region};
 use photocraft_paint::retouch::{Region, mix_back};
 use photocraft_paint::{BrushContext, Dab};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+#[cfg(test)]
+#[path = "../../mixer_alt_click_empty_tests.rs"]
+mod mixer_alt_click_empty_tests;
+
 const CMD: &str = "paint.mixerBrush";
 const MAX_TILES: usize = 256;
 /// The largest tip the live preview renders; larger valid tips render on release.
 const PREVIEW_SIZE: f32 = 1024.0;
 const TILE: i32 = 256;
+
+/// Let the Mixer Brush report its adjustment-content refusal even if the layer has no mask.
+/// The selected surface and its locks are still checked when the stroke starts.
+pub(super) fn accepts_stroke_context(s: &Session) -> std::result::Result<(), String> {
+    if crate::active_layer_of(s).is_ok_and(|layer| matches!(layer.content, LayerContent::Adjustment(_))) { Ok(()) } else { has_paintable(s) }
+}
 
 /// Accept bounded finite channels, including HDR values, without admitting unsafe arithmetic inputs.
 fn valid_color(color: &[f32; 4]) -> bool {
@@ -154,7 +164,7 @@ impl LiveMixer {
         mode_refusal(s)?;
         let captured = crate::channel_cmds::inject_target(s, CMD, p.clone());
         let p = &captured;
-        has_paintable(s).map_err(EngineError::Other)?;
+        accepts_stroke_context(s).map_err(EngineError::Other)?;
         if preview_limits && p.get("points").and_then(Value::as_array).is_some_and(|v| v.len() > 65_536) {
             return Err(bad(CMD, "stroke exceeds 65536 recorded input samples"));
         }
@@ -193,7 +203,15 @@ impl LiveMixer {
         }
         state.begin_stroke(paint);
         let layer = if crate::channel_cmds::is_channel_target(p) { None } else { Some(layer_id(s, p)?) };
-        let mut doc = (*s.active().ok_or(EngineError::NoDocument)?.doc).clone();
+        let current = s.active().ok_or(EngineError::NoDocument)?;
+        if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+            && let Some(id) = layer
+            && current.doc.layer(id).is_some_and(|layer| matches!(layer.content, LayerContent::Adjustment(_)))
+        {
+            crate::commands::check_pixels_unlocked(&current.doc, id)?;
+            return Err(EngineError::Other("Could not use the Mixer Brush tool because the content of the layer is not directly editable.".into()));
+        }
+        let mut doc = (*current.doc).clone();
         let selection = doc.selection.clone();
         let (target, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let pre = target.clone();
@@ -259,18 +277,23 @@ impl LiveMixer {
             for point in points {
                 // Bound each temporary dab batch without rejecting sparse mouse events or
                 // long Shift-click lines. Live and recorded replay use identical interpolation.
-                let start = self.core.last.unwrap_or(*point);
+                let mut point = *point;
+                if !point.pressure_present {
+                    point = resolve_no_pen(&self.core.ctx.brush, point);
+                }
+                let start = self.core.last.unwrap_or(point);
                 let steps = ((point.x - start.x).hypot(point.y - start.y) / 2048.0).ceil().max(1.0) as usize;
                 for step in 1..=steps {
                     let f = step as f64 / steps as f64;
                     let ff = f as f32;
                     let q = if step == steps {
-                        *point
+                        point
                     } else {
                         StrokePoint {
                             x: start.x + (point.x - start.x) * f,
                             y: start.y + (point.y - start.y) * f,
                             pressure: start.pressure + (point.pressure - start.pressure) * ff,
+                            pressure_present: start.pressure_present || point.pressure_present,
                             tilt_x: start.tilt_x + (point.tilt_x - start.tilt_x) * ff,
                             tilt_y: start.tilt_y + (point.tilt_y - start.tilt_y) * ff,
                             rotation: start.rotation + (point.rotation - start.rotation) * ff,
@@ -282,7 +305,7 @@ impl LiveMixer {
                     self.core.generator.push(&[q], &mut dabs, &mut dual);
                     damage = damage.union(&self.core.apply(&dabs)?);
                 }
-                self.core.last = Some(*point);
+                self.core.last = Some(point);
             }
             let mut finished = self.core.clone();
             let (mut dabs, mut dual) = (Vec::new(), Vec::new());
@@ -458,7 +481,17 @@ pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
         average[3] += c[3];
     }
     if average[3] <= 0.0 {
-        return Err(bad("brush.mixer.sample", "the sampled area contains no paint; the previous brush load is unchanged"));
+        // With Load after each stroke off an empty Alt+click is not measured: keep the refusal.
+        if !brush.mixer.load_after_stroke {
+            return Err(bad("brush.mixer.sample", "the sampled area contains no paint; the previous brush load is unchanged"));
+        }
+        // An empty sample empties the brush like Clean Brush. Its transparent tip image stays
+        // as the spatial load, so the automatic Load reloads it (painting nothing) until a new
+        // foreground colour or Load Brush.
+        s.tools.mixer.clean();
+        s.tools.mixer.spatial = Some(load);
+        s.tools.mixer.color = Some(s.tools.foreground);
+        return Ok(json!({"width":64,"height":64,"color":null}));
     }
     for k in 0..3 {
         average[k] /= average[3];

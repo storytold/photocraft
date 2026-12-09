@@ -7,6 +7,9 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamKind};
 use photocraft_engine::actions_cmds::ActionsExt;
 
+#[path = "print_size_whole_ppi_tests.rs"]
+mod print_size_whole_ppi_tests;
+
 fn app_with(n: usize) -> (Box<PhotocraftApp>, egui::Context) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     for i in 0..n {
@@ -274,10 +277,11 @@ fn show_snap_extras_and_screen_modes_are_state() {
     assert_eq!(checked(&app, "view.show.layerEdges"), Some(false));
     menu(&mut app, &ctx, "view.show.layerEdges", json!({})).unwrap();
     assert_eq!(checked(&app, "view.show.layerEdges"), Some(true));
-    // Hiding Extras hides the edges; showing any item turns Extras back on.
+    // Hiding Extras hides the edges; showing any item turns Extras back on. Slices starts
+    // off, so the toggle shows rather than hides (Mesh now starts on, #18535).
     menu(&mut app, &ctx, "view.extras", json!({})).unwrap();
     assert!(!app.ui.view.extras && !app.ui.view.shows(app.ui.view.show.layer_edges));
-    menu(&mut app, &ctx, "view.show.mesh", json!({})).unwrap();
+    menu(&mut app, &ctx, "view.show.slices", json!({})).unwrap();
     assert!(app.ui.view.extras);
     // F cycles the screen modes.
     for want in ["fullScreenWithMenuBar", "fullScreen", "standard"] {
@@ -299,7 +303,10 @@ fn zoom_presets_and_fit_layers() {
     app.run("select.rect", json!({"x": 10, "y": 20, "width": 10, "height": 10})).unwrap();
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
     fire(&mut app, &ctx, ViewCommands::FitLayers);
-    assert_eq!(app.ui.views[0].center, [15.0, 25.0]);
+    // The content is centred in the part of the canvas the scroll bars leave: the canvas's centre shows a point right
+    // of and below the content's centre (15, 25) by the same amount.
+    let [dx, dy] = [app.ui.views[0].center[0] - 15.0, app.ui.views[0].center[1] - 25.0];
+    assert!(dx > 0.0 && (dx - dy).abs() < 1e-3, "centred clear of the scroll bars: {:?}", app.ui.views[0].center);
     assert!(app.ui.views[0].zoom > 10.0);
 }
 
@@ -336,7 +343,10 @@ fn arrange_layouts_floating_windows_and_matching() {
     app.ui.views[2].zoom = 3.0;
     app.ui.views[2].center = [1.0, 2.0];
     menu(&mut app, &ctx, "window.arrange.matchAll", json!({})).unwrap();
-    assert!(app.ui.views.iter().all(|v| v.zoom == 3.0 && v.center == [1.0, 2.0]));
+    for (view, width) in app.ui.views.iter().zip([100.0, 110.0, 120.0]) {
+        assert_eq!(view.zoom, 3.0);
+        assert_eq!(view.center, [width / 120.0, 2.0]);
+    }
     menu(&mut app, &ctx, "window.arrange.consolidateAllToTabs", json!({})).unwrap();
     assert!(app.ui.document_windows.floating.is_empty());
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
@@ -626,8 +636,11 @@ fn batch_dialogs_include_all_subfolders() {
         assert_eq!(label_of(&mut app, command, "includeSubfolders"), "Include All Subfolders", "{command}");
         if command == "file.automate.batch" {
             assert_eq!(shown["source"], json!("folder"));
-            assert_eq!(shown["stopOnError"], json!(false));
-            assert_eq!(shown["errorLog"], json!(""));
+            assert_eq!(shown["__batchErrors"], "stop");
+            let sent = crate::filter_dialog::command_params(command, app.framework.dialogs.get_by_id::<HostedParamDialog>(d).unwrap().fields());
+            assert_eq!(sent["stopOnError"], true);
+            assert_eq!(sent["includeNonImages"], false);
+            assert!(sent.get("errorLog").is_none());
         }
         // The folder rows show only for the Folder source.
         set(&mut app, &ctx, d, "source", json!("folder"));
@@ -699,6 +712,9 @@ fn a_batch_that_fails_on_its_files_says_which_and_why() {
     // A step for a layer that only the recording document has.
     app.session.actions_mut().list.push(Action::new("Stale", vec![ActionStep::new("layer.setProps", json!({"layer": 424_242, "opacity": 50}))])).unwrap();
     let d = open_form(&mut app, &ctx, "file.automate.batch");
+    // Continue through both failures so the original per-file notice assertions still exercise both inputs.
+    set(&mut app, &ctx, d, "__batchErrors", json!("log"));
+    set(&mut app, &ctx, d, "errorLog", json!(dir.join("errors.txt").to_string_lossy()));
     set(&mut app, &ctx, d, "input", json!(dir.join("in").to_string_lossy()));
     set(&mut app, &ctx, d, "output", json!(dir.join("out").to_string_lossy()));
     let notices = app.ui.notices.len();
@@ -890,6 +906,9 @@ fn selection_outcomes_restore_hidden_extras() {
     };
     let white_selected: Setup = |app| {
         app.run("edit.fill", json!({"color": "#ffffff"})).unwrap();
+        // A uniform Background click now selects the whole canvas (#12863), so this "finds
+        // nothing" fixture needs an object on the layer: the click at 3,3 stays off it.
+        app.run("paint.pencil", json!({"points": [[80, 60]], "size": 6, "color": "#000000"})).unwrap();
         app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
     };
     let object_scene: Setup = |app| {
