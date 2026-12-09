@@ -179,9 +179,8 @@ fn keystrokes_fold_into_the_type_layer_they_made() {
 fn keystrokes_of_a_held_script_do_not_fold_into_a_recorded_step() {
     let mut s = session();
     s.execute("actions.record", json!({"name": "Mine"})).unwrap();
-    let id = s.execute("type.create", json!({"x": 2, "y": 20, "text": "Hi", "size": 12})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.create", json!({"x": 2, "y": 20, "text": "Hi", "size": 12})).unwrap();
     s.hold_recording();
-    let _ = id;
     s.execute("type.edit", json!({"replace": {"start": 2, "end": 2, "text": "!"}, "coalesce": "script"})).unwrap();
     s.release_recording();
     s.execute("actions.stop", json!({})).unwrap();
