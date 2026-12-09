@@ -17,9 +17,14 @@ use crate::color_cmds::ColorExt;
 fn doc(mode: &str, depth: u32) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 24, "height": 16, "mode": mode, "depth": depth, "background": "#933a1c"})).unwrap();
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
-    s.execute("edit.fill", json!({"color": "#030c93"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
+    // Engine-core has no paint commands: the left third in a second colour, painted directly.
+    s.edit("Fill", |doc, _| {
+        let fmt = doc.pixel_format();
+        let blue = [3.0 / 255.0, 12.0 / 255.0, 147.0 / 255.0, 1.0];
+        doc.layers[0].surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 16), &photocraft_raster::from_rgba(&fmt, blue));
+        Ok(())
+    })
+    .unwrap();
     s
 }
 
@@ -233,4 +238,29 @@ fn a_type_4_curve_whose_power_base_is_clamped_is_not_linear() {
     let (_dir, path) = icc_file(&odd);
     s.execute("edit.assignProfile", json!({"profile": path})).unwrap();
     assert!(tagged(&s).description.ends_with("(Linear RGB Profile)"), "derived, not kept: {}", tagged(&s).description);
+}
+
+/// A type 3 curve split at 1 evaluates x = 1 on its upper branch, which maps white to 2 here: not linear (CodeRabbit on
+/// #16083).
+#[test]
+fn a_type_3_curve_whose_upper_branch_only_reaches_one_is_not_linear() {
+    let mut s = doc("rgb", 32);
+    let mut odd = Builtin::Srgb.profile().clone();
+    odd.description = "Upper branch at one".into();
+    odd.trc = Some(std::array::from_fn(|_| Curve::Parametric { kind: 3, p: [1.0, 2.0, 0.0, 1.0, 1.0, 0.0, 0.0] }));
+    (odd.a2b, odd.b2a) = ([None, None, None], [None, None, None]);
+    let (_dir, path) = icc_file(&odd);
+    s.execute("edit.assignProfile", json!({"profile": path})).unwrap();
+    assert!(tagged(&s).description.ends_with("(Linear RGB Profile)"), "derived, not kept: {}", tagged(&s).description);
+}
+
+/// Back to 16 bits, the assigned linear variant is named after the profile again, as a widened one is.
+#[test]
+fn sixteen_bits_from_an_assigned_linear_variant_drop_the_linear_name() {
+    let mut s = doc("rgb", 32);
+    s.execute("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
+    assert!(tagged(&s).description.contains("Linear"), "{}", tagged(&s).description);
+    s.execute("image.mode.bits16", json!({})).unwrap();
+    let name = tagged(&s).description;
+    assert!(!name.contains("Linear"), "{name}");
 }
