@@ -545,12 +545,17 @@ fn a_stored_puppet_mesh_is_drawn_only_on_the_placement_it_was_made_for() {
 /// Starts `cmd` as the UI does (`Session::start`) and waits for its background job; returns the
 /// command's result.
 fn run_as_job(s: &mut Session, cmd: &str, p: Value) -> Value {
+    let outcome = job_outcome(s, cmd, p);
+    let crate::jobs::JobOutcome::Done(value) = outcome else { panic!("{cmd}: {outcome:?}") };
+    value
+}
+
+fn job_outcome(s: &mut Session, cmd: &str, p: Value) -> crate::jobs::JobOutcome {
     let crate::jobs::Started::Job(id) = s.start(cmd, p).unwrap() else { panic!("{cmd} ran inline") };
     let t = std::time::Instant::now();
     loop {
         if let Some(e) = s.poll_jobs().into_iter().find(|e| e.id == id) {
-            let crate::jobs::JobOutcome::Done(v) = e.outcome else { panic!("{cmd}: {e:?}") };
-            return v;
+            return e.outcome;
         }
         assert!(t.elapsed().as_secs() < 60, "{cmd} did not finish");
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -615,5 +620,40 @@ fn liquify_that_displaces_nothing_leaves_no_history_step() {
         assert_eq!(r["maxDisplacement"], 0.0, "threaded {threaded}: {r}");
         assert_eq!(s.active().unwrap().history.past_len(), steps, "threaded {threaded}: no history step");
         assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc), "threaded {threaded}: the document was not replaced");
+    }
+}
+
+#[test]
+fn perspective_and_puppet_refuse_a_selection_with_nothing_in_it() {
+    // The block sits at (10, 10)..(60, 40); the selection is clear pixels away from it. The warp
+    // would move nothing, so the command is refused instead of recording an empty step.
+    let q = [[62.0, 45.0], [78.0, 45.0], [78.0, 58.0], [62.0, 58.0]];
+    let d = q.map(|p| [p[0] - 3.0, p[1] - 2.0]);
+    let cases = [
+        (PERSPECTIVE, "Perspective Warp", json!({"planes": [{"src": q, "dst": d}], "interpolation": "bilinear"})),
+        (PUPPET, "Puppet Warp", json!({"pins": [{"src": [70, 50], "dst": [66, 48]}], "mode": "rigid"})),
+    ];
+    for (cmd, label, params) in cases {
+        let mut s = session(8);
+        s.execute("select.rect", json!({"x": 62, "y": 45, "width": 16, "height": 13})).unwrap();
+        let (before, past) = (active_surface(&s), s.active().unwrap().history.past_len());
+        let err = s.execute(cmd, params.clone()).expect_err(cmd).to_string();
+        let outcome = job_outcome(&mut s, cmd, params.clone());
+        let crate::jobs::JobOutcome::Failed(background_error) = outcome else { panic!("{cmd}: {outcome:?}") };
+        assert_eq!(background_error, err);
+        assert!(err.contains(&format!("Could not use {label} because the selected area is empty.")), "{cmd}: {err}");
+        assert_eq!(s.active().unwrap().history.past_len(), past, "{cmd}: no history step");
+        assert_eq!(worst(&active_surface(&s), &before, Rect::new(0, 0, 80, 60)), 0.0, "{cmd}: layer untouched");
+        // A selection that does cover the block still warps.
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 30, "height": 60})).unwrap();
+        let q2 = [[0.0, 0.0], [30.0, 0.0], [30.0, 60.0], [0.0, 60.0]];
+        let params = if cmd == PERSPECTIVE {
+            json!({"planes": [{"src": q2, "dst": q2.map(|p| [p[0] + 4.0, p[1]])}], "interpolation": "bilinear"})
+        } else {
+            json!({"pins": [{"src": [20, 25], "dst": [26, 29]}], "mode": "rigid"})
+        };
+        let past = s.active().unwrap().history.past_len();
+        s.execute(cmd, params).unwrap();
+        assert_eq!(s.active().unwrap().history.past_len(), past + 1, "{cmd}: a covered selection records one step");
     }
 }
