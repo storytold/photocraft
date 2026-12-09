@@ -904,6 +904,12 @@ fn inside_a_source(
     position: &str,
     copy: bool,
 ) -> std::result::Result<(), &'static str> {
+    // A frame holds one image: a copy landing inside one (into it, or beside its image) would be
+    // a second child, whatever is copied.
+    let parent = if position == "into" { target_path } else { target_path.split_last().map_or(&[][..], |(_, p)| p) };
+    if copy && !parent.is_empty() && doc.layer_at(parent).is_some_and(|l| l.frame.is_some()) {
+        return Err("a copy can't go inside a frame, which holds one image");
+    }
     for &id in moved_ids {
         let Some(path) = doc.path_of(id) else { continue };
         if !target_path.starts_with(&path) {
@@ -915,10 +921,6 @@ fn inside_a_source(
         let beside_itself = id == target && position != "into";
         if !beside_itself && doc.layer(id).is_some_and(|l| l.artboard().is_some()) {
             return Err("an artboard can't be copied into itself");
-        }
-        // A frame holds one image: its copy inside it would be a second child (a nested frame).
-        if !beside_itself && doc.layer(id).is_some_and(|l| l.frame.is_some()) {
-            return Err("a frame can't be copied into itself");
         }
     }
     Ok(())
