@@ -1,6 +1,7 @@
 //! Layer Comps to Files takes Include ICC Profile and the per-type options of its dialog (#13949): BMP and Targa depth,
 //! JPEG and PDF quality, PDF encoding, TIFF compression, PNG transparency and interlacing, and PSD Maximize
-//! Compatibility. Without them a script call writes what it wrote before; bad values are errors that write nothing.
+//! Compatibility. Without them a script call writes what it wrote before; bad values are errors that write nothing,
+//! except `quality`, which keeps the command's old behaviour: out of range is clamped, a non-number is ignored.
 
 use super::*;
 use photocraft_doc::Layer;
@@ -156,6 +157,35 @@ fn jpeg_quality_reaches_the_file() {
     assert!(low.len() < high.len(), "quality 0 ({}) is smaller than 12 ({})", low.len(), high.len());
 }
 
+/// The JPEG image data in `bytes` (a JPEG file or a PDF with one JPEG page): the quantisation tables through the end
+/// of the image, which the quality decides. The XMP dates before it differ from run to run.
+fn jpeg_data(bytes: &[u8]) -> &[u8] {
+    let start = bytes.windows(2).position(|w| w == [0xFF, 0xDB]).expect("a quantisation table");
+    let end = bytes.windows(2).rposition(|w| w == [0xFF, 0xD9]).expect("an end of image");
+    &bytes[start..end]
+}
+
+#[test]
+fn quality_out_of_range_is_clamped_and_a_non_number_is_ignored() {
+    // As before #13949: 99 is clamped to 12 and "abc" falls back to the default; both write the file.
+    for (format, options) in [("jpg", json!({})), ("pdf", json!({"encoding": "jpeg"}))] {
+        let with = |quality: Option<Value>| {
+            let mut o = options.clone();
+            if let Some(q) = quality {
+                o["quality"] = q;
+            }
+            export(format, o).1
+        };
+        let twelve = with(Some(json!(12)));
+        let clamped = with(Some(json!(99)));
+        assert!(jpeg_data(&clamped) == jpeg_data(&twelve), "{format}: 99 writes what 12 writes");
+        let default = with(None);
+        let ignored = with(Some(json!("abc")));
+        assert!(jpeg_data(&ignored) == jpeg_data(&default), "{format}: \"abc\" writes what no quality writes");
+        assert!(jpeg_data(&twelve) != jpeg_data(&default), "{format}: the default is not 12");
+    }
+}
+
 #[test]
 fn pdf_encoding_jpeg_writes_a_jpeg_page_and_zip_the_lossless_one() {
     let (_, plain) = export("pdf", json!({}));
@@ -183,9 +213,6 @@ fn bad_option_values_are_errors_that_write_nothing() {
         ("bmpBits", json!(17)),
         ("bmpBits", json!(16)),
         ("tgaBits", json!(17)),
-        ("quality", json!("abc")),
-        ("quality", json!(99)),
-        ("quality", json!(-1)),
         ("iccProfile", json!("yes")),
         ("transparency", json!(1)),
         ("pngInterlaced", json!("no")),
