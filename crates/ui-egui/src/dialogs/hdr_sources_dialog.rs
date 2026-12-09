@@ -263,16 +263,21 @@ fn browse(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Result<
     app.ask_file(request, move |app, picked| {
         let Picked::Paths(paths) = picked else { return Ok(Value::Null) };
         let paths: Vec<String> = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
-        let found = if folder { paths.first().map(|dir| listing(dir)).unwrap_or_default() } else { paths };
+        let found = match (folder, paths.first()) {
+            (true, Some(dir)) => listing(dir)?,
+            (true, None) => Vec::new(),
+            (false, _) => paths,
+        };
         append_to(app, id, found);
         ctx.request_repaint();
         Ok(Value::Null)
     })
 }
 
-/// The image files of `dir` in name order (what Browse… appends in Folder mode).
-pub fn listing(dir: &str) -> Vec<String> {
-    photocraft_engine::file_cmds::list_images(dir).unwrap_or_default()
+/// The image files of `dir` in name order (what Browse… appends in Folder mode); a folder that cannot be read is an
+/// error, an empty one an empty list.
+pub fn listing(dir: &str) -> Result<Vec<String>, String> {
+    photocraft_engine::file_cmds::list_images(dir).map_err(|error| error.to_string())
 }
 
 /// OK: hands the list and the align box to the merge's settings.

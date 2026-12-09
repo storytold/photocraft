@@ -127,6 +127,18 @@ fn opened(app: &mut PhotocraftApp, path: &str, clean: bool) {
 }
 
 #[test]
+fn a_folder_that_cannot_be_read_is_reported_not_silently_empty() {
+    let missing = std::env::temp_dir().join(format!("photocraft-hdr-sources-missing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&missing);
+    let mut app = app_answering([Picked::Paths(vec![missing])]);
+    let id = open_from_menu(&mut app);
+    set(&mut app, id, USE, json!("folder"));
+    act(&mut app, id, BROWSE);
+    assert!(files(&values(&app, id)).is_empty());
+    assert!(app.ui.status_error, "the error is shown: {}", app.ui.status);
+}
+
+#[test]
 fn add_open_files_adds_saved_documents_and_alerts_for_new_or_modified_ones() {
     let (_, p) = pngs("open", &[("saved.png", 40), ("edited.png", 80)], 8, 6);
     let mut app = app_answering([]);
