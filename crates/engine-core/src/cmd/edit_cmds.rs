@@ -421,8 +421,9 @@ impl<F: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> CopyWo
 /// Everything [`copy`] needs from the session, checked now; the returned work reads the pixels
 /// and builds the clip, on any thread.
 /// `check` is called between steps and tile batches; an error (a cancelled job) stops the work.
-/// Also returns about how many canvas pixels the work reads: the whole canvas when it flattens
-/// the document, else the copied area rounded out to whole tiles.
+/// Also returns about how many canvas pixels the work reads: the selection's area for Copy
+/// Merged, the whole canvas when it flattens a group or fill layer, else the copied area rounded
+/// out to whole tiles.
 fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl CopyWork, u64)> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
@@ -430,7 +431,8 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
     let (resolution, doc_id) = (d.doc.resolution_dpi, d.doc.id);
     // Copy Merged composites only what the selection covers, so a small selection on a huge
     // canvas copies as cheaply as on a small one.
-    let merged_area = selection.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas));
+    // Read only for Copy Merged: a plain Copy or Cut keeps the UI thread off the selection's pixels.
+    let merged_area = if merged { selection.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas)) } else { Rect::EMPTY };
     let (source, layers, pick) = if merged {
         let boards = d.doc.artboards().into_iter().map(|(id, _, b)| (id, b.rect)).collect();
         (CopySource::Merged(d.doc.clone()), None, BoardPick::Under(boards))
