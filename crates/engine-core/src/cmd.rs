@@ -164,6 +164,8 @@ pub mod type_spell_cmds;
 pub mod variables_cmds;
 mod vector_clipboard;
 pub mod vector_cmds;
+#[cfg(test)]
+mod vibrance_white_balance_tests;
 pub mod video_cmds;
 pub mod vp_cmds;
 pub mod warp_cmds;
