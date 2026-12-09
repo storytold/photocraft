@@ -190,7 +190,8 @@ fn profile_summary(st: &photocraft_engine::display_color::MonitorStatus) -> Stri
     };
     let source = tl!(st.source);
     match &st.reason {
-        Some(reason) => format!("{name} ({source}: {reason})"),
+        // The engine's reasons are English sentences, shown in the interface language (#22380).
+        Some(reason) => format!("{name} ({source}: {})", tl!(reason.as_str())),
         None => format!("{name} ({source})"),
     }
 }
