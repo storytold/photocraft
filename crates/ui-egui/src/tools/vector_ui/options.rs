@@ -215,6 +215,9 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
             .id_salt("pen-w")
             .side(SideLabel::new().scrub(false))
             .show(ui, |ui, _| NumberField::new(label(tl!("W:")), Bind::given(Some(w))).unit_kind(UnitKind::Pixels).show(ui));
+        // The link button between W and H (#16704 measured where it sits). What it does was not
+        // measured and the fields apply no edit, so it stays unlinked, as the Line tool's does.
+        let _ = craft::ui::text::link_toggle(label(tl!("Maintain aspect ratio")), Bind::given(false)).show(ui);
         let _ = Field::new(label(tl!("H:")))
             .id_salt("pen-h")
             .side(SideLabel::new().scrub(false))
