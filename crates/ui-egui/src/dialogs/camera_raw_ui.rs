@@ -731,6 +731,10 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     for event in events {
         let outcome = match event {
             RawDevelopEvent::Show(index) => filmstrip::show_raw(app, ctx, index).map(|()| Value::Null),
+            RawDevelopEvent::Item { index, settings, demosaic } => {
+                filmstrip::take_item(app, index, *settings, demosaic, true);
+                continue;
+            }
             RawDevelopEvent::SaveSettings => sidecar::save_settings(app),
             RawDevelopEvent::LoadSettings => sidecar::load_settings(app),
             // The develop is keyed by the settings, so an edit needs no answer here.
@@ -787,6 +791,8 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
                 raw.demosaic = from_framework(demosaic);
             }
             filmstrip::keep(app, settings, raw.demosaic, false);
+            // An edit of this request may have changed other selected raws after the last pass reported them.
+            filmstrip::take_workspace_items(app);
             if result.finish == RawFinish::Done {
                 let reply = filmstrip::done(app, settings);
                 // A failed write keeps the workspace and every raw open, so no edit is lost.
@@ -795,7 +801,8 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
                 }
                 reply
             } else {
-                filmstrip::open_all(app, settings, &raw, &original)?
+                let tiles = hosted(app).map_or(0, |h| h.workspace().filmstrip().len());
+                filmstrip::open_all(app, settings, &raw, &original, (&result.selected, tiles))?
             }
         }
         (_, Target::NewFilter) => {
@@ -845,3 +852,6 @@ mod retone_cache_tests;
 
 #[cfg(test)]
 mod cancel_tests;
+
+#[cfg(test)]
+mod selection_tests;

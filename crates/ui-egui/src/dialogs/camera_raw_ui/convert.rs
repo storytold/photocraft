@@ -133,9 +133,14 @@ fn tone_curve(raw: &RawOpen) -> Option<Arc<Vec<[f32; 2]>>> {
     raw.decoded.as_ref().map(|d| Arc::new(d.tone_curve().to_vec()))
 }
 
-/// The filmstrip tiles of the open-time dialog (one per queued raw) and the one shown.
-fn film_items(app: &PhotocraftApp, raw: &RawOpen) -> (Vec<RawFilmItem>, usize) {
-    let mut items: Vec<RawFilmItem> = app.raw_shelf.iter().map(|h| super::filmstrip::film_item(app, &h.raw)).collect();
+/// The filmstrip tiles of the open-time dialog (one per queued raw, with its rating, label and sort
+/// data; with `settings`, each with the settings it opens with) and the one shown.
+fn film_items(app: &PhotocraftApp, raw: &RawOpen, settings: bool) -> (Vec<RawFilmItem>, usize) {
+    let tile = |h: &super::filmstrip::HeldRaw| {
+        let item = super::filmstrip::film_item(app, &h.raw);
+        if settings { super::filmstrip::with_settings(app, h, item) } else { item }
+    };
+    let mut items: Vec<RawFilmItem> = app.raw_shelf.iter().map(tile).collect();
     let current = match app.raw_shelf.iter().position(|h| h.raw.document == raw.document) {
         Some(i) => i,
         None => {
@@ -257,7 +262,8 @@ fn open_session(
         source.set_raw_curve(tone_curve(&start.raw));
         subject = start.raw.name.clone();
         demosaic = Some(to_framework(start.raw.demosaic));
-        film = Some(film_items(app, &start.raw));
+        // A raw shown in place of another needs only its place: the workspace keeps the tiles.
+        film = Some(film_items(app, &start.raw, !showing_another));
         raw_open = Some(start.raw);
     }
     let raw_target = match target {
