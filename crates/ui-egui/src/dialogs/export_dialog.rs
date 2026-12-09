@@ -689,10 +689,14 @@ fn settings(f: &Map<String, Value>) -> ExportSettings {
         // Export As's JPGs are progressive (SOF2) in the reference application, measured at its
         // default quality; the scan layout is one setting for the whole dialog.
         jpeg_format: photocraft_codecs::JpegFormat::Progressive,
-        // A layer's PNG always keeps its alpha channel (#14816): the dialog exports one layer when
-        // it carries `__layer` (its first layer) or `__layers` (several, one file each). File >
-        // Export As has neither and keeps today's RGB for an opaque composite.
-        layer_alpha: f.contains_key("__layer") || f.contains_key("__layers"),
+        // A layer's PNG keeps its alpha channel (#14816): the dialog exports one layer when it
+        // carries `__layer` (its first layer) or `__layers` (several, one file each). File >
+        // Export As has neither and keeps today's RGB for an opaque composite. Transparency off
+        // flattens the layer and asks for no alpha, and only PNG was measured, so other formats
+        // keep today's layout (#14968 review).
+        layer_alpha: (f.contains_key("__layer") || f.contains_key("__layers"))
+            && f.get("transparency").and_then(Value::as_bool).unwrap_or(true)
+            && fmt == "png",
         ..Default::default()
     }
 }

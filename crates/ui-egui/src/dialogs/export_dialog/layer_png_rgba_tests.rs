@@ -306,6 +306,39 @@ fn only_the_layer_branches_ask_for_the_kept_alpha() {
     assert!(!settings(&fields(None)).layer_alpha, "File > Export As asks for nothing");
 }
 
+/// #14968 review: Transparency off flattens the layer and asks for no alpha channel, as it does
+/// for File > Export As; the kept alpha must not bring one back.
+#[test]
+fn a_layer_png_with_transparency_off_has_no_alpha_channel() {
+    let (mut app, written, _open) = app(40, 30);
+    let layer = painted(&mut app, "Square", "#1e1ec8", None);
+    let mut f = fields(Some(layer));
+    f.insert("transparency".into(), json!(false));
+    let (_w, _h, layout, _data) = png(&export_as(&mut app, &written, &f));
+    assert_eq!(layout, ChannelLayout::Rgb);
+}
+
+/// #14968 review: only a layer's PNG was measured, so an opaque layer written as TIFF keeps the
+/// layout it had before, through the dialog and through the layer command.
+#[test]
+fn an_opaque_layer_in_another_format_keeps_todays_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, written, _open) = app(40, 30);
+    let layer = painted(&mut app, "Square", "#1e1ec8", None);
+    let mut f = fields(Some(layer));
+    f.insert("format".into(), json!("tif"));
+    let doc = source_document(&app, &f).unwrap();
+    let profile = effective_source_profile(&app, &doc);
+    written.borrow_mut().clear();
+    write_export(&mut app, &doc, &f, "layer.tif", &profile).unwrap();
+    let dialog = photocraft_codecs::decode(&written.borrow()[0].1).unwrap();
+    assert_eq!(dialog.layout(), ChannelLayout::Rgb, "Export As of a layer as TIFF");
+    let path = dir.path().join("export-as.tif").to_string_lossy().into_owned();
+    app.run("layer.exportAs", json!({"layer": layer, "path": path})).unwrap();
+    let command = photocraft_codecs::decode(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(command.layout(), ChannelLayout::Rgb, "layer.exportAs to a .tif path");
+}
+
 /// #14816 review: which of a layer's clear pixels read as white must not depend on how the PNG is
 /// written. In the version under review that was decided per band, and the last row of a band is a
 /// band boundary at every band size - down to the image's own bottom row, where a group's children

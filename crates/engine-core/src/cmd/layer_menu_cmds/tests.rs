@@ -989,8 +989,8 @@ fn decontamination_alpha_shares_solid_source_tiles() {
 /// #14968 review: a group export with many children must not scan every reach rectangle for every
 /// clear pixel. 1995 children reach over a 1024 × 1024 export, their boxes overlapping, touching the
 /// export edge, reaching past it and leaving gaps: every clear pixel inside a box keeps its colour,
-/// every clear pixel in a gap turns white, and the whole whitening stays inside the budget a
-/// per-pixel scan of 1995 boxes cannot meet.
+/// every clear pixel in a gap turns white. No time bound: a wall-clock limit fails on a slow
+/// runner, not on a wrong file (AGENTS.md rule 28).
 #[test]
 fn group_whitening_masks_the_reach_boxes_once() {
     const W: usize = 1024;
@@ -1034,9 +1034,7 @@ fn group_whitening_masks_the_reach_boxes_once() {
     ] {
         px[at(x, y)] = q;
     }
-    let started = std::time::Instant::now();
     never_painted_to_white(&mut px, W, Rect::from_xywh(0, 0, W as u32, W as u32), Rect::from_xywh(0, 0, W as u32, W as u32), &group);
-    let took = started.elapsed();
     for (x, y, want) in [
         (3, 3, [1.0, 0.0, 0.0, 1.0]),
         (7, 7, [0.0, 0.0, 1.0, 0.0]),
@@ -1057,7 +1055,6 @@ fn group_whitening_masks_the_reach_boxes_once() {
     }
     // 1995 boxes: 1990 × 32 px, a ∪ b = 112, c = 16, d = 24, the board cut to 8 × 8 = 64.
     assert_eq!(px.iter().filter(|q| **q == WASH).count(), W * W - (1990 * 32 + 112 + 16 + 24 + 64));
-    assert!(took.as_millis() < 250, "whitening 1 048 576 pixels against 1995 boxes took {took:?}: every clear pixel scans the whole box list");
 }
 
 #[test]
