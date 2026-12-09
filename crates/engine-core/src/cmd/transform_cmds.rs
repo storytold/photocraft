@@ -466,10 +466,8 @@ fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redr
                     // renderer's working allocations can exceed the cached-pixel estimate.
                     if t.cache_from_file == Some(false)
                         && let Some((affine, dpi, format)) = redraw
-                        && let Err(ink) = photocraft_text::shared()
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .check_render_limits(t, dpi, format, &affine.mul(&t.transform))
+                        && let Err(ink) =
+                            photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).check_render_limits(t, dpi, format, &affine.mul(&t.transform))
                     {
                         return Err(EngineError::Other(format!(
                             "too large to transform: the transformed layer \"{}\" would be {} x {} px, beyond the text rendering limit; the document was not changed",
