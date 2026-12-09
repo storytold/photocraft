@@ -1073,6 +1073,23 @@ fn a_mask_drag_redraws_where_the_layer_stays() {
     assert!(r.contains(40, 20), "{r:?}");
 }
 
+/// Targeting the mask mid-drag rebuilds the preview under a new key, so it shows what the release
+/// will do and the canvas doesn't reuse what it drew before.
+#[test]
+fn targeting_the_mask_mid_drag_rebuilds_the_preview() {
+    let (mut app, _) = vector_masked(false);
+    app.ui.vector_mask_target = false;
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 30.0, y: 20.0, pressure: 1.0 }, m);
+    let (_, whole) = super::display_doc(&mut app, 0).unwrap();
+    app.ui.vector_mask_target = true;
+    let (shown, alone) = super::display_doc(&mut app, 0).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    assert!(shown.layer(id).unwrap().surface().unwrap().sample_channel(8, 8, 3) > 0.9, "the pixels stay");
+    assert!(alone != whole && super::is_preview_key(alone), "{whole} {alone}");
+}
+
 /// With a selection, a targeted unlinked vector mask still moves alone: no pixels are cut.
 #[test]
 fn a_selection_does_not_turn_a_vector_mask_drag_into_a_pixel_move() {

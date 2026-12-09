@@ -152,6 +152,8 @@ fn exceeds(doc: &Document, ids: &[LayerId], limit: u64, aim: impl Into<MoveAim>)
 /// the other mode's cached pixels (`is_preview_key` still holds: `BASE + bit + n < BASE << 1`).
 const BASE: u64 = 1 << 39;
 const PATTERN_BIT: u64 = 1 << 20;
+/// Times the [`MoveAim`], so a mid-drag change of target cannot reuse the other's pixels either.
+const AIM_STEP: u64 = 1 << 21;
 
 pub(crate) struct MovePreview {
     doc: DocId,
@@ -162,6 +164,7 @@ pub(crate) struct MovePreview {
     /// ([`photocraft_engine::layer_multi_cmds::split_move`]).
     whole: Vec<LayerId>,
     alone: Vec<LayerId>,
+    aim: MoveAim,
     /// `ids` and every layer inside them: the layers shown at the drag's offset.
     moving: Vec<LayerId>,
     /// What moving them can change at offset (0, 0), not clipped to the canvas: a layer larger
@@ -424,16 +427,17 @@ fn snapshot_quad(full: Rect, canvas: Rect) -> Option<(Rect, [egui::Pos2; 4])> {
 
 impl MovePreview {
     fn key(&self) -> u64 {
-        BASE + self.offsets.len() as u64 + if self.pattern { PATTERN_BIT } else { 0 }
+        self.key_base() + self.offsets.len() as u64
+    }
+    fn key_base(&self) -> u64 {
+        BASE + self.aim as u64 * AIM_STEP + if self.pattern { PATTERN_BIT } else { 0 }
     }
     fn offset_of(&self, key: u64) -> Option<(i32, i32)> {
         if key == 0 {
             return Some((0, 0));
         }
-        if (key & PATTERN_BIT != 0) != self.pattern {
-            return None;
-        }
-        let i = usize::try_from((key & !PATTERN_BIT).checked_sub(BASE + 1)?).ok()?;
+        // A key of another mode or target is far outside `offsets`.
+        let i = usize::try_from(key.checked_sub(self.key_base() + 1)?).ok()?;
         self.offsets.get(i).copied()
     }
     fn area(&self, d: (i32, i32)) -> Option<Rect> {
@@ -495,9 +499,9 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
     let pattern = app.ui.view.pattern_preview;
-    // A toggle of Pattern Preview mid-drag drops the old keys; `damage` is then `None` and the
+    // A toggle of Pattern Preview (or of the targeted mask) mid-drag drops the old keys; `damage` is then `None` and the
     // canvas recomposites, so preview pixels and the release share the live mode.
-    if app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision && p.pattern != pattern) {
+    if app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision && (p.pattern != pattern || p.aim != aim)) {
         app.move_preview = None;
     }
     let fresh = app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision);
@@ -528,6 +532,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             ids,
             whole,
             alone,
+            aim,
             moving,
             bounds,
             canvas,
@@ -672,6 +677,7 @@ fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u
             ids: vec![f.layer],
             whole: vec![f.layer],
             alone: Vec::new(),
+            aim: MoveAim::Layer,
             moving: Vec::new(),
             bounds,
             canvas,
@@ -725,7 +731,8 @@ pub(crate) fn damage(app: &PhotocraftApp, doc: DocId, revision: u64, seen: u64, 
 pub(crate) struct MoveDrop {
     doc: DocId,
     revision: u64,
-    /// Where preview key `BASE + 1 + i` drew the moving layers, at `areas[i]`.
+    key_base: u64,
+    /// Where preview key `key_base + 1 + i` drew the moving layers, at `areas[i]`.
     areas: Vec<Option<Rect>>,
     /// A snapshot drag's: the key that showed the document with the layers hidden where they were,
     /// and where they landed, the only area that differs from it.
@@ -744,7 +751,7 @@ pub(crate) fn drop_damage(app: &PhotocraftApp, doc: DocId, revision: u64, key: u
     {
         return Some(if r.is_empty() { r } else { r.inflate(reach) });
     }
-    let shown = (*d.areas.get(usize::try_from(key.checked_sub(BASE + 1)?).ok()?)?)?;
+    let shown = (*d.areas.get(usize::try_from(key.checked_sub(d.key_base + 1)?).ok()?)?)?;
     let moved = moved?;
     Some(if shown.is_empty() {
         moved
@@ -798,7 +805,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     let landed = preview.as_ref().filter(|p| p.snapshot.is_some() && p.shown.is_some() && p.offsets == [(0, 0)]).and_then(|p| Some((p.key(), p.area(at)?)));
     // Where each preview the canvas may still show drew the layers.
     // Not under Pattern Preview: its pixels wrap, so a partial redraw would leave the far edge stale.
-    let drawn = preview.as_ref().filter(|p| !p.pattern && !pattern).map(|p| (p.doc, p.offsets.iter().map(|o| p.area(*o)).collect::<Vec<_>>()));
+    let drawn = preview.as_ref().filter(|p| !p.pattern && !pattern).map(|p| (p.doc, p.key_base(), p.offsets.iter().map(|o| p.area(*o)).collect::<Vec<_>>()));
     let shown = preview.filter(|p| p.shown.is_some() && p.offsets.last() == Some(&at) && p.pattern == pattern);
     if dx == 0.0 && dy == 0.0 {
         return;
@@ -812,13 +819,13 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     // A layer that joined or left a board is clipped differently away from where the layers
     // landed (a loose layer a board was dropped on), so such a drop redraws the move's own damage.
     let landed = landed.filter(|_| result.get("nested").is_none());
-    if let Some((doc, areas)) = drawn
+    if let Some((doc, key_base, areas)) = drawn
         && let Some(st) = app.session.active().filter(|st| st.doc.id == doc)
     {
         if let Some((_, rect)) = landed {
             log::info!("move: the drop redraws only where the layers landed ({:.0} MP)", rect.size().area() as f64 / 1_048_576.0);
         }
-        app.move_drop = Some(MoveDrop { doc, revision: st.revision, areas, landed });
+        app.move_drop = Some(MoveDrop { doc, revision: st.revision, key_base, areas, landed });
     }
     // A layer that changed board is clipped by its new board, not the old one the preview showed,
     // so the canvas recomposites instead of keeping the preview.
