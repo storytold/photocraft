@@ -693,7 +693,15 @@ impl CanvasTool for SelectionPass<'_> {
         self.with(|t| t.view_only())
     }
 
+    /// While a line press may still deselect as a click, every move counts: a drag past the click
+    /// slop and back within one host pass must not read as a click.
     fn takes_every_move(&self) -> bool {
+        {
+            let state = self.state.borrow();
+            if state.line_click_deselect && state.line_press.is_some() {
+                return true;
+            }
+        }
         self.with(|t| t.takes_every_move())
     }
 
@@ -937,9 +945,10 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
             && matches!(events.peek(), Some(SelectEvent::Commit { shape: SelectionShape::Rectangle(_), operation: SelectionOperation::New, .. }))
         {
             apply(app, &mut state.lock_prompted, marquee, event);
-            let _ = events.next();
-            if state.line_press.is_some() {
-                deselect(app);
+            if let Some(commit) = events.next()
+                && state.line_press.is_some()
+            {
+                deselect_or_apply(app, &mut state.lock_prompted, marquee, state.marquee.marquee_kind(), commit);
             }
             state.line_click_deselect = false;
             state.line_press = None;
@@ -950,7 +959,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
         // dismissed drag before it. A click still deselects; a drag commits its line as before.
         if state.line_click_deselect && matches!(&event, SelectEvent::Commit { shape: SelectionShape::Rectangle(_), operation: SelectionOperation::New, .. }) {
             if state.line_press.is_some() {
-                deselect(app);
+                deselect_or_apply(app, &mut state.lock_prompted, marquee, state.marquee.marquee_kind(), event);
             } else {
                 apply(app, &mut state.lock_prompted, marquee, event);
             }
@@ -975,6 +984,20 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
     }
     // PLAN: assumed `magnetic_lasso_ui::store(app: &mut PhotocraftApp, tool: &MagneticLassoTool<PcEdges>)` (tools-w64).
     magnetic_lasso_ui::store(app, &state.magnetic);
+}
+
+/// A click's line Commit deselects when it lands on the selected line. A click that snapped to
+/// another line, say a guide's, selects that line as the commit says.
+fn deselect_or_apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, kind: MarqueeKind, commit: SelectEvent) {
+    let on_selected = match &commit {
+        SelectEvent::Commit { shape: SelectionShape::Rectangle(rect), .. } => selected_line(&PcSelection::of(app), kind, rect.center()),
+        _ => false,
+    };
+    if on_selected {
+        deselect(app);
+    } else {
+        apply(app, prompted, tool, commit);
+    }
 }
 
 #[cfg(test)]
