@@ -114,6 +114,11 @@ pub fn specs() -> Vec<CommandSpec> {
             },
             journal: true,
         });
+        let params: &'static str = if kind == "colorLookup" {
+            Box::leak(insert_composed_params(params, r#" + {"tetrahedral":bool? (legacy override for interpolation)}"#).into_boxed_str())
+        } else {
+            params
+        };
         v.push(CommandSpec {
             id: image_id,
             label,

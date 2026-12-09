@@ -99,6 +99,18 @@ fn without_interpolation_or_dither_the_adjustment_is_tetrahedral() {
 }
 
 #[test]
+fn color_lookup_rejects_a_misspelled_interpolation_before_editing() {
+    let mut s = strips(&[[128, 128, 128]]);
+    let st = s.active().unwrap();
+    let (before, history) = (st.doc.clone(), st.history.entries());
+    let err = s.execute(IMAGE, json!({"data": rg2(), "fileName": "rg2.cube", "interploation": "trilinear"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `interploation`"), "{err}");
+    let st = s.active().unwrap();
+    assert_eq!(st.doc, before);
+    assert_eq!(st.history.entries(), history);
+}
+
+#[test]
 fn explicit_trilinear_and_no_dither_still_apply() {
     // Trilinear: red = r * g, so the grays darken in red (16 -> 1, 128 -> 64, 240 -> 226).
     let cases = [([16, 16, 16], [1, 16, 16]), ([128, 128, 128], [64, 128, 128]), ([240, 240, 240], [226, 240, 240])];

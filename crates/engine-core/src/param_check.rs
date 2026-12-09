@@ -33,7 +33,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "file.printOneCopy",
     "file.printers",
     "file.scripts.browse",
-    "image.adjustments.colorLookup",
     "image.adjustments.curves",
     "image.adjustments.levels",
     "layer.groupLayers",
