@@ -1476,12 +1476,23 @@ fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     // instead of growing. Like a modifier flag, it may be top-level or grouped under "modifiers"; it is a held key
     // for the length of the request, and the tool host's momentary tools read it from the held keys.
     let space = p.get("modifiers").unwrap_or(p).get("space").and_then(Value::as_bool).unwrap_or(false);
-    if space {
+    // The sampler modal already passes middle-button panning. Route synthetic Space drags
+    // through that path so a queued key cannot send the press to the sampler.
+    let sampler_pan = space && crate::dialogs::skin_smooth_ui::armed(app);
+    let button = if sampler_pan { PointerButton::Middle } else { button };
+    if space && !sampler_pan {
         ToolHost::inject(ctx, canvas, ToolInput::hold(Key::Space));
     }
+    // An injected move carries no button. A navigation move sent during an existing sampler drag
+    // would reach the latched sampler; a gesture that began as navigation must get all its moves.
+    let mut guarded_sample =
+        (space || button != PointerButton::Primary) && ToolHost::in_gesture(ctx, canvas) && app.canvas_tools.dialog.dragging_skin_sampler();
     // The pen's reading a rest keeps: the last press or move's, so a held pressure-sensitive tool goes on as pressed.
     let mut pen = None;
     for step in &parsed.events {
+        if guarded_sample && matches!(step.kind, PointerKind::Move | PointerKind::Wait) {
+            continue;
+        }
         match step.kind {
             PointerKind::Wait => {
                 ToolHost::inject(ctx, canvas, rest_input(&view, step, pen.unwrap_or_else(|| pen_sample(step)), mods));
@@ -1491,13 +1502,16 @@ fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
                     pen = Some(pen_sample(step));
                 }
                 ToolHost::inject(ctx, canvas, tool_input(&view, step, button, mods));
-                if step.wait > 0.0 {
+                if step.kind == PointerKind::Up {
+                    guarded_sample = false;
+                }
+                if !guarded_sample && step.wait > 0.0 {
                     ToolHost::inject(ctx, canvas, rest_input(&view, step, pen.unwrap_or_else(|| pen_sample(step)), mods));
                 }
             }
         }
     }
-    if space {
+    if space && !sampler_pan {
         ToolHost::inject(ctx, canvas, ToolInput::let_go(Key::Space));
     }
     ctx.request_repaint();

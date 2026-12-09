@@ -1300,6 +1300,27 @@ fn median_in_a_smart_filter_stack_keeps_the_existing_proxy_plan() {
     assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, &st.doc, "filter.noise.median", &direct), 4);
 }
 
+#[test]
+fn plugin_preview_respects_the_target_smart_filters_at_reduced_resolution() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.run("plugin.install", json!({"path": concat!(env!("CARGO_MANIFEST_DIR"), "/../plugins/tests/fixtures/invert.wasm")})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.other.minimum", json!({"radius": 1, "preserve": "roundness"})).unwrap();
+    app.preview_test_area_multiplier = 12_000;
+    app.ui.views[0].zoom = 0.25;
+    let smart_layer = app.session.active().unwrap().active_layer.unwrap();
+    let factor = |app: &PhotocraftApp, params: &Value| {
+        crate::canvas::filter_preview::direct_filter_preview_factor(app, &app.session.active().unwrap().doc, "plugin.run", params)
+    };
+    let params = json!({"id": "org.photocraft.example.invert"});
+    assert_eq!(factor(&app, &params), 1, "the active Smart Object's Minimum must still affect pixels");
+
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    assert_eq!(factor(&app, &params), 4, "the raster layer can use the reduced proxy");
+    assert_eq!(factor(&app, &json!({"id": params["id"], "layer": smart_layer.0})), 1, "the addressed Smart Object still constrains the preview");
+}
+
 /// #218: Warp Text renders the type again from the layer model, which a reduced proxy doesn't
 /// scale: the preview showed the text k times too large. It is the full-size result, reduced.
 #[test]
@@ -2024,6 +2045,158 @@ fn indexed_matte_other_shows_the_color_row_and_none_hides_it() {
     harness.run_steps(3);
     assert_eq!(fields_of(harness.state(), id).text("matte"), Some("none"));
     assert!(try_set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0])).is_err(), "None hides the colour row");
+}
+
+/// Compares a regional preview against a full-run oracle at every depth; final application must omit the preview region.
+#[test]
+fn plugin_viewport_preserves_selection_alpha_and_final_full_run() {
+    use photocraft_color::{PixelFormat, SampleType};
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+    let plugin = photocraft_plugins::Plugin::load(include_bytes!("../../../../plugins/tests/fixtures/skin-smooth.wasm"), Default::default()).unwrap();
+    let id = plugin.id().to_string();
+    photocraft_plugins::registry::install(plugin);
+    for depth in [8, 16, 32] {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width":800,"height":540,"depth":depth,"background":"transparent"})).unwrap();
+        s.edit("fixture", |doc, active| {
+            let layer = active.ok_or(photocraft_engine::EngineError::NoDocument)?;
+            let surface = doc.layer_mut(layer).unwrap().surface_mut().unwrap();
+            for y in 0..540 {
+                for x in 0..800 {
+                    surface.write_pixel(x, y, &[0.2 + (x % 17) as f32 * 0.02, 0.6, 0.4, (x % 7) as f32 / 6.0]);
+                }
+            }
+            let mut selection = Surface::new(PixelFormat { sample: SampleType::F32, ..PixelFormat::GRAY8 });
+            for y in 20..520 {
+                for x in 20..780 {
+                    selection.write_pixel(x, y, &[0.35]);
+                }
+            }
+            doc.selection = Some(selection);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("edit.assignProfile", json!({"profile":"srgb"})).unwrap();
+        let st = s.active().unwrap();
+        let (doc, active) = (st.doc.clone(), st.active_layer);
+        let full = preview_document(
+            &doc,
+            active,
+            "plugin.run",
+            &json!({"id":id,"preset":"manual","skinOnly":false,"fine":100,"medium":100,"large":100,"detail":0}),
+            1,
+        )
+        .unwrap();
+        let region = Rect::new(237, 199, 623, 401);
+        let local = preview_document(
+            &doc,
+            active,
+            "plugin.run",
+            &json!({"id":id,"preset":"manual","skinOnly":false,"fine":100,"medium":100,"large":100,"detail":0,"__previewRegion":[237,199,623,401]}),
+            1,
+        )
+        .unwrap();
+        let surface = |d: &photocraft_doc::Document| d.layer(active.unwrap()).unwrap().surface().unwrap().clone();
+        let (original, expected, result) = (surface(&doc), surface(&full), surface(&local));
+        assert_ne!(expected.pixel(237, 199), original.pixel(237, 199), "{depth}: the full preview changes the opaque input pixel");
+        assert_eq!(local.selection.as_ref().unwrap().read_region(doc.bounds()), doc.selection.as_ref().unwrap().read_region(doc.bounds()));
+        for (x, y) in [(237, 199), (400, 300), (622, 400), (236, 199), (623, 400), (700, 450)] {
+            assert_eq!(result.pixel(x, y), if region.contains(x, y) { expected.pixel(x, y) } else { original.pixel(x, y) }, "{depth} at {x},{y}");
+            assert_eq!(result.pixel(x, y).last(), original.pixel(x, y).last());
+        }
+        // The dialog's final command has no preview-only region: pixels outside it also change.
+        s.execute("plugin.run", json!({"id":id,"preset":"manual","skinOnly":false,"fine":100,"medium":100,"large":100,"detail":0})).unwrap();
+        assert_eq!(surface(&s.active().unwrap().doc).read_region(doc.bounds()), expected.read_region(doc.bounds()));
+
+        // At factor 4, right=623 and bottom=401 must round outward to proxy bounds (156, 101).
+        let proxy = crate::proxy::proxy_document(&doc, 4);
+        let full = preview_document(
+            &doc,
+            active,
+            "plugin.run",
+            &json!({"id":id,"preset":"manual","skinOnly":false,"fine":100,"medium":100,"large":100,"detail":0}),
+            4,
+        )
+        .unwrap();
+        let local = preview_document(
+            &doc,
+            active,
+            "plugin.run",
+            &json!({"id":id,"preset":"manual","skinOnly":false,"fine":100,"medium":100,"large":100,"detail":0,"__previewRegion":[237,199,623,401]}),
+            4,
+        )
+        .unwrap();
+        let (original, expected, result) = (surface(&proxy), surface(&full), surface(&local));
+        assert_eq!(local.selection.as_ref().unwrap().read_region(proxy.bounds()), proxy.selection.as_ref().unwrap().read_region(proxy.bounds()));
+        for (x, y) in [(155, 80), (80, 100)] {
+            assert_ne!(expected.pixel(x, y), original.pixel(x, y), "{depth}: the full proxy preview changes edge pixel {x},{y}");
+        }
+        let region = Rect::new(59, 49, 156, 101);
+        for y in 0..135 {
+            for x in 0..200 {
+                assert_eq!(result.pixel(x, y), if region.contains(x, y) { expected.pixel(x, y) } else { original.pixel(x, y) }, "{depth}: proxy at {x},{y}");
+                assert_eq!(result.pixel(x, y).last(), original.pixel(x, y).last());
+            }
+        }
+    }
+}
+
+#[test]
+fn review_smart_plugin_region_keeps_existing_mask_and_other_pixels() {
+    let plugin = photocraft_plugins::Plugin::load(include_bytes!("../../../../plugins/tests/fixtures/invert.wasm"), Default::default()).unwrap();
+    let id = plugin.id().to_string();
+    photocraft_plugins::registry::install(plugin);
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width":128,"height":64,"depth":32,"background":"#804020"})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    s.execute("filter.blur.boxBlur", json!({"radius":8})).unwrap();
+    s.edit("mask", |doc, _| {
+        let photocraft_doc::LayerContent::Smart(sm) = &mut doc.layer_mut(layer).unwrap().content else { panic!("smart object") };
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.density = 0.6;
+        mask.feather = 2.0;
+        mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 128, 64), &[0.4]);
+        sm.filter_mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let doc = &st.doc;
+    for k in [1, 4] {
+        let full = preview_document(doc, st.active_layer, "plugin.run", &json!({"id":id,"layer":layer.0}), k).unwrap();
+        let local = preview_document(doc, st.active_layer, "plugin.run", &json!({"id":id,"layer":layer.0,"__previewRegion":[32,16,96,48]}), k).unwrap();
+        let mut proxy = crate::proxy::proxy_document(doc, k);
+        let photocraft_doc::LayerContent::Smart(proxy_sm) = &mut proxy.layer_mut(layer).unwrap().content else { panic!("smart") };
+        proxy_sm.smart_filters[0].params["radius"] = json!(8 / k);
+        proxy_sm.filter_mask.as_mut().unwrap().feather = 2.0 / k as f32;
+        for preview in [&full, &local] {
+            let photocraft_doc::LayerContent::Smart(sm) = &preview.layer(layer).unwrap().content else { panic!("smart") };
+            assert_eq!(sm.smart_filters[0].params["radius"].as_f64(), Some(8.0 / f64::from(k)));
+            assert_eq!(sm.filter_mask.as_ref().unwrap().feather, 2.0 / k as f32);
+        }
+        let cache = |d: &photocraft_doc::Document| match &d.layer(layer).unwrap().content {
+            photocraft_doc::LayerContent::Smart(sm) => sm.cache.as_ref().unwrap().clone(),
+            _ => panic!("smart"),
+        };
+        let photocraft_doc::LayerContent::Smart(original_sm) = &proxy.layer(layer).unwrap().content else { panic!("smart") };
+        let original = photocraft_engine::smart_cmds::render(&proxy, original_sm).unwrap().unwrap();
+        let photocraft_doc::LayerContent::Smart(local_sm) = &local.layer(layer).unwrap().content else { panic!("smart") };
+        assert_eq!(local_sm.smart_filters.len(), original_sm.smart_filters.len(), "preview rendering returns pixels, never a new filter record");
+        let (before_mask, after_mask) = (original_sm.filter_mask.as_ref().unwrap(), local_sm.filter_mask.as_ref().unwrap());
+        assert_eq!((before_mask.density, before_mask.feather), (after_mask.density, after_mask.feather));
+        assert_eq!(before_mask.surface.read_region(proxy.bounds()), after_mask.surface.read_region(proxy.bounds()));
+        let (full, local) = (cache(&full), cache(&local));
+        let r = photocraft_geom::Rect::new(32 / k as i32, 16 / k as i32, 96 / k as i32, 48 / k as i32);
+        assert_ne!(full.pixel(r.x0, r.y0), original.pixel(r.x0, r.y0));
+        for y in 0..64 / k as i32 {
+            for x in 0..128 / k as i32 {
+                assert_eq!(local.pixel(x, y), if r.contains(x, y) { full.pixel(x, y) } else { original.pixel(x, y) }, "factor {k} at {x},{y}");
+            }
+        }
+    }
 }
 
 /// An alpha channel chosen as Lens Blur's depth map reaches the command as the `channel` source and its index: the

@@ -7046,6 +7046,7 @@ dependencies = [
 name = "photocraft-plugins"
 version = "0.24.4"
 dependencies = [
+ "blake3",
  "photocraft-color",
  "photocraft-geom",
  "photocraft-raster",
