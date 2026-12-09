@@ -23,7 +23,7 @@ pub(crate) mod thumbs;
 mod view;
 
 pub(crate) use targets::adjustment_layer_active;
-pub(crate) use thumbs::layer_thumb_frame;
+pub(crate) use thumbs::{layer_thumb_area, layer_thumb_frame, thumb_aspect_of};
 
 impl PhotocraftApp {
     /// Creates the application state without a window: it makes the one context it runs on,
@@ -76,6 +76,7 @@ impl PhotocraftApp {
             dock_model: Default::default(),
             preset_art: Default::default(),
             move_preview: None,
+            move_drop: None,
             move_hover: None,
             move_boundary: None,
             move_distance: None,
@@ -133,6 +134,7 @@ impl PhotocraftApp {
             layer_style_child: None,
             color_targets: HashMap::new(),
             color_answers: Vec::new(),
+            system_picks: Default::default(),
             screen_pick: Default::default(),
             caf: None,
             liquify: None,
@@ -181,6 +183,8 @@ impl PhotocraftApp {
             os_clip_sig: None,
             os_clip_svg: None,
             clip_unmirrored: true,
+            os_clip_export: None,
+            os_clip_export_again: false,
             clip_external: false,
             clip_read_for_paste: false,
             smart_svg: Default::default(),
@@ -228,6 +232,7 @@ impl PhotocraftApp {
             prefs_rt: Default::default(),
             updates_rt: Default::default(),
             discard: None,
+            close_request_active: None,
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
@@ -241,6 +246,7 @@ impl PhotocraftApp {
             file_dialog: None,
             tiff_remembered: Default::default(),
             brush_tip: None,
+            tip_cell: None,
             ring_backdrop: Default::default(),
             snap_cache: Default::default(),
             doc_queries: Default::default(),
