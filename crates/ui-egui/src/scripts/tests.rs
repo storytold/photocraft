@@ -1324,6 +1324,23 @@ fn a_recorded_script_is_one_step_not_its_commands() {
     assert_eq!(steps, [json!(["file.scripts.run", {"path": path}])], "one step: the script");
 }
 
+/// A script whose text is too large to keep in an action runs but isn't recorded, and the output
+/// opens to say so, though the script itself writes nothing.
+#[test]
+fn a_script_too_large_to_record_says_so_in_the_output() {
+    let log = Log::default();
+    let mut app = app(vec![vec![]], &log);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("actions.record", json!({"name": "Big"})).unwrap();
+    let source = format!("//{}", "x".repeat(photocraft_engine::script_list_cmds::MAX_STORED_SOURCE));
+    app.run("file.scripts.run", json!({"name": "big.jsx", "source": source})).unwrap();
+    settle(&mut app);
+    app.run("actions.stop", json!({})).unwrap();
+    assert!(steps_of(&mut app, "Big").is_empty(), "not recorded");
+    assert!(app.scripts.output_open, "the output opened");
+    assert!(app.scripts.log.iter().any(|l| l.contains("too large to keep in an action")));
+}
+
 /// A script run while an action records can't pull the recording out from under it: deleting an
 /// action or starting another recording is refused as it is for any caller, and what the user
 /// records around the script still goes into the action being recorded.

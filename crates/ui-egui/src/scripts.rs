@@ -368,7 +368,7 @@ impl Runtime {
             active.resume = None;
             active.run.cancel();
             let template = "Stopped script {name}: another playback started";
-            self.log_line(&crate::i18n::fmt(tl!(template), &[("name", active.name.as_str())]));
+            self.notice(&crate::i18n::fmt(tl!(template), &[("name", active.name.as_str())]));
             self.retiring.push(active);
         }
     }
@@ -381,6 +381,12 @@ impl Runtime {
     /// Whether a script runs.
     pub(crate) fn running(&self) -> bool {
         self.run.is_some() || self.pumping
+    }
+
+    /// A line from PhotoCraft the user should see: written to the output, which opens for it.
+    fn notice(&mut self, text: &str) {
+        self.log_line(text);
+        self.output_open = true;
     }
 
     /// Keep `text`, one log row per line it holds: the output window lays out rows of one line.
@@ -478,7 +484,7 @@ fn resolve_and_start(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
     let started = resolve(app, params).and_then(|start_with| start(app, start_with))?;
     if large {
         if app.session.recording.target.is_some() {
-            app.scripts.log_line(tl!("This script's text is too large to keep in an action: it is not recorded."));
+            app.scripts.notice(tl!("This script's text is too large to keep in an action: it is not recorded."));
         }
     } else {
         app.session.journal_app_command("file.scripts.run", params.clone());
