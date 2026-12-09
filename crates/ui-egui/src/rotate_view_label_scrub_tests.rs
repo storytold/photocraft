@@ -14,7 +14,7 @@ use crate::state::Tool;
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn app(ppp: f32) -> H {
-    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(ppp).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.background_jobs = false;
@@ -26,10 +26,12 @@ fn app(ppp: f32) -> H {
         app.ui.remember_group_tool(Tool::RotateView);
         app
     });
-    h.ctx.set_pixels_per_point(ppp);
     h.run_steps(4);
     h.state_mut().ui.views[0].rotation = -23.0;
     h.run_steps(4);
+    // Model monitor DPI, not a temporary UI zoom that Auto display scaling replaces.
+    assert_eq!(h.ctx.native_pixels_per_point(), Some(ppp));
+    assert_eq!(h.ctx.pixels_per_point(), ppp, "the drag uses the requested monitor scale");
     h
 }
 
