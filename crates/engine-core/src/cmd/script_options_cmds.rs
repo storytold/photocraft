@@ -70,7 +70,7 @@ impl CustomOptions {
         let mut total = 0usize;
         for (k, v) in self.persistent {
             let bytes = size(&v);
-            if k.is_empty() || k.len() > MAX_KEY_BYTES || !v.is_object() || bytes > MAX_VALUE_BYTES {
+            if k.is_empty() || k.len() > MAX_KEY_BYTES || !v.is_object() || holds_null(&v) || bytes > MAX_VALUE_BYTES {
                 continue;
             }
             if kept.len() >= MAX_KEYS || total + bytes > MAX_PERSISTENT_BYTES {
@@ -230,6 +230,12 @@ mod tests {
         let mut s = crate::session();
         let err = s.execute("prefs.set", json!({"path": "scripts.customOptions.persistent", "value": {"k": {"arr": [null, 1]}}})).unwrap_err().to_string();
         assert!(err.contains("null"), "{err}");
+        // A preferences file holding one loses that value on load and keeps the rest.
+        let mut json: Value = serde_json::from_str(&s.prefs_to_json()).unwrap();
+        json["scripts"]["customOptions"]["persistent"] = json!({"bad": {"arr": [null, 1]}, "good": {"a": 1}});
+        s.load_prefs_json(&json.to_string()).unwrap();
+        let kept: Vec<_> = s.prefs().scripts.custom_options.persistent.keys().cloned().collect();
+        assert_eq!(kept, ["good"]);
     }
 
     #[test]
