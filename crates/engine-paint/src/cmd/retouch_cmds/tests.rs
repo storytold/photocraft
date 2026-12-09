@@ -1690,23 +1690,23 @@ fn content_aware_move_preview_shows_the_result_without_touching_the_session() {
     assert!(content_aware_move_preview(&s, &json!({"offset": [70, 0], "mode": "copy"})).is_err());
 }
 
-/// A 30×30 object in a 60×60 selection, with two 8×8 pieces at the corners of a 400×300 bounding
-/// box (over the 256×256 a preview solves at full resolution) on a 700×400 canvas, dragged by
-/// (250, 60). The selection's bounds decide the preview's scale and placement; its few selected
+/// A 30×30 object in a 60×60 selection, with two 8×8 pieces at the corners of a 320×240 bounding
+/// box (over the 256×256 a preview solves at full resolution) on a 520×340 canvas, dragged by
+/// (150, 60). The selection's bounds decide the preview's scale and placement; its few selected
 /// pixels are what the solves work on, which keeps them short.
 fn large_move(depth: u64) -> Session {
-    let mut s = session(700, 400, depth, "rgb");
+    let mut s = session(520, 340, depth, "rgb");
     paint_layer(&mut s, |x, y| if (195..225).contains(&x) && (145..175).contains(&y) { [0.05, 0.1, 0.9, 1.0] } else { texture(x, y) });
     s.execute("select.rect", json!({"x": 180, "y": 130, "width": 60, "height": 60})).unwrap();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 8, "height": 8, "mode": "add"})).unwrap();
-    s.execute("select.rect", json!({"x": 402, "y": 302, "width": 8, "height": 8, "mode": "add"})).unwrap();
+    s.execute("select.rect", json!({"x": 322, "y": 242, "width": 8, "height": 8, "mode": "add"})).unwrap();
     s
 }
 
 #[test]
 fn content_aware_move_previews_large_selections_coarse_then_exact() {
     use crate::jobs::JobCtx;
-    let p = json!({"offset": [250, 60]});
+    let p = json!({"offset": [150, 60]});
     // The small move test covers all depths; the preview sequence needs one.
     for depth in [8] {
         let mut s = large_move(depth);
@@ -1717,20 +1717,20 @@ fn content_aware_move_previews_large_selections_coarse_then_exact() {
         let px = |d: &Document, x, y| d.layers[0].surface().unwrap().rgba(x, y);
         // The object lands where the command puts it (its middle; the coarse pass softens the
         // edges) and its old place is filled.
-        for (x, y) in [(460, 220), (470, 230), (455, 215), (465, 225)] {
+        for (x, y) in [(360, 220), (370, 230), (355, 215), (365, 225)] {
             assert!(is_object(px(&coarse, x, y)), "depth {depth}: the object lands at {x},{y}: {:?}", px(&coarse, x, y));
         }
-        for (x, y) in [(435, 220), (485, 220), (460, 195), (460, 245)] {
+        for (x, y) in [(335, 220), (385, 220), (360, 195), (360, 245)] {
             assert!(!is_object(px(&coarse, x, y)), "depth {depth}: nothing of the object at {x},{y}");
         }
         assert!(!is_object(px(&coarse, 210, 160)), "depth {depth}: the old place is filled");
-        assert!(damage.contains(470, 230) && damage.contains(210, 160), "{damage:?}");
+        assert!(damage.contains(370, 230) && damage.contains(210, 160), "{damage:?}");
         // Outside the selection and where it lands, nothing changes.
-        for (x, y) in [(5, 5), (690, 20), (20, 390)] {
+        for (x, y) in [(5, 5), (510, 20), (20, 330)] {
             assert_eq!(px(&coarse, x, y), rgba(&s, x, y), "depth {depth}: {x},{y} untouched");
         }
         // The session is untouched.
-        assert!(is_object(rgba(&s, 210, 160)) && !is_object(rgba(&s, 460, 220)));
+        assert!(is_object(rgba(&s, 210, 160)) && !is_object(rgba(&s, 360, 220)));
         assert_eq!(s.active().unwrap().revision, before);
         // Cancelled, either pass stops.
         let ctx = JobCtx::new();
