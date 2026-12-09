@@ -185,8 +185,8 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         let fmt = doc.pixel_format();
         let dpi = doc.resolution_dpi;
         let background_id = doc.background().map(|l| l.id);
-        // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860).
-        crate::canvas_geom::map_missing_font_type(&mut doc.layers, &mut |c| photocraft_algo::transform::warp_surface(c, c.content_bounds(), &h, interp))?;
+        // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860): transform_layer
+        // warps them with the layer (#7278).
         for l in doc.layers.iter_mut() {
             let background = Some(l.id) == background_id;
             if background && let Some(surf) = l.surface_mut() {

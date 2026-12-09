@@ -72,13 +72,13 @@ fn the_brush_and_the_other_tools_keep_todays_behaviour() {
     app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
     stroke(&mut app);
     assert!(alerts(&app).is_empty());
-    // The Dodge tool, the Burn tool's neighbour in the toolbar, has no layer alerts yet: the status
-    // bar says a hidden target.
-    let mut app = self::app(Tool::Dodge);
+    // The Blur tool has no layer alerts yet (the Dodge tool has them since #12685): the status bar says a hidden
+    // target.
+    let mut app = self::app(Tool::Blur);
     let id = active(&app);
     app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     stroke(&mut app);
     assert!(alerts(&app).is_empty());
     assert_eq!(app.ui.status, photocraft_engine::hidden_target::HIDDEN);
-    assert_eq!(tool_name(&app, Tool::Dodge), None);
+    assert_eq!(tool_name(&app, Tool::Blur), None);
 }
