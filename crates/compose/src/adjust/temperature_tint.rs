@@ -150,3 +150,28 @@ pub fn rows(temperature: f32, tint: f32) -> Option<Rows> {
 pub fn sample(rows: &Rows, c: [f32; 3]) -> [f32; 3] {
     lut3d_sample(rows.as_flattened(), TABLE_SIZE, c.map(|v| on_grid(v, TABLE_SIZE)), true)
 }
+
+/// The White balance eyedropper (#18838): the whole Temperature and Tint (each −100..=100) that turn
+/// the sRGB colour `c` (0..1, the pixel below the layer) closest to grey through a Vibrance of
+/// `vibrance` and `saturation` (−100..=100), as an 8-bit RGB document renders it. Of equally grey
+/// results the one nearest 0 / 0 wins, so a grey, black or white click gives 0 / 0. `None` if the
+/// embedded responses don't decode.
+pub fn white_balance(c: [f32; 3], vibrance: f32, saturation: f32) -> Option<(i32, i32)> {
+    let tables = responses()?;
+    let (v, s) = ((vibrance / 100.0).clamp(-1.0, 1.0), (saturation / 100.0).clamp(-1.0, 1.0));
+    let c = c.map(|x| if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 });
+    let chroma = |o: [f32; 3]| o[0].max(o[1]).max(o[2]) - o[0].min(o[1]).min(o[2]);
+    let mut best = (f32::INFINITY, 0, (0, 0));
+    for temperature in -100i32..=100 {
+        let warmed = stage(tables, 0, temperature as f32, c);
+        for tint in -100i32..=100 {
+            let out = super::vibrance_px(stage(tables, 1, tint as f32, warmed), v, s, super::Transfer::Srgb, 1.0);
+            // Under a thousandth of a level apart counts as equally grey.
+            let key = ((chroma(out) * 255_000.0).round(), temperature.abs() + tint.abs());
+            if key.0 < best.0 || (key.0 == best.0 && key.1 < best.1) {
+                best = (key.0, key.1, (temperature, tint));
+            }
+        }
+    }
+    Some(best.2)
+}
