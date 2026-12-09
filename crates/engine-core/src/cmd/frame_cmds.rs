@@ -315,9 +315,14 @@ pub(crate) fn as_frame_image(doc: &Document, layer: &Layer) -> Result<Layer> {
     } else if is_empty_pixel_layer(layer) {
         crate::smart_cmds::empty_layer_to_smart(doc, layer)?
     } else {
+        // Conversion renders the whole canvas (its float composite and the smart object's cache):
+        // refused past the working budget rather than allocated.
+        crate::allocation::check_dense(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64, "making a frame's image")?;
         crate::smart_cmds::layer_to_smart(doc, layer)?
     };
     image.id = layer.id;
+    // A copy stays linked as its source was (a single copy keeps its link group).
+    image.link_group = layer.link_group;
     Ok(image)
 }
 
