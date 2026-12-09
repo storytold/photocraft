@@ -1729,7 +1729,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             |s, p| convert_depth(s, SampleType::F32, p)
         ),
-        spec!("image.duplicate", "Duplicate…", ["Image"], r##"{"name":str,"mergedOnly":bool=false}"##, has_doc, duplicate_with_source),
+        spec!("image.duplicate", "Duplicate…", ["Image"], r##"{"name":text,"mergedOnly":bool=false}"##, has_doc, duplicate_with_source),
     ]
 }
 

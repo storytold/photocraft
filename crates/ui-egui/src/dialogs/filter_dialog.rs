@@ -985,8 +985,8 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
             }
         }
     }
-    // An empty Convert to Frame name uses the command's existing layer-name default.
-    if command == "layer.frame.convert" && map.get("name").and_then(Value::as_str) == Some("") {
+    // An empty name in these settings editors keeps the command's generated name.
+    if matches!(command, "layer.frame.convert" | "image.duplicate") && map.get("name").and_then(Value::as_str) == Some("") {
         map.remove("name");
     }
     // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy).
