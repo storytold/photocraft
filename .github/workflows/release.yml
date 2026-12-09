@@ -37,6 +37,8 @@ jobs:
       dry-run: ${{ github.event_name == 'schedule' }}
       app-name: photocraft
       app-title: PhotoCraft
+      # Standard runner: free for a public repository; the shared default (macos-15-xlarge) is billed.
+      macos-runner: macos-15
       craft-fonts-ref: cc9269cd8d8258785dac603fba3122e5d2556795
       version: ${{ inputs.version }}
       contributors-artifact: ${{ needs.credits.outputs.artifact-name }}
