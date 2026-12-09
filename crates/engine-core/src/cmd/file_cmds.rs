@@ -29,6 +29,7 @@ mod paths;
 mod place_steps;
 mod processing;
 mod raw_open;
+mod raw_save_images;
 mod save;
 
 pub use batch_naming::plan as plan_batch_names;
@@ -68,6 +69,7 @@ pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_
 pub(crate) use place_steps::PlaceSteps;
 use processing::{conditional_mode_change, fit_image, flatten_all_effects, flatten_all_masks, image_processor, load_files_into_stack};
 pub use raw_open::apply_raw_color_space;
+pub use raw_save_images::{RAW_SAVE_IMAGES, RawSaveInput, raw_save_formats, raw_save_problem, save_raw_images};
 pub use save::SaveOpts;
 pub(crate) use save::encode;
 use save::save_a_copy;
@@ -368,7 +370,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?} (no keys: read; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
+            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
             has_doc,
             file_info
         ),
@@ -411,6 +413,16 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"source":"folder|current|open"="folder" (current processes a copy of the active document; open processes copies of all open documents, including unsaved edits; originals and history stay unchanged),"input":folder|[paths]? (required for folder source),"includeSubfolders":bool=false (a folder input also takes the images in its subfolders, up to 32 levels and 100000 files; each result keeps its subfolder under output),"output":folder,"format":"jpg|png|psd|tiff|…"="jpg","quality":0..12=8,"jpegFormat":"baseline|optimized|progressive"?,"tiffLayers":bool=false,"tiffCompression":"none|lzw|zip"?,"tiffTransparency":bool?,"tiffPyramid":bool=false,"tgaBits":24|32?,"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"width":px?,"height":px? (fit, never enlarge),"convertToSrgb":bool=false,"jpeg":{enabled?:bool=true,quality?:1..12=5,convertToSrgb?:bool=false,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?,"psd":{enabled?:bool=true,maximizeCompatibility?:bool=true,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?,"tiff":{enabled?:bool=true,lzw?:bool=false,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?} → {files, errors} (without format, supplying jpeg/psd/tiff selects per-format mode; omitted, null, false or disabled sections are skipped; at least one must be enabled. Errors in per-format mode identify the format.)"##,
             native,
             image_processor
+        ),
+        // RAW Develop's Save Images: the window's Save, and the same without the GUI. Not a menu-bar item.
+        spec!(
+            RAW_SAVE_IMAGES,
+            "Save Images",
+            &[],
+            None,
+            r##"{"files":[{"path":str,"settings":json? (RAW Develop settings; default: the defaults),"demosaic":"ahd|mhc|bilinear"="ahd"}…],"options":json? (the Save Options as RAW Develop keeps them: preset, destination "sameLocation|newLocation", folder, parts (up to four name parts), begin, extension "lower|upper", format "jpeg|tiff|psd|png|…", quality, limitSize, limitKb, space "srgb|adobeRgb|proPhoto|displayP3", depth "bits8|bits16", intent, resize, fit "widthHeight|dimensions|longSide|shortSide|megapixels|percentage", width, height, side, megapixels, percent, dontEnlarge, resolution, sharpen, sharpenFor "screen|mattePaper|glossyPaper", amount "low|standard|high"; an unknown option, a format without a writer and the metadata choices are refused)} → {files, errors:[{file, error}], warnings:[{file, warning}], nextBegin, stopped} (each raw is developed with its settings and written under its name; a taken name is never replaced but reported, and the other files are still written)"##,
+            native,
+            raw_save_images::raw_save_images
         ),
         spec!(
             "file.scripts.loadFilesIntoStack",
@@ -491,6 +503,10 @@ mod file_info_history_page_tests;
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "file_cmds/open_as_wrong_format_tests.rs"]
+mod open_as_wrong_format_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/batch_log_format_tests.rs"]
