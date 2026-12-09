@@ -13,27 +13,40 @@ use craft::automation::agents::{self, Connection};
 use photocraft_automation::PhotocraftMcp;
 use photocraft_automation::live::LiveConfig;
 use photocraft_engine::prefs::WhenAppClosed;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
-use rmcp::service::RunningService;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig, ReadResourceRequestParams};
+use rmcp::service::{NotificationContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::mcp::HEADLESS_FILE_TOOLS;
 
 #[derive(Clone, Default)]
-struct Client;
+struct Client(Option<mpsc::UnboundedSender<()>>);
 impl ClientHandler for Client {
     fn get_info(&self) -> ClientConfig {
         ClientConfig::default()
     }
+
+    async fn on_tool_list_changed(&self, _: NotificationContext<RoleClient>) {
+        if let Some(sender) = &self.0 {
+            let _ = sender.send(());
+        }
+    }
 }
 
 async fn connect(server: PhotocraftMcp) -> RunningService<RoleClient, Client> {
+    connect_with_client(server, Client::default()).await
+}
+
+async fn connect_with_client(server: PhotocraftMcp, client: Client) -> RunningService<RoleClient, Client> {
     let (s, c) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
         if let Ok(running) = server.serve(s).await {
             let _ = running.waiting().await;
         }
     });
-    Client.serve(c).await.expect("client init")
+    client.serve(c).await.expect("client init")
 }
 
 async fn call(client: &RunningService<RoleClient, Client>, name: &str, args: Value) -> CallToolResult {
@@ -46,6 +59,15 @@ async fn call(client: &RunningService<RoleClient, Client>, name: &str, args: Val
 
 fn text(r: &CallToolResult) -> String {
     r.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.clone()).collect::<Vec<_>>().join("\n")
+}
+
+fn assert_gui_unavailable(result: &CallToolResult, tool: &str) {
+    assert_eq!(result.is_error, Some(true));
+    let message = text(result);
+    assert!(message.contains(tool) && message.contains("running headless"), "{message}");
+    assert!(message.contains("Save any headless work you want to keep before restarting"), "{message}");
+    assert!(message.contains("Open PhotoCraft with agent connections allowed") && message.contains("restart this MCP session"), "{message}");
+    assert!(!message.contains("--control") && !message.contains("--bridge"), "{message}");
 }
 
 fn settings_dir(tag: &str) -> PathBuf {
@@ -128,7 +150,92 @@ fn live(dir: &Path, when_closed: Option<WhenAppClosed>) -> LiveConfig {
     // The machine's own ArtCraft Launcher and feature flags stay out of the tests: agents are
     // allowed exactly when the test's preferences say so (as without the AI-MCP flag).
     c.allowed = |i| i.connect_agents;
+    // Nor the machine's own Documents folder: tests that want a default agent folder set one.
+    c.default_folder = None;
     c
+}
+
+fn answer(r: &CallToolResult) -> Value {
+    assert_eq!(r.is_error, Some(false), "{}", text(r));
+    serde_json::from_str(&text(r)).unwrap()
+}
+
+fn shown(p: &Path) -> Value {
+    json!(p.to_string_lossy())
+}
+
+/// A closed app, agents allowed, "headless", no folders set: the session opens and saves in the
+/// default agent folder, and `agent_folders` says so. A folder the person set wins.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_folders_names_the_default_agent_folder_of_a_headless_session() {
+    let dir = settings_dir("folders-headless");
+    let default = dir.join("Agents").join("PhotoCraft");
+    prefs(&dir, json!({"connectAgents": true, "whenAppClosed": "headless"}));
+    let mut config = live(&dir, None);
+    config.default_folder = Some(default.clone());
+    let client = connect(PhotocraftMcp::live(config)).await;
+    assert!(client.list_all_tools().await.unwrap().iter().any(|t| t.name == "agent_folders"));
+    let a = answer(&call(&client, "agent_folders", json!({})).await);
+    assert_eq!(a, json!({"read_folder": shown(&default), "write_folder": shown(&default)}));
+    assert!(default.is_dir(), "the default agent folder is created");
+    // The session really uses it: a new document saves there.
+    assert_eq!(call(&client, "doc_new", json!({"width": 4, "height": 4})).await.is_error, Some(false));
+    let r = call(&client, "doc_save", json!({"path": "out.png"})).await;
+    assert_eq!(r.is_error, Some(false), "{}", text(&r));
+    assert!(default.join("out.png").is_file());
+    client.cancel().await.unwrap();
+
+    let own = dir.join("mine");
+    std::fs::create_dir_all(&own).unwrap();
+    prefs(&dir, json!({"connectAgents": true, "whenAppClosed": "headless", "writeRoot": own.to_string_lossy()}));
+    let mut config = live(&dir, None);
+    config.default_folder = Some(default.clone());
+    let client = connect(PhotocraftMcp::live(config)).await;
+    let a = answer(&call(&client, "agent_folders", json!({})).await);
+    assert_eq!(a, json!({"read_folder": shown(&default), "write_folder": shown(&own)}));
+    // No arguments: anything else is refused, not ignored.
+    assert!(client.call_tool(CallToolRequestParams::new("agent_folders").with_arguments(json!({"x": 1}).as_object().unwrap().clone())).await.is_err());
+    client.cancel().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Calls going to the open window: `agent_folders` names the window's folders, its saved ones
+/// with the default for an empty setting, as its agent link opens them.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_folders_names_the_open_windows_folders() {
+    let dir = settings_dir("folders-window");
+    let default = dir.join("Agents").join("PhotoCraft");
+    let own = dir.join("in");
+    prefs(&dir, json!({"connectAgents": true, "whenAppClosed": "error", "readRoot": own.to_string_lossy()}));
+    let app = fake_app(&dir, "window");
+    let mut config = live(&dir, None);
+    config.default_folder = Some(default.clone());
+    let client = connect(PhotocraftMcp::live(config)).await;
+    let a = answer(&call(&client, "agent_folders", json!({})).await);
+    assert_eq!(a, json!({"read_folder": shown(&own), "write_folder": shown(&default)}));
+    client.cancel().await.unwrap();
+    quit(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--headless` with root flags: `agent_folders` names them, every read root in lookup order.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_folders_names_the_root_flags_of_a_headless_session() {
+    let dir = settings_dir("folders-flags");
+    let (a_in, b_in, out) = (dir.join("a"), dir.join("b"), dir.join("out"));
+    for d in [&a_in, &b_in, &out] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let workspace = photocraft_automation::AuthorizedWorkspace::with_read_roots([a_in.as_path(), b_in.as_path()], Some(&out)).unwrap();
+    let client = connect(PhotocraftMcp::headless_with_workspace(workspace)).await;
+    let a = answer(&call(&client, "agent_folders", json!({})).await);
+    assert_eq!(a, json!({"read_folder": shown(&a_in), "write_folder": shown(&out), "read_folders": [shown(&a_in), shown(&b_in)]}));
+    client.cancel().await.unwrap();
+
+    let client = connect(PhotocraftMcp::headless_with_workspace(photocraft_automation::AuthorizedWorkspace::default())).await;
+    assert_eq!(answer(&call(&client, "agent_folders", json!({})).await), json!({"read_folder": null, "write_folder": null}));
+    client.cancel().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -199,7 +306,7 @@ async fn launch_starts_the_app_once_and_only_when_agents_may_connect() {
     // without a window, as `mcp` always did.
     let client = connect(PhotocraftMcp::live(config(&dir))).await;
     let r = call(&client, "ui_inspect", json!({})).await;
-    assert!(text(&r).contains("bridge"), "UI tools need the open app: {}", text(&r));
+    assert_gui_unavailable(&r, "ui_inspect");
     let r = call(&client, "command_list", json!({})).await;
     assert_eq!(r.is_error, Some(false), "{}", text(&r));
     assert_eq!(launches.load(Ordering::SeqCst), 0);
@@ -209,6 +316,11 @@ async fn launch_starts_the_app_once_and_only_when_agents_may_connect() {
     let mut c = config(&dir);
     c.allowed = |_| true;
     let client = connect(PhotocraftMcp::live(c)).await;
+    let tools = client.list_all_tools().await.unwrap();
+    for (name, _) in HEADLESS_FILE_TOOLS {
+        assert!(!tools.iter().any(|tool| tool.name == name), "{name}");
+    }
+    assert_eq!(launches.load(Ordering::SeqCst), 0, "listing tools must leave the app closed");
     let r = call(&client, "ui_inspect", json!({})).await;
     assert_eq!(r.is_error, Some(false), "{}", text(&r));
     assert_eq!(launches.load(Ordering::SeqCst), 1);
@@ -262,6 +374,41 @@ async fn a_launch_that_never_listens_times_out_with_advice() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn live_file_tool_catalog_changes_when_a_resource_read_selects_headless() {
+    let dir = settings_dir("file-tool-catalog");
+    prefs(&dir, json!({"connectAgents": true, "whenAppClosed": "headless"}));
+    let app = fake_app(&dir, "desktop");
+    let (sender, mut changes) = mpsc::unbounded_channel();
+    let client = connect_with_client(PhotocraftMcp::live(live(&dir, None)), Client(Some(sender))).await;
+    let info = client.peer_info().unwrap();
+    assert_eq!(info.capabilities.tools.as_ref().and_then(|tools| tools.list_changed), Some(true));
+    let before = client.list_tools(None).await.unwrap();
+    assert_eq!(before.ttl_ms, Some(0));
+    for (name, _) in HEADLESS_FILE_TOOLS {
+        assert!(!before.tools.iter().any(|tool| tool.name == name), "{name}");
+    }
+
+    let result = call(&client, "doc_place", json!({"path": "example.png"})).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(text(&result).contains("headless"), "{}", text(&result));
+    let desktop_tools = client.list_all_tools().await.unwrap();
+    for (name, _) in HEADLESS_FILE_TOOLS {
+        assert!(!desktop_tools.iter().any(|tool| tool.name == name), "{name}");
+    }
+    assert!(changes.try_recv().is_err());
+    quit(app);
+
+    client.read_resource(ReadResourceRequestParams::new("photocraft://commands")).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), changes.recv()).await.unwrap().unwrap();
+    let headless_tools = client.list_all_tools().await.unwrap();
+    for (name, _) in HEADLESS_FILE_TOOLS {
+        assert!(headless_tools.iter().any(|tool| tool.name == name), "{name}");
+    }
+    client.cancel().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn headless_uses_the_app_folders_and_stays_headless() {
     let dir = settings_dir("headless");
     let work = dir.join("work");
@@ -276,10 +423,12 @@ async fn headless_uses_the_app_folders_and_stays_headless() {
     // No read folder was chosen: reads are refused.
     let r = call(&client, "doc_open", json!({"path": "out.pcraft"})).await;
     assert_eq!(r.is_error, Some(true));
+    let r = call(&client, "control_call", json!({"method": "ui.inspect"})).await;
+    assert_gui_unavailable(&r, "control_call");
     // The app starting later doesn't move the documents away from the agent.
     let app = fake_app(&dir, "late");
     let r = call(&client, "ui_inspect", json!({})).await;
-    assert!(text(&r).contains("bridge"), "UI tools stay unavailable in the headless session: {}", text(&r));
+    assert_gui_unavailable(&r, "ui_inspect");
     let r = call(&client, "session_list", json!({})).await;
     assert_eq!(r.is_error, Some(false), "{}", text(&r));
     client.cancel().await.unwrap();

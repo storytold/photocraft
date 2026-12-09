@@ -4,8 +4,9 @@
 //! draws the tiles; this module holds the raws and their thumbnails.
 
 use super::open::{Target, commit_open_raw, open_raw_with, return_on_failure};
-use super::sidecar::read_sidecar;
+use super::sidecar::read_configured_sidecar;
 use super::{CameraRaw, PhotocraftApp, RawOpen, Rect, Value, hosted, image, json, workspace_demosaic};
+use photocraft_engine::color_cmds::ColorExt;
 
 /// Long side of a filmstrip thumbnail, in pixels.
 const THUMB_SIDE: usize = 240;
@@ -54,7 +55,7 @@ fn thumbnail(app: &PhotocraftApp, index: usize) -> Option<egui::ColorImage> {
         }
     }
     let px: Vec<[f32; 4]> = acc.iter().map(|a| if a[4] > 0.0 { [a[0] / a[4], a[1] / a[4], a[2] / a[4], a[3] / a[4]] } else { [0.0; 4] }).collect();
-    let display = app.session.color.canvas_display(doc).ok()?;
+    let display = app.session.color().canvas_display(doc).ok()?;
     Some(image(&px, tw, th, &display))
 }
 
@@ -154,8 +155,9 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
 
 /// The settings Open develops a never-shown filmstrip raw with, and what they started from:
 /// its sidecar's, else the Camera Raw Defaults' Auto when that is on, else the defaults.
-pub(super) fn first_settings(app: &PhotocraftApp, raw: &RawOpen) -> (CameraRaw, Option<CameraRaw>) {
-    if let Some((loaded, _, _)) = raw.path.as_deref().and_then(read_sidecar) {
+pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraRaw, Option<CameraRaw>) {
+    if let Some((loaded, report, _)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
+        raw.crop = report.crop;
         return (loaded.clone(), Some(loaded));
     }
     let mut p = CameraRaw::default();
@@ -193,10 +195,10 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
     }
     for id in others {
         let Some(held) = app.raw_shelf.iter().find(|h| h.raw.document == id) else { continue };
-        let (held_raw, kept) = (held.raw.clone(), held.kept.clone());
+        let (mut held_raw, kept) = (held.raw.clone(), held.kept.clone());
         let (p, loaded) = match kept {
             Some((p, original)) => (p, Some(original)),
-            None => first_settings(app, &held_raw),
+            None => first_settings(app, &mut held_raw),
         };
         match commit_open_raw(app, &p, &held_raw, loaded.as_ref()) {
             Ok(v) => {
@@ -224,11 +226,12 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw) -> Value {
     let Some(raw) = app.raw.as_ref().and_then(|s| s.raw_open.clone()) else { return Value::Null };
     let mut raws = vec![(raw.clone(), settings.clone())];
     for held in app.raw_shelf.iter().filter(|h| h.raw.document != raw.document) {
+        let mut held_raw = held.raw.clone();
         let p = match &held.kept {
             Some((p, _)) => p.clone(),
-            None => first_settings(app, &held.raw).0,
+            None => first_settings(app, &mut held_raw).0,
         };
-        raws.push((held.raw.clone(), p));
+        raws.push((held_raw, p));
     }
     let stored: Vec<Stored> = raws.iter().map(|(raw, p)| super::sidecar::store_sidecar(app, raw, p)).collect();
     let saved: Vec<&String> = stored.iter().filter_map(|s| if let Stored::Written(name) = s { Some(name) } else { None }).collect();
