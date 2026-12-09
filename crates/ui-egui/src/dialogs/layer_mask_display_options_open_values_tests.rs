@@ -65,8 +65,10 @@ fn layer_mask_dialog_keeps_unedited_preferences_through_ok_cancel_and_escape() {
         }
         h.run_steps(4);
         assert!(h.state().framework.dialogs.is_empty(), "{action} should close the form");
-        let expected = if action == "Apply" { "#00ff00" } else { "#0000ff" };
+        // Unedited: nothing is confirmed, so the preference keeps its unrounded value. An edit confirms the
+        // document's own options (#20334): the new colour with the opacity the document holds, 80 from the fixture.
+        let expected = if action == "Apply" { ("#00ff00", 80.0) } else { ("#0000ff", 79.5) };
         let saved = &h.state().session.prefs().layer_mask_overlay;
-        assert_eq!((saved.color.as_str(), saved.opacity), (expected, 79.5), "{action}");
+        assert_eq!((saved.color.as_str(), saved.opacity), expected, "{action}");
     }
 }
