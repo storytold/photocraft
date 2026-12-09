@@ -129,6 +129,11 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     if hidden && matches!(tool, Tool::ArtHistoryBrush | Tool::ColorReplacement) && !pixels_target(&crate::canvas::paint_target(app)) {
         return None;
     }
+    // In the cases measured for #18505 the Art History Brush's 16-bit alert outranks the hidden, Lock All and group
+    // alerts on a layer's pixels, as `paint.artHistoryBrush` does; other cases keep their alerts.
+    if tool == Tool::ArtHistoryBrush && pixels_target(&crate::canvas::paint_target(app)) && art_history_16_bit_first(app) {
+        return Some(tl!(photocraft_engine::hidden_target::ART_HISTORY_BITS16).to_owned());
+    }
     // A group is the Healing Brush's no-source alert (#12109), hidden or not: it keeps today's
     // messages (the status bar for a hidden one, `refuse_group`'s alert for a shown one).
     if tool == Tool::Healing && app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(photocraft_doc::Layer::is_group) {
@@ -152,6 +157,12 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     // The Color Replacement tool says a group differently (#11924).
     let template = if tool == Tool::ColorReplacement && template == GROUP { TARGET_GROUP } else { template };
     Some(crate::i18n::fmt(tl!(template), &[("tool", name)]))
+}
+
+/// Whether an Art History Brush press meets a case where the 16-bit alert replaces the layer's own (#18505).
+fn art_history_16_bit_first(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    st.active_layer.is_some_and(|id| photocraft_engine::hidden_target::art_history_bits16_first(&st.doc, id))
 }
 
 /// Whether `target`, a `canvas::paint_target` value, is a layer's pixels as the engine reads it
