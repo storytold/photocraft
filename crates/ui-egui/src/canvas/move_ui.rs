@@ -491,7 +491,14 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let too_big = exceeds(&doc, &ids, LIVE_LIMIT, mask_target) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
         // Preview tiles the canvas, which one picture can't follow: those drags keep the outline.
-        let snapshot = if too_big && !mask_target && !pattern { bounds.and_then(|b| start_snapshot(&doc, &moving, b)) } else { None };
+        // A picture of the layers alone, drawn over the canvas with plain alpha, can't show them
+        // blending with what lies under them or under an adjustment above them: those drags keep
+        // the outline too (#16770).
+        let snapshot = if too_big && !mask_target && !pattern && snapshot_composites_alike(&doc, &ids, &moving) {
+            bounds.and_then(|b| start_snapshot(&doc, &moving, b))
+        } else {
+            None
+        };
         if too_big {
             let shown = if snapshot.is_some() { "as a snapshot of the layers" } else { "as an outline" };
             log::info!("move: dragging {} layer(s) {shown} (too costly to redraw live), the release redraws once", ids.len());
@@ -573,6 +580,57 @@ fn costly_to_redraw(doc: &Document, bounds: Option<Rect>) -> bool {
     let b = bounds.unwrap_or_else(|| doc.bounds()).intersect(&doc.bounds());
     let area = if b.is_empty() { 0 } else { u64::from(b.width()) * u64::from(b.height()) };
     area >= LARGE_AREA_PX && doc.walk().len() >= MANY_LAYERS
+}
+
+/// Whether a snapshot of the layers `moving` (the move targets `ids` and what they hold) of `doc`,
+/// rendered alone and drawn over the canvas with plain alpha, looks as they will after the drop
+/// (#16770). Not when a target, a group holding it or a layer blending through a pass-through
+/// target blends other than Normal (Multiply over grey darkens the grey; the snapshot can't); when
+/// a target is clipped to a base that stays put; or when a visible adjustment layer that stays put
+/// applies to a target from above.
+fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]) -> bool {
+    use photocraft_doc::BlendMode;
+    fn blends_normally(l: &photocraft_doc::Layer) -> bool {
+        !l.visible
+            || match l.blend {
+                BlendMode::Normal => true,
+                BlendMode::PassThrough => l.children().is_none_or(|c| c.iter().all(blends_normally)),
+                _ => false,
+            }
+    }
+    let walk = doc.walk();
+    let at = |path: &[usize]| walk.iter().find(|(p, _, _)| p.as_slice() == path).map(|(_, _, l)| *l);
+    for (i, (path, _, l)) in walk.iter().enumerate().filter(|(_, (_, _, l))| ids.contains(&l.id)) {
+        if !blends_normally(l) {
+            return false;
+        }
+        // The groups holding it: one blending other than Normal blends the picture against nothing.
+        if (1..path.len()).filter_map(|n| at(&path[..n])).any(|g| !matches!(g.blend, BlendMode::Normal | BlendMode::PassThrough)) {
+            return false;
+        }
+        if l.clipped
+            && let Some((index, parent)) = path.split_last()
+        {
+            let base = (0..*index).rev().filter_map(|j| at(&[parent, &[j]].concat())).find(|s| !s.clipped);
+            if base.is_some_and(|b| !moving.contains(&b.id)) {
+                return false;
+            }
+        }
+        // Above it in the stack (later in the walk) and outside it, an adjustment applies to it
+        // when it sits beside it or beside a group holding it, or inside pass-through groups there.
+        let applies = |a_path: &[usize]| {
+            let parent = &a_path[..a_path.len().saturating_sub(1)];
+            let common = parent.iter().zip(path.iter()).take_while(|(x, y)| x == y).count();
+            (common + 1..=parent.len()).filter_map(|n| at(&parent[..n])).all(|g| g.blend == BlendMode::PassThrough)
+        };
+        let adjusted = walk[i + 1..].iter().any(|(p, _, a)| {
+            a.visible && matches!(a.content, photocraft_doc::LayerContent::Adjustment(_)) && !moving.contains(&a.id) && !p.starts_with(path) && applies(p)
+        });
+        if adjusted {
+            return false;
+        }
+    }
+    true
 }
 
 /// Where shape layer `l` paints, effects included, not cut at the canvas as its rendered pixels

@@ -685,6 +685,44 @@ fn start_costly_drag(app: &mut PhotocraftApp) {
     let _ = super::display_doc(app, 0);
 }
 
+/// A snapshot is the layers rendered alone and drawn over the canvas with plain alpha, so it can't
+/// show a Multiply layer darkening what lies under it, a clipped layer cut by its base, or an
+/// adjustment above it applying to it (#16770): such costly drags keep their outline and arrow
+/// rather than show the layers as they won't look once dropped.
+#[test]
+fn a_costly_drag_of_a_layer_blending_with_the_layers_around_it_keeps_its_outline() {
+    let cases: [(&str, fn(&mut PhotocraftApp)); 3] = [
+        ("in Multiply", |app| {
+            app.session
+                .edit("blend", |doc, a| {
+                    doc.layer_mut(a.unwrap()).unwrap().blend = photocraft_doc::BlendMode::Multiply;
+                    Ok(())
+                })
+                .unwrap();
+        }),
+        ("clipped to the layer below", |app| {
+            app.session
+                .edit("clip", |doc, a| {
+                    doc.layer_mut(a.unwrap()).unwrap().clipped = true;
+                    Ok(())
+                })
+                .unwrap();
+        }),
+        ("under an adjustment layer", |app| {
+            let band = app.session.active().unwrap().active_layer.unwrap();
+            app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+            app.session.execute("layer.select", json!({"layer": band.0})).unwrap();
+        }),
+    ];
+    for (case, setup) in cases {
+        let mut app = banded();
+        setup(&mut app);
+        start_costly_drag(&mut app);
+        assert!(app.move_preview.as_ref().is_some_and(|p| p.too_big), "{case}: too costly to follow live");
+        assert!(!super::snapshot_drag(&app), "{case}: no snapshot that would show the layer as it won't look once dropped");
+    }
+}
+
 /// Pattern Preview tiles the canvas, which one picture can't follow: a costly drag there keeps its
 /// outline and arrow, and the layers stay in every copy.
 #[test]
