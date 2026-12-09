@@ -65,3 +65,25 @@ fn reset_tool_sets_foreground_and_keeps_the_chosen_pattern() {
     assert_eq!(photocraft_engine::presets::patterns::current(&h.state().session).map(|p| p.id.clone()), chosen);
     assert!(swatch(&h).1, "greyed again");
 }
+
+#[test]
+fn the_tooltip_keeps_a_placeholder_written_in_the_pattern_name() {
+    let mut p = photocraft_engine::Session::new().patterns.items[0].clone();
+    p.name = "Tile {w}".into();
+    p.width = 12;
+    p.source_mode = None;
+    let tip = crate::panels::options_bar::fill::pattern_tip(&p);
+    assert!(tip.starts_with("Tile {w} "), "{tip}");
+}
+
+#[test]
+fn picking_a_bucket_pattern_leaves_the_active_pattern_fill_layer_alone() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 40})).unwrap();
+    app.run("pattern.presets.select", json!({"pattern": "Bricks"})).unwrap();
+    app.run("pattern.presets.apply", json!({})).unwrap();
+    let steps = app.session.active().unwrap().history.entries().len();
+    crate::panels::options_bar::fill::select_bucket_pattern(&mut app, "Dots");
+    assert_eq!(photocraft_engine::presets::patterns::current(&app.session).map(|p| p.display_name().to_owned()).as_deref(), Some("Dots"));
+    assert_eq!(app.session.active().unwrap().history.entries().len(), steps, "the document is not edited");
+}

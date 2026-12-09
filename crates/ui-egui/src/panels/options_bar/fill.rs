@@ -144,9 +144,10 @@ pub(crate) fn pattern_tip(p: &photocraft_doc::Pattern) -> String {
     match p.source_mode {
         Some(mode) => {
             let mode = tl!(crate::canvas::mode_name(mode));
-            crate::i18n::fmt(tl!("{name} ({w} by {h} pixels, {mode} mode)"), &[("name", p.display_name()), ("w", &w), ("h", &h), ("mode", mode)])
+            // The name goes last: a placeholder written in it must not be filled in as one.
+            crate::i18n::fmt(tl!("{name} ({w} by {h} pixels, {mode} mode)"), &[("w", &w), ("h", &h), ("mode", mode), ("name", p.display_name())])
         }
-        None => crate::i18n::fmt(tl!("{name} ({w} by {h} pixels)"), &[("name", p.display_name()), ("w", &w), ("h", &h)]),
+        None => crate::i18n::fmt(tl!("{name} ({w} by {h} pixels)"), &[("w", &w), ("h", &h), ("name", p.display_name())]),
     }
 }
 
@@ -159,8 +160,14 @@ fn pattern_swatch(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let on = app.ui.tool_options.bucket_fill_pattern;
     let picked = ui.add_enabled_ui(on, |ui| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &id, tip)).inner;
     if let Some(pattern) = picked {
-        let _ = app.run("pattern.presets.select", json!({"pattern": pattern}));
+        select_bucket_pattern(app, &pattern);
     }
+}
+
+/// Makes `pattern` the one the Paint Bucket fills with. It stays off the active Pattern Fill layer: this picks a
+/// source for the next fill, it does not edit the document.
+pub(crate) fn select_bucket_pattern(app: &mut PhotocraftApp, pattern: &str) {
+    let _ = app.run("pattern.presets.select", json!({"pattern": pattern, "applyToLayer": false}));
 }
 
 /// The Paint Bucket's members: Fill source, Mode, Opacity, Tolerance, Anti-alias, Contiguous and All Layers. Opacity
