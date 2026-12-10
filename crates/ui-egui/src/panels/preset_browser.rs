@@ -507,7 +507,7 @@ fn gradient_rows(inputs: &PanelInputs<Vec<ResolvedGradient>>, _: &Env) -> Vec<Pr
     for group in inputs.order.iter().filter_map(|&at| inputs.folders.get(at)) {
         rows.push(PresetRow::group(PresetKey::Group(group.name.clone()), group.name.clone(), 0).count(group.items.len()));
         let mut items: Vec<_> = group.items.iter().map(|(key, name)| (paths.get(key.as_str()).copied().unwrap_or_default(), key, name)).collect();
-        items.sort_by(|(left, ..), (right, ..)| left.cmp(right));
+        items.sort_by_key(|(left, ..)| *left);
         let mut previous: &[String] = &[];
         for (path, key, name) in items {
             let shared = path.iter().zip(previous).take_while(|(left, right)| left == right).count();
