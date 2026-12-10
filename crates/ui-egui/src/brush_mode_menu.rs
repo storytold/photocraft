@@ -174,6 +174,14 @@ pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
     if !allowed_on_layer_mask(item) && limits_layer_mask_modes(app, app.ui.tool) {
         return false;
     }
+    // The Classic gradient's Indexed Color list keeps only Threshold (Normal) and Dissolve (#17537): the blend keys skip the rest.
+    if app.ui.tool == Tool::Gradient
+        && let Item::Blend(mode) = item
+        && !matches!(mode, BlendMode::Normal | BlendMode::Dissolve)
+        && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
+    {
+        return false;
+    }
     let painting = matches!(app.ui.tool, Tool::Brush | Tool::Pencil);
     match item {
         Item::Separator => false,
