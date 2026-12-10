@@ -21,7 +21,8 @@ fn set_field(h: &mut Harness<'_, PhotocraftApp>, id: u64, name: &str, v: Value) 
 }
 
 fn has_label(h: &Harness<'_, PhotocraftApp>, label: &str) -> bool {
-    h.query_by_label(label).is_some()
+    // The Menus grid draws each row name with a three-space indent.
+    h.query_by_label(&format!("   {label}")).is_some()
 }
 
 #[test]
