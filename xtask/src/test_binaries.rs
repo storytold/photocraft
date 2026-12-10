@@ -26,7 +26,6 @@ pub const ALLOWLIST: &[Allowed] = &[
         file: "crates/engine/tests/global_state/main.rs",
         reason: "tests that assert on process-wide state other engine tests change; they need a process without the rest of the suite",
     },
-    Allowed { file: "crates/tablet/tests/monitor_macos.rs", reason: "`harness = false` binary with its own `main`" },
 ];
 
 /// Single-file test binaries under `root` that are not allow-listed, plus allow-list entries that

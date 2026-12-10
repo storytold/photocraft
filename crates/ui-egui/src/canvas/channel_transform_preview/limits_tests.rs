@@ -142,15 +142,11 @@ fn sparse_selected_scalar_channel_transform_uses_a_bounded_native_display() {
             app.run("channel.setVisible", json!({"channel":"blue","visible":false})).unwrap();
             app.run("channel.setVisible", json!({"channel":"red","visible":true})).unwrap();
             texture(&mut app, &ctx, index, None).unwrap();
-            let eyes = app.session.active().unwrap().channel_view.clone();
+            let st = app.session.active().unwrap();
+            let eyes = st.channel_view.clone();
             let p = app.transform_preview.as_ref().unwrap().channel.as_ref().unwrap();
             assert_eq!((p.factor, p.display_factor), (1, 2));
-            let image = p.image(
-                &app.session.active().unwrap().channel_view,
-                crate::channel_view::Look::of(&app.session),
-                None,
-                &crate::channel_view::Screen::default(),
-            );
+            let image = p.image(&st.channel_view, crate::channel_view::Look::of(&app.session, st), None, &crate::channel_view::Screen::default());
             assert_eq!(image.size, [1500, 1000]);
             let scalar = if target == "mask" {
                 &p.shown.layers[0].mask.as_ref().unwrap().surface

@@ -356,6 +356,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     if let Some((from, anchor)) = ease {
         canvas = canvas.ease_from(from, anchor);
     }
+    if let Some((x, y)) = super::rulers::texts(app, idx) {
+        canvas = canvas.rulers(x, y);
+    }
     let mut guides = None;
     let mut turned = None;
     // What the CPU display read from the composite this pass, and how long its pass took.
@@ -428,7 +431,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                     body_shown.move_snap = craft::ui::canvas::canvas_snap(&body.env);
                 }
             }
-            hosted = Some(tools::run(app, ui, host, &input, body_shown));
+            app.tip_cell = None;
+            let response = tools::run(app, ui, host, &input, body_shown);
+            crate::tools::brush_feedback::show_tip_cell(ui, app, body.rect, response.cursor.as_ref());
+            hosted = Some(response);
         }
         // The picture shows the document as the tools left it: a commit (a crop) can replace it.
         let current = app.session.documents().get(idx).map(|state| std::sync::Arc::clone(&state.doc));

@@ -104,7 +104,7 @@ fn picture(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Option<Opt
     let spot_key =
         if crate::channel_view::prints_inks(&st.doc, &st.channel_view) { crate::channel_view::Screen::key(app.session.color(), &st.doc, None) } else { 0 };
     let view_keys = [display_key, spot_key, crate::scratch_reads::generation()];
-    let view = (st.channel_view.clone(), app.session.prefs().interface.show_channels_in_color, st.active_layer, view_keys);
+    let view = (st.channel_view.clone(), crate::channel_view::Look::of(&app.session, st), st.active_layer, view_keys);
     if cache.view.as_ref() != Some(&view) {
         cache = Cache { view: Some(view), ..Default::default() };
     }
@@ -190,23 +190,11 @@ fn upload(ctx: &egui::Context, app: &PhotocraftApp, name: &str, doc: &Document) 
     // The cached document and the pane's document-pixel coordinates stay at full size.
     let factor = texture_factor(doc.size.width, doc.size.height, ctx.input(|i| i.max_texture_side));
     let (width, height) = (doc.size.width.div_ceil(factor), doc.size.height.div_ceil(factor));
-    let (display, _) = crate::canvas::canvas_display(app, doc, None);
-    let overlay = app.session.active().and_then(|st| {
-        let screen = if crate::channel_view::prints_inks(doc, &st.channel_view) {
-            crate::channel_view::Screen::of(app.session.color(), doc, None)
-        } else {
-            crate::channel_view::Screen::default()
-        };
-        crate::channel_view::render_for_display(
-            doc,
-            &st.channel_view,
-            doc.bounds(),
-            factor,
-            crate::channel_view::Look::of(&app.session),
-            display.as_deref(),
-            &screen,
-        )
-    });
+    let overlay = app
+        .session
+        .active_index()
+        .and_then(|idx| crate::channel_view::Overlay::of(app, idx, doc, None))
+        .and_then(|overlay| overlay.render(doc, doc.bounds(), factor));
     let overlay = match overlay {
         Some(pixels) if pixels.iter().all(|p| p.a() == 255) => {
             let image = egui::ColorImage::new([width as usize, height as usize], pixels);
@@ -214,6 +202,7 @@ fn upload(ctx: &egui::Context, app: &PhotocraftApp, name: &str, doc: &Document) 
         }
         overlay => overlay,
     };
+    let (display, _) = crate::canvas::canvas_display(app, doc, None);
     let buf = if factor == 1 { photocraft_compose::flatten(doc) } else { photocraft_compose::render_reduced(doc, width, height) };
     let mut img = crate::canvas::display_image(display.as_deref(), &buf);
     if let Some(overlay) = overlay {
@@ -248,7 +237,7 @@ struct CachedTex {
 struct Cache {
     filtered: Option<CachedTex>,
     original: Option<CachedTex>,
-    view: Option<(photocraft_engine::channel_cmds::ChannelView, bool, Option<photocraft_doc::LayerId>, [u64; 3])>,
+    view: Option<(photocraft_engine::channel_cmds::ChannelView, crate::channel_view::Look, Option<photocraft_doc::LayerId>, [u64; 3])>,
 }
 
 #[cfg(test)]
@@ -320,7 +309,7 @@ mod tests {
                 &st.channel_view,
                 st.doc.bounds(),
                 1,
-                crate::channel_view::Look::of(&app.session),
+                crate::channel_view::Look::of(&app.session, st),
                 display.as_deref(),
                 &crate::channel_view::Screen::default(),
             )
@@ -336,6 +325,31 @@ mod tests {
             old = Some(tex.id());
             // Keep the previous allocation alive so a new texture cannot reuse its ID.
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique(profile), tex));
+            assert_eq!(app.session.active().unwrap().revision, revision);
+        }
+    }
+
+    #[test]
+    fn filter_preview_repaints_when_the_documents_mask_overlay_changes() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width":16,"height":16})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("layer.layerMask.hideAll", json!({})).unwrap();
+        app.run("view.layerMask", json!({"mode":"overlay"})).unwrap();
+        crate::filter_dialog::open(&mut app, "filter.blur.gaussianBlur").unwrap();
+        let ctx = app.ctx().clone();
+        let dialog = top_dialog(&app);
+        let id = egui::Id::unique(("filter-preview-ui", dialog.value()));
+        let revision = app.session.active().unwrap().revision;
+
+        for (color, expected) in [("#0000ff", Color32::BLUE), ("#00ff00", Color32::GREEN)] {
+            app.session.execute("channel.options", json!({"channel":"mask","color":color,"opacity":100})).unwrap();
+            let mut output = ctx.run_ui(Default::default(), |ui| feed(&mut app, ui.ctx()));
+            let tex = ctx.data(|d| d.get_temp::<Cache>(id)).unwrap().original.unwrap().tex;
+            let update = output.textures_delta.set.get(&tex.id()).and_then(|d| d.last()).expect("the changed overlay uploads the preview");
+            let egui::ImageData::Color(image) = &update.image;
+            assert_eq!(image.pixels[0], expected);
+            output.textures_delta.clear();
             assert_eq!(app.session.active().unwrap().revision, revision);
         }
     }

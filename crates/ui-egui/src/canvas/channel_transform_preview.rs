@@ -326,7 +326,7 @@ pub(crate) fn texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, 
         return None;
     }
     let view = st.channel_view.clone();
-    let look = crate::channel_view::Look::of(&app.session);
+    let look = crate::channel_view::Look::of(&app.session, st);
     let in_color = look.in_color;
     // Colour mixing is performed on the native layer, before any display conversion. Other
     // modes/stacks and non-identity monitor transforms retain the CPU compositor oracle.
@@ -1188,7 +1188,7 @@ mod tests {
             let (display, _) = crate::canvas::canvas_display(&a, &st.doc, None);
             let preview = a.transform_preview.as_ref().unwrap().channel.as_ref().unwrap();
             let expected =
-                preview.image(&st.channel_view, crate::channel_view::Look::of(&a.session), display.as_deref(), &crate::channel_view::Screen::default());
+                preview.image(&st.channel_view, crate::channel_view::Look::of(&a.session, st), display.as_deref(), &crate::channel_view::Screen::default());
             assert_eq!(actual, expected.pixels, "{target}/horizon={horizon}/{channel}={visible}");
             assert!(Arc::ptr_eq(&shown, &preview.shown), "eye changes cannot replace the last valid transformed pixels");
             assert!(preview.failed.is_some() || preview.checked.as_ref().is_some_and(|(_, _, result)| result.is_err()));
@@ -1213,7 +1213,7 @@ mod tests {
         let preview = a.transform_preview.as_ref().unwrap().channel.as_ref().unwrap();
         assert_eq!(
             actual,
-            preview.image(&st.channel_view, crate::channel_view::Look::of(&a.session), display.as_deref(), &crate::channel_view::Screen::default()).pixels
+            preview.image(&st.channel_view, crate::channel_view::Look::of(&a.session, st), display.as_deref(), &crate::channel_view::Screen::default()).pixels
         );
         crate::transform_tool::cancel(&mut a);
         assert!(!photocraft_engine::channel_transform::locked(&a.session));
@@ -2053,7 +2053,9 @@ mod tests {
             );
             assert_eq!(
                 actual,
-                preview.image(&st.channel_view, crate::channel_view::Look::of(&a.session), display.as_deref(), &crate::channel_view::Screen::default()).pixels
+                preview
+                    .image(&st.channel_view, crate::channel_view::Look::of(&a.session, st), display.as_deref(), &crate::channel_view::Screen::default())
+                    .pixels
             );
             assert!(a.gpu.as_ref().unwrap().health().is_ok());
         }

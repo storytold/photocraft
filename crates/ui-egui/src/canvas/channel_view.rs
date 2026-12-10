@@ -65,10 +65,10 @@ impl Default for Look {
 }
 
 impl Look {
-    /// The current preferences of `s`.
-    pub fn of(s: &photocraft_engine::Session) -> Self {
-        let p = s.prefs();
-        Self { in_color: p.interface.show_channels_in_color, mask_rgb: p.layer_mask_overlay.rgb(), mask_opacity: p.layer_mask_overlay.alpha() }
+    /// The current preferences of `s`, with the Layer Mask Display Options of document `st`.
+    pub fn of(s: &photocraft_engine::Session, st: &photocraft_engine::DocState) -> Self {
+        let o = st.mask_overlay;
+        Self { in_color: s.prefs().interface.show_channels_in_color, mask_rgb: o.color.to_rgb(), mask_opacity: o.opacity.clamp(0.0, 1.0) }
     }
 }
 
@@ -294,6 +294,7 @@ pub fn render(doc: &Document, v: &ChannelView, r: Rect, factor: u32, look: Look,
 
 /// As [`render`], but colour-manage the opaque colour-component base before screen-space alpha,
 /// Quick Mask and layer-mask overlays are composited onto it.
+#[cfg(test)]
 pub(crate) fn render_for_display(
     doc: &Document,
     v: &ChannelView,
@@ -590,7 +591,7 @@ impl Overlay {
         if view.is_plain(&st.doc) {
             return None;
         }
-        let look = Look::of(&app.session);
+        let look = Look::of(&app.session, st);
         let inks = prints_inks(doc, &view);
         let (screen, screen_key) =
             if inks { (Screen::of(app.session.color(), doc, display), Screen::key(app.session.color(), doc, display)) } else { (Screen::default(), 0) };
