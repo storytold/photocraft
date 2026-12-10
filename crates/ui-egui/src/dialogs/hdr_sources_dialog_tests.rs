@@ -282,3 +282,38 @@ fn ok_align_remove_and_add_open_files_grey_as_measured() {
     h.run_steps(3);
     assert!(!disabled(&h, "Add Open Files"), "a document is open");
 }
+
+fn control(app: &mut PhotocraftApp, method: &str, params: Value) -> Value {
+    let ctx = app.ctx().clone();
+    let (req, _rx) = crate::control::ControlRequest::new(method, params);
+    match crate::control::handle(app, &ctx, &req) {
+        crate::control::Reply::Done(v) => v,
+        _ => panic!("{method} answers at once"),
+    }
+}
+
+/// The source dialog reads the files it lists, so automation confirming it is judged as the merge command: a policy
+/// that refuses the merge refuses the confirm, and nothing is read.
+#[test]
+fn automation_confirming_the_sources_is_judged_as_the_merge_command() {
+    let (_, p) = pngs("policy", &[("a.png", 40), ("b.png", 200)], 8, 6);
+    let mut app = app_answering([]);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+    let log = seen.clone();
+    app.services.automation_command = Some(Box::new(move |command, params| {
+        log.lock().unwrap().push((command.to_owned(), params.clone()));
+        if command == COMMAND { Err("file commands are denied".into()) } else { Ok(()) }
+    }));
+    let id = open_from_menu(&mut app);
+    let dialog = id.value().to_string();
+    let set = control(&mut app, "ui.dialog.set", json!({"dialog": dialog, "field": FILES, "value": p}));
+    assert_eq!(set["ok"], true, "{set}");
+    let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": dialog}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    let judged = seen.lock().unwrap().iter().find(|(command, _)| command == COMMAND).cloned();
+    let (_, params) = judged.expect("the confirm is judged as the merge");
+    assert_eq!(params["paths"], json!(p));
+    crate::dialogs::testing::show(&mut app);
+    let open: Vec<String> = app.framework.dialogs.open_dialogs().into_iter().filter_map(|d| d.key).collect();
+    assert_eq!(open, [KEY.to_owned()], "only the source dialog: no Manually Set EV, no settings form");
+}
