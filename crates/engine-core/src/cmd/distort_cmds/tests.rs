@@ -685,3 +685,45 @@ fn puppet_does_not_reveal_hidden_raster_under_the_moved_mesh() {
         assert!(mask_at(&s, 57, 25) < 0.01, "remaining blue stays hidden");
     }
 }
+
+#[test]
+fn puppet_feather_uses_mask_pixels_outside_the_raster() {
+    let mut s = masked_session(8, &[]);
+    s.edit("feather the mask left of the raster", |doc, active| {
+        let mask = doc.layer_mut(active.unwrap()).unwrap().mask.as_mut().unwrap();
+        mask.surface.fill_rect(Rect::new(0, 10, 10, 40), &[0.0]);
+        mask.feather = 3.0;
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    let source = layer.surface().unwrap();
+    let masked = puppet_masked_source(source, layer);
+    let edge = masked.sample_channel(10, 25, 3);
+    let interior = masked.sample_channel(30, 25, 3);
+    assert!(edge > 0.0 && edge < interior, "the off-raster mask softens the edge but not the interior");
+}
+
+#[test]
+fn puppet_keeps_stationary_alpha_when_the_moved_mask_changes_no_coverage() {
+    let mut s = masked_session(8, &[]);
+    s.edit("two patches with the same mask coverage", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        layer.mask.as_mut().unwrap().surface.fill_rect(Rect::new(10, 10, 60, 40), &[0.5]);
+        let surface = layer.surface_mut().unwrap();
+        *surface = Surface::new(surface.format());
+        surface.fill_rect(Rect::new(10, 10, 30, 40), &[1.0, 0.0, 0.0, 0.5]);
+        surface.fill_rect(Rect::new(40, 10, 60, 40), &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let before_coverage = mask_at(&s, 50, 25);
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 30})).unwrap();
+    s.execute(PUPPET, json!({"pins": [{"src": [20, 25], "dst": [50, 25]}], "mode": "rigid", "expansion": 0})).unwrap();
+
+    let pixel = active_surface(&s).pixel(50, 25);
+    assert!((mask_at(&s, 50, 25) - before_coverage).abs() <= 1.0 / 255.0);
+    assert!(pixel[0] > 0.3 && pixel[2] > 0.3, "the moved red blends over the stationary blue: {pixel:?}");
+    assert!(pixel[3] > 0.99, "equal mask coverage leaves the stationary layer opaque: {pixel:?}");
+}

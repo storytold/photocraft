@@ -472,7 +472,7 @@ pub fn puppet_masked_source(src: &Surface, layer: &Layer) -> Surface {
         return src.clone();
     }
     let bounds = src.content_bounds();
-    let feathered = puppet_feathered_mask(layer, bounds);
+    let feathered = puppet_feathered_mask(layer, mask, bounds);
     let fmt = src.format();
     let alpha = fmt.mode.color_channels();
     let mut out = Surface::new(PixelFormat { alpha: true, ..fmt });
@@ -507,13 +507,18 @@ pub fn puppet_masked_source(src: &Surface, layer: &Layer) -> Surface {
     out
 }
 
-fn puppet_feathered_mask(layer: &Layer, bounds: Rect) -> Option<Surface> {
-    if !layer.mask.as_ref().is_some_and(|m| m.feather > 0.0) {
+fn puppet_feathered_mask(layer: &Layer, mask: &photocraft_doc::LayerMask, bounds: Rect) -> Option<Surface> {
+    use photocraft_vector::feather::{feather_sigma, grow};
+    let sigma = feather_sigma(mask.feather);
+    if sigma <= 0.0 {
         return None;
     }
     let mut raster_mask = layer.clone();
+    raster_mask.mask = Some(mask.clone());
     raster_mask.vector_mask = None;
-    photocraft_compose::masks::combined_mask(&raster_mask, bounds)
+    // Sample the halo around the raster too: the blur must see nearby painted mask pixels
+    // instead of repeating the clipped raster-edge value.
+    photocraft_compose::masks::combined_mask(&raster_mask, grow(bounds, sigma))
 }
 
 /// Subtract alpha within a mesh footprint. Keep pixels and tiles outside that footprint intact.
@@ -581,12 +586,23 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             // Start with the full raster, not the two selection shares composited together.
             // Only the share actually lifted by the source mesh is subtracted.
             puppet_subtract(&mut rest, &source, |x, y, a| sel.map_or(a, |s| a.min(s.sample_channel(x, y, 0).max(0.0))));
-            // Moving the mask can reveal the destination. Don't let the formerly hidden part
-            // of the stationary pixels show through the incoming translucent pixels.
-            let feathered = puppet_feathered_mask(layer, rest.content_bounds());
+            // Only compensate where the moved mask reveals more of the destination. The
+            // new mask multiplies the stored alpha, so retain old/new of its prior alpha
+            // there. Equal or reduced mask coverage must not attenuate the raster.
+            let mut after_mask = mask.clone();
+            if let Some(surface) = &warp.mask {
+                after_mask.surface = surface.clone();
+            }
+            let bounds = rest.content_bounds();
+            let before_feather = puppet_feathered_mask(layer, mask, bounds);
+            let after_feather = puppet_feathered_mask(layer, &after_mask, bounds);
             puppet_subtract(&mut rest, &destination, |x, y, a| {
-                let visible = feathered.as_ref().map_or_else(|| mask.value(x, y), |m| m.sample_channel(x, y, 0)).clamp(0.0, 1.0);
-                a * (1.0 - visible)
+                let coverage = |m: &photocraft_doc::LayerMask, feather: Option<&Surface>| {
+                    feather.map_or_else(|| m.value(x, y), |s| s.sample_channel(x, y, 0)).clamp(0.0, 1.0)
+                };
+                let before = coverage(mask, before_feather.as_ref());
+                let after = coverage(&after_mask, after_feather.as_ref());
+                if after > before { a * (after - before) / after } else { 0.0 }
             });
             crate::transform_cmds::composite_over(&mut rest, &warp.pixels);
             rest.prune();
