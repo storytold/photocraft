@@ -207,10 +207,11 @@ fn clone_overlay_centre_alpha(app: &mut PhotocraftApp) -> f32 {
     f32::from(clone_source_image(app).expect("the Clone Source image shows")(32, 32).a()) / 255.0
 }
 
-/// The Clone Stamp's overlay shows at the strength a stamp prints with: its Opacity and Flow,
-/// clipped or not, at every depth, and changes when they change under a still pointer (#13124).
+/// The Clone Stamp's overlay shows the source at full strength whatever the brush Opacity and
+/// Flow, clipped or not, at every depth, while the stamp still prints at Opacity × Flow (measured
+/// in #13177: a 50/40 dab prints 20 % and its hover shows the source at 100 %).
 #[test]
-fn clone_overlay_opacity_and_flow_match_a_stamp_on_another_layer() {
+fn clone_overlay_shows_full_strength_whatever_the_brush_opacity_and_flow() {
     for depth in [8, 16, 32] {
         for clipped in [true, false] {
             let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -221,34 +222,33 @@ fn clone_overlay_opacity_and_flow_match_a_stamp_on_another_layer() {
             app.ui.tool_options.clone_sample = "all".into();
             app.session.tools.brush.size = 20.0;
             app.session.presets_mut().clone.overlay.clipped = clipped;
-            for (opacity, flow) in [(1.0, 1.0), (0.5, 1.0), (1.0, 0.25), (0.5, 0.4)] {
-                // A full-strength overlay is shown first, so the change comes after a shown one.
-                clone_overlay_centre_alpha(&mut app);
+            for (opacity, flow) in [(1.0, 1.0), (0.5, 1.0), (1.0, 0.4), (0.5, 0.4), (0.25, 1.0)] {
                 app.run("tools.setBrush", json!({"size": 20, "hardness": 1.0, "opacity": opacity, "flow": flow})).unwrap();
                 let revision = app.session.active().unwrap().revision;
                 let alpha = clone_overlay_centre_alpha(&mut app);
                 assert_eq!(app.session.active().unwrap().revision, revision, "hovering is read-only");
+                assert_eq!(alpha, 1.0, "{depth} clipped={clipped} opacity={opacity} flow={flow}: the overlay is at full strength");
                 let mut params = crate::retouch_ui::clone_params(&app).unwrap();
                 params["points"] = json!([[32, 32]]);
                 app.run("paint.cloneStamp", params).unwrap();
                 let st = app.session.active().unwrap();
                 let printed = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(32, 32)[3];
                 assert!((printed - opacity * flow).abs() < 0.01, "opacity={opacity} flow={flow}: printed {printed}");
-                assert!((alpha - printed).abs() < 0.01, "{depth} clipped={clipped} opacity={opacity} flow={flow}: preview {alpha}, print {printed}");
                 assert!(app.session.undo());
             }
         }
     }
 }
 
-/// The overlay's own Opacity multiplies the brush's.
+/// Only the Clone Source panel's overlay Opacity scales the overlay; the brush Opacity doesn't.
 #[test]
-fn clone_overlay_separate_opacity_setting_still_multiplies_the_brush_opacity() {
+fn clone_overlay_only_the_panels_overlay_opacity_applies() {
     let mut app = clone_overlay_app(20.0);
     app.session.tools.brush.opacity = 0.5;
+    app.session.tools.brush.flow = 0.4;
     app.session.presets_mut().clone.overlay.opacity = 40.0;
     let alpha = clone_overlay_centre_alpha(&mut app);
-    assert!((alpha - 0.2).abs() < 0.01, "50% brush opacity times 40% overlay opacity: {alpha}");
+    assert!((alpha - 0.4).abs() < 0.01, "40% overlay opacity, brush 50/40 ignored: {alpha}");
 }
 
 #[test]
@@ -260,14 +260,13 @@ fn clone_overlay_refreshes_when_the_source_layer_changes_at_the_same_coordinates
     assert_eq!(clone_source_image(&mut app).unwrap()(32, 32).a(), 0, "picking the transparent layer refreshes the cached overlay");
 }
 
-/// The Healing Brush paints at full strength, so its overlay ignores the Clone Stamp's Opacity
-/// and Flow.
+/// Both tools' overlays stay at full strength with the brush at 50/40.
 #[test]
 fn clone_overlay_strength_changes_leave_the_healing_preview_at_full_strength() {
     let mut app = clone_overlay_app(20.0);
     app.session.tools.brush.opacity = 0.5;
     app.session.tools.brush.flow = 0.4;
-    assert!(clone_overlay_centre_alpha(&mut app) < 0.5, "the Clone Stamp previews at its strength");
+    assert_eq!(clone_overlay_centre_alpha(&mut app), 1.0, "the Clone Stamp previews at full strength");
     app.ui.tool = Tool::Healing;
     assert_eq!(clone_overlay_centre_alpha(&mut app), 1.0, "Healing Brush still previews at full strength");
 }
