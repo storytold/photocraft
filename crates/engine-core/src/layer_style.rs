@@ -889,6 +889,12 @@ fn overlay_pattern_placement(p: &Value, scale: &mut f32, angle: &mut f32, link: 
     }
 }
 
+/// Whether stroke params name a pattern (`"pattern"`): only then is it looked up, and a missing
+/// one is an error. A pattern stroke passed through as it is keeps main's handling.
+fn names_stroke_pattern(kind: &str, p: &Value) -> bool {
+    kind == "stroke" && p.get("pattern").and_then(Value::as_str).is_some()
+}
+
 /// Whether `fx` tiles a pattern from the layer's effects reference point (Link with Layer on).
 fn tiles_from_reference(fx: &Effect) -> bool {
     let paint = |p: &FxPaint| matches!(p, FxPaint::Pattern { link: true, .. });
@@ -1186,9 +1192,8 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         let (fx, pat) = crate::pattern_cmds::resolve_effect(s, fx)?;
-        if let Some(pat) = pat {
-            pats.push(pat);
-        }
+        let (fx, stroke_pat) = if names_stroke_pattern(kind, &params) { crate::pattern_cmds::resolve_stroke_pattern(s, fx)? } else { (fx, None) };
+        pats.extend(pat.into_iter().chain(stroke_pat));
         list.push(fx);
     }
     let options = |key: &str| match p.get(key) {
@@ -1245,6 +1250,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let mut fx = effect_from_params(kind, p).ok_or_else(|| EngineError::Other(format!("unknown effect {kind}")))?;
     clamp_satin_edit(&mut fx, None);
     let (fx, pattern) = crate::pattern_cmds::resolve_effect(s, fx)?;
+    let (fx, pattern) = if names_stroke_pattern(kind, p) { crate::pattern_cmds::resolve_stroke_pattern(s, fx)? } else { (fx, pattern) };
     let label = format!("Layer Style: {}", fx.label());
     let add = b(p, "add", false);
     let id = crate::commands::layer_param(s, p)?;

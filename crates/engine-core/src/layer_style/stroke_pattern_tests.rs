@@ -161,3 +161,31 @@ fn bad_pattern_params_are_errors_not_panics() {
     }
     assert!(s.execute("layer.layerStyle.stroke", params(json!({"phaseX": 1e39}))).is_err() || matches!(stroke_paint(&s), FxPaint::Pattern { .. }));
 }
+
+#[test]
+fn a_pattern_stroke_snapshot_with_no_id_passes_replace_as_on_main() {
+    // A stroke pattern with an empty id (as some PSD writers leave it) that `replace` carries
+    // as a snapshot is accepted and kept as it is, found or not: only `"pattern"` looks one up.
+    let mut s = session();
+    let id = s.active().unwrap().active_layer.unwrap().0;
+    for name in ["no such pattern", "Checker"] {
+        let paint = FxPaint::pattern(name, "", 1.0);
+        let fx = Effect::Stroke(StrokeFx {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            size: 3.0,
+            position: StrokePosition::Outside,
+            paint: paint.clone(),
+            overprint: false,
+        });
+        let fx = serde_json::to_value(&fx).unwrap();
+        s.execute("layer.layerStyle.replace", json!({"layer": id, "effects": [{"kind": "stroke", "params": {"size": 4}, "fx": fx}]})).unwrap();
+        assert_eq!(stroke_paint(&s), paint, "{name}");
+    }
+    // Naming the pattern still looks it up, and an unknown one is still refused.
+    let fx = serde_json::to_value(&layer(&s).effects.items[0]).unwrap();
+    assert!(
+        s.execute("layer.layerStyle.replace", json!({"layer": id, "effects": [{"kind": "stroke", "params": {"pattern": "nope"}, "fx": fx.clone()}]})).is_err()
+    );
+    s.execute("layer.layerStyle.replace", json!({"layer": id, "effects": [{"kind": "stroke", "params": {"pattern": "Checker"}, "fx": fx}]})).unwrap();
+    assert!(matches!(stroke_paint(&s), FxPaint::Pattern { id, .. } if id == checker().id));
+}
