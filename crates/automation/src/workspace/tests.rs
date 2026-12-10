@@ -821,6 +821,14 @@ fn desktop_mode_changes_never_read_a_working_space_file() {
         refused(&mut session, "image.mode.grayscale", params);
     }
     refused(&mut session, "image.mode.cmyk", serde_json::json!({}));
+    // Indexed Color's foreground/background matte is a colour in the working RGB space; a literal
+    // matte reads nothing.
+    for matte in ["foreground", "background"] {
+        refused(&mut session, "image.mode.indexedColor", serde_json::json!({ "matte": matte }));
+    }
+    assert_eq!(mode(&session), photocraft_engine::doc::ColorMode::Rgb);
+    session.execute("image.mode.indexedColor", serde_json::json!({"matte": "#808080"})).unwrap();
+    session.execute("image.mode.rgb", serde_json::json!({})).unwrap();
     assert_eq!(mode(&session), photocraft_engine::doc::ColorMode::Rgb);
     // Halftone Preview's sequence with built-in profiles: Grayscale → Bitmap → Grayscale → RGB.
     session.execute("image.mode.grayscale", serde_json::json!({"profile": "dot-gain-20-compat"})).unwrap();
