@@ -68,6 +68,49 @@ fn gradient_geometry() {
 }
 
 #[test]
+fn angle_gradient_seam_straddle_fades_over_half_a_pixels_arc() {
+    let b = Rect::new(0, 0, 32, 32);
+    let seam = |reverse| gradient_seam(GradientStyle::Angle, 0.0, 1.0, reverse, (0.0, 0.0), b, 20.0, 16.1);
+    // The sweep starts at the gradient angle (0 → the +x ray from the centre at (16, 16)):
+    // just below the seam the pixel covers a little of the ramp past it (its wrapped
+    // position), by the fraction of itself beyond the seam.
+    let (t, wrap, w) = seam(false);
+    assert!(t > 0.0 && t < 0.01 && wrap > 1.0 && w > 0.0 && w < 0.5, "{t} {wrap} {w}");
+    // Reverse mirrors `t`; the straddle (and so the mix of the two end values) is the same.
+    let (rt, rwrap, rw) = seam(true);
+    assert!((rt - (1.0 - t)).abs() < 1e-6 && (rwrap + t).abs() < 1e-6 && (rw - w).abs() < 1e-6);
+    // Centred on the seam the two sides weigh the same; an arc away it does not straddle.
+    let (t, wrap, w) = gradient_seam(GradientStyle::Angle, 0.0, 1.0, false, (0.0, 0.0), b, 20.0, 16.0);
+    assert!(t.abs() < 1e-6 && (wrap - 1.0).abs() < 1e-6 && (w - 0.5).abs() < 1e-6, "{t} {wrap} {w}");
+    let (_, _, w) = gradient_seam(GradientStyle::Angle, 0.0, 1.0, false, (0.0, 0.0), b, 20.0, 17.0);
+    assert_eq!(w, 0.0);
+    // Other styles have no seam: their ramp ends stay hard.
+    let (_, wrap, w) = gradient_seam(GradientStyle::Linear, 0.0, 1.0, false, (0.0, 0.0), b, 0.5, 16.0);
+    assert_eq!(w, 0.0);
+    assert!((wrap - gradient_t(GradientStyle::Linear, 0.0, 1.0, false, (0.0, 0.0), b, 0.5, 16.0)).abs() < 1e-6);
+}
+
+#[test]
+fn angle_gradient_seam_band_follows_the_pixels_diagonal_projection() {
+    // A square pixel reaches |sin| + |cos| = √2 half-pixels across a 45° seam, so centres up
+    // to 0.707 px clear of it still straddle; an axis-aligned seam's band stays half a pixel.
+    let b = Rect::new(0, 0, 64, 64);
+    let (s, c) = (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2);
+    // Centres `h` px off the 45° seam through (32, 32), 50 px along it.
+    let at = |h: f32| {
+        let (x, y) = (32.0 + 50.0 * c + h * s, 32.0 - 50.0 * c + h * s);
+        gradient_seam(GradientStyle::Angle, 45.0, 1.0, false, (0.0, 0.0), b, x, y).2
+    };
+    assert!((at(0.0) - 0.5).abs() < 1e-4, "{}", at(0.0));
+    assert!(at(0.6) > 0.0 && at(0.6) < 0.5, "{}", at(0.6));
+    assert_eq!(at(0.8), 0.0);
+    // The axis-aligned seam keeps its half-pixel band.
+    let axis = |h: f32| gradient_seam(GradientStyle::Angle, 0.0, 1.0, false, (0.0, 0.0), b, 82.0, 32.0 + h).2;
+    assert!(axis(0.4) > 0.0, "{}", axis(0.4));
+    assert_eq!(axis(0.6), 0.0);
+}
+
+#[test]
 fn effect_gradients_snap_end_points_and_sample_corners() {
     // 87° over 600 × 60 at (99, 422): end points (397, 482) and (400, 422), so the overlay runs
     // along (3, -60) from its midpoint (398.5, 452), sampled at pixel corners.

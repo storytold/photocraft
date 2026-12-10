@@ -390,6 +390,12 @@ pub fn gradient_units(angle: f32, w: f32, h: f32) -> (f32, f32) {
 /// Gradient parameter `t` in `0..=1` for pixel centre `(x, y)` inside `bounds`.
 #[allow(clippy::too_many_arguments)]
 pub fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect, x: f32, y: f32) -> f32 {
+    gradient_pos(style, angle, scale, reverse, offset, bounds, x, y).0
+}
+
+/// [`gradient_t`] together with the pixel's distance from the gradient's centre (pixels).
+#[allow(clippy::too_many_arguments)]
+fn gradient_pos(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect, x: f32, y: f32) -> (f32, f32) {
     let w = bounds.width().max(1) as f32;
     let h = bounds.height().max(1) as f32;
     let cx = bounds.x0 as f32 + w / 2.0 + offset.0 * w;
@@ -415,7 +421,46 @@ pub fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, o
         GradientStyle::Angle => ((angle.to_radians() - (-dy).atan2(dx)) / std::f32::consts::TAU).rem_euclid(1.0),
     };
     t = t.clamp(0.0, 1.0);
-    if reverse { 1.0 - t } else { t }
+    ((if reverse { 1.0 - t } else { t }), (dx * dx + dy * dy).sqrt())
+}
+
+/// [`gradient_t`] with an Angle gradient's 0/1 wrap seam anti-aliased (#4933): returns the ramp
+/// position `t`, the position past the seam the pixel also covers (`t` itself when `weight` is
+/// 0) and `weight`, the fraction of the pixel beyond the seam. The seam is where the sweep jumps
+/// from the last stop back to the first: a pixel whose centre sits within half a pixel's width
+/// across it covers both sides, so it mixes the ramp value past the seam — clamped to the end
+/// stops — into its own, proportionally. The width is the pixel's half-extent projected on the
+/// seam's normal (|sin| + |cos| of the seam angle: 1 for the axis-aligned seams, √2 at 45°)
+/// divided by the sweep, which shrinks with the distance `r` from the centre. The other styles
+/// have no seam; `reverse` mirrors `t` but the seam straddle (and its mix) is symmetric.
+#[allow(clippy::too_many_arguments)]
+pub fn gradient_seam(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect, x: f32, y: f32) -> (f32, f32, f32) {
+    let (t, r) = gradient_pos(style, angle, scale, reverse, offset, bounds, x, y);
+    let (s, c) = angle.to_radians().sin_cos();
+    // Half the pixel's extent across the seam as a fraction of the sweep (capped at half the
+    // ramp, for pixels at the sweep's centre where the arc is unbounded).
+    let half = (0.5 * (s.abs() + c.abs()) / (std::f32::consts::TAU * r.max(1e-6))).min(0.5);
+    let d = t.min(1.0 - t);
+    let (wrap, weight) = if style == GradientStyle::Angle && d < half { (if t >= 0.5 { t - 1.0 } else { t + 1.0 }, 0.5 - 0.5 * (d / half)) } else { (t, 0.0) };
+    (t, wrap, weight)
+}
+
+/// Mixes two straight ramp samples (RGBA, or CMYKA with the alpha last) by an Angle seam's
+/// coverage weight: the mix runs in premultiplied form, so a semi-transparent side keeps its
+/// colour when composited (straight mixing would darken it), then converts back to straight.
+pub fn seam_mix<const N: usize>(a: [f32; N], b: [f32; N], w: f32) -> [f32; N] {
+    let premultiplied = |mut v: [f32; N]| {
+        let alpha = v[N - 1];
+        v[..N - 1].iter_mut().for_each(|ch| *ch *= alpha);
+        v
+    };
+    let (a, b) = (premultiplied(a), premultiplied(b));
+    let mut m = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * w);
+    if m[N - 1] > 0.0 {
+        let alpha = m[N - 1];
+        m[..N - 1].iter_mut().for_each(|ch| *ch /= alpha);
+    }
+    m
 }
 
 /// Shape Burst's gradient position against the distance `e` from a stroke's outer border, as
@@ -733,7 +778,9 @@ pub(super) fn paint_fx(
                 m,
                 |i| {
                     let (x, y) = ((big.x0 + (i % w) as i32) as f32 + 0.5, (big.y0 + (i / w) as i32) as f32 + 0.5);
-                    prepared.sample(gradient_t(g.style, angle, scale, g.reverse, offset, shape_bounds, x, y))
+                    let (t, wrap, seam) = gradient_seam(g.style, angle, scale, g.reverse, offset, shape_bounds, x, y);
+                    let c = prepared.sample(t);
+                    if seam > 0.0 { seam_mix(c, prepared.sample(wrap), seam) } else { c }
                 },
                 blend,
                 opacity,
