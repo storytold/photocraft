@@ -823,6 +823,27 @@ fn windows_cf_dibv5_alpha_mask_is_preserved() {
 }
 
 #[test]
+fn windows_cf_dibv4_alpha_mask_is_preserved_and_a_v4_without_one_stays_opaque() {
+    let v4 = |alpha_mask: u32| {
+        let mut dib = vec![0; 108];
+        dib[0..4].copy_from_slice(&108u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+        dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+        dib[40..44].copy_from_slice(&0x00ff_0000u32.to_le_bytes());
+        dib[44..48].copy_from_slice(&0x0000_ff00u32.to_le_bytes());
+        dib[48..52].copy_from_slice(&0x0000_00ffu32.to_le_bytes());
+        dib[52..56].copy_from_slice(&alpha_mask.to_le_bytes());
+        dib.extend_from_slice(&[0, 0, 255, 128]); // BGRA, half-transparent red
+        dib
+    };
+    assert_eq!(image_from_cf_dib(&v4(0xff00_0000)), Some((1, 1, vec![255, 0, 0, 128])));
+    assert_eq!(image_from_cf_dib(&v4(0)), Some((1, 1, vec![255, 0, 0, 255])));
+}
+
+#[test]
 fn windows_cf_dib_transparency_wins_over_opaque_primary_image() {
     let opaque_red = || (1, 1, vec![255, 0, 0, 255]);
     let clear_red = || (1, 1, vec![255, 0, 0, 128]);
