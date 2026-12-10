@@ -139,7 +139,7 @@ the opted-in test; an unset variable leaves the ordinary behavior tests availabl
 After review, remove only the two generated PNGs and their owned temporary directory. The same
 Rust test and variable work on Windows with the native shell's environment-variable syntax.
 
-**GPU tests without a GPU.** Linux CI uses the shared `craft-common-actions` gate with Mesa's Vulkan driver installed. The gate builds the tests once into a nextest archive (`cargo xtask ci archive`) and runs them in shards from it (`cargo xtask ci tests`). One shard runs the configured `gpu` group alone, with `WGPU_BACKEND=vulkan` and the lavapipe ICD explicitly selected by `scripts/ci-test-shard.sh`, and pipes its output through `python3 scripts/ci-gpu-lavapipe.py`; the other shards split the remaining tests. The script reads that output from standard input, requires Vulkan parity evidence in it and rejects authored skips, except the documented software-adapter timing exceptions. xtask reads the group's filter from `.config/nextest.toml`, so no second filter needs maintaining. To run locally on Linux, install `mesa-vulkan-drivers libvulkan1`, build an archive and run `scripts/ci-test-shard.sh --gpu-shard` with `NEXTEST_ARCHIVE_FILE`, `GATE_SHARD=1` and `GATE_SHARDS=2` set, as the gate does. Windows uses WARP; this check does not certify Windows skip coverage.
+**GPU tests without a GPU.** Linux CI uses the shared `craft-common-actions` gate with Mesa's Vulkan driver installed. The gate builds the tests once into a nextest archive (`cargo xtask ci archive`) and runs them in shards from it (`cargo xtask ci tests`). One shard first runs the configured `gpu` group, with `WGPU_BACKEND=vulkan` and the lavapipe ICD explicitly selected by `scripts/ci-test-shard.sh`, and pipes its output through `python3 scripts/ci-gpu-lavapipe.py`; then it runs a smaller share of the remaining tests, which the other shards split. The script reads that output from standard input, requires Vulkan parity evidence in it and rejects authored skips, except the documented software-adapter timing exceptions. xtask reads the group's filter from `.config/nextest.toml`, so no second filter needs maintaining. To run locally on Linux, install `mesa-vulkan-drivers libvulkan1`, build an archive and run `scripts/ci-test-shard.sh --gpu-shard` with `NEXTEST_ARCHIVE_FILE`, `GATE_SHARD=1` and `GATE_SHARDS=2` set, as the gate does. Windows uses WARP; this check does not certify Windows skip coverage.
 
 ## Fonts (craft-fonts)
 
@@ -380,7 +380,7 @@ Tools:
 
 - `agent_folders` (where the app opens and saves files for agents: `read_folder`, `write_folder`; a headless session with several read roots adds `read_folders`. With the preferences' folders empty this is the default agent folder, `Documents/ArtCraft/Agents/PhotoCraft`. In `--bridge` mode both are `null`, with a note: the app's own launch decides)
 - `session_list`
-- `doc_open`, `doc_new`, `doc_place`, `doc_replace_smart_object`, `doc_export_layers`, `doc_export_data_sets`, `doc_import_data_sets`, `doc_save`, `doc_export`, `doc_inspect`, `doc_render_preview` (returns a PNG image), `doc_select`, `doc_close`
+- `doc_open`, `doc_new`, `doc_place`, `doc_replace_smart_object`, `doc_export_layers`, `doc_export_data_sets`, `doc_import_data_sets`, `doc_save`, `doc_export`, `doc_inspect`, `render_preview` (returns a PNG image), `doc_select`, `doc_close`
 - `command_list`, `command_run`, `command_batch` (several commands per call)
 - `jobs_list` (running background jobs with progress, then recently finished ones with their result or error), `jobs_cancel` (one job by id, or every running job)
 - bridge only: `ui_inspect`, `ui_screenshot`, `ui_pointer`, `ui_menu_invoke`, `ui_set`, `control_call`
@@ -439,7 +439,7 @@ A typical agent loop (place inputs under a configured read root and outputs unde
 1. `doc_open {path}`
 2. `command_list {filter:"blur"}`
 3. `command_run {id:"filter.blur.gaussianBlur", params:{radius:4}}`
-4. `doc_render_preview` to check the result
+4. `render_preview` to check the result
 5. `doc_save {path:"out.pcraft"}`
 
 ## Colour management

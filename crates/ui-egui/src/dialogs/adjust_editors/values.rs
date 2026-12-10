@@ -291,6 +291,7 @@ pub fn from_params(kind: &str, params: &Value, cx: &ValueCx) -> Result<AdjustVal
         "exposure" => AdjustValue::Exposure { values: vec![number(&v, "exposure", 0.0), number(&v, "offset", 0.0), number(&v, "gamma", 1.0)] },
         "vibrance" => AdjustValue::Vibrance {
             values: vec![number(&v, "temperature", 0.0), number(&v, "tint", 0.0), number(&v, "vibrance", 0.0), number(&v, "saturation", 0.0)],
+            use_legacy: flag(&v, "useLegacy", false),
         },
         "posterize" => AdjustValue::Posterize { values: vec![number(&v, "levels", 4.0)] },
         "hueSaturation" => AdjustValue::HueSaturation { value: read_hue_saturation(&v) },
@@ -488,10 +489,11 @@ fn write_params(value: &AdjustValue, cx: &ValueCx) -> Value {
                 out.insert(key.into(), json!(x));
             }
         }
-        AdjustValue::Vibrance { values } => {
+        AdjustValue::Vibrance { values, use_legacy } => {
             for (key, x) in ["temperature", "tint", "vibrance", "saturation"].into_iter().zip(values) {
                 out.insert(key.into(), json!(x));
             }
+            out.insert("useLegacy".into(), json!(use_legacy));
         }
         AdjustValue::Posterize { values } => {
             if let Some(levels) = values.first() {

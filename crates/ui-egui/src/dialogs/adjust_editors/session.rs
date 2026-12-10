@@ -131,6 +131,11 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
     } else {
         adjust_params::default_for(kind, mode).map_or_else(|_| json!({}), |defaults| adjust_params::to_params(&defaults))
     };
+    // The default point curve leaves `pencil` out, and the engine then keeps the layer's own mode: a pencil-drawn
+    // layer has to go back to point curves too, as in `commit`.
+    if matches!(adj, Adjustment::Curves { .. }) && params.get("pencil").is_none() {
+        params["pencil"] = json!(false);
+    }
     params["layer"] = json!(id.0);
     if reset_is_own_step(kind) {
         params["historyName"] = json!("Reset");
@@ -296,6 +301,11 @@ fn commit(
     if value != committed {
         let rev = app.session.active().map(|s| s.revision);
         let mut params = values::to_params(value, vcx, true);
+        // A point curve's params leave `pencil` out, and the engine then keeps the layer's own mode: say it, so Edit
+        // points from the pencil turns the layer back to point curves.
+        if matches!(value, AdjustValue::Curves { .. }) && params.get("pencil").is_none() {
+            params["pencil"] = json!(false);
+        }
         params["layer"] = json!(id.0);
         if let Some(key) = coalesce {
             params["coalesce"] = json!(key);

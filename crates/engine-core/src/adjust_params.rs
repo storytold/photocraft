@@ -105,6 +105,17 @@ pub fn gray_tone_params(p: &Value) -> Value {
     }
 }
 
+/// `adj` as Image › Adjustments applies it: its Vibrance has no Use Legacy control and keeps the
+/// older method (#18837), whatever the params say.
+pub fn image_adjustment(adj: Adjustment) -> Adjustment {
+    match adj {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
+            Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy: true }
+        }
+        other => other,
+    }
+}
+
 /// Reads the adjustment of `kind` from `p` over `base` (or the kind's defaults when `base` is
 /// None or of another kind). `mode` picks the Levels/Curves channel space when neither the params
 /// nor the base name one.
@@ -148,15 +159,19 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             Adjustment::Exposure { exposure: r.num("exposure", e, -20.0, 20.0)?, offset: r.num("offset", o, -0.5, 0.5)?, gamma: r.num("gamma", g, 0.01, 9.99)? }
         }
         "vibrance" => {
-            let (v, s, tp, tn) = match base {
-                Some(Adjustment::Vibrance { vibrance, saturation, temperature, tint }) => (*vibrance, *saturation, *temperature, *tint),
-                _ => (0.0, 0.0, 0.0, 0.0),
+            // A new Vibrance starts with Use Legacy off (#18837).
+            let (v, s, tp, tn, legacy) = match base {
+                Some(Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }) => {
+                    (*vibrance, *saturation, *temperature, *tint, *use_legacy)
+                }
+                _ => (0.0, 0.0, 0.0, 0.0, false),
             };
             Adjustment::Vibrance {
                 vibrance: r.num("vibrance", v, -100.0, 100.0)?,
                 saturation: r.num("saturation", s, -100.0, 100.0)?,
                 temperature: r.num("temperature", tp, -100.0, 100.0)?,
                 tint: r.num("tint", tn, -100.0, 100.0)?,
+                use_legacy: r.boolean("useLegacy", legacy)?,
             }
         }
         "hueSaturation" => hue_saturation(&r, base)?,
@@ -290,8 +305,8 @@ pub fn to_params(adj: &Adjustment) -> Value {
         Adjustment::Threshold { level } => json!({"level": (level * 255.0).round()}),
         Adjustment::Posterize { levels } => json!({"levels": levels}),
         Adjustment::Exposure { exposure, offset, gamma } => json!({"exposure": exposure, "offset": offset, "gamma": gamma}),
-        Adjustment::Vibrance { vibrance, saturation, temperature, tint } => {
-            json!({"vibrance": vibrance, "saturation": saturation, "temperature": temperature, "tint": tint})
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy } => {
+            json!({"vibrance": vibrance, "saturation": saturation, "temperature": temperature, "tint": tint, "useLegacy": use_legacy})
         }
         Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges } => {
             let mut v = json!({"hue": hue, "saturation": saturation, "lightness": lightness, "colorize": colorize});
@@ -1106,7 +1121,7 @@ fn white_balance(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId,
         return Err(bad(EYEDROPPER, "White balance needs an 8- or 16-bit RGB document"));
     }
     let current = if user_keys(rest).is_empty() { adj.clone() } else { from_params("vibrance", rest, Some(adj), doc.mode)? };
-    let Adjustment::Vibrance { vibrance, saturation, .. } = current else {
+    let Adjustment::Vibrance { vibrance, saturation, use_legacy, .. } = current else {
         return Err(bad(EYEDROPPER, "expected a Vibrance adjustment"));
     };
     // The layer's own input: the layers below it only, not what is composited over it, and before the
@@ -1116,9 +1131,9 @@ fn white_balance(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId,
     if sample.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)) {
         return Err(bad(EYEDROPPER, "sample components must be finite and in 0..1"));
     }
-    let (temperature, tint) = photocraft_compose::adjust::temperature_tint::white_balance(sample, vibrance, saturation)
+    let (temperature, tint) = photocraft_compose::adjust::temperature_tint::white_balance(sample, vibrance, saturation, use_legacy, Some(doc.depth))
         .ok_or_else(|| EngineError::Other("the Temperature and Tint responses are unavailable".into()))?;
-    Ok(Adjustment::Vibrance { vibrance, saturation, temperature: temperature as f32, tint: tint as f32 })
+    Ok(Adjustment::Vibrance { vibrance, saturation, temperature: temperature as f32, tint: tint as f32, use_legacy })
 }
 
 /// `doc` with the groups around `layer` made neutral: full opacity and fill, no masks, effects or
