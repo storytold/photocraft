@@ -49,14 +49,25 @@ pub(crate) struct EyedropperState {
 
 /// How Escape undoes a Shift drag on a colour sampler: `index` is the sampler the press grabbed
 /// (`original` is where it was) or added (`original` is `None`), `at` is where the drag last left
-/// it and `moved` whether it has moved at all. Escape acts only while the sampler at `index` is
-/// still at `at`, so a command that changed the list meanwhile is never replayed on another one.
-#[derive(Debug, Clone, Copy)]
+/// it and `moved` whether it has moved at all. `others` are the document's other samplers as the
+/// press left them: once they differ (a command deleted, added or moved one meanwhile) `index` may
+/// name another sampler, so the drag lets go of the gesture and Escape touches nothing.
+#[derive(Debug, Clone)]
 struct SamplerUndo {
     index: usize,
     original: Option<[f64; 2]>,
     at: [f64; 2],
     moved: bool,
+    others: Vec<[f64; 2]>,
+}
+
+impl SamplerUndo {
+    /// Whether the document's samplers other than the grabbed one are as the press left them.
+    fn holds(&self, samplers: &[[f64; 2]]) -> bool {
+        samplers.len() == self.others.len() + 1
+            && self.index < samplers.len()
+            && samplers.iter().enumerate().filter(|(i, _)| *i != self.index).map(|(_, q)| q).eq(self.others.iter())
+    }
 }
 
 /// The Eyedropper over PhotoCraft's sampling, options and colours. A pick applies only in the
@@ -165,6 +176,14 @@ impl<'a> PcEyedropper<'a> {
     fn move_grabbed(&mut self, index: usize, pointer: &ToolPointer, cx: &ToolContext<'_>) {
         let Some(space) = cx.space() else { return };
         let p = space.view.to_doc(pointer.pos);
+        // A command that changed the list since the press leaves `index` naming another sampler (or
+        // none): the gesture lets go instead of dragging that one.
+        let intact = self.state.undo.as_ref().is_none_or(|undo| self.scope.with_app(|app| app.session.active().is_some_and(|d| undo.holds(&d.color_samplers))));
+        if !intact {
+            self.state.grabbed = None;
+            self.state.undo = None;
+            return;
+        }
         let at = self.scope.with_app(|app| {
             let _ = app.run("view.colorSamplers.move", json!({"index": index, "x": p.x, "y": p.y}));
             app.session.active().and_then(|d| d.color_samplers.get(index).copied())
@@ -249,8 +268,10 @@ impl CanvasTool for PcEyedropper<'_> {
             let before = self.scope.with_app(|app| app.session.active().map(|d| d.color_samplers.clone()).unwrap_or_default());
             self.state.grabbed = self.shift_press(pointer, cx);
             self.state.undo = self.state.grabbed.and_then(|index| {
-                let at = self.scope.with_app(|app| app.session.active().and_then(|d| d.color_samplers.get(index).copied()))?;
-                Some(SamplerUndo { index, original: before.get(index).copied(), at, moved: false })
+                let now = self.scope.with_app(|app| app.session.active().map(|d| d.color_samplers.clone()))?;
+                let at = now.get(index).copied()?;
+                let others = now.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, q)| *q).collect();
+                Some(SamplerUndo { index, original: before.get(index).copied(), at, moved: false, others })
             });
             self.state.sampler_added = true;
             return ToolAction::Claimed;
@@ -283,7 +304,7 @@ impl CanvasTool for PcEyedropper<'_> {
         // A drag that moved the sampler ends on the release pixel, also when the last move and the
         // release came in one frame (the host calls `drag` once for a gesture that has dragged). A
         // click that never moved it leaves it where it was.
-        if let (Some(index), Some(undo)) = (self.state.grabbed, self.state.undo)
+        if let (Some(index), Some(undo)) = (self.state.grabbed, self.state.undo.as_ref())
             && undo.moved
         {
             self.move_grabbed(index, pointer, cx);
@@ -299,9 +320,9 @@ impl CanvasTool for PcEyedropper<'_> {
         self.state.grabbed = None;
         // Escape leaves the document as it was before the press; any other cancel (a tool or
         // document change) leaves the sampler where the drag put it.
-        if let (CancelReason::Escape, Some(undo)) = (reason, self.state.undo) {
+        if let (CancelReason::Escape, Some(undo)) = (reason, self.state.undo.as_ref()) {
             self.scope.with_app(|app| {
-                let still_there = app.session.active().and_then(|d| d.color_samplers.get(undo.index).copied()) == Some(undo.at);
+                let still_there = app.session.active().is_some_and(|d| undo.holds(&d.color_samplers) && d.color_samplers[undo.index] == undo.at);
                 if !still_there {
                     return;
                 }

@@ -284,3 +284,40 @@ fn escape_after_another_command_changed_the_list_touches_nothing() {
     crate::canvas::testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
     assert_eq!(samplers(&app), before, "the sampler list changed under the drag, so Escape replays nothing");
 }
+
+/// CodeRabbit on #17994 (second round): the stale-index guard must not be fooled by a sampler that
+/// happens to sit where the drag left the grabbed one.
+#[test]
+fn escape_after_the_list_changed_ignores_a_sampler_at_the_same_place() {
+    let mut app = app();
+    for x in [50.3, 100.3, 150.3] {
+        click(&mut app, x, 50.3, SHIFT);
+    }
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 100.5, y: 50.5, pressure: 1.0 }, SHIFT);
+    // The drag leaves the grabbed sampler exactly on the third one.
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 150.2, y: 50.2, pressure: 1.0 }, SHIFT);
+    app.run("view.colorSamplers.delete", json!({"index": 0})).unwrap();
+    let before = samplers(&app);
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(samplers(&app), before, "the sampler now at the grabbed index is another one; Escape leaves it");
+}
+
+/// CodeRabbit on #17994 (second round): once another command changed the list, a further move of
+/// the pointer no longer drags whatever sampler now sits at the grabbed index.
+#[test]
+fn a_drag_after_the_list_changed_moves_no_other_sampler() {
+    let mut app = app();
+    for x in [50.3, 100.3, 150.3] {
+        click(&mut app, x, 50.3, SHIFT);
+    }
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 100.5, y: 50.5, pressure: 1.0 }, SHIFT);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 200.2, y: 120.2, pressure: 1.0 }, SHIFT);
+    app.run("view.colorSamplers.delete", json!({"index": 0})).unwrap();
+    let before = samplers(&app);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 250.2, y: 150.2, pressure: 1.0 }, SHIFT);
+    assert_eq!(samplers(&app), before, "the list changed under the drag, so the drag moves nothing");
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 250.2, y: 150.2 }, SHIFT);
+    assert_eq!(samplers(&app), before, "and the release moves nothing");
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(samplers(&app), before);
+}
