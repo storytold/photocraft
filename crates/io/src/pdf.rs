@@ -5,6 +5,8 @@
 
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::Document;
+use photocraft_geom::{Rect, TILE_SIZE};
+use photocraft_raster::Surface;
 
 use crate::{ExportResult, IoError};
 
@@ -219,13 +221,21 @@ pub(crate) fn export_with_icc(
     let plate_count = if spot_plates { plate_channels(doc).count() } else { 0 };
     // Straight alpha, composited here over paper: white in RGB/Gray (1 = full light), zero ink
     // in CMYK (0 = paper).
-    let image_of = |values: &[f32], rect: photocraft_geom::Rect, device: usize| {
+    let image_of = |surface: &Surface, rect: Rect, device: usize| {
         let mut data = Vec::with_capacity((rect.width() as usize * rect.height() as usize).saturating_mul(device));
-        for px in values.chunks(n) {
-            let a = px.last().copied().unwrap_or(1.0).clamp(0.0, 1.0);
-            for v in px.iter().take(device) {
-                data.push(to8(v * a + paper * (1.0 - a)));
+        // Read one band of tile rows at a time so the page needs no full-size float copy.
+        let mut values = Vec::new();
+        let mut y = rect.y0;
+        while y < rect.y1 {
+            let band = Rect::new(rect.x0, y, rect.x1, y.saturating_add(TILE_SIZE).min(rect.y1));
+            surface.read_region_into(band, &mut values);
+            for px in values.chunks(n) {
+                let a = px.last().copied().unwrap_or(1.0).clamp(0.0, 1.0);
+                for v in px.iter().take(device) {
+                    data.push(to8(v * a + paper * (1.0 - a)));
+                }
             }
+            y = band.y1;
         }
         PrintImage { width: rect.width(), height: rect.height(), channels: device, data, icc: icc.clone() }
     };
@@ -280,7 +290,7 @@ pub(crate) fn export_with_icc(
                 one.layers.push(group);
                 // Render only this artboard's rect; the surface never holds the whole document.
                 let surface = photocraft_compose::composite_to_surface(&one, rect, PixelFormat::new(fmt.mode, fmt.sample, true), None);
-                image_of(&surface.read_region(rect), rect, device)
+                image_of(&surface, rect, device)
             });
             pages.push(page_of(image, rect, Some((*name).to_string())));
         }
@@ -305,7 +315,7 @@ pub(crate) fn export_with_icc(
                 }
             }
             let surface = photocraft_compose::flatten_to_surface(&backdrop, PixelFormat::new(fmt.mode, fmt.sample, true), None);
-            image_of(&surface.read_region(canvas), canvas, device)
+            image_of(&surface, canvas, device)
         });
         // The vector layers, bottom to top, in the document's pixel space (y down), over the
         // image and under the plates.

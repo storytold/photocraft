@@ -298,8 +298,11 @@ select.refineEdge
 select.focusArea
 layer.removeBackground
 paint.setSymmetry
+paint.transformSymmetry
 paint.symmetryFromPath
 paint.symmetryDisable
+paint.symmetryLastUsed
+paint.symmetryHide
 edit.cut
 edit.copy
 edit.copyMerged
@@ -488,7 +491,9 @@ file.automate.fitImage
 file.automate.conditionalModeChange
 file.automate.batch
 file.scripts.imageProcessor
+file.rawSaveImages
 file.scripts.loadFilesIntoStack
+file.scripts.loadMultipleDicomFiles
 file.scripts.flattenAllLayerEffects
 file.scripts.flattenAllMasks
 file.export.layersToFiles
@@ -776,6 +781,8 @@ layer.quickExportAsPng
 layer.exportAs
 layer.setLabelColor
 layer.copyCSS
+layer.copyShapeAttributes
+layer.pasteShapeAttributes
 layer.xmpMetadata
 image.rotation.arbitrary
 image.mode.indexedColor
