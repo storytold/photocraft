@@ -1392,3 +1392,30 @@ fn black_white_auto_reads_the_whole_input() {
     let id = s.execute("layer.newAdjustmentLayer.blackWhite", json!({})).unwrap()["layer"].as_u64().unwrap();
     assert!(s.execute("image.adjustments.blackWhite.auto", json!({"layer": id})).is_err());
 }
+
+/// Replace Color, Shadows/Highlights and Match Color on a layer whose untouched pixels are an
+/// opaque colour (an imported Background with no tiles) change those pixels too, as the other
+/// Image > Adjustments do; through a selection only the selected ones.
+#[test]
+fn rgba_adjustments_change_an_opaque_default() {
+    let opaque_white = |s: &mut Session| {
+        s.edit("opaque default", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let fmt = surf.format();
+            *surf = photocraft_raster::Surface::with_default(fmt, &photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 1.0, 1.0]));
+            Ok(())
+        })
+        .unwrap();
+    };
+    let mut s = session(8, "rgb");
+    opaque_white(&mut s);
+    s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": -100})).unwrap();
+    assert_eq!(rgba(&s, 10, 10), [0.0, 0.0, 0.0, 1.0], "white replaced by black");
+
+    let mut s = session(8, "rgb");
+    opaque_white(&mut s);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
+    s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": -100})).unwrap();
+    assert_eq!(rgba(&s, 4, 4), [0.0, 0.0, 0.0, 1.0], "selected");
+    assert_eq!(rgba(&s, 20, 20), [1.0, 1.0, 1.0, 1.0], "not selected");
+}
