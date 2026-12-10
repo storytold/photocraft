@@ -267,11 +267,13 @@ impl PhotocraftApp {
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
                 canvas::document_area::each_pass(app, ui.ctx());
                 if home {
+                    app.brush_size_preview.clear();
                     canvas::document_area(app, ui);
                 } else {
                     // Shift+Tab hides the panels and keeps the tools: the toolbar is a panel of the dock.
                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
                     crate::panel_docking::show(app, ui, panels_hidden);
+                    crate::tools::brush_size_preview::paint(app, ui);
                 }
                 notices::show(app, ui);
                 smart_svg_ui::host(app, &ui.ctx().clone());

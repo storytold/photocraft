@@ -95,6 +95,7 @@ impl PhotocraftApp {
             last_stroke_end: None,
             pencil_auto_erase_chain: None,
             brush_resize: Default::default(),
+            brush_size_preview: Default::default(),
             move_pick: None,
             caps_lock: false,
             opacity_keys: craft::behavior::DigitKeys::default(),

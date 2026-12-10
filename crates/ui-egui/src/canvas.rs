@@ -223,6 +223,9 @@ pub fn canvas_view(
     let pass = document_display::CanvasPass { ctx: &ctx, host, doc: &doc, output, rect, ppp, flip, aspect };
     let shown = document_display::show(app, ui, &mut view, &pass);
     canvas_tool_menu::run(ui, app, &shown.output, &shown.response, shown.guides.as_ref(), shown.overlay_context);
+    if active && ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+        crate::tools::brush_size_preview::paint(app, ui);
+    }
     // A press on the canvas while a tool letter is held makes that tool temporary (#2672).
     if active && !app.dialog_open() && matches!(shown.output.press.phase, PressPhase::Down { .. }) {
         crate::spring_tools::note_canvas_press(app);

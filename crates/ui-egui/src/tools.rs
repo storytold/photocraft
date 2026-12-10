@@ -8,6 +8,7 @@ pub mod brush_feedback;
 pub mod brush_picker;
 pub mod brush_refusal;
 pub mod brush_resize;
+pub(crate) mod brush_size_preview;
 pub(super) mod cam_transform;
 pub mod cas_transform;
 pub mod crop_presets;

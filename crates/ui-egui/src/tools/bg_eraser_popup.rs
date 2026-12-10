@@ -11,7 +11,7 @@
 //! The rows edit the caller's copy of the brush; the Tolerance control is a tool option
 //! (`ToolOptions::bg_tolerance_control`, `ToolOptions::cr_tolerance_control`).
 
-use craft::behavior::IconId;
+use craft::behavior::{EditEvents, IconId};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Icon;
@@ -79,18 +79,25 @@ fn warning(ui: &mut egui::Ui) {
 /// The Background Eraser's rows under the compact picker's head. Returns the coalesce key of a
 /// brush edit, so the caller commits a scrub as one history step.
 pub fn rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> Option<String> {
+    background_eraser_rows(ui, brush, tolerance_control).key
+}
+
+/// The Background Eraser's rows under the compact picker's head, with its tip-geometry edit events
+/// for the live canvas brush preview.
+pub(crate) fn background_eraser_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> RowsOutput {
     let (key, _) = spacing_row(ui, brush);
     let tip = tip_rows(ui, brush);
     pen_rows(ui, brush, Some(tolerance_control));
-    key.or(tip.key)
+    RowsOutput { key: key.or(tip.key), out_of_range: None, tip_preview: tip.tip_preview }
 }
 
-/// What the Color Replacement rows report: the coalesce key of a brush edit, and a value typed out of
-/// range for the caller's alert.
+/// What the Color Replacement rows report: the coalesce key of a brush edit, a value typed out of
+/// range for the caller's alert, and any tip-geometry edit events (Angle / Roundness).
 #[derive(Default)]
 pub struct RowsOutput {
     pub key: Option<String>,
     pub out_of_range: Option<RangeAlert>,
+    pub(crate) tip_preview: EditEvents<()>,
 }
 
 /// The Color Replacement tool's rows under the compact picker's head (#11931), in the reference's
@@ -112,7 +119,7 @@ fn compact_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control:
     let (spacing_key, spacing_alert) = spacing_row(ui, brush);
     let tip = tip_rows(ui, brush);
     pen_rows(ui, brush, tolerance_control);
-    RowsOutput { key: spacing_key.or(tip.key), out_of_range: spacing_alert.or(tip.out_of_range) }
+    RowsOutput { key: spacing_key.or(tip.key), out_of_range: spacing_alert.or(tip.out_of_range), tip_preview: tip.tip_preview }
 }
 
 /// The compact picker's numeric fields edit the same brush as its tip widget.
@@ -125,7 +132,11 @@ fn tip_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) -> RowsOutput {
         brush.roundness = (roundness / 100.0).clamp(0.01, 1.0);
     }
     let key = [&angle, &round].into_iter().flat_map(|cell| cell.events.iter()).find_map(|e| crate::history_keys::coalesce("brush", e));
-    RowsOutput { key, out_of_range: angle.out_of_range.or(round.out_of_range) }
+    let mut tip_preview = EditEvents::new();
+    for event in angle.events.iter().chain(round.events.iter()) {
+        tip_preview.push(event.clone().map(|_| ()));
+    }
+    RowsOutput { key, out_of_range: angle.out_of_range.or(round.out_of_range), tip_preview }
 }
 
 /// The Spacing slider (1 to 1000 %, whole percents). Returns the coalesce key of an edit and the alert

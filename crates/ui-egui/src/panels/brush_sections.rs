@@ -68,6 +68,8 @@ pub(crate) struct SectionOut {
     pub picked: Option<String>,
     /// The history key of the last edit of the pass (`history_keys::coalesce`), for `commit_keyed`.
     pub key: Option<String>,
+    /// Primary tip-geometry edits (Size, Hardness, Angle, Roundness) for the live canvas brush preview.
+    pub tip_preview: EditEvents<()>,
 }
 
 impl SectionOut {
@@ -76,6 +78,9 @@ impl SectionOut {
     pub(crate) fn merge(&mut self, later: SectionOut) {
         self.picked = later.picked.or(self.picked.take());
         self.key = later.key.or(self.key.take());
+        for event in later.tip_preview.iter() {
+            self.tip_preview.push(event.clone());
+        }
     }
 
     /// Takes the edit events of `edit` into the pass's key; whether it held any.
@@ -91,6 +96,13 @@ impl SectionOut {
             any = true;
         }
         any
+    }
+
+    /// Records `events` as primary tip-geometry edits for the live canvas brush preview.
+    fn note_tip_preview<T: Clone>(&mut self, events: &EditEvents<T>) {
+        for event in events.iter() {
+            self.tip_preview.push(event.clone().map(|_| ()));
+        }
     }
 }
 
@@ -158,6 +170,8 @@ fn number_field<'a>(label: &str, shown: &'a mut f64, reset: f64, s: Shown, enabl
 struct Pane<'a> {
     app: &'a mut PhotocraftApp,
     out: SectionOut,
+    /// When true, primary tip-geometry controls (Size, Angle, Roundness, Hardness) drive the live canvas preview.
+    preview_tip: bool,
 }
 
 impl Pane<'_> {
@@ -165,6 +179,9 @@ impl Pane<'_> {
     /// land on whole units.
     fn number(&mut self, ui: &mut Ui, label: &str, shown: &mut f64, reset: f64, s: Shown, enabled: bool) -> bool {
         let edit = number_field(label, shown, reset, s, enabled).show(ui);
+        if self.preview_tip {
+            self.out.note_tip_preview(&edit.events);
+        }
         self.out.note(&edit)
     }
 
@@ -190,6 +207,9 @@ impl Pane<'_> {
         };
         let (mut shown, reset) = (AMOUNT.show(*hardness), AMOUNT.show(reset));
         let edit = number_field(tl!("Hardness"), &mut shown, reset, AMOUNT, !sampled).blank_when_disabled().show(ui);
+        if self.preview_tip {
+            self.out.note_tip_preview(&edit.events);
+        }
         if self.out.note(&edit) {
             *hardness = AMOUNT.store(shown);
         }
@@ -255,6 +275,9 @@ impl Pane<'_> {
             row = row.restore(w.max(h) as f64);
         }
         let out = row.show(ui);
+        if self.preview_tip {
+            self.out.note_tip_preview(&out.edit.events);
+        }
         if self.out.note(&out.edit) {
             *size = (diameter as f32).clamp(1.0, max as f32);
         }
@@ -379,6 +402,7 @@ impl Pane<'_> {
             self.out.picked = Some(name);
             return;
         }
+        self.preview_tip = true;
         self.size(ui, &mut b.size, f64::from(MAX_BRUSH_SIZE), &b.tip.clone());
         Row::new().show(ui, |ui, _| {
             self.check(ui, tl!("Flip X"), &mut b.flip_x);
@@ -389,11 +413,13 @@ impl Pane<'_> {
         self.field(ui, tl!("Roundness:"), &mut b.roundness, d.roundness, Shown::percent(1.0, 100.0), true);
         let mut tip = TipAngle::new(f64::from(b.angle), f64::from(b.roundness));
         let edit = TipEllipse::new(tl!("Angle and roundness"), Bind::bound(&mut tip)).show(ui);
+        self.out.note_tip_preview(&edit.events);
         if self.out.note(&edit) {
             b.angle = tip.degrees as f32;
             b.roundness = tip.roundness as f32;
         }
         self.hardness(ui, &mut b.hardness, d.hardness, &b.tip);
+        self.preview_tip = false;
         self.spacing(ui, b, d.spacing);
     }
 
@@ -580,7 +606,7 @@ fn library_tile(p: &photocraft_doc::Pattern) -> paint::tile::GrayTile {
 /// last edit.
 pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSettings, i: usize, tool: Tool) -> SectionOut {
     let defaults = BrushSettings::default();
-    let mut pane = Pane { app, out: SectionOut::default() };
+    let mut pane = Pane { app, out: SectionOut::default(), preview_tip: false };
     match i {
         0 => pane.tip_shape(ui, b, &defaults),
         1 => pane.shape_dynamics(ui, b, &defaults),

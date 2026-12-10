@@ -368,6 +368,16 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let mut overlay_context = None;
     let shown = canvas.show_at(ui, rect, |ui, body| {
         let Some(space) = canvas_space(&body.env) else { return };
+        if !measuring && primary && app.session.active_index() == Some(idx) {
+            app.brush_size_preview.record_canvas(crate::tools::brush_size_preview::CanvasTarget {
+                doc_id: doc.id,
+                view: space.view,
+                rect: body.rect,
+                layer: ui.layer_id(),
+                viewport: ui.ctx().viewport_id(),
+                ppp: space.pixels_per_point,
+            });
+        }
         if !measuring && app.session.active_index() == Some(idx) {
             let hovered = ui
                 .input(|i| i.pointer.hover_pos())
