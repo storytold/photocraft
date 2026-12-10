@@ -1049,6 +1049,8 @@ mod layer_props_ui_tests;
 #[cfg(test)]
 mod notice_text_tests;
 #[cfg(test)]
+mod transform_reference_pointer_lost_tests;
+#[cfg(test)]
 mod transform_rotate90_bounds_tests;
 #[cfg(test)]
 mod transform_switch_tests;

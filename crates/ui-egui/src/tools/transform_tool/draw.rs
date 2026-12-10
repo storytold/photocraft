@@ -152,7 +152,12 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
             } else {
                 // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.
                 let id = super::box_id(ui);
-                let show = |ui: &mut egui::Ui| TransformOverlay::new("Free Transform", &t.session, &settings).id(id).show_at(ui, rect);
+                let show = |ui: &mut egui::Ui| {
+                    TransformOverlay::new("Free Transform", &t.session, &settings)
+                        .reference_point_pointer(!crate::frame_tool::frame_transform(t))
+                        .id(id)
+                        .show_at(ui, rect)
+                };
                 let shown = match box_menu_words(t, &pv.doc) {
                     Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
                     None => show(ui),
