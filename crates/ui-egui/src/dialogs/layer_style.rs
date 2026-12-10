@@ -1120,6 +1120,11 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
 /// Saves the draft's enabled instances and blending page as a style preset.
 fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
     let Some(style) = app.framework.dialogs.get_by_id::<HostedLayerStyle>(dialog).map(|d| d.draft().style.clone()) else { return };
+    // Same Link with Layer conversion as the preview and OK, so the preset keeps the previewed position.
+    let style = match app.session.active().and_then(|s| pattern_anchor(&s.doc, layer)) {
+        Some(anchor) => relinked(&style, anchor),
+        None => style,
+    };
     let entries: Vec<Value> =
         style.effects.iter().filter(|e| e.on).map(|e| json!([e.kind.key(), with_defaults(e.kind.key(), &style_params_json(&e.params))])).collect();
     let b = &style.blending;
