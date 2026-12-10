@@ -75,3 +75,21 @@ fn one_selected_linked_layer_keeps_distorts_enabled() {
         assert!(s.is_enabled(cmd), "{cmd}: one selected linked layer");
     }
 }
+
+#[test]
+fn a_warp_naming_its_layer_runs_with_several_layers_selected() {
+    for cmd in [PUPPET, PERSPECTIVE] {
+        let (mut s, a, b, _) = setup(false);
+        let before = s.active().unwrap().doc.clone();
+        let params = match cmd {
+            PUPPET => json!({"layer": a.0, "pins": [{"src": [4, 4], "dst": [4, 4]}, {"src": [24, 16], "dst": [20, 12]}]}),
+            _ => json!({"layer": a.0, "planes": [{"src": [[0, 0], [32, 0], [32, 24], [0, 24]], "dst": [[0, 0], [24, 0], [24, 16], [0, 16]]}]}),
+        };
+        assert!(s.is_enabled_with(cmd, &params), "{cmd}: names its layer");
+        assert!(!s.is_enabled(cmd), "{cmd}: the menu stays greyed");
+        let result = s.execute(cmd, params).unwrap();
+        assert_eq!(result["changed"], json!(true), "{cmd}");
+        assert!(!Arc::ptr_eq(&before, &s.active().unwrap().doc), "{cmd}: the named layer was warped");
+        assert_eq!(s.active().unwrap().active_layer, Some(b), "{cmd}: the active layer is kept");
+    }
+}

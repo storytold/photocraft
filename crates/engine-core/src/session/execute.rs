@@ -181,6 +181,11 @@ impl Session {
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
         }
+        // A warp that names its layer (an open warp session's commit) runs whatever else is
+        // selected; the menu (no params) is greyed with several layers selected.
+        if let Some(r) = crate::distort_cmds::named_layer_enabled(spec.id, self, params) {
+            return r;
+        }
         channel_cmds::mask_target_enabled(self, spec.id, params).unwrap_or_else(|| (spec.enabled)(self))
     }
 

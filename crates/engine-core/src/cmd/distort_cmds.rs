@@ -267,8 +267,24 @@ pub(crate) fn one_layer_distort(s: &Session) -> std::result::Result<(), String> 
     Ok(())
 }
 
+/// Does the call name its own `"layer"`? Puppet and Perspective Warp then act on that layer
+/// whatever else is selected, as the commit of an open warp session does.
+fn names_layer(p: &Value) -> bool {
+    p.get("layer").is_some_and(|l| !l.is_null())
+}
+
+/// The precondition of Puppet / Perspective Warp for a call that names its `"layer"`: the
+/// selection no longer matters. `None` for other commands or calls without a layer.
+pub(crate) fn named_layer_enabled(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    (matches!(id, PUPPET | PERSPECTIVE) && names_layer(p)).then(|| pixel_layer_kind(s))
+}
+
 fn pixel_layer(s: &Session) -> std::result::Result<(), String> {
     one_layer_distort(s)?;
+    pixel_layer_kind(s)
+}
+
+fn pixel_layer_kind(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
     match &d.doc.layer(id).ok_or("no active layer")?.content {
@@ -395,7 +411,7 @@ fn deform_selected(surf: &Surface, sel: Option<&Surface>, f: &dyn Fn(&Surface) -
 }
 
 fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
-    if cmd == PUPPET {
+    if cmd == PUPPET && !names_layer(p) {
         one_layer_distort(s).map_err(EngineError::Other)?;
     }
     let w = puppet_params(cmd, p)?;
@@ -426,7 +442,7 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
 }
 
 fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
-    if cmd == PERSPECTIVE {
+    if cmd == PERSPECTIVE && !names_layer(p) {
         one_layer_distort(s).map_err(EngineError::Other)?;
     }
     let planes = perspective_params(cmd, p)?;
