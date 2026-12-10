@@ -476,3 +476,14 @@ fn a_pattern_fill_over_the_render_budget_is_refused_below_the_dense_budget() {
     }
     assert_eq!(px(&s, 0, 0), [1.0, 0.0, 0.0, 1.0]);
 }
+
+/// On wasm32 the dense budget is 2 GiB and one allocation holds 2 GiB - 1: a pattern area the 4 GiB
+/// render budget admits there (16384 x 12288 px, 3 GiB) would abort in the render's allocation
+/// instead of being refused.
+#[test]
+fn the_pattern_render_budget_fits_one_allocation_of_the_target() {
+    use photocraft_io::memory::{MAX_SINGLE_ALLOCATION, WASM_MAX_SINGLE_ALLOCATION};
+    assert_eq!(pattern_render_limit(2 << 30, WASM_MAX_SINGLE_ALLOCATION), WASM_MAX_SINGLE_ALLOCATION);
+    assert_eq!(pattern_render_limit(8 << 30, i64::MAX as u64), 4 << 30);
+    assert!(MAX_PATTERN_RENDER_BYTES <= MAX_SINGLE_ALLOCATION.min(crate::allocation::MAX_DENSE_BYTES));
+}
