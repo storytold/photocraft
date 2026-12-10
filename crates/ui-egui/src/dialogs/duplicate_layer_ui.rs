@@ -66,6 +66,8 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     // Another document or New proposes the layer's own name; the source document, "<name> copy" again (#14604).
     // A group's naming is not measured and stays as it was (CodeRabbit on #16090).
     let names = name.clone().filter(|_| !layer.is_group()).map(|copy| (copy, layer.name.clone()));
+    // The "Duplicate:" row names the active layer; it is empty with several layers selected (#14602).
+    let duplicating = if selected.len() > 1 { String::new() } else { layer.name.clone() };
     let shown_for = std::sync::Mutex::new(source.to_string());
     // The proposal the As: field currently holds: only an untouched one is replaced when the destination changes.
     let proposal = std::sync::Mutex::new(name.clone().unwrap_or_default());
@@ -84,13 +86,19 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
                 *shown = chosen;
             }
         }
-        let mut rows = Vec::new();
-        if let Some(name) = &name {
-            rows.push(Param::new("name", tl!("As:"), ParamKind::text(name.clone())));
+        let mut rows = vec![Param::read_only_text("duplicating", tl!("Duplicate:"), duplicating.clone())];
+        match &name {
+            Some(name) => rows.push(Param::new("name", tl!("As:"), ParamKind::text(name.clone()))),
+            // Several layers keep their names: As: is shown greyed and empty, under a key OK does not read (#14602).
+            None => rows.push(Param::new("asSeveral", tl!("As:"), ParamKind::text("")).disabled().not_remembered()),
         }
+        // Destination heads the rows of the copy's destination (the framed group of the reference needs craft-libs'
+        // `Param::framed`, after the pinned rev).
+        rows.push(Param::section(tl!("Destination")));
         rows.push(Param::new("document", tl!("Document"), ParamKind::choice(options.clone(), Some(source.to_string()))));
-        // Photoshop's document `Name` starts empty; the engine defaults it when empty, and it is only there for a new document.
-        rows.push(Param::new("documentName", tl!("Name:"), ParamKind::text("")).visible_when("document", "new"));
+        // Photoshop's document `Name` starts empty; the engine defaults it when empty. It is always shown, taking input
+        // only for a new document (#14602).
+        rows.push(Param::new("documentName", tl!("Name:"), ParamKind::text("")).enabled_when("document", "new"));
         ParamDialog::command(KEY, title, rows).values(Bind::bound(fields))
     }))
 }
