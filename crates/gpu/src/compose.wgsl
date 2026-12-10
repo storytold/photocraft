@@ -669,6 +669,18 @@ fn tt_grid(v: f32) -> f32 {
     return select(31.0 + (x - 248.0) / 7.0, x / 8.0, x <= 248.0) / 32.0;
 }
 
+// compose::adjust::tone_in_space for Lab: the LUT rows 0..2 on L/100, (a+128)/255, (b+128)/255,
+// added as a difference of two round trips so a colour the curve leaves alone stays exact.
+fn lab_tone(c: vec3<f32>) -> vec3<f32> {
+    let l = srgb_to_lab(c);
+    let n = vec3(l.x / 100.0, (l.y + 128.0) / 255.0, (l.z + 128.0) / 255.0);
+    let o = vec3(lut(0, n.x), lut(1, n.y), lut(2, n.z));
+    if (all(o == n)) { return c; }
+    let before = lab_to_srgb(vec3(n.x * 100.0, n.y * 255.0 - 128.0, n.z * 255.0 - 128.0));
+    let after = lab_to_srgb(vec3(o.x * 100.0, o.y * 255.0 - 128.0, o.z * 255.0 - 128.0));
+    return clamp(c + after - before, vec3(0.0), vec3(1.0));
+}
+
 fn adjust(c: vec3<f32>) -> vec3<f32> {
     let hdr = (op.flags & F_HDR) != 0u;
     let p0 = op.p0;
@@ -700,6 +712,7 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
         }
         case 6: { return vec3(exposure(c.r, p0), exposure(c.g, p0), exposure(c.b, p0)); }  // Exposure
         case 7: { return vec3(tone_channel(0, c.r, p0.x, p0.w), tone_channel(1, c.g, p0.y, p0.w), tone_channel(2, c.b, p0.z, p0.w)); } // Levels / Curves / modern Brightness/Contrast (compose::adjust::modern_lut)
+        case 18: { return lab_tone(c); }                                       // Levels / Curves on L, a, b (compose::adjust::tone_in_space)
         case 17: { return vec3(levels_float(0, levels_float(1, c.r)), levels_float(0, levels_float(2, c.g)), levels_float(0, levels_float(3, c.b))); }
         case 8: {                                                              // Hue/Saturation
             let hsl = rgb_to_hsl(c);

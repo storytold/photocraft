@@ -64,6 +64,10 @@ fn lab_channel_adjustments_defer_to_the_cpu_in_lab_documents() {
     let hue = |colorize| Adjustment::HueSaturation { hue: 30.0, saturation: 10.0, lightness: 0.0, colorize, ranges: ranges.clone() };
     assert!(!adjustment_on_gpu(&hue(false), ColorMode::Cmyk) && adjustment_on_gpu(&hue(true), ColorMode::Cmyk));
     assert!(adjustment_on_gpu(&hue(false), ColorMode::Rgb));
+    // Lab Levels and Curves run through the kernel's CIELAB round trip; CMYK ink ones stay on the CPU.
+    let tone = |space| Adjustment::Levels { master: Default::default(), per_channel: Default::default(), space, black: Default::default() };
+    assert!(adjustment_on_gpu(&tone(ToneSpace::Lab), ColorMode::Lab));
+    assert!(!adjustment_on_gpu(&tone(ToneSpace::Cmyk), ColorMode::Cmyk));
     // Screen-colour adjustments stay on the GPU in Lab documents.
     assert!(adjustment_on_gpu(&Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 }, ColorMode::Lab));
 }

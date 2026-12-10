@@ -193,15 +193,15 @@ fn to_row(t: &[f32]) -> [f32; 4096] {
 }
 
 /// Whether the adjustment kernel can evaluate `adj` in a document of colour `mode`: Levels and
-/// Curves on CMYK ink or Lab channels convert through ICC profiles per pixel, and so do the
+/// Curves on CMYK ink channels convert through ICC profiles per pixel (Lab ones go through the
+/// kernel's own CIELAB conversion, as `tone_in_space` does), and so do the
 /// adjustments a Lab document evaluates on L, a and b (`photocraft_compose::adjust::lab_channel_adjustment`)
 /// and a CMYK document on its inks (`cmyk_channel_adjustment`), which only the CPU does.
 pub fn adjustment_on_gpu(adj: &Adjustment, mode: photocraft_color::ColorMode) -> bool {
     use photocraft_compose::adjust::{cmyk_channel_adjustment, lab_channel_adjustment};
     // A CMYK Channel Mixer mixes inks, in any document.
-    let tone_in_space =
-        matches!(adj, Adjustment::Levels { space: ToneSpace::Cmyk | ToneSpace::Lab, .. } | Adjustment::Curves { space: ToneSpace::Cmyk | ToneSpace::Lab, .. })
-            || photocraft_compose::adjust::cmyk_mixer(adj);
+    let tone_in_space = matches!(adj, Adjustment::Levels { space: ToneSpace::Cmyk, .. } | Adjustment::Curves { space: ToneSpace::Cmyk, .. })
+        || photocraft_compose::adjust::cmyk_mixer(adj);
     let own_channels = match mode {
         photocraft_color::ColorMode::Lab => lab_channel_adjustment(adj),
         photocraft_color::ColorMode::Cmyk => cmyk_channel_adjustment(adj),
@@ -269,7 +269,11 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             }
             (17, p, Some(vec![row]))
         }
-        // RGB space only (see `adjustment_on_gpu`); the rows are the CPU's channel∘master LUTs.
+        // The CPU's L, a and b LUTs, applied through a Lab round trip (compose::adjust::tone_in_space).
+        Adjustment::Levels { space: ToneSpace::Lab, .. } | Adjustment::Curves { space: ToneSpace::Lab, .. } => {
+            (18, p, Some(cached_rows(adj, depth, || adjust::tone_luts_depth(adj, Some(depth)).iter().take(3).map(|t| to_row(t)).collect())))
+        }
+        // RGB space (see `adjustment_on_gpu`); the rows are the CPU's channel∘master LUTs.
         Adjustment::Levels { .. } | Adjustment::Curves { .. } => {
             for (v, identity) in p[0].iter_mut().zip(adjust::float_tone_identity(adj, Some(depth))) {
                 *v = if identity { 1.0 } else { 0.0 };

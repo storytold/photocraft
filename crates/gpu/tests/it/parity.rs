@@ -940,6 +940,63 @@ fn adjustment_layers() {
     }
 }
 
+/// An opaque Lab layer of random sRGB colours (colours a photo can hold, inside the gamut).
+fn srgb_lab_layer(name: &str, fmt: PixelFormat, rect: Rect, seed: u32) -> Layer {
+    let mut l = Layer::raster(name, fmt);
+    let mut data = Vec::new();
+    for i in 0..rect.width() * rect.height() {
+        let lab = photocraft_color::convert::srgb_to_lab([rnd(seed, i), rnd(seed + 7919, i), rnd(seed + 15838, i)]);
+        data.extend([lab[0] / 100.0, (lab[1] + 128.0) / 255.0, (lab[2] + 128.0) / 255.0, 1.0]);
+    }
+    l.surface_mut().unwrap().write_region(rect, &data);
+    l
+}
+
+/// Levels and Curves on L, a and b in a Lab document: the GPU's CIELAB round trip against the
+/// CPU's (`compose::adjust::tone_in_space`). An Overlay layer keeps the CPU off its stored-channel
+/// route, so both sides evaluate the adjustment on the screen colour. 16-bit and float only: an
+/// 8-bit Lab composite is rounded to whole stored levels on the CPU between layers (about 1 level
+/// of a/b, more near the gamut's edge once a curve steepens it), which the GPU's float pipeline
+/// doesn't do.
+#[test]
+fn lab_levels_and_curves_match_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let pts = |v: &[(f32, f32)]| v.iter().map(|&(input, output)| CurvePoint { input, output }).collect::<Vec<_>>();
+    let rise = pts(&[(0.0, 0.0), (0.5, 0.62), (1.0, 1.0)]);
+    let flat = pts(&[(0.0, 0.0), (1.0, 1.0)]);
+    let lc = LevelsChannel { in_black: 0.1, in_white: 0.9, gamma: 1.4, out_black: 0.0, out_white: 1.0 };
+    let curves = |per_channel: [Vec<CurvePoint>; 3]| Adjustment::Curves {
+        master: Vec::new(),
+        per_channel,
+        space: photocraft_doc::adjust::ToneSpace::Lab,
+        black: Vec::new(),
+        pencil: false,
+    };
+    let adjustments = [
+        curves([flat.clone(), rise.clone(), flat.clone()]),
+        curves([flat.clone(), flat.clone(), rise.clone()]),
+        curves([rise.clone(), rise.clone(), flat.clone()]),
+        Adjustment::Levels {
+            master: LevelsChannel::default(),
+            per_channel: [LevelsChannel::default(), lc.clone(), lc],
+            space: photocraft_doc::adjust::ToneSpace::Lab,
+            black: LevelsChannel::default(),
+        },
+    ];
+    for depth in [SampleType::U16, SampleType::F32] {
+        for adj in &adjustments {
+            let mut d = Document::new("lab", Size::new(40, 30), ColorMode::Lab, depth);
+            let fmt = d.pixel_format();
+            d.layers.push(srgb_lab_layer("bg", fmt, Rect::from_xywh(0, 0, 40, 30), 71));
+            let mut top = srgb_lab_layer("top", fmt, Rect::from_xywh(5, 5, 30, 20), 5);
+            top.blend = BlendMode::Overlay;
+            d.layers.push(top);
+            d.layers.push(Layer::new("adj", LayerContent::Adjustment(adj.clone())));
+            check(&mut g, &d, &format!("{} in Lab {depth:?}", adj.label()));
+        }
+    }
+}
+
 #[test]
 fn groups_masks_and_clipping() {
     let Some(mut g) = gpu() else { return };

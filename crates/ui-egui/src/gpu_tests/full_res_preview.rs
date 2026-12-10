@@ -161,6 +161,27 @@ fn adjustment_layer_drag_previews_at_full_resolution_when_low_res_is_off() -> Re
     Ok(())
 }
 
+/// Dragging a Lab Curves layer with low-resolution previews on composites the reduced copy on the
+/// GPU: on the CPU every drag frame flattened the whole layer stack.
+#[test]
+fn lab_curves_drag_composites_the_reduced_copy_on_the_gpu() -> Result<(), String> {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut h) = harness() else { return Ok(()) };
+    setup(&mut h, 0.5)?;
+    if !on_gpu(&mut h) {
+        return Ok(());
+    }
+    let app = h.state_mut();
+    app.run("image.mode.lab", json!({})).expect("Lab mode");
+    app.run("layer.newAdjustmentLayer.curves", json!({})).expect("adjustment layer");
+    let layer = app.session.active().and_then(|d| d.active_layer).expect("active layer");
+    h.run_steps(4);
+    h.state_mut().live_adjust = Some((layer, json!({"a": [[0, 0], [128, 180], [255, 255]]})));
+    let _ = row(&mut h)?;
+    assert_eq!(h.state().perf.last_refresh, "gpu-proxy");
+    Ok(())
+}
+
 /// A filter dialog's live preview is never coarser than the screen either (#6326): at 100 % every
 /// column shows with low-resolution previews on; zoomed out to 50 % the default preview runs on
 /// the reduced copy (only the black columns), and with them off it matches the committed view.

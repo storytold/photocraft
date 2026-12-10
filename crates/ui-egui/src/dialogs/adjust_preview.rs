@@ -401,6 +401,14 @@ pub fn proxy_base(base: &Document, k: u32) -> Document {
     d
 }
 
+/// `proxy` (a document reduced by [`crate::proxy::proxy_document`]) under the document id `id`, with
+/// layer ids of their own, so the GPU keeps its textures beside the full-size document's.
+pub(crate) fn gpu_copy(mut proxy: Document, id: photocraft_doc::DocId) -> Document {
+    proxy.id = id;
+    flip_ids(&mut proxy.layers);
+    proxy
+}
+
 /// [`with_settings`] for a [`proxy_base`].
 pub fn proxy_with_settings(proxy: &Document, kind: &str, params: &Value) -> Result<Document, String> {
     set_adjustment(proxy, LayerId(PREVIEW_LAYER.0 ^ PROXY_LAYER_BIT), kind, params)
