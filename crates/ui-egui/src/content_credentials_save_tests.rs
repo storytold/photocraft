@@ -1,5 +1,5 @@
 //! Content Credentials on a document (#16838): only Save and Save As of a file other than
-//! `.pcraft` say they could not be attached; exports stay as they were.
+//! `.pcraft` say they could not be attached; Save a Copy and exports stay as they were.
 
 use crate::{PhotocraftApp, Services};
 use photocraft_engine::Session;
@@ -52,4 +52,25 @@ fn an_export_with_credentials_on_carries_no_warning() {
     assert!(!says_not_attached(&r), "{r}");
     // Export As's settings are not a save's either.
     assert!(!crate::ExportSettings::default().io_options().document_save);
+}
+
+#[test]
+fn save_a_copy_with_credentials_on_carries_no_warning() {
+    let mut app = app();
+    let doc = app.session.active().unwrap().doc.clone();
+    let r = crate::view_cmds::write_copy(&mut app, &doc, "credentials copy.png", crate::FormatChoices::default()).unwrap();
+    assert!(!says_not_attached(&r), "{r}");
+    // A Save a Copy waiting on a format prompt (JPEG, TIFF, Targa, DDS Options) writes with the
+    // same settings; Save As and Save waiting on one still warn.
+    let id = app.session.active().unwrap().doc.id;
+    let parked = |record| crate::format_prompts::ParkedSave {
+        doc: id,
+        path: "credentials.tga".into(),
+        copy: record == "file.saveACopy",
+        record,
+        format: crate::format_prompts::ParkedFormat::Targa,
+    };
+    assert!(!parked("file.saveACopy").settings(&mut app).document_save);
+    assert!(parked("file.saveAs").settings(&mut app).document_save);
+    assert!(parked("file.save").settings(&mut app).document_save);
 }
