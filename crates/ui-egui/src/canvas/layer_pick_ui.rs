@@ -96,7 +96,7 @@ pub fn choose(app: &mut PhotocraftApp, layer: u64) {
     }
 }
 
-/// Isolate Layers from the Frame tool's picker: close the menu and isolate the selected layers.
+/// Close the picker and isolate the selected layers.
 pub fn isolate(app: &mut PhotocraftApp) {
     app.ui.canvas_tool_menu = None;
     if let Err(e) = app.run(ISOLATE, json!({})) {
@@ -104,9 +104,29 @@ pub fn isolate(app: &mut PhotocraftApp) {
     }
 }
 
+/// Marquee and lasso tools add Isolate Layers to their Cmd/Ctrl layer picker.
+pub(super) fn selection_isolate(tool: Tool, mods: Mods) -> bool {
+    mods.cmd
+        && !mods.alt
+        && matches!(
+            tool,
+            Tool::RectMarquee
+                | Tool::EllipseMarquee
+                | Tool::SingleRowMarquee
+                | Tool::SingleColumnMarquee
+                | Tool::Lasso
+                | Tool::PolygonLasso
+                | Tool::MagneticLasso
+        )
+}
+
 #[cfg(test)]
 #[path = "layer_pick_ui/frame_picker_tests.rs"]
 mod frame_picker_tests;
+
+#[cfg(test)]
+#[path = "ctrl_right_click_isolate_tests.rs"]
+mod ctrl_right_click_isolate_tests;
 
 #[cfg(test)]
 mod tests {

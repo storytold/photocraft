@@ -46,7 +46,7 @@ fn badge_of(c: &Option<Cursor>) -> Option<CursorBadge> {
 fn the_cursor_stays_the_same_with_shift_alt_or_both() {
     for mut h in [harness(Tool::ObjectSelection), selected(Tool::ObjectSelection)] {
         let plain = cursor_with(&mut h, Modifiers::NONE);
-        assert_eq!(plain, Some(Cursor::Painted(PaintedCursor::outline(object_selection_rings()))), "the dotted-rectangle crosshair");
+        assert_eq!(plain, Some(Cursor::Painted(PaintedCursor::strokes(object_selection_rings()))), "the dotted-rectangle crosshair");
         for m in [Modifiers::SHIFT, Modifiers::ALT, SHIFT_ALT] {
             assert_eq!(cursor_with(&mut h, m), plain, "{m:?}");
         }

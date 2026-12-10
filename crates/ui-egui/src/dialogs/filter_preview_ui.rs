@@ -63,9 +63,13 @@ fn filtered_preview(
 /// with the view's zoom, and a pane that sized its textures from the uncapped factor built a proxy the canvas never
 /// asked for, then rebuilt it the moment the first result arrived, shifting the pane's mapping for a frame.
 fn picture_factor(app: &PhotocraftApp, id: DialogId, dialog: &HostedParamDialog, doc: &Document, subject: &Subject) -> u32 {
-    filtered_preview(app, id, doc.id, &subject.previewed, dialog.is_previewing())
-        .map(|(key, _)| key.k)
-        .unwrap_or_else(|| crate::canvas::filter_preview_factor(app, doc, &subject.command, &subject.params))
+    filtered_preview(app, id, doc.id, &subject.previewed, dialog.is_previewing()).map(|(key, _)| key.k).unwrap_or_else(|| {
+        if subject.command == subject.previewed {
+            crate::canvas::filter_preview::direct_filter_preview_factor(app, doc, &subject.command, &subject.params)
+        } else {
+            crate::canvas::filter_preview_factor(app, doc, &subject.command, &subject.params)
+        }
+    })
 }
 
 /// Gives every open dialog that has a preview pane its picture: [`HostedParamDialog::set_preview`] each pass.

@@ -5,8 +5,8 @@ use super::{
     flag, has_paintable, json, layer_id, num, parse_points, pct, resolve_brush,
 };
 use photocraft_color::{PixelFormat, SampleType};
-use photocraft_doc::{Document, LayerId};
-use photocraft_paint::dynamics::{DabGenerator, apply_pose};
+use photocraft_doc::{Document, LayerContent, LayerId};
+use photocraft_paint::dynamics::{DabGenerator, resolve_no_pen};
 use photocraft_paint::mixer::{MixerState, apply_mixer_dab_region};
 use photocraft_paint::retouch::{Region, mix_back};
 use photocraft_paint::{BrushContext, Dab};
@@ -18,6 +18,12 @@ const MAX_TILES: usize = 256;
 /// The largest tip the live preview renders; larger valid tips render on release.
 const PREVIEW_SIZE: f32 = 1024.0;
 const TILE: i32 = 256;
+
+/// Let the Mixer Brush report its adjustment-content refusal even if the layer has no mask.
+/// The selected surface and its locks are still checked when the stroke starts.
+pub(super) fn accepts_stroke_context(s: &Session) -> std::result::Result<(), String> {
+    if crate::active_layer_of(s).is_ok_and(|layer| matches!(layer.content, LayerContent::Adjustment(_))) { Ok(()) } else { has_paintable(s) }
+}
 
 /// Accept bounded finite channels, including HDR values, without admitting unsafe arithmetic inputs.
 fn valid_color(color: &[f32; 4]) -> bool {
@@ -154,7 +160,7 @@ impl LiveMixer {
         mode_refusal(s)?;
         let captured = crate::channel_cmds::inject_target(s, CMD, p.clone());
         let p = &captured;
-        has_paintable(s).map_err(EngineError::Other)?;
+        accepts_stroke_context(s).map_err(EngineError::Other)?;
         if preview_limits && p.get("points").and_then(Value::as_array).is_some_and(|v| v.len() > 65_536) {
             return Err(bad(CMD, "stroke exceeds 65536 recorded input samples"));
         }
@@ -193,7 +199,15 @@ impl LiveMixer {
         }
         state.begin_stroke(paint);
         let layer = if crate::channel_cmds::is_channel_target(p) { None } else { Some(layer_id(s, p)?) };
-        let mut doc = (*s.active().ok_or(EngineError::NoDocument)?.doc).clone();
+        let current = s.active().ok_or(EngineError::NoDocument)?;
+        if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+            && let Some(id) = layer
+            && current.doc.layer(id).is_some_and(|layer| matches!(layer.content, LayerContent::Adjustment(_)))
+        {
+            crate::commands::check_pixels_unlocked(&current.doc, id)?;
+            return Err(EngineError::Other("Could not use the Mixer Brush tool because the content of the layer is not directly editable.".into()));
+        }
+        let mut doc = (*current.doc).clone();
         let selection = doc.selection.clone();
         let (target, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let pre = target.clone();
@@ -260,10 +274,8 @@ impl LiveMixer {
                 // Bound each temporary dab batch without rejecting sparse mouse events or
                 // long Shift-click lines. Live and recorded replay use identical interpolation.
                 let mut point = *point;
-                if !self.core.ctx.brush.pose.override_pressure && !point.pressure_present {
-                    let posed = apply_pose(&self.core.ctx.brush, point);
-                    point.pressure = posed.pressure;
-                    point.pressure_present = posed.pressure_present;
+                if !point.pressure_present {
+                    point = resolve_no_pen(&self.core.ctx.brush, point);
                 }
                 let start = self.core.last.unwrap_or(point);
                 let steps = ((point.x - start.x).hypot(point.y - start.y) / 2048.0).ceil().max(1.0) as usize;

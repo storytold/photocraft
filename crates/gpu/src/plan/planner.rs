@@ -183,6 +183,10 @@ fn check_effect_gradients(items: &[&Effect]) -> Result<(), Unsupported> {
             _ => None,
         };
         if let Some(gradient) = gradient {
+            // Shape Burst follows the stroke's distance field, which only the CPU compositor reads (#14999).
+            if matches!(effect, Effect::Stroke(_)) && gradient.style == photocraft_doc::GradientStyle::ShapeBurst {
+                return Err(Unsupported("Shape Burst gradient stroke (composited on the CPU)".into()));
+            }
             check_gradient_stops(&gradient.stops)?;
             check_gradient_stops(&gradient.opacity_stops)?;
         }

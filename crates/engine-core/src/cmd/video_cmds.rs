@@ -150,7 +150,7 @@ fn check_frame_growth(frames: usize, original_frames: Option<usize>) -> Result<(
 }
 
 fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
-    let id = s.edit("New Blank Video Layer", |doc, active| {
+    let id = s.edit("Add Blank Video Layer", |doc, active| {
         store(doc);
         let fmt = doc.pixel_format();
         if doc.timeline.is_none() {

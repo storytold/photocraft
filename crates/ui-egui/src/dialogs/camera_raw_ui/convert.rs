@@ -39,8 +39,14 @@ pub(super) fn raw_conversions(d: &photocraft_engine::prefs::RawDefaults) -> Vec<
 pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &photocraft_engine::prefs::RawDefaults) -> Result<(), String> {
     app.session.set_active(index);
     for step in raw_conversions(d) {
+        if step == "colorSpace" {
+            let notice = photocraft_engine::file_cmds::apply_raw_color_space(&mut app.session, &d.color_space).map_err(|e| e.to_string())?;
+            if let Some(notice) = notice {
+                crate::notices::post(app, tl!("RAW color profile unavailable"), vec![notice.into()], crate::notices::Tone::Neutral, None);
+            }
+            continue;
+        }
         let (id, params) = match step {
-            "colorSpace" => ("edit.convertToProfile", json!({"profile": d.color_space.profile_id(), "intent": "relative"})),
             "bitDepth" => ("image.mode.bits8", json!({})),
             _ => ("layer.smartObjects.convertToSmartObject", json!({})),
         };

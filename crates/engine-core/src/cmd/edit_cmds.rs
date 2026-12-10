@@ -139,7 +139,7 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
-/// Paste and New from Clipboard need only a clipboard: with no document open, they make one.
+/// New from Clipboard needs only a clipboard: it creates a document.
 fn has_clip_only(s: &Session) -> std::result::Result<(), String> {
     s.clipboard.as_ref().map(|_| ()).ok_or_else(|| "the clipboard is empty".into())
 }
@@ -497,6 +497,9 @@ pub(crate) fn clear_area(doc: &mut Document, id: LayerId, area: Rect, sel: Optio
 /// Paste as a new layer (or into the targeted mask or channel: [`paste_to_target`]). `in_place` keeps the original position; otherwise the pixels are centred
 /// on `center` (the view centre from the UI) or the canvas, unless they already overlap the canvas.
 fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
+    if !in_place && s.active().is_none() {
+        return Err(EngineError::NoDocument);
+    }
     let mode = super::vector_clipboard::mode(p)?;
     if let Some(mode) = mode {
         super::vector_clipboard::validate(s, p, in_place)?;
@@ -508,7 +511,7 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     crate::allocation::checkpoint("pasting pixels")?;
     let clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
     let Some(d) = s.active() else {
-        // Nothing open to paste into: the clipboard becomes a document of its own (#368).
+        // Retain the existing Paste in Place path. Ordinary Paste requires a document.
         return new_from_clipboard(s);
     };
     if mode.is_none() && crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
@@ -586,7 +589,7 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
         }
     }
     let styles = std::mem::take(&mut copies.text_styles);
-    let id = s.edit("Paste", |doc, active| {
+    let (id, pasted) = s.edit("Paste", |doc, active| {
         doc.patterns.extend(patterns);
         crate::layer_copy_cmds::land_text_styles(doc, styles);
         doc.metadata.psd_global_blocks.extend(linked);
@@ -602,14 +605,18 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
         }
         // Bottom to top, so they keep their order on the board.
         if let Some(b) = board {
-            for (id, clipped) in pasted {
+            for &(id, clipped) in &pasted {
                 join_board(doc, id, b, clipped);
             }
         }
         crate::cmd::layer_multi_cmds::check_group_depth(doc, "Paste")?;
         doc.selection = None;
-        active.ok_or(EngineError::Other("nothing to paste".into()))
+        let id = active.ok_or(EngineError::Other("nothing to paste".into()))?;
+        Ok((id, pasted))
     })?;
+    if pasted.len() > 1 {
+        crate::layer_multi_cmds::reselect(s, pasted.into_iter().map(|(id, _)| id).collect(), Some(id));
+    }
     Ok(json!({"layer": id.0, "offset": [dx, dy]}))
 }
 
@@ -1096,7 +1103,7 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
     let index = p.get("index").and_then(Value::as_u64).ok_or(EngineError::Other("missing `index`".into()))?;
     let pos = guide_position(s, p, to)?;
     let color = guide_color(p)?;
-    s.edit("Edit Guide", |doc, _| {
+    s.edit("Edit Selected Guides", |doc, _| {
         let guides = &mut doc.guides;
         let list = if from { &guides.vertical } else { &guides.horizontal };
         let i = usize::try_from(index).ok().filter(|i| *i < list.len()).ok_or(EngineError::Other("no such guide".into()))?;
@@ -1119,7 +1126,7 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// View › New Guide / guide moves (undoable, like Photoshop's "New Guide"/"Move Guide" states).
+/// View › New Guide / guide moves (undoable as "New Guide" and "Drag Guide").
 fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let vertical = p.get("orientation").and_then(Value::as_str).unwrap_or("horizontal") == "vertical";
     // Move Guide can turn the guide (⌥ while dragging it, as in Photoshop): `toOrientation`.
@@ -1138,7 +1145,7 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let index = p.get("index").and_then(Value::as_u64).map(|v| v as usize);
     let label = match op {
         "new" => "New Guide",
-        "move" => "Move Guide",
+        "move" => "Drag Guide",
         "delete" => "Delete Guide",
         _ => "Clear Guides",
     };
@@ -1193,7 +1200,8 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
 const MAX_RULER_ORIGIN: f64 = 1.0e7;
 
 /// Move the rulers' zero point (`view.setRulerOrigin`), or put it back at the image's top-left
-/// (`view.resetRulerOrigin`, `p` = None). Undoable like the guides.
+/// (`view.resetRulerOrigin`, `p` = None). A view change: no history step (#19589), though the
+/// document still counts as modified.
 fn ruler_origin_cmd(s: &mut Session, p: Option<&Value>) -> Result<Value> {
     let origin = match p {
         None => [0.0, 0.0],
@@ -1208,7 +1216,7 @@ fn ruler_origin_cmd(s: &mut Session, p: Option<&Value>) -> Result<Value> {
         }
     };
     let label = if p.is_some() { "Set Ruler Origin" } else { "Reset Ruler Origin" };
-    s.edit(label, |doc, _| {
+    s.edit_with(label, false, |doc, _| {
         doc.ruler_origin = origin;
         Ok(())
     })?;
@@ -1291,9 +1299,9 @@ pub fn specs() -> Vec<CommandSpec> {
             concat!(
                 r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default keeps raster position when it overlaps the canvas),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
                 paste_target!(),
-                "} (with no document open: a new document from the clipboard)"
+                "}"
             ),
-            has_clip_only,
+            has_clip,
             |s, p| paste(s, p, false)
         ),
         spec!(

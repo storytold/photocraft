@@ -108,6 +108,37 @@ fn bare_caret_baseline_shift_keys_apply_only_to_newly_typed_characters() {
 }
 
 #[test]
+fn bare_caret_metric_keys_keep_the_other_metric_outside_the_authored_range() {
+    let cases = [
+        (Modifiers::COMMAND | Modifiers::SHIFT, Key::Period, (48.0, 5001.0), (49.0, 5001.0)),
+        (Modifiers::SHIFT | Modifiers::ALT, Key::ArrowUp, (1536.0, 0.0), (1536.0, 1.0)),
+    ];
+    for (mods, key, (size, shift), (new_size, new_shift)) in cases {
+        let (mut h, id) = harness();
+        h.state_mut()
+            .session
+            .edit("Imported type metrics", |doc, _| {
+                let LayerContent::Text(t) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("text layer") };
+                t.runs = t.char_runs();
+                t.runs[0].style.size_pt = size;
+                t.runs[0].style.baseline_shift_pt = shift;
+                t.sync_summary();
+                Ok(())
+            })
+            .unwrap();
+        edit_at_caret(&mut h, 4);
+        press(&mut h, mods, key);
+        assert_eq!(runs(&h, id), vec![("ABCDEFGH\nIJKLMNOP".into(), size, shift, None)]);
+        crate::tools::type_tool::host::type_text(h.state_mut(), "X");
+        super::commit(h.state_mut());
+        assert_eq!(
+            runs(&h, id),
+            vec![("ABCD".into(), size, shift, None), ("X".into(), new_size, new_shift, None), ("EFGH\nIJKLMNOP".into(), size, shift, None)]
+        );
+    }
+}
+
+#[test]
 fn bare_caret_leading_keeps_doing_nothing() {
     let (mut h, id) = harness();
     edit_at_caret(&mut h, 4);

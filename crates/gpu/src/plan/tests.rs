@@ -240,6 +240,31 @@ fn stroke_emboss_defers_to_the_cpu() {
     assert!(plan(&d).is_ok());
 }
 
+/// A Shape Burst stroke follows the stroke's distance field, which only the CPU compositor reads,
+/// so the GPU defers it and both show the same pixels (#14999); the other styles stay on the GPU.
+#[test]
+fn shape_burst_stroke_defers_to_the_cpu() {
+    use photocraft_doc::{Effect, FxCommon, FxPaint, Gradient, GradientStyle, StrokeFx, StrokePosition};
+    let mut d = Document::with_background("t", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut l = Layer::raster("stroked", d.pixel_format());
+    l.surface_mut().unwrap().fill_rect(Rect::new(2, 2, 5, 5), &[1.0, 0.0, 0.0, 1.0]);
+    let stroke = |style| {
+        Effect::Stroke(StrokeFx {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            size: 2.0,
+            position: StrokePosition::Outside,
+            paint: FxPaint::Gradient(Gradient { style, ..Gradient::default() }),
+            overprint: false,
+        })
+    };
+    l.effects.items.push(stroke(GradientStyle::Linear));
+    d.layers.push(l);
+    assert!(plan(&d).is_ok(), "other gradient styles stay on the GPU");
+    d.layers[1].effects.items[0] = stroke(GradientStyle::ShapeBurst);
+    let err = plan(&d).unwrap_err();
+    assert!(err.0.contains("Shape Burst"), "{err}");
+}
+
 #[test]
 fn effects_are_planned_in_place() {
     let mut d = Document::with_background("t", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);

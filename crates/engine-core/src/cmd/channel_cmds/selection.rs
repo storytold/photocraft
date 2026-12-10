@@ -41,13 +41,16 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
                 Ok(doc.channels.len() - 1)
             }
             (Some(i), op) => {
-                let old = read_plane(&doc.channels[i].surface, area);
+                // Combine selection strengths; a Selected Areas channel stores them inverted (#17641).
+                let ch = &doc.channels[i];
+                let old: Vec<f32> = read_plane(&ch.surface, area).into_iter().map(|v| ch.selection_strength(v)).collect();
                 let vals: Vec<f32> = match op {
                     "add" => old.iter().zip(&selection).map(|(a, b)| a.max(*b)).collect(),
                     "subtract" => old.iter().zip(&selection).map(|(a, b)| (a - b).max(0.0)).collect(),
                     "intersect" => old.iter().zip(&selection).map(|(a, b)| a.min(*b)).collect(),
                     _ => selection.clone(),
                 };
+                let vals: Vec<f32> = vals.into_iter().map(|v| ch.selection_strength(v)).collect();
                 doc.channels[i].surface = plane_surface(&vals, area, fmt);
                 if let Some(n) = &name {
                     doc.channels[i].name = n.clone();
@@ -146,16 +149,37 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let p = &targeted;
     // An RGB composite loads its luminosity in the working gray; other channels (colour channels, alphas, masks)
     // load their values, as ⌘-clicking them does.
-    let plane = match composite_luminosity(s, p, cmd)? {
+    let mut plane = match composite_luminosity(s, p, cmd)? {
         Some(plane) => plane,
         None => source(s, p, cmd, true)?.into_iter().next().ok_or_else(|| bad(cmd, "the channel has no pixels"))?,
     };
+    // A Selected Areas alpha stores the gray it shows, black where selected (#17641). The
+    // conversion is its own inverse, so it commutes with `invert`.
+    let src = &s.documents()[doc_index(s, p, "document")?];
+    // `{"targeted": true}` reaches `source` unresolved; it reads the source document's target.
+    let alpha = match p.get("channel") {
+        Some(v) if *v == json!({"targeted": true}) => match src.channel_view.target {
+            ChannelTarget::Alpha(i) => Some(i),
+            _ => None,
+        },
+        Some(v) => match parse_ref(v, &src.doc) {
+            Some(ChanRef::Alpha(i)) => Some(i),
+            _ => None,
+        },
+        None => None,
+    };
+    if let Some(ch) = alpha.and_then(|i| src.doc.channels.get(i)) {
+        plane.iter_mut().for_each(|v| *v = ch.selection_strength(*v));
+    }
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let label = load_label(doc, p);
     // A loaded channel meets the selection with channel arithmetic (multiply, screen), as Photoshop combines one:
     // ⌘⇧⌥-clicking the composite again narrows a luminosity selection to brighter tones each time (lights,
     // brighter lights, … up to the pure whites), where min / max would leave it unchanged.
     let selected = s.edit(label, |doc, _| {
+        // Loading into no selection starts one, including Subtract and Intersect thumbnail clicks.
+        // A stored selection (even a full tileless surface) keeps its original channel arithmetic.
+        let mode = if doc.selection.is_none() && matches!(mode, SelectionMode::Subtract | SelectionMode::Intersect) { SelectionMode::Replace } else { mode };
         doc.selection = sel::combine_scaled(doc.selection.as_ref(), &plane, doc.bounds(), mode);
         Ok(doc.selection.is_some())
     })?;
@@ -164,6 +188,19 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------------------------------------------------------------------------------------------
 // Quick Mask
+
+pub const BITMAP_QUICK_MASK_REFUSAL: &str = "Could not complete the command because there are no channels available.";
+
+/// Refuse entry before a floating selection drops. The command stays enabled so it can show the alert.
+pub(crate) fn admit_quick_mask(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "select.editInQuickMaskMode"
+        && p.get("on").and_then(Value::as_bool).unwrap_or(true)
+        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Bitmap && st.doc.quick_mask.is_none())
+    {
+        return Err(EngineError::Other(BITMAP_QUICK_MASK_REFUSAL.into()));
+    }
+    Ok(())
+}
 
 /// Quick Mask channel for the current selection: white where selected. No selection is an empty
 /// mask that shows no colour: white (nothing masked, as in Photoshop) when the colour indicates
@@ -212,24 +249,53 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let opts = s.quick_mask_options;
     if want {
+        let before = super::view_before_step(s);
         s.edit("Enter Quick Mask", |doc, _| {
             doc.quick_mask = Some(quick_mask_from(doc, &opts));
             doc.quick_mask_unselected = doc.selection.is_none();
             doc.selection = None;
             Ok(())
         })?;
+        let mut changed = false;
         if let Some(st) = s.active_mut() {
-            st.channel_view.target = ChannelTarget::Composite;
-            st.channel_view.quick_mask_hidden = false;
+            let multichannel = st.doc.mode == ColorMode::Multichannel;
+            let v = &mut st.channel_view;
+            let ink = multichannel && matches!(v.target, ChannelTarget::Alpha(_));
+            v.before_quick_mask = ink.then_some(v.target);
+            changed = ink;
+            v.target = ChannelTarget::Composite;
+            v.quick_mask_hidden = false;
+        }
+        if changed {
+            super::keep_view_for_undo_and_redo(s, before);
         }
     } else {
         // A channel that selects nothing, after entering with a selection, leaves "no pixels
         // selected"; the reply says so for the UI's warning (#17492).
-        let no_pixels = s.edit("Exit Quick Mask", |doc, _| {
+        let before = super::view_before_step(s);
+        // Taken before the edit: `fix_view` drops it once Quick Mask is off.
+        let ink = s.active_mut().and_then(|st| st.channel_view.before_quick_mask.take());
+        let no_pixels = match s.edit("Exit Quick Mask", |doc, _| {
             let Some(q) = doc.quick_mask.take() else { return Ok(false) };
             doc.selection = selection_from(doc, &q);
             Ok(!doc.quick_mask_unselected && doc.selection.is_none() && uniform(&read_plane(&q.surface, doc.bounds()), 0.0))
-        })?;
+        }) {
+            Ok(no_pixels) => no_pixels,
+            Err(e) => {
+                if let Some(st) = s.active_mut() {
+                    st.channel_view.before_quick_mask = ink;
+                }
+                return Err(e);
+            }
+        };
+        if let Some(ink) = ink
+            && let Some(st) = s.active_mut()
+            && st.channel_view.target == ChannelTarget::Composite
+        {
+            st.channel_view.target = ink;
+            super::fix_view(st);
+            super::keep_view_for_undo_and_redo(s, before);
+        }
         if no_pixels {
             return Ok(json!({ "quickMask": false, "noPixels": true }));
         }
@@ -238,3 +304,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     s.sync_tools_quick_mask();
     Ok(json!({ "quickMask": want }))
 }
+
+#[cfg(test)]
+#[path = "load_selection_no_selection_tests.rs"]
+mod load_selection_no_selection_tests;
