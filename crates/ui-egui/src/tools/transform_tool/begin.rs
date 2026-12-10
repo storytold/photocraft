@@ -183,6 +183,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         content_aware: None,
         placed: placed.map(|(_, _, p)| p),
         free_transform_warp: false,
+        canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
@@ -342,6 +343,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
@@ -516,6 +518,7 @@ pub(crate) fn begin_content_aware(
         content_aware: Some(Default::default()),
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: false,
     });
     Ok(())
 }
@@ -604,6 +607,7 @@ fn begin_lone(
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
@@ -668,6 +672,7 @@ fn open_path_box(app: &mut PhotocraftApp, params: serde_json::Value, path: photo
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: false,
     });
     Ok(())
 }
@@ -730,6 +735,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: false,
     });
     Ok(())
 }
