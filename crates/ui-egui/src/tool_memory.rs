@@ -321,8 +321,9 @@ fn persist_group_tools(app: &mut PhotocraftApp, ctx: &egui::Context, tool: Tool)
 }
 
 fn persist_recent_fonts(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let limit = crate::type_tool::recent_font_limit(app);
+    app.ui.recent_fonts.truncate(limit);
     let list = &app.ui.recent_fonts;
-    let list = &list[..list.len().min(crate::type_tool::recent_font_limit(app))];
     let saved = app.session.prefs().recent_font_list.as_array().map(Vec::as_slice).unwrap_or_default();
     if saved.iter().map(Value::as_str).eq(list.iter().map(|f| Some(f.as_str()))) {
         return;

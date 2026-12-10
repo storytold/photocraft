@@ -1403,6 +1403,17 @@ fn a_zero_limit_keeps_no_recent_fonts_across_a_restart() {
 }
 
 #[test]
+fn a_lowered_limit_drops_recent_fonts_for_good_within_a_session() {
+    let (mut app, store) = app_with_store();
+    app.ui.recent_fonts = vec!["Georgia".into(), "Arial".into(), "Times".into()];
+    app.run("prefs.set", json!({"path": "type.recentFonts", "value": 1})).unwrap();
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    app.run("prefs.set", json!({"path": "type.recentFonts", "value": 10})).unwrap();
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    assert_eq!(app_on(&store).ui.recent_fonts, ["Georgia"]);
+}
+
+#[test]
 fn a_bad_saved_recent_font_list_is_skipped() {
     for (saved, want) in [(json!("Arial"), vec![]), (json!([1, "Arial", true]), vec!["Arial"])] {
         let (mut app, store) = app_with_store();
