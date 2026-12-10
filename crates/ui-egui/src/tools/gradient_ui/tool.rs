@@ -49,7 +49,10 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut GradientDraw, _h
 }
 
 /// Ends a Gradient drag at the secondary press, before the host handles any later drag movement or release.
-pub(crate) fn secondary_press(app: &mut PhotocraftApp, state: &mut GradientDraw, ctx: &egui::Context, pass: &ToolPass) -> bool {
+///
+/// `after_press` is for the check run once the host handled this pass's primary press, which is what started the drag
+/// when both buttons went down in one pass: only the secondary presses after that primary press count.
+pub(crate) fn secondary_press(app: &mut PhotocraftApp, state: &mut GradientDraw, ctx: &egui::Context, pass: &ToolPass, after_press: bool) -> bool {
     if let (Some(from), Some(space)) = (state.from, &pass.space)
         && !crate::hold_keys::reposition_held(app)
         && let Some(pos) = pointer::with_pass_pointer(ctx, |input| {
@@ -57,14 +60,16 @@ pub(crate) fn secondary_press(app: &mut PhotocraftApp, state: &mut GradientDraw,
             if input.focus_lost || !frame.press_mods.unwrap_or(frame.mods).is_none() {
                 return None;
             }
-            input
-                .events
-                .iter()
-                .take_while(|event| !matches!(event, PointerEvent::Released { button: PointerButton::Primary, .. } | PointerEvent::Gone))
-                .find_map(|event| match event {
+            let mut events = input.events.iter();
+            if after_press {
+                events.find(|event| matches!(event, PointerEvent::Pressed { button: PointerButton::Primary, .. }))?;
+            }
+            events.take_while(|event| !matches!(event, PointerEvent::Released { button: PointerButton::Primary, .. } | PointerEvent::Gone)).find_map(|event| {
+                match event {
                     PointerEvent::Pressed { button: PointerButton::Secondary, pos, .. } => Some(*pos),
                     _ => None,
-                })
+                }
+            })
         })
     {
         let redraw = state.redraw;

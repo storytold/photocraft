@@ -738,9 +738,14 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     tools.zoom.out = !app.ui.tool_options.zoom_in && !crate::spring_tools::holds(app, Tool::Zoom);
     tools.zoom.options = navigation;
     tools.zoom.options.scrubby_zoom = app.ui.tool_options.zoom_scrubby;
-    let consumed_secondary = primary && crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out);
+    let dragging = tools.gradient.from.is_some();
+    let mut consumed_secondary = primary && crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, false);
     let smart = super::snap_ui::smart_guide_color(app);
     let mut response = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| tool_host.smart_guide_color(smart).run(ui, out, selected));
+    // A secondary press in the pass of the primary press that began the drag comes after the host started it.
+    if primary && !dragging && !consumed_secondary && tools.gradient.from.is_some() {
+        consumed_secondary = crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, true);
+    }
     if consumed_secondary && response.context.is_some_and(|request| matches!(request.source, ContextSource::Pointer)) {
         response.context = None;
     }

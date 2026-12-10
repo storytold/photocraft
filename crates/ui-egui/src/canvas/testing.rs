@@ -240,6 +240,16 @@ pub(crate) fn secondary_press(app: &mut PhotocraftApp, at: [f64; 2]) {
     settle(app);
 }
 
+/// Presses the primary button at `at` and the secondary button at `secondary_at` in one frame, and leaves both down.
+pub(crate) fn press_both(app: &mut PhotocraftApp, at: [f64; 2], secondary_at: [f64; 2]) {
+    shown(app);
+    let (pos, secondary) = (to_screen(app, at), to_screen(app, secondary_at));
+    let host = WindowHost::of(&ctx(app));
+    host.inject_click(egui::ViewportId::ROOT, pos, PointerButton::Primary, 1, Mods::NONE, true);
+    host.inject_click(egui::ViewportId::ROOT, secondary, PointerButton::Secondary, 1, Mods::NONE, true);
+    settle(app);
+}
+
 /// Lets the secondary button go at `at`.
 pub(crate) fn secondary_release(app: &mut PhotocraftApp, at: [f64; 2]) {
     shown(app);

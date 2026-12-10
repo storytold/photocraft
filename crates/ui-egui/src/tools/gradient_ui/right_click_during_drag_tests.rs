@@ -8,7 +8,7 @@ use photocraft_doc::{Layer, LayerId};
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::canvas::testing::{move_to, press, release, secondary_click, secondary_press, secondary_release};
+use crate::canvas::testing::{move_to, press, press_both, release, secondary_click, secondary_press, secondary_release};
 use crate::state::Tool;
 
 const A: [f64; 2] = [40.0, 60.0];
@@ -89,6 +89,27 @@ fn holding_the_secondary_button_commits_at_its_press_before_either_release() {
         press(&mut app, A, Modifiers::NONE);
         move_to(&mut app, [100.0, 80.0], Modifiers::NONE);
         secondary_press(&mut app, B);
+
+        let (reference, step) = released_at_b(classic);
+        assert_eq!(steps(&app), before + 1, "the gradient commits while both buttons are held");
+        assert_eq!(newest(&app), step);
+        assert!(layers(&app) == reference, "the secondary press point sets the endpoint");
+
+        move_to(&mut app, C, Modifiers::NONE);
+        release(&mut app, C, Modifiers::NONE);
+        secondary_release(&mut app, C);
+        assert_eq!(steps(&app), before + 1);
+        assert!(layers(&app) == reference);
+        assert!(app.ui.canvas_tool_menu.is_none(), "the consumed secondary release opens no menu");
+    }
+}
+
+#[test]
+fn a_secondary_press_in_the_frame_of_the_primary_press_ends_the_drag_there() {
+    for classic in [true, false] {
+        let mut app = app(classic);
+        let before = steps(&app);
+        press_both(&mut app, A, B);
 
         let (reference, step) = released_at_b(classic);
         assert_eq!(steps(&app), before + 1, "the gradient commits while both buttons are held");
