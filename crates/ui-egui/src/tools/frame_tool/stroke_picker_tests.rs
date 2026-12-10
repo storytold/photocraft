@@ -26,15 +26,20 @@ fn frame_stroke_picker_applies_only_to_the_next_frame() {
     let history = before.history.entries();
     app.ui.frame_tool.stroke_style.width = 2.5;
     app.ui.frame_tool.stroke_style.align = photocraft_doc::StrokeAlign::Outside;
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1200.0, 720.0)).build_ui_state(
+    crate::paint_picker::remember(&mut app, [1.0, 0.0, 0.0]);
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1600.0, 720.0)).build_ui_state(
         |ui, app| {
             let _language = crate::i18n::language_scope(Lang::EN);
-            ui.horizontal(|ui| super::options_bar(app, ui, Tool::Frame));
+            let _ = craft::ui::shell::AppShell::embedded(craft::ui::runtime::env::WindowKey::new("options"))
+                .options_bar(true, |app| Some(crate::panels::region_versions::options_bar(app)), |ui, _, app| crate::panels::options_bar(app, ui))
+                .options_bar_layout(|app| Some(crate::panels::region_versions::options_bar_layout(app)))
+                .show(ui, app);
             crate::dialogs::run(app, ui);
         },
         app,
     );
     h.run_steps(4);
+    assert_eq!(h.get_by_label("Stroke Color").accesskit_node().value().as_deref(), Some("No Color"));
 
     for confirm in [false, true] {
         h.get_by_label("Stroke Color").click();
@@ -45,9 +50,15 @@ fn frame_stroke_picker_applies_only_to_the_next_frame() {
         h.run_steps(3);
         let dialog = crate::color_picker_ui::top(h.state()).expect("the full picker opened");
         crate::color_picker_ui::testing::set_color(h.state_mut(), dialog, "#ff0000");
+        h.event(egui::Event::PointerGone);
+        h.run_steps(4);
         let ctx = h.ctx.clone();
         if confirm {
+            let preferences = h.state().session.prefs.settings_rev();
+            let options_bar = crate::panels::region_versions::options_bar(h.state());
             crate::dialogs::confirm(h.state_mut(), &ctx, dialog).unwrap();
+            assert_eq!(h.state().session.prefs.settings_rev(), preferences, "red was already the most recent color");
+            assert_ne!(crate::panels::region_versions::options_bar(h.state()), options_bar, "the Frame stroke invalidates the options bar");
         } else {
             crate::dialogs::cancel(h.state_mut(), &ctx, dialog).unwrap();
             assert!(h.state().ui.frame_tool.stroke.is_none());
@@ -55,7 +66,10 @@ fn frame_stroke_picker_applies_only_to_the_next_frame() {
         h.run_steps(4);
     }
 
+    let red = crate::shape_paint_ui::srgba([1.0, 0.0, 0.0, 1.0]).to_hex();
+    assert_eq!(h.get_by_label("Stroke Color").accesskit_node().value().as_deref(), Some(red.as_str()), "the swatch refreshes without input to the bar");
     let app = h.state();
+    assert_eq!(selected(app).map(|layer| layer.id), Some(frame));
     let stroke = app.ui.frame_tool.stroke.as_ref().expect("the next frame has a stroke");
     assert_eq!((stroke.width, stroke.align), (2.5, photocraft_doc::StrokeAlign::Outside));
     assert_eq!(stroke.paint, photocraft_doc::Fill::Solid(photocraft_doc::Color::rgba(1.0, 0.0, 0.0, 1.0)));
