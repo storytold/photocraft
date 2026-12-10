@@ -134,6 +134,33 @@ fn match_location_clamps_only_the_overflowing_axis_of_a_fully_visible_strip() {
 }
 
 #[test]
+fn match_location_and_all_stop_a_partly_outside_small_axis_at_the_nearest_edge() {
+    for action in ACTIONS {
+        let mut h = harness(450);
+        let room = active_view(h.state()).unwrap().rect;
+        assert!(room.width() < 2000.0 && room.height() > 450.0, "the image is wider and shorter than the canvas");
+        for (y, bottom) in [((450.0 - room.height()) / 2.0 - 20.0, true), ((450.0 + room.height()) / 2.0 + 20.0, false)] {
+            menu(&mut h, "window.document.0");
+            h.run_steps(2);
+            set_camera(&mut h, 0, [room.width() / 2.0 - 20.0, y], 1.0);
+            set_camera(&mut h, 1, [1000.0, 225.0], if action == MATCH_ALL { 0.6 } else { 1.0 });
+            menu(&mut h, action);
+            menu(&mut h, "window.document.1");
+            h.run_steps(4);
+
+            let shown = active_view(h.state()).unwrap();
+            let image = picture(shown, 450.0);
+            near(image.left(), shown.rect.left());
+            if bottom {
+                near(image.bottom(), shown.rect.bottom());
+            } else {
+                near(image.top(), shown.rect.top());
+            }
+        }
+    }
+}
+
+#[test]
 fn matched_location_preserves_the_fitting_screen_axis_when_rotated() {
     let room = Rect::from_min_size(Pos2::ZERO, vec2(950.0, 600.0));
     let size = Size::new(2000.0, 450.0);
