@@ -543,7 +543,19 @@ fn artboard_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     // left or top rounding up as in the reference application (#14568); 0 or none keeps their
     // bounds on that axis (#9087). As the dialog's fields do, a size outside 4..=32000 px is
     // clamped to it (#14577).
-    let size = [int(p, "width"), int(p, "height")].map(|v| v.filter(|v| *v != 0).map(|v| v.clamp(FROM_LAYERS_MIN, FROM_LAYERS_MAX)));
+    let mut size = [int(p, "width"), int(p, "height")].map(|v| v.filter(|v| *v != 0).map(|v| v.clamp(FROM_LAYERS_MIN, FROM_LAYERS_MAX)));
+    // A preset decides the size and its name is stored on the board; none, empty or Custom stores no name.
+    let preset = match p.get("preset") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(name)) if name.is_empty() || name.eq_ignore_ascii_case("custom") => String::new(),
+        Some(Value::String(name)) => {
+            let (canonical, w, h) =
+                PRESETS.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(name)).ok_or_else(|| bad(cmd, format!("unknown preset `{name}`")))?;
+            size = [Some(i64::from(*w)), Some(i64::from(*h))];
+            (*canonical).to_string()
+        }
+        Some(_) => return Err(bad(cmd, "preset must be text")),
+    };
     let (gid, rect, shift) = s.edit("New Artboard From Layers", |doc, active| {
         let ids = crate::layer_multi_cmds::top_level(doc, &sel);
         if ids.is_empty() || ids.iter().any(|id| doc.artboard_of(*id).is_some()) {
@@ -557,7 +569,7 @@ fn artboard_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         let (bw, bh) = (size[0].unwrap_or(w), size[1].unwrap_or(h));
         let rect = board_rect(cmd, [centred(x, w, bw), centred(y, h, bh), bw, bh])?;
         let mut g = Layer::group(name.unwrap_or_else(|| next_artboard_name(doc)), children);
-        set_artboard(&mut g, Artboard { rect, background, preset: String::new() });
+        set_artboard(&mut g, Artboard { rect, background, preset });
         let gid = doc.insert_above(None, g);
         crate::layer_multi_cmds::check_group_depth(doc, "Artboard from Layers")?;
         let shift = fit_canvas(doc);
@@ -1596,7 +1608,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.new.artboardFromLayers",
             "Artboard from Layers…",
             &["Layer", "New"],
-            r##"{"name":text,"background":"white|black|transparent|custom"="white","color":color,"width":px=0,"height":px=0} (the selected layers; name: empty gives Artboard N; color: for custom; width, height: the board's size centred on the layers, 4..32000 px, a size outside is clamped to it, 0 keeps their bounds) → {layer, rect}"##,
+            r##"{"name":text,"preset":text?,"background":"white|black|transparent|custom"="white","color":color,"width":px=0,"height":px=0} (the selected layers; name: empty gives Artboard N; preset: a name of the Artboard presets, which sets the size and is stored on the board, empty or Custom stores none, an unknown name is an error; color: for custom; width, height: the board's size centred on the layers, 4..32000 px, a size outside is clamped to it, 0 keeps their bounds) → {layer, rect}"##,
             has_free_layers,
             artboard_from_layers
         ),
@@ -1604,7 +1616,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.artboard.set",
             "Edit Artboard",
             &[],
-            r##"{"layer":id? (default: the active artboard),"x","y","width","height"?|"rect":[x,y,w,h]?,"preset":str?,"background":"white|black|transparent|custom"?,"color":…?,"name":str?,"moveContents":bool=true} → {layer, rect}"##,
+            r##"{"layer":id? (default: the active artboard),"layers":[id,…]? (set only the background on all listed artboards),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
             has_active_artboard,
             set_props
         ),

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use craft::keymap::CommandRef;
 use craft::menu::{Gate, ModalRules, PendingRule};
 use craft::ui::contract::MemoProps;
-use craft::ui::runtime::commands::CommandGate;
+use craft::ui::runtime::commands::{CommandGate, CommandSet as _, EditCommands};
 use craft::ui::runtime::derived::derived;
 use serde_json::{Value, json};
 
@@ -90,16 +90,20 @@ pub(crate) fn search_allowed(app: &PhotocraftApp) -> bool {
 /// The runtime's gate over commands. Only PhotoCraft's catalogue commands are gated here: framework
 /// command sets and dialog-scoped commands pass, and the runtime's own modal rule decides them. The shell's
 /// screen-mode commands are judged as their View › Screen Mode rows, and the rows' own rules
-/// ([`refused`]) apply to them: their keys and menu items are one command.
+/// ([`refused`]) apply to them: their keys and menu items are one command. The framework's edit commands
+/// carry PhotoCraft's ids (`edit.cut`), so while a dialog is open they pass too: the runtime gives them to the
+/// focused text field, whose own selection and clipboard enable them, or refuses them (#18268).
 pub(crate) fn command_gate(app: &PhotocraftApp) -> CommandGate {
     let (gate, rules) = menu_gate(app);
     // The refusals follow the rows' rules, so they are derived from the facts the menu model is built from.
     let refused = derived(app.ctx(), egui::Id::unique("photocraft-refused-commands"), &facts::MenuFacts::of(app), || refused(app));
     let fill_history = crate::caf_ui::owns_history_shortcuts(app) && !crate::prefs_ui::recording(app);
     let perspective = crate::perspective_crop_ui::menu_document(app).is_some();
-    CommandGate::new(GateProps { gate, rules, refused, fill_history, perspective }, |props, command| {
+    let dialog = app.dialog_open();
+    CommandGate::new(GateProps { gate, rules, refused, fill_history, perspective, dialog }, |props, command| {
         // The workspace declares these same IDs. Let the runtime route them to its history while the app menu stays blocked.
         (props.fill_history && matches!(command.id.as_str(), "edit.undo" | "edit.redo"))
+            || (props.dialog && EditCommands::ALL.iter().any(|edit| edit.id() == command.id.as_str()))
             || gated(&props.gate, &props.rules, &props.refused, props.perspective, command)
     })
 }
@@ -112,6 +116,8 @@ struct GateProps {
     refused: Arc<Vec<CommandRef>>,
     fill_history: bool,
     perspective: bool,
+    /// A dialog is open: the framework's edit commands are the focused text field's or refused by the runtime.
+    dialog: bool,
 }
 
 /// [`command_gate`]'s test for one command, for callers that hold no gate.
