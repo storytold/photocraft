@@ -98,7 +98,8 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
 
         let delete = IconButton::new(IconId::new("trash")).label(tl!("Delete layer")).tooltip(tl!("Delete this adjustment layer.")).show(ui);
         if delete.clicked() {
-            let _ = app.run("layer.delete", json!({"layer": id.0}));
+            // Asks first, as the Layers panel's trash button does, unless the user turned that off.
+            let _ = app.run("layer.delete", json!({"layer": id.0, "__trash": true}));
         }
         reset.clicked()
     });
