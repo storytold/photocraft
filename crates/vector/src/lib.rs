@@ -709,7 +709,8 @@ impl CompiledShape {
         let native_cmyk = format.mode == ColorMode::Cmyk
             && (self.fill.as_ref().is_some_and(|(_, paint)| matches!(paint, Paint::Cmyk(..)))
                 || self.stroke.as_ref().is_some_and(|(_, paint, _)| matches!(paint, Paint::Cmyk(..))));
-        render_bands(&mut s, area, &|band| {
+        let space = photocraft_color::convert::active_cmyk_space();
+        let render = |band| {
             if native_cmyk {
                 let mut cmyka = self.render_components(band, Paint::cmyka_at);
                 for pixel in &mut cmyka {
@@ -729,7 +730,9 @@ impl CompiledShape {
             }
             let alpha = format.alpha;
             band_tiles(band, &vals, ch, |px| if alpha { px[ch - 1] > 0.0 } else { px.iter().any(|v| *v != 0.0) })
-        });
+        };
+        // A band's RGB↔CMYK conversions run on workers that do not inherit the document profile.
+        render_bands(&mut s, area, &|band| photocraft_color::convert::with_cmyk_space(space.as_ref(), || render(band)));
         s
     }
 }
