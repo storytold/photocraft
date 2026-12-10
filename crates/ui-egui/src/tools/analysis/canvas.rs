@@ -5,7 +5,7 @@
 //! commands after the host ran, once each, so a second pass in a frame (which gets no new pointer input) edits nothing.
 
 use craft::behavior::kurbo::Point;
-use craft::behavior::{CancelReason, CountMark, Cursor, CursorBadge, CursorIcon, EditEvent, Input, Metrics, Mixed, PaintedCursor};
+use craft::behavior::{CancelReason, CountMark, Cursor, CursorBadge, CursorIcon, EditEvent, Input, Metrics, PaintedCursor};
 use craft::color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerEvent};
 use craft::draw::ui::{RulerLine, RulerTool};
 use craft::ui::canvas::{CanvasTool, NoTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer, canvas_space};
@@ -125,15 +125,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
                 state.ruler_draft = None;
                 set_ruler(app, after);
             }
-            // Escape: drop the draft and restore the line from before the press if needed.
-            EditEvent::Cancel { before, .. } => {
-                state.ruler_draft = None;
-                if let Some(Mixed::Same(line)) = before
-                    && line != ruler_line(app)
-                {
-                    set_ruler(app, line);
-                }
-            }
+            // Escape or a tool/document switch: the draft is never saved to the document during a drag, so
+            // dropping it is all a cancel needs.
+            EditEvent::Cancel { .. } => state.ruler_draft = None,
             _ => {}
         }
     }
