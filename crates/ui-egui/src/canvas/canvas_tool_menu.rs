@@ -2178,12 +2178,17 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
         "edit.defineCustomShape" | "path.toSelection" | "path.fill" | "path.stroke" | "path.clippingPath.set" | "path.transform" => {
             pen_dialogs::open(app, command, &name);
         }
-        // The engine refuses these with no layer named and fewer than two shape layers selected (#18450),
-        // but the row is enabled for one shape layer with several components: name that layer, which sets
-        // the operation of its components. With several layers selected it merges them, as before.
+        // The engine refuses these with no layer named unless two or more shape layers are selected and nothing
+        // else (#18450), but the row is enabled for one shape layer with several components, whatever else is
+        // selected: name that layer, which sets the operation of its components. Only a selection of shape
+        // layers alone is merged, as before.
         c if c.starts_with("layer.combineShapes.") => {
             let st = app.session.active();
-            let only = st.filter(|st| st.selected_layers().len() <= 1).and_then(|st| st.active_layer);
+            let merges = st.is_some_and(|st| {
+                let selected = st.selected_layers();
+                selected.len() > 1 && selected.iter().all(|id| st.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))))
+            });
+            let only = st.filter(|_| !merges).and_then(|st| st.active_layer);
             app.run(command, only.map_or(json!({}), |id| json!({"layer": id.0})))?;
         }
         _ => {
