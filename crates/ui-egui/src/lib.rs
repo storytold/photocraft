@@ -2644,17 +2644,15 @@ impl PhotocraftApp {
     /// request, so the OS clipboard is read here, as for a paste.
     pub(crate) fn new_document_fields(&mut self) -> serde_json::Map<String, serde_json::Value> {
         let mut f = crate::state::UiState::new_document_fields();
-        let default_name = photocraft_engine::file_cmds::untitled_name("Untitled", |candidate| {
-            self.session.documents().iter().any(|d| photocraft_engine::file_cmds::is_taken_untitled(candidate, &d.doc.name))
-                || self.jobs.opens.iter().any(|o| photocraft_engine::file_cmds::is_taken_untitled(candidate, &o.name))
-                || self.ui.dialogs.iter().any(|d| {
-                    d.kind == crate::state::DialogKind::NewDocument
-                        && d.fields
-                            .get("name")
-                            .and_then(serde_json::Value::as_str)
-                            .is_some_and(|name| photocraft_engine::file_cmds::is_taken_untitled(candidate, name))
-                })
-        });
+        let dialog_names = self
+            .ui
+            .dialogs
+            .iter()
+            .filter(|d| d.kind == crate::state::DialogKind::NewDocument)
+            .filter_map(|d| d.fields.get("name").and_then(serde_json::Value::as_str));
+        let default_name = photocraft_engine::file_cmds::next_untitled_name(
+            self.session.documents().iter().map(|d| d.doc.name.as_str()).chain(self.jobs.opens.iter().map(|o| o.name.as_str())).chain(dialog_names),
+        );
         f.insert("name".into(), serde_json::Value::String(default_name));
         if let Some(serde_json::Value::Object(saved)) = self.session.prefs().dialogs.get(NEW_DOCUMENT) {
             for k in NEW_DOCUMENT_REMEMBERED {

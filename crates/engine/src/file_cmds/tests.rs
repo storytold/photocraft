@@ -956,10 +956,29 @@ fn file_new_increments_default_untitled_name_with_first_unused_index() {
     s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
     assert_eq!(s.documents()[2].doc.name, "Untitled-3");
 
-    // Close index 0 (Untitled-1) -> [Untitled-2, Untitled-3] remain open -> first unused is 1.
+    // Close Untitled-1 -> [Untitled-2, Untitled-3] remain open -> continues after the highest.
     s.close(0).unwrap();
     s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
-    assert_eq!(s.documents().last().unwrap().doc.name, "Untitled-1");
+    assert_eq!(s.documents().last().unwrap().doc.name, "Untitled-4");
+
+    // Closing everything starts over.
+    while !s.documents().is_empty() {
+        s.close(0).unwrap();
+    }
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    assert_eq!(s.documents()[0].doc.name, "Untitled-1");
+}
+
+#[test]
+fn next_untitled_name_counts_stems_and_never_overflows() {
+    assert_eq!(next_untitled_name([]), "Untitled-1");
+    // A plain "Untitled" counts as 1; an extension is ignored; other names don't count.
+    assert_eq!(next_untitled_name(["Untitled", "photo.png"]), "Untitled-2");
+    assert_eq!(next_untitled_name(["Untitled-2.psd", "Untitled-1"]), "Untitled-3");
+    // A huge open number must not panic in a debug build.
+    let name = next_untitled_name(["Untitled-4294967295"]);
+    assert_ne!(name, "Untitled-4294967295");
+    next_untitled_name(["Untitled-18446744073709551615"]);
 }
 
 #[test]

@@ -205,20 +205,31 @@ pub fn untitled_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     (1..).map(|i| format!("{base}-{i}")).find(|n| !taken(n)).unwrap_or_default()
 }
 
-/// Whether an open document's name matches an untitled candidate, accounting for file extensions
-/// (e.g. `Untitled-1.psd`) and legacy unnumbered `Untitled`.
-pub fn is_taken_untitled(candidate: &str, open_name: &str) -> bool {
-    let stem = open_name.rsplit_once('.').map_or(open_name, |(s, _)| s);
-    stem == candidate || (candidate == "Untitled-1" && stem == "Untitled")
+/// The N of an open document name "Untitled-N", ignoring a file extension (`Untitled-2.psd`); a
+/// legacy unnumbered "Untitled" counts as 1. Other names are not untitled.
+fn untitled_number(name: &str) -> Option<u64> {
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    if stem == "Untitled" {
+        return Some(1);
+    }
+    stem.strip_prefix("Untitled-")?.parse().ok()
 }
 
-/// The default name for a new untitled document: the first "Untitled-N" no open document has.
+/// The next default untitled name given the names of the open documents (and anything else about
+/// to take one): "Untitled-N" with N one above the highest open untitled number, or "Untitled-1"
+/// when none is open. A number freed below the highest is not reused.
+pub fn next_untitled_name<'a>(open_names: impl IntoIterator<Item = &'a str>) -> String {
+    let highest = open_names.into_iter().filter_map(untitled_number).max().unwrap_or(0);
+    format!("Untitled-{}", highest.saturating_add(1))
+}
+
+/// The default name for a new untitled document: "Untitled-N", one above the highest N open.
 pub fn untitled_document_name(s: &Session) -> String {
-    untitled_name("Untitled", |n| s.documents().iter().any(|d| is_taken_untitled(n, &d.doc.name)))
+    next_untitled_name(s.documents().iter().map(|d| d.doc.name.as_str()))
 }
 
-/// The name a document opened from `path` gets when `path` is a template: the first "Untitled-N"
-/// no open document has.
+/// The name a document opened from `path` gets when `path` is a template: "Untitled-N", one above
+/// the highest N open.
 pub fn template_name(s: &Session, path: &str) -> Option<String> {
     is_template(path).then(|| untitled_document_name(s))
 }
