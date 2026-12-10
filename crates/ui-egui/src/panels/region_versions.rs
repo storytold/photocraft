@@ -184,7 +184,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     match id {
         // The thumbnail composites the same display document as the canvas, so every canvas preview shows in it.
-        "navigator" => version(app, (view(app), adjustment_preview(app), canvas(app))),
+        "navigator" => version(app, (view(app), previews(app))),
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
             let requests = (app.layers_rename, app.find_layers_focus, app.pending_reveal.as_ref().map(|(layer, _)| *layer), app.move_pick, filter_pick);
@@ -333,6 +333,43 @@ fn colours(app: &PhotocraftApp) -> [u32; 8] {
     bits
 }
 
+/// The previews the canvas shows in place of the document (a dialog's, a panel's or a list's), which no input to the
+/// canvas changes: in the canvas version and the Navigator's, whose thumbnail composites the same display document.
+fn previews(app: &PhotocraftApp) -> u64 {
+    let shown = (
+        crate::transform_tool::preview_ready(app),
+        adjustment_preview(app),
+        crate::adjustment_bottom_row::canvas_key(app),
+        crate::canvas::filter_preview::canvas_key(app),
+        crate::levels_clipping::canvas_key(app),
+        crate::color_range_ui::canvas_key(app),
+        crate::prefs_ui::overlay_preview_key(app),
+        crate::filter_dialog::convert_profile_previewing(app),
+        crate::blend_preview::canvas_key(app),
+        // Previews that no input reaches the canvas for: a dialog's guides, a panel's gradient stop drag, a layer drag
+        // over the Layers panel and a Content-Aware Move box's result.
+        (
+            crate::new_guide_ui::canvas_key(app),
+            crate::guide_layout_ui::canvas_key(app),
+            crate::gradient_ui::canvas_key(app),
+            crate::layers_panel_ui::reorder_canvas_key(app),
+            crate::cam_preview::canvas_key(app),
+        ),
+    );
+    let followed = (
+        crate::layer_style::canvas_key(app),
+        crate::solid_fill_ui::canvas_key(app),
+        crate::shape_fill_ui::canvas_key(app),
+        crate::color_picker_preview::canvas_key(app),
+        crate::type_panels_ui::color_picker::canvas_key(app),
+        crate::pattern_fill_ui::canvas_key(app),
+        crate::type_font_preview::canvas_key(app),
+    );
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (shown, followed).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The part of the active document's view the options bar shows: the Zoom tool's bar the zoom, the Rotate View tool's
 /// the rotation, every other tool's none (the Hand tool's bar has no view field).
 fn bar_view(app: &PhotocraftApp) -> Option<u64> {
@@ -419,35 +456,6 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         app.canvas_tools.crop.tool.straighten_armed(),
     );
     let editing = (text_target(app), ui.pen.as_ref().map(|p| p.draft.knots.len()), crate::canvas::tools::in_gesture(app), crop, task_bars);
-    let previews = (
-        crate::transform_tool::preview_ready(app),
-        adjustment_preview(app),
-        crate::adjustment_bottom_row::canvas_key(app),
-        crate::canvas::filter_preview::canvas_key(app),
-        crate::levels_clipping::canvas_key(app),
-        crate::color_range_ui::canvas_key(app),
-        crate::prefs_ui::overlay_preview_key(app),
-        crate::filter_dialog::convert_profile_previewing(app),
-        crate::blend_preview::canvas_key(app),
-        // Previews that no input reaches the canvas for: a dialog's guides, a panel's gradient stop drag, a layer drag
-        // over the Layers panel and a Content-Aware Move box's result.
-        (
-            crate::new_guide_ui::canvas_key(app),
-            crate::guide_layout_ui::canvas_key(app),
-            crate::gradient_ui::canvas_key(app),
-            crate::layers_panel_ui::reorder_canvas_key(app),
-            crate::cam_preview::canvas_key(app),
-        ),
-    );
-    let followed = (
-        crate::layer_style::canvas_key(app),
-        crate::solid_fill_ui::canvas_key(app),
-        crate::shape_fill_ui::canvas_key(app),
-        crate::color_picker_preview::canvas_key(app),
-        crate::type_panels_ui::color_picker::canvas_key(app),
-        crate::pattern_fill_ui::canvas_key(app),
-        crate::type_font_preview::canvas_key(app),
-    );
     let opening: Vec<_> = crate::jobs_ui::open_tabs(app).into_iter().map(|(job, _, fraction)| (job, fraction.map(f32::to_bits))).collect();
     let display = crate::monitor_status::view_display(app, app.ctx());
     // The open Brush Preset picker lists the presets and shows the brush.
@@ -461,8 +469,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
             (windows, ui.tool_options.revision(), tools, picker, app.session.prefs().artboard_names_hidden),
             sessions,
             editing,
-            previews,
-            followed,
+            previews(app),
             (app.hover_layer, app.dialog_open(), app.jobs.focus, opening, crate::jobs_ui::batch_preview_key(app), display, gpu, app.redraw_landed),
         ),
     )
