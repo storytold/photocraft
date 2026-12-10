@@ -410,7 +410,7 @@ fn history_fill_per_tile_matches_the_area_buffer() {
         let mut px = vec![[0.0f32; 4]; area.width() as usize * area.height() as usize];
         source.layer(id).unwrap().surface().unwrap().read_rgba_into(area, &mut px);
         let mut expected = st.doc.layer(id).unwrap().surface().unwrap().clone();
-        let b = Blend { mode: BlendMode::Multiply, opacity: 0.6, keep_alpha: false, restore: true, threshold: false };
+        let b = Blend { mode: BlendMode::Multiply, opacity: 0.6, keep_alpha: false, restore: true, threshold: false, mask_target: false };
         blend_into(&mut expected, area, &Source::Pixels(area, px), Some(&sel), b).unwrap();
 
         s.execute(CMD, json!({"contents": "history", "state": state, "mode": "multiply", "opacity": 60})).unwrap();
