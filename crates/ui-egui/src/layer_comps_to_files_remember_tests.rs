@@ -197,3 +197,44 @@ fn custom_stays_off_after_it_is_cleared_on_a_reopened_dialog() {
     assert_eq!(field(h.state(), dialog, "quality"), Value::Null, "clearing Custom leaves no quality");
     assert_eq!(custom(&h), Some(Toggled::False), "Custom stays off on the frames after");
 }
+
+/// autocraft-bot on #22825: a remembered folder that is gone gives way to the default destination, and Reset must
+/// restore that default too, not the missing folder the dialog was built over.
+#[test]
+fn reset_restores_the_default_destination_when_the_remembered_folder_is_gone() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let (mut app, ctx) = app();
+    let dialog = open(&mut app, &ctx, COMMAND);
+    let default = field(&app, dialog, "dir");
+    crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    first_run(&mut app, &ctx, dir.path());
+    drop(dir);
+
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_max_steps(64)
+        .with_context(app.ctx().clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    let dialog = open(h.state_mut(), &ctx, COMMAND);
+    h.run_steps(4);
+    assert_eq!(field(h.state(), dialog, "dir"), default, "opens with the default destination");
+    set(h.state_mut(), &ctx, dialog, "prefix", json!("changed"));
+    h.run_steps(2);
+    // Alt turns Cancel into Reset.
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    let at = h.get_by_role_and_label(Role::Button, "Reset").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::ALT });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+    assert_eq!(field(h.state(), dialog, "prefix"), json!(doc_stem(h.state())), "Reset ran: the prefix is the document's name again");
+    assert_eq!(field(h.state(), dialog, "dir"), default, "Reset restores the default destination, not the missing folder");
+}

@@ -4,8 +4,9 @@ use crate::dialogs::image_processor_ui;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::value_drag::SliderScale;
 
@@ -263,13 +264,15 @@ fn export_selected_artboards(selected: Vec<u64>) -> Param {
 }
 
 /// Layer Comps to Files' remembered destination when it no longer names a folder (deleted, renamed, an unmounted
-/// drive): the dialog opens with the default destination instead (#13954). An empty destination is left as it is.
-fn drop_gone_destination(app: &mut PhotocraftApp, dialog: DialogId) {
-    let dir = app.framework.dialogs.get_by_id::<HostedParamDialog>(dialog).and_then(|d| d.fields().text("dir").map(str::to_owned));
-    if dir.is_some_and(|dir| !dir.is_empty() && !std::path::Path::new(&dir).is_dir()) {
-        let default = crate::dialogs::file_forms::default_dir(app);
-        let ctx = app.ctx().clone();
-        let _ = app.framework.dialogs.set_json_field(&ctx, dialog, "dir", json!(default));
+/// drive): the remembered values take the default destination before the dialog is built over them (#13954), so the
+/// opening snapshot Reset restores holds it too. An empty destination is left as it is.
+fn drop_gone_destination(app: &mut PhotocraftApp) {
+    let key = SaveKey::named(crate::dialogs::params::memory_scope(LAYER_COMPS_TO_FILES));
+    let ctx = app.ctx().clone();
+    let Some(mut saved) = saved_value::<Option<DialogFields>>(&ctx, &key) else { return };
+    if saved.text("dir").is_some_and(|dir| !dir.is_empty() && !std::path::Path::new(dir).is_dir()) {
+        saved.set("dir", crate::dialogs::file_forms::default_dir(app));
+        set_saved_value::<Option<DialogFields>>(&ctx, &key, Some(saved));
     }
 }
 
@@ -1805,11 +1808,10 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 let title = Label::from(crate::dialogs::file_info_title(app));
                 Some(Ok(opened(open_form_label(app, id, title, rows, fields, json!({"document": doc.0})))))
             } else {
-                let dialog = open_form(app, id, label, rows, fields, Value::Null);
                 if id == LAYER_COMPS_TO_FILES {
-                    drop_gone_destination(app, dialog);
+                    drop_gone_destination(app);
                 }
-                Some(Ok(opened(dialog)))
+                Some(Ok(opened(open_form(app, id, label, rows, fields, Value::Null))))
             }
         }
         _ => None,
