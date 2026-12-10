@@ -230,10 +230,10 @@ fn a_panic_before_a_command_runs_becomes_an_error_and_the_document_is_unchanged(
 #[test]
 fn a_panic_after_a_command_ran_still_reports_its_committed_edit() {
     // #8604: once `run` has committed its edit, a panic in any step of the bookkeeping after it
-    // (the damage it notes, the shape path it records, `after_command`) doesn't turn the command
-    // into an error, which would invite a caller to apply the edit again, and the step is still
-    // journaled.
-    for step in ["damage", "shape path", "after_command"] {
+    // (the damage it notes, the shape path it records, `after_command`, the journal steps)
+    // doesn't turn the command into an error, which would invite a caller to apply the edit
+    // again, and the step is still journaled.
+    for step in ["damage", "shape path", "after_command", "journal"] {
         let mut s = session(64, 64);
         let (rev, journaled) = (s.active().unwrap().revision, s.journal.len());
         let pixels = s.active().unwrap().pixel_revision;

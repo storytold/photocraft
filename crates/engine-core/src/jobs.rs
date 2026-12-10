@@ -2068,23 +2068,34 @@ impl Session {
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
             self.journal.truncate(from);
         }
-        let typed = crate::actions_record::typed_layer(self, id, &params);
-        let params = if self.recording.target.is_none() { params } else { hooks.recorded(self, id, params, pre_selected) };
-        let params = crate::actions_record::recorded_params(self, id, params);
-        let params = crate::actions_record::portable(self, id, params, before);
-        // A step a control client runs while the user records keeps automation's gate.
-        for recorded in &hooks.step_recorded {
-            recorded(self, automation, id, &params);
-        }
-        match crate::actions_record::fold_keystroke(self, id, &params, self.typed_layer) {
-            crate::actions_record::Keystroke::Folded => {}
-            crate::actions_record::Keystroke::None => {
-                if !hooks.coalesce_journal.iter().any(|f| f(self, id, &params)) {
-                    self.journal.push((id.to_string(), params));
+        // The edit is committed, so a panic in the journal steps is logged and the step is still
+        // journaled with the params the command ran with, not reported as a failed command (#8604).
+        let ran_with = params.clone();
+        let journaled_from = self.journal.len();
+        let journaled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            panic_at("journal");
+            let typed = crate::actions_record::typed_layer(self, id, &params);
+            let params = if self.recording.target.is_none() { params } else { hooks.recorded(self, id, params, pre_selected) };
+            let params = crate::actions_record::recorded_params(self, id, params);
+            let params = crate::actions_record::portable(self, id, params, before);
+            // A step a control client runs while the user records keeps automation's gate.
+            for recorded in &hooks.step_recorded {
+                recorded(self, automation, id, &params);
+            }
+            match crate::actions_record::fold_keystroke(self, id, &params, self.typed_layer) {
+                crate::actions_record::Keystroke::Folded => {}
+                crate::actions_record::Keystroke::None => {
+                    if !hooks.coalesce_journal.iter().any(|f| f(self, id, &params)) {
+                        self.journal.push((id.to_string(), params));
+                    }
                 }
             }
+            self.typed_layer = typed;
+        }));
+        if journaled.is_err() && self.journal.len() == journaled_from {
+            self.journal.push((id.to_string(), ran_with));
         }
-        self.typed_layer = typed;
     }
 
     /// Apply (or report the failure of) a job whose worker has delivered `r`.
@@ -2312,7 +2323,7 @@ pub fn specs() -> Vec<crate::commands::CommandSpec> {
 #[cfg(test)]
 thread_local! {
     /// Tests: the step of the bookkeeping after a committed command to make panic, as a bug there
-    /// would: "damage", "shape path" or "after_command".
+    /// would: "damage", "shape path", "after_command" or "journal".
     pub(crate) static PANIC_AFTER_COMMAND: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
