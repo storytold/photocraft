@@ -702,6 +702,31 @@ fn sharpness_separates_a_subject_from_a_same_coloured_blurred_backdrop() {
     assert!(fg > 0.7 && bg < 0.3, "fg {fg} bg {bg}");
 }
 
+/// A smooth disc covering a third of the picture on an in-focus textured backdrop: the sharp class
+/// is the backdrop, so the sharpness map must not pull the saliency towards it.
+#[test]
+fn sharp_backdrop_does_not_outweigh_a_smooth_subject() {
+    let (w, h) = (160usize, 120usize);
+    let mut rng = Rng::new(5);
+    let mut truth = vec![false; w * h];
+    let mut img = RgbImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let (dx, dy) = (x as f32 + 0.5 - 80.0, y as f32 + 0.5 - 60.0);
+            truth[i] = dx * dx + dy * dy <= 45.0 * 45.0;
+            img.px[i] = if truth[i] { [0.62, 0.5, 0.4] } else { [0.45, 0.5, 0.4].map(|v| (v + 0.3 * (rng.f32() - 0.5)).clamp(0.0, 1.0)) };
+        }
+    }
+    let sal = subject::saliency(&img);
+    let mean = |on: bool| {
+        let v: Vec<f32> = sal.iter().zip(&truth).filter(|(_, t)| **t == on).map(|(s, _)| *s).collect();
+        v.iter().sum::<f32>() / v.len() as f32
+    };
+    let (fg, bg) = (mean(true), mean(false));
+    assert!(fg > bg + 0.3, "fg {fg} bg {bg}");
+}
+
 /// The sharpness map only counts when it splits the picture into a sharp and a blurred part.
 #[test]
 fn focus_split_ignores_maps_without_a_sharp_subject() {

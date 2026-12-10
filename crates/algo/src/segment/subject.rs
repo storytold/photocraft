@@ -298,12 +298,40 @@ pub(crate) fn focus_split(sharp: &[f32]) -> f32 {
     ((eta - 0.8) / 0.12).clamp(0.0, 1.0)
 }
 
+/// How far the sharp class's mean background weight must lie below the blurred class's for the
+/// sharp class to count fully as the subject.
+const SUBJECT_WBG_GAP: f32 = 0.25;
+
+/// `0..=1`: how clearly the sharp class of `sharp` (above Otsu's threshold) is less connected to
+/// the frame than the blurred class, by the mean background weight `wbg` of their pixels.
+fn sharp_class_is_subject(sharp: &[f32], labels: &[u32], wbg: &[f32]) -> f32 {
+    let t = otsu(sharp);
+    let (mut hi, mut lo) = ((0.0f64, 0.0f64), (0.0f64, 0.0f64));
+    for (l, v) in labels.iter().zip(sharp) {
+        let w = f64::from(wbg.get(*l as usize).copied().unwrap_or(0.0));
+        let class = if *v >= t { &mut hi } else { &mut lo };
+        class.0 += w;
+        class.1 += 1.0;
+    }
+    if hi.1 <= 0.0 || lo.1 <= 0.0 {
+        return 0.0;
+    }
+    let gap = (lo.0 / lo.1 - hi.0 / hi.1) as f32;
+    (gap / SUBJECT_WBG_GAP).clamp(0.0, 1.0)
+}
+
 /// Blends the per-superpixel mean sharpness into `out` (`0..=1`, re-normalised after), weighted by
 /// [`focus_split`]. Regions that touch the frame keep their background penalty (`wbg`).
 fn blend_sharpness(out: &mut [f32], img: &super::RgbImage, labels: &[u32], wbg: &[f32]) {
     let sharp = super::focus::sharpness(img, 0.0);
-    let share = SHARPNESS_SHARE * focus_split(&sharp);
-    if share <= 0.0 || sharp.len() != out.len() || labels.len() != out.len() {
+    let split = focus_split(&sharp);
+    if split <= 0.0 || sharp.len() != out.len() || labels.len() != out.len() {
+        return;
+    }
+    // The sharp class only is the subject when it is clearly less connected to the frame than the
+    // blurred class; an in-focus backdrop around a smooth subject is the other way round.
+    let share = SHARPNESS_SHARE * split * sharp_class_is_subject(&sharp, labels, wbg);
+    if share <= 0.0 {
         return;
     }
     let n = wbg.len();
