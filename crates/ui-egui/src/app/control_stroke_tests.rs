@@ -203,3 +203,16 @@ fn reads_answer_during_a_held_stroke_and_an_injected_stroke_is_not_gated() {
     assert!(crate::canvas::paint_tool::stroking(h.state()).is_none());
     assert!(alpha(&h, layer, (100, 250)) > 0.9, "the injected stroke painted");
 }
+
+/// An agent's `jobs.cancel` is not held back by the person's stroke: refusing it would let the cancelled job land.
+#[test]
+fn a_job_cancel_during_a_held_stroke_is_not_refused() {
+    let (mut h, tx, _, _) = harness();
+    let (a, b) = ends(&h);
+    begin(&mut h, a, b);
+    let reply = send(&mut h, &tx, "jobs.cancel", json!({"job": 99999}));
+    let r = reply.try_recv().expect("the request is answered at once");
+    assert!(!r["error"].as_str().unwrap_or_default().contains("painting stroke"), "not the stroke refusal: {r}");
+    assert!(crate::canvas::paint_tool::stroking(h.state()).is_some(), "the stroke is still held");
+    finish(&mut h, a, b);
+}
