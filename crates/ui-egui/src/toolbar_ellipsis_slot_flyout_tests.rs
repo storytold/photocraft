@@ -1,7 +1,8 @@
 //! #17831: without Extra Tools the toolbar's "•••" cell is a flyout slot like the others. A press held past the slots'
 //! flyout hold, or a right click, opens a flyout of the one "Edit Toolbar…" row, checked, to the right of the rail; the
 //! row opens Customize Toolbar (#14616). The release that ends the hold, a release away from the flyout and Escape run
-//! nothing, and the current tool stays. A plain click still opens Customize Toolbar (`toolbar_extras_slot_tools_tests`).
+//! nothing, and the current tool stays. A plain click selects the Edit Toolbar pseudo-tool instead (#17833,
+//! `toolbar_ellipsis_click_pseudo_tool_tests`).
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Key, PointerButton, Pos2, vec2};

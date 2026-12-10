@@ -285,6 +285,10 @@ pub type ExportFn = Box<dyn Fn(&Document, &str, &ExportSettings) -> Result<(Vec<
 
 pub type WriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
 
+/// Move the file at a path to the system's trash, where the user can put it back; an error leaves
+/// it where it is. Never deletes a file for good.
+pub type TrashFn = Box<dyn FnMut(&str) -> Result<(), String>>;
+
 /// What a file on disk looked like when a document last read or wrote it: File › Save asks
 /// before replacing a file another app changed since (#6596).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -511,9 +515,11 @@ pub type PenEndFn = Box<dyn Fn() -> Option<bool> + Send + Sync>;
 /// Runs once when the app leaves ([`Services::at_exit`]).
 pub type AtExitFn = Box<dyn FnOnce()>;
 
-/// Polls the platform's optional WinTab packet queue into the app's stylus feed (Windows), with
-/// whether the app window is focused (to re-assert WinTab overlap priority on activation).
-pub type TabletPollFn = Box<dyn FnMut(bool)>;
+/// Polls the platform's tablet reader before each frame's input is processed: the optional WinTab
+/// packet queue into the app's stylus feed (Windows; it reads whether the window is focused, to
+/// re-assert WinTab overlap priority on activation), or the Wayland tablet reader's pen moves and
+/// presses into the frame's input events (Linux).
+pub type TabletPollFn = Box<dyn FnMut(&egui::Context, &mut egui::RawInput)>;
 
 /// Platform services injected by the app binary (file dialogs, codecs), keeping this crate free of
 /// I/O dependencies.
@@ -546,6 +552,9 @@ pub struct Services {
     pub write: Option<WriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
     pub write_new: Option<WriteFn>,
+    /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion);
+    /// `None` on the web and in tests that install none, where no file moves.
+    pub trash: Option<TrashFn>,
     /// Size and modification time of a file (native); `None` on the web, where Save never
     /// writes back to a file.
     pub file_stamp: Option<FileStampFn>,
@@ -666,7 +675,8 @@ pub struct Services {
     /// Which end of the pen is in use, where the platform reports it outside the stylus feed
     /// (Windows: the feed carries no pen samples there). Read for the eraser-end tool switch.
     pub pen_end: Option<PenEndFn>,
-    /// WinTab packet poll (Windows with Windows Ink disabled; see `photocraft_tablet::wintab`).
+    /// Tablet poll: WinTab packets (Windows with Windows Ink disabled; see
+    /// `craft_tablet::wintab`) or the Wayland pointer reader (`craft_tablet::spawn_wayland_pointer`).
     pub tablet_poll: Option<TabletPollFn>,
     /// The persistent brush preset store, loading in the background (desktop; see
     /// `photocraft_engine::preset_store`). Attached to the session once it arrives; without

@@ -209,12 +209,36 @@ pub fn mask_combine(mode: MaskMode, v: f32, t: f32, d: f32) -> f32 {
     r.clamp(0.0, 1.0)
 }
 
+/// Combine stroke coverage `v` with the Dual Brush tip's coverage `t` (Brush Settings › Dual
+/// Brush). Where it differs from [`mask_combine`] it follows the reference application as measured
+/// on a stroke through a soft dual tip (#17315):
+/// - Hard Mix keeps a fully covered pixel even where the dual tip is absent, so a hard main dab
+///   stays solid.
+/// - Linear Height shows the main tip at twice its coverage, less a small dip where the dual tip's
+///   edge crosses a soft main tip; a hard main dab stays solid.
+fn dual_combine(mode: MaskMode, v: f32, t: f32) -> f32 {
+    if v <= 0.0 {
+        return 0.0;
+    }
+    match mode {
+        MaskMode::HardMix => {
+            if v + t >= 1.0 {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        MaskMode::LinearHeight => ((2.0 * v).min(1.0) - t * (1.0 - t) * (1.0 - v).max(0.0).sqrt()).clamp(0.0, 1.0),
+        _ => mask_combine(mode, v, t, 1.0),
+    }
+}
+
 /// How far a Height-mode dab at full depth and coverage reaches into the pattern, in pattern
 /// ranges (measured against Photoshop, #3340).
 const HEIGHT_REACH: f32 = 12.0;
 
 /// Combine brush coverage `v` with a Texture pattern value `t` at `depth` (Brush Settings ›
-/// Texture). Where it differs from [`mask_combine`] (still used for the Dual Brush) it follows
+/// Texture). Where it differs from [`mask_combine`] it follows
 /// Photoshop as measured with single dabs over a grey ramp (#3340):
 /// - Subtract takes `depth × t` away, so a white pattern removes the most paint.
 /// - Color Dodge and Color Burn move the pattern toward their neutral colour as depth falls.
@@ -283,6 +307,8 @@ pub struct BrushContext {
     /// The target is a 32-bit RGB or Grayscale document, where the reference's aliased round tip
     /// is smaller ([`float_aliased_radius`]).
     float_target: bool,
+    /// The target stores 8-bit samples, the only depth the Eraser's soft build-up falloff is measured at (#17663).
+    u8_target: bool,
 }
 
 fn prepare_pattern(b: &BrushSettings) -> Option<Arc<PatternImage>> {
@@ -318,6 +344,7 @@ impl BrushContext {
     /// opts into the sampled-tip pixel hotspot; formatless coverage and float keep their mapping.
     pub fn for_format(mut self, fmt: Option<PixelFormat>) -> Self {
         self.pixel_hotspot = fmt.is_some_and(|f| matches!(f.sample, SampleType::U8 | SampleType::U16));
+        self.u8_target = fmt.is_some_and(|f| f.sample == SampleType::U8);
         self.float_target = fmt.is_some_and(|f| f.sample == SampleType::F32 && matches!(f.mode, ColorMode::Rgb | ColorMode::Grayscale));
         self
     }
@@ -335,6 +362,7 @@ impl BrushContext {
             pixel_hotspot: false,
             brush,
             float_target: false,
+            u8_target: false,
         }
     }
 
@@ -527,10 +555,14 @@ impl BrushContext {
             (pc, ps, 1.0 / d.proj_scale.max(0.05) - 1.0)
         });
         let r = d.radius;
-        let ro = d.roundness.max(0.5 / r).min(1.0);
-        let float_round = aliased && self.float_target && mips.is_none() && !b.square && ro >= 1.0 && d.angle == 0.0;
-        let rm = float_round.then(|| float_aliased_radius(r)).flatten().unwrap_or_else(|| (r * ro).max(0.5));
-        let profile = TipProfile::new(rm.max(0.5), hardness);
+        let (ro, axis_rm) = dab_axes(d, aliased, mips.is_some());
+        let float_round = aliased && self.float_target && mips.is_none() && !b.square && d.roundness.max(0.5 / r).min(1.0) >= 1.0 && d.angle == 0.0;
+        let rm = float_round.then(|| float_aliased_radius(r)).flatten().unwrap_or(axis_rm);
+        let profile = if b.erase && b.build_up && !dual && self.u8_target {
+            TipProfile::eraser_build_up(rm.max(0.5), hardness)
+        } else {
+            TipProfile::new(rm.max(0.5), hardness)
+        };
         let reach = if aliased || mips.is_some() { rm } else { profile.reach().max(rm) };
         let reach2 = (reach + 0.5) * (reach + 0.5);
         // Sampled-tip mapping.
@@ -705,7 +737,11 @@ impl BrushContext {
             None => c,
         };
         if let Some(dv) = dual {
-            m = mask_combine(b.dual_brush.mode, m, dv, 1.0);
+            let db = &b.dual_brush;
+            // Only a plain round dual tip was measured (#17315); Flip, Count with Both Axes and other
+            // tip shapes keep the previous combine.
+            let measured = matches!(db.tip, TipShape::Round) && db.roundness >= 1.0 && !db.flip && !(db.both_axes && db.count > 1);
+            m = if measured { dual_combine(db.mode, m, dv) } else { mask_combine(db.mode, m, dv, 1.0) };
         }
         if self.texture.is_some() && !b.texture.each_tip {
             m = texture_combine_for_tip(
@@ -964,15 +1000,21 @@ impl DabValues<'_> {
                 }
                 let c = tile.cov[ti];
                 let nv = if ceil > c { c + v * (ceil - c) } else { c };
-                if nv <= c {
-                    continue;
-                }
                 if let Some(col) = color {
-                    let k = if c < 1.0 { (nv - c) / (1.0 - c) } else { 0.0 };
+                    // The dab lies over the stroke's earlier dabs with its own strength `v`, also
+                    // where coverage is already at the ceiling: a later colour paints on top. The
+                    // earlier dabs' strength is the coverage before the ceiling (`c / ceil`), so the
+                    // mix does not depend on the opacity and does not jump at the ceiling. A dab whose
+                    // ceiling is below the coverage counts only by that part (none at 0 %).
+                    let (under_a, w) = if ceil > c { (c / ceil, v) } else { (1.0, if c > 0.0 { v * ceil.max(0.0) / c } else { 0.0 }) };
+                    let k = if c > 0.0 { w / (w + under_a * (1.0 - w)) } else { 1.0 };
                     let p = &mut tile.col[ti * nc..(ti + 1) * nc];
                     for i in 0..nc {
-                        p[i] = col[i] * k + p[i] * (1.0 - k);
+                        let under = if c > 0.0 { p[i] / c } else { 0.0 };
+                        p[i] = (under + (col[i] - under) * k) * nv;
                     }
+                } else if nv <= c {
+                    continue;
                 }
                 tile.cov[ti] = nv;
             }
@@ -1305,6 +1347,12 @@ impl StrokeRenderer {
     /// [`Smoother::string`](crate::dynamics::Smoother::string)).
     pub fn smoothing_string(&self) -> Option<([f64; 2], [f64; 2])> {
         self.generator.smoothing_string()
+    }
+
+    /// Pulled String Mode's brush end and string length (see
+    /// [`Smoother::pulled_string`](crate::dynamics::Smoother::pulled_string)).
+    pub fn pulled_string(&self) -> Option<([f64; 2], f64)> {
+        self.generator.pulled_string()
     }
 
     /// Feed input points (any chunking gives the same result).
@@ -1702,12 +1750,20 @@ pub fn render_stroke_clipped(
     r.composite(&pre, target, selection, lock_transparency, true)
 }
 
+/// Effective roundness and minor semi-axis of `d` (#17758: a 2 or 3 px computed Pencil tip is always the full square).
+fn dab_axes(d: &Dab, aliased: bool, sampled: bool) -> (f32, f32) {
+    let small_pencil = aliased && !sampled && (2.0..=3.0).contains(&(2.0 * d.radius).round());
+    let ro = if small_pencil { 1.0 } else { d.roundness.max(0.5 / d.radius).min(1.0) };
+    let rm = if small_pencil { d.radius.max(0.5) } else { (d.radius * ro).max(0.5) };
+    (ro, rm)
+}
+
 // With zero angle, the transform only changes signs. For circles, any rotation preserves
 // radial distance. Both cases can omit the transform (projection is excluded by the caller).
 #[inline(never)]
 fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32) {
     let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
-    let ro = d.roundness.max(0.5 / d.radius).min(1.0);
+    let (ro, _) = dab_axes(d, aliased, false);
     let w = rect.width() as usize;
     if w == 0 {
         return;
