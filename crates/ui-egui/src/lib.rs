@@ -36,6 +36,7 @@ pub mod file_dialog;
 mod file_info_ui;
 pub mod file_open;
 pub mod frame_stages;
+pub mod genai_ui;
 pub mod gpu_memo;
 pub mod gpu_status;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -755,6 +756,8 @@ pub struct PhotocraftApp {
     /// Preferences, autosave and snapping runtime state (see `prefs_ui`, `snap_ui`).
     pub(crate) prefs_rt: prefs_ui::Runtime,
     pub(crate) updates_rt: updates_ui::Runtime,
+    /// Generative Fill's shell state (see `genai_ui`).
+    pub(crate) genai: genai_ui::Runtime,
     /// Close, Revert or Exit parked behind the unsaved-changes prompt (see `discard_ui`).
     pub(crate) discard: Option<discard_ui::Prompt>,
     /// Original active document while an answered close resumes; outer None means no override.

@@ -118,6 +118,8 @@ pub(crate) mod params {
 
     /// Every family of parameter dialogs, first match wins; the generic filter family owns what is left.
     pub(crate) const PARAM_FAMILIES: &[ParamFamily] = &[
+        // Before the generic form families, which would take its command keys for their own.
+        crate::genai_ui::FAMILY,
         ParamFamily { check: Some(fill_ui::check), ..ParamFamily::new(fill_ui::owns, fill_ui::run) },
         ParamFamily { check: Some(fill_ui::check), footer: Some(fill_script_ui::footer), ..ParamFamily::new(fill_script_ui::owns, fill_script_ui::run) },
         ParamFamily { check: Some(stroke_ui::check), ..ParamFamily::new(stroke_ui::owns, stroke_ui::run) },
@@ -667,6 +669,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     filter_preview_ui::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
     raw_options_ui::poll(app);
+    crate::genai_ui::feed(app, ui.ctx());
     alerts::feed_restored_warning(app, ui.ctx());
     find_replace_ui::show(app, ui.ctx());
     app.framework.dialogs.run(ui);

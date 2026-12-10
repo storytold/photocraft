@@ -484,6 +484,7 @@ fn marquee(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     constraint_fields(app, ui, sized);
     divider(ui);
     select_and_mask(app, ui);
+    crate::genai_ui::options_bar_button(app, ui);
 }
 
 /// A faint hint after the members.
@@ -504,6 +505,7 @@ fn lasso(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
         divider(ui);
     }
     select_and_mask(app, ui);
+    crate::genai_ui::options_bar_button(app, ui);
     let enter = crate::shortcuts::pretty("Enter");
     // The framework's selection tools own the open outline the hints follow.
     if tool == Tool::MagneticLasso {
@@ -592,6 +594,7 @@ fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     divider(ui);
     select_subject(app, ui, tl!("No subject found — try Object Selection or the Lasso"));
     select_and_mask(app, ui);
+    crate::genai_ui::options_bar_button(app, ui);
 }
 
 /// Whether the Selection Brush's Overlay Option popup is open, kept by the framework per viewer.
