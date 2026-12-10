@@ -5,7 +5,7 @@
 //! included), calls [`persist`] while Remember Workspace Changes is on. The arrangement itself is `app.ui.docking`
 //! (`panel_docking`); a save from before the workspace migrates once when it loads.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::PhotocraftApp;
 use crate::state::Panels;
@@ -31,26 +31,35 @@ pub fn persist(app: &mut PhotocraftApp) {
 /// while Remember Workspace Changes is on, as [`persist`] does for the rest of the layout (#19762). Hiding, pinning
 /// and resetting the bar change no dock layout, so nothing saved them; the app calls this when it quits. Only those
 /// two fields change: the rest of the remembered layout stays as its own saves left it. With no layout remembered
-/// yet, a bar that is shown at automatic placement needs nothing saved, and nothing is: remembering the whole layout
-/// then would keep the default workspace as it is now. Otherwise the whole layout is remembered, since a launch reads
-/// the chrome flags only as a whole.
+/// yet, a bar that is shown at automatic placement needs nothing saved, and nothing is; a hidden or pinned one is
+/// saved as a `panels` object that holds only the bar's two fields (#20163). Remembering the whole layout there would
+/// keep the default workspace and the other chrome flags as they are now, so a later release's default would never
+/// reach the user: a launch reads a save with no workspace as the default one, and missing chrome flags as shown.
 pub fn persist_task_bar(app: &mut PhotocraftApp) {
     if !app.session.prefs().workspace.remember_workspace_changes {
         return;
     }
     let mut saved = app.session.prefs().panel_layout.clone();
-    match saved.get_mut("panels").and_then(Value::as_object_mut) {
-        Some(panels) => {
-            panels.insert("context_task_bar".into(), Value::Bool(app.ui.panels.context_task_bar));
-            match serde_json::to_value(app.ui.panels.task_bar) {
-                Ok(place) => {
-                    panels.insert("task_bar".into(), place);
-                }
-                Err(err) => log::warn!("Preferences: could not save the task bar's place: {err}"),
-            }
+    let untouched = app.ui.panels.context_task_bar && app.ui.panels.task_bar == crate::state::TaskBarPlace::default();
+    if saved.get("panels").and_then(Value::as_object).is_none() {
+        if untouched {
+            return;
         }
-        None if app.ui.panels.context_task_bar && app.ui.panels.task_bar == crate::state::TaskBarPlace::default() => return,
-        None => saved = snapshot(app),
+        if !saved.is_object() {
+            saved = Value::Object(Map::new());
+        }
+        if let Some(layout) = saved.as_object_mut() {
+            layout.insert("panels".into(), Value::Object(Map::new()));
+        }
+    }
+    if let Some(panels) = saved.get_mut("panels").and_then(Value::as_object_mut) {
+        panels.insert("context_task_bar".into(), Value::Bool(app.ui.panels.context_task_bar));
+        match serde_json::to_value(app.ui.panels.task_bar) {
+            Ok(place) => {
+                panels.insert("task_bar".into(), place);
+            }
+            Err(err) => log::warn!("Preferences: could not save the task bar's place: {err}"),
+        }
     }
     if app.session.prefs().panel_layout != saved {
         app.session.prefs.remember(|prefs| prefs.panel_layout = saved);
