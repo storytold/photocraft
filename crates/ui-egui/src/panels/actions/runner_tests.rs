@@ -1999,6 +1999,29 @@ fn a_paused_playback_keeps_its_automation_gate_when_the_dialog_is_confirmed() {
     assert!(app.ui.status.contains("select.all denied"), "{}", app.ui.status);
 }
 
+/// A TIFF package parked under a paused playback: OK on TIFF Options runs the final `file.package`
+/// params through the gate the playback captured, as the form's own OK does, and a refusal writes nothing.
+#[test]
+fn a_tiff_package_step_dialog_is_judged_by_the_playbacks_gate() {
+    /// Refuses a package once TIFF Options have filled in its encoder settings.
+    fn deny_tiff_package(id: &str, p: &Value) -> photocraft_engine::Result<()> {
+        if id == "file.package" && p.get("tiffCompression").is_some() { Err(photocraft_engine::EngineError::Other("package denied".into())) } else { Ok(()) }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "#336699"})).unwrap();
+    app.session.saved_to(root.path().join("Artwork.tif").to_string_lossy().into_owned());
+    let package_dir = root.path().join("Artwork Folder");
+    add_action(&mut app, new_action("Pack", vec![("select.all".into(), json!({}))]));
+    let token = app.paused_playbacks.pause("Pack".into(), 1, Some(deny_tiff_package));
+    let dialog = crate::tiff_options_ui::park_package(&mut app, package_dir.to_string_lossy().into_owned(), Some(token)).unwrap();
+    assert!(app.parked_save.is_some(), "TIFF Options is asked");
+    assert!(answer_ok(&mut app, dialog.value()).is_err());
+    assert!(app.ui.status.contains("package denied"), "{}", app.ui.status);
+    assert!(!package_dir.exists(), "the refused package wrote nothing");
+    assert!(app.paused_playbacks.paused.is_empty());
+}
+
 /// An action automation wrote, bound to a key, plays under the desktop's automation policy
 /// when the user presses the key: its file step is refused, not run with the user's access.
 #[test]

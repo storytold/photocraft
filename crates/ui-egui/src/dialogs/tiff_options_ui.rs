@@ -200,7 +200,9 @@ pub(crate) fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedS
         if let Some(layers) = choice.layers {
             params["tiffLayers"] = layers.into();
         }
-        let result = app.with_document(doc, |app| app.session.execute("file.package", params).map_err(|e| e.to_string()));
+        // The final params go through the paused action's captured gate, as every other step
+        // dialog's OK does ([`crate::actions::run_step_token`]).
+        let result = app.with_document(doc, |app| crate::actions::run_step_token(app, action_token, "file.package", params));
         match result {
             Ok(result) => {
                 crate::notices::io_result_warnings(app, &result, "Package");

@@ -1051,6 +1051,15 @@ pub(crate) fn run_step_dialog(app: &mut PhotocraftApp, dialog: DialogId, command
     }
 }
 
+/// [`run_step_dialog`] for a dialog that already carries its playback `token` (`None`: opened by
+/// hand), such as a parked TIFF package whose confirmation runs after the form closed.
+pub(crate) fn run_step_token(app: &mut PhotocraftApp, token: Option<u64>, command: &str, params: Value) -> Result<Value, String> {
+    match token {
+        Some(token) => run_paused_command(app, token, command, params),
+        None => app.run(command, params),
+    }
+}
+
 /// [`run_step_dialog`] for the playback `token` names, which Check Spelling holds itself.
 fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params: Value) -> Result<Value, String> {
     let paused = app.paused_playbacks.paused.get(&token).ok_or("this dialog doesn't belong to a paused action")?;
