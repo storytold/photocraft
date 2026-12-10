@@ -17,7 +17,7 @@ use photocraft_engine::color_cmds::ColorExt;
 use photocraft_geom::{Affine, Point};
 use serde_json::json;
 
-use super::{PathClick, layout, path_target, text_layer};
+use super::{PathClick, PathSource, layout, path_target, text_layer};
 use crate::PhotocraftApp;
 use crate::canvas::testing::{ToolEvent, tool_event, tool_event_response};
 
@@ -2274,7 +2274,7 @@ fn clicking_inside_a_shape_starts_area_type_in_one_step() {
     use photocraft_doc::text::TextShape;
     let mut app = new_app();
     let shape = ellipse_layer(&mut app);
-    assert!(matches!(path_target(&app, 400.0, 350.0), Some(PathClick::Area { shape: Some(s) }) if s == shape));
+    assert!(matches!(path_target(&app, 400.0, 350.0), Some(PathClick::Area { source: PathSource::Shape(s) }) if s == shape));
     let before = app.session.active().unwrap().history.entries().len();
     click_at(&mut app, 400.0, 350.0);
     let id = LayerId(app.ui.text_edit.as_ref().expect("editing").layer);
@@ -2378,7 +2378,7 @@ fn over_existing_type_on_a_shape_the_pointer_is_the_plain_i_beam_and_a_click_edi
     let mut h = harness(1.0, app);
     let on_text = glyph(&mut h, LayerId(text), 1, 0.5);
     let d = crate::canvas::testing::view(h.state()).expect("a canvas view").to_doc(on_text);
-    assert!(matches!(path_target(h.state(), d.x, d.y), Some(PathClick::Area { shape: Some(s) }) if s == shape), "the text sits inside the shape");
+    assert!(matches!(path_target(h.state(), d.x, d.y), Some(PathClick::Area { source: PathSource::Shape(s) }) if s == shape), "the text sits inside the shape");
     h.hover_at(on_text);
     h.run_steps(2);
     assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Text, "a click here edits the type, so the plain I-beam");
@@ -2398,19 +2398,19 @@ fn over_existing_type_on_a_shape_the_pointer_is_the_plain_i_beam_and_a_click_edi
 fn an_unselected_work_path_is_not_an_area_target() {
     // The canvas draws a Work Path only while it is selected in Paths (or a path tool is active,
     // #6551). One left unselected, as after Ctrl-click Load as Selection, is invisible with the
-    // Type tool, so a click inside it is plain point text; its outline still takes type on a
-    // path, as before area type (#5180).
+    // Type tool, so a click inside it or on its outline is plain point text (#12704).
     let mut app = new_app();
     std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).work_path =
         Some(photocraft_doc::Path::new(vec![photocraft_doc::Subpath::polygon(&[(300.0, 300.0), (700.0, 300.0), (700.0, 500.0), (300.0, 500.0)])]));
     app.ui.selected_path = None;
     assert!(path_target(&app, 500.0, 400.0).is_none(), "inside a hidden work path");
-    assert!(matches!(path_target(&app, 500.0, 301.0), Some(PathClick::OnPath { shape: None, .. })));
+    assert!(path_target(&app, 500.0, 301.0).is_none(), "on a hidden work path's outline");
     click_at(&mut app, 500.0, 400.0);
     let id = LayerId(app.ui.text_edit.as_ref().expect("editing").layer);
     assert_eq!(text_layer(&app.session.active().unwrap().doc, id).unwrap().shape, photocraft_doc::text::TextShape::Point);
     app.ui.selected_path = Some("work".into());
-    assert!(matches!(path_target(&app, 500.0, 400.0), Some(PathClick::Area { shape: None })));
+    assert!(matches!(path_target(&app, 500.0, 400.0), Some(PathClick::Area { source: PathSource::Work })));
+    assert!(matches!(path_target(&app, 500.0, 301.0), Some(PathClick::OnPath { source: PathSource::Work, .. })));
 }
 
 /// The options bar's alignment buttons show the type layer's paragraph, as Photoshop's bar
