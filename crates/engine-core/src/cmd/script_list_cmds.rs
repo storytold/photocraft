@@ -71,6 +71,9 @@ fn entry_over_limits(e: &LoadedScript) -> Option<String> {
     if e.name.len() > MAX_NAME_BYTES || e.path.as_ref().is_some_and(|p| p.len() > MAX_NAME_BYTES) {
         return Some(format!("a listed script's name or path can be at most {MAX_NAME_BYTES} bytes"));
     }
+    if e.path.is_none() && e.source.is_none() {
+        return Some("a listed script needs its file or its text".to_owned());
+    }
     if e.tags.len() > MAX_TAGS || e.tags.iter().any(|t| t.chars().count() > MAX_TAG_CHARS) {
         return Some(format!("a script can have at most {MAX_TAGS} tags of at most {MAX_TAG_CHARS} characters"));
     }
@@ -82,7 +85,7 @@ fn entry_over_limits(e: &LoadedScript) -> Option<String> {
 pub(crate) fn within_limits(mut entries: Vec<LoadedScript>) -> Vec<LoadedScript> {
     let mut kept = 0;
     // An entry with neither a file nor a text can't run, and holds no name from one that can.
-    entries.retain(|e| entry_over_limits(e).is_none() && (e.path.is_some() || e.source.is_some()));
+    entries.retain(|e| entry_over_limits(e).is_none());
     // The first text of a name that fits is kept, as a load would replace it ([`over_limits`]);
     // a later one of that name is dropped without counting toward the total.
     let mut names = std::collections::HashSet::new();
@@ -436,7 +439,9 @@ mod tests {
         let long = "x".repeat(MAX_STORED_SOURCE + 1);
         let kept = within_limits(serde_json::from_value(json!([{"name": "a.jsx", "source": long}, {"name": "a.jsx", "source": "2"}])).unwrap());
         assert_eq!(kept.iter().map(|e| e.source.as_deref()).collect::<Vec<_>>(), [Some("2")]);
-        // Nor does an entry with no text at all.
+        // Nor does an entry with no text at all, which a preference set refuses.
+        let bare = json!([{"name": "b.jsx"}]);
+        assert!(s.execute("prefs.set", json!({"path": "scripts.entries", "value": bare})).is_err());
         let kept = within_limits(serde_json::from_value(json!([{"name": "a.jsx"}, {"name": "a.jsx", "source": "2"}])).unwrap());
         assert_eq!(kept.iter().map(|e| e.source.as_deref()).collect::<Vec<_>>(), [Some("2")]);
     }
