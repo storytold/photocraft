@@ -685,6 +685,30 @@ fn a_mask_past_the_size_limits_is_an_error() {
     assert!(channel.is_some());
 }
 
+/// autocraft-bot on #10262: a dense mask past the gather size is written band by band, as a layer
+/// is, to the bytes of one written whole; only a sparse box that large is refused (above).
+#[test]
+fn a_dense_mask_past_the_gather_size_is_written_band_by_band() {
+    use photocraft_geom::Rect;
+    let doc = document(203, 157);
+    let ex = writer(&doc);
+    let mut m = photocraft_doc::LayerMask::hide_all();
+    let r = Rect::new(0, 0, 203, 157);
+    let values: Vec<f32> = (0..203 * 157).map(|i| if (i / 40) % 3 == 0 { 0.5 } else { (i % 251) as f32 / 250.0 }).collect();
+    m.surface.write_region(r, &values);
+    let (_, whole) = ex.mask(&m, None).unwrap();
+    let whole = whole.expect("a mask channel");
+    for rows in [1usize, 7, 1000] {
+        banded::BANDS_DONE.set(0);
+        banded::BANDS_FOR_TESTS.set(Some((0, rows * 203 + 3)));
+        let banded_mask = ex.mask(&m, None);
+        banded::BANDS_FOR_TESTS.set(None);
+        let (_, channel) = banded_mask.unwrap_or_else(|e| panic!("{rows} rows a band: {e}"));
+        assert!(banded::BANDS_DONE.get() > 0, "{rows} rows a band: written in bands");
+        assert_eq!(channel.expect("a mask channel"), whole, "{rows} rows a band: the bytes of one written whole");
+    }
+}
+
 /// The layer record of a layer whose user mask is past the limits: the mask is left out (no
 /// `-2` channel) with a warning, and the vector mask's density and feather are still written,
 /// as the parameters-only mask record.

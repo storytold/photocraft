@@ -295,16 +295,23 @@ impl Ex<'_> {
         if !within_psd_limit(r) {
             return Err(format!("it spans {}×{} px, past the PSD limit of {} px", r.width(), r.height(), photocraft_psd::header::MAX_DIMENSION));
         }
-        // The mask is gathered as one dense rectangle: a few pixels far apart within the limit
-        // can still make a box too large to gather. A layer takes the banded path at this size
-        // (`banded::banded_from`); a mask has none, so it is refused and the layer saves without
-        // it rather than reserving a buffer that size.
+        // Past the gather size a mask is written band by band, as a layer is (`banded`), so a
+        // dense full-canvas mask still saves (autocraft-bot on #10262). A few pixels far apart
+        // within the limit can still make such a box: when the tiles the mask holds cover less
+        // than half of it, it is refused and the layer saves without it, rather than encoding a
+        // box of mostly nothing band after band (#8612).
         let dense = u64::from(r.width()).saturating_mul(u64::from(r.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
-        if dense > banded::banded_from() {
-            return Err(format!("it spans {}×{} px, too large to write", r.width(), r.height()));
+        let banded = dense > banded::banded_from();
+        if banded {
+            let tile = u64::from(photocraft_geom::TILE_SIZE.unsigned_abs()).pow(2);
+            let held = (s.tile_count() as u64).saturating_mul(tile);
+            let area = u64::from(r.width()).saturating_mul(u64::from(r.height()));
+            if held.saturating_mul(2) < area {
+                return Err(format!("it spans {}×{} px but holds pixels in little of it, too sparse to write", r.width(), r.height()));
+            }
         }
         let (w, h) = (r.width() as usize, r.height() as usize);
-        let plane = if r.is_empty() { Vec::new() } else { deinterleave(&s.to_interleaved(r), 1, self.mask_fmt.sample, &[false]).remove(0) };
+        let plane = if r.is_empty() || banded { Vec::new() } else { deinterleave(&s.to_interleaved(r), 1, self.mask_fmt.sample, &[false]).remove(0) };
         let mut flags = 0u8;
         if !m.linked {
             flags |= PsdMask::FLAG_RELATIVE;
@@ -325,7 +332,8 @@ impl Ex<'_> {
             real: None,
             real_first: true,
         };
-        Ok((MaskData::Mask(pm), Some(self.encode(-2, &plane, w, h)?)))
+        let channel = if banded { self.banded_mask(&s, r)? } else { self.encode(-2, &plane, w, h)? };
+        Ok((MaskData::Mask(pm), Some(channel)))
     }
 
     /// Prefer numbers above imported layer IDs, wrapping safely at u32::MAX.

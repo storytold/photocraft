@@ -62,37 +62,72 @@ struct Channel {
     parts: Parts,
 }
 
+/// What a banded pass writes: which interleaved components become which PSD channels.
+struct Planes {
+    /// Components per gathered pixel.
+    n: usize,
+    /// Per component: stored inverted (CMYK ink).
+    invert: Vec<bool>,
+    /// The channels in write order: PSD channel id and the component it takes.
+    channels: Vec<(i16, usize)>,
+    sample: photocraft_color::SampleType,
+    /// 16-bit Lab: the chroma components are recentred as the whole-layer path does.
+    lab16: bool,
+}
+
 impl Ex<'_> {
     /// The channels of `s` over `r` (non-empty), alpha first, encoded band by band.
     pub(super) fn banded_channels(&self, s: &Surface, r: photocraft_geom::Rect) -> Vec<ChannelData> {
+        let mut invert = vec![self.cmyk; self.cc];
+        invert.push(false);
+        let planes = Planes {
+            n: self.cc + 1,
+            invert,
+            // Alpha (component cc) is channel -1, then the colour channels.
+            channels: std::iter::once((-1, self.cc)).chain((0..self.cc).map(|k| (k as i16, k))).collect(),
+            sample: self.fmt.sample,
+            lab16: self.fmt.mode == photocraft_color::ColorMode::Lab && self.fmt.sample == photocraft_color::SampleType::U16,
+        };
         // RLE fails only on a row too long for its count (not within PSD/PSB limits); then the
         // layer is written raw, as a channel encoded whole falls back to.
-        match self.banded_pass(s, r, self.compression()) {
+        match self.banded_pass(s, r, self.compression(), &planes) {
             Ok(channels) => channels,
             // Cancelled: the caller sees the interrupt and discards the whole model, so don't
             // encode the layer again.
             Err(_) if self.ctl.cancelled() => self.empty_channels(),
-            Err(_) => self.banded_pass(s, r, Compression::Raw).unwrap_or_else(|_| self.empty_channels()),
+            Err(_) => self.banded_pass(s, r, Compression::Raw, &planes).unwrap_or_else(|_| self.empty_channels()),
         }
     }
 
-    fn banded_pass(&self, s: &Surface, r: photocraft_geom::Rect, compression: Compression) -> photocraft_psd::Result<Vec<ChannelData>> {
+    /// A layer mask's plane over `r` (non-empty) as the `-2` channel, encoded band by band: a mask
+    /// too large to gather whole (autocraft-bot on #10262). `s` is in the mask format.
+    pub(super) fn banded_mask(&self, s: &Surface, r: photocraft_geom::Rect) -> Result<ChannelData, String> {
+        let planes = Planes { n: 1, invert: vec![false], channels: vec![(-2, 0)], sample: s.format().sample, lab16: false };
+        let pass = |compression| self.banded_pass(s, r, compression, &planes).map(|mut c| c.remove(0));
+        match pass(self.compression()) {
+            Ok(channel) => Ok(channel),
+            Err(e) if self.ctl.cancelled() => Err(e.to_string()),
+            Err(_) => pass(Compression::Raw).map_err(|e| e.to_string()),
+        }
+    }
+
+    fn banded_pass(&self, s: &Surface, r: photocraft_geom::Rect, compression: Compression, spec: &Planes) -> photocraft_psd::Result<Vec<ChannelData>> {
         let (w, h) = (r.width() as usize, r.height() as usize);
         let bpp = s.format().bytes_per_pixel();
         let band_rows = (band_bytes() / (w * bpp).max(1)).max(1);
-        let depth = psd_depth(self.fmt.sample);
+        let depth = psd_depth(spec.sample);
         let count = if self.version.is_psb() { 4 } else { 2 };
         let head = if compression == Compression::Rle { h.checked_mul(count).ok_or(PsdError::LimitExceeded("row count overflow"))? } else { 0 };
-        let mut channels: Vec<Channel> = (0..=self.cc)
-            .map(|k| Channel {
-                id: k as i16 - 1,
+        let mut channels: Vec<Channel> = spec
+            .channels
+            .iter()
+            .map(|&(id, _)| Channel {
+                id,
                 table: Vec::with_capacity(head),
                 zip: (compression == Compression::ZipPrediction).then(|| flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default())),
                 parts: Parts::new(self.stage.clone(), head),
             })
             .collect();
-        let mut invert = vec![self.cmyk; self.cc];
-        invert.push(false);
         let ctl = self.ctl;
         let check = || if ctl.cancelled() { Err(PsdError::Invalid("cancelled".into())) } else { Ok(()) };
         for y in (0..h).step_by(band_rows) {
@@ -106,15 +141,15 @@ impl Ex<'_> {
             for piece in pieces {
                 bytes.extend_from_slice(&piece);
             }
-            if self.fmt.mode == photocraft_color::ColorMode::Lab && self.fmt.sample == photocraft_color::SampleType::U16 {
-                crate::pixels::lab16_chroma(&mut bytes, self.cc + 1, false);
+            if spec.lab16 {
+                crate::pixels::lab16_chroma(&mut bytes, spec.n, false);
             }
-            let mut planes: Vec<Option<Vec<u8>>> = deinterleave(&bytes, self.cc + 1, self.fmt.sample, &invert).into_iter().map(Some).collect();
+            let mut planes: Vec<Option<Vec<u8>>> = deinterleave(&bytes, spec.n, spec.sample, &spec.invert).into_iter().map(Some).collect();
             drop(bytes);
             let layout = PlaneLayout { planes: 1, width: w, height: rows, depth, version: self.version };
-            // Alpha (planes[cc]) is channel 0, then the colour channels; each on its own thread.
+            // Each channel takes its component's plane, and is encoded on its own thread.
             let work: Vec<(&mut Channel, Vec<u8>)> =
-                channels.iter_mut().enumerate().map(|(k, c)| (c, planes[if k == 0 { self.cc } else { k - 1 }].take().unwrap_or_default())).collect();
+                channels.iter_mut().zip(&spec.channels).map(|(c, &(_, k))| (c, planes.get_mut(k).and_then(Option::take).unwrap_or_default())).collect();
             let done = crate::pixels::par_map(work, |(c, mut plane)| -> photocraft_psd::Result<()> {
                 check()?;
                 match compression {
