@@ -209,9 +209,9 @@ fn stop_closed_timeline(app: &mut PhotocraftApp, closed: &[String]) {
     }
 }
 
-/// What of the panels' specs changes while the app runs: the labels, in the interface language, and the toolbar's cell
-/// count. The rest of a spec comes from the registry. The dock holds it in a `Tracked` and reads specs only when its
-/// revision moves.
+/// What of the panels' specs changes while the app runs: the labels, in the interface language, the toolbar's cell
+/// count, and the Layers panel's measured minimum width. The rest of a spec comes from the registry. The dock holds it
+/// in a `Tracked` and reads specs only when its revision moves.
 #[derive(Clone, Debug, Default, PartialEq, PlainData)]
 pub(crate) struct DockSpecs {
     /// The interface language the labels are in.
@@ -224,18 +224,31 @@ pub(crate) struct DockSpecs {
     toolbar_cells: usize,
     /// A standalone Tool Presets window can be narrower than a docked or shared group.
     tool_presets_floating_alone: bool,
+    /// Whether egui's fonts have initialized for text measurement.
+    fonts_ready: bool,
+    /// Density preference discriminant (`UiDensity`), so compact/comfortable switches refresh panel minimums.
+    density: u8,
+    /// Active UI font scale bits from the installed font stack, so UI Font Size changes refresh panel minimums.
+    font_scale_bits: u32,
+    /// Measured least width of the Layers panel so its filter, blend/Opacity and Lock/Fill rows never wrap or clip.
+    layers_min_width: f32,
 }
 
 impl DockSpecs {
-    /// The specs' model for the interface language and the toolbar now.
+    /// The specs' model for the interface language, density, font scale and toolbar now.
     fn of(app: &PhotocraftApp) -> Self {
         let labels = registry::PANELS.iter().map(|entry| (entry.id.to_owned(), (entry.label)())).collect();
+        let (fonts_ready, density, font_scale_bits) = layers_width_key(app);
         DockSpecs {
             lang: crate::i18n::current().code().to_owned(),
             labels,
             documents: tl!("Documents").to_string(),
             toolbar_cells: super::toolbar::cells(app),
             tool_presets_floating_alone: tool_presets_floating_alone(app),
+            fonts_ready,
+            density,
+            font_scale_bits,
+            layers_min_width: layers_min_width(app, fonts_ready),
         }
     }
 }
@@ -266,14 +279,99 @@ fn tool_presets_floating_alone(app: &PhotocraftApp) -> bool {
     app.ui.docking.layout().floating.iter().any(|window| window.contains("toolPresets") && window.panels().count() == 1)
 }
 
-/// Keep the specs while the language, toolbar shape and floating Tool Presets limit are unchanged.
+/// The inputs that affect [`layers_min_width`]: font readiness, UI density and active font stack scale.
+fn layers_width_key(app: &PhotocraftApp) -> (bool, u8, u32) {
+    let ctx = app.ctx();
+    let fonts_ready = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT) > 0;
+    let density = match app.session.prefs().interface.density {
+        photocraft_engine::prefs::UiDensity::Compact => 0,
+        photocraft_engine::prefs::UiDensity::Comfortable => 1,
+    };
+    let font_scale_bits = if fonts_ready { ctx.fonts(|f| f.definitions().font_data.values().next().map_or(0, |data| data.tweak.scale.to_bits())) } else { 0 };
+    (fonts_ready, density, font_scale_bits)
+}
+
+/// The least width of the Layers panel that keeps its filter bar, Blend/Opacity row and Lock/Fill row
+/// on single lines inside the panel without stacking captions above fields or clipping controls.
+fn layers_min_width(app: &PhotocraftApp, fonts_ready: bool) -> f32 {
+    use craft::layers::ui::filter::LayerFilterWords;
+    use craft::layers::ui::rows::BlendRowsWords;
+    use craft::theme::ControlSize;
+    use craft::ui::runtime::env::Env;
+    use craft::ui::runtime::words::CommonWords;
+    use craft::ui::style::{StyleCx, TypeRole};
+
+    let ctx = app.ctx();
+    let fallback = registry::entry("layers").map_or(220.0, |entry| entry.min[0]);
+    StyleCx::with_root(ctx, |cx| {
+        let tokens = cx.tokens;
+        if !fonts_ready {
+            return fallback.max(tokens.size.dock.column).ceil();
+        }
+        let env = Env::of_root(ctx);
+        let common = env.words::<CommonWords>();
+        let filter_words = env.words::<LayerFilterWords>();
+        let blend_words = env.words::<BlendRowsWords>();
+
+        let control = cx.control();
+        let small = cx.control_of(ControlSize::Sm);
+        let pad_x = 2.0 * tokens.space.pad.regular + 2.0 * tokens.stroke.thin;
+        let label_gap = tokens.space.gap.inline;
+        let caption_width = |word: &str| {
+            let formatted = common.caption.fill(&[("caption", word)]);
+            cx.text_width(TypeRole::Label, formatted.as_str())
+        };
+
+        // Select chrome: side padding, gap and disclosure chevron around the widest offered face.
+        let select_chrome = 2.0 * control.pad_x + control.gap + control.icon;
+        // Percent NumberField with its popup-slider chevron: at least one number cell, wider if large text needs it.
+        let percent_text = cx.text_width(TypeRole::Mono, "100 %") + 2.0 * control.pad_x + control.gap + control.icon;
+        let percent_field = control.number.max(percent_text);
+
+        // Row 1: LayerFilterBar (FilterBy::Kind) — type Select fitted to the widest offered type + 5 KindButtons.
+        let filter_labels = [
+            &filter_words.kind,
+            &filter_words.name,
+            &filter_words.effect,
+            &filter_words.mode,
+            &filter_words.attribute,
+            &filter_words.color,
+            &filter_words.smart_objects,
+            &filter_words.artboard,
+            &filter_words.group,
+        ];
+        let widest_filter = filter_labels.iter().map(|label| cx.text_width(TypeRole::Label, label.as_str())).fold(0.0_f32, f32::max);
+        let filter_select = (widest_filter + select_chrome).min(tokens.size.length.field.md);
+        // Each KindButton's slot is at least a regular control width wide (five touching slots).
+        let kind_slot = control.height.max(small.height);
+        let filter_row = filter_select + tokens.space.gap.row + 5.0 * kind_slot;
+
+        // Row 2: Blend mode Select + Opacity caption + percent NumberField.
+        let opacity_width = caption_width(blend_words.opacity.as_str()) + label_gap + percent_field;
+        let blend_min = tokens.size.length.short.max(cx.text_width(TypeRole::Label, tl!("Normal")) + select_chrome);
+        let blend_row = blend_min + tokens.space.gap.section + opacity_width;
+
+        // Row 3: Lock caption + 5 small Lock toggles + Fill caption + percent NumberField.
+        let lock_width = caption_width(blend_words.lock.as_str()) + label_gap + 5.0 * small.height;
+        let fill_width = caption_width(blend_words.fill.as_str()) + label_gap + percent_field;
+        let lock_row = lock_width + tokens.space.gap.section + fill_width;
+
+        fallback.max(filter_row.max(blend_row).max(lock_row) + pad_x).ceil()
+    })
+}
+
+/// Keep the specs while the language, toolbar shape, font/density metrics and floating Tool Presets limit are unchanged.
 fn dock_specs(app: &mut PhotocraftApp) -> Arc<Tracked<DockSpecs>> {
     let lang = crate::i18n::current().code();
     let toolbar_cells = super::toolbar::cells(app);
+    let (fonts_ready, density, font_scale_bits) = layers_width_key(app);
     let held = &app.dock_model.specs;
     if held.lang != lang
         || held.toolbar_cells != toolbar_cells
         || held.tool_presets_floating_alone != tool_presets_floating_alone(app)
+        || held.fonts_ready != fonts_ready
+        || held.density != density
+        || held.font_scale_bits != font_scale_bits
         || held.labels.is_empty()
     {
         app.dock_model.specs = Arc::new(Tracked::new(DockSpecs::of(app)));
@@ -290,7 +388,13 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
     }
     let Some(entry) = registry::entry(panel) else { return PanelSpec::new(panel.to_owned()) };
     let label = specs.labels.iter().find(|(id, _)| id == panel).map_or_else(|| (entry.label)(), |(_, label)| label.clone());
-    let least_width = if panel == "toolPresets" && specs.tool_presets_floating_alone { TOOL_PRESETS_FLOAT_WIDTH } else { entry.min[0] };
+    let least_width = if panel == "toolPresets" && specs.tool_presets_floating_alone {
+        TOOL_PRESETS_FLOAT_WIDTH
+    } else if panel == "layers" {
+        specs.layers_min_width.max(entry.min[0])
+    } else {
+        entry.min[0]
+    };
     let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(entry.icon))).limits(SizeLimits::at_least(egui::vec2(least_width, entry.min[1])));
     if let Some(heights) = entry.heights {
         spec = spec.heights(heights);
@@ -1199,6 +1303,10 @@ mod tests;
 #[cfg(test)]
 #[path = "tool_presets_default_width_tests.rs"]
 mod tool_presets_default_width_tests;
+
+#[cfg(test)]
+#[path = "layers_min_width_tests.rs"]
+mod layers_min_width_tests;
 
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
