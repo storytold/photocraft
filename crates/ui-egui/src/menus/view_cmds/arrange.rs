@@ -234,6 +234,9 @@ fn match_views(app: &mut PhotocraftApp, zoom: bool, loc: bool, rot: bool) -> Res
             take(d, v, space);
         }
     }
+    // A command from a floating viewport repaints that viewport via the menu route.
+    // The main canvas also needs a frame to show its newly matched camera.
+    app.ctx().request_repaint_of(egui::ViewportId::ROOT);
     // Match Zoom and Match Location copy no rotation: they report the camera's as it is.
     Ok(json!({"zoom": src.zoom, "center": src.center, "rotation": if rot { rotation } else { src.rotation }}))
 }
