@@ -833,17 +833,23 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
     // RGB and Grayscale: the composite (16 B a pixel), its copy over the paper (16 B) and the
     // 8-bit output (up to 3 B), over the whole canvas, refused past the working budget before
     // anything is rendered. A CMYK print peaks at 44 B (below). A print that converts the
-    // document first (to the printer's profile, or out of a mode that doesn't print) keeps the
-    // converted layers beside that, up to 20 B more, and isn't known to end in RGB: charged the
-    // most at once, before the conversion is done.
+    // document first (to the printer's profile, or out of a mode that doesn't print) isn't known
+    // to end in RGB, so it is charged 44 B, and keeps each converted layer beside that: its
+    // stored tiles at up to 20 B a pixel (five 32-bit channels), once per conversion (the
+    // print's own session keeps the step before as its history).
     let handling = p.get("colorHandling").and_then(Value::as_str).unwrap_or("printerManages");
-    let converts = matches!(handling, "photocraftManages" | "photoshopManages") || !matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk);
-    let charge = match (converts, doc.mode) {
-        (true, _) => 44 + 20,
-        (false, ColorMode::Cmyk) => 44,
-        (false, _) => 36,
+    let managed = matches!(handling, "photocraftManages" | "photoshopManages");
+    let to_rgb = !matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk);
+    let conversions = u64::from(managed) + u64::from(to_rgb);
+    let charge = if conversions > 0 || doc.mode == ColorMode::Cmyk { 44 } else { 36 };
+    let converted = if conversions == 0 {
+        0
+    } else {
+        let tile_px = (photocraft_geom::TILE_SIZE as u64).pow(2);
+        let tiles = doc.walk().iter().filter_map(|(_, _, l)| l.surface()).map(|s| s.tile_count() as u64).fold(0u64, u64::saturating_add);
+        tiles.saturating_mul(tile_px).saturating_mul(20).saturating_mul(conversions)
     };
-    crate::allocation::check_dense(doc.bounds(), charge, "printing")?;
+    crate::allocation::check_dense_with(doc.bounds(), charge, converted, "printing")?;
     let mut t = Session::new();
     t.add_document(doc.clone(), None);
     let mut info = json!({"colorHandling": handling});
