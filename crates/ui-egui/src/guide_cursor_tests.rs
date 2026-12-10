@@ -94,8 +94,8 @@ const GUIDE: egui::CursorIcon = egui::CursorIcon::ResizeHorizontal;
 
 /// (tool, guides locked, ⌘ latched instead of held) → whether ⌘ takes the guide: the guide cursor
 /// over it, and the guide after a drag from 200 to 240. ⌘ is the Move tool on the painting, selection,
-/// Frame and Artboard tools, and on the Type tools once the text is committed (#9994). The tools
-/// that keep ⌘ for themselves (Photoshop: the Pen's Direct Selection, the Hand, Zoom, Crop, shapes,
+/// Frame, Artboard, Zoom (#9931), and Type (once the text is committed, #9994) tools. The tools
+/// that keep ⌘ for themselves (Photoshop: the Pen's Direct Selection, the Hand, Crop, shapes,
 /// slices) neither show the guide cursor nor drag the guide, and a locked guide never moves. A
 /// latched ⌘ takes the guide and shows its cursor as a held one does (the press took the guide but the cursor stayed the brush's).
 #[test]
@@ -120,13 +120,13 @@ fn command_over_a_guide_takes_it_where_command_is_the_move_tool() {
         takes(Tool::Frame, false),
         takes(Tool::Artboard, false),
         takes(Tool::Type, false),
+        takes(Tool::Zoom, false),
         takes(Tool::Brush, true),
         takes(Tool::RectMarquee, true),
         (Tool::Brush, true, false, false),
         (Tool::Frame, true, false, false),
         (Tool::Pen, false, false, false),
         (Tool::Hand, false, false, false),
-        (Tool::Zoom, false, false, false),
         (Tool::Crop, false, false, false),
         (Tool::Rectangle, false, false, false),
         (Tool::Slice, false, false, false),
@@ -157,12 +157,12 @@ fn command_over_a_guide_takes_it_where_command_is_the_move_tool() {
     // The tools that keep ⌘ for themselves share an app too. The Crop tool keeps an app of its own: its drag leaves a
     // pending crop frame holding the canvas, which would decide a later row instead of its tool.
     let mut keeps = harness(Tool::Pen);
-    for tool in [Tool::Pen, Tool::Hand, Tool::Zoom, Tool::Rectangle, Tool::Slice] {
+    for tool in [Tool::Pen, Tool::Hand, Tool::Rectangle, Tool::Slice] {
         check(&mut keeps, tool, false, false, false);
         ran += 1;
     }
     let mut crop = harness(Tool::Crop);
     check(&mut crop, Tool::Crop, false, false, false);
     ran += 1;
-    assert_eq!(ran, rows.len(), "every row ran once: {} shared, 5 keeps, 1 crop", ran - 6);
+    assert_eq!(ran, rows.len(), "every row ran once: {} shared, 4 keeps, 1 crop", ran - 5);
 }
