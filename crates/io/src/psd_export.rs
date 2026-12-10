@@ -235,7 +235,14 @@ impl Ex<'_> {
         // A layer record is one dense rectangle, so a few pixels far apart make a box of mostly
         // nothing, gathered and then copied again. Past `banded_from` the layer is gathered and
         // encoded a band of rows at a time instead (#5333).
-        let r = stored.filter(|k| k.contains_rect(&content)).unwrap_or(content);
+        // A stored rect is only reused while it holds the content and stays gatherable: a
+        // hostile record rect (import keeps it even when it refused to decode the layer) would
+        // otherwise make the save gather a huge empty area.
+        let fits = |k: &photocraft_geom::Rect| {
+            let bytes = u64::from(k.width()).saturating_mul(u64::from(k.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
+            k.contains_rect(&content) && bytes <= banded::MAX_LAYER_GATHER_BYTES
+        };
+        let r = stored.filter(fits).unwrap_or(content);
         let dense = u64::from(r.width()).saturating_mul(u64::from(r.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
         if dense > banded::banded_from() {
             return (to_psd_rect(r), self.banded_channels(&s, r), warnings);

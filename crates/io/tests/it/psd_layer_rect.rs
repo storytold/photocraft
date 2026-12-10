@@ -53,3 +53,13 @@ fn pixels_outside_the_stored_rect_write_their_own_bounds() {
     // The content now spans x 0..3, y 0..2: past the stored rect's left edge.
     assert_eq!(saved_rect(&d), Rect::from_xywh(0, 0, 3, 2));
 }
+
+#[test]
+fn a_huge_stored_rect_is_not_reused() {
+    let mut d = open();
+    let l = d.layers.iter_mut().find(|l| l.name == "Margins").expect("layer");
+    // A record rect import kept although it refused to decode the layer, around the pixels.
+    l.psd_rect = Some(photocraft_geom::Rect::new(-1, -1, 300_000, 300_000));
+    // The save writes the pixels' own bounds, quickly, not the whole stored area.
+    assert_eq!(saved_rect(&d), Rect::from_xywh(2, 1, 1, 1));
+}
