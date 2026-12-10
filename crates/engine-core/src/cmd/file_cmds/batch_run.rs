@@ -172,7 +172,21 @@ pub(crate) fn list_files_tree(dir: &str, _skip: &str, _cmd: &str, _include_non_i
     Err(EngineError::Other(format!("cannot list {dir}: no file system on the web")))
 }
 
-/// Image-only tree traversal shared with native Batch consumers.
+/// Image-only tree traversal for callers that report a bad file per image (Contact Sheet, Droplet):
+/// a name that is not valid UTF-8 becomes a lossy path that fails on its own, not the whole listing.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn list_images_tree(dir: &str, skip: &str, cmd: &str) -> Result<Vec<BatchInput>> {
+    let skip = (!skip.is_empty()).then(|| Path::new(skip));
+    Ok(list_file_paths_tree(Path::new(dir), skip, cmd, false)?
+        .into_iter()
+        .map(|(path, rel)| BatchInput {
+            path: path.to_string_lossy().into_owned(),
+            rel_dir: rel.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"),
+        })
+        .collect())
+}
+
+#[cfg(target_arch = "wasm32")]
 pub fn list_images_tree(dir: &str, skip: &str, cmd: &str) -> Result<Vec<BatchInput>> {
     list_files_tree(dir, skip, cmd, false)
 }
