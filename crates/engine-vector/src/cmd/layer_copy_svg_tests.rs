@@ -326,8 +326,20 @@ fn paragraph_type_has_a_tspan_per_line_and_its_text_once() {
     let written = written.join(" ").replace("&#32;", " ");
     assert_eq!(written.split_whitespace().collect::<Vec<_>>(), words.split(' ').collect::<Vec<_>>(), "each word once, in order: {svg}");
     assert_well_formed(&svg);
-    // Inside a group whose bounds start further left, each next line starts at the paragraph's own left edge.
+    // A shadow cast to the left widens the bounds but doesn't move the next lines away from the first.
+    let first_to_next = |svg: &str| {
+        let read = |t: &str| t.split("px\"").next().unwrap().parse::<f64>().unwrap();
+        let first = read(svg.split("<text ").nth(1).unwrap().split(" x=\"").nth(1).unwrap());
+        let next = read(svg.split(" dy=\"1.2em\"").next().unwrap().rsplit(" x=\"").next().unwrap());
+        next - first
+    };
+    let plain = first_to_next(&svg);
     let paragraph = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("layer.layerStyle.dropShadow", json!({"useGlobalLight": false, "angle": 0, "distance": 20, "size": 0})).unwrap();
+    let shadowed = copy(&mut s);
+    assert!(size(&shadowed).0 > size(&svg).0, "the shadow widens the bounds: {shadowed}");
+    assert!((first_to_next(&shadowed) - plain).abs() < 1e-9, "{shadowed}");
+    // Inside a group whose bounds start further left, each next line starts at the paragraph's own left edge.
     let left = shape(&mut s, json!({"rect": [2, 150, 10, 10], "fill": "#ff0000"}));
     let group = group_of(&mut s, &[left, paragraph]);
     let svg = copy_layer(&mut s, group);

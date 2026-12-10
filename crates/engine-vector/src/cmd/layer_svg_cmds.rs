@@ -433,8 +433,10 @@ impl Writer<'_> {
             px(first.y - self.origin.y)
         );
         let paragraph = matches!(t.shape, TextShape::Box { .. });
-        // The left edge of the type's own bounds: 0 for type copied on its own, its offset inside a group.
-        let left = if paragraph { px(f64::from(visible_bounds(self.doc, l).x0) - self.origin.x) } else { String::new() };
+        // The left edge of the type's own pixels, without its effects (a shadow cast left would move the lines): 0 for
+        // type copied on its own, its offset inside a group.
+        let own = t.cache.as_ref().map(photocraft_raster::Surface::covered_bounds).filter(|b| !b.is_empty());
+        let left = if paragraph { px(f64::from(own.unwrap_or_else(|| visible_bounds(self.doc, l)).x0) - self.origin.x) } else { String::new() };
         for (i, (text, at)) in lines.iter().enumerate() {
             // A wrapped line keeps the space it broke at out of the text.
             let text = if paragraph { text.trim_end_matches([' ', '\r', '\n']) } else { text.trim_end_matches(['\r', '\n']) };
