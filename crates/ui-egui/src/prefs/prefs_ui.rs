@@ -64,7 +64,9 @@ mod startup;
 // PLAN: assumed top-w18's appearance file keeps `display_scale` and `selected_theme` and exports `theme_menu`.
 pub use appearance::{canvas_style, pasteboard_color};
 pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_theme, step_brightness, sync_appearance, theme_menu};
-pub(crate) use customize_toolbar::take as take_customize_toolbar;
+#[cfg(test)]
+pub(crate) use customize_toolbar::CustomizeToolbarDialog;
+pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_customize_toolbar};
 #[cfg(test)]
 pub(crate) use dialogs::set_draft;
 // The Hover layer bounds rows (#18994) are driven from their own test module.
@@ -90,6 +92,8 @@ mod recovery_tests;
 
 #[cfg(test)]
 mod shortcut_capture_tests;
+#[cfg(test)]
+mod shortcut_match_case_tests;
 #[cfg(test)]
 mod shortcut_set_tests;
 #[cfg(test)]

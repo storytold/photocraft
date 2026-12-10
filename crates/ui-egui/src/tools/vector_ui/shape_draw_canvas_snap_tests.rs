@@ -18,7 +18,7 @@ const TOOLS: [Tool; 7] = [Tool::Rectangle, Tool::EllipseShape, Tool::Triangle, T
 fn app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
-    app.sync_views();
+    crate::canvas::testing::open_fitted(&mut app);
     for (name, [x, y, w, h]) in [("A", [100, 100, 200, 160]), ("C", [400, 100, 100, 100]), ("B", [600, 400, 150, 120])] {
         app.run("layer.new.layer", json!({"name": name})).unwrap();
         app.run("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
@@ -79,15 +79,28 @@ fn a_drag_near_the_canvas_edge_keeps_its_end() {
     }
 }
 
-/// A vertical guide pulls the end from 3 px before it and the start from 4 px past it; View › Snap off leaves both. The
-/// guide sits at 650, off the canvas centre (500), which pulls on its own.
+/// A vertical guide pulls the end from 3 px before it. The guide is away from the canvas centre.
 #[test]
-fn guides_pull_the_start_and_the_end_unless_snap_is_off() {
+fn a_guide_pulls_the_end_of_each_shape_drag() {
     for tool in TOOLS {
         let end = drawn(tool, [520.0, 600.0], [647.0, 700.0], true, Some(650.0));
         assert_eq!(end, drawn(tool, [520.0, 600.0], [650.0, 700.0], false, None), "{tool:?}: the end on the guide");
+    }
+}
+
+/// A vertical guide pulls the start from 4 px past it.
+#[test]
+fn a_guide_pulls_the_start_of_each_shape_drag() {
+    for tool in TOOLS {
         let start = drawn(tool, [654.0, 600.0], [800.0, 700.0], true, Some(650.0));
         assert_eq!(start, drawn(tool, [650.0, 600.0], [800.0, 700.0], false, None), "{tool:?}: the start on the guide");
+    }
+}
+
+/// With View > Snap off, the same drag ignores the nearby guide.
+#[test]
+fn snap_off_leaves_each_shape_drag_off_the_guide() {
+    for tool in TOOLS {
         let off = drawn(tool, [520.0, 600.0], [647.0, 700.0], false, Some(650.0));
         assert_eq!(off, drawn(tool, [520.0, 600.0], [647.0, 700.0], false, None), "{tool:?}: Snap off ignores the guide");
     }

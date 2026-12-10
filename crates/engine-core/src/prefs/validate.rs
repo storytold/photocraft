@@ -36,8 +36,6 @@ pub const SECTIONS: [(&str, &str); 18] = [
 /// preference is read anywhere outside the prefs model (`prefs.rs` except its `impl Session`
 /// blocks), and while an unlisted one is read nowhere.
 pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
-    "general.colorPicker",
-    "workspace.autoShowHiddenPanels",
     "workspace.enableFloatingDocumentWindowDocking",
     "performance.legacyCompositing",
     "plugIns.showExtensionPanels",
@@ -78,6 +76,16 @@ pub(super) fn check_gridline_range(grid: &super::GuidesGridAndSlices) -> std::re
     let spacing = grid.gridline_every;
     if !(lo..=hi).contains(&spacing) {
         return Err(format!("`{GRIDLINE_EVERY}` must be within {lo}..{hi} for {} (got {spacing})", grid.grid_unit.name()));
+    }
+    Ok(())
+}
+
+/// The Preset row tells workflow presets apart by name, so a list may hold each name once (#17777).
+pub(super) fn check_workflow_presets(presets: &[super::RawWorkflowPreset]) -> std::result::Result<(), String> {
+    for (i, preset) in presets.iter().enumerate() {
+        if presets[..i].iter().any(|p| p.name == preset.name) {
+            return Err(format!("`rawDefaults.workflowPresets` names `{}` more than once; give each preset its own name", preset.name));
+        }
     }
     Ok(())
 }
@@ -194,8 +202,9 @@ pub fn is_color(path: &str) -> bool {
 }
 
 pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
-    let s = s.trim().trim_start_matches('#');
-    if s.len() != 6 {
+    let s = s.trim();
+    let s = s.strip_prefix('#').unwrap_or(s);
+    if s.len() != 6 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     let b = |i: usize| s.get(i..i + 2).and_then(|s| u8::from_str_radix(s, 16).ok());
@@ -330,4 +339,16 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_hex;
+
+    #[test]
+    fn plus_sign_is_not_hex() {
+        assert_eq!(parse_hex("#+f+f+f"), None);
+        assert_eq!(parse_hex("##ffffff"), None);
+        assert_eq!(parse_hex("#ffffff"), Some([255, 255, 255]));
+    }
 }
