@@ -847,7 +847,11 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
     } else {
         let tile_px = (photocraft_geom::TILE_SIZE as u64).pow(2);
         let tiles = doc.walk().iter().filter_map(|(_, _, l)| l.surface()).map(|s| s.tile_count() as u64).fold(0u64, u64::saturating_add);
-        tiles.saturating_mul(tile_px).saturating_mul(20).saturating_mul(conversions)
+        let layers = tiles.saturating_mul(tile_px).saturating_mul(20).saturating_mul(conversions);
+        // A document whose pixels live in its channels (Multichannel, no layers) is turned into
+        // one canvas-sized RGBA surface (16 B a pixel) by the mode change.
+        let canvas = if to_rgb && tiles == 0 { doc.bounds().size().area().saturating_mul(16) } else { 0 };
+        layers.saturating_add(canvas)
     };
     crate::allocation::check_dense_with(doc.bounds(), charge, converted, "printing")?;
     let mut t = Session::new();

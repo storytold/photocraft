@@ -101,6 +101,7 @@ mod keyboard_shortcut_bulk;
 mod kra;
 mod kys_import;
 mod layer_delete_last;
+mod layer_duplicate_off_canvas;
 mod layer_mask_depth;
 mod layer_props_several;
 mod layer_range_panel_order;
