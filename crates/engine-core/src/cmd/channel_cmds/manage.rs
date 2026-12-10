@@ -391,23 +391,30 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         ChanRef::LayerMask => {
-            // Layer Mask Display Options: only the rubylith's colour and opacity, for every mask.
+            // Layer Mask Display Options: only the rubylith's colour and opacity, for every mask
+            // of the active document.
             if !display_only {
                 return Err(bad(cmd, "a layer mask's options are only `color` and `opacity`"));
             }
-            // A preference, kept across restarts; not an undo step.
+            // The document's own, not an undo step; also the value a new document starts with,
+            // kept across restarts.
             if color.is_some() || opacity.is_some() {
-                s.edit_prefs(|prefs| {
-                    let o = &mut prefs.layer_mask_overlay;
-                    if let Some(c) = color {
-                        o.color = crate::adjust_params::hex(c.to_rgb());
-                    }
-                    if let Some(a) = opacity {
-                        o.opacity = (a * 100.0).round();
-                    }
-                });
+                // The value last confirmed changes, so every open document keeps the one it has.
+                s.own_mask_overlays();
+                let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+                let o = &mut st.mask_overlay;
+                if let Some(c) = color {
+                    o.color = c;
+                }
+                if let Some(a) = opacity {
+                    o.opacity = (a * 100.0).round() / 100.0;
+                }
+                let confirmed = crate::prefs::LayerMaskOverlay::of(*o);
+                s.edit_prefs(|prefs| prefs.layer_mask_overlay = confirmed);
+                s.sync_mask_overlays();
             }
-            let o = serde_json::to_value(&s.prefs().layer_mask_overlay).unwrap_or(Value::Null);
+            let current = s.active().map(|st| crate::prefs::LayerMaskOverlay::of(st.mask_overlay));
+            let o = serde_json::to_value(current).unwrap_or(Value::Null);
             let mut out = list(s);
             if let Some(m) = out.as_object_mut() {
                 m.insert("layerMaskOverlay".into(), o);
