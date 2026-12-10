@@ -1067,7 +1067,9 @@ fn export_layer(s: &mut Session, p: &Value, cmd: &str, png_only: bool) -> Result
     // Export As › Resample; checked even at 100 % so a typo never goes unnoticed.
     let resample = match p.get("resample") {
         None | Some(Value::Null) => crate::export_preset_cmds::DEFAULT_RESAMPLE,
-        Some(v) => crate::export_preset_cmds::export_resample(v.as_str().ok_or_else(|| bad(cmd, "`resample` must be a string"))?).map_err(|e| bad(cmd, e))?,
+        Some(v) => {
+            crate::export_preset_cmds::layer_export_resample(v.as_str().ok_or_else(|| bad(cmd, "`resample` must be a string"))?).map_err(|e| bad(cmd, e))?
+        }
     };
     if (scale - 100.0).abs() > 1e-3 {
         let mut tmp = Session::new();
@@ -1098,9 +1100,9 @@ macro_rules! spec {
 }
 
 /// `layer.exportAs`' params: its `resample` offers the methods of
-/// [`crate::export_preset_cmds::export_resample_names`], in its order.
+/// [`crate::export_preset_cmds::layer_export_resample_names`], in its order.
 fn export_as_params() -> &'static str {
-    let methods: Vec<&str> = crate::export_preset_cmds::export_resample_names().collect();
+    let methods: Vec<&str> = crate::export_preset_cmds::layer_export_resample_names().collect();
     crate::vector_cmds::leak(format!(
         r##"{{"layer":id?,"path":text,"scale":1..1000=100,"resample":"{}"="{}"}} (format from the path's extension; the document is not resampled)"##,
         methods.join("|"),
