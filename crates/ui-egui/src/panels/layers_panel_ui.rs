@@ -370,16 +370,18 @@ pub(crate) fn preview_reorder(app: &mut PhotocraftApp, ctx: &egui::Context, payl
     st.doc.id.0.hash(&mut hasher);
     st.revision.hash(&mut hasher);
     let signature = hasher.finish();
+    // The target under the pointer and since when, kept even while the preview shown is already
+    // this target's: back from another target, the wait starts again.
+    let now = crate::gpu_canvas::now_ms();
+    let since = match app.reorder_hover {
+        Some((hovered, since)) if hovered == signature => since,
+        _ => now,
+    };
+    app.reorder_hover = Some((signature, since));
     if app.reorder_preview.as_ref().is_some_and(|cache| cache.signature == signature) {
         return;
     }
     if u64::from(st.doc.size.width) * u64::from(st.doc.size.height) >= SETTLE_FROM_PX {
-        let now = crate::gpu_canvas::now_ms();
-        let since = match app.reorder_hover {
-            Some((hovered, since)) if hovered == signature => since,
-            _ => now,
-        };
-        app.reorder_hover = Some((signature, since));
         let waited = now - since;
         if waited < SETTLE_MS {
             // No input arrives while the pointer rests: a frame comes when it has rested long enough.

@@ -564,6 +564,10 @@ impl PhotocraftApp {
         self.navigator_textures.retain(|doc, _| ids.contains(doc));
         // Closing a document cancels its page work; its GPU pages go with `retain_gpu_documents`.
         self.streams.retain(|doc, _| ids.contains(doc));
+        // The last drop preview shown holds a copy of its document: it goes with the document.
+        if self.reorder_shown.as_ref().is_some_and(|(doc, ..)| !ids.contains(doc)) {
+            self.reorder_shown = None;
+        }
         // A parameter dialog holds a target in a document that has left the session: it closes with it.
         let closed: Vec<DocId> = self.view_docs.iter().filter(|d| !ids.contains(d)).cloned().collect();
         if !closed.is_empty() {
