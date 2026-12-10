@@ -1165,6 +1165,7 @@ fn render_video_menu_asks_for_directory_and_writes_frames_only_after_confirmatio
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
     ));
     let path = dir.to_string_lossy().into_owned();
+    app.run("layer.new.layer", json!({})).unwrap();
 
     let result = menus::invoke(&mut app, &ctx, "file.export.renderVideo", json!({})).unwrap();
     assert_eq!(result["fileDialog"], "folder");
