@@ -827,6 +827,9 @@ fn apply_move(doc: &mut Document, moved_ids: &[LayerId], target: LayerId, pos: &
         move_layers(doc, &snapshot, &shifts)?;
     }
     crate::background_cmds::keep_background_at_bottom(background, doc)?;
+    // Copies dropped inside a clip group join it like any added layer, so the group's own layers
+    // keep their base; only copies landing outside one keep the groups they were copied with.
+    let before = if copy && crate::clip_group::lands_inside_group(doc, &copies) { Default::default() } else { before };
     crate::clip_group::settle(doc, landed, &before, false);
     Ok(copies)
 }

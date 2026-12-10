@@ -168,6 +168,22 @@ fn preview_preserves_copied_clip_groups_like_the_committed_reorder() {
     assert_preview_is_commit(s, json!({"layer": clipped, "target": target, "position": "above", "copy": true}), "Background B C1* C2* U C1 copy");
 }
 
+/// Copies of a base and its clipped layer dropped inside a clip group join it, as any layer added
+/// there does: the group's own layers keep their base. On top of a group they keep their own.
+#[test]
+fn preview_joins_copied_clip_groups_dropped_inside_a_group_like_the_committed_reorder() {
+    for (target, pos, want) in [
+        ("C1", "above", "Background B C1* B copy* C1 copy* C2* U"),
+        ("C2", "below", "Background B C1* B copy* C1 copy* C2* U"),
+        ("B", "above", "Background B B copy* C1 copy* C1* C2* U"),
+        ("C2", "above", "Background B C1* C2* B copy C1 copy* U"),
+    ] {
+        let s = clip_stack("B C1* C2* U");
+        let (base, clipped, target) = (id_of(&s, "B"), id_of(&s, "C1"), id_of(&s, target));
+        assert_preview_is_commit(s, json!({"layers": [base, clipped], "target": target, "position": pos, "copy": true}), want);
+    }
+}
+
 /// Copying the locked Background in a preview gives the same unlocked copy, joining the clip group it lands in, as the command.
 #[test]
 fn preview_copies_the_background_like_the_committed_copy() {
