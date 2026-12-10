@@ -425,12 +425,12 @@ fn flat_surface(area: Rect, v: f32) -> Surface {
 fn seam_blend_rejects_a_band_larger_than_its_budget() {
     let (a, b) = (Rect::new(0, 0, 64, 64), Rect::new(32, 0, 96, 64));
     let warped = vec![flat_surface(a, 0.3), flat_surface(b, 0.6)];
-    let opt = BlendOptions { seamless: true, gains: true, geometry: None, budget: Some(1000) };
+    let opt = BlendOptions { seamless: true, gains: true, geometry: None, masks: &[], budget: Some(1000) };
     let err = seam_blend(warped, Rect::new(0, 0, 96, 64), &[0, 1], opt, None).err().expect("a 1000 byte budget can't hold a band");
     assert!(err.to_string().contains("not enough memory to allocate"), "{err}");
     // Without a budget the same blend succeeds.
     let warped = vec![flat_surface(a, 0.3), flat_surface(b, 0.6)];
-    let opt = BlendOptions { seamless: true, gains: true, geometry: None, budget: None };
+    let opt = BlendOptions { seamless: true, gains: true, geometry: None, masks: &[], budget: None };
     assert!(seam_blend(warped, Rect::new(0, 0, 96, 64), &[0, 1], opt, None).is_ok());
 }
 

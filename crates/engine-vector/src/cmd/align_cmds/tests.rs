@@ -215,6 +215,41 @@ fn auto_blend_panorama_masks_and_seamless_layer() {
     }
 }
 
+#[test]
+fn panorama_preserves_coverage_where_a_vector_mask_hides_the_other_layer() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 100, "background": "transparent"})).unwrap();
+    let layer = |s: &mut Session, name, bounds, color: [f32; 4]| {
+        s.execute("layer.new.layer", json!({"name": name})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("Paint", |doc, _| {
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(bounds, &color);
+            Ok(())
+        })
+        .unwrap();
+        id
+    };
+    let left = layer(&mut s, "Left", Rect::new(0, 0, 240, 100), [0.2, 0.3, 0.8, 1.0]);
+    let right = layer(&mut s, "Right", Rect::new(160, 0, 400, 100), [0.9, 0.6, 0.2, 1.0]);
+    let path = json!({"subpaths": [{"closed": true, "knots": [[240.75, 0], [400, 0], [400, 100], [240.75, 100]]}]});
+    s.execute("layer.vectorMask.add", json!({"layer": right.0, "path": path})).unwrap();
+    select(&mut s, &[left, right]);
+    let sample = |s: &Session| {
+        let doc = &s.active().unwrap().doc;
+        photocraft_compose::render(doc, Rect::new(160, 50, 241, 51)).px.clone()
+    };
+    let before = sample(&s);
+    assert!(before[..80].iter().all(|p| p[3] > 0.99));
+    assert!(before[80][3] > 0.0 && before[80][3] < 0.5, "the mask has an antialiased edge");
+    s.execute("edit.autoBlendLayers", json!({"method": "panorama", "seamlessTones": false})).unwrap();
+    let after = sample(&s);
+    assert!(after[..80] == before[..80], "every formerly opaque pixel in the seam stays covered");
+    assert_eq!(after[80], before[80], "the partially covered edge stays visible");
+    assert!(s.active().unwrap().doc.layer(right).unwrap().vector_mask.as_ref().unwrap().enabled);
+    s.undo();
+    assert_eq!(sample(&s), before);
+}
+
 /// #14214: the Background can't take a mask, and Auto-Blend leaves it the Background (no mask).
 #[test]
 fn auto_blend_keeps_the_background() {

@@ -337,7 +337,12 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     // whose buffers would exceed `MAX_BLEND_BYTES`, keep to the canvas.
     let canvas = doc.bounds();
     let channels = ids.iter().filter_map(|id| doc.layer(*id).and_then(|l| l.surface()).map(|s| s.channels() as u64)).max().unwrap_or(4);
-    let per_px = blend_bytes_per_pixel(ids.len() as u64, channels, method == "stack" && seamless);
+    let vector_masks = if method == "panorama" {
+        ids.iter().filter(|id| doc.layer(**id).and_then(|l| l.vector_mask.as_ref()).is_some_and(|m| m.enabled)).count() as u64
+    } else {
+        0
+    };
+    let per_px = blend_bytes_per_pixel(ids.len() as u64, channels, method == "stack" && seamless).saturating_add(vector_masks.saturating_mul(4));
     let fits = px_of(&union).saturating_mul(per_px) <= MAX_BLEND_BYTES && px_of(&union) <= content_px.max(px_of(&canvas)).saturating_mul(2);
     let area = if fits { union } else { union.intersect(&canvas) };
     if area.is_empty() {
@@ -394,7 +399,20 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         let order = seam_order(&surfs, 0);
         // Seamless Tones and Colors also evens out exposure and colour between the layers (gain
         // compensation over their overlaps), as in Photomerge.
-        let opt = BlendOptions { seamless, gains: seamless, geometry: None, budget: None };
+        // The new seam replaces any pixel mask; the original vector mask still clips the layer.
+        let masks: Vec<_> = ids
+            .iter()
+            .zip(&surfs)
+            .map(|(id, surface)| {
+                let layer = doc.layer(*id)?;
+                if !layer.vector_mask.as_ref().is_some_and(|mask| mask.enabled) {
+                    return None;
+                }
+                let vector_only = Layer { mask: None, ..layer.clone() };
+                photocraft_compose::masks::combined_mask(&vector_only, surface.content_bounds().intersect(&area))
+            })
+            .collect();
+        let opt = BlendOptions { seamless, gains: seamless, geometry: None, masks: &masks, budget: None };
         let b = seam_blend(surfs, area, &order, opt, None)?;
         let weights: Vec<Vec<f32>> = b.layers.iter().map(|(_, m)| m.read_region(area)).collect();
         let blended = seamless.then(|| b.composite.read_region(area));
