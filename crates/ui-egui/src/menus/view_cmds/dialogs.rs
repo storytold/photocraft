@@ -264,16 +264,27 @@ fn export_selected_artboards(selected: Vec<u64>) -> Param {
 }
 
 /// Layer Comps to Files' remembered destination when it no longer names a folder (deleted, renamed, an unmounted
-/// drive): the remembered values take the default destination before the dialog is built over them (#13954), so the
-/// opening snapshot Reset restores holds it too. An empty destination is left as it is.
-fn drop_gone_destination(app: &mut PhotocraftApp) {
+/// drive): the dialog is built over the default destination instead (#13954), so the opening snapshot Reset restores
+/// holds it too. The remembered values take it only while the dialog is built: the saved slot is put back by
+/// [`restore_remembered`], so opening the dialog and cancelling keeps a folder that is only offline. An empty
+/// destination is left as it is. Returns the remembered values to put back, when they were changed.
+fn lend_default_destination(app: &mut PhotocraftApp) -> Option<DialogFields> {
     let key = SaveKey::named(crate::dialogs::params::memory_scope(LAYER_COMPS_TO_FILES));
     let ctx = app.ctx().clone();
-    let Some(mut saved) = saved_value::<Option<DialogFields>>(&ctx, &key) else { return };
-    if saved.text("dir").is_some_and(|dir| !dir.is_empty() && !std::path::Path::new(dir).is_dir()) {
-        saved.set("dir", crate::dialogs::file_forms::default_dir(app));
-        set_saved_value::<Option<DialogFields>>(&ctx, &key, Some(saved));
+    let kept = saved_value::<Option<DialogFields>>(&ctx, &key)?;
+    if !kept.text("dir").is_some_and(|dir| !dir.is_empty() && !std::path::Path::new(dir).is_dir()) {
+        return None;
     }
+    let mut lent = kept.clone();
+    lent.set("dir", crate::dialogs::file_forms::default_dir(app));
+    set_saved_value::<Option<DialogFields>>(&ctx, &key, Some(lent));
+    Some(kept)
+}
+
+/// Puts back the remembered values [`lend_default_destination`] replaced while the dialog was built.
+fn restore_remembered(app: &PhotocraftApp, kept: DialogFields) {
+    let key = SaveKey::named(crate::dialogs::params::memory_scope(LAYER_COMPS_TO_FILES));
+    set_saved_value::<Option<DialogFields>>(app.ctx(), &key, Some(kept));
 }
 
 /// A document's name without its extension.
@@ -378,7 +389,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             }
             let rows = vec![
                 // The folder of the last successful run, as the other rows (#13954); one that is gone is dropped on open
-                // ([`drop_gone_destination`]). The prefix isn't kept: it is the document's name on each open.
+                // ([`lend_default_destination`]). The prefix isn't kept: it is the document's name on each open.
                 folder("dir", tl!("Destination"), dir).remember_text(),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 // Right of the prefix field in the reference application, with the same label although it controls the
@@ -1808,10 +1819,12 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 let title = Label::from(crate::dialogs::file_info_title(app));
                 Some(Ok(opened(open_form_label(app, id, title, rows, fields, json!({"document": doc.0})))))
             } else {
-                if id == LAYER_COMPS_TO_FILES {
-                    drop_gone_destination(app);
+                let kept = (id == LAYER_COMPS_TO_FILES).then(|| lend_default_destination(app)).flatten();
+                let dialog = open_form(app, id, label, rows, fields, Value::Null);
+                if let Some(kept) = kept {
+                    restore_remembered(app, kept);
                 }
-                Some(Ok(opened(open_form(app, id, label, rows, fields, Value::Null))))
+                Some(Ok(opened(dialog)))
             }
         }
         _ => None,

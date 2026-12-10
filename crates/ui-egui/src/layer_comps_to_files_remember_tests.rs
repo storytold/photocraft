@@ -135,6 +135,13 @@ fn a_remembered_folder_that_is_gone_is_ignored() {
     assert_eq!(field(&app, dialog, "dir"), default, "the default destination");
     // The other settings still come back.
     assert_eq!(kept(&app, dialog)[1..], values[1..]);
+
+    // autocraft-bot on #22825: the fallback is the open dialog's only; Cancel leaves the remembered folder (a drive that
+    // is only offline) in the saved values.
+    crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+    let key = craft::ui::runtime::memory::SaveKey::named(format!("photocraft.{COMMAND}"));
+    let saved = craft::ui::runtime::memory::saved_value::<Option<craft::ui::patterns::form_dialogs::DialogFields>>(&ctx, &key).unwrap();
+    assert_eq!(saved.text("dir"), path.to_str(), "the remembered folder is still remembered after Cancel");
 }
 
 #[test]
