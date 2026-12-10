@@ -2,8 +2,8 @@ use super::clone::{apply_clone_coverage, blend_param, clamp_samples, clone_mappi
 use super::periodic;
 use super::sampling::{SampleLayers, composite_region, sample_all_layers, sample_layers};
 use super::{
-    BlendMode, CompleteParams, Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, Session, Stroke, Surface, Value, apply_coverage, bad,
-    coverage, damage_json, flag, inpaint, json, parse_brush, poisson, reject_huge_stroke, run_stroke, string,
+    BlendMode, CompleteParams, Document, EngineError, LayerId, MAX_STROKE_PIXELS, PixelFormat, Rect, Region, Result, Session, Stroke, Surface, Value,
+    apply_coverage, bad, coverage, damage_json, flag, inpaint, json, parse_brush, poisson, reject_huge_stroke, restore_coverage, run_stroke, string,
 };
 
 /// Grow a stroke's coverage map by `m` pixels of zero coverage (a Dirichlet boundary for the solve).
@@ -53,12 +53,25 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
     if s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed) {
         return Err(EngineError::Other(INDEXED_REFUSAL.into()));
     }
+    // Shared Clone Source mapping defaults to the Clone Stamp's Aligned setting. Apply
+    // Healing's default to both resolution and successful-anchor bookkeeping. The UI
+    // supplies a bool, so its ordinary stroke path does not copy the parameter object.
+    let defaulted = p.as_object().filter(|fields| fields.get("aligned").and_then(Value::as_bool).is_none()).map(|fields| {
+        let mut fields = fields.clone();
+        fields.insert("aligned".into(), Value::Bool(false));
+        Value::Object(fields)
+    });
+    let p = defaulted.as_ref().unwrap_or(p);
     let (stroke, id) = parse_brush(s, p, CMD)?;
     reject_huge_stroke(CMD, &stroke)?;
     let which = sample_layers(p, CMD)?;
     let source = super::clone_sampling::resolve(s, p, CMD)?;
     let mode = blend_param(p, CMD)?;
-    let aligned = flag(p, "aligned", true);
+    // The options bar's Replace row (#12101): the stroke copies the source pixels without the
+    // healing solve, composited through `mode` (Normal). It is the command's word, not a blend
+    // mode; `blend_param` already accepted it for this command alone.
+    let replace = p.get("mode").and_then(Value::as_str) == Some("replace");
+    let aligned = flag(p, "aligned", false);
     let map = clone_mapping(s, p, &stroke, CMD)?;
     let off = map.offset();
     let dmg = run_stroke(s, "Healing Brush", id, p, |pre, surf, sel, lock| {
@@ -69,27 +82,34 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
         let (g, cov) = pad_coverage(bounds, &cov, 2);
         let fmt = source.sample_format(surf);
         let src = clone_sample(pre, id, surf, which, &source, g, &map, wrap, CMD)?;
-        // The destination the texture is fitted to: the layer itself, or what the user sees when
-        // sampling several layers (so healing onto an empty layer matches the composite).
-        let dst = if wrap {
-            periodic::sample(pre, id, surf, which, g, CMD)?
-        } else if which == SampleLayers::Current {
-            Region::read(surf, g)
-        } else {
-            composite_region(pre, id, which, g, surf.format())
-        };
-        let dst = if fmt.alpha && !surf.format().alpha { super::clone_sampling::opaque_alpha(dst, surf.format()) } else { dst };
         // The solver can reconstruct positive alpha from the destination boundary even where
         // no source pixel exists. Keep source availability separate from the solved channels.
         let alpha = super::alpha_index(&fmt);
         let has_source = |pixel: &[f32]| alpha.is_none_or(|a| pixel.get(a).is_some_and(|value| *value > 0.0));
-        let mask: Vec<bool> = cov.iter().zip(src.data.chunks_exact(fmt.channels())).map(|(c, pixel)| *c > 0.0 && has_source(pixel)).collect();
-        let mut healed = heal_region(&fmt, &src, &dst, &mask);
-        for (pixel, sample) in healed.data.chunks_exact_mut(fmt.channels()).zip(src.data.chunks_exact(fmt.channels())) {
-            if !has_source(sample) {
-                pixel.fill(0.0);
+        let healed = if replace {
+            // Replace (#12101): the sampled source as it stands, no solve against the
+            // destination. Pixels with no source stay transparent, as they do through the solver.
+            src
+        } else {
+            // The destination the texture is fitted to: the layer itself, or what the user sees when
+            // sampling several layers (so healing onto an empty layer matches the composite).
+            let dst = if wrap {
+                periodic::sample(pre, id, surf, which, g, CMD)?
+            } else if which == SampleLayers::Current {
+                Region::read(surf, g)
+            } else {
+                composite_region(pre, id, which, g, surf.format())
+            };
+            let dst = if fmt.alpha && !surf.format().alpha { super::clone_sampling::opaque_alpha(dst, surf.format()) } else { dst };
+            let mask: Vec<bool> = cov.iter().zip(src.data.chunks_exact(fmt.channels())).map(|(c, pixel)| *c > 0.0 && has_source(pixel)).collect();
+            let mut healed = heal_region(&fmt, &src, &dst, &mask);
+            for (pixel, sample) in healed.data.chunks_exact_mut(fmt.channels()).zip(src.data.chunks_exact(fmt.channels())) {
+                if !has_source(sample) {
+                    pixel.fill(0.0);
+                }
             }
-        }
+            healed
+        };
         if wrap {
             return periodic::stroke(pre, surf, &stroke, sel, lock, mode, CMD, fmt, |_, r| {
                 let part = healed.crop(r);
@@ -102,28 +122,62 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(clone_result(dmg, off, aligned, p, &stroke))
 }
 
+/// The regular History Brush cannot find the masked layer in its selected history state.
+pub const HISTORY_BRUSH_MISSING_LAYER: &str = "The selected history state has no matching layer for the History Brush.";
+/// The regular History Brush cannot find the targeted mask or channel in its selected history state.
+pub const HISTORY_BRUSH_MISSING_CHANNEL: &str = "The selected history state has no matching channel for the History Brush.";
+
 /// The History Brush's source: the targeted surface (pixels, mask, channel) as it was in History
 /// panel row `state` or snapshot `snapshot` (default: the source set in the History panel,
 /// `history.setSource`, else the oldest state still held, the "Open" state unless trimmed).
-/// A layer that did not exist in that state has no pixels there, and the History Brush refuses it
-/// as Photoshop's does. `eraseToHistory` (the Eraser's Erase to History option) paints such a layer
-/// with that layer's own pixels (its opacity not applied) from a state holding a single layer,
-/// Background or not, or past its path with a shape's solid colour, else white, and refuses it
-/// from any other state: observed in Photoshop 27.11.0, where a state with a second layer, even an
-/// empty one, gives an error.
+/// A layer that did not exist in that state has no pixels there. From a state holding a single
+/// pixel layer, Background or not, the History Brush and the Art History Brush paint such a layer
+/// with that layer's pixels at the same document coordinates (#12620, observed in Photoshop
+/// 28.0.0); from any other state they refuse it as Photoshop's do. `eraseToHistory` (the Eraser's
+/// Erase to History option) paints such a layer with that layer's own pixels (its opacity not
+/// applied) from a state holding a single layer, Background or not, or past its path with a
+/// shape's solid colour, else white, and refuses it from any other state: observed in Photoshop
+/// 27.11.0, where a state with a second layer, even an empty one, gives an error. For the two
+/// brushes, a single group, type layer, shape or smart object, or a source in another colour mode
+/// or bit depth (Image › Mode › Indexed Color flattens into a new layer), wasn't measured and is
+/// refused as before.
 pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<Surface> {
+    use crate::channel_cmds::{Target, target_of};
+
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let source_doc = crate::history_source::paint_source(st, p, cmd)?;
-    // Here, so the live preview refuses too. Only the History Brush: the Art History Brush and
-    // Erase to History were not measured and keep converting.
-    if cmd == "paint.historyBrush" && !flag(p, "eraseToHistory", false) {
-        crate::history_source::refuse_other_format(st, &source_doc)?;
+    let target = target_of(p);
+    let erase = flag(p, "eraseToHistory", false);
+    // Check before looking up the layer: an Indexed conversion can replace it.
+    if cmd == "paint.historyBrush" {
+        if erase {
+            if source_doc.mode != st.doc.mode {
+                return Err(EngineError::Other(crate::history_source::ERASER_MODE_MISMATCH.into()));
+            }
+        } else {
+            crate::history_source::refuse_other_format(st, &source_doc)?;
+        }
     }
     let missing = || EngineError::Other("the target did not exist (as pixels, a mask or a channel) in that history state".into());
     match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
         Ok(surf) => Ok(surf.clone()),
         Err(_)
-            if flag(p, "eraseToHistory", false) && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && source_doc.layers.len() == 1 =>
+            if cmd == "paint.historyBrush"
+                && erase
+                && target == Target::Mask
+                && id.is_some_and(|id| source_doc.layer(id).is_none() && st.doc.layer(id).is_some_and(|layer| layer.mask.is_some())) =>
+        {
+            // A missing layer is distinct from an existing layer without a mask. Only the former
+            // was measured for the History Eraser.
+            Err(EngineError::Other("Cannot erase to history because the source history state has no matching layer.".into()))
+        }
+        Err(_)
+            if target == Target::Pixels
+                && source_doc.layers.len() == 1
+                && (erase
+                    || (matches!(cmd, "paint.historyBrush" | "paint.artHistoryBrush")
+                        && (source_doc.mode, source_doc.depth) == (st.doc.mode, st.doc.depth)
+                        && source_doc.layers.first().is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_))))) =>
         {
             let fmt = id.and_then(|id| st.doc.layer(id)).and_then(|l| l.surface()).map(Surface::format).ok_or_else(missing)?;
             let only = source_doc.layers.first().ok_or_else(missing)?;
@@ -144,8 +198,40 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
             let only = only.surface().ok_or_else(missing)?;
             Ok(if only.format() == fmt { only.clone() } else { only.convert(fmt) })
         }
+        Err(_) if cmd == "paint.historyBrush" && !erase => {
+            let message = match target {
+                Target::Mask if id.is_some_and(|id| st.doc.layer(id).is_some_and(|layer| layer.mask.is_some())) => {
+                    if id.is_some_and(|id| source_doc.layer(id).is_none()) { HISTORY_BRUSH_MISSING_LAYER } else { HISTORY_BRUSH_MISSING_CHANNEL }
+                }
+                Target::Alpha(i) if st.doc.channels.get(i).is_some_and(|channel| channel.spot.is_none()) => HISTORY_BRUSH_MISSING_CHANNEL,
+                Target::QuickMask if st.doc.quick_mask.is_some() => HISTORY_BRUSH_MISSING_CHANNEL,
+                _ => return Err(missing()),
+            };
+            Err(EngineError::Other(message.into()))
+        }
         Err(_) => Err(missing()),
     }
+}
+
+/// The History Brush has the same restricted blend modes as Fill in Indexed and Bitmap documents.
+pub fn history_brush_greyed_modes(mode: photocraft_color::ColorMode) -> &'static [BlendMode] {
+    use photocraft_color::{ColorMode, SampleType};
+    match mode {
+        ColorMode::Indexed | ColorMode::Bitmap => crate::pixel_fill::greyed_modes(mode, SampleType::U8),
+        _ => &[],
+    }
+}
+
+pub(super) fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
+    const CMD: &str = "paint.historyBrush";
+    let mode = blend_param(p, CMD)?;
+    if !flag(p, "eraseToHistory", false)
+        && let Some(st) = s.active()
+        && history_brush_greyed_modes(st.doc.mode).contains(&mode)
+    {
+        return Err(bad(CMD, format!("{} is unavailable for the History Brush in this color mode", mode.label())));
+    }
+    Ok(mode)
 }
 
 /// `paint.historyBrush`: paints the stroke from the `history_source` surface. With `eraseToHistory`
@@ -153,32 +239,117 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
 pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "paint.historyBrush";
     let (stroke, id) = parse_brush(s, p, CMD)?;
-    let mode = blend_param(p, CMD)?;
+    let mode = history_mode(s, p)?;
     // The coverage and the source region below are both dense over the stroke's bounds, so a
     // thin stroke across a large canvas would still ask for the whole box. Refuse it from the
     // points and brush size, before the source surface is cloned or anything is rendered (#4961).
     reject_huge_stroke(CMD, &stroke)?;
-    let live = s.live_commit.take().filter(|l| l.matches(s, CMD, p, &stroke.points));
-    let from_live = live.is_some();
     let erase = flag(p, "eraseToHistory", false);
+    // #17837: in Indexed Color and Bitmap documents, History Brush works as Threshold: a hard
+    // aliased disc regardless of hardness, opacity < 50 % changes nothing while still recording
+    // "History Brush", >= 50 % copies full source pixels, and a single click ignores low Flow.
+    // A drag of low-flow dabs was not measured and keeps today's blended restore.
+    let doc_mode = s.active().map(|st| st.doc.mode);
+    let threshold = !erase
+        && super::targets_pixels(p)
+        && mode != BlendMode::Dissolve
+        && matches!(doc_mode, Some(photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap))
+        && (stroke.points.len() == 1 || stroke.brush.flow >= 1.0);
+    // The live preview blends through the ordinary coverage, so a Threshold stroke renders itself
+    // instead of committing the previewed pixels.
+    let live = s.live_commit.take().filter(|l| !threshold && l.matches(s, CMD, p, &stroke.points));
+    let from_live = live.is_some();
     let src_surface = history_source(s, id, p, CMD)?;
     let label = if erase { "History Eraser" } else { "History Brush" };
-    let dmg = run_stroke(s, label, id, p, |_, surf, sel, lock| {
+    let dmg = run_stroke(s, label, id, p, |pre, surf, sel, lock| {
         if let Some(l) = live {
             *surf = l.surface;
             return Ok(l.bounds);
         }
         let fmt = surf.format();
         let src = if src_surface.format() == fmt { src_surface } else { src_surface.convert(fmt) };
-        let (bounds, cov) = coverage(CMD, &stroke)?;
+        let (bounds, cov) = if erase {
+            coverage(CMD, &stroke)?
+        } else if threshold {
+            let mut ts = stroke.clone();
+            ts.brush.aliased = true;
+            ts.brush.hardness = 1.0;
+            if ts.points.len() == 1 {
+                ts.brush.flow = 1.0;
+            }
+            photocraft_paint::retouch::history_brush_coverage_within(&ts, MAX_STROKE_PIXELS)
+                .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
+        } else {
+            photocraft_paint::retouch::history_brush_coverage_within(&stroke, MAX_STROKE_PIXELS)
+                .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
+        };
         let paint = Region::read(&src, bounds);
-        Ok(apply_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
+        if threshold {
+            let mut before = surf.clone();
+            let mix =
+                photocraft_paint::retouch::CoverageMix { rect: bounds, cov: &cov, opacity: stroke.brush.opacity, selection: sel, lock_transparency: lock };
+            let dmg = photocraft_paint::retouch::restore_coverage_threshold(surf, &mix, &paint, mode);
+            // The colour-table pass sets alpha to 0 or 1 and sends alpha below 0.5 to the
+            // transparent entry. Lock Transparent Pixels keeps the alpha the compositor left,
+            // partial alpha included, so map the colours as opaque and put that alpha back after.
+            let composited = lock.then(|| surf.clone());
+            if composited.is_some() {
+                // Both sides, so pixels the stroke left alone still read as unchanged.
+                set_alpha(surf, dmg, None);
+                set_alpha(&mut before, dmg, None);
+            }
+            match pre.mode {
+                photocraft_color::ColorMode::Indexed => {
+                    if let Some(table) = &pre.color_table {
+                        crate::brush_cmds::keep_in_color_table(table, &before, surf, dmg);
+                    }
+                }
+                photocraft_color::ColorMode::Bitmap => {
+                    let bw = photocraft_doc::ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None };
+                    crate::brush_cmds::keep_in_color_table(&bw, &before, surf, dmg);
+                }
+                _ => {}
+            }
+            if let Some(kept) = &composited {
+                set_alpha(surf, dmg, Some(kept));
+            }
+            Ok(dmg)
+        } else {
+            Ok(restore_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
+        }
     })?;
     let mut r = json!({ "damage": damage_json(dmg) });
     if from_live {
         r["fromLive"] = json!(true);
     }
     Ok(r)
+}
+
+/// Set the alpha of `surf` over `r` to the alpha of `kept`, or to opaque without one, leaving the
+/// colour channels alone.
+fn set_alpha(surf: &mut Surface, r: Rect, kept: Option<&Surface>) {
+    let fmt = surf.format();
+    if !fmt.alpha || r.is_empty() {
+        return;
+    }
+    let n = fmt.channels();
+    for tc in r.tiles() {
+        let t = tc.rect().intersect(&r);
+        if t.is_empty() || !surf.has_tiles_in(t) {
+            continue;
+        }
+        let mut data = surf.read_region(t);
+        match kept {
+            Some(kept) => {
+                let src = kept.read_region(t);
+                for (q, k) in data.chunks_exact_mut(n).zip(src.chunks_exact(n)) {
+                    q[n - 1] = k[n - 1];
+                }
+            }
+            None => data.chunks_exact_mut(n).for_each(|q| q[n - 1] = 1.0),
+        }
+        surf.write_region(t, &data);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -314,3 +485,23 @@ pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "heal_indexed_tests.rs"]
 mod heal_indexed_tests;
+
+#[cfg(test)]
+#[path = "history_brush_transparency_tests.rs"]
+mod history_brush_transparency_tests;
+
+#[cfg(test)]
+#[path = "heal_replace_tests.rs"]
+mod heal_replace_tests;
+
+#[cfg(test)]
+#[path = "history_brush_single_layer_source_tests.rs"]
+mod history_brush_single_layer_source_tests;
+
+#[cfg(test)]
+#[path = "history_brush_indexed_threshold_tests.rs"]
+mod history_brush_indexed_threshold_tests;
+
+#[cfg(test)]
+#[path = "history_brush_mask_channel_refusal_tests.rs"]
+mod history_brush_mask_channel_refusal_tests;

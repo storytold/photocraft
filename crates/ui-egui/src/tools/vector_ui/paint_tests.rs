@@ -11,7 +11,7 @@ use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
-use photocraft_doc::ShapeLayer;
+use photocraft_doc::{Fill, ShapeLayer};
 use photocraft_engine::presets::PresetsExt;
 
 fn app(mode: &str, depth: u32) -> Box<PhotocraftApp> {
@@ -326,6 +326,34 @@ fn float_paints_match_preview_creation_native_roundtrip_and_document_depth() {
 }
 
 #[test]
+fn cmyk_shape_keeps_native_fill_and_stroke_inks() {
+    use photocraft_color::{Color, ColorMode};
+    use photocraft_engine::sample_cmds::{SampleLayers, sample_cmyk_at};
+
+    let mut app = app("cmyk", 8);
+    let cyan = [1.0, 0.0, 0.0, 0.0];
+    let magenta = [0.0, 1.0, 0.0, 0.0];
+    app.run(
+        "tools.setColors",
+        json!({
+            "foreground": [0.0, 0.6, 0.9, 1.0], "foregroundCmyk": cyan,
+            "background": [0.9, 0.0, 0.5, 1.0], "backgroundCmyk": magenta,
+        }),
+    )
+    .unwrap();
+    app.ui.tool_options.shape_fill = true;
+    app.ui.tool_options.stroke_width = 8.0;
+    draw(&mut app, Tool::Rectangle, [20.0, 20.0], [100.0, 80.0]);
+
+    let solid = |c| Fill::Solid(Color { mode: ColorMode::Cmyk, c, alpha: 1.0 });
+    let shape = shape(&app);
+    assert_eq!(shape.fill, Some(solid(cyan)));
+    assert_eq!(shape.stroke.as_ref().unwrap().paint, solid(magenta));
+    let state = app.session.active().unwrap();
+    assert_eq!(sample_cmyk_at(&state.doc, state.active_layer, 60.0, 50.0, 1, None, SampleLayers::Current), Some(cyan));
+}
+
+#[test]
 fn open_pen_uses_selected_stroke_color_and_width() {
     let mut app = app("rgb", 32);
     let foreground = [0.9, 0.1, 0.2, 1.0];
@@ -454,6 +482,7 @@ fn test_gradient() -> photocraft_doc::Fill {
         offset: (0.125, -0.25),
         dither: true,
         align: false,
+        interpolation: None,
     }
 }
 
@@ -510,10 +539,10 @@ fn stroke_swatch_gradient_tab_sets_the_next_shapes_stroke() {
     let (_, style, angle) = stroke_gradient(&h);
     assert_eq!((style, angle), (photocraft_doc::GradientStyle::Linear, 90.0));
     assert_eq!(h.state().ui.tool_options.stroke_width, 3.0, "choosing a gradient enables the stroke");
-    h.get_by_label("Blue 01").click();
+    h.get_by_label("Blue_01").click();
     h.run_steps(2);
     let presets = h.state().session.presets().gradients.clone();
-    let blue = presets.iter().flat_map(|g| &g.items).find(|p| p.name == "Blue 01").unwrap();
+    let blue = presets.iter().flat_map(|g| &g.items).find(|p| p.name == "Blue_01").unwrap();
     let (fg, bg) = (h.state().session.tools.foreground, h.state().session.tools.background);
     let blue_stops = blue.fill_stops(fg, bg).0;
     assert_eq!(stroke_gradient(&h).0, blue_stops);
