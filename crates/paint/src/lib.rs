@@ -559,4 +559,7 @@ mod pressure_toggle_override_tests;
 mod symmetry_diagonal_angle_tests;
 
 #[cfg(test)]
+mod pencil_thin_tip_mask_tests;
+
+#[cfg(test)]
 mod pencil_small_tip_square_tests;
