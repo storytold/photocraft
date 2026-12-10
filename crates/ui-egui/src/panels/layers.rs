@@ -79,6 +79,22 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         panel = panel.start_rename(id);
     }
     let out = panel.show(ui);
+    // A press in the panel marks the key focus it gives the rows as a click's; the mark lasts while the rows keep the
+    // focus, and goes once they lose it with the pointer at rest (Tab elsewhere, a click on another panel).
+    let panel = ui.max_rect();
+    let (pressed_here, pointer_busy) = ctx.input(|i| {
+        let here = i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|at| panel.contains(at));
+        (here, i.pointer.any_down() || i.pointer.any_released())
+    });
+    // A measuring run or a replay reports no focus: only the real run's says where the keys go.
+    if out.requests_taken {
+        app.layers_rows_clicked = pressed_here || (app.layers_rows_clicked && (out.focused || pointer_busy));
+        app.layers_rows_focus = if out.focused { ctx.memory(|m| m.focused()) } else { None };
+        let held = &mut app.layers_held_arrows;
+        held.panel = Some(panel);
+        // The press is taken once a pass after it runs with the pointer at rest and no row event left to apply.
+        held.settled |= !held.events.is_empty() && !pointer_busy && out.events.is_empty();
+    }
     if out.requests_taken {
         crate::layer_reveal::take(app);
         app.find_layers_focus = false;
@@ -96,6 +112,83 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         None => app.reorder_preview = None,
     }
     super::layers_events::apply_layers_events(app, &ctx, out.events);
+}
+
+/// Arrow keys held after a press on the Layers panel, until a pass of the panel has taken the press.
+#[derive(Default)]
+pub(crate) struct HeldArrows {
+    events: Vec<egui::Event>,
+    frames: u8,
+    settled: bool,
+    /// The panel's area in its last pass: only a press there holds the arrows.
+    panel: Option<egui::Rect>,
+}
+
+/// Frames held arrows wait at most, for a panel that draws no pass after the press.
+const HOLD_FRAMES: u8 = 8;
+
+fn is_arrow(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key { key: egui::Key::ArrowLeft | egui::Key::ArrowRight | egui::Key::ArrowUp | egui::Key::ArrowDown, .. })
+}
+
+/// The arrow keys of rows a click focused go to the tool, as they do with the canvas focused: the Move tool nudges the
+/// selected layers, a selection tool moves the outline (`move_mods::arrow_key`). A click on a row does not take the
+/// arrows from the canvas in the reference application. A key the tool does not use stays for the rows, and rows
+/// reached with Tab keep their arrows. Runs on the frame's raw input, before the rows' key focus takes the keys.
+///
+/// The rows must still hold the focus the panel's last drawn pass saw, so another control that took the focus keeps
+/// its keys. An open Free Transform or symmetry box leaves the rows their arrows: the box's own keys belong to the
+/// canvas, and a nudge would move the layer outside the box. Arrows after a press on the panel in the same batch wait,
+/// in order, until the panel has taken the press: it may select another row, whose layers they then move. While the
+/// rows take the arrows, so do arrows after a press anywhere else (a canvas click may select other layers first).
+pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let rows_focus = app.layers_rows_focus;
+    let focused = rows_focus.is_some() && ctx.memory(|m| m.focused()) == rows_focus;
+    let canvas_box = app.ui.transform.is_some() || app.ui.symmetry_transform.is_some();
+    let routed = app.layers_rows_clicked && focused && !canvas_box && !ctx.text_edit_focused();
+    let held = &mut app.layers_held_arrows;
+    if !held.events.is_empty() {
+        held.frames += 1;
+        if held.settled || held.frames > HOLD_FRAMES {
+            let events = std::mem::take(&mut held.events);
+            (held.frames, held.settled) = (0, false);
+            raw.events.splice(0..0, events);
+        } else {
+            // Later arrows queue behind the held ones.
+            let (arrows, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut raw.events).into_iter().partition(is_arrow);
+            raw.events = rest;
+            held.events.extend(arrows);
+            ctx.request_repaint();
+            return;
+        }
+    }
+    let holds = |e: &egui::Event| matches!(e, egui::Event::PointerButton { pressed: true, pos, .. } if routed || held.panel.is_some_and(|r| r.contains(*pos)));
+    if let Some(press) = raw.events.iter().position(holds) {
+        let (arrows, rest): (Vec<_>, Vec<_>) = raw.events.split_off(press + 1).into_iter().partition(is_arrow);
+        raw.events.extend(rest);
+        if !arrows.is_empty() {
+            held.events = arrows;
+            ctx.request_repaint();
+        }
+    }
+    if !routed {
+        return;
+    }
+    let platform = craft::keymap::Platform::current();
+    let time = raw.time.unwrap_or_else(|| ctx.input(|i| i.time));
+    let outline_open = app.canvas_tools.selection.outline_open();
+    raw.events.retain(|event| {
+        let egui::Event::Key { key, pressed: true, modifiers, .. } = event else { return true };
+        let direction = match key {
+            egui::Key::ArrowLeft => egui::vec2(-1.0, 0.0),
+            egui::Key::ArrowRight => egui::vec2(1.0, 0.0),
+            egui::Key::ArrowUp => egui::vec2(0.0, -1.0),
+            egui::Key::ArrowDown => egui::vec2(0.0, 1.0),
+            _ => return true,
+        };
+        let mods = craft::keymap::Mods::from_egui(modifiers, platform);
+        !crate::move_mods::arrow_key(app, direction, mods, time, outline_open)
+    });
 }
 
 /// A Layers panel with no document, selection or rows.
@@ -198,3 +291,7 @@ fn disabled_footer(ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "layers_no_document_tests.rs"]
 mod no_document_tests;
+
+#[cfg(test)]
+#[path = "layers_chain_icon_tests.rs"]
+mod chain_icon_tests;

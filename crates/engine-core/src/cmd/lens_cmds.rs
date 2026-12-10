@@ -300,15 +300,23 @@ fn rgba_region(surf: &Surface, area: Rect, len: usize) -> Vec<[f32; 4]> {
 /// An area above [`MAX_RAW_PIXELS`] is returned unchanged: the command rejects it with an
 /// error first, and this keeps the preview and Smart Filter paths from overflowing.
 pub fn camera_raw_surface(surf: &Surface, area: Rect, p: &CameraRaw, inputs: &camera_raw::DevelopInputs) -> Surface {
+    camera_raw_surface_until(surf, area, p, inputs, &|| false).unwrap_or_else(|| surf.clone())
+}
+
+/// [`camera_raw_surface`], asking `stop` between the develop's stages: `None` when it ended early (a preview whose
+/// settings are no longer wanted).
+pub fn camera_raw_surface_until(surf: &Surface, area: Rect, p: &CameraRaw, inputs: &camera_raw::DevelopInputs, stop: &dyn Fn() -> bool) -> Option<Surface> {
     let area = area.intersect(&surf.content_bounds().union(&area));
     if area.is_empty() || p.is_identity() {
-        return surf.clone();
+        return Some(surf.clone());
     }
-    let Some(len) = raw_pixels(area) else { return surf.clone() };
+    let Some(len) = raw_pixels(area) else { return Some(surf.clone()) };
     let fmt = surf.format();
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut px = rgba_region(surf, area, len);
-    camera_raw::develop(&mut px, w, h, p, inputs, fmt.sample == SampleType::F32);
+    if !camera_raw::develop_until(&mut px, w, h, p, inputs, fmt.sample == SampleType::F32, stop) {
+        return None;
+    }
     let n = fmt.channels();
     let orig = surf.read_region(area);
     let mut data = vec![0.0f32; w * h * n];
@@ -322,7 +330,133 @@ pub fn camera_raw_surface(surf: &Surface, area: Rect, p: &CameraRaw, inputs: &ca
     let mut out = surf.clone();
     out.write_region(area, &data);
     out.prune();
-    out
+    Some(out)
+}
+
+/// What [`camera_raw_region_until`] made.
+pub enum RegionDevelop {
+    /// The surface with the part developed.
+    Done(Surface),
+    /// `stop` ended it.
+    Stopped,
+    /// The part can't be developed on its own (the settings need the frame's measurements and none were given, or
+    /// the part lies outside the frame); the caller develops the whole frame.
+    Unsupported,
+}
+
+/// `part` of `frame` as the develop's region of that frame; `None` when it is empty or leaves the frame.
+fn develop_region(frame: Rect, part: Rect) -> Option<camera_raw::DevelopRegion> {
+    if part.is_empty() || !frame.contains_rect(&part) {
+        return None;
+    }
+    let at = |v: i32, from: i32| usize::try_from(i64::from(v) - i64::from(from)).ok();
+    Some(camera_raw::DevelopRegion {
+        frame_size: [frame.width() as usize, frame.height() as usize],
+        origin: [at(part.x0, frame.x0)?, at(part.y0, frame.y0)?],
+        size: [part.width() as usize, part.height() as usize],
+    })
+}
+
+/// The develop's output and input regions for `part` of `frame`, and the input as document pixels: `None` when the part
+/// can't be developed on its own (see [`camera_raw_region_until`]).
+fn region_read(
+    frame: Rect,
+    part: Rect,
+    p: &CameraRaw,
+    inputs: &camera_raw::DevelopInputs,
+    prepared: Option<&camera_raw::PreparedRegion>,
+) -> Option<(camera_raw::DevelopRegion, camera_raw::DevelopRegion, Rect)> {
+    let output = develop_region(frame, part)?;
+    let input = match prepared {
+        Some(prepared) => prepared.required_input(output),
+        None if camera_raw::region_needs_frame(p) => None,
+        None => camera_raw::region_input(output, p, inputs),
+    }?;
+    // The region's offsets are within the frame, so they fit its i32 corners.
+    let read = Rect::new(
+        frame.x0 + input.origin[0] as i32,
+        frame.y0 + input.origin[1] as i32,
+        frame.x0 + (input.origin[0] + input.size[0]) as i32,
+        frame.y0 + (input.origin[1] + input.size[1]) as i32,
+    );
+    read.contains_rect(&part).then_some((output, input, read))
+}
+
+/// The pixels [`camera_raw_region_until`] reads to develop `part` of `frame`: the part and the reach of the filters
+/// around it. `None` when the part can't be developed on its own and the caller develops the whole frame.
+pub fn camera_raw_region_read(
+    frame: Rect,
+    part: Rect,
+    p: &CameraRaw,
+    inputs: &camera_raw::DevelopInputs,
+    prepared: Option<&camera_raw::PreparedRegion>,
+) -> Option<Rect> {
+    region_read(frame, part, p, inputs, prepared).map(|(_, _, read)| read)
+}
+
+/// The measurements of `frame` of `surf` that parts of it developed with `p` need ([`camera_raw_region_until`]), as
+/// the whole develop of `frame` takes them: `None` when the settings need none, the frame is too large, or `stop`
+/// ended it.
+pub fn camera_raw_prepare_until(
+    surf: &Surface,
+    frame: Rect,
+    p: &CameraRaw,
+    inputs: &camera_raw::DevelopInputs,
+    stop: &dyn Fn() -> bool,
+) -> Option<camera_raw::PreparedRegion> {
+    if !camera_raw::region_needs_frame(p) || frame.is_empty() {
+        return None;
+    }
+    let len = raw_pixels(frame)?;
+    let px = rgba_region(surf, frame, len);
+    camera_raw::prepare_region_until(&px, [frame.width() as usize, frame.height() as usize], p, inputs, stop)
+}
+
+/// [`camera_raw_surface_until`] of `frame`, but only `part` of it is developed and written, with the whole develop's
+/// pixels there. It reads `part` and the reach of the filters around it; `prepared` holds the frame's measurements
+/// the settings need ([`camera_raw_prepare_until`], made with the same `surf`, `frame`, `p` and `inputs`).
+pub fn camera_raw_region_until(
+    surf: &Surface,
+    frame: Rect,
+    part: Rect,
+    p: &CameraRaw,
+    inputs: &camera_raw::DevelopInputs,
+    prepared: Option<&camera_raw::PreparedRegion>,
+    stop: &dyn Fn() -> bool,
+) -> RegionDevelop {
+    if p.is_identity() {
+        return RegionDevelop::Done(surf.clone());
+    }
+    let Some((output, input, read)) = region_read(frame, part, p, inputs, prepared) else { return RegionDevelop::Unsupported };
+    let Some(len) = raw_pixels(read) else { return RegionDevelop::Unsupported };
+    let fmt = surf.format();
+    let float = fmt.sample == SampleType::F32;
+    let mut px = rgba_region(surf, read, len);
+    let developed = match prepared {
+        Some(prepared) => prepared.develop_until(&mut px, input, output, float, stop),
+        None => camera_raw::develop_region_until(&mut px, input, output, p, inputs, float, stop),
+    };
+    if !developed {
+        return if stop() { RegionDevelop::Stopped } else { RegionDevelop::Unsupported };
+    }
+    let n = fmt.channels();
+    let (w, read_w) = (part.width() as usize, read.width() as usize);
+    let (dx, dy) = ((part.x0 - read.x0) as usize, (part.y0 - read.y0) as usize);
+    let orig = surf.read_region(part);
+    let mut data = vec![0.0f32; w * part.height() as usize * n];
+    for (i, o) in data.chunks_exact_mut(n).enumerate() {
+        let (x, y) = (i % w, i / w);
+        let Some(q) = px.get((dy + y) * read_w + dx + x) else { return RegionDevelop::Unsupported };
+        from_rgba_into(&fmt, *q, o);
+        if fmt.alpha {
+            // Alpha is untouched.
+            o[n - 1] = orig[i * n + n - 1];
+        }
+    }
+    let mut out = surf.clone();
+    out.write_region(part, &data);
+    out.prune();
+    RegionDevelop::Done(out)
 }
 
 /// Mixes `new` over `old` by the selection's coverage.

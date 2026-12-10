@@ -234,7 +234,13 @@ fn vanishing_point(s: &mut Session, p: &Value) -> Result<Value> {
             None => {
                 let surf = match &captured {
                     Some(c) => c,
-                    None => &s.clipboard.as_ref().ok_or_else(|| bad(format!("paste {k}: nothing on the clipboard (or pass `layer`)")))?.surface,
+                    None => {
+                        // A Copy job still running replaces this clip: don't paste the older one.
+                        if let Some(why) = s.clipboard_busy() {
+                            return Err(EngineError::Other(why));
+                        }
+                        &s.clipboard.as_ref().ok_or_else(|| bad(format!("paste {k}: nothing on the clipboard (or pass `layer`)")))?.surface
+                    }
                 };
                 (surf.clone(), surf.content_bounds())
             }
