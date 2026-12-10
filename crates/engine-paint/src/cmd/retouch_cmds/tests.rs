@@ -2652,20 +2652,28 @@ fn film_grain(x: i32, y: i32) -> [f32; 4] {
 fn spot_healing_keeps_film_grain_through_overlapping_strokes() {
     // #2104: on flat colour with grain the heal must carry the grain, not leave a smooth patch,
     // and must not lose more with each overlapping stroke (each samples the ones before).
-    let red = |s: &Session, x0: i32, x1: i32, y0: i32, y1: i32| {
-        let v: Vec<f32> = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| rgba(s, x, y)[0] * 255.0).collect();
-        let m = v.iter().sum::<f32>() / v.len() as f32;
-        (m, (v.iter().map(|a| (a - m).powi(2)).sum::<f32>() / v.len() as f32).sqrt())
+    let mut samples = Vec::new();
+    let mut red = |s: &Session, area: Rect| {
+        let d = s.active().unwrap();
+        let surface = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
+        samples.resize((area.width() * area.height()) as usize, [0.0; 4]);
+        surface.read_rgba_into(area, &mut samples);
+
+        let red_samples = || samples.iter().map(|pixel| pixel[0] * 255.0);
+        let count = samples.len() as f32;
+        let mean = red_samples().sum::<f32>() / count;
+        let deviation = (red_samples().map(|red| (red - mean).powi(2)).sum::<f32>() / count).sqrt();
+        (mean, deviation)
     };
     for (depth, kind) in [(8u64, "contentAware"), (8, "proximityMatch"), (8, "createTexture"), (16, "createTexture")] {
         let mut s = session(400, 300, depth, "rgb");
         s.execute("tools.setBrush", json!({"brush": {"smoothing": {"catchUpOnEnd": true}}})).unwrap();
         paint_layer(&mut s, film_grain);
-        let (m0, sd0) = red(&s, 0, 100, 0, 100);
+        let (m0, sd0) = red(&s, Rect::new(0, 0, 100, 100));
         for i in 0..8 {
             let y = 100 + 10 * i;
             s.execute("paint.spotHealing", json!({"points": [[140, y], [260, y]], "size": 30, "hardness": 100, "type": kind})).unwrap();
-            let (m, sd) = red(&s, 150, 250, y - 4, y + 5);
+            let (m, sd) = red(&s, Rect::new(150, y - 4, 250, y + 5));
             assert!(sd > 0.8 * sd0 && sd < 1.25 * sd0, "{kind} depth {depth} stroke {}: grain {sd} vs {sd0} around", i + 1);
             assert!((m - m0).abs() < 3.0, "{kind} depth {depth} stroke {}: mean {m} vs {m0}", i + 1);
         }
