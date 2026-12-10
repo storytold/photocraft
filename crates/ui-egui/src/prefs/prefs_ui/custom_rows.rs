@@ -733,6 +733,45 @@ const CURSOR_COLOR: &str = "cursors.brushPreviewColor";
 const CURSOR_LEASH: &str = "cursors.showBrushLeashWhileSmoothing";
 const CURSOR_LEASH_COLOR: &str = "cursors.brushLeashColor";
 
+/// The labels and help text [`cursors_rows`] draws. Cursors is a custom page, so the framework builds no rows for it
+/// and Search finds it only through these words (and its title). Keep them in step with the rows; they are looked up
+/// by their English text, as `tl!` does, so a translated query finds the page too.
+pub(super) const CURSORS_SEARCH_WORDS: &[Word] = &[
+    Word::plain("Painting Cursors"),
+    Word::plain("Painting Cursor"),
+    Word::plain("Standard"),
+    Word::plain("Precise"),
+    Word::plain("Normal Brush Tip"),
+    Word::plain("Full Size Brush Tip"),
+    Word::plain("Painting tools show their tool icon as the pointer."),
+    Word::plain("Painting tools show a crosshair as the pointer."),
+    Word::plain("The brush outline marks where the brush paints at half strength."),
+    Word::plain("The brush outline marks the whole area the brush covers."),
+    Word::plain("Brush Tip Outline"),
+    Word::plain("Thin"),
+    Word::plain("Normal"),
+    Word::plain("Bold"),
+    Word::plain("Extra Bold"),
+    Word::plain("How thick the brush outline is drawn on the canvas."),
+    Word::plain("Show Crosshair in Brush Tip"),
+    Word::plain("Draws a crosshair at the center of the brush outline."),
+    Word::plain("Show Only Crosshair While Painting"),
+    Word::plain("Shows just a crosshair during a stroke, which keeps large brushes responsive."),
+    Word::plain("No Cursor While Painting"),
+    Word::plain("Hides the cursor during a stroke, which keeps large brushes responsive."),
+    Word::plain("Show Brush Leash While Smoothing"),
+    Word::plain("While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer."),
+    Word::plain("Brush Leash Color"),
+    Word::plain("The color of the line that joins a smoothed stroke to the pointer."),
+    Word::plain("Other Cursors"),
+    Word::plain("Other Cursor"),
+    Word::plain("Other tools show their tool icon as the pointer."),
+    Word::plain("Other tools show a crosshair as the pointer."),
+    Word::plain("Brush Preview"),
+    Word::plain("Brush Preview Color"),
+    Word::plain("The color of the preview shown while you edit a brush."),
+];
+
 /// Draws only settings already implemented by the engine. Disabled/forced checks are presentation,
 /// never writes to the stored crosshair preference when Standard or Precise is selected.
 fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
@@ -962,6 +1001,10 @@ mod cursors_preview_tests;
 #[cfg(test)]
 #[path = "cursors_page_layout_tests.rs"]
 mod cursors_page_layout_tests;
+
+#[cfg(test)]
+#[path = "cursors_search_tests.rs"]
+mod cursors_search_tests;
 
 #[cfg(test)]
 mod raw_resolution_alert_tests;
