@@ -374,9 +374,13 @@ impl eframe::App for PhotocraftApp {
 /// one shown last), so later status messages aren't overwritten by it.
 pub(crate) fn show_scratch_status(ui: &mut UiState, shown: &mut Option<String>, integrity: Result<(), String>, last_error: Option<String>) {
     if let Err(error) = integrity {
+        // Recorded as shown only when it is the message shown: a newer one shows on the next
+        // healthy frame.
+        if last_error.as_ref() == Some(&error) {
+            *shown = last_error;
+        }
         ui.status = error;
         ui.status_error = true;
-        *shown = last_error;
         return;
     }
     if last_error == *shown {

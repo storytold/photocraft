@@ -182,3 +182,23 @@ fn a_past_scratch_error_is_shown_once_and_does_not_hide_later_messages() {
     show_scratch_status(&mut ui, &mut shown, Err(failed.clone()), Some(failed.clone()));
     assert_eq!((ui.status.as_str(), ui.status_error), (failed.as_str(), true));
 }
+
+/// A scratch error recorded while an unreadable tile's message shows is not lost: the first
+/// healthy frame shows it. The one the unreadable tile already showed isn't shown again.
+#[test]
+fn a_scratch_error_recorded_behind_an_unreadable_tile_shows_once_the_tile_reads() {
+    use crate::app::show_scratch_status;
+    let mut ui = crate::UiState::default();
+    let mut shown = None;
+    let failed = "scratch read failed (EIO); editing and saving are blocked until the tile is readable".to_string();
+    let paused = "scratch disk /tmp is low on free space; spilling is paused (tiles stay in memory), retrying in 4 s".to_string();
+    show_scratch_status(&mut ui, &mut shown, Err(failed.clone()), Some(paused.clone()));
+    assert_eq!(ui.status, failed);
+    show_scratch_status(&mut ui, &mut shown, Ok(()), Some(paused.clone()));
+    assert_eq!((ui.status.as_str(), ui.status_error), (paused.as_str(), true), "the newer message shows");
+
+    show_scratch_status(&mut ui, &mut shown, Err(failed.clone()), Some(failed.clone()));
+    (ui.status, ui.status_error) = ("Saved art.psd".into(), false);
+    show_scratch_status(&mut ui, &mut shown, Ok(()), Some(failed.clone()));
+    assert_eq!(ui.status, "Saved art.psd", "the message the unreadable tile showed isn't shown again");
+}
