@@ -366,6 +366,11 @@ impl LiveStroke {
         self.paint.shown().smoothing_string
     }
 
+    /// See `photocraft_engine::brush_cmds::LiveStroke::pulled_string`.
+    pub(crate) fn pulled_string(&self) -> Option<([f64; 2], f64)> {
+        self.paint.shown().pulled_string
+    }
+
     pub(super) fn display_key(&self) -> u64 {
         self.key + self.damage.len() as u64
     }
@@ -875,8 +880,12 @@ pub(super) fn snap_aliased_tip(app: &PhotocraftApp, tool: Tool, x: f64, y: f64) 
 /// "mask" when the Layers panel targets (or the canvas shows) the active layer's mask, or the layer
 /// is an adjustment layer with one (it has no pixels: #4298), else "pixels".
 pub fn paint_target(app: &PhotocraftApp) -> serde_json::Value {
+    app.session.active().map_or_else(|| json!("pixels"), |st| paint_target_for_document(app, st))
+}
+
+/// The same target policy for a live document that is not necessarily the active tab.
+pub(crate) fn paint_target_for_document(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> serde_json::Value {
     use photocraft_engine::channel_cmds::ChannelTarget;
-    let Some(st) = app.session.active() else { return json!("pixels") };
     // A targeted alpha channel (Channels panel) or Quick Mask mode wins over the layer.
     match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => return json!({ "channel": i }),
@@ -890,14 +899,14 @@ pub fn paint_target(app: &PhotocraftApp) -> serde_json::Value {
             // switches, so an adjustment layer's mask and a layer that needs rasterizing first
             // keep the layer's own target below.
             let raster = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
-            if raster && let Some(colors) = photocraft_engine::color_channels::selected(&app.session) {
+            if raster && let Some(colors) = st.channel_view.color_selection(photocraft_engine::channel_cmds::color_count(&st.doc)) {
                 return colors.params();
             }
         }
         _ => {}
     }
     // A smart object's targeted (or shown) filter mask takes the paint (FILE-215-3).
-    if app.filter_mask_targeted() {
+    if app.filter_mask_targeted_for_document(st) {
         return json!("filterMask");
     }
     let has_mask = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some());

@@ -847,3 +847,6 @@ fn space_after_an_alt_tap_or_f10_pans_and_opens_no_menu() {
 
 #[path = "../../rotate_view_ctrl_move_tests.rs"]
 mod rotate_view_ctrl_move_tests;
+
+#[path = "../../space_hand_focus_tests.rs"]
+mod space_hand_focus_tests;
