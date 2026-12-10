@@ -222,6 +222,65 @@ fn edited_adjustment_regenerates_block_unedited_keeps_raw() {
     assert_eq!(data[3], 10);
 }
 
+/// #21294: Photoshop writes Grayscale Levels settings in record 1 with a neutral record 0.
+/// Importing must place them in `master` (with neutral `per_channel`) so the Properties panel
+/// shows the file's black/white/gamma values instead of 0 and 255, while rendering stays identical
+/// and an unedited save preserves the original `levl` block verbatim.
+#[test]
+fn grayscale_psd_levels_in_record_one_imports_into_master() {
+    use photocraft_doc::*;
+    let expected = adjust::LevelsChannel { in_black: 15.0 / 255.0, in_white: 230.0 / 255.0, gamma: 1.3, out_black: 10.0 / 255.0, out_white: 245.0 / 255.0 };
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut d = gen_doc(ColorMode::Grayscale, depth, Features::PIXELS);
+        let neutral = Adjustment::Levels {
+            master: adjust::LevelsChannel::default(),
+            per_channel: Default::default(),
+            space: adjust::ToneSpace::Rgb,
+            black: Default::default(),
+        };
+        d.layers.push(Layer::new("Levels 1", LayerContent::Adjustment(neutral)));
+        let mut psd = document_to_psd(&d).unwrap();
+        // Rewrite the `levl` block in Photoshop's Grayscale layout: neutral record 0, settings in record 1.
+        let rec = psd.layers_mut().iter_mut().find(|r| r.name() == "Levels 1").unwrap();
+        let levl = rec.blocks.iter_mut().find(|b| &b.key == b"levl").unwrap();
+        let mut data = levl.data.clone();
+        let write_rec = |buf: &mut [u8], idx: usize, vals: [u16; 5]| {
+            let off = 2 + idx * 10;
+            for (k, v) in vals.into_iter().enumerate() {
+                buf[off + k * 2..off + k * 2 + 2].copy_from_slice(&v.to_be_bytes());
+            }
+        };
+        write_rec(&mut data, 0, [0, 255, 0, 255, 100]);
+        write_rec(&mut data, 1, [15, 230, 10, 245, 130]);
+        levl.data = data.clone();
+        let bytes = psd.to_bytes().unwrap();
+
+        let imported = import("gray.psd", &bytes).unwrap().document;
+        let layer = imported.layers.iter().find(|l| l.name == "Levels 1").unwrap();
+        match &layer.content {
+            LayerContent::Adjustment(Adjustment::Levels { master, per_channel, .. }) => {
+                assert_eq!(master, &expected, "{depth:?}: Properties reads `master`");
+                assert_eq!(per_channel, &<[adjust::LevelsChannel; 3]>::default(), "{depth:?}: per_channel stays neutral");
+            }
+            other => panic!("{depth:?}: unexpected content {other:?}"),
+        }
+
+        // Composite matches a document whose `master` carries those settings directly.
+        let mut ref_doc = d.clone();
+        if let LayerContent::Adjustment(Adjustment::Levels { master, .. }) = &mut ref_doc.layers.last_mut().unwrap().content {
+            *master = expected.clone();
+        }
+        let got_flat = photocraft_compose::flatten(&imported);
+        let ref_flat = photocraft_compose::flatten(&ref_doc);
+        assert!(max_diff(&got_flat.px, &ref_flat.px) < 1e-5, "{depth:?}: composite matches");
+
+        // Re-exporting without edits keeps Photoshop's original `levl` block verbatim.
+        let reexported = document_to_psd(&imported).unwrap();
+        let kept = reexported.layers().iter().find(|r| r.name() == "Levels 1").unwrap().block(b"levl").unwrap();
+        assert_eq!(kept.data, data, "{depth:?}: unedited re-export preserves original levl block");
+    }
+}
+
 #[test]
 fn text_layer_roundtrip_with_tysh() {
     use craft_psd::descriptor::{Descriptor, UnicodeString, Value, VersionedDescriptor};
