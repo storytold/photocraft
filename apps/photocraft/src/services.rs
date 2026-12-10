@@ -536,11 +536,14 @@ struct DibLayout {
     pixel_end: usize,
 }
 
+/// The largest CF_DIB payload read from the clipboard.
+#[cfg(any(target_os = "windows", test))]
+const MAX_DIB_BYTES: usize = 256 * 1024 * 1024;
+
 /// The header of `dib` checked and bounded: 16, 24 or 32 bits, BI_RGB or BI_BITFIELDS, pixel
 /// data inside the payload. `None` for anything else.
 #[cfg(any(target_os = "windows", test))]
 fn dib_layout(dib: &[u8]) -> Option<DibLayout> {
-    const MAX_DIB_BYTES: usize = 256 * 1024 * 1024;
     if dib.len() < DIB_INFO_HEADER_SIZE || dib.len() > MAX_DIB_BYTES {
         return None;
     }
@@ -612,13 +615,14 @@ fn image_from_cf_dib(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let DibLayout { header_size, bit_count, compression, external_masks, color_table_bytes, .. } = layout;
     let read_u32 = |offset: usize| -> Option<u32> { Some(u32::from_le_bytes(dib.get(offset..offset.checked_add(4)?)?.try_into().ok()?)) };
 
-    let has_v5_alpha = header_size == 124 && bit_count == 32 && read_u32(52)? != 0;
+    // V4 and V5 headers both hold the masks inline, the alpha mask at offset 52.
+    let has_v5_alpha = matches!(header_size, 108 | 124) && bit_count == 32 && read_u32(52)? != 0;
     let plain_32_bit = bit_count == 32 && compression == BI_RGB && header_size == DIB_INFO_HEADER_SIZE;
     let has_alpha = has_v5_alpha || (plain_32_bit && dib_reserved_byte_is_alpha(dib, &layout)?);
 
     // CF_DIBV5 can set an explicit alpha mask while still declaring BI_RGB. Normalize that
     // combination for the BMP decoder and supply the conventional RGB masks when they are absent.
-    let v5_rgb_masks_missing = header_size == 124 && read_u32(40)? == 0 && read_u32(44)? == 0 && read_u32(48)? == 0;
+    let v5_rgb_masks_missing = matches!(header_size, 108 | 124) && read_u32(40)? == 0 && read_u32(44)? == 0 && read_u32(48)? == 0;
     let promoted_header = plain_32_bit && has_alpha;
     let bitmap_header_size = if promoted_header { V3_HEADER_SIZE } else { header_size };
     let promoted_mask_bytes = if promoted_header { 16 } else { 0 };
@@ -680,6 +684,10 @@ fn image_from_windows_cf_dib() -> Option<(u32, u32, Vec<u8>)> {
     let _clipboard = clipboard_win::Clipboard::new().ok()?;
     for format in [clipboard_win::formats::CF_DIBV5, clipboard_win::formats::CF_DIB] {
         if !clipboard_win::raw::is_format_avail(format) {
+            continue;
+        }
+        // `get_vec` reserves and copies the whole allocation: refuse an oversized one before it is copied.
+        if clipboard_win::raw::size(format).is_none_or(|size| size.get() > MAX_DIB_BYTES) {
             continue;
         }
         let mut dib = Vec::new();
