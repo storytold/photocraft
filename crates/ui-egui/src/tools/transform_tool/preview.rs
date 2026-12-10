@@ -753,6 +753,40 @@ pub(super) fn show_only(layers: &mut [photocraft_doc::Layer], keep: &[LayerId]) 
     }
 }
 
+/// Detach clipped layers whose clipping base is not moving (`keep` holds neither the base nor a
+/// descendant of it), so hiding an unmoving base does not hide the moving layers (#5239), while
+/// clipping groups whose base moves with them stay clipped (#22617).
+pub(super) fn detach_unkept_clips(layers: &mut [photocraft_doc::Layer], keep: &[LayerId]) {
+    let mut i = 0;
+    while let Some(base) = layers.get(i) {
+        let base_clipped = base.clipped;
+        let base_kept = keep.iter().any(|k| contains(base, *k));
+        let mut j = i + 1;
+        while !base_clipped && layers.get(j).is_some_and(|l| l.clipped) {
+            j += 1;
+        }
+        if !base_clipped
+            && !base_kept
+            && let Some(clipped) = layers.get_mut(i + 1..j)
+        {
+            for l in clipped {
+                l.clipped = false;
+            }
+        }
+        if let Some(unit) = layers.get_mut(i..j) {
+            for l in unit {
+                if !keep.contains(&l.id)
+                    && let LayerContent::Group(g) = &mut l.content
+                    && g.children.iter().any(|c| keep.iter().any(|k| contains(c, *k)))
+                {
+                    detach_unkept_clips(&mut g.children, keep);
+                }
+            }
+        }
+        i = j;
+    }
+}
+
 /// Leave only `id`, its descendants and the groups holding it visible. Every layer on that path
 /// is detached from its clipping base because the base is hidden in this isolated render (#5239).
 /// Hide every layer but `id` and the groups holding it, and unclip those, so a render shows that

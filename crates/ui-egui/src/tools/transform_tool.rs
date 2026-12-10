@@ -50,7 +50,7 @@ pub(crate) use draw::{moves_selection, selection_map};
 pub(crate) use options_bar::{bar_key, bar_layout_key};
 pub use options_bar::{options_bar, reset_warp};
 pub(crate) use preview::solo_layer;
-use preview::{Above, composite_image, show_only};
+use preview::{Above, composite_image, detach_unkept_clips, show_only};
 #[cfg(test)]
 use preview::{covering, preview_image};
 pub(crate) use preview::{poll_preview, read_surface};
@@ -210,22 +210,12 @@ struct Several {
 
 impl Several {
     /// `live` showing only the layers `ids`, with the `lifted` pixels in place of their layers'.
-    /// Unclipped: a clipping base that isn't moving would clip them away (#5239).
+    /// Clipped layers whose clipping base is not moving are detached so the hidden base does not
+    /// clip them away (#5239); clipping groups whose base moves with them stay clipped (#22617).
     fn shown(live: &Document, ids: &[LayerId], lifted: &[(LayerId, photocraft_raster::Surface)]) -> Document {
         let mut d = live.clone();
         show_only(&mut d.layers, ids);
-        for id in ids {
-            if let Some(path) = d.path_of(*id) {
-                for n in 1..path.len() {
-                    if let Some(ancestor) = path.get(..n).and_then(|p| d.layer_at_mut(p)) {
-                        ancestor.clipped = false;
-                    }
-                }
-            }
-            if let Some(l) = d.layer_mut(*id) {
-                l.clipped = false;
-            }
-        }
+        detach_unkept_clips(&mut d.layers, ids);
         for (id, surf) in lifted {
             if let Some(s) = d.layer_mut(*id).and_then(|l| l.surface_mut()) {
                 *s = surf.clone();

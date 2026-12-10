@@ -1469,6 +1469,127 @@ fn several_preview_detaches_clipped_ancestors() {
     assert_eq!(image.pixels[16 * image.size[0] + 40], Color32::from_rgb(0, 255, 0));
 }
 
+/// #22617: selecting a clipping base together with layers clipped to it must keep those layers
+/// clipped in the Free Transform preview instead of revealing painted content outside the base.
+#[test]
+fn free_transform_of_clipping_base_and_clipped_layers_keeps_clipping() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 32, 32));
+    let base = app.session.active().unwrap().active_layer.unwrap();
+    let (clip1, clip2) = {
+        let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        let mut c1 = Layer::raster("clip 1", PixelFormat::RGBA8);
+        c1.clipped = true;
+        c1.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 48, 48), &[0.0, 1.0, 0.0, 1.0]);
+        let mut c2 = Layer::raster("clip 2", PixelFormat::RGBA8);
+        c2.clipped = true;
+        c2.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(20, 20, 56, 56), &[0.0, 0.0, 1.0, 1.0]);
+        let ids = (c1.id, c2.id);
+        doc.layers.push(c1);
+        doc.layers.push(c2);
+        ids
+    };
+    app.session.execute("layer.select", json!({"layer": base.0})).unwrap();
+    app.session.execute("layer.select", json!({"layer": clip1.0, "mode": "add"})).unwrap();
+    app.session.execute("layer.select", json!({"layer": clip2.0, "mode": "add"})).unwrap();
+
+    begin(&mut app, &egui::Context::default()).unwrap();
+    assert_eq!(moving_texel(&app, [24, 24]).0, Some(Color32::BLUE), "top clipped layer shows inside the base");
+    assert_eq!(moving_texel(&app, [18, 18]).0, Some(Color32::GREEN), "first clipped layer shows inside the base");
+    assert_eq!(moving_texel(&app, [8, 8]).0, Some(Color32::TRANSPARENT), "first clipped layer stays clipped outside the base");
+    assert_eq!(moving_texel(&app, [48, 48]).0, Some(Color32::TRANSPARENT), "second clipped layer stays clipped outside the base");
+
+    // Edits while the box is open recomposite `Several::shown` and must keep clipping intact.
+    app.session.execute("layer.setProps", json!({"layer": clip2.0, "visible": false})).unwrap();
+    follow_edits(&mut app);
+    assert_eq!(moving_texel(&app, [24, 24]).0, Some(Color32::GREEN), "hiding the top clipped layer reveals the one below inside the base");
+    assert_eq!(moving_texel(&app, [8, 8]).0, Some(Color32::TRANSPARENT), "first clipped layer remains clipped after follow_edits");
+    cancel(&mut app);
+}
+
+/// Selecting only clipped layers without their base detaches every layer in the clipping group so
+/// none disappear and a higher clipped layer does not become clipped to a lower one.
+#[test]
+fn several_preview_detaches_clipped_layers_when_base_is_not_selected() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 32, 32));
+    let (clip1, clip2) = {
+        let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        let mut c1 = Layer::raster("clip 1", PixelFormat::RGBA8);
+        c1.clipped = true;
+        c1.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 20, 20), &[0.0, 1.0, 0.0, 1.0]);
+        let mut c2 = Layer::raster("clip 2", PixelFormat::RGBA8);
+        c2.clipped = true;
+        c2.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(36, 36, 52, 52), &[0.0, 0.0, 1.0, 1.0]);
+        let ids = (c1.id, c2.id);
+        doc.layers.push(c1);
+        doc.layers.push(c2);
+        ids
+    };
+    app.session.execute("layer.select", json!({"layer": clip1.0})).unwrap();
+    app.session.execute("layer.select", json!({"layer": clip2.0, "mode": "add"})).unwrap();
+
+    begin(&mut app, &egui::Context::default()).unwrap();
+    assert_eq!(moving_texel(&app, [12, 12]).0, Some(Color32::GREEN), "first clipped layer shows when its base is not moving");
+    assert_eq!(moving_texel(&app, [44, 44]).0, Some(Color32::BLUE), "second clipped layer is not clipped to the first");
+    cancel(&mut app);
+}
+
+/// Selecting a clipping pair inside a clipped group whose outer base is not moving detaches the
+/// group from the unmoving outer base while preserving the clipping inside the group.
+#[test]
+fn several_preview_keeps_inner_clipping_while_detaching_unmoving_outer_base() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 32, 32));
+    let st = app.session.active_mut().unwrap();
+    let doc = Arc::make_mut(st.doc_mut());
+    let inner_base = doc.layers.pop().unwrap();
+    let inner_base_id = inner_base.id;
+    let mut inner_clip = Layer::raster("inner clip", PixelFormat::RGBA8);
+    inner_clip.clipped = true;
+    inner_clip.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 48, 48), &[0.0, 1.0, 0.0, 1.0]);
+    let inner_clip_id = inner_clip.id;
+    let mut group = Layer::group("clipped group", vec![inner_base, inner_clip]);
+    group.clipped = true;
+    doc.layers.push(Layer::raster("unmoving outer base", PixelFormat::RGBA8));
+    doc.layers.push(group);
+
+    let shown = Several::shown(doc, &[inner_base_id, inner_clip_id], &[]);
+    let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
+    assert_eq!(image.pixels[24 * image.size[0] + 24], Color32::GREEN, "inner clipped layer shows inside its moving inner base");
+    assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::TRANSPARENT, "inner clipped layer stays clipped outside its moving inner base");
+}
+
+/// Selecting a hidden clipping base together with its clipped layer keeps the layer clipped (so it
+/// does not suddenly pop into view while the base is hidden).
+#[test]
+fn several_preview_keeps_clipping_when_selected_base_is_hidden() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 32, 32));
+    let st = app.session.active_mut().unwrap();
+    let doc = Arc::make_mut(st.doc_mut());
+    let base_id = doc.layers.last().unwrap().id;
+    doc.layers.last_mut().unwrap().visible = false;
+    let mut clip = Layer::raster("clip", PixelFormat::RGBA8);
+    clip.clipped = true;
+    clip.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 48, 48), &[0.0, 1.0, 0.0, 1.0]);
+    let clip_id = clip.id;
+    doc.layers.push(clip);
+
+    let shown = Several::shown(doc, &[base_id, clip_id], &[]);
+    let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
+    assert_eq!(image.pixels[24 * image.size[0] + 24], Color32::TRANSPARENT, "hidden base keeps its clipped layer hidden");
+    assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::TRANSPARENT);
+}
+
 #[test]
 fn unknown_preview_target_keeps_the_previous_document_fallback() {
     let app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
