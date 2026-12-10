@@ -285,11 +285,13 @@ fn convert_tiles_converts_each_distinct_tile_once() {
         let tiles: Vec<_> = area.tiles().filter_map(|c| s.tile(c).map(|t| (c, t.clone()))).collect();
         assert_eq!(tiles.len(), 81, "{fmt:?}");
         let mut seen = Vec::new();
-        let converted = convert_tiles(&s, tiles, kind, |t, cs, bytes| {
-            for &c in cs {
-                assert!(s.tile(c).is_some_and(|own| Arc::ptr_eq(own, t)), "{fmt:?} {c:?}");
-                assert_eq!(bytes, convert_tile(&s, Some(t), kind, c).as_slice(), "{fmt:?} {c:?}");
-                seen.push(c);
+        let converted = convert_tiles(&s, tiles, kind, |groups, bytes| {
+            for ((t, cs), bytes) in groups.iter().zip(bytes) {
+                for &c in cs {
+                    assert!(s.tile(c).is_some_and(|own| Arc::ptr_eq(own, t)), "{fmt:?} {c:?}");
+                    assert_eq!(bytes, convert_tile(&s, Some(t), kind, c).as_slice(), "{fmt:?} {c:?}");
+                    seen.push(c);
+                }
             }
         });
         assert_eq!(converted, 3, "{fmt:?}: the shared tile once, plus the two edited ones");
@@ -306,13 +308,46 @@ fn convert_tiles_converts_each_distinct_tile_once() {
     }
     let tiles: Vec<_> = wide.tiles().filter_map(|c| s.tile(c).map(|t| (c, t.clone()))).collect();
     let mut n = 0;
-    let converted = convert_tiles(&s, tiles, TexKind::Rgba16F, |t, cs, bytes| {
-        for &c in cs {
-            assert_eq!(bytes, convert_tile(&s, Some(t), TexKind::Rgba16F, c).as_slice());
-            n += 1;
+    let mut batch_sizes = Vec::new();
+    let converted = convert_tiles(&s, tiles, TexKind::Rgba16F, |groups, bytes| {
+        batch_sizes.push(groups.len());
+        for ((t, cs), bytes) in groups.iter().zip(bytes) {
+            for &c in cs {
+                assert_eq!(bytes, convert_tile(&s, Some(t), TexKind::Rgba16F, c).as_slice());
+                n += 1;
+            }
         }
     });
     assert_eq!((converted, n), (CONVERT_BATCH + 5, CONVERT_BATCH + 5));
+    assert_eq!(batch_sizes, [CONVERT_BATCH, 5]);
+}
+
+/// An RGBA16F texel: the plain half of each channel.
+fn half_texel(v: [f32; 4]) -> Vec<u8> {
+    v.iter().flat_map(|x| f32_to_f16(*x).to_le_bytes()).collect()
+}
+
+/// An `F_COVER` record reads a 32-bit clip base's own pixels (`Role::Coverage`), whose alpha is
+/// exact; ordinary RGBA16F texels hold the plain half of it, never moved away from 0 or 1.
+#[test]
+fn coverage_texels_keep_32_bit_alpha_exact() {
+    let c = TileCoord::new(0, 0);
+    let inputs = [0.9999_f32, 1.0 - 2f32.powi(-24), 2f32.powi(-24), 1e-9, 2.0];
+    let mut s = Surface::new(PixelFormat::RGBA32F);
+    for (x, v) in (0..).zip(inputs) {
+        s.write_region(Rect::new(x, 0, x + 1, 1), &[0.5, 0.5, 0.5, v]);
+    }
+    let exact = TexKind::for_surface(Role::Coverage, PixelFormat::RGBA32F);
+    let full = convert_tile(&s, s.tile(c), exact, c);
+    let half = convert_tile(&s, s.tile(c), TexKind::Rgba16F, c);
+    let px = (TILE_SIZE * TILE_SIZE) as usize;
+    assert_eq!(full.len(), px * exact.bytes_per_pixel(), "full-precision tile");
+    assert_eq!(half.len(), px * TexKind::Rgba16F.bytes_per_pixel(), "half-float tile");
+    let texels = full.chunks_exact(exact.bytes_per_pixel()).zip(half.chunks_exact(TexKind::Rgba16F.bytes_per_pixel()));
+    for (v, (f, h)) in inputs.iter().zip(texels) {
+        assert_eq!(f.get(12..16), Some(v.to_le_bytes().as_slice()), "{v}");
+        assert_eq!(h.get(6..8), Some(f32_to_f16(*v).to_le_bytes().as_slice()), "{v}");
+    }
 }
 
 /// The 16-bit and 32-bit float RGB/gray fast paths give exactly the general path's half
@@ -338,8 +373,7 @@ fn sixteen_and_thirty_two_bit_fast_paths_match_the_general_one() {
         let t = s.tile(TileCoord::new(0, 0)).expect("written").clone();
         let fast = rgb_gray16_to_f16(&fmt, &t.bytes()).or_else(|| rgb_gray32_to_f16(&fmt, &t.bytes())).expect("fast path");
         let raw = s.read_region(r);
-        let general: Vec<u8> =
-            raw.chunks_exact(fmt.channels()).flat_map(|px| photocraft_raster::to_rgba(&fmt, px).map(|x| f32_to_f16(x).to_le_bytes())).flatten().collect();
+        let general: Vec<u8> = raw.chunks_exact(fmt.channels()).flat_map(|px| half_texel(photocraft_raster::to_rgba(&fmt, px))).collect();
         assert_eq!(fast, general, "{fmt:?}");
         assert_eq!(convert_tile(&s, Some(&t), TexKind::Rgba16F, TileCoord::new(0, 0)), general, "{fmt:?}");
     }
@@ -394,23 +428,29 @@ fn colour_managed_tiles_match_the_per_pixel_conversion() {
         assert_eq!(tiles.len(), 3, "{fmt:?}");
         let mut seen = 0;
         with_cmyk_space(space.as_ref(), || {
-            convert_tiles(&s, tiles, kind, |_, cs, bytes| {
-                for &c in cs {
-                    // The old path: every pixel through `to_rgba` on this thread, in this scope.
-                    let want: Vec<u8> = s
-                        .read_region(c.rect())
-                        .chunks_exact(ch)
-                        .flat_map(|px| {
-                            let v = photocraft_raster::to_rgba(&fmt, px);
-                            match kind {
-                                TexKind::Rgba16F => v.iter().flat_map(|x| f32_to_f16(*x).to_le_bytes()).collect::<Vec<u8>>(),
-                                _ => v.map(|x| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).to_vec(),
-                            }
-                        })
-                        .collect();
-                    assert!(bytes == want.as_slice(), "{fmt:?} {c:?} with {}", if space.is_some() { "the document's profile" } else { "the built-in profile" });
-                    assert_eq!(convert_tile(&s, s.tile(c), kind, c), want, "{fmt:?} {c:?}");
-                    seen += 1;
+            convert_tiles(&s, tiles, kind, |groups, bytes| {
+                for ((_, cs), bytes) in groups.iter().zip(bytes) {
+                    for &c in cs {
+                        // The old path: every pixel through `to_rgba` on this thread, in this scope.
+                        let want: Vec<u8> = s
+                            .read_region(c.rect())
+                            .chunks_exact(ch)
+                            .flat_map(|px| {
+                                let v = photocraft_raster::to_rgba(&fmt, px);
+                                match kind {
+                                    TexKind::Rgba16F => half_texel(v),
+                                    _ => v.map(|x| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).to_vec(),
+                                }
+                            })
+                            .collect();
+                        assert!(
+                            bytes == want.as_slice(),
+                            "{fmt:?} {c:?} with {}",
+                            if space.is_some() { "the document's profile" } else { "the built-in profile" }
+                        );
+                        assert_eq!(convert_tile(&s, s.tile(c), kind, c), want, "{fmt:?} {c:?}");
+                        seen += 1;
+                    }
                 }
             });
         });
@@ -427,4 +467,36 @@ fn grid_rounds_out() {
 fn shader_fingerprint_is_fnv1a_of_embedded_source() {
     assert_eq!(super::fnv1a(b"hello"), 0xa430_d846_80aa_bd0b);
     assert_eq!(super::shader_fingerprint(), super::fnv1a(super::SHADER.as_bytes()));
+}
+
+/// A block binds only the passes whose clip meets its chunks: a layer at the far end of the
+/// document is skipped near the other end, and everything is bound over the whole canvas.
+#[test]
+fn passes_outside_a_cells_chunks_are_not_bound() {
+    use photocraft_color::{Color, ColorMode, SampleType};
+    use photocraft_doc::{Document, Layer};
+    let mut d = Document::with_background("t", photocraft_geom::Size::new(4096, 1024), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    // Two small layers at opposite ends, like layers of two storyboards.
+    for (name, r) in [("left", Rect::new(16, 16, 200, 200)), ("right", Rect::new(3800, 16, 4000, 200))] {
+        let mut l = Layer::raster(name.to_string(), d.pixel_format());
+        l.surface_mut().unwrap().fill_rect(r, &[0.2, 0.4, 0.6, 1.0]);
+        d.layers.push(l);
+    }
+    let p = plan::plan(&d).unwrap();
+    let runs = batch_runs(&p);
+    let near_left = [Rect::new(0, 0, 512, 512)];
+    let live = cells::live_passes(&p, &runs, &near_left);
+    assert_eq!(live.len(), p.passes.len());
+    let right = Rect::new(3800, 16, 4000, 200);
+    for (i, pass) in p.passes.iter().enumerate() {
+        match pass.clip {
+            // Only a pass clipped to the far layer is skipped.
+            Some(c) if c.intersect(&right) == c => assert!(!live[i], "pass {i} draws only on the right"),
+            None => assert!(live[i], "pass {i} has no clip"),
+            _ => {}
+        }
+    }
+    assert!(live.iter().any(|l| !l), "the right layer's passes are skipped: {:?}", p.passes.iter().map(|p| p.clip).collect::<Vec<_>>());
+    // Chunks over both: everything is bound.
+    assert!(cells::live_passes(&p, &runs, &[Rect::new(0, 0, 4096, 1024)]).iter().all(|l| *l));
 }
