@@ -124,12 +124,27 @@ fn preview_work_counts_large_compressed_rasters_on_tiny_canvases() {
     assert_eq!(same.document.size, imported.document.size);
 }
 
+/// Builds the full-size white preview source without holding all its source pixels at once.
+fn preview_photo_data() -> String {
+    use photocraft_codecs::{ChannelLayout, Image, PngRows};
+
+    const WIDTH: u32 = 6000;
+    const HEIGHT: u32 = 4000;
+    const BAND_ROWS: u32 = 16;
+    let band = Image::from_u8(WIDTH, BAND_ROWS, ChannelLayout::Rgb, vec![255; (WIDTH * BAND_ROWS * 3) as usize]).unwrap();
+    let mut bytes = Vec::new();
+    let mut png = PngRows::new(&mut bytes, &band, HEIGHT, &Default::default()).unwrap();
+    for _ in 0..HEIGHT / BAND_ROWS {
+        png.push(&band).unwrap();
+    }
+    png.finish().unwrap();
+    bytes.iter().map(|byte| format!("%{byte:02X}")).collect()
+}
+
 /// A full-size input and output may each use the existing 24 MP component allowance.
 #[test]
 fn preview_work_can_pay_for_both_a_24mp_image_and_a_24mp_canvas() {
-    let image = photocraft_codecs::Image::from_u8(6000, 4000, photocraft_codecs::ChannelLayout::Rgb, vec![255; 6000 * 4000 * 3]).unwrap();
-    let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
-    let data = png.iter().map(|byte| format!("%{byte:02X}")).collect::<String>();
+    let data = preview_photo_data();
     let svg =
         format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="6000" height="4000"><image width="6000" height="4000" href="data:image/png,{data}"/></svg>"#);
     assert!(import_svg_bounded_with_work("work", svg.as_bytes(), 48_000_000 - 1).is_err());
@@ -141,9 +156,7 @@ fn preview_work_can_pay_for_both_a_24mp_image_and_a_24mp_canvas() {
 
 #[test]
 fn preview_work_plain_paths_and_artboard_clip_do_not_repeat_photo_decode() {
-    let image = photocraft_codecs::Image::from_u8(6000, 4000, photocraft_codecs::ChannelLayout::Rgb, vec![255; 6000 * 4000 * 3]).unwrap();
-    let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
-    let data = png.iter().map(|byte| format!("%{byte:02X}")).collect::<String>();
+    let data = preview_photo_data();
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="6000" height="4000"><defs><clipPath id="page"><path d="M0 0H6000V4000H0Z"/></clipPath></defs><g clip-path="url(#page)"><image width="6000" height="4000" href="data:image/png,{data}"/><path d="M0 0H4V4Z"/><path d="M5 5H9V9Z"/><path d="M10 10H14V14Z"/><path d="M15 15H19V19Z"/></g></svg>"#
     );
