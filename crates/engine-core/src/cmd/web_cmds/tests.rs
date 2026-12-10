@@ -1577,8 +1577,9 @@ fn platform_writer_resizes_under_the_sessions_source_policy() {
     s.execute("file.new", json!({"width": 64, "height": 48, "background": "#ffffff"})).unwrap();
     s.execute("file.placeLinked", json!({"path": link})).unwrap();
     // The file changes to blue after it was placed: a resize that re-reads it would show blue.
-    src.execute("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
-    crate::file_cmds::save_doc(&src.active().unwrap().doc, &link, None).unwrap();
+    let mut blue = crate::session();
+    blue.execute("file.new", json!({"width": 64, "height": 48, "background": "#0000ff"})).unwrap();
+    crate::file_cmds::save_doc(&blue.active().unwrap().doc, &link, None).unwrap();
     s.authorize = Some(deny_png_paths);
     let params = json!({"format": "png24", "path": "small.png", "width": 32});
     let mut output = Vec::new();
