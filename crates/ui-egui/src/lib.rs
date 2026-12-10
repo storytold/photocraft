@@ -256,7 +256,7 @@ pub use services::{
     AutomationServices, AutomationWriteFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn, ClipboardSetFn, ClipboardUnreadableFn,
     CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource, FileStamp,
     FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
-    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn,
+    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn, TrashFn,
     WindowFrameFn, WriteFn,
 };
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
@@ -842,6 +842,8 @@ mod global_light_refusal_translation_tests;
 #[cfg(test)]
 mod layer_style_submenu_separator_tests;
 #[cfg(test)]
+mod magic_eraser_options_fields_tests;
+#[cfg(test)]
 mod menu_automate_groups_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
@@ -1180,6 +1182,8 @@ mod warp_text_dialog_tests;
 
 #[cfg(test)]
 mod options_bar_brush_size_tests;
+#[cfg(test)]
+mod options_bar_field_wheel_focus_tests;
 
 #[cfg(test)]
 mod options_bar_lead_centred_tests;
@@ -1195,6 +1199,8 @@ mod gradient_behind_mode_bar_tests;
 
 #[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;
+#[cfg(test)]
+mod options_bar_percent_slider_popup_tests;
 
 #[cfg(test)]
 mod field_wheel_app_tests;
@@ -1238,6 +1244,8 @@ mod brush_resize_overlay_tests;
 #[cfg(test)]
 mod stroke_timing_tests;
 
+#[cfg(test)]
+mod patch_options_bar_tests;
 #[cfg(test)]
 mod patch_reset_tool_tests;
 #[cfg(test)]
@@ -1287,6 +1295,8 @@ mod layer_comps_to_files_index_dialog_tests;
 mod layer_comps_to_files_selected_tests;
 #[cfg(test)]
 mod select_and_mask_button_tests;
+#[cfg(test)]
+mod select_mask_wheel_zoom_tests;
 #[cfg(test)]
 mod wand_tolerance_field_tests;
 
