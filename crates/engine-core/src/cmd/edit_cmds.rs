@@ -33,10 +33,17 @@ pub fn clip_from_svg(bytes: &[u8]) -> Result<Clip> {
 /// would refuse must not replace the clip on its way to that refusal. The same check runs
 /// again in the dispatch, so a valid request still reaches the import.
 pub fn validate_explicit_paste(s: &Session, p: &Value) -> Result<()> {
-    if super::vector_clipboard::mode(p)?.is_none() {
+    let Some(mode) = super::vector_clipboard::mode(p)? else {
         return Ok(());
-    }
+    };
     super::vector_clipboard::validate(s, p, false)?;
+    // The destination's locks, as the insertion itself checks them: a paste into a locked
+    // group is refused there, and the refusal must come before the clipboard is read — the
+    // clip on it would be gone for nothing. Paste As Path inserts a saved path and reaches
+    // no layer lock.
+    if mode != super::vector_clipboard::Mode::Path {
+        super::vector_clipboard::layer_target(s)?;
+    }
     Ok(())
 }
 

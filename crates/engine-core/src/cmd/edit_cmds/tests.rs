@@ -1989,3 +1989,20 @@ fn paste_into_a_position_locked_artboards_own_mask_keeps_the_place_on_the_board(
     assert_eq!(r["offset"], json!([190, 10]), "moved by B's origin minus A's");
     assert!((mask_at(&s, b, 205, 25) - lum).abs() < 2.0 / 255.0, "the same spot on B");
 }
+
+/// A Paste As request the engine refuses must not reach the clipboard: a paste into a locked
+/// group is refused there, and the refusal has to come before the clip is read — the clip on
+/// it would be gone for nothing. Paste As Path inserts a saved path and reaches no layer lock.
+#[test]
+fn an_explicit_paste_into_a_locked_group_is_refused_before_the_clipboard_is_read() {
+    let mut s = session();
+    let id = s.active().unwrap().active_layer.unwrap().0;
+    // The layer in a group, the group locked: the paste would land in the group.
+    s.execute("layer.new.groupFromLayers", json!({"layer": id, "name": "Group"})).unwrap();
+    let group = s.active().unwrap().doc.walk().iter().find(|(_, _, l)| l.name == "Group").map(|(_, _, l)| l.id.0).expect("the group");
+    s.execute("layer.setProps", json!({"layer": group, "locks": {"all": true}})).unwrap();
+    s.execute("layer.select", json!({"layer": id})).unwrap();
+    assert!(validate_explicit_paste(&s, &json!({"as": "pixels"})).is_err(), "the locked group refuses the paste");
+    assert!(validate_explicit_paste(&s, &json!({"as": "shape"})).is_err(), "the locked group refuses the shape");
+    assert!(validate_explicit_paste(&s, &json!({"as": "path"})).is_ok(), "Paste As Path inserts a saved path and reaches no layer lock");
+}

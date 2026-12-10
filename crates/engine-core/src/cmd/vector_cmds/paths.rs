@@ -73,16 +73,6 @@ pub(super) fn paths_list(s: &Session) -> Result<Value> {
     }))
 }
 
-/// A saved path's name cannot be `layer`: the path commands resolve `"layer"` as the active
-/// layer's shape path or vector mask, so a saved path by that name would be unaddressable (and
-/// the Paths panel's row for it would target the layer), like `work` for path.rename.
-pub(super) fn reject_layer_name(cmd: &str, name: &str) -> Result<()> {
-    if name.eq_ignore_ascii_case("layer") {
-        return Err(bad(cmd, "\"layer\" is reserved for the active layer's path; choose another name"));
-    }
-    Ok(())
-}
-
 /// The tools that override these shared commands' normal History labels with their own name:
 /// Freeform Pen (#12829), Line (#13244), Triangle (#13354), and Ellipse (#13223).
 const TOOL_HISTORY_NAMES: [&str; 4] = ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool"];
@@ -112,9 +102,6 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.set";
     let path = parse_path(p.get("path").ok_or_else(|| bad(CMD, "missing `path`"))?).map_err(|e| bad(CMD, e))?;
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
-    if let Some(n) = name.as_deref().filter(|n| !is_work(Some(n))) {
-        reject_layer_name(CMD, n)?;
-    }
     let append = p.get("op").and_then(Value::as_str).map(|o| op_from(o).ok_or_else(|| bad(CMD, format!("unknown op `{o}`")))).transpose()?;
     let label = pen_history_name(p, CMD, if is_work(name.as_deref()) { "Work Path" } else { "Save Path" })?;
     // Editing the path the painting symmetry is taken from moves the symmetry with it.
@@ -492,9 +479,6 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if follows && to == "layer" && s.active().and_then(|st| st.symmetry.as_ref()).and_then(|sym| sym.path_source()).is_some() {
         return Err(bad(CMD, "the path the painting symmetry is taken from cannot be named \"layer\""));
     }
-    // "layer" is reserved in every case: the path commands resolve it as the active layer's path,
-    // so a saved path by that name would be unaddressable, like "work".
-    reject_layer_name(CMD, &to)?;
     s.edit(if is_work(name.as_deref()) { "Save Path" } else { "Rename Path" }, |doc, _| {
         if doc.paths.iter().any(|q| q.name == to) {
             return Err(EngineError::Other(format!("a path named \"{to}\" already exists")));

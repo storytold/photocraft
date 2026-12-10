@@ -147,10 +147,21 @@ fn clip_source(s: &Session, p: &Value, kind: &TargetKind) -> Option<(photocraft_
     Some((doc, Value::Object(src)))
 }
 
+/// The clipboard is busy: a pixel Copy job is still running, and its result is the newer
+/// clipboard — it takes the path clipboard when it lands. A copy or a cut now would be lost
+/// with it, so it is refused while the job runs.
+fn check_clipboard_free(s: &Session, cmd: &str) -> Result<()> {
+    if let Some(why) = s.clipboard_busy() {
+        return Err(bad(cmd, why));
+    }
+    Ok(())
+}
+
 /// Edit › Copy for a path component: the addressed subpaths become the path clipboard, like
 /// Photoshop's; the document is untouched and the pixel clipboard is replaced.
 fn path_copy(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.copy";
+    check_clipboard_free(s, CMD)?;
     let target = resolve_target(s, CMD, p)?;
     let indices = subpath_indices(CMD, p, &target.path)?;
     let subpaths = picked(&target.path, &indices);
@@ -168,6 +179,7 @@ fn path_copy(s: &mut Session, p: &Value) -> Result<Value> {
 /// only changes when the cut succeeded: a refused edit leaves the previous clip alone.
 fn path_cut(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.cut";
+    check_clipboard_free(s, CMD)?;
     let target = resolve_target(s, CMD, p)?;
     check_editable(s, CMD, &target.kind)?;
     let indices = subpath_indices(CMD, p, &target.path)?;
@@ -262,6 +274,12 @@ fn path_paste(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => clip.path.clone(),
     };
+    // The operation override is read before the destination is chosen: an unknown operation is
+    // an error wherever the components land.
+    let op = match p.get("op") {
+        Some(o) => Some(o.as_str().and_then(op_from).ok_or_else(|| bad(CMD, "unknown `op`"))?),
+        None => None,
+    };
     // The paste's target: an explicit `name` wins; a `center` places a new saved path there;
     // otherwise the components return to the path they were copied from, in place, as Photoshop
     // pastes them — while that document is active and the path still resolves.
@@ -275,20 +293,33 @@ fn path_paste(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(target) = target {
         // A targeted paste: the components append to the addressed path, with `op` overriding
         // their shape mode (like `path.set`'s append).
-        if let Some(o) = p.get("op") {
-            let op = o.as_str().and_then(op_from).ok_or_else(|| bad(CMD, "unknown `op`"))?;
+        if let Some(op) = op {
             override_operation(&mut moved, op);
         }
         // The destination and its budget are checked before the edit: a locked layer and a path
         // that would exceed its knots leave the document and the clipboard as they are.
         let destination = resolve_target(s, CMD, &target)?;
         check_editable(s, CMD, &destination.kind)?;
+        // The destination's fill rule renders the appended contours: a component with a hole
+        // (EvenOdd) pasted into a NonZero path would fill the hole. The destination's rule
+        // stays as it is, so the append is refused instead of changing the geometry.
+        if destination.path.fill_rule != moved.fill_rule {
+            return Err(bad(CMD, "the copied components use a different fill rule than the destination path"));
+        }
         check_budget(CMD, s, &destination, &moved)?;
         return crate::path_edit_cmds::edit_path(s, CMD, &target, "Paste", |path| {
             path.subpaths.extend(moved.subpaths.iter().cloned());
             Ok(())
         });
     }
+    // A new saved path has no destination to override: the option is refused there rather
+    // than ignored.
+    if op.is_some() {
+        return Err(bad(CMD, "a new path takes no operation override"));
+    }
+    // The new path is validated like any other one: a path that breaks the knot budget must
+    // not be saved.
+    photocraft_vector::flatten::validate_path(&moved).map_err(|e| bad(CMD, e))?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let name = (1..=doc.paths.len().saturating_add(1))
         .map(|i| if i == 1 { PASTED.to_owned() } else { format!("{PASTED} {i}") })
@@ -845,5 +876,86 @@ mod tests {
         assert!(s.execute("path.paste", json!({"name": "Source"})).is_err(), "the merged path would exceed the knot budget");
         assert_eq!(s.active().unwrap().doc.paths.iter().find(|q| q.name == "Source").unwrap().path, before, "the refused paste changes no path");
         assert!(s.path_clipboard.is_some(), "the clipboard survives the refusal");
+    }
+
+    /// A new saved path is validated like every other path: one over the knot budget is not
+    /// saved (the targeted paste checks the merged path, this one the pasted path alone).
+    #[test]
+    fn a_new_saved_path_is_validated() {
+        let mut s = session();
+        // A path one knot over the budget (4096 knots).
+        let points: Vec<(f64, f64)> = (0..4097).map(|i| (i as f64, 0.0)).collect();
+        s.path_clipboard = Some(crate::PathClip { path: photocraft_doc::Path::new(vec![photocraft_doc::vector::Subpath::polyline(&points)]), source: None });
+        assert!(s.execute("path.paste", json!({"center": [10.0, 10.0]})).is_err(), "the new path would exceed the knot budget");
+        assert!(s.active().unwrap().doc.paths.is_empty(), "no path was saved");
+        assert!(s.path_clipboard.is_some(), "the clipboard survives the refusal");
+    }
+
+    /// The operation override is read before the destination is chosen: an unknown operation is
+    /// an error wherever the components land, and a new path has no destination to override.
+    #[test]
+    fn an_operation_override_is_refused_wherever_it_cannot_apply() {
+        let mut s = session();
+        let id = two_rects(&mut s);
+        s.execute("path.copy", json!({"name": "layer", "layer": id, "subpaths": [0]})).unwrap();
+        // A centred paste becomes a new saved path: the operation is unknown there, too.
+        assert!(s.execute("path.paste", json!({"center": [100.0, 50.0], "op": "bogus"})).is_err(), "the unknown operation is refused");
+        assert!(s.execute("path.paste", json!({"center": [100.0, 50.0], "op": "combine"})).is_err(), "a new path takes no operation override");
+        assert!(s.active().unwrap().doc.paths.is_empty(), "no path was saved");
+        assert!(s.path_clipboard.is_some(), "the clipboard survives the refusal");
+        // A destination that takes the override still gets it.
+        s.execute("path.set", json!({"name": "Sister", "path": {"subpaths": [{"closed": true, "knots": [[150, 20], [190, 20], [190, 60], [150, 60]]}]}}))
+            .unwrap();
+        s.execute("path.paste", json!({"name": "Sister", "op": "subtract"})).unwrap();
+        let saved = s.active().unwrap().doc.paths.iter().find(|q| q.name == "Sister").unwrap();
+        assert_eq!(saved.path.subpaths[1].op, photocraft_doc::vector::PathOp::Subtract, "the override applies to the appended component");
+    }
+
+    /// The destination's fill rule renders the appended contours: a component with a hole
+    /// (EvenOdd) pasted into a NonZero path would fill the hole. The destination's rule stays
+    /// as it is, so the append is refused instead of changing the geometry.
+    #[test]
+    fn a_paste_across_fill_rules_is_refused() {
+        let mut s = session();
+        let id = two_rects(&mut s);
+        s.execute("path.copy", json!({"name": "layer", "layer": id, "subpaths": [0]})).unwrap();
+        // The copied component is filled EvenOdd; the shape's path is filled NonZero.
+        let mut clip = s.path_clipboard.take().expect("the component is on the path clipboard");
+        clip.path.fill_rule = photocraft_doc::vector::FillRule::EvenOdd;
+        s.path_clipboard = Some(clip);
+        let before = shape_path(&s, id);
+        assert!(s.execute("path.paste", json!({"name": "layer", "layer": id})).is_err(), "the append across fill rules is refused");
+        assert_eq!(shape_path(&s, id), before, "the refused paste changes no path");
+        assert!(s.path_clipboard.is_some(), "the clipboard survives the refusal");
+    }
+
+    /// A pixel Copy job is still running: its result is the newer clipboard, and it takes the
+    /// path clipboard when it lands. A copy or a cut now would be lost with it, so both are
+    /// refused while the job runs.
+    #[test]
+    fn a_running_copy_job_keeps_the_path_clipboard() {
+        let mut s = session();
+        let id = two_rects(&mut s);
+        s.execute("path.copy", json!({"name": "layer", "layer": id, "subpaths": [0]})).unwrap();
+        let clip = s.path_clipboard.clone().expect("the component is on the path clipboard");
+        // A pixel copy runs in the background, as a large copy does.
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        s.start_job(
+            "edit.copy",
+            json!({}),
+            "Copy",
+            false,
+            move |_ctx| {
+                let _ = rx.recv();
+                Ok(())
+            },
+            |_s, _| Ok(json!({})),
+        )
+        .unwrap();
+        assert!(s.execute("path.copy", json!({"name": "layer", "layer": id, "subpaths": [1]})).is_err(), "the copy is refused while the job runs");
+        assert!(s.execute("path.cut", json!({"name": "layer", "layer": id, "subpaths": [1]})).is_err(), "the cut is refused while the job runs");
+        assert_eq!(s.path_clipboard.as_ref(), Some(&clip), "the clipboard survives the refusal");
+        assert_eq!(shape_path(&s, id).subpaths.len(), 2, "the refused cut changes no path");
+        tx.send(()).unwrap();
     }
 }
