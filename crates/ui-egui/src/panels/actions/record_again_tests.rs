@@ -131,11 +131,11 @@ fn apply_image_reopens_a_recorded_alpha_source_by_index() {
 
     let dialog = open(&mut h);
     let fields = h.state().framework.dialogs.open_dialogs().into_iter().find(|open| open.id == dialog).unwrap().fields.unwrap();
-    assert_eq!(fields["sourceChannel"], "@alpha:1");
+    assert_eq!(fields["sourceChannel"], "alpha#1");
     confirm(&mut h, dialog).unwrap();
     let app = h.state_mut();
     let action = app.run("actions.get", json!({"action":0})).unwrap();
-    assert_eq!(action["steps"][0][1]["sourceChannel"], 1);
+    assert_eq!(action["steps"][0][1]["source"]["channel"], json!({"alpha": 1}));
     let st = app.session.active().unwrap();
     let pixel = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().pixel(4, 4);
     assert!(pixel[..3].iter().all(|value| *value > 0.95), "the saved white alpha supplied the pixels: {pixel:?}");
@@ -295,4 +295,17 @@ fn filter_and_adjustment_previews_retain_permissions_before_evaluation() {
         assert!(answer.is_err(), "OK with the changed settings is refused: {command}");
         assert_eq!(h.state().session.actions().list, original);
     }
+}
+
+/// A Record Again editor of Define Pattern holds OK on a blank name like the menu dialog does (#14302), and a name
+/// accepts it.
+#[test]
+fn record_again_define_pattern_refuses_a_blank_name() {
+    let mut h = harness("edit.definePattern", json!({"name": "Dots"}));
+    let id = open(&mut h);
+    set_field(&mut h, id, "name", json!("   "));
+    assert!(confirm(&mut h, id).is_err(), "a blank name is refused");
+    assert!(is_open(&h, id), "the editor stays open");
+    set_field(&mut h, id, "name", json!("Dots"));
+    assert!(confirm(&mut h, id).is_ok(), "a named pattern is accepted");
 }
