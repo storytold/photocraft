@@ -47,7 +47,7 @@ fn fixture() -> Fixture {
     let ell = doc.insert_above(None, shape_layer("Ell", ell_path()));
     let paint = doc.insert_above(None, Layer::new("Paint", LayerContent::Raster(photocraft_raster::Surface::new(doc.pixel_format()))));
     for (name, path) in [("Tri", tri_path()), ("Open", open_path())] {
-        doc.paths.push(NamedPath { name: name.into(), path, psd_raw: None });
+        doc.paths.push(NamedPath { name: name.into(), path, psd_raw: None, symmetry: None });
     }
     let mut s = crate::session();
     s.add_document(doc, None);
@@ -127,7 +127,7 @@ fn the_work_path_and_overlapping_paths_are_stored_together_too() {
     let work = Path::new(vec![Subpath::polygon(&[(250.0, 50.0), (320.0, 50.0), (320.0, 120.0)])]);
     let (o, w) = (over.clone(), work.clone());
     f.edit(move |doc| {
-        doc.paths.push(NamedPath { name: "Over".into(), path: o, psd_raw: None });
+        doc.paths.push(NamedPath { name: "Over".into(), path: o, psd_raw: None, symmetry: None });
         doc.work_path = Some(w);
     });
     f.select(f.rect);
@@ -154,7 +154,7 @@ fn a_targeted_path_is_stored_together_with_the_active_layers_vector_mask() {
 #[test]
 fn a_missing_or_empty_targeted_path_is_still_an_error_with_a_shape_layer_active() {
     let mut f = fixture();
-    f.edit(|doc| doc.paths.push(NamedPath { name: "Empty".into(), path: Path::default(), psd_raw: None }));
+    f.edit(|doc| doc.paths.push(NamedPath { name: "Empty".into(), path: Path::default(), psd_raw: None, symmetry: None }));
     f.select(f.rect);
     let before = f.s.edit_state.custom_shapes.len();
     for path in ["Nope", "Empty", "work"] {
@@ -199,7 +199,7 @@ fn a_cut_in_either_path_stays_inside_that_paths_own_area() {
             if let LayerContent::Shape(sh) = &mut doc.layer_mut(rect).unwrap().content {
                 sh.path = l;
             }
-            doc.paths.push(NamedPath { name: "Target".into(), path: t, psd_raw: None });
+            doc.paths.push(NamedPath { name: "Target".into(), path: t, psd_raw: None, symmetry: None });
         });
         f.select(f.rect);
         let stored = f.define("Both", json!({"path": "Target"}));
@@ -220,7 +220,7 @@ fn paths_that_cannot_keep_both_areas_are_refused() {
             if let LayerContent::Shape(sh) = &mut doc.layer_mut(rect).unwrap().content {
                 sh.path = layer;
             }
-            doc.paths.push(NamedPath { name: "Target".into(), path: targeted, psd_raw: None });
+            doc.paths.push(NamedPath { name: "Target".into(), path: targeted, psd_raw: None, symmetry: None });
         });
         f.select(f.rect);
         let before = f.s.edit_state.custom_shapes.len();

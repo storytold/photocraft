@@ -418,7 +418,12 @@ fn context_popup_table() {
         }
         let rect = h.state().last_canvas_rect;
         let at = match row.place {
-            Place::Image => rect.center(),
+            // The image's centre: a fitted image is centred in the part of the canvas the scroll bars leave, not on the
+            // canvas's centre.
+            Place::Image => {
+                let size = h.state().session.active().unwrap().doc.size;
+                screen_of(h.state(), [size.width as f32 / 2.0, size.height as f32 / 2.0])
+            }
             Place::Pasteboard => rect.min + vec2(5.0, 5.0),
             Place::Guide => screen_of(h.state(), [16.0, 8.0]),
         };
