@@ -341,7 +341,9 @@ pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
 /// type caret, a picked guide, the samplers, slices, frames and artboards), whose drags and keys change them without a
 /// command; the canvas menu and where the Brush Preset picker is open; whether a dialog is open (it holds back the tools and the task bars); the Layers panel's hovered layer, which the Move tool outlines; the previews a dialog or a panel drag shows
 /// on the canvas (an adjustment's live values or its held previous state, a filter's or Levels' preview, Color Range's mask, the blend mode
-/// the Layers panel's list previews); the opening files
+/// the Layers panel's list previews); the previews that follow a dialog's fields or a list's hover (Layer Style's
+/// effects, the Color Picker's colour on a fill, a shape, a text style or the type, Pattern Fill's options, a font
+/// hovered in the type bar); the opening files
 /// and their progress; the Batch input shown in place of the documents; the display the window is on; and the blocks a background redraw has landed
 /// (`background_redraw::poll`). A run that waits for work of its own (a preview worker, a tile stream) asks for its
 /// next pass through the framework, which runs the view then.
@@ -393,6 +395,15 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
             crate::cam_preview::canvas_key(app),
         ),
     );
+    let followed = (
+        crate::layer_style::canvas_key(app),
+        crate::solid_fill_ui::canvas_key(app),
+        crate::shape_fill_ui::canvas_key(app),
+        crate::color_picker_preview::canvas_key(app),
+        crate::type_panels_ui::color_picker::canvas_key(app),
+        crate::pattern_fill_ui::canvas_key(app),
+        crate::type_font_preview::canvas_key(app),
+    );
     let opening: Vec<_> = crate::jobs_ui::open_tabs(app).into_iter().map(|(job, _, fraction)| (job, fraction.map(f32::to_bits))).collect();
     let display = crate::monitor_status::view_display(app, app.ctx());
     // The open Brush Preset picker lists the presets and shows the brush.
@@ -407,6 +418,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
             sessions,
             editing,
             previews,
+            followed,
             (app.hover_layer, app.dialog_open(), app.jobs.focus, opening, crate::jobs_ui::batch_preview_key(app), display, gpu, app.redraw_landed),
         ),
     )
