@@ -7446,7 +7446,7 @@ dependencies = [
 
 [[package]]
 name = "photocraft-script-js"
-version = "0.24.5"
+version = "0.24.6"
 dependencies = [
  "boa_engine",
  "boa_gc",
