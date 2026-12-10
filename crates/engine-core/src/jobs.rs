@@ -27,6 +27,7 @@
 //! - While a job runs on a document, commands that would edit that document are disabled with a
 //!   message naming the job (queries and document-independent commands still run).
 
+use crate::color_cmds::ColorExt;
 use std::any::Any;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
@@ -106,6 +107,8 @@ struct Shared {
     batch_decision: Condvar,
     batch_preview: Mutex<Option<BatchPreview>>,
     batch_preview_generation: std::sync::atomic::AtomicU64,
+    /// The work checks its pixels per item ([`JobCtx::checks_items`]): a failure fails that item, not the job.
+    item_checks: std::sync::atomic::AtomicBool,
 }
 
 /// The current folder Batch input, published as an immutable snapshot for the desktop canvas.
@@ -163,6 +166,12 @@ impl JobCtx {
                 message.clone_into(&mut m);
             }
         }
+    }
+
+    /// Says that the work checks the scratch pixels of each item it writes and reports a failed one with the others
+    /// (Save Images): the job then keeps its report instead of failing as a whole on an unreadable scratch read.
+    pub fn checks_items(&self) {
+        self.shared.item_checks.store(true, Ordering::Relaxed);
     }
 
     /// Has the job been cancelled? Long loops check this and stop early.
@@ -729,6 +738,12 @@ fn import_path(
     Err(photocraft_io::IoError::Read(format!("cannot open paths on the web: {path}")))
 }
 
+/// Jobs whose worker stops after the item it is on when cancelled and reports what it finished: Batch and RAW
+/// Develop's Save Images. Their cancel waits for that report, which ends the job as `Done` marked `cancelled`.
+pub(crate) fn reports_partial(command: &str) -> bool {
+    matches!(command, "file.automate.batch" | crate::file_cmds::RAW_SAVE_IMAGES)
+}
+
 /// Run a job-capable command's heavy part. `work` runs on a worker thread when the command was
 /// started with [`Session::start`] (inline otherwise, and always on wasm); `apply` then runs on
 /// the calling thread with its output and returns the command's result. With `lock_document`,
@@ -752,7 +767,9 @@ pub fn run<T: Send + 'static>(
         health()?;
         let generation = photocraft_raster::spill::read_error_generation();
         let value = work(ctx)?;
-        photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
+        if !ctx.shared.item_checks.load(Ordering::Relaxed) {
+            photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
+        }
         health()?;
         Ok(value)
     };
@@ -897,11 +914,22 @@ pub fn edit_job<R: Send + 'static>(
     f: impl FnOnce(&mut Document, &mut Option<LayerId>, &JobCtx) -> Result<R> + Send + 'static,
     finish: impl FnOnce(R) -> Value + Send + 'static,
 ) -> Result<Value> {
+    edit_job_then(s, label, f, move |_, r| Ok(finish(r)))
+}
+
+/// [`edit_job`] whose `finish` also gets the session, once the edit is in history (inline or when
+/// the background job is applied): for view state that follows the edit, like the edit target.
+pub fn edit_job_then<R: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    f: impl FnOnce(&mut Document, &mut Option<LayerId>, &JobCtx) -> Result<R> + Send + 'static,
+    finish: impl FnOnce(&mut Session, R) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
     if !s.jobs.threaded() {
         // Inline: exactly `Session::edit`, as before jobs existed.
         let ctx = s.jobs.inline.clone().unwrap_or_default();
         let r = s.edit(label, |doc, active| f(doc, active, &ctx))?;
-        return Ok(finish(r));
+        return finish(s, r);
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (base, active) = (st.doc.clone(), st.active_layer);
@@ -922,7 +950,7 @@ pub fn edit_job<R: Send + 'static>(
                 *active = new_active;
                 Ok(())
             })?;
-            Ok(finish(r))
+            finish(s, r)
         },
     )
 }
@@ -1048,7 +1076,7 @@ pub struct PendingPsdPreflight {
 impl Session {
     /// A recording mode change must not reclassify an in-flight stroke from this take.
     pub(crate) fn tool_stroke_job_running(&self) -> bool {
-        self.jobs.running.iter().any(|job| job.started_in_take == Some(self.actions.take) && crate::actions_record::tool_stroke(&job.command))
+        self.jobs.running.iter().any(|job| job.started_in_take == Some(self.recording.take) && crate::actions_record::tool_stroke(&job.command))
     }
 
     /// Run the heavy part of inline (not background) job commands under `ctx`, so another thread
@@ -1201,7 +1229,7 @@ impl Session {
 
     /// Open a file in the background: read (for a path) and decode on a worker, with progress
     /// (per layer for PSD/PSB) and cancellation, then add the document like
-    /// [`Session::open_document`] (Color Settings policies apply). `name` names the document.
+    /// [`ColorExt::open_document`](crate::color_cmds::ColorExt::open_document) (Color Settings policies apply). `name` names the document.
     /// The job's result is `{document, docId, name, warnings, color}`; on wasm it runs inline.
     /// `document` is the tab index at apply time; resolve `docId` before handling a delayed
     /// completion, since earlier handlers may have moved or closed tabs. When
@@ -1386,7 +1414,7 @@ impl Session {
                     crate::file_cmds::raw_defaults(s, &r.warnings, &mut r.document);
                     let raw = r.warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
                     let damaged = confirm_damage && damaged;
-                    let question = s.color.open_question(&r.document).filter(|_| !raw);
+                    let question = s.color().open_question(&r.document).filter(|_| !raw);
                     if damaged || question.is_some() {
                         let held = s.hold_open(r.document, r.source_read_only);
                         return Ok(json!({"held": held, "name": name_a, "warnings": r.warnings, "color": question, "damaged": damaged}));
@@ -1582,7 +1610,7 @@ impl Session {
         let Some(i) = self.jobs.running.iter().position(|r| r.id == id) else { return Err(CancelRefused::NotRunning) };
         // Earlier batch outputs are already on disk. Let the worker stop after its current
         // input and return the completed and skipped lists.
-        if self.jobs.running[i].command == "file.automate.batch" {
+        if reports_partial(&self.jobs.running[i].command) {
             return if self.jobs.running[i].ctx.cancel_if_running() { Ok(()) } else { Err(CancelRefused::Finishing) };
         }
         // A print worker can already have handed the job to the OS. Discarding its result
@@ -1672,9 +1700,22 @@ impl Session {
         self.jobs.running.iter().find(|r| r.doc == Some(doc)).map(Running::info)
     }
 
+    /// Whether a running job locks document `doc` ([`Self::job_on`] without building its info).
+    pub(crate) fn job_locks(&self, doc: DocId) -> bool {
+        self.jobs.running.iter().any(|r| r.doc == Some(doc))
+    }
+
     /// The running job that locks the active document, if any.
     pub fn active_job(&self) -> Option<JobInfo> {
         self.active().and_then(|st| self.job_on(st.doc.id))
+    }
+
+    /// Why the session clipboard can't be read now: a Copy or Copy Merged job is still reading
+    /// its pixels, so the clip there is the one it replaces (None = it can be read). Paste in any
+    /// document and New from Clipboard wait for it instead of taking that older clip.
+    pub fn clipboard_busy(&self) -> Option<String> {
+        let job = self.jobs.running.iter().find(|r| matches!(r.command.as_str(), "edit.copy" | "edit.copyMerged"))?;
+        Some(format!("“{}” is still running; wait for it to finish or cancel it (Esc)", job.label))
     }
 
     /// Wait for background workers of cancelled jobs to exit (tests and benchmarks measure
@@ -1721,6 +1762,7 @@ impl Session {
         // authorization, validation, floating-selection and admission failures.
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
+        self.sync_mask_overlays();
         // A refused Exact conversion must also undo its automatic floating-selection drop.
         let checkpoint = if id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact") {
             self.active.and_then(|index| {
@@ -1740,10 +1782,11 @@ impl Session {
             self.docs[index] = state;
             self.action_history = action_history;
         }
+        self.sync_mask_overlays();
         result
     }
 
-    fn dispatch_with_commit(&mut self, id: &str, params: Value, background: bool, live_commit: Option<crate::brush_cmds::LiveCommit>) -> Result<Started> {
+    fn dispatch_with_commit(&mut self, id: &str, params: Value, background: bool, live_commit: Option<crate::state::LiveCommit>) -> Result<Started> {
         let spec = crate::registry::spec(id)?;
         let hooks = crate::registry::hooks();
         // Params are named fields: anything but an object (or null, meaning none) is a caller
@@ -1771,6 +1814,12 @@ impl Session {
             if let Some(v) = before(self, id, spec, &params)? {
                 return Ok(Started::Done(v));
             }
+        }
+        let mut params = params;
+        if id == "image.adjustments.gradientMap" {
+            // Capture once for both execution and its journal entry, including jobs that finish later.
+            use crate::adjust_params::{gradient_map_default_source, gradient_map_swatches, supply_gradient_map_source};
+            supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&self.tools)));
         }
         // Pixel commands follow the Channels panel target unless the caller names one.
         let run_params = self.admit(id, spec, &params)?;
@@ -1800,12 +1849,12 @@ impl Session {
         self.jobs.spawn = background;
         // Commands this one runs on its own behalf journal after this mark (#3067).
         let nested_from = self.journal.len();
-        let pre_selected = if self.actions.recording.is_some() { self.active().map(|st| st.selected_layers().to_vec()) } else { None };
+        let pre_selected = if self.recording.target.is_some() { self.active().map(|st| st.selected_layers().to_vec()) } else { None };
         let mut record_before = crate::actions_record::Before::capture(self);
         // A replayable command is recorded as one step, so recording pauses while it runs: an
         // action it plays (a script step) must not flush the steps it ran so far into the action
         // being recorded, nor move the recording mark past the entries it is about to replace.
-        let recording = if spec.journal && crate::actions_record::replayable(id) { self.actions.recording.take() } else { None };
+        let recording = if spec.journal && crate::actions_record::replayable(id) { self.recording.target.take() } else { None };
         let before = self.active().map(|st| (st.doc.clone(), st.revision));
         let docs_before: Vec<_> = self.docs.iter().map(|st| st.doc.id).collect();
         // Last-resort guard (AGENTS.md, Never crash): a command that panics anyway fails with an
@@ -1815,8 +1864,8 @@ impl Session {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &run_params)))
             .unwrap_or_else(|_| Err(EngineError::Other(format!("`{id}` failed with an internal error (logged); the document is unchanged"))));
         self.live_commit = None;
-        if self.actions.recording.is_none() {
-            self.actions.recording = recording;
+        if self.recording.target.is_none() {
+            self.recording.target = recording;
         }
         self.jobs.spawn = false;
         self.coalesce_request = None;
@@ -1833,7 +1882,6 @@ impl Session {
             self.note_command_damage(id, doc, *revision);
             self.note_pixel_change(doc.id, *revision);
         }
-        let mut params = params;
         if r.is_ok() {
             for rewrite in &hooks.run_params {
                 rewrite(self, id, &mut params);
@@ -1849,8 +1897,8 @@ impl Session {
                 job.command = id.to_string();
                 job.params = params;
                 job.journal = spec.journal;
-                job.started_in_take = self.actions.recording.map(|_| self.actions.take);
-                job.recorded_by = job.started_in_take.filter(|_| self.actions.record_tools || !crate::actions_record::tool_stroke(id));
+                job.started_in_take = self.recording.target.map(|_| self.recording.take);
+                job.recorded_by = job.started_in_take.filter(|_| self.recording.record_tools || !crate::actions_record::tool_stroke(id));
                 job.automation = automation;
                 job.pre_selected = pre_selected.clone();
                 job.before = std::mem::take(&mut record_before);
@@ -1878,11 +1926,13 @@ impl Session {
             }
         };
         // A closed document's freed buffers went to the scratch pool (`before` and the action
-        // recording snapshot kept it alive until here). Drop both before handing the pool back
-        // to the OS (#10479). Compare ids since Split/Merge Channels open replacement documents.
+        // recording snapshot kept it alive until here). They go to the release thread with the
+        // document (`Session::close_and_release`), which may already have dropped its own
+        // reference: dropped here, the last of them would free the document on this thread.
+        // Then the pool goes back to the OS (#10479). Compare ids since Split/Merge Channels open
+        // replacement documents.
         if docs_before.iter().any(|id| !self.docs.iter().any(|st| st.doc.id == *id)) {
-            drop(before);
-            drop(record_before);
+            Self::release_off_thread((before, record_before));
             photocraft_raster::scratch::release();
         }
         out
@@ -1979,6 +2029,13 @@ impl Session {
         for after in &hooks.after_command {
             after(self, id, &params);
         }
+        // A command that left the document as it was (Content-Aware Fill with the whole canvas
+        // selected, #14253) made no step for Edit › Fade to fade.
+        if !before.kept(self) {
+            for after in &hooks.after_edit {
+                after(self, id, &params);
+            }
+        }
         if !journal {
             return;
         }
@@ -1986,7 +2043,7 @@ impl Session {
             self.journal.truncate(from);
         }
         let typed = crate::actions_record::typed_layer(self, id, &params);
-        let params = if self.actions.recording.is_none() { params } else { hooks.recorded(self, id, params, pre_selected) };
+        let params = if self.recording.target.is_none() { params } else { hooks.recorded(self, id, params, pre_selected) };
         let params = crate::actions_record::recorded_params(self, id, params);
         let params = crate::actions_record::portable(self, id, params, before);
         // A step a control client runs while the user records keeps automation's gate.
@@ -2018,12 +2075,12 @@ impl Session {
         let (outcome, error) = match r {
             Err(EngineError::Cancelled) => (JobOutcome::Cancelled, None),
             Err(e) => (JobOutcome::Failed(e.to_string()), Some(e)),
-            Ok(_) if job.ctx.cancelled() && job.command != "file.automate.batch" => (JobOutcome::Cancelled, None),
+            Ok(_) if job.ctx.cancelled() && !reports_partial(&job.command) => (JobOutcome::Cancelled, None),
             Ok(payload) => match self.apply_job(&job, apply, payload) {
                 Ok(mut v) => {
                     // A batch may take its final cancellation snapshot before the worker
                     // finishes. A cancellation accepted during that interval still counts.
-                    if job.command == "file.automate.batch"
+                    if reports_partial(&job.command)
                         && job.ctx.cancelled()
                         && let Some(result) = v.as_object_mut()
                     {
@@ -2036,6 +2093,8 @@ impl Session {
             },
         };
         self.end_job_with_error(&job, outcome, error);
+        // Its document was left out while it ran.
+        self.sync_mask_overlays();
     }
 
     /// Apply a finished job's `payload` on this thread and do the command's bookkeeping, journaling
@@ -2060,7 +2119,7 @@ impl Session {
         } = job;
         // A recording started after the job (#7289) keeps what it has so far, and the job's step
         // goes into the journal past its start, so that recording doesn't get it.
-        let foreign = self.actions.recording.is_some() && *recorded_by != Some(self.actions.take);
+        let foreign = self.recording.target.is_some() && *recorded_by != Some(self.recording.take);
         if foreign {
             for flush in &crate::registry::hooks().flush_recording {
                 flush(self)?;
@@ -2104,15 +2163,15 @@ impl Session {
         // Apply-time hooks can dispatch commands too. Keep the same single-step recording
         // contract as synchronous dispatch without truncating work done while the worker ran.
         let nested_from = self.journal.len();
-        let recording = if *journal && crate::actions_record::replayable(command) { self.actions.recording.take() } else { None };
+        let recording = if *journal && crate::actions_record::replayable(command) { self.recording.target.take() } else { None };
         let applied_from = target.and_then(|i| self.docs.get(i)).map(|st| (st.doc.id, st.revision));
         let r = match apply {
             Some(f) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self, payload)))
                 .unwrap_or_else(|_| Err(EngineError::Other(format!("`{label}` failed with an internal error (logged); the document is unchanged")))),
             None => Err(EngineError::Other("internal error: job applied twice".into())),
         };
-        if self.actions.recording.is_none() {
-            self.actions.recording = recording;
+        if self.recording.target.is_none() {
+            self.recording.target = recording;
         }
         self.coalesce_request = None;
         self.color_restrict = None;
@@ -2128,7 +2187,7 @@ impl Session {
             // polling it now, and only for the recording that owns it: a foreign recording does
             // not get the step.
             self.after_command(command, params.clone(), *journal, *automation && !foreign, Some(nested_from), pre_selected.as_deref(), before);
-            if foreign && let Some((start, _)) = self.actions.recording.as_mut() {
+            if foreign && let Some((start, _)) = self.recording.target.as_mut() {
                 *start = self.journal.len();
             }
         }
@@ -2161,7 +2220,7 @@ impl Session {
         // and discarded results whose document was closed or changed.
         self.live_commit = None;
         let (state, result, error) = match &outcome {
-            JobOutcome::Done(v) if job.command == "file.automate.batch" && v.get("cancelled").and_then(Value::as_bool) == Some(true) => {
+            JobOutcome::Done(v) if reports_partial(&job.command) && v.get("cancelled").and_then(Value::as_bool) == Some(true) => {
                 ("cancelled", Some(v.clone()), None)
             }
             JobOutcome::Done(v) => ("done", Some(v.clone()), None),

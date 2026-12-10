@@ -1,8 +1,7 @@
 //! #13777: File › Export › Paths to Illustrator opens its Paths dropdown on the row that is
 //! selected in the Paths panel, as the reference application does: a saved path or the Work
 //! Path when that row is selected, All Paths when no row is (or the row is gone), and the
-//! choice is not remembered between openings. The shape layer's path is not an entry yet
-//! (#13774), so that row keeps today's All Paths.
+//! choice is not remembered between openings.
 
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamKind};
@@ -83,7 +82,7 @@ fn a_row_the_document_no_longer_has_preselects_all_paths() {
     assert_eq!(open(&mut app), "all", "a selected Work Path the document no longer has");
 }
 
-/// The layer path entry does not exist yet (#13774): that row keeps today's default.
+/// Without a shape layer or vector mask the layer row has no entry (#13774): it opens on All Paths.
 #[test]
 fn the_shape_layer_path_row_keeps_all_paths() {
     let mut app = app_with_paths();
@@ -110,6 +109,6 @@ fn the_entries_keep_their_parameter_values() {
     let mut app = app_with_paths();
     open(&mut app);
     let choices = choices(&app);
-    // Document Bounds comes first (#13771).
-    assert_eq!(choices, json!(["documentBounds", "all", "work", "Curve A", "Curve B"]));
+    // Document Bounds comes first (#13771); the saved paths come before the Work Path (#13776).
+    assert_eq!(choices, json!(["documentBounds", "all", "Curve A", "Curve B", "work"]));
 }

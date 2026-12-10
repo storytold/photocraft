@@ -1,5 +1,5 @@
 //! PhotoCraft's frame floor (frame-design-v2 2.2, 2.3): an idle frame keys the same bytes whatever the size of the
-//! documents, presets and recent files, and builds no derived value; a status message runs only the status bar's view;
+//! documents, presets and recent files, and builds no derived value; a status message runs the status region and its body view;
 //! the menu model is built only when a fact it shows changed, never for a tool option or a button release, and the
 //! held model always equals a fresh build.
 
@@ -7,9 +7,11 @@ use craft::ui::runtime::measure::{MemoRun, last_frame_derived_builds, last_frame
 use egui::{Event, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use photocraft_engine::presets::PresetsExt;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::chrome_settle_trials::{ShellSlot, slot_runs};
 use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
@@ -23,7 +25,7 @@ fn harness(documents: usize, recent: usize, swatches: usize) -> H {
         for _ in 0..documents {
             s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
         }
-        s.presets.edit(|presets| {
+        s.presets_mut().edit(|presets| {
             if let Some(group) = presets.swatches.first_mut()
                 && let Some(entry) = group.entries.first().cloned()
             {
@@ -79,8 +81,18 @@ fn a_status_message_runs_only_the_status_bar() {
     h.run_steps(2);
     h.state_mut().ui.status = "Saved".into();
     h.run_steps(1);
-    let ran: Vec<&'static str> = last_frame_memo_runs(&h.ctx).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(name, _, _)| name).collect();
-    assert!(!ran.is_empty() && ran.iter().all(|name| name.contains("status_bar::StatusProps")), "only the status bar's view runs: {ran:?}");
+    assert!(h.query_all_by_label("Saved").next().is_some(), "the new status message is visible");
+    let runs = last_frame_memo_runs(&h.ctx);
+    let ran: Vec<&'static str> = runs.iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(name, _, _)| *name).collect();
+    let slots = [ShellSlot::Title, ShellSlot::Options].map(|slot| slot_runs(&runs, slot).0);
+    assert_eq!(slots, [0, 0], "neither of the two shell slots runs");
+    for status in ["status_bar::StatusRegion", "status_bar::StatusProps"] {
+        assert!(ran.iter().any(|name| name.contains(status)), "the status update runs {status}: {ran:?}");
+    }
+    assert!(
+        ran.iter().all(|name| ["status_bar::StatusRegion", "status_bar::StatusProps", "dock::area::TreeView<"].iter().any(|kind| name.contains(kind))),
+        "only the dock tree path to the changed status pane and its body run: {ran:?}"
+    );
 }
 
 #[test]
