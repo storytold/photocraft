@@ -29,7 +29,11 @@ fn session() -> photocraft_engine::Session {
 #[test]
 fn the_defined_shapes_come_from_their_own_list_not_a_panel_folder() {
     let (folders, top, swatches) = shapes_panel_data(&session());
-    assert_eq!(top.iter().map(|(key, name)| (key.as_str(), name.as_str())).collect::<Vec<_>>(), [("Defined", "Defined")], "the defined shape alone at the top level");
+    assert_eq!(
+        top.iter().map(|(key, name)| (key.as_str(), name.as_str())).collect::<Vec<_>>(),
+        [("Defined", "Defined")],
+        "the defined shape alone at the top level"
+    );
     let imported = folders.iter().find(|folder| folder.name == CUSTOM_GROUP).expect("the imported group is a folder");
     assert_eq!(imported.items.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["Imported"], "its own shapes only");
     assert!(swatches.iter().any(|swatch| swatch.name == "Defined"), "the defined shape has a thumbnail to draw");
