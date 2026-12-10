@@ -146,7 +146,14 @@ fn grouped_import_keeps_nested_paths_through_preferences_and_reexport() {
     let source = [gradient("A chart"), nested, gradient("A foreground")];
     let folders = vec![vec!["Labels".into()], vec!["Sky".into(), "Dawn".into()], vec![]];
     let bytes = write_with_folders(&source, &folders).unwrap();
-    assert_eq!(parse(&bytes).unwrap(), source);
+
+    // The chart and the foreground have no opacity stops in the source. GRD needs opaque
+    // endpoints on the wire, while the sunset keeps its explicitly authored midpoints.
+    let opaque = [(0.0, 1.0, 0.5), (1.0, 1.0, 0.5)];
+    let mut expected = source.clone();
+    expected[0].opacity = opaque.to_vec();
+    expected[2].opacity = opaque.to_vec();
+    assert_eq!(parse(&bytes).unwrap(), expected);
     let mut session = crate::session();
     let imported = session
         .execute(
@@ -169,7 +176,7 @@ fn grouped_import_keeps_nested_paths_through_preferences_and_reexport() {
     let exported = reopened.execute(EXPORT_GRD, json!({"groups": ["Imported"]})).unwrap();
     let bytes = photocraft_paint::tile::b64_decode(exported["data"].as_str().unwrap()).unwrap();
     let decoded = parse_with_folders(&bytes).unwrap();
-    assert_eq!(decoded.gradients, source);
+    assert_eq!(decoded.gradients, expected);
     let paths: Vec<Vec<String>> = folders.into_iter().map(|path| std::iter::once("Imported".into()).chain(path).collect()).collect();
     assert_eq!(decoded.folders, paths);
 }
