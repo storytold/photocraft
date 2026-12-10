@@ -931,6 +931,9 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
     if app.ui.spring.is_none() {
         // Permanent key choices own the tool; held-key switches keep the pen marker.
         app.stylus.tool_before_eraser = None;
+        if before != picked {
+            crate::tool_memory::switch_stands(app, picked);
+        }
     }
 }
 
