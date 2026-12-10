@@ -699,7 +699,7 @@ fn puppet_feather_uses_mask_pixels_outside_the_raster() {
     let st = s.active().unwrap();
     let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
     let source = layer.surface().unwrap();
-    let masked = puppet_masked_source(source, layer);
+    let masked = puppet_masked_source(source, layer).unwrap();
     let edge = masked.sample_channel(10, 25, 3);
     let interior = masked.sample_channel(30, 25, 3);
     assert!(edge > 0.0 && edge < interior, "the off-raster mask softens the edge but not the interior");
@@ -726,4 +726,27 @@ fn puppet_keeps_stationary_alpha_when_the_moved_mask_changes_no_coverage() {
     assert!((mask_at(&s, 50, 25) - before_coverage).abs() <= 1.0 / 255.0);
     assert!(pixel[0] > 0.3 && pixel[2] > 0.3, "the moved red blends over the stationary blue: {pixel:?}");
     assert!(pixel[3] > 0.99, "equal mask coverage leaves the stationary layer opaque: {pixel:?}");
+}
+
+#[test]
+fn puppet_refuses_a_feathered_mask_that_exceeds_the_coverage_budget() {
+    let mut s = masked_session(8, &[]);
+    s.edit("sparse raster and mask with wide bounds", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        let mask = layer.mask.as_mut().unwrap();
+        mask.feather = 300.0;
+        mask.surface.write_pixel(512, 512, &[0.0]);
+        mask.surface.write_pixel(5487, 5487, &[0.0]);
+        let surface = layer.surface_mut().unwrap();
+        surface.write_pixel(5999, 5999, &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+
+    let error = s.execute(PUPPET, json!({"pins": [{"src": [20, 25], "dst": [26, 29]}]})).unwrap_err();
+    assert!(error.to_string().contains("feathered linked mask"));
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert_eq!(s.active().unwrap().doc, before);
 }

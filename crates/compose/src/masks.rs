@@ -201,6 +201,38 @@ pub fn combined_mask(layer: &Layer, canvas: Rect) -> Option<Surface> {
     Some(cached_mask(cache(), key(layer, canvas), || (build_mask(layer, canvas), layer.mask.as_ref().map(|m| m.surface.clone()))))
 }
 
+/// The feathered pixel mask would exceed the shared mask builder's working limit.
+#[derive(Clone, Copy, Debug)]
+pub struct PixelMaskBudgetExceeded;
+
+/// Build just the feathered pixel mask for an operation that needs exact coverage.
+/// Display rendering can fall back to the default mask above the working limit; editing
+/// callers receive an error instead so they cannot mistake that fallback for real coverage.
+pub fn checked_feathered_pixel_mask(layer: &Layer, canvas: Rect) -> Result<Option<Surface>, PixelMaskBudgetExceeded> {
+    let Some(mask) = layer.mask.as_ref().filter(|m| m.enabled && feather_sigma(m.feather) > 0.0) else { return Ok(None) };
+    let area = pixel_feather_area(mask, feather_sigma(mask.feather)).intersect(&canvas);
+    if !mask_work_fits(area) {
+        return Err(PixelMaskBudgetExceeded);
+    }
+    if layer.vector_mask.is_some() {
+        let mut raster = layer.clone();
+        raster.vector_mask = None;
+        Ok(combined_mask(&raster, canvas))
+    } else {
+        Ok(combined_mask(layer, canvas))
+    }
+}
+
+fn pixel_feather_area(mask: &photocraft_doc::LayerMask, sigma: f32) -> Rect {
+    photocraft_vector::feather::grow(mask.surface.content_bounds(), sigma)
+}
+
+fn mask_work_fits(area: Rect) -> bool {
+    const MAX_MASK_WORKING_BYTES: u64 = 512 << 20;
+    let working = (area.width() as u64).saturating_mul(area.height() as u64).saturating_mul(std::mem::size_of::<f32>() as u64).saturating_mul(3);
+    working <= MAX_MASK_WORKING_BYTES
+}
+
 fn build_mask(layer: &Layer, canvas: Rect) -> Surface {
     let vm = layer.vector_mask.as_ref().filter(|v| v.enabled);
     let pixel = layer.mask.as_ref().filter(|m| m.enabled);
@@ -220,7 +252,7 @@ fn build_mask(layer: &Layer, canvas: Rect) -> Surface {
     if let Some(m) = pixel
         && v_out > 0.0
     {
-        let b = photocraft_vector::feather::grow(m.surface.content_bounds(), sp);
+        let b = pixel_feather_area(m, sp);
         area = if area.is_empty() {
             b
         } else if b.is_empty() {
@@ -236,9 +268,7 @@ fn build_mask(layer: &Layer, canvas: Rect) -> Surface {
     // f32 planes over it (coverage, pixel-mask values, blur scratch) could be gigabytes during
     // a one-pixel render. Above the budget, fall back to the constant default mask rather than
     // allocating; feather detail is lost only for pathological geometry.
-    const MAX_MASK_WORKING_BYTES: u64 = 512 << 20;
-    let working = (area.width() as u64).saturating_mul(area.height() as u64).saturating_mul(std::mem::size_of::<f32>() as u64).saturating_mul(3);
-    if !area.is_empty() && working <= MAX_MASK_WORKING_BYTES {
+    if !area.is_empty() && mask_work_fits(area) {
         let (w, h) = (area.width() as usize, area.height() as usize);
         // A slot initializer must not enter Rayon: another tile requesting the
         // same mask could be stolen onto its stack and wait for its own build.
