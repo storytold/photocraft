@@ -123,11 +123,19 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
         (out.default_bytes() != s.default_bytes()).then_some(out)
     };
     // The tiles the selection stores beyond the layer's content bounds, one by one: the rect
-    // between distant islands holds nothing to adjust, so it is neither taken nor counted.
+    // between distant islands holds nothing to adjust, so it is neither taken nor counted. Only
+    // when the adjustment changes a selected default pixel (Select All under Levels that keep
+    // white white leaves them as they are).
     let grid = r;
     let mut islands = Vec::new();
+    let changes_default = || {
+        let blank = Surface::with_default(fmt, &s.default_pixel());
+        let unit = Rect::from_xywh(0, 0, 1, 1);
+        Surface::with_default(fmt, &adjusted(&blank, unit, adj, None, mode)).default_bytes() != s.default_bytes()
+    };
     if opaque
         && let Some(sel) = selection
+        && (dithered || changes_default())
         && let b = sel.content_bounds()
         && !b.is_empty()
     {
@@ -154,6 +162,7 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
     }
     let mut taken = if over || grid.is_empty() { stored.into_iter().flat_map(|c| s.take_tiles(c.rect())).collect() } else { s.take_tiles(grid) };
     taken.extend(islands.into_iter().flat_map(|c| s.take_tiles(c.rect())));
+    let adjusted_tiles: Vec<_> = taken.iter().map(|(c, _)| *c).collect();
     // Curves depend only on the stored pixel. With no selection, a complete tile shared by
     // several coordinates can be adjusted once and shared again, as it was before the edit.
     let mut copies = Vec::new();
@@ -191,9 +200,9 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
         }
     }
     if let Some(mut out) = new_default {
-        // Stored tiles outside `r` hold only the old default: they read as the new one now.
-        let kept: Vec<_> = s.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&r).is_empty()).collect();
-        out.put_tiles(kept.into_iter().flat_map(|c| s.take_tiles(c.rect())));
+        // Only the tiles adjusted here: any other stored tile is outside the content bounds, so it
+        // holds only the old default, which reads as the new one now.
+        out.put_tiles(adjusted_tiles.into_iter().flat_map(|c| s.take_tiles(c.rect())));
         out.prune();
         *s = out;
     }

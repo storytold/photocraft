@@ -654,3 +654,34 @@ fn a_dithered_adjustment_leaves_an_opaque_default_as_it_is() {
     assert_eq!(s.default_pixel(), vec![1.0, 1.0, 1.0, 1.0], "the default is not dithered at one place for all");
     assert_ne!(s.rgba(305, 305), [1.0, 0.0, 0.0, 1.0], "the stroke is mapped");
 }
+
+/// A stored tile that holds only the default, beside a selection that is selected everywhere but
+/// a hole: it reads as the new default like every other unstored pixel.
+#[test]
+fn a_stored_tile_of_the_old_default_takes_the_new_one() {
+    let white = [1.0, 1.0, 1.0, 1.0];
+    let mut s = Surface::with_default(PixelFormat::RGBA8, &white);
+    s.fill_rect(Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+    s.fill_rect(Rect::new(1000, 1000, 1010, 1010), &white);
+    let mut sel = Surface::with_default(PixelFormat::GRAY8, &[1.0]);
+    sel.fill_rect(Rect::new(2000, 2000, 2010, 2010), &[0.0]);
+    adjust_surface(&mut s, &Adjustment::Invert, Some(&sel), ColorMode::Rgb).unwrap();
+    assert_eq!(s.rgba(1005, 1005), [0.0, 0.0, 0.0, 1.0], "the stored default tile is inverted too");
+    assert_eq!(s.rgba(2005, 2005), [1.0, 1.0, 1.0, 1.0], "the hole");
+    assert_eq!(s.rgba(1, 1), [0.0, 1.0, 1.0, 1.0], "the stroke");
+}
+
+/// Select All on a sparse opaque layer, with an adjustment that leaves the default as it is: the
+/// selected tiles beyond the layer's pixels change nothing, so none of them is stored.
+#[test]
+fn select_all_under_an_adjustment_that_keeps_the_default_stores_no_default_tiles() {
+    let mut s = Surface::with_default(PixelFormat::RGBA8, &[1.0, 1.0, 1.0, 1.0]);
+    s.fill_rect(Rect::new(0, 0, 4, 4), &[0.25, 0.25, 0.25, 1.0]);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(0, 0, 2000, 2000), &[1.0]);
+    let brighter = Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 };
+    adjust_surface(&mut s, &brighter, Some(&sel), ColorMode::Rgb).unwrap();
+    assert_ne!(s.rgba(1, 1), [0.25, 0.25, 0.25, 1.0], "the stroke is brighter");
+    assert_eq!(s.rgba(1500, 1500), [1.0, 1.0, 1.0, 1.0], "white stays white");
+    assert_eq!(s.tiles().count(), 1, "only the stroke's tile is stored");
+}
