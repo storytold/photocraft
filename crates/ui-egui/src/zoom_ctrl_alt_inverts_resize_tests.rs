@@ -119,3 +119,40 @@ fn the_inverted_preference_lasts_until_the_zoom_lands() {
     // plain zoom follows the preference again.
     assert!(pressed.ends(12, 1.0));
 }
+
+/// `modifiers` + `=` pressed with Resize Windows to Fit off, in a native floating window when `in_floating`, else in
+/// the main window, on the simulated window system of the Fit Screen tests. Returns the zoom and the floating window's
+/// size before and after.
+fn zoom_in_native(modifiers: Modifiers, in_floating: bool) -> ((f32, egui::Vec2), (f32, egui::Vec2)) {
+    use super::zoom_fit_fill_floating_window_tests::{floating, pass, pass_with, send_to_floating, window_rect};
+    let (mut app, ctx, windows) = floating(false);
+    let before = (app.ui.views[0].zoom, window_rect(&app, &windows).size());
+    let press = vec![Event::ModifiersChanged(modifiers), key(Key::Equals, modifiers)];
+    if in_floating {
+        send_to_floating(press);
+        pass(&mut app, &ctx, &windows);
+    } else {
+        pass_with(&mut app, &ctx, &windows, press);
+    }
+    for _ in 0..10 {
+        pass(&mut app, &ctx, &windows);
+    }
+    (before, (app.ui.views[0].zoom, window_rect(&app, &windows).size()))
+}
+
+/// The Ctrl+Alt zoom key is read from the input of the window it was pressed in (#21636). Pressed in a native floating
+/// window, it fits that window to the new zoom although the preference is off, where a plain zoom key leaves the window
+/// as it is; pressed in the main window, it leaves the floating window as it is.
+#[test]
+fn a_ctrl_alt_zoom_key_in_a_native_floating_window_fits_it_and_one_in_the_main_window_does_not() {
+    let ctrl_alt = Modifiers { command: true, alt: true, ..Modifiers::NONE };
+    let ((zoom, size), (zoomed, kept)) = zoom_in_native(Modifiers::COMMAND, true);
+    assert!(zoomed > zoom, "Ctrl+= in the floating window zooms in: {zoom} -> {zoomed}");
+    assert_eq!(kept, size, "a plain zoom key follows the preference, which is off");
+    let ((zoom, size), (zoomed, fitted)) = zoom_in_native(ctrl_alt, true);
+    assert!(zoomed > zoom, "Ctrl+Alt+= in the floating window zooms in: {zoom} -> {zoomed}");
+    assert_ne!(fitted, size, "the floating window fits the zoom its own Ctrl+Alt+= made, with the preference off");
+    let ((zoom, size), (zoomed, kept)) = zoom_in_native(ctrl_alt, false);
+    assert!(zoomed > zoom, "Ctrl+Alt+= in the main window zooms the active document in: {zoom} -> {zoomed}");
+    assert_eq!(kept, size, "a key pressed in the main window flips nothing in the floating window");
+}
