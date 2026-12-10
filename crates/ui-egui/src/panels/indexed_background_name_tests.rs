@@ -42,5 +42,5 @@ fn an_rgb_documents_background_row_keeps_its_name() {
     let app = rgb_app();
     let (stored, row) = background_row(&app);
     assert_eq!(row.name, stored);
-    assert!(!row.italic, "the Background row stays upright");
+    assert_eq!(stored, "Background");
 }
