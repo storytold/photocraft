@@ -634,11 +634,9 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // group's current tool. From another group, the key picks the group's last-used tool.
     // A held tool letter is a spring-loaded tool (#2672), not a burst of presses: its key
     // repeats are dropped rather than cycling the group.
+    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key, pressed: true, repeat: true, .. } if crate::spring_tools::is_tool_key(*key))));
     // Tool keys never trigger while Alt is held (Windows mnemonics: Alt+letter opens menus, #5592).
     if !ctx.input(|i| i.modifiers.alt) {
-        ctx.input_mut(|i| {
-            i.events.retain(|e| !matches!(e, egui::Event::Key { key, pressed: true, repeat: true, .. } if crate::spring_tools::is_tool_key(*key)))
-        });
         let shift_switch = app.session.prefs().tools.use_shift_key_for_tool_switch;
         for t in Tool::ALL {
             if !crate::tool_shortcuts::uses_default(app, t) {
