@@ -107,6 +107,10 @@ fn set_tool_mode(app: &mut PhotocraftApp, mode: Option<BlendMode>) {
             return;
         }
         Tool::PaintBucket => {
+            // Normal is already shown here; a letter pick preserves Clear/Behind just like the two menus.
+            if mode == Some(BlendMode::Normal) && crate::panels::options_bar::fill::bucket_background_normal(app) {
+                return;
+            }
             // Like the Brush's, any other mode (Clear too) leaves Behind (#12531).
             app.ui.tool_options.bucket_behind = false;
             app.ui.tool_options.bucket_clear = mode.is_none();
@@ -183,11 +187,12 @@ fn set_layers_mode(app: &mut PhotocraftApp, mode: BlendMode) {
 }
 
 /// The entries of the active tool's own Mode menu, in the menu's order; Behind and Clear only where the menu offers
-/// them and the active layer takes them.
+/// them. What the menu greys stays listed: the keys pass over it ([`brush_mode_menu::enabled`]), so a step from a
+/// greyed current mode goes on from its place in the list (#11815).
 fn tool_entries(app: &PhotocraftApp) -> Vec<BlendKeyEntry<Item>> {
     brush_mode_menu::items(app.ui.tool)
         .into_iter()
-        .filter(|item| matches!(item, Item::Blend(_) | Item::Behind | Item::Clear) && brush_mode_menu::enabled(app, *item))
+        .filter(|item| matches!(item, Item::Blend(_) | Item::Behind | Item::Clear))
         .map(|item| match item {
             Item::Blend(m) => crate::panels::blend_entry(item, m),
             Item::Behind => BlendKeyEntry::behind(item),
@@ -216,7 +221,8 @@ pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
             }
             let entries = tool_entries(app);
             let current = brush_mode_menu::current(app, app.ui.tool);
-            let keys = BlendKeys::new(&entries);
+            let enabled = |item: &Item| brush_mode_menu::enabled(app, *item);
+            let keys = BlendKeys::new(&entries).enabled(&enabled);
             let pick = match &current {
                 Some(c) => keys.current(c),
                 None => keys,

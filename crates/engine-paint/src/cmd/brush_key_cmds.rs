@@ -10,6 +10,8 @@
 //! other things with other tools, so the shell gives them to it only for the painting tools
 //! (the tool host's `ToolKey::Nudge` route, `move_mods::arrow_key`).
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always};
@@ -33,7 +35,7 @@ fn size_step(size: f32, up: bool) -> f32 {
 
 /// ⇧[ / ⇧]: to the largest quarter (0, 25, 50, 75, 100 %) below the hardness, or the smallest one
 /// above it (#17694). A hardness within a hair of a quarter counts as that quarter.
-fn hardness_step(hardness: f32, up: bool) -> f32 {
+pub fn hardness_step(hardness: f32, up: bool) -> f32 {
     let quarters = hardness * 4.0;
     let quarters = if (quarters - quarters.round()).abs() < 1e-3 { quarters.round() } else { quarters };
     let next = if up { quarters.floor() + 1.0 } else { quarters.ceil() - 1.0 };
@@ -58,30 +60,42 @@ pub fn panel_layout(presets: &[photocraft_paint::BrushPreset]) -> Vec<usize> {
         p.folder.get(..p.folder.len().min(crate::brush_preset_cmds::MAX_FOLDER_DEPTH)).unwrap_or_default()
     }
     fn flatten(presets: &[photocraft_paint::BrushPreset], items: &[usize], depth: usize, out: &mut Vec<usize>) {
-        let mut seen: Vec<&str> = Vec::new();
+        let mut folders: HashMap<&str, Vec<usize>> = HashMap::new();
         for &i in items {
-            let Some(p) = presets.get(i) else { continue };
-            match path(p).get(depth) {
+            if let Some(name) = path(&presets[i]).get(depth) {
+                folders.entry(name).or_default().push(i);
+            }
+        }
+        if folders.is_empty() {
+            out.extend_from_slice(items);
+            return;
+        }
+        // Emit each folder at its first preset, preserving the leaves between folders.
+        for &i in items {
+            match path(&presets[i]).get(depth) {
                 None => out.push(i),
-                Some(name) if !seen.contains(&name.as_str()) => {
-                    seen.push(name);
-                    let inside: Vec<usize> = items.iter().copied().filter(|&j| presets.get(j).is_some_and(|q| path(q).get(depth) == Some(name))).collect();
-                    flatten(presets, &inside, depth + 1, out);
+                Some(name) => {
+                    if let Some(inside) = folders.remove(name.as_str()) {
+                        flatten(presets, &inside, depth + 1, out);
+                    }
                 }
-                Some(_) => {}
             }
         }
     }
-    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+
+    let mut group_slots = HashMap::new();
+    let mut groups = Vec::new();
     for (i, p) in presets.iter().enumerate() {
         let group = if p.group.is_empty() { UNGROUPED } else { p.group.as_str() };
-        match groups.iter_mut().find(|(g, _)| *g == group) {
-            Some((_, v)) => v.push(i),
-            None => groups.push((group, vec![i])),
-        }
+        let slot = *group_slots.entry(group).or_insert_with(|| {
+            let next = groups.len();
+            groups.push(Vec::new());
+            next
+        });
+        groups[slot].push(i);
     }
     let mut out = Vec::with_capacity(presets.len());
-    for (_, items) in &groups {
+    for items in &groups {
         flatten(presets, items, 0, &mut out);
     }
     out
@@ -105,10 +119,13 @@ enum Step {
     Last,
 }
 
-/// `,` / `.` / ⇧, / ⇧.: pick the previous, next, first or last brush preset (wrapping around), as
-/// a click in the Brushes panel would (`tools.setBrush` with the preset). With no preset picked
-/// yet, Next starts at the first and Previous at the last.
+/// Pick the previous, next, first or last preset as a click in the Brushes panel would.
+/// Previous and Next stop at the first and last preset (#17633) and leave an unselected
+/// brush unchanged. First and Last still select their respective endpoints.
 fn step_preset(s: &mut Session, step: Step) -> Result<Value> {
+    if s.tools.current_preset.is_none() && matches!(step, Step::Previous | Step::Next) {
+        return Ok(json!({ "unchanged": true }));
+    }
     let order = panel_order(&s.tools.presets);
     let n = order.len();
     if n == 0 {
@@ -118,8 +135,9 @@ fn step_preset(s: &mut Session, step: Step) -> Result<Value> {
     let k = match (step, at) {
         (Step::First, _) | (Step::Next, None) => 0,
         (Step::Last, _) | (Step::Previous, None) => n - 1,
-        (Step::Next, Some(k)) => (k + 1) % n,
-        (Step::Previous, Some(k)) => (k + n - 1) % n,
+        (Step::Next, Some(k)) if k + 1 < n => k + 1,
+        (Step::Previous, Some(k)) if k > 0 => k - 1,
+        (Step::Next | Step::Previous, Some(_)) => return Ok(json!({ "preset": s.tools.current_preset.clone(), "unchanged": true })),
     };
     let name = order.get(k).and_then(|&i| s.tools.presets.get(i)).map(|p| p.name.clone()).ok_or_else(|| EngineError::Other("no such brush preset".into()))?;
     crate::brush_cmds::set_brush(s, &json!({ "preset": name }))?;
@@ -191,8 +209,16 @@ mod bracket_steps_tests;
 mod brush_hardness_keys_sampled_tests;
 
 #[cfg(test)]
+#[path = "brush_preset_keys_wrap_tests.rs"]
+mod brush_preset_keys_wrap_tests;
+
+#[cfg(test)]
 #[path = "brush_key_cmds/hardness_snap_tests.rs"]
 mod hardness_snap_tests;
+
+#[cfg(test)]
+#[path = "brush_preset_keys_no_current_tests.rs"]
+mod brush_preset_keys_no_current_tests;
 
 #[cfg(test)]
 mod tests {
@@ -276,21 +302,37 @@ mod tests {
     }
 
     #[test]
-    fn previous_and_next_brush_walk_the_presets_and_wrap() {
+    fn panel_layout_keeps_first_folder_positions_with_interleaved_groups() {
+        let presets = [
+            preset("alpha nested", "Alpha", &["Shared", "Inner"], 1.0),
+            preset("beta folder", "Beta", &["Shared"], 1.0),
+            preset("alpha top", "Alpha", &[], 1.0),
+            preset("alpha folder", "Alpha", &["Shared"], 1.0),
+            preset("ungrouped folder", "", &["Shared"], 1.0),
+            preset("alpha other folder", "Alpha", &["Other"], 1.0),
+            preset("my brushes nested", UNGROUPED, &["Shared", "Inner"], 1.0),
+            preset("alpha nested later", "Alpha", &["Shared", "Inner"], 1.0),
+            preset("beta top", "Beta", &[], 1.0),
+            preset("alpha other nested", "Alpha", &["Other", "Inner"], 1.0),
+            preset("ungrouped top", "", &[], 1.0),
+            preset("my brushes folder", UNGROUPED, &["Shared"], 1.0),
+            preset("alpha top later", "Alpha", &[], 1.0),
+        ];
+        assert_eq!(panel_layout(&presets), [0, 7, 3, 2, 5, 9, 12, 1, 8, 4, 6, 11, 10]);
+    }
+
+    #[test]
+    fn previous_and_next_brush_walk_the_presets() {
         let mut s = crate::session();
         *s.tools.presets = std::sync::Arc::new(vec![preset("One", "", &[], 11.0), preset("Two", "", &[], 22.0), preset("Three", "", &[], 33.0)]);
         s.tools.current_preset = None;
         let picked = |s: &Session| (s.tools.current_preset.clone().unwrap_or_default(), s.tools.brush.size);
-        s.execute("tools.nextBrush", Value::Null).unwrap();
-        assert_eq!(picked(&s), ("One".into(), 11.0), "Next with no preset picked starts at the first");
+        s.execute("tools.firstBrush", Value::Null).unwrap();
+        assert_eq!(picked(&s), ("One".into(), 11.0), "First with no preset picked starts at the first");
         s.execute("tools.nextBrush", Value::Null).unwrap();
         assert_eq!(picked(&s), ("Two".into(), 22.0));
         s.execute("tools.lastBrush", Value::Null).unwrap();
         assert_eq!(picked(&s), ("Three".into(), 33.0));
-        s.execute("tools.nextBrush", Value::Null).unwrap();
-        assert_eq!(picked(&s).0, "One", "wraps past the last");
-        s.execute("tools.previousBrush", Value::Null).unwrap();
-        assert_eq!(picked(&s).0, "Three", "wraps before the first");
         s.execute("tools.firstBrush", Value::Null).unwrap();
         assert_eq!(picked(&s).0, "One");
         let sc = |id: &str| crate::commands::find(id).and_then(|c| c.shortcut);
