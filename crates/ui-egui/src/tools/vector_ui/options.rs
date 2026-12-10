@@ -193,6 +193,8 @@ fn path_selection_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, ta
         VectorModeSelect::new(Bind::bound(&mut mode), &SHAPE_ONLY).show(ui);
         Divider::vertical().show(ui);
         crate::shape_options::options_bar(app, ui, tool, true);
+        // W, link and H after the shape's cells, before the Path operations button (#22745).
+        crate::shape_options::path_selection_size_fields(app, ui);
     } else {
         greyed_stroke_cells(ui);
     }
@@ -211,7 +213,8 @@ fn path_selection_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, ta
     }
 }
 
-/// Stroke width and stroke type with no shape to show: greyed, the width empty and the type showing no stroke.
+/// Stroke width, stroke type, W and H with no shape to show: greyed, the width, W and H empty and the type showing no
+/// stroke (#13808, #22745). The link between W and H was not measured here, so it is not drawn.
 fn greyed_stroke_cells(ui: &mut egui::Ui) {
     let words = craft::ui::runtime::env::Env::of(ui).words::<fw::ShapeWords>();
     Row::new().enabled(false).show(ui, |ui, _| {
@@ -222,6 +225,12 @@ fn greyed_stroke_cells(ui: &mut egui::Ui) {
         let _ = craft::draw::ui::StrokeButton::new(words.stroke_style.clone(), Bind::given(craft::draw::ui::StrokeStyle::default()), Bind::given(false))
             .stroked(false)
             .show(ui);
+        Divider::vertical().show(ui);
+        for (key, caption) in [("path-selection-w-greyed", tl!("W:")), ("path-selection-h-greyed", tl!("H:"))] {
+            let _ = Field::new(label(caption)).id_salt(key).side(SideLabel::new().scrub(false)).show(ui, |ui, _| {
+                let _ = NumberField::new(label(caption), Bind::given(None)).unit_kind(UnitKind::Pixels).show(ui);
+            });
+        }
     });
 }
 

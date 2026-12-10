@@ -108,3 +108,132 @@ fn direct_selection_draws_the_same_order() {
     let ops = bar_node(&h, PATH_OPS).rect();
     assert!(style.right() <= ops.left(), "Path operations {ops:?} after stroke type {style:?}, as on the Path Selection bar");
 }
+
+// ---------------------------------------------------------------------------------------------
+// #22745: W, link and H after the shape's cells, before the Path operations button.
+
+const W: &str = "W:";
+const HT: &str = "H:";
+const LINK: &str = "Maintain aspect ratio";
+
+/// The options bar's number field labelled `label` (the Properties panel's Transform has its own W and H lower down).
+fn bar_field<'a>(h: &'a H, label: &'a str) -> egui_kittest::Node<'a> {
+    h.query_all_by_role(egui::accesskit::Role::SpinButton)
+        .filter(|n| n.accesskit_node().label().as_deref() == Some(label))
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap_or_else(|| panic!("no {label} field"))
+}
+
+/// The number the bar's field labelled `label` shows.
+fn shown(h: &H, label: &str) -> f64 {
+    let text = bar_field(h, label).accesskit_node().value().unwrap_or_else(|| panic!("{label} shows a value"));
+    let number = text.trim_end_matches("px").trim().replace(',', ".");
+    number.parse().unwrap_or_else(|e| panic!("{label} shows a number, not {text:?} ({e})"))
+}
+
+/// Types `text` into the bar's field labelled `label`, then Tabs out of it.
+fn type_into(h: &mut H, label: &str, text: &str) {
+    bar_field(h, label).click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+}
+
+/// The active shape layer's live rectangle `[x, y, w, h]`.
+fn live_rect(h: &H) -> [f64; 4] {
+    let st = h.state().session.active().unwrap();
+    match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
+        photocraft_doc::LayerContent::Shape(sh) => match &sh.live {
+            Some(photocraft_doc::LiveShape::Rect { rect, .. }) => *rect,
+            other => panic!("a live rectangle, got {other:?}"),
+        },
+        _ => panic!("a shape layer"),
+    }
+}
+
+/// W and H are on the bar, greyed and empty, after the greyed stroke type and before the Path operations button.
+fn assert_greyed_size_cells(h: &H, case: &str) {
+    let style = bar_node(h, STYLE).rect();
+    let (w, hh) = (bar_field(h, W), bar_field(h, HT));
+    for (n, name) in [(&w, "W"), (&hh, "H")] {
+        assert!(n.accesskit_node().is_disabled(), "{case}: {name} greyed");
+        assert!(n.accesskit_node().value().unwrap_or_default().trim().is_empty(), "{case}: {name} empty, got {:?}", n.accesskit_node().value());
+        assert!((n.rect().center().y - style.center().y).abs() < 12.0, "{case}: {name} on the options bar");
+    }
+    assert!(style.right() <= w.rect().left() && w.rect().right() <= hh.rect().left(), "{case}: type {style:?}, W {:?}, H {:?}", w.rect(), hh.rect());
+    assert!(hh.rect().right() <= bar_node(h, ALIGN).rect().left(), "{case}: H before Align Edges");
+}
+
+#[test]
+fn with_a_live_shape_w_link_and_h_sit_between_stroke_type_and_path_operations() {
+    let mut h = harness(Tool::PathSelection);
+    shape(&mut h);
+    let style = bar_node(&h, STYLE).rect();
+    let w = bar_field(&h, W).rect();
+    let link = bar_node(&h, LINK).rect();
+    let hh = bar_field(&h, HT).rect();
+    let ops = bar_node(&h, PATH_OPS).rect();
+    assert!(style.right() <= w.left(), "W {w:?} after stroke type {style:?}");
+    assert!(w.right() <= link.left() && link.right() <= hh.left(), "W {w:?}, link {link:?}, H {hh:?}");
+    assert!(hh.right() <= ops.left(), "H {hh:?} before Path operations {ops:?}");
+    assert!(!bar_field(&h, W).accesskit_node().is_disabled() && !bar_field(&h, HT).accesskit_node().is_disabled(), "W and H are live");
+    assert_eq!((shown(&h, W), shown(&h, HT)), (30.0, 20.0), "the rectangle's size");
+}
+
+#[test]
+fn typing_w_or_h_scales_the_live_shape_from_its_top_left_corner_one_step_each() {
+    let mut h = harness(Tool::PathSelection);
+    shape(&mut h);
+    let steps = |h: &H| h.state().session.active().unwrap().history.past_len();
+    let before = steps(&h);
+    type_into(&mut h, W, "60");
+    assert_eq!(live_rect(&h), [10.0, 10.0, 60.0, 20.0], "W 60 doubles the width, the left edge and the height kept");
+    assert_eq!(steps(&h), before + 1, "one step for W");
+    type_into(&mut h, HT, "50");
+    assert_eq!(live_rect(&h), [10.0, 10.0, 60.0, 50.0], "H 50 sets the height, the top edge and the width kept");
+    assert_eq!(steps(&h), before + 2, "one step for H");
+    assert_eq!((shown(&h, W), shown(&h, HT)), (60.0, 50.0), "the fields read the new size");
+}
+
+#[test]
+fn direct_selection_scales_the_live_shape_too() {
+    let mut h = harness(Tool::DirectSelection);
+    shape(&mut h);
+    type_into(&mut h, HT, "40");
+    assert_eq!(live_rect(&h), [10.0, 10.0, 30.0, 40.0]);
+}
+
+#[test]
+fn with_nothing_selected_w_and_h_are_greyed_and_empty() {
+    let h = harness(Tool::PathSelection);
+    assert_greyed_size_cells(&h, "nothing selected");
+    assert!(!on_bar(&h, LINK), "no link without a shape (not measured)");
+}
+
+#[test]
+fn with_a_saved_path_targeted_w_and_h_are_greyed_and_empty_before_path_operations() {
+    let mut h = harness(Tool::PathSelection);
+    shape(&mut h);
+    let square = json!({"subpaths": [{"closed": true, "knots": [[100, 30], [150, 30], [150, 80], [100, 80]]}]});
+    h.state_mut().run("path.set", json!({"name": "Path 1", "path": square})).unwrap();
+    h.state_mut().ui.selected_path = Some("Path 1".into());
+    h.run_steps(4);
+    assert_greyed_size_cells(&h, "saved path targeted over a shape layer");
+    assert!(bar_field(&h, HT).rect().right() <= bar_node(&h, PATH_OPS).rect().left(), "H before Path operations");
+}
+
+#[test]
+fn box_axis_scale_refuses_what_is_not_a_size() {
+    use crate::shape_options::box_axis_scale;
+    let bb = [10.0, 10.0, 40.0, 30.0];
+    assert_eq!(box_axis_scale(bb, "w", 60.0), Some([2.0, 0.0, 0.0, 1.0, -10.0, 0.0]));
+    assert_eq!(box_axis_scale(bb, "h", 10.0), Some([1.0, 0.0, 0.0, 0.5, 0.0, 5.0]));
+    for v in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(box_axis_scale(bb, "w", v), None, "{v}");
+    }
+    assert_eq!(box_axis_scale(bb, "w", 30.0), None, "no change");
+    assert_eq!(box_axis_scale([5.0, 5.0, 50.0, 5.0], "h", 10.0), None, "a box with no height");
+}
