@@ -119,6 +119,36 @@ fn a_warp_opened_as_none_shows_as_custom() {
     assert!(shown, "the list shows Custom for an untouched None warp");
 }
 
+/// autocraft-bot review on #15011: the Warp dropdown never stepped with the mouse wheel, so one notch
+/// over the closed button, or over the open list, must not replace a hand-edited warp.
+#[test]
+fn the_wheel_over_the_warp_dropdown_does_not_change_the_style() {
+    let mut h = warp_bar(|b| Warp::custom(BezierMesh::identity(b, 1, 1), b));
+    let at = h
+        .query_all_by_role(egui::accesskit::Role::ComboBox)
+        .find(|n| n.accesskit_node().label().as_deref() == Some("Warp"))
+        .expect("the Warp dropdown")
+        .rect()
+        .center();
+    let wheel = |h: &mut Harness, lines: f32| {
+        h.hover_at(at);
+        h.run_steps(1);
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, lines),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(4);
+    };
+    for lines in [-1.0, 1.0] {
+        wheel(&mut h, lines);
+        let w = h.state().ui.transform.as_ref().unwrap().warp.clone().unwrap();
+        assert_eq!(w.style, WarpStyle::Custom, "a notch of {lines} left the style alone");
+    }
+}
+
 #[test]
 fn picking_a_preset_sets_bend_50_and_custom_keeps_its_shape() {
     let mut h = warp_bar(|b| Warp::custom(BezierMesh::identity(b, 1, 1), b));
