@@ -36,6 +36,30 @@ pub fn runnable(cmd: &str, name: &str) -> Result<()> {
     }
 }
 
+/// The most text of a script an action keeps as a step: a longer one runs but isn't recorded.
+pub const MAX_RECORDED_SOURCE: usize = 256 << 10;
+
+/// The most scripts File › Scripts lists from its scripts folder.
+pub const MAX_FOLDER_SCRIPTS: usize = 200;
+
+/// The scripts File › Scripts lists from the folder `dir`: its `.js` and `.jsx` files (not
+/// hidden ones or folders), each by its name without the extension, in name order, at most
+/// [`MAX_FOLDER_SCRIPTS`]. A folder that is missing or can't be read lists none.
+pub fn folder_scripts(dir: &std::path::Path) -> Vec<(String, std::path::PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut scripts: Vec<(String, std::path::PathBuf)> = entries
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = path.file_name()?.to_str()?;
+            let stem = path.file_stem()?.to_str()?;
+            (!name.starts_with('.') && runnable("file.scripts.run", name).is_ok() && path.is_file()).then(|| (stem.to_owned(), path.clone()))
+        })
+        .collect();
+    scripts.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.1.cmp(&b.1)));
+    scripts.truncate(MAX_FOLDER_SCRIPTS);
+    scripts
+}
+
 /// The text of the script file at `path`: at most [`MAX_SCRIPT_BYTES`], UTF-8, without a
 /// byte-order mark.
 ///
@@ -78,27 +102,9 @@ pub fn resolve(p: &Value) -> Result<(String, String)> {
     }
 }
 
-/// What a run of the script `p` names needs, a listed one too: its name, its text, and the
-/// `app.name` it runs with. `p` is `{"index"}` (a script in the Scripts Manager's list, which
-/// runs with its first tag as `app.name`) or what [`resolve`] takes.
-///
-/// # Errors
-/// The parameters name no script, or the script can't be read.
-pub fn resolve_in(s: &Session, p: &Value) -> Result<(String, String, Option<String>)> {
-    let cmd = "file.scripts.run";
-    if p.get("index").is_some() {
-        if p.get("path").is_some() || p.get("source").is_some() {
-            return Err(bad(cmd, "give \"index\", \"path\", or \"name\" and \"source\": one of them"));
-        }
-        let i = crate::script_list_cmds::index(cmd, s, p)?;
-        return crate::script_list_cmds::listed_run(cmd, s, i);
-    }
-    resolve(p).map(|(name, source)| (name, source, None))
-}
-
 /// `file.scripts.run` where the app did not take it: the script is checked, and the run refused.
-fn run(s: &mut Session, p: &Value) -> Result<Value> {
-    resolve_in(s, p)?;
+fn run(_: &mut Session, p: &Value) -> Result<Value> {
+    resolve(p)?;
     Err(EngineError::Other(NEEDS_THE_APP.into()))
 }
 
@@ -112,7 +118,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Run Script",
         menu: &[],
         shortcut: None,
-        params: r#"{"index":int? (a script in the Scripts Manager's list; its first tag is app.name),"path":str? (a .js or .jsx file),"name":str? (with source),"source":str?} (index, path, or name with source) → {script, running} (the app starts the run; without the app this is an error)"#,
+        params: r#"{"path":str? (a .js or .jsx file),"name":str? (with source),"source":str?} (path, or name with source) → {script, running} (the app starts the run; without the app this is an error)"#,
         enabled: always,
         // Recorded into actions as a step. Only the app journals it, through
         // `Session::journal_app_command` once its run started: this handler always refuses.
@@ -123,7 +129,61 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
+
+    /// Record an action holding one run of a script, as the app records it.
+    fn recorded(s: &mut crate::Session, action: &str) -> Value {
+        s.execute("actions.record", json!({"name": action})).unwrap();
+        s.journal_app_command("file.scripts.run", json!({"name": "a.js", "source": "1"}));
+        s.execute("actions.stop", json!({})).unwrap();
+        s.execute("actions.get", json!({"action": action})).unwrap()["steps"].clone()
+    }
+
+    /// Played without the app (the command line, an agent's headless engine), a script step
+    /// fails with its reason: the action doesn't end as if it had run.
+    #[test]
+    fn a_script_step_played_without_the_app_fails_with_its_reason() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        recorded(&mut s, "Run A");
+        let played = s.execute("actions.play", json!({"action": "Run A"}));
+        let text = match &played {
+            Ok(v) => v.to_string(),
+            Err(e) => e.to_string(),
+        };
+        assert!(text.contains(super::NEEDS_THE_APP), "{text}");
+        assert!(played.is_err() || played.as_ref().is_ok_and(|v| v.get("failed").is_some()), "{text}");
+    }
+
+    /// A Photoshop `.atn` file has no PhotoCraft script step: Save Actions refuses an action
+    /// holding one and names the step, rather than writing a file that silently lacks it, and
+    /// `skipUnsupported` leaves it out on request.
+    #[test]
+    fn an_atn_save_names_the_script_step_it_cannot_write() {
+        let mut s = crate::session();
+        let steps = recorded(&mut s, "Run A");
+        assert_eq!(steps[0][0], "file.scripts.run");
+        let err = s.execute("actions.save", json!({})).unwrap_err().to_string();
+        assert!(err.contains("file.scripts.run") && err.contains("skipUnsupported"), "{err}");
+        let saved = s.execute("actions.save", json!({"skipUnsupported": true})).unwrap();
+        assert_eq!(saved["skipped"][0]["id"], "file.scripts.run", "{saved}");
+    }
+
+    /// File › Scripts lists a folder's scripts by name, in name order, leaving out what isn't
+    /// one it runs: other files, hidden files and folders.
+    #[test]
+    fn a_scripts_folder_lists_its_scripts_by_name() {
+        let dir = std::env::temp_dir().join(format!("pc-scripts-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Sub.jsx")).unwrap();
+        for name in ["b Tidy.jsx", "a export.JS", "notes.txt", ".hidden.jsx", "old.jsxbin"] {
+            std::fs::write(dir.join(name), "1").unwrap();
+        }
+        let listed: Vec<String> = super::folder_scripts(&dir).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(listed, ["a export", "b Tidy"]);
+        assert!(super::folder_scripts(&dir.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     use super::*;
 

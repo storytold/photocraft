@@ -1,7 +1,8 @@
 # Scripting: what runs where, and how it is tested
 
-PhotoCraft runs `.js` / `.jsx` automation scripts (`crates/script-js`) from **File › Scripts ›
-Browse…** and **File › Scripts › Scripts Manager…** on the desktop. This page says how a script runs, what it can do so far, and what is
+PhotoCraft runs `.js` / `.jsx` automation scripts (`crates/script-js`) from **File › Scripts**
+on the desktop: the scripts in its scripts folder, and **Browse…** for any other file. This page
+says how a script runs, what it can do so far, and what is
 tested, platform by platform, so nobody mistakes a compile check for a test. Update it when a
 platform gains a test run or a feature.
 
@@ -56,6 +57,20 @@ the automation channel. An agent under a workspace policy can't start one yet: t
 script, so such an agent can't answer one either. `file.scripts.browse` of a `.js` or `.jsx` file
 runs it the same way. The headless engine (`photocraft-cli`) has no script host, so
 there the command fails and says the run needs the app.
+
+## The scripts folder
+
+File › Scripts lists the `.js` and `.jsx` files in the `Scripts` folder of PhotoCraft's settings
+folder (where its preferences are: `PHOTOCRAFT_CONFIG_DIR` when that is set, `PhotoCraftData`
+beside the app in portable mode, otherwise the platform's settings location), each by its name,
+with the scripts that come with the app. Choosing one runs that file, as Browse… would. PhotoCraft
+makes the folder at launch; a script added to it shows up within a couple of seconds. Hidden files,
+folders and other files are left out, and at most 200 scripts are listed. A link in the folder
+runs the file it points to.
+
+The web build has no scripts folder: a browser can't list a folder on the disk, so File › Scripts
+lists none there. Automation runs a script with `file.scripts.run` and its `path` (or `name`
+and `source`); the folder's menu items are for the person at the app, like Open Recent's.
 
 ## How a script runs
 
@@ -148,26 +163,12 @@ system, so it can't arrange that by itself.
 In the browser a script can't save at all: the browser's file and folder pickers give back a bare
 name (`out.png`), not a path, and a bare name grants nothing, so a save after the picker fails.
 
-## The Scripts Manager
-
-**File › Scripts › Scripts Manager…** keeps a list of scripts to run again without browsing for
-them, in the preferences (`scripts.entries`). Load… adds `.js` and `.jsx` files; a file is read
-again for every run, so editing it changes what runs. On the web, where a picked file has no path,
-the list keeps the script's text (at most 256 KiB a script, 512 KiB in all, and 256 scripts).
-Each script can have tags; the first is the `app.name` it sees when it runs from the list.
-
-Everything the window does is a command: `file.scripts.manager` (the list),
-`file.scripts.load`, `file.scripts.remove`, `file.scripts.setTags`, and `file.scripts.run` with
-the script's `index`, so the command line and the control channel can do it too. An agent's
-policy refuses them, as it refuses other File commands, and it may not set the list in the
-preferences either: a script an agent put there would later run as the user's own.
-
 ## Scripts in actions
 
 An action recorded while a script runs keeps the run as one step, `file.scripts.run` with the
-script's file (or, for a script loaded on the web, its name and text): not the commands the script
-ran, which would then run twice. A listed script is recorded by its file, never by its place in
-the Scripts Manager or with its tags. A script whose text is larger than 256 KiB isn't recorded,
+script's file (a script from the scripts folder or Browse…), or its name and text when it was given
+as text: not the commands the script ran, which would then run twice. A script whose text is
+larger than 256 KiB isn't recorded,
 and Script Output says so. The recording goes on while the script runs, so the script is held to
 it as any caller is: while it goes on, the script can't delete an action or start a recording of
 its own. `actions.stop` from the script ends the recording with the steps recorded before the
@@ -193,8 +194,7 @@ one and names the step, and `"skipUnsupported": true` leaves it out on request.
 ## Scripts that check the app's name
 
 `app.name` is "PhotoCraft" and `app.version` is "15.0.0", the scripting interface's
-compatibility level, so version checks pass. A script run from the Scripts Manager sees its first
-tag as `app.name` instead, for scripts written to check for another application's name.
+compatibility level, so version checks pass.
 
 ## The Boa engine
 

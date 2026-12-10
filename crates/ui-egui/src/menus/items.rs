@@ -193,6 +193,25 @@ fn decorate(row: &mut Row) {
     }
 }
 
+/// File › Scripts: the scripts in the scripts folder, with the scripts that come with the app.
+fn folder_scripts(app: &PhotocraftApp, rows: &mut Vec<Row>, perspective_crop: bool) {
+    let Some(after) = rows.iter().position(|i| i.command.id == "file.scripts.flattenAllMasks") else { return };
+    let sp = ["File", "Scripts"];
+    let runs = crate::scripts::can_run(app);
+    let listed: Vec<Row> = crate::scripts::folder_scripts(app)
+        .iter()
+        .map(|(name, path)| {
+            // A label of dashes would be drawn as a separator.
+            let label =
+                if name.chars().all(|c| c == '-') { path.file_name().map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned()) } else { name.clone() };
+            Row::new(&sp, crate::scripts::folder_item(path).as_str(), label).enabled(runs && !perspective_crop)
+        })
+        .collect();
+    for (k, it) in listed.into_iter().enumerate() {
+        rows.insert(after + 1 + k, it);
+    }
+}
+
 /// The rows before Edit › Menus customization: every command with its label, shortcut and state.
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
@@ -324,6 +343,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             rows.insert(after + 1 + k, it);
         }
     }
+    folder_scripts(app, &mut rows, perspective_crop);
     // Window › Workspace: saved workspaces follow the presets, checked while current.
     let set = &app.workspaces.set;
     if !set.saved.is_empty()
