@@ -338,7 +338,7 @@ pub fn sanitize(name: &str) -> String {
             end -= 1;
         }
         s.truncate(end);
-        s = s.trim_end().trim_end_matches('.').to_string();
+        s = s.trim_end_matches([' ', '.']).to_string();
     }
     if s.is_empty() { "layer".into() } else { portable_device_name(s) }
 }
