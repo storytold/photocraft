@@ -154,10 +154,12 @@ fn shape_mask_params(rec: &LayerRecord) -> (f32, f32) {
 }
 
 /// Multiplies a shape layer's stored alpha by the mask rendered from its path when the pixels are
-/// opaque all over, the fill alone. Pixels that already hold the shape are left as they are.
-fn clip_to_rendered_mask(cache: &mut Surface, mask: &Surface) -> Result<(), photocraft_raster::AllocationError> {
-    let bounds = cache.content_bounds();
-    if bounds.is_empty() {
+/// opaque all over the layer's `bounds`, the fill alone. Pixels that already hold the shape are left
+/// as they are.
+fn clip_to_rendered_mask(cache: &mut Surface, bounds: Rect, mask: &Surface) -> Result<(), photocraft_raster::AllocationError> {
+    // Transparent pixels fall outside the content bounds, so an opaque layer fills them; this also
+    // skips a declared rect that holds no data before any of it is read.
+    if bounds.is_empty() || !cache.content_bounds().contains_rect(&bounds) {
         return Ok(());
     }
     let channels = cache.channels();
@@ -546,6 +548,7 @@ impl Ctx<'_> {
         // `psd_raw` shares the Arc of the matching `psd_blocks` entry.
         let principal = |k: &[u8; 4]| blocks.iter().find(|(bk, _)| bk == k).map(|(_, d)| d.clone());
         let mut fill_cache = None;
+        let mut stored_shape = false;
 
         let content = if let Some(k) = adj_key {
             let data = rec.block(k).map(|b| b.data.clone()).unwrap_or_default();
@@ -646,6 +649,8 @@ impl Ctx<'_> {
             {
                 let canvas = Rect::new(0, 0, self.file.header.width as i32, self.file.header.height as i32);
                 sh.cache = Some(photocraft_vector::render_shape(&sh, self.fmt, canvas));
+            } else {
+                stored_shape = true;
             }
             LayerContent::Shape(sh)
         } else if let Some(k) = fill_key {
@@ -685,8 +690,9 @@ impl Ctx<'_> {
         if rendered && selected_real_mask(rec).is_none() && rec.layer_mask().is_some_and(|m| m.flags & 8 != 0) {
             let mask = l.mask.take();
             // Photoshop 7-era shape layers store their fill over the whole layer: the shape is only in that mask (#21673).
-            if let (LayerContent::Shape(ShapeLayer { cache: Some(cache), .. }), Some(mask)) = (&mut l.content, mask.filter(|m| m.enabled))
-                && let Err(error) = clip_to_rendered_mask(cache, &mask.surface)
+            let bounds = Rect::new(rec.rect.left, rec.rect.top, rec.rect.right, rec.rect.bottom);
+            if let (LayerContent::Shape(ShapeLayer { cache: Some(cache), .. }), Some(mask)) = (&mut l.content, mask.filter(|m| m.enabled && stored_shape))
+                && let Err(error) = clip_to_rendered_mask(cache, bounds, &mask.surface)
             {
                 self.allocation_failed(format!("layer \"{}\": {error}", l.name));
             }

@@ -467,7 +467,9 @@ fn open_with_rendered_mask(alpha: impl Fn(usize, usize) -> u8) -> Layer {
     let plane = |v: &dyn Fn(usize, usize) -> u8| (0..256 * 256).map(|i| v(i % 256, i / 256)).collect::<Vec<u8>>();
     let inside = |x: usize, y: usize| if (16..144).contains(&x) && (16..112).contains(&y) { 255 } else { 0 };
     rec.rect = full;
-    rec.channels = [(0, plane(&|_, _| 255)), (1, plane(&|_, _| 0)), (2, plane(&|_, _| 0)), (-1, plane(&alpha)), (-2, plane(&inside))]
+    // Colour only where the pixels show, as a writer that clears transparent pixels leaves it.
+    let red = |x, y| if alpha(x, y) > 0 { 255 } else { 0 };
+    rec.channels = [(0, plane(&red)), (1, plane(&|_, _| 0)), (2, plane(&|_, _| 0)), (-1, plane(&alpha)), (-2, plane(&inside))]
         .into_iter()
         .map(|(id, data)| ChannelData::new(id, Some(Compression::Raw), data))
         .collect();
