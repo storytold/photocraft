@@ -99,3 +99,21 @@ fn menu_invoke_asks_the_window_when_clipboard_text_is_unavailable() {
     assert_eq!(layer_text(&app, layer).as_deref(), Some("World"), "no text yet: the window paste is still pending");
     assert_ne!(app.ui.status, "Nothing to paste: the clipboard holds no image");
 }
+
+#[test]
+fn ui_key_ctrl_v_leaves_the_paste_to_another_focused_text_field() {
+    let mut app = PhotocraftApp::new(Session::new(), services_with_text(Some("Hello")));
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+    app.sync_views();
+    let layer = begin_editing_world(&mut app, &ctx);
+    // The type edit stays open while another text field, such as the task bar's Size, holds the keyboard.
+    let field = egui::Id::unique("other-text-field");
+    ctx.memory_mut(|m| m.request_focus(field));
+    egui::text_edit::TextEditState::default().store(&ctx, field);
+    assert!(ctx.text_edit_focused());
+
+    let (req, _rx) = ControlRequest::new("ui.key", json!({"key": "V", "command": true}));
+    let _ = crate::control::handle(&mut app, &ctx, &req);
+    assert_eq!(layer_text(&app, layer).as_deref(), Some("World"), "the type layer is not written while another field has focus");
+}

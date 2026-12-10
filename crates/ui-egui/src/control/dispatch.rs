@@ -1222,6 +1222,8 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
     if req.method == "ui.key"
         && is_paste_chord(&req.params)
         && app.ui.text_edit.is_some()
+        // Another text field holding the keyboard (the task bar's Size) takes its own paste, not the type layer.
+        && !ctx.text_edit_focused()
         && let Some(pasted) = crate::menus::paste_clipboard_text_into_type_edit(app, ctx)
     {
         return Some(match pasted {
