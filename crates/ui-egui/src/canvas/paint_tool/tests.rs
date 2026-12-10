@@ -546,7 +546,8 @@ fn brush_drag_shows_the_real_stroke_and_commits_it() {
     // The drag shows the real soft stroke, not a hard flat stand-in.
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 120, "height": 60, "background": "transparent"})).unwrap();
-    app.run("tools.setBrush", json!({"brush": {"size": 20, "hardness": 0.0}})).unwrap();
+    // Check the ordinary live stroke without the default smoothing lag; catch-up is exercised separately below.
+    app.run("tools.setBrush", json!({"brush": {"size": 20, "hardness": 0.0, "smoothing": {"amount": 0.0}}})).unwrap();
     app.ui.tool = Tool::Brush;
     let alpha = |d: &Document, x, y| d.layers[0].surface().unwrap().rgba(x, y)[3];
     let rev = app.session.documents()[0].revision;
@@ -556,9 +557,9 @@ fn brush_drag_shows_the_real_stroke_and_commits_it() {
     }
     let (shown, key) = display_doc(&mut app, 0);
     assert_ne!(key, 0);
-    // The preview shows the taper inside the Normal tip boundary.
-    assert!(alpha(&shown, 40, 30) > 0.5 && (0.01..0.95).contains(&alpha(&shown, 40, 33)), "soft stroke while drawing");
-    assert_eq!(alpha(&shown, 40, 38), 0.0, "outside the Normal tip boundary");
+    // A moving stroke uses the original soft profile, including coverage beyond the stationary Normal ring.
+    assert!(alpha(&shown, 40, 30) > 0.5 && (0.01..0.95).contains(&alpha(&shown, 40, 36)), "soft stroke while drawing");
+    assert!(alpha(&shown, 40, 38) > 0.0, "a moving soft stroke keeps coverage beyond the stationary Normal tip boundary");
     assert_eq!(alpha(&app.session.documents()[0].doc, 40, 30), 0.0, "not committed yet");
     // The canvas redraws only what the stroke touched.
     let dk = canvas_display(&app, &app.session.documents()[0].doc, None).1;
@@ -567,7 +568,12 @@ fn brush_drag_shows_the_real_stroke_and_commits_it() {
     tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 30.0 }, M);
     let doc = app.session.documents()[0].doc.clone();
     assert!(app.live_stroke.is_none() && display_doc(&mut app, 0).1 == 0);
-    assert_eq!((alpha(&doc, 40, 33), alpha(&doc, 40, 38)), (alpha(&shown, 40, 33), alpha(&shown, 40, 38)), "commit matches the preview");
+    assert!(
+        (0..60).all(|y| (0..120).all(|x| doc.layers[0].surface().unwrap().rgba(x, y) == shown.layers[0].surface().unwrap().rgba(x, y))),
+        "commit matches the entire preview"
+    );
+    let (_, params) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").unwrap();
+    assert!(params.get("tipBoundary").is_none(), "moving strokes keep the original soft profile in replay");
 }
 
 #[test]
@@ -667,9 +673,9 @@ fn smoothed_stroke_shows_its_catch_up_tail_while_drawing() {
     let mut pts = vec![json!([10.0, 40.0, 1.0])];
     pts.extend(xs.iter().map(|&x| json!([x, 40.0 + (x / 7.0).sin() * 8.0, 1.0])));
     let (_, params) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").unwrap();
-    let boundary = params["tipBoundary"].as_f64().expect("the stroke records its Normal tip boundary");
-    // Round tips without dynamics draw the same for any seed.
-    s.execute("paint.stroke", json!({"points": pts, "seed": 0, "tipBoundary": boundary})).unwrap();
+    assert!(params.get("tipBoundary").is_none(), "a moving smoothed stroke does not retain its stationary boundary");
+    // Round tips without dynamics draw the same for any seed; moving strokes use the ordinary profile.
+    s.execute("paint.stroke", json!({"points": pts, "seed": 0})).unwrap();
     // The drag reaches the tool through the pointer, as f32 screen points, so its points carry f32 rounding that
     // these f64 points don't: the two strokes may differ by one 8-bit level where a dab edge falls.
     assert!(within_a_level(&s.active().unwrap().doc, &done));
