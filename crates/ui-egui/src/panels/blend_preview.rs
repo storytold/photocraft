@@ -23,7 +23,9 @@ pub(crate) struct BlendPreview {
     /// The mode under the pointer; `None` once it left the list (the rest stays for the
     /// canvas's damage on its way back to the document).
     mode: Option<BlendMode>,
-    /// The frame the list was last drawn in: a list no longer drawn previews nothing.
+    /// The frame the list last reported a hover in. While a popup is open the mode stays previewed (the list reports
+    /// a hover only when it moves to another row, and frames pass while the pointer rests); with none open, a hover
+    /// older than a frame previews nothing.
     frame: u64,
     /// Where the layers' blending can change pixels; `None` for anywhere.
     area: Option<Rect>,
@@ -64,8 +66,9 @@ pub(crate) fn hover(app: &mut PhotocraftApp, layers: &[LayerId], mode: Option<Bl
 /// The document to show while a blend mode is hovered in document `idx` (`canvas::display_doc`).
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
     let frame = app.frame;
+    let open = craft::ui::runtime::overlay::any_open(app.ctx(), craft::ui::runtime::overlay::OpenFilter::Keys);
     let st = app.session.documents().get(idx)?;
-    let p = app.blend_preview.as_mut().filter(|p| p.doc == st.doc.id && p.revision == st.revision && p.frame + 1 >= frame)?;
+    let p = app.blend_preview.as_mut().filter(|p| p.doc == st.doc.id && p.revision == st.revision && (open || p.frame + 1 >= frame))?;
     let mode = p.mode?;
     let key = preview_key(p.revision, &p.layers, mode);
     if let Some((k, shown)) = &p.shown
