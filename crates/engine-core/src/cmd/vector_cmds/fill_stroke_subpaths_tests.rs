@@ -65,3 +65,16 @@ fn a_bad_subpath_list_is_an_error_and_changes_nothing() {
     assert_eq!(alpha(&s, 35, 35), 0.0);
     assert_eq!(alpha(&s, 135, 35), 0.0);
 }
+
+/// Filling one subpath of an inverted path fills that subpath, not the complement of it: the whole path's inversion
+/// does not carry over to an explicit subset (review of #22584).
+#[test]
+fn fill_with_subpaths_of_an_inverted_path_fills_only_the_listed_subpaths() {
+    let mut s = session();
+    let square = |x: f64| json!({"closed": true, "knots": [[x, 10.0], [x + 50.0, 10.0], [x + 50.0, 60.0], [x, 60.0]]});
+    s.execute("path.set", json!({"name": "Path 1", "path": {"subpaths": [square(10.0), square(110.0)], "inverted": true}})).unwrap();
+    s.execute("path.fill", json!({"name": "Path 1", "subpaths": [1], "color": "#ff0000"})).unwrap();
+    assert!(alpha(&s, 135, 35) > 0.99, "square B is filled");
+    assert_eq!(alpha(&s, 35, 35), 0.0, "square A is not filled");
+    assert_eq!(alpha(&s, 90, 85), 0.0, "the canvas outside both squares is not filled");
+}

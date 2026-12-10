@@ -52,7 +52,8 @@ pub(super) fn chosen_subpaths(path: Path, p: &Value, cmd: &str) -> Result<Path> 
         *slot = true;
     }
     let subpaths = path.subpaths.into_iter().zip(keep).filter_map(|(sp, k)| k.then_some(sp)).collect();
-    Ok(Path { subpaths, ..path })
+    // The listed subpaths are filled or stroked as they are: the whole path's inversion would fill their complement.
+    Ok(Path { subpaths, inverted: false, ..path })
 }
 
 /// The path an edit targets, except a shape layer's (edit those with [`with_shape`], which
