@@ -82,6 +82,52 @@ fn effects_export_drops_a_legacy_block_when_writing_modern_effects() {
     assert!(written_psd(&opened).layers().iter().all(|l| l.block(b"lrFX").is_none()));
 }
 
+#[test]
+fn effects_export_keeps_an_unedited_legacy_block_with_unreadable_effects() {
+    // Version 0, two records: a bevel the importer skips, then a drop shadow.
+    let mut legacy = vec![0, 0, 0, 2];
+    legacy.extend_from_slice(b"8BIMbevl");
+    legacy.extend_from_slice(&6u32.to_be_bytes());
+    legacy.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
+    legacy.extend_from_slice(b"8BIMdsdw");
+    let mut rec = Vec::new();
+    rec.extend_from_slice(&2u32.to_be_bytes());
+    rec.extend_from_slice(&(7u32 << 16).to_be_bytes());
+    rec.extend_from_slice(&0u32.to_be_bytes());
+    rec.extend_from_slice(&(90u32 << 16).to_be_bytes());
+    rec.extend_from_slice(&(4u32 << 16).to_be_bytes());
+    rec.extend_from_slice(&[0, 0, 0xff, 0xff, 0, 0, 0, 0, 0, 0]);
+    rec.extend_from_slice(b"8BIMmul ");
+    rec.extend_from_slice(&[1, 1, 128]);
+    rec.extend_from_slice(&[0; 10]);
+    legacy.extend_from_slice(&(rec.len() as u32).to_be_bytes());
+    legacy.extend(rec);
+    let (enabled, items) = crate::effects_map::parse_lrfx(&legacy).unwrap();
+    assert_eq!(items.len(), 1);
+
+    let mut doc = document(8, 8);
+    let mut layer = Layer::raster("Paint", doc.pixel_format());
+    layer.effects.enabled = enabled;
+    layer.effects.items = items;
+    layer.psd_blocks.push((*b"lrFX", std::sync::Arc::new(legacy.clone())));
+    doc.layers.push(layer);
+    let file = written_psd(&doc);
+    let paint = file.layers().iter().find(|l| l.name() == "Paint").unwrap();
+    let kept = paint.block(b"lrFX").expect("legacy block kept");
+    assert_eq!(&kept.data[..legacy.len()], legacy.as_slice());
+
+    // Editing the style replaces the legacy block.
+    doc.layers[0].effects.items.clear();
+    doc.layers[0].effects.items.push(photocraft_doc::Effect::ColorOverlay {
+        common: photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        color: photocraft_color::Color::rgb(1.0, 0.0, 0.0),
+    });
+    let file = written_psd(&doc);
+    let paint = file.layers().iter().find(|l| l.name() == "Paint").unwrap();
+    assert!(paint.block(b"lrFX").is_none());
+    assert!(paint.block(b"lfx2").is_some());
+}
+
 /// Photoshop opens a PSD's bottom layer as its Background only when that layer has no
 /// transparency channel (measured on Photoshop 27.11: with the channel written, re-exported
 /// files reopened with the Background as an ordinary layer).

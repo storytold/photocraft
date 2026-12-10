@@ -415,8 +415,18 @@ impl Ex<'_> {
             let key = if l.is_group() { *b"lfxs" } else { *b"lfx2" };
             blocks.push(TaggedBlock::new(key, d));
         }
-        // A legacy effect can override the modern style in Photoshop (#16908).
-        blocks.extend(extra.into_iter().filter(|b| &b.key != b"lrFX" || !has_modern_effects));
+        // A legacy effect can override the modern style in Photoshop (#16908). A style that was
+        // read only from `lrFX` and is unedited keeps that block: the import skips some of its
+        // effects (bevels), which no regenerated `lfx2` could carry.
+        let legacy_only_unchanged = fx.psd_raw.is_none()
+            && !extra.iter().any(|b| &b.key == b"lmfx")
+            && extra
+                .iter()
+                .find(|b| &b.key == b"lrFX")
+                .and_then(|b| crate::effects_map::parse_lrfx(&b.data))
+                .is_some_and(|(enabled, items)| enabled == fx.enabled && items == fx.items);
+        let drop_legacy = has_modern_effects && !legacy_only_unchanged;
+        blocks.extend(extra.into_iter().filter(|b| &b.key != b"lrFX" || !drop_legacy));
         for block in &mut blocks {
             align_layer_block(block);
         }
