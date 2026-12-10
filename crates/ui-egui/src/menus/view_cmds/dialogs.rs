@@ -4,7 +4,7 @@ use crate::dialogs::image_processor_ui;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::value_drag::SliderScale;
@@ -199,6 +199,25 @@ fn export_quality() -> Param {
     Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, None, 10.0, 0)).enabled_when("format", "jpg")
 }
 
+pub(crate) const LAYER_COMPS_TO_FILES: &str = "file.export.layerCompsToFiles";
+
+/// The JPEG quality the last successful run of Layer Comps to Files chose, `None` for the Custom box off (#13954). The
+/// dialog remembers its other rows itself, but not a row with a Custom check box, so the quality is kept in the
+/// preferences. A stored value that isn't a quality in range is ignored.
+fn kept_comps_quality(app: &PhotocraftApp) -> Option<f64> {
+    let kept = app.session.prefs().dialogs.get(LAYER_COMPS_TO_FILES)?.get("quality")?.as_f64()?;
+    (0.0..=12.0).contains(&kept).then_some(kept)
+}
+
+/// After a successful run of Layer Comps to Files: keeps the quality it ran with, or that it ran without one, for the
+/// next open (#13954). Cancel, Escape and a refused or failed run never get here.
+pub(crate) fn keep_comps_quality(app: &mut PhotocraftApp, fields: &DialogFields) {
+    let kept = fields.number("quality").map_or_else(|| json!({}), |quality| json!({"quality": quality}));
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(LAYER_COMPS_TO_FILES.into(), kept);
+    });
+}
+
 /// The boards Export Selected Artboards exports: the selected top-level artboards while an artboard is the active
 /// layer, else none (the checkbox is greyed and every board is exported).
 fn selected_artboards(app: &PhotocraftApp) -> Vec<u64> {
@@ -241,6 +260,17 @@ fn export_selected_artboards(selected: Vec<u64>) -> Param {
     // Without a row label, so the checkbox names itself, as a check box row does.
     .full_width();
     if any { row.opens_with(FieldValue::Json(opening)) } else { row }
+}
+
+/// Layer Comps to Files' remembered destination when it no longer names a folder (deleted, renamed, an unmounted
+/// drive): the dialog opens with the default destination instead (#13954). An empty destination is left as it is.
+fn drop_gone_destination(app: &mut PhotocraftApp, dialog: DialogId) {
+    let dir = app.framework.dialogs.get_by_id::<HostedParamDialog>(dialog).and_then(|d| d.fields().text("dir").map(str::to_owned));
+    if dir.is_some_and(|dir| !dir.is_empty() && !std::path::Path::new(&dir).is_dir()) {
+        let default = crate::dialogs::file_forms::default_dir(app);
+        let ctx = app.ctx().clone();
+        let _ = app.framework.dialogs.set_json_field(&ctx, dialog, "dir", json!(default));
+    }
 }
 
 /// A document's name without its extension.
@@ -335,10 +365,12 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("trim", tl!("Trim Layers"), ParamKind::bool(false)),
             ])
         }
-        "file.export.layerCompsToFiles" => {
+        LAYER_COMPS_TO_FILES => {
             let (_, _, name) = doc?;
             plain(vec![
-                folder("dir", tl!("Destination"), dir),
+                // The folder of the last successful run, as the other rows (#13954); one that is gone is dropped on open
+                // ([`drop_gone_destination`]). The prefix isn't kept: it is the document's name on each open.
+                folder("dir", tl!("Destination"), dir).remember_text(),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 // Right of the prefix field in the reference application, with the same label although it controls the
                 // running index; ticked by default (#13941).
@@ -346,7 +378,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("selectedOnly", tl!("Selected Layer Comp Only"), ParamKind::bool(false)),
                 // The reference application's list, PSD chosen when the dialog opens (#13947); scripts still default to png.
                 choice("format", tl!("File Type:"), artboard_formats(), "psd"),
-                export_quality(),
+                Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, kept_comps_quality(app), 10.0, 0)).enabled_when("format", "jpg"),
             ])
         }
         "file.export.artboardsToFiles" => {
@@ -1766,7 +1798,11 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 let title = Label::from(crate::dialogs::file_info_title(app));
                 Some(Ok(opened(open_form_label(app, id, title, rows, fields, json!({"document": doc.0})))))
             } else {
-                Some(Ok(opened(open_form(app, id, label, rows, fields, Value::Null))))
+                let dialog = open_form(app, id, label, rows, fields, Value::Null);
+                if id == LAYER_COMPS_TO_FILES {
+                    drop_gone_destination(app, dialog);
+                }
+                Some(Ok(opened(dialog)))
             }
         }
         _ => None,

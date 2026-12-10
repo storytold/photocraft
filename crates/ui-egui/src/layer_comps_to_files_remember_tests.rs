@@ -1,0 +1,165 @@
+//! #13954: Layer Comps to Files reopens with the destination, file type, Selected Layer Comps Only and options of its
+//! last successful run. Cancel, Escape and a refused run keep what was there; the prefix follows the document; a folder
+//! that is gone is ignored; Artboards to Files isn't seeded from these values.
+use crate::PhotocraftApp;
+use craft::ui::dialog::{DialogId, HostedAlert};
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use serde_json::{Value, json};
+
+const COMMAND: &str = "file.export.layerCompsToFiles";
+/// The rows a run is remembered by (the prefix isn't one of them).
+const KEPT: [&str; 5] = ["dir", "index", "selectedOnly", "format", "quality"];
+
+fn app() -> (Box<PhotocraftApp>, egui::Context) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layerComp.new", json!({"name": "Comp A"})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    (app, ctx)
+}
+
+fn open(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> DialogId {
+    let reply = crate::menus::invoke(app, ctx, command, json!({})).unwrap();
+    let want = reply["dialog"].as_str().unwrap().to_owned();
+    app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|d| d.value().to_string() == want).unwrap()
+}
+
+fn set(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: DialogId, key: &str, value: Value) {
+    app.framework.dialogs.set_json_field(ctx, dialog, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
+}
+
+fn press_ok(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: DialogId) {
+    let _ = crate::dialogs::confirm(app, ctx, dialog);
+    crate::dialogs::params::take(app, ctx);
+    // The refusal or success alert.
+    let _ = app.framework.dialogs.take::<HostedAlert>();
+}
+
+fn is_open(app: &PhotocraftApp, dialog: DialogId) -> bool {
+    app.framework.dialogs.get_by_id::<HostedParamDialog>(dialog).is_some()
+}
+
+fn field(app: &PhotocraftApp, dialog: DialogId, key: &str) -> Value {
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(dialog).map(|d| serde_json::to_value(d.fields()).unwrap());
+    fields.and_then(|f| f.get(key).cloned()).unwrap_or(Value::Null)
+}
+
+fn kept(app: &PhotocraftApp, dialog: DialogId) -> Vec<(&'static str, Value)> {
+    KEPT.iter().map(|key| (*key, field(app, dialog, key))).collect()
+}
+
+fn doc_stem(app: &PhotocraftApp) -> String {
+    let name = app.session.active().unwrap().doc.name.clone();
+    name.rsplit_once('.').map_or(name.clone(), |(stem, _)| stem.to_owned())
+}
+
+/// Runs into `dir` with every kept row changed from its default, the prefix typed over. Returns the kept values.
+fn first_run(app: &mut PhotocraftApp, ctx: &egui::Context, dir: &std::path::Path) -> Vec<(&'static str, Value)> {
+    let dialog = open(app, ctx, COMMAND);
+    set(app, ctx, dialog, "dir", json!(dir));
+    set(app, ctx, dialog, "prefix", json!("typed"));
+    set(app, ctx, dialog, "index", json!(false));
+    set(app, ctx, dialog, "selectedOnly", json!(true));
+    set(app, ctx, dialog, "format", json!("jpg"));
+    set(app, ctx, dialog, "quality", json!(7));
+    let values = kept(app, dialog);
+    press_ok(app, ctx, dialog);
+    assert!(!is_open(app, dialog), "the run closes the dialog");
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1, "the run wrote its file");
+    values
+}
+
+#[test]
+fn the_next_open_shows_the_last_runs_settings_and_the_documents_name() {
+    let (mut app, ctx) = app();
+    let dir = tempfile::tempdir().unwrap();
+    let values = first_run(&mut app, &ctx, dir.path());
+    assert_eq!(values[0], ("dir", json!(dir.path())));
+
+    let dialog = open(&mut app, &ctx, COMMAND);
+    assert_eq!(kept(&app, dialog), values, "the reopened dialog");
+    assert_eq!(field(&app, dialog, "prefix"), json!(doc_stem(&app)), "the prefix is the document's name again");
+    crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+
+    // Another document: the same settings, its own name.
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layerComp.new", json!({"name": "Comp B"})).unwrap();
+    app.sync_views();
+    let dialog = open(&mut app, &ctx, COMMAND);
+    assert_eq!(kept(&app, dialog), values, "another document");
+    assert_eq!(field(&app, dialog, "prefix"), json!(doc_stem(&app)));
+}
+
+#[test]
+fn cancel_escape_and_a_refused_run_keep_what_was_remembered() {
+    let (mut app, ctx) = app();
+    let dir = tempfile::tempdir().unwrap();
+    let values = first_run(&mut app, &ctx, dir.path());
+    let other = tempfile::tempdir().unwrap();
+    let missing = other.path().join("nosuchdir");
+    for (how, dir) in [("cancel", other.path().to_owned()), ("refused run", missing.clone())] {
+        let dialog = open(&mut app, &ctx, COMMAND);
+        set(&mut app, &ctx, dialog, "dir", json!(dir));
+        set(&mut app, &ctx, dialog, "index", json!(true));
+        set(&mut app, &ctx, dialog, "selectedOnly", json!(false));
+        // Quality takes input only for JPEG.
+        set(&mut app, &ctx, dialog, "quality", json!(3));
+        set(&mut app, &ctx, dialog, "format", json!("png24"));
+        if how == "refused run" {
+            press_ok(&mut app, &ctx, dialog);
+            assert!(is_open(&app, dialog), "a missing folder is refused");
+        }
+        // Cancel and Escape take the same path.
+        crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+        let dialog = open(&mut app, &ctx, COMMAND);
+        assert_eq!(kept(&app, dialog), values, "after {how}");
+        crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+    }
+}
+
+#[test]
+fn a_remembered_folder_that_is_gone_is_ignored() {
+    let (mut app, ctx) = app();
+    let dialog = open(&mut app, &ctx, COMMAND);
+    let default = field(&app, dialog, "dir");
+    crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let values = first_run(&mut app, &ctx, dir.path());
+    let path = dir.path().to_owned();
+    drop(dir);
+    assert!(!path.exists());
+
+    let dialog = open(&mut app, &ctx, COMMAND);
+    assert_eq!(field(&app, dialog, "dir"), default, "the default destination");
+    // The other settings still come back.
+    assert_eq!(kept(&app, dialog)[1..], values[1..]);
+}
+
+#[test]
+fn artboards_to_files_is_not_seeded_from_these_values() {
+    let (mut app, ctx) = app();
+    let dialog = open(&mut app, &ctx, "file.export.artboardsToFiles");
+    let before: Vec<Value> = ["dir", "format"].iter().map(|key| field(&app, dialog, key)).collect();
+    crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    first_run(&mut app, &ctx, dir.path());
+    let dialog = open(&mut app, &ctx, "file.export.artboardsToFiles");
+    let after: Vec<Value> = ["dir", "format"].iter().map(|key| field(&app, dialog, key)).collect();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_stored_quality_that_is_no_quality_is_ignored() {
+    let (mut app, ctx) = app();
+    for stored in [json!({"quality": 40}), json!({"quality": -1}), json!({"quality": "high"}), json!("not an object"), json!([7])] {
+        app.session.edit_prefs(|prefs| {
+            prefs.dialogs.insert(COMMAND.into(), stored.clone());
+        });
+        let dialog = open(&mut app, &ctx, COMMAND);
+        assert_eq!(field(&app, dialog, "quality"), Value::Null, "{stored}: the Custom box off");
+        crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+    }
+}
