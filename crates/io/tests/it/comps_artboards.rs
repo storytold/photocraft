@@ -394,3 +394,18 @@ fn last_document_state_keeps_the_appearance_it_recorded() {
     let last = back.last_document_state.as_ref().expect("last document state");
     assert!(last.states.iter().all(|s| s.appearance.is_none()));
 }
+
+#[test]
+fn an_imported_comp_records_the_layers_effects_reference_point() {
+    let mut d = synthetic(SampleType::U8);
+    if let Some(ch) = d.layers[0].children_mut() {
+        ch[0].effects.reference = Some((12.0, 7.0));
+    }
+    let states = capture_states(&d);
+    d.layer_comps[1].states = states.into_iter().filter(|s| s.layer != d.layers[0].id).collect();
+    let back = import("x.psd", &to_psd(&d)).unwrap().document;
+    let a = state_of(&back, &back.layer_comps[1], "A");
+    let layer_reference = back.layer(a.layer).unwrap().effects.reference;
+    assert!(layer_reference.is_some(), "the file's anchor is on the layer");
+    assert_eq!(a.appearance.as_ref().unwrap().effects.reference, layer_reference, "the comp records the same anchor, so applying it moves nothing");
+}

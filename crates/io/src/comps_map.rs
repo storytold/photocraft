@@ -171,7 +171,9 @@ impl Setting {
                 enabled,
                 items,
                 psd_raw: None,
-                reference: None,
+                // `Lefx` has no reference key (`fxrp` is a layer block of its own): the comp records the layer's own
+                // anchor, so applying it leaves the anchor where the file put it and a captured top-left stays distinct.
+                reference: l.effects.reference,
             }),
         }
     }

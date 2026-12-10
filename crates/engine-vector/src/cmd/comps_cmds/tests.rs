@@ -554,33 +554,3 @@ fn a_recorded_apply_layer_comp_finds_the_comp_by_name() {
     assert!(played["failed"]["error"].as_str().unwrap().contains("no layer comp named \"Wanted\""), "{played}");
     assert_eq!((doc(&other).last_applied_comp, doc(&other).layer(ob).unwrap().visible), before, "the document is unchanged");
 }
-
-#[test]
-fn applying_an_imported_comp_keeps_the_layers_effects_reference_point() {
-    use photocraft_doc::{CompAppearance, CompLayerState, Effects, LayerComp};
-    let (mut s, a, _) = session(8);
-    s.edit("reference", |doc, _| {
-        doc.layer_mut(a).unwrap().effects.reference = Some((12.0, 7.0));
-        Ok(())
-    })
-    .unwrap();
-    // An imported comp: its layer style has no reference point (the `Lefx` descriptor has no such key).
-    let appearance = CompAppearance { blend: BlendMode::Multiply, opacity: 0.5, fill_opacity: 1.0, effects: Effects { enabled: true, ..Effects::default() } };
-    let comp = LayerComp {
-        id: 7,
-        name: "Imported".into(),
-        comment: String::new(),
-        apply_visibility: false,
-        apply_position: false,
-        apply_appearance: true,
-        states: vec![CompLayerState { layer: a, visible: None, position: None, appearance: Some(appearance) }],
-    };
-    s.edit("apply", |doc, _| {
-        apply_comp(doc, &comp, false);
-        Ok(())
-    })
-    .unwrap();
-    let l = doc(&s).layer(a).unwrap();
-    assert_eq!(l.blend, BlendMode::Multiply, "the comp's appearance is applied");
-    assert_eq!(l.effects.reference, Some((12.0, 7.0)), "the layer keeps its own reference point");
-}
